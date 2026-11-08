@@ -50,9 +50,9 @@ int main(int argc, char **argv)
     if (getenv("CAR_LOSE")) carousel_sim_force_losses(lose, nlose);
     if (nuns) carousel_sim_force_unsensed(uns, nuns);
     carousel_sim_run(seed, argv[2], bidir, limit, &r);
-    printf("seed=%llu chan=%s %s a2b=%zu b2a=%zu integrity=%s done_ms=%llu collisions=%d overlaps=%d/%d overruns=%d kd_max=%.1f/%.1f air=%.1f+%.1f keys=%d%s\n",
+    printf("seed=%llu chan=%s %s a2b=%zu b2a=%zu integrity=%s done_ms=%llu collisions=%d early=%d overlaps=%d/%d overruns=%d kd_max=%.1f/%.1f air=%.1f+%.1f keys=%d%s\n",
            (unsigned long long)seed, argv[2], bidir ? "bidir" : "oneway", r.a2b, r.b2a,
-           r.intact ? "OK" : "CORRUPT", (unsigned long long)r.done_ms, r.collisions,
+           r.intact ? "OK" : "CORRUPT", (unsigned long long)r.done_ms, r.collisions, r.early_closes,
            r.kd_overlaps, r.kd_unexplained, r.overruns,
            r.max_kd_ms[0] / 1000.0, r.max_kd_ms[1] / 1000.0,
            r.air_ms[0] / 1000.0, r.air_ms[1] / 1000.0, r.keydowns,
