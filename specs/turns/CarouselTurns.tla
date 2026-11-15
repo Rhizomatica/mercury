@@ -68,6 +68,13 @@
 (***************************************************************************)
 EXTENDS Integers, FiniteSets
 
+(* With EARLY (#495), M also takes an empty response slot as over before  *)
+(* its end: of a keydown with no continuation slots, once S's keydown,     *)
+(* had it come, would have been sensed -- ES after the latest S may start  *)
+(* in the slot (D after it opens) -- if nothing of S's was sensed since    *)
+(* the slot opened.  Sensing is ideal but takes ES, unless                *)
+(* Mutant = "csmiss".                                                      *)
+
 CONSTANTS Tg,    \* turnaround: S's slot opens this long after the end it anchors to
           D,     \* the latest S decodes (and so learns the end of) an M keydown
           G,     \* M's guard either side of a slot
@@ -92,6 +99,9 @@ CONSTANTS Tg,    \* turnaround: S's slot opens this long after the end it anchor
                  \*           round of S's it heard (S mid-stream: VE4KLM <- K7EK,
                  \*           2026-11-24, a floor round neither decoded nor sensed)
                  \*   "any"   in any response slot
+          EARLY, \* M ends an empty response slot early (#495, m_early_close)
+          ES,    \* ...once S's keydown, had it come, would be sensed: this long
+                 \* after the latest it may start
           Mutant \* "none", or one rule broken (to show the model can fail):
                  \*   "nogrid": M minds only the response slot, not continuations
                  \*   "late":   S answers a decode up to D+1 late
@@ -111,6 +121,10 @@ CONSTANTS Tg,    \* turnaround: S's slot opens this long after the end it anchor
                  \*   "noreopen":  a round of S's heard in a slot m_watch had freed
                  \*                leaves the slots after it freed (before #670's
                  \*                second rule)
+                 \*   with EARLY:
+                 \*   "earlynod": M's early time forgets S's decode delay D
+                 \*                (m_watch frees slots S continues in; with
+                 \*                EARLY, an empty-looking slot S keys in)
                  \*   with ONE:
                  \*   "onecont":  S continues after a one-frame poll (M keeps
                  \*               no continuation slots for it)
@@ -131,6 +145,7 @@ ASSUME DP \in Nat /\ PMIN \in Nat /\ TgD \in Nat
 ASSUME LINGER \in BOOLEAN /\ LD \in Nat \ {0}
 ASSUME QUIET \in BOOLEAN
 ASSUME CSMISS \in {"none", "after", "any"}
+ASSUME EARLY \in BOOLEAN /\ ES \in Nat
 
 VARIABLES
     t,         \* now
@@ -147,6 +162,7 @@ VARIABLES
                \*   it ends its keydown, else a head frame (LINGER)
     sOn,       \* S on the air
     sEnd,      \* ...until then
+    sBeg,      \* ...from then (tracked with EARLY only; else -1)
     sSlot,     \* ...in this slot: [e: the M keydown it answers, i, dc]
     sKind,     \* ...as "round", "status" (nothing to send) or "pattern"
     anchor,    \* S's slots: [e: which M keydown, eh: its end as S learned it,
@@ -164,7 +180,7 @@ VARIABLES
 SetMax(S) == CHOOSE x \in S : \A y \in S : y <= x
 SetMin(S) == CHOOSE x \in S : \A y \in S : x <= y
 
-vars == <<t, mOn, mEnd, mR, mDc, mQ, mOne, mHead, mLog, inflight, sOn, sEnd, sSlot, sKind, anchor, pPend, mDone, lg, hr, mW, mHc>>
+vars == <<t, mOn, mEnd, mR, mDc, mQ, mOne, mHead, mLog, inflight, sOn, sEnd, sBeg, sSlot, sKind, anchor, pPend, mDone, lg, hr, mW, mHc>>
 NoAnchor == [e |-> 0, eh |-> 0, r |-> 0, i |-> -1, dc |-> FALSE, one |-> FALSE, sr |-> FALSE, lg |-> FALSE]
 
 P(r) == r + A                                   \* slot period
@@ -217,7 +233,7 @@ MStart(L, R, dc, one, h) ==
     /\ t + L <= H
     /\ mOn' = TRUE /\ mEnd' = t + L /\ mR' = R /\ mDc' = dc /\ mQ' = FALSE /\ mOne' = one
     /\ mHead' = IF h > 0 THEN t + h ELSE -1
-    /\ UNCHANGED <<lg, t, mLog, inflight, sOn, sEnd, sSlot, sKind, anchor, pPend, mDone, hr, mW, mHc>>
+    /\ UNCHANGED <<lg, t, mLog, inflight, sOn, sEnd, sBeg, sSlot, sKind, anchor, pPend, mDone, hr, mW, mHc>>
 
 MStop ==
     /\ mOn /\ t = mEnd
@@ -228,7 +244,7 @@ MStop ==
     /\ mDone' = {d \in mDone : \E k \in mLog' : k.e = d.e}
     /\ mW' = {e \in mW : \E k \in mLog' : k.e = e}
     /\ inflight' = inflight \cup {[e |-> t, r |-> mR, dc |-> mDc, one |-> mOne, last |-> TRUE]}
-    /\ UNCHANGED <<mHead, lg, t, mEnd, mR, mDc, mQ, mOne, sOn, sEnd, sSlot, sKind, anchor, pPend, mHc>>
+    /\ UNCHANGED <<mHead, lg, t, mEnd, mR, mDc, mQ, mOne, sOn, sEnd, sBeg, sSlot, sKind, anchor, pPend, mHc>>
 
 \* A quiet peer's DISCONNECT (QUIET): it keys once every response slot in
 \* M's log not heard over has ended, a guard after it (car_answer_due_ms),
@@ -240,14 +256,14 @@ MStartQuiet(L, R) ==
     /\ t + L <= H
     /\ mOn' = TRUE /\ mEnd' = t + L /\ mR' = R /\ mDc' = TRUE /\ mQ' = TRUE /\ mOne' = FALSE
     /\ mHead' = -1
-    /\ UNCHANGED <<lg, t, mLog, inflight, sOn, sEnd, sSlot, sKind, anchor, pPend, mDone, hr, mW, mHc>>
+    /\ UNCHANGED <<lg, t, mLog, inflight, sOn, sEnd, sBeg, sSlot, sKind, anchor, pPend, mDone, hr, mW, mHc>>
 
 \* The head frame of a two-frame keydown ends, M still on the air.
 MHead ==
     /\ mOn /\ t = mHead
     /\ mHead' = -1
     /\ inflight' = inflight \cup {[e |-> t, r |-> mR, dc |-> mDc, one |-> mOne, last |-> FALSE]}
-    /\ UNCHANGED <<lg, t, mOn, mEnd, mR, mDc, mQ, mOne, mLog, sOn, sEnd, sSlot, sKind, anchor, pPend, mDone, hr, mW, mHc>>
+    /\ UNCHANGED <<lg, t, mOn, mEnd, mR, mDc, mQ, mOne, mLog, sOn, sEnd, sBeg, sSlot, sKind, anchor, pPend, mDone, hr, mW, mHc>>
 
 \* #510 (m_watch): a keydown with continuation slots whose response slot is
 \* over with no carrier of S's since it opened: all its slots are over.
@@ -258,6 +274,25 @@ MHead ==
 \* mid-stream, and its silence in the response slot is no sign it stopped.
 \* The carrier M senses is S's unless CSMISS lets it miss one (above).
 CsMiss(k) == CSMISS = "any" \/ (CSMISS = "after" /\ k.ar)
+
+\* #495 (m_early_close): a keydown with no continuation slots (an ack, a REQ,
+\* a round whose answer opens with a control frame) whose response slot shows
+\* nothing of S's ES after the latest S may key in it: the slot is over.
+\* S keys in the slot at once (s_slot checks no carrier), at most D late, so a
+\* keydown of S's in it started by SLo + D and is sensed by SLo + D + ES.
+\* Sensing is ideal past ES -- S's latest keydown, if it started in the slot
+\* and has been on the air at least ES -- unless Mutant = "csmiss".
+EarlyAt(k) == SLo(k, 0) + (IF Mutant = "earlynod" THEN 0 ELSE D) + ES
+SensedSince(lo) == sBeg >= lo /\ (IF sOn THEN t ELSE sEnd) - sBeg >= ES /\ Mutant # "csmiss"
+MEarly(k) ==
+    /\ EARLY /\ k \in mLog /\ Kof(k) = 0 /\ ~k.dc
+    /\ [e |-> k.e, i |-> 0] \notin mDone
+    /\ t >= EarlyAt(k) /\ t < SHi(k, 0) + G
+    /\ ~SensedSince(SLo(k, 0))
+    /\ mDone' = mDone \cup {[e |-> k.e, i |-> 0]}
+    /\ UNCHANGED <<lg, t, mOn, mEnd, mR, mDc, mQ, mOne, mHead, mLog, inflight,
+                   sOn, sEnd, sBeg, sSlot, sKind, anchor, pPend, hr, mW, mHc>>
+
 MWatch(k) ==
     /\ CLOSE /\ k \in mLog /\ Kof(k) > 0 /\ t >= SHi(k, 0)
     /\ ~k.ar \/ Mutant = "freeafter"
@@ -265,7 +300,7 @@ MWatch(k) ==
     /\ (~sOn /\ sEnd < SLo(k, 0)) \/ CsMiss(k) \/ Mutant = "csmiss"
     /\ mDone' = mDone \cup AllOf(k.e)
     /\ mW' = mW \cup {k.e}
-    /\ UNCHANGED <<mHead, lg, t, mOn, mEnd, mR, mDc, mQ, mOne, mLog, inflight, sOn, sEnd, sSlot, sKind, anchor, pPend, hr, mHc>>
+    /\ UNCHANGED <<mHead, lg, t, mOn, mEnd, mR, mDc, mQ, mOne, mLog, inflight, sOn, sEnd, sBeg, sSlot, sKind, anchor, pPend, hr, mHc>>
 
 \* ---- S ----
 \* Decoding an M keydown, no later than D after it ended (a frame decoded later
@@ -278,12 +313,12 @@ SDecode(k) ==
     /\ ~(lg /\ k.dc)
     /\ anchor' = [e |-> k.e, eh |-> t, r |-> k.r, i |-> 0, dc |-> k.dc, one |-> k.one, sr |-> FALSE, lg |-> lg]
     /\ inflight' = inflight \ {k}
-    /\ UNCHANGED <<mHead, lg, t, mOn, mEnd, mR, mDc, mQ, mOne, mLog, sOn, sEnd, sSlot, sKind, pPend, mDone, hr, mW, mHc>>
+    /\ UNCHANGED <<mHead, lg, t, mOn, mEnd, mR, mDc, mQ, mOne, mLog, sOn, sEnd, sBeg, sSlot, sKind, pPend, mDone, hr, mW, mHc>>
 
 SLose(k) ==
     /\ k \in inflight
     /\ inflight' = inflight \ {k}
-    /\ UNCHANGED <<mHead, lg, t, mOn, mEnd, mR, mDc, mQ, mOne, mLog, sOn, sEnd, sSlot, sKind, anchor, pPend, mDone, hr, mW, mHc>>
+    /\ UNCHANGED <<mHead, lg, t, mOn, mEnd, mR, mDc, mQ, mOne, mLog, sOn, sEnd, sBeg, sSlot, sKind, anchor, pPend, mDone, hr, mW, mHc>>
 
 SlotNow == anchor.i >= 0 /\ t = anchor.eh + Gt(anchor.dc) + anchor.i * P(anchor.r)
 NextOf(a) == IF a.i + 1 > KofS(a) THEN NoAnchor ELSE [a EXCEPT !.i = @ + 1]
@@ -306,6 +341,7 @@ SStart(r, kind) ==
        ELSE r \in 1 .. anchor.r + (IF Mutant = "long" THEN 1 ELSE 0)
     /\ t + r <= H
     /\ sOn' = TRUE /\ sEnd' = t + r /\ sKind' = kind
+    /\ sBeg' = IF EARLY THEN t ELSE -1
     /\ sSlot' = [e |-> anchor.e, i |-> anchor.i, dc |-> anchor.dc]
     /\ anchor' = NextOf([anchor EXCEPT !.sr = @ \/ (CLOSE /\ kind = "round")])
     /\ UNCHANGED <<mHead, lg, t, mOn, mEnd, mR, mDc, mQ, mOne, mLog, inflight, pPend, mDone, hr, mW, mHc>>
@@ -315,7 +351,7 @@ SStart(r, kind) ==
 SBlind ==
     /\ Mutant = "blind" /\ ~sOn /\ ~(mOn /\ t = mEnd) /\ anchor.i < 0
     /\ t = sEnd + Tg + D + A /\ t + 1 <= H
-    /\ sOn' = TRUE /\ sEnd' = t + 1
+    /\ sOn' = TRUE /\ sEnd' = t + 1 /\ sBeg' = IF EARLY THEN t ELSE -1
     /\ sSlot' = [e |-> 0, i |-> -1, dc |-> FALSE]
     /\ UNCHANGED <<mHead, lg, t, mOn, mEnd, mR, mDc, mQ, mOne, mLog, inflight, sKind, anchor, pPend, mDone, hr, mW, mHc>>
 
@@ -323,7 +359,7 @@ SBlind ==
 SReuse ==
     /\ Mutant = "reuse" /\ ~sOn /\ sSlot.i >= 0 /\ t = sEnd /\ t + 1 <= H
     /\ ~(mOn /\ t = mEnd)
-    /\ sOn' = TRUE /\ sEnd' = t + 1
+    /\ sOn' = TRUE /\ sEnd' = t + 1 /\ sBeg' = IF EARLY THEN t ELSE -1
     /\ UNCHANGED <<mHead, lg, t, mOn, mEnd, mR, mDc, mQ, mOne, mLog, inflight, sSlot, sKind, anchor, pPend, mDone, hr, mW, mHc>>
 
 \* S leaves the session, off the air (LINGER): its DISCONNECT is out and
@@ -332,12 +368,12 @@ SReuse ==
 SLeave ==
     /\ LINGER /\ ~lg /\ ~sOn
     /\ lg' = TRUE /\ anchor' = NoAnchor
-    /\ UNCHANGED <<mHead, t, mOn, mEnd, mR, mDc, mQ, mOne, mLog, inflight, sOn, sEnd, sSlot, sKind, pPend, mDone, hr, mW, mHc>>
+    /\ UNCHANGED <<mHead, t, mOn, mEnd, mR, mDc, mQ, mOne, mLog, inflight, sOn, sEnd, sBeg, sSlot, sKind, pPend, mDone, hr, mW, mHc>>
 
 SSkip ==
     /\ SlotNow
     /\ anchor' = NextSlot
-    /\ UNCHANGED <<mHead, lg, t, mOn, mEnd, mR, mDc, mQ, mOne, mLog, inflight, sOn, sEnd, sSlot, sKind, pPend, mDone, hr, mW, mHc>>
+    /\ UNCHANGED <<mHead, lg, t, mOn, mEnd, mR, mDc, mQ, mOne, mLog, inflight, sOn, sEnd, sBeg, sSlot, sKind, pPend, mDone, hr, mW, mHc>>
 
 \* S's keydown ends; M may hear it (at the earliest: as it ends) and so
 \* learn that slot is over.  The answer to a DISCONNECT is the FSM's: the
@@ -360,21 +396,21 @@ SStop ==
        \/ /\ sSlot.i >= 0 /\ ~sSlot.dc /\ sKind = "status"
           /\ mDone' = mDone \cup AllOf(sSlot.e) \cup Older(sSlot.e) /\ UNCHANGED <<pPend, hr, mW, mHc>>
        \/ sKind = "pattern" /\ pPend' = t /\ UNCHANGED <<mDone, hr, mW, mHc>>
-    /\ UNCHANGED <<mHead, lg, t, mOn, mEnd, mR, mDc, mQ, mOne, mLog, inflight, sEnd, sSlot, sKind, anchor>>
+    /\ UNCHANGED <<mHead, lg, t, mOn, mEnd, mR, mDc, mQ, mOne, mLog, inflight, sEnd, sBeg, sSlot, sKind, anchor>>
 
 \* M's detector fires on S's pattern (car_on_pattern): ignored on the air or
 \* out of time.
 PatHear ==
     /\ pPend >= 0 /\ t >= pPend /\ pPend' = -1
     /\ IF ~mOn /\ InTime THEN TakePattern ELSE UNCHANGED mDone
-    /\ UNCHANGED <<mHead, lg, t, mOn, mEnd, mR, mDc, mQ, mOne, mLog, inflight, sOn, sEnd, sSlot, sKind, anchor, hr, mW, mHc>>
+    /\ UNCHANGED <<mHead, lg, t, mOn, mEnd, mR, mDc, mQ, mOne, mLog, inflight, sOn, sEnd, sBeg, sSlot, sKind, anchor, hr, mW, mHc>>
 PatMiss ==
     /\ pPend >= 0 /\ pPend' = -1
-    /\ UNCHANGED <<mHead, lg, t, mOn, mEnd, mR, mDc, mQ, mOne, mLog, inflight, sOn, sEnd, sSlot, sKind, anchor, mDone, hr, mW, mHc>>
+    /\ UNCHANGED <<mHead, lg, t, mOn, mEnd, mR, mDc, mQ, mOne, mLog, inflight, sOn, sEnd, sBeg, sSlot, sKind, anchor, mDone, hr, mW, mHc>>
 \* ...or on nothing at all
 PatFalse ==
     /\ FALSEPAT /\ ~mOn /\ InTime /\ TakePattern
-    /\ UNCHANGED <<mHead, lg, t, mOn, mEnd, mR, mDc, mQ, mOne, mLog, inflight, sOn, sEnd, sSlot, sKind, anchor, pPend, hr, mW, mHc>>
+    /\ UNCHANGED <<mHead, lg, t, mOn, mEnd, mR, mDc, mQ, mOne, mLog, inflight, sOn, sEnd, sBeg, sSlot, sKind, anchor, pPend, hr, mW, mHc>>
 
 \* ---- time ----
 \* Time moves on once everything due now has happened.
@@ -385,7 +421,7 @@ Tick ==
     /\ ~(Mutant = "blind" /\ ~sOn /\ anchor.i < 0 /\ t = sEnd + Tg + D + A)
     /\ ~(pPend >= 0 /\ t >= pPend + DP)
     /\ t' = t + 1
-    /\ UNCHANGED <<mHead, lg, mOn, mEnd, mR, mDc, mQ, mOne, mLog, inflight, sOn, sEnd, sSlot, sKind, anchor, pPend, mDone, hr, mW, mHc>>
+    /\ UNCHANGED <<mHead, lg, mOn, mEnd, mR, mDc, mQ, mOne, mLog, inflight, sOn, sEnd, sBeg, sSlot, sKind, anchor, pPend, mDone, hr, mW, mHc>>
 
 \* The horizon: TLC stops here (a deadlock before it is a real one).
 Done == t = H /\ UNCHANGED vars
@@ -400,7 +436,7 @@ Next ==
     \/ \E r \in RL \cup {SetMax(RL) + 1, LD}, kind \in {"round", "status", "pattern", "disc"} : SStart(r, kind)
     \/ SBlind \/ SReuse
     \/ PatHear \/ PatMiss \/ PatFalse
-    \/ \E k \in mLog : MWatch(k)
+    \/ \E k \in mLog : MWatch(k) \/ MEarly(k)
     \/ \E k \in inflight : SDecode(k) \/ SLose(k)
 
 Spec == Init /\ [][Next]_vars
