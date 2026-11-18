@@ -77,6 +77,7 @@ void cfg_set_defaults(mercury_config *cfg)
     cfg->call_max_s                  = ARQ_CALL_MAX_S_DEFAULT;
     cfg->call_mfsk500                = ARQ_CALL_MFSK500_DEFAULT;
     cfg->removed_keys                = 0;
+    cfg->early_slot_release          = false;
     cfg->mfsk_tx_only                = false;
     cfg->max_keydown_s               = 0;
     cfg->busy_detect                 = false;
@@ -452,7 +453,8 @@ bool cfg_read(mercury_config *cfg, const char *ini_path)
 
     cfg->call_mfsk500 = (bool) iniparser_getboolean(ini, CFG_KEY_ARQ_CALL_MFSK500,
                                                     cfg->call_mfsk500 ? 1 : 0);
-
+    cfg->early_slot_release = (bool) iniparser_getboolean(ini, CFG_KEY_ARQ_EARLY_SLOT_RELEASE,
+                                                          cfg->early_slot_release ? 1 : 0);
     cfg->mfsk_tx_only = (bool) iniparser_getboolean(ini, CFG_KEY_ARQ_MFSK_TX_ONLY,
                                                     cfg->mfsk_tx_only ? 1 : 0);
 
@@ -627,6 +629,7 @@ bool cfg_write(const mercury_config *cfg, const char *ini_path)
     fprintf(f, "silence_fallback_s = %d\n", cfg->silence_fallback_s);
     fprintf(f, "call_max_s = %d\n", cfg->call_max_s);
     fprintf(f, "call_mfsk500 = %s\n", cfg->call_mfsk500 ? "true" : "false");
+    fprintf(f, "early_slot_release = %s\n", cfg->early_slot_release ? "true" : "false");
     fprintf(f, "mfsk_tx_only = %s\n", cfg->mfsk_tx_only ? "true" : "false");
     fprintf(f, "max_keydown_s = %d\n", cfg->max_keydown_s);
 
