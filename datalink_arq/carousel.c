@@ -1232,6 +1232,14 @@ static bool level_marginal(const car_t *c, int lv)
 {
     return c->snr_valid && c->snr_ema < level_min_db(c, lv) + SNR_GATE_DB;
 }
+/* ...and for a round of mine: as the peer last said it hears me, else as I
+ * hear it, within half the gate -- a first probe is allowed that far under
+ * the threshold, so a round this far over it is not a likely loss. */
+static bool tx_marginal(const car_t *c, int lv)
+{
+    float db = c->peer_snr_ms && !isnan(c->peer_snr_db) ? c->peer_snr_db : c->snr_valid ? c->snr_ema : NAN;
+    return !isnan(db) && db < level_min_db(c, lv) + SNR_GATE_DB / 2;
+}
 
 static bool level_gated(const car_t *c, int lv)
 {
@@ -2784,12 +2792,18 @@ static bool offer_both(car_t *c, uint64_t now)
     if (!c->peer_has_data && !(c->peer_data_ms && now - c->peer_data_ms < OFFER_RECENT_MS)) return false;
     int lv = choose_level(c, now);
     if (c->ctl_deaf && c->io.pattern) lv = 0;
-    /* ...nor on a rung within SNR_GATE_DB of its threshold, where the round
-     * is likely lost: S, told by the control frame that it came, scores the
-     * loss, and that loss then kept the offer off the file's last round,
-     * the reply an exchange later (sim, flat 6 dB, a DATAC17 probe: +11 %;
-     * 3-4 dB +5 %). */
-    if (!inline_poll(c) && level_marginal(c, c->tx_level)) return false;
+    /* ...nor on a rung near its threshold, where the round is likely lost:
+     * S, told by the control frame that it came, scores the loss, and that
+     * loss then kept the offer off the file's last round, the reply an
+     * exchange later (sim, flat 6 dB, a DATAC17 probe: +11 %; 3-4 dB +5 %;
+     * with no gate at all, cliff:6 +9 %).  Near it as S hears my round, by
+     * its last report of me, and within SNR_GATE_DB/2 -- not by how I hear
+     * S and within SNR_GATE_DB: on air (bench, 2026-11-28) each end heard
+     * the other at 14-16 dB on QAM16C2W (13.5), not one of 117 frames was
+     * lost, and every UUCP reply ready behind the file's last round waited
+     * for a poll, 5.4 s each.  Sim, 30-90 seeds, both ladders: cliff:14-16
+     * uucp -4 to -5 %, fade:15 -3 to -5 %; no cell worse than +0.6 %. */
+    if (!inline_poll(c) && tx_marginal(c, c->tx_level)) return false;
     if (!both_ok(c, lv)) return false;
     m_enter(c, PH_RECV, now);
     c->silent_polls &= ~SILENT_ASKED;
