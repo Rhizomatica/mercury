@@ -469,7 +469,9 @@ void ofdm_init_mode(char mode[], struct OFDM_CONFIG *config) {
        its burst, and the caller scored three such rounds lost just before.
        Drive 1.8, random frames on white noise, 30 a point: 10-13 iterations
        at ~18 dB, PAPR 6.4 dB (QAM16C2's 6.5), and the 50 % threshold 10.5
-       dB against 11.5 -- 16.9 dB against the peak, not 17.5. */
+       dB against 11.5 -- 16.9 dB against the peak, not 17.5.  Only the
+       drive changes: amp_scale stays QAM16C2's, and the drive is what the
+       sweep and the SNR map were fitted for. */
     if (qam) config->clip_gain1 = 1.8;
   } else if (strcmp(mode, "datan1") == 0 || strcmp(mode, "qam16n1") == 0 ||
              strcmp(mode, "qam16n2") == 0) {

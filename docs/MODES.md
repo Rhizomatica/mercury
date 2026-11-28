@@ -162,6 +162,8 @@ decoder to its 100 iterations: ~0.36 s a frame on a PC and ~0.8 s on a
 Pi 4, where every other mode stops in 1-7 at 20 dB.  On the bench a
 QAM16C2W frame behind a short control frame decoded ~0.8 s after its burst,
 and the caller scored three such rounds lost before they came (2026-11-28).
+Only the drive changes, to 1.8; `amp_scale` stays QAM16C2's, and the sweep
+below and the SNR map were fitted at that drive.
 At drive 1.8 a frame takes 10-13 iterations at ~18 dB, the peak-to-average
 ratio is 6.4 dB (QAM16C2's 6.5), and it is better at equal peak on every
 channel (`utils/rung_sweep`, delivered of 40 bursts; carrier S/N):
