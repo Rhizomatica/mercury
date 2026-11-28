@@ -230,9 +230,12 @@ retry_stagger_ms = 2000
 silence_fallback_s = 150
 
 ; The longest a station calls, in seconds, whatever the host's RETRIES asks
-; for (default 300; 0 = no cap, RETRIES alone decides; max 3600).  No new CALL
-; is keyed past it.  BPQ32's RETRIES 20 is ~8 minutes of CALLs on the
-; frequency; on air nearly every connect came within 5 minutes.
+; for (default 300; 0 = no cap, RETRIES decides; max 3600).  No new CALL is
+; keyed past it.  BPQ32's RETRIES 20 is ~8 minutes of CALLs on the
+; frequency; on air nearly every connect came within 5 minutes.  A call to a
+; station heard taking another caller waits up to 180 s past that, and 10
+; minutes into the call at most, whatever this is; at this cap such a call
+; can end with no CALL sent (docs/TNC.md, RETRIES).
 call_max_s = 300
 
 ; Wider than 500 Hz (BW2300, BW2750), also CALL on the 500 Hz MFSK (default:

@@ -3155,57 +3155,86 @@ void test_call_gives_up_at_call_max_s(void)
 
 /* ---- A callee taking another caller (RX_RIVAL) ---- */
 
-/* Another station's CALL to DST1, decoded: crc of DST1, from "RIVAL". */
+/* A CALL to `called` from `caller`, decoded: not for us. */
 static void hear_rival_call(const char *caller, const char *called)
 {
     arq_event_t ev = make_event(ARQ_EV_RX_RIVAL);
     ev.car_called_crc = arq_protocol_callsign_crc16(called);
-    strncpy(ev.remote_call, caller, CALLSIGN_MAX_SIZE);
+    ev.rival_caller_crc = arq_protocol_callsign_crc16(caller);
+    snprintf(ev.remote_call, sizeof(ev.remote_call), "%s", caller);
     arq_fsm_dispatch(&sess, &ev);
 }
 
-/* Fire TIMER_RETRY at every deadline until t_end; the CALLs sent meanwhile. */
-static unsigned run_calling_until(uint64_t t_end)
+/* An ACCEPT from `answering` to `caller`, decoded: not for us. */
+static void hear_rival_accept(const char *answering, const char *caller)
+{
+    arq_event_t ev = make_event(ARQ_EV_RX_RIVAL);
+    ev.rival_accept = true;
+    ev.car_called_crc = arq_protocol_callsign_crc16(answering);
+    ev.rival_caller_crc = arq_protocol_callsign_crc16(caller);
+    arq_fsm_dispatch(&sess, &ev);
+}
+
+/* Our CONNECT to `dst`, from `me`, on BW2300 (the CALL frame needs one). */
+static void start_call(const char *me, const char *dst)
+{
+    snprintf(arq_conn.my_call_sign, sizeof(arq_conn.my_call_sign), "%s", me);
+    arq_conn.bw = ARQ_BANDWIDTH_FULL_HZ;
+    arq_event_t ev = make_event(ARQ_EV_APP_CONNECT);
+    snprintf(ev.remote_call, sizeof(ev.remote_call), "%s", dst);
+    arq_fsm_dispatch(&sess, &ev);
+}
+
+/* Fire TIMER_RETRY at every deadline until t_end; the CALLs sent meanwhile,
+ * and when the first of them went (*first, 0: none). */
+static unsigned run_calling_until_at(uint64_t t_end, uint64_t *first)
 {
     unsigned before = fake_send_tx_frame_fake.call_count;
+    if (first) *first = 0;
     while (sess.conn_state == ARQ_CONN_CALLING && sess.deadline_ms <= t_end) {
         mock_set_uptime_ms(sess.deadline_ms);
         arq_event_t ev = make_event(ARQ_EV_TIMER_RETRY);
         arq_fsm_dispatch(&sess, &ev);
+        if (first && !*first && fake_send_tx_frame_fake.call_count > before)
+            *first = time_now_ms();
     }
     if (time_now_ms() < t_end) mock_set_uptime_ms(t_end);
     return fake_send_tx_frame_fake.call_count - before;
 }
 
+static unsigned run_calling_until(uint64_t t_end)
+{
+    return run_calling_until_at(t_end, NULL);
+}
+
 /* On air, KG9NI calling K7EK (1.9.26, 2026-11-26 22:21Z): N3JXB's CALLs to
  * K7EK decoded, and KG9NI's next CALLs went over the K7EK-N3JXB session.
  * Now no CALL is keyed for ARQ_CALL_RIVAL_HOLD_MS after it, no retry slot
- * is spent, and the CALLs resume after. */
+ * is spent, and the CALLs resume within the spread after. */
 void test_call_holds_while_callee_takes_another_caller(void)
 {
     arq_protocol_set_call_max_s(0);
-    arq_event_t ev = make_event(ARQ_EV_APP_CONNECT);
-    strncpy(ev.remote_call, "DST1", CALLSIGN_MAX_SIZE);
-    arq_fsm_dispatch(&sess, &ev);
+    start_call("ME", "DST1");
     TEST_ASSERT_EQUAL_INT(1, fake_send_tx_frame_fake.call_count);
 
     hear_rival_call("RIVAL", "DST1");
     int slots = sess.tx_retries_left;
-    uint64_t heard = time_now_ms();
+    uint64_t heard = time_now_ms(), first;
     TEST_ASSERT_EQUAL_UINT(0, run_calling_until(heard + ARQ_CALL_RIVAL_HOLD_MS - 1));
     TEST_ASSERT_EQUAL_INT(ARQ_CONN_CALLING, sess.conn_state);
     TEST_ASSERT_EQUAL_INT(slots, sess.tx_retries_left);
-    TEST_ASSERT_TRUE(run_calling_until(heard + ARQ_CALL_RIVAL_HOLD_MS + 30000) >= 1);
+    TEST_ASSERT_TRUE(run_calling_until_at(heard + ARQ_CALL_RIVAL_HOLD_MS + ARQ_CALL_RIVAL_SPREAD_MS,
+                                          &first) >= 1);
+    TEST_ASSERT_TRUE(first >= heard + ARQ_CALL_RIVAL_HOLD_MS);
 }
 
 /* A CALL to another station, or by one that is not our callee, holds nothing. */
 void test_call_ignores_rival_for_other_station(void)
 {
     arq_protocol_set_call_max_s(0);
-    arq_event_t ev = make_event(ARQ_EV_APP_CONNECT);
-    strncpy(ev.remote_call, "DST1", CALLSIGN_MAX_SIZE);
-    arq_fsm_dispatch(&sess, &ev);
+    start_call("ME", "DST1");
     hear_rival_call("RIVAL", "OTHER");
+    hear_rival_accept("OTHER", "RIVAL");
     TEST_ASSERT_TRUE(run_calling_until(time_now_ms() + 60000) >= 1);
 }
 
@@ -3213,11 +3242,65 @@ void test_call_ignores_rival_for_other_station(void)
 void test_call_holds_while_callee_calls_another(void)
 {
     arq_protocol_set_call_max_s(0);
-    arq_event_t ev = make_event(ARQ_EV_APP_CONNECT);
-    strncpy(ev.remote_call, "DST1", CALLSIGN_MAX_SIZE);
-    arq_fsm_dispatch(&sess, &ev);
+    start_call("ME", "DST1");
     hear_rival_call("DST1", "OTHER");
     TEST_ASSERT_EQUAL_UINT(0, run_calling_until(time_now_ms() + 60000));
+}
+
+/* The callee's own ACCEPTs renew the hold: it is in that exchange. */
+void test_call_hold_renewed_by_callees_accept(void)
+{
+    arq_protocol_set_call_max_s(0);
+    start_call("ME", "DST1");
+    hear_rival_accept("DST1", "RIVAL");
+    run_calling_until(time_now_ms() + 100000);
+    hear_rival_accept("DST1", "RIVAL");               /* an ACCEPT again */
+    uint64_t again = time_now_ms();
+    TEST_ASSERT_EQUAL_UINT(0, run_calling_until(again + ARQ_CALL_RIVAL_HOLD_MS - 1));
+    TEST_ASSERT_TRUE(run_calling_until(again + ARQ_CALL_RIVAL_HOLD_MS + ARQ_CALL_RIVAL_SPREAD_MS) >= 1);
+}
+
+/* An ACCEPT to our callee (it called someone, and was answered) holds too. */
+void test_call_holds_while_callee_is_answered(void)
+{
+    arq_protocol_set_call_max_s(0);
+    start_call("ME", "DST1");
+    hear_rival_accept("OTHER", "DST1");
+    TEST_ASSERT_EQUAL_UINT(0, run_calling_until(time_now_ms() + 60000));
+}
+
+/* A third station that calls our callee and is never answered says the
+ * callee is idle: its repeats do not extend the hold (#677 review: one
+ * calling for its full 300 s held every other caller 480 s, 0 CALLs). */
+void test_call_third_callers_repeats_do_not_extend_hold(void)
+{
+    arq_protocol_set_call_max_s(0);
+    start_call("ME", "DST1");
+    uint64_t first_heard = time_now_ms(), first;
+    unsigned calls = 0;
+    for (int i = 0; i < 30; i++) {                  /* RIVAL calls for 300 s */
+        hear_rival_call("RIVAL", "DST1");
+        calls += run_calling_until_at(time_now_ms() + 10000, calls ? NULL : &first);
+    }
+    TEST_ASSERT_TRUE(calls >= 1);
+    TEST_ASSERT_TRUE(first >= first_heard + ARQ_CALL_RIVAL_HOLD_MS);
+    TEST_ASSERT_TRUE(first <= first_heard + ARQ_CALL_RIVAL_HOLD_MS + ARQ_CALL_RIVAL_SPREAD_MS);
+}
+
+/* A frame a decoder of ours catches renews nothing: it says nothing of whose
+ * it is, and may be the callee's ACCEPT to us (#677 review). */
+void test_call_hold_not_renewed_by_any_frame(void)
+{
+    arq_protocol_set_call_max_s(0);
+    start_call("ME", "DST1");
+    hear_rival_call("RIVAL", "DST1");
+    uint64_t heard = time_now_ms();
+    mock_set_uptime_ms(heard + ARQ_CALL_RIVAL_HOLD_MS - 5000);
+    sess.rx_frame_busy_until_ms = heard + ARQ_CALL_RIVAL_HOLD_MS - 1000;   /* a frame arriving */
+    arq_event_t ev = make_event(ARQ_EV_TIMER_RETRY);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_TRUE(run_calling_until(heard + ARQ_CALL_RIVAL_HOLD_MS + ARQ_CALL_RIVAL_SPREAD_MS
+                                       + ARQ_CALL_DECODE_WAIT_MS) >= 1);
 }
 
 /* Heard before our CONNECT: the first CALL waits too, and the call still has
@@ -3227,30 +3310,70 @@ void test_call_first_waits_after_recent_rival(void)
     hear_rival_call("RIVAL", "DST1");
     uint64_t heard = time_now_ms();
     mock_set_uptime_ms(heard + 10000);
-    arq_event_t ev = make_event(ARQ_EV_APP_CONNECT);
-    strncpy(ev.remote_call, "DST1", CALLSIGN_MAX_SIZE);
-    arq_fsm_dispatch(&sess, &ev);
+    start_call("ME", "DST1");
     TEST_ASSERT_EQUAL_INT(ARQ_CONN_CALLING, sess.conn_state);
     TEST_ASSERT_EQUAL_INT(0, fake_send_tx_frame_fake.call_count);
     TEST_ASSERT_EQUAL_INT(ARQ_CALL_RETRY_SLOTS + 1, sess.tx_retries_left);
     TEST_ASSERT_EQUAL_UINT(0, run_calling_until(heard + ARQ_CALL_RIVAL_HOLD_MS - 1));
-    TEST_ASSERT_TRUE(run_calling_until(heard + ARQ_CALL_RIVAL_HOLD_MS + 2000) >= 1);
+    unsigned sent = run_calling_until(heard + ARQ_CALL_RIVAL_HOLD_MS + ARQ_CALL_RIVAL_SPREAD_MS);
+    TEST_ASSERT_TRUE(sent >= 1);
+    TEST_ASSERT_EQUAL_INT(ARQ_CALL_RETRY_SLOTS + 1 - (int)sent, sess.tx_retries_left);
 }
 
-/* The hold does not stretch the call: arq:call_max_s still ends it. */
+/* Two callers that heard the same exchange do not key together at its end
+ * (#677 review: A CONNECTed at +5 s, B at +40 s, both keyed at +180.000 s
+ * and every retry after).  The spread is drawn per call. */
+void test_call_rival_release_is_spread(void)
+{
+    const char *me[2] = { "STA-A", "STA-B" };
+    uint64_t rel[2];
+    uint64_t t0 = time_now_ms();
+    for (int k = 0; k < 2; k++) {
+        arq_fsm_init(&sess);
+        RESET_FAKE(fake_send_tx_frame);
+        mock_set_uptime_ms(t0);
+        hear_rival_call("N3JXB", "K7EK");
+        mock_set_uptime_ms(t0 + (k ? 40000 : 5000));
+        start_call(me[k], "K7EK");
+        TEST_ASSERT_TRUE(run_calling_until_at(t0 + ARQ_CALL_RIVAL_HOLD_MS + ARQ_CALL_RIVAL_SPREAD_MS,
+                                              &rel[k]) >= 1);
+        TEST_ASSERT_TRUE(rel[k] >= t0 + ARQ_CALL_RIVAL_HOLD_MS);
+    }
+    uint64_t d = rel[0] > rel[1] ? rel[0] - rel[1] : rel[1] - rel[0];
+    TEST_ASSERT_TRUE(d >= 1500);                       /* a sync time apart, at least */
+}
+
+/* The hold does not stretch the call: arq:call_max_s ends it on time. */
 void test_call_rival_hold_keeps_call_max_s(void)
 {
-    arq_event_t ev = make_event(ARQ_EV_APP_CONNECT);
-    strncpy(ev.remote_call, "DST1", CALLSIGN_MAX_SIZE);
+    start_call("ME", "DST1");
     uint64_t start = time_now_ms();
-    arq_fsm_dispatch(&sess, &ev);
-    for (int i = 0; i < 3; i++) {          /* the callee busy throughout */
-        hear_rival_call("RIVAL", "DST1");
-        run_calling_until(time_now_ms() + 150000);
-    }
+    hear_rival_accept("DST1", "RIVAL");               /* the callee busy throughout */
+    run_calling_until(start + 150000);
+    hear_rival_accept("DST1", "RIVAL");
+    run_calling_until(start + (uint64_t)ARQ_CALL_MAX_S_DEFAULT * 1000);
     TEST_ASSERT_NOT_EQUAL_INT(ARQ_CONN_CALLING, sess.conn_state);
-    TEST_ASSERT_TRUE(time_now_ms() - start <= (uint64_t)ARQ_CALL_MAX_S_DEFAULT * 1000 + 150000);
     TEST_ASSERT_EQUAL_INT(1, fake_send_tx_frame_fake.call_count);
+}
+
+/* arq:call_max_s = 0: the hold still ends, ARQ_CALL_RIVAL_MAX_MS into the
+ * call, however long the callee stays busy (#677 review: an hour held, 4
+ * retries left). */
+void test_call_rival_hold_has_a_ceiling(void)
+{
+    arq_protocol_set_call_max_s(0);
+    start_call("ME", "DST1");
+    uint64_t start = time_now_ms();
+    unsigned calls = 0;
+    while (time_now_ms() < start + ARQ_CALL_RIVAL_MAX_MS - 1) {   /* an ACCEPT every 2 min */
+        hear_rival_accept("DST1", "RIVAL");
+        uint64_t next = time_now_ms() + 120000;
+        calls += run_calling_until(next < start + ARQ_CALL_RIVAL_MAX_MS - 1
+                                   ? next : start + ARQ_CALL_RIVAL_MAX_MS - 1);
+    }
+    TEST_ASSERT_EQUAL_UINT(0, calls);
+    hear_rival_accept("DST1", "RIVAL");               /* still busy: we call */
+    TEST_ASSERT_TRUE(run_calling_until(start + ARQ_CALL_RIVAL_MAX_MS + ARQ_CALL_RIVAL_SPREAD_MS) >= 1);
 }
 
 /* arq:call_max_s = 0: RETRIES alone decides, every CALL is sent. */
@@ -3947,9 +4070,15 @@ int main(void)
     RUN_TEST(test_call_max_s_zero_sends_every_retry);
     RUN_TEST(test_call_holds_while_callee_takes_another_caller);
     RUN_TEST(test_call_ignores_rival_for_other_station);
+    RUN_TEST(test_call_hold_renewed_by_callees_accept);
+    RUN_TEST(test_call_holds_while_callee_is_answered);
+    RUN_TEST(test_call_third_callers_repeats_do_not_extend_hold);
+    RUN_TEST(test_call_hold_not_renewed_by_any_frame);
     RUN_TEST(test_call_holds_while_callee_calls_another);
     RUN_TEST(test_call_first_waits_after_recent_rival);
+    RUN_TEST(test_call_rival_release_is_spread);
     RUN_TEST(test_call_rival_hold_keeps_call_max_s);
+    RUN_TEST(test_call_rival_hold_has_a_ceiling);
     RUN_TEST(test_call_max_s_leaves_default_retries_alone);
     RUN_TEST(test_accepting_gives_up_after_budget);
     RUN_TEST(test_accept_fallback_completes_on_first_frame);
