@@ -168,3 +168,48 @@ DISCONNECT never meets the caller's keydown.
   so `AbortKey.cfg` and `Mut_pskblind.cfg` cover the caller as they stand;
   the sim found it at -2/-1 dB, 2 of 60 ABORT moments each, before the fix
   (`test_car_caller_abort_keeps_off_a_psk_round`, #628 review).
+
+## A callee that left the session (`LINGER`, #679)
+
+A callee whose DISCONNECT went unanswered lingers (`arq_fsm.c`,
+`ARQ_TD_LINGER`): it keeps the session's seed for 60 s, and answers a poll
+of the caller's, which never heard it go, with the DISCONNECT again.  That
+is a keydown of a station that has left the session, so it must keep to
+the rules here as any keydown of S's does.
+
+With `LINGER = TRUE`, S may leave the session at any time it is off the air
+(`SLeave`; what it was anchored on goes with it), and M keys on by its slot
+rule.  An M keydown may then be two frames: a head that ends `h` into it (a
+poll with a round behind it, or the first frame of a floor round) and the
+rest.  S may decode either.  The lingering S answers the way the session's
+callee answers (`car_linger_slot`): only a keydown whose end it decoded (a
+frame with `left = 0`), in that keydown's response slot, with its
+DISCONNECT, `LD` long, and only if `LD` fits the slot M keeps (`LD <= r`).
+It answers no DISCONNECT of M's: the linger ends on one.  With
+`LINGER = FALSE` the model is the one above.
+
+The PR as first written answered any frame it decoded, one reply guard
+later, with no listen-before-talk.  At the floor the caller's round is two
+MFSK frames: decoding the first, the callee keyed a 13.5 s DISCONNECT over
+the second.
+
+- `CarouselTurns_linger.cfg`: the base timing, `LD = 2` (fits a slot of 3,
+  not one of 1), `H = 30`.  No error, 7 460 835
+  distinct states, depth 58 (17 min, 6 workers).
+- `CarouselTurns_linger_close.cfg`: with the slot-closing rules, M's
+  DISCONNECTs and one-frame polls, `H = 16` (as `CarouselTurns_watch.cfg`).
+  No error, 25 078 004 distinct states, depth 47
+  (71 min, 6 workers).
+- `CarouselTurns_linger_mfsk.cfg`: MFSK-like timing, a 13.5 s DISCONNECT
+  (`LD = 3`) against floor keydowns of 1, 3 and 6 units, `H = 32`.
+  No error, 4 978 973 distinct states, depth 58 (13 min,
+  6 workers).
+- `Mut_lingerdecode.cfg`: the first rule, any frame answered a guard after
+  its decode, whether it fits or not.  Violates `NoOverlap` in 8 states: M
+  keys a two-frame keydown, S decodes its head and keys over the rest.
+- `Mut_lingerfit.cfg`: only a keydown's end, in its slot, but whether or not
+  the DISCONNECT fits.  Violates `NoOverlap` in 13 states: S's 2-unit
+  DISCONNECT runs out of a 1-unit slot into M's next keydown.
+
+With `LINGER = FALSE`, `CarouselTurns_watch.cfg` gives the same 2 151 441
+distinct states as before.

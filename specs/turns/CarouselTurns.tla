@@ -44,6 +44,14 @@
 (* M's pattern detector may false-alarm.  With ONE, an M keydown may be a *)
 (* poll for one frame (an idle ask): it has the response slot only, no    *)
 (* continuations, at both ends -- each reads it from the keydown itself. *)
+(* With LINGER, S may leave the session at any time it is off the air     *)
+(* (its DISCONNECT unanswered, arq_fsm.c end_unanswered) and linger: M,   *)
+(* which never heard it, keys on by its slot rule, and S answers only an  *)
+(* M keydown it decodes the end of (a frame with left = 0), in that       *)
+(* keydown's response slot, with its DISCONNECT (LD long), and only if it *)
+(* fits the slot (LD <= r).  An M keydown may then be two frames: a head  *)
+(* that ends h into it (a poll with a round behind it) and the rest; S    *)
+(* may decode the head, but the in-slot rule does not answer it.          *)
 (***************************************************************************)
 EXTENDS Integers, FiniteSets
 
@@ -62,6 +70,8 @@ CONSTANTS Tg,    \* turnaround: S's slot opens this long after the end it anchor
           TgD,   \* ...which S answers this long after it decodes one
           FALSEPAT, \* M's pattern detector may false-alarm
           ONE,   \* M keys one-frame polls, which have no continuation slots
+          LINGER, \* S may leave the session and linger (above)
+          LD,    \* ...its DISCONNECT's length
           Mutant \* "none", or one rule broken (to show the model can fail):
                  \*   "nogrid": M minds only the response slot, not continuations
                  \*   "late":   S answers a decode up to D+1 late
@@ -78,11 +88,18 @@ CONSTANTS Tg,    \* turnaround: S's slot opens this long after the end it anchor
                  \*   with ONE:
                  \*   "onecont":  S continues after a one-frame poll (M keeps
                  \*               no continuation slots for it)
+                 \*   with LINGER:
+                 \*   "lingerdecode": the lingering S answers any frame it
+                 \*               decodes, a head too, a guard after it, fit or
+                 \*               not (#679 as first written)
+                 \*   "lingerfit": ...only a keydown's end, in its slot, but
+                 \*               whether or not the DISCONNECT fits
 
 ASSUME Tg \in Nat /\ D \in Nat /\ G \in Nat /\ K \in Nat /\ A \in Nat
 ASSUME ML \subseteq Nat \ {0} /\ RL \subseteq Nat \ {0}
 ASSUME CLOSE \in BOOLEAN /\ DISC \in BOOLEAN /\ FALSEPAT \in BOOLEAN /\ ONE \in BOOLEAN
 ASSUME DP \in Nat /\ PMIN \in Nat /\ TgD \in Nat
+ASSUME LINGER \in BOOLEAN /\ LD \in Nat \ {0}
 
 VARIABLES
     t,         \* now
@@ -91,9 +108,11 @@ VARIABLES
     mR,        \* ...allowing S keydowns this long
     mDc,       \* ...a DISCONNECT
     mOne,      \* ...a one-frame poll
+    mHead,     \* ...whose head frame ends then (LINGER), or -1
     mLog,      \* M's recent keydowns: [e: end, r: allowed length, dc: a DISCONNECT,
                \*   one: a one-frame poll]
-    inflight,  \* M keydowns S may still decode: [e, r, dc, one]
+    inflight,  \* M frames S may still decode: [e, r, dc, one, last]; last:
+               \*   it ends its keydown, else a head frame (LINGER)
     sOn,       \* S on the air
     sEnd,      \* ...until then
     sSlot,     \* ...in this slot: [e: the M keydown it answers, i, dc]
@@ -101,21 +120,22 @@ VARIABLES
     anchor,    \* S's slots: [e: which M keydown, eh: its end as S learned it,
                \*   r, i: next slot, dc, one, sr: S sent a round on it] or NoAnchor
     pPend,     \* the end of S's pattern M may still detect, or -1
-    mDone      \* slots M heard S's keydown in, end to end: S keys once per
+    mDone,     \* slots M heard S's keydown in, end to end: S keys once per
                \* slot, so they are over (S's frames name keydown and slot)
+    lg         \* S has left the session and lingers (LINGER)
 
 SetMax(S) == CHOOSE x \in S : \A y \in S : y <= x
 SetMin(S) == CHOOSE x \in S : \A y \in S : x <= y
 
-vars == <<t, mOn, mEnd, mR, mDc, mOne, mLog, inflight, sOn, sEnd, sSlot, sKind, anchor, pPend, mDone>>
-NoAnchor == [e |-> 0, eh |-> 0, r |-> 0, i |-> -1, dc |-> FALSE, one |-> FALSE, sr |-> FALSE]
+vars == <<t, mOn, mEnd, mR, mDc, mOne, mHead, mLog, inflight, sOn, sEnd, sSlot, sKind, anchor, pPend, mDone, lg>>
+NoAnchor == [e |-> 0, eh |-> 0, r |-> 0, i |-> -1, dc |-> FALSE, one |-> FALSE, sr |-> FALSE, lg |-> FALSE]
 
 P(r) == r + A                                   \* slot period
 Gt(dc) == IF dc THEN TgD ELSE Tg                \* turnaround
 \* A DISCONNECT has one slot, and so has a one-frame poll: M's count...
 Kof(k) == IF k.dc \/ k.one THEN 0 ELSE K
-\* ...and S's
-KofS(a) == IF a.dc \/ (a.one /\ Mutant # "onecont") THEN 0 ELSE K
+\* ...and S's (a lingering S keys in the response slot only)
+KofS(a) == IF a.dc \/ a.lg \/ (a.one /\ Mutant # "onecont") THEN 0 ELSE K
 \* Slot i of an M keydown that ended at e, allowing r: S starts in
 \* [e + Tg + i*P(r), e + Tg + D + i*P(r)] and is done r later at most.
 SLo(k, i) == k.e + Gt(k.dc) + i * P(k.r)
@@ -146,18 +166,20 @@ InTime == mLog # {} /\ (Mutant = "anytime" \/
 TakePattern == mDone' = mDone \cup {[e |-> Latest.e, i |-> 0]} \cup Older(Latest.e)
 
 Init ==
-    /\ t = 0 /\ mOn = FALSE /\ mEnd = 0 /\ mR = 0 /\ mDc = FALSE /\ mOne = FALSE /\ mLog = {}
+    /\ t = 0 /\ mOn = FALSE /\ mEnd = 0 /\ mR = 0 /\ mDc = FALSE /\ mOne = FALSE /\ mHead = -1 /\ mLog = {}
     /\ inflight = {} /\ sOn = FALSE /\ sEnd = 0 /\ anchor = NoAnchor
-    /\ sSlot = [e |-> 0, i |-> -1, dc |-> FALSE] /\ sKind = "round" /\ pPend = -1 /\ mDone = {}
+    /\ sSlot = [e |-> 0, i |-> -1, dc |-> FALSE] /\ sKind = "round" /\ pPend = -1 /\ mDone = {} /\ lg = FALSE
 
 \* ---- M ----
-\* (a DISCONNECT as any other: car_disconnect_must_wait keys it free)
-MStart(L, R, dc, one) ==
+\* (a DISCONNECT as any other: car_disconnect_must_wait keys it free).  h > 0:
+\* its first frame ends h into it.
+MStart(L, R, dc, one, h) ==
     /\ ~mOn
     /\ FreeFor(t, L)
     /\ t + L <= H
     /\ mOn' = TRUE /\ mEnd' = t + L /\ mR' = R /\ mDc' = dc /\ mOne' = one
-    /\ UNCHANGED <<t, mLog, inflight, sOn, sEnd, sSlot, sKind, anchor, pPend, mDone>>
+    /\ mHead' = IF h > 0 THEN t + h ELSE -1
+    /\ UNCHANGED <<lg, t, mLog, inflight, sOn, sEnd, sSlot, sKind, anchor, pPend, mDone>>
 
 MStop ==
     /\ mOn /\ t = mEnd
@@ -165,8 +187,15 @@ MStop ==
     /\ mLog' = {k \in mLog : ~Expired(k)} \cup
               (IF mDc /\ Mutant = "nologdisc" THEN {} ELSE {[e |-> t, r |-> mR, dc |-> mDc, one |-> mOne]})
     /\ mDone' = {d \in mDone : \E k \in mLog' : k.e = d.e}
-    /\ inflight' = inflight \cup {[e |-> t, r |-> mR, dc |-> mDc, one |-> mOne]}
-    /\ UNCHANGED <<t, mEnd, mR, mDc, mOne, sOn, sEnd, sSlot, sKind, anchor, pPend>>
+    /\ inflight' = inflight \cup {[e |-> t, r |-> mR, dc |-> mDc, one |-> mOne, last |-> TRUE]}
+    /\ UNCHANGED <<mHead, lg, t, mEnd, mR, mDc, mOne, sOn, sEnd, sSlot, sKind, anchor, pPend>>
+
+\* The head frame of a two-frame keydown ends, M still on the air.
+MHead ==
+    /\ mOn /\ t = mHead
+    /\ mHead' = -1
+    /\ inflight' = inflight \cup {[e |-> t, r |-> mR, dc |-> mDc, one |-> mOne, last |-> FALSE]}
+    /\ UNCHANGED <<lg, t, mOn, mEnd, mR, mDc, mOne, mLog, sOn, sEnd, sSlot, sKind, anchor, pPend, mDone>>
 
 \* #510 (m_watch): a keydown with continuation slots whose response slot is
 \* over with no carrier of S's since it opened: all its slots are over.
@@ -178,42 +207,50 @@ MWatch(k) ==
     /\ \E i \in 0 .. Kof(k) : [e |-> k.e, i |-> i] \notin mDone
     /\ (~sOn /\ sEnd < SLo(k, 0)) \/ Mutant = "csmiss"
     /\ mDone' = mDone \cup AllOf(k.e)
-    /\ UNCHANGED <<t, mOn, mEnd, mR, mDc, mOne, mLog, inflight, sOn, sEnd, sSlot, sKind, anchor, pPend>>
+    /\ UNCHANGED <<mHead, lg, t, mOn, mEnd, mR, mDc, mOne, mLog, inflight, sOn, sEnd, sSlot, sKind, anchor, pPend>>
 
 \* ---- S ----
 \* Decoding an M keydown, no later than D after it ended (a frame decoded later
-\* is still data, but not answered).
+\* is still data, but not answered).  Its head frame is answered by no rule
+\* but "lingerdecode"'s; a lingering S answers no DISCONNECT of M's (the
+\* linger ends on it).
 SDecode(k) ==
     /\ k \in inflight /\ t >= k.e /\ t <= k.e + D + (IF Mutant = "late" THEN 1 ELSE 0)
-    /\ anchor' = [e |-> k.e, eh |-> t, r |-> k.r, i |-> 0, dc |-> k.dc, one |-> k.one, sr |-> FALSE]
+    /\ k.last \/ (lg /\ Mutant = "lingerdecode")
+    /\ ~(lg /\ k.dc)
+    /\ anchor' = [e |-> k.e, eh |-> t, r |-> k.r, i |-> 0, dc |-> k.dc, one |-> k.one, sr |-> FALSE, lg |-> lg]
     /\ inflight' = inflight \ {k}
-    /\ UNCHANGED <<t, mOn, mEnd, mR, mDc, mOne, mLog, sOn, sEnd, sSlot, sKind, pPend, mDone>>
+    /\ UNCHANGED <<mHead, lg, t, mOn, mEnd, mR, mDc, mOne, mLog, sOn, sEnd, sSlot, sKind, pPend, mDone>>
 
 SLose(k) ==
     /\ k \in inflight
     /\ inflight' = inflight \ {k}
-    /\ UNCHANGED <<t, mOn, mEnd, mR, mDc, mOne, mLog, sOn, sEnd, sSlot, sKind, anchor, pPend, mDone>>
+    /\ UNCHANGED <<mHead, lg, t, mOn, mEnd, mR, mDc, mOne, mLog, sOn, sEnd, sSlot, sKind, anchor, pPend, mDone>>
 
 SlotNow == anchor.i >= 0 /\ t = anchor.eh + Gt(anchor.dc) + anchor.i * P(anchor.r)
 NextOf(a) == IF a.i + 1 > KofS(a) THEN NoAnchor ELSE [a EXCEPT !.i = @ + 1]
 NextSlot == NextOf(anchor)
 \* What S may key in this slot: anything in a response slot; in a later one,
 \* with CLOSE, only more of a round it sent on this anchor (s_slot: sent_round).
-Kinds == IF ~CLOSE THEN {"round"}
+Kinds == IF anchor.lg THEN {"disc"}
+         ELSE IF ~CLOSE THEN {"round"}
          ELSE IF anchor.i = 0 /\ ~anchor.dc THEN {"round", "status", "pattern"}
          ELSE IF anchor.sr \/ anchor.dc \/ Mutant = "spentany" THEN {"round"} ELSE {}
 
 \* In a slot S sends anything up to r long -- or nothing (no data, or a
 \* continuation it does not need).
+\* A lingering S keys its DISCONNECT, LD long, only where it fits.
 SStart(r, kind) ==
     /\ ~sOn /\ SlotNow /\ ~(mOn /\ t = mEnd)
     /\ kind \in Kinds
-    /\ r \in 1 .. anchor.r + (IF Mutant = "long" THEN 1 ELSE 0)
+    /\ IF anchor.lg
+       THEN r = LD /\ (LD <= anchor.r \/ Mutant \in {"lingerdecode", "lingerfit"})
+       ELSE r \in 1 .. anchor.r + (IF Mutant = "long" THEN 1 ELSE 0)
     /\ t + r <= H
     /\ sOn' = TRUE /\ sEnd' = t + r /\ sKind' = kind
     /\ sSlot' = [e |-> anchor.e, i |-> anchor.i, dc |-> anchor.dc]
     /\ anchor' = NextOf([anchor EXCEPT !.sr = @ \/ (CLOSE /\ kind = "round")])
-    /\ UNCHANGED <<t, mOn, mEnd, mR, mDc, mOne, mLog, inflight, pPend, mDone>>
+    /\ UNCHANGED <<mHead, lg, t, mOn, mEnd, mR, mDc, mOne, mLog, inflight, pPend, mDone>>
 
 \* "blind": S keys after Tg + D + A of silence since its last keydown, as
 \* today's callee repeats a handover or nudges a silent peer.
@@ -222,19 +259,27 @@ SBlind ==
     /\ t = sEnd + Tg + D + A /\ t + 1 <= H
     /\ sOn' = TRUE /\ sEnd' = t + 1
     /\ sSlot' = [e |-> 0, i |-> -1, dc |-> FALSE]
-    /\ UNCHANGED <<t, mOn, mEnd, mR, mDc, mOne, mLog, inflight, sKind, anchor, pPend, mDone>>
+    /\ UNCHANGED <<mHead, lg, t, mOn, mEnd, mR, mDc, mOne, mLog, inflight, sKind, anchor, pPend, mDone>>
 
 \* "reuse": S keys again in the slot it just finished.
 SReuse ==
     /\ Mutant = "reuse" /\ ~sOn /\ sSlot.i >= 0 /\ t = sEnd /\ t + 1 <= H
     /\ ~(mOn /\ t = mEnd)
     /\ sOn' = TRUE /\ sEnd' = t + 1
-    /\ UNCHANGED <<t, mOn, mEnd, mR, mDc, mOne, mLog, inflight, sSlot, sKind, anchor, pPend, mDone>>
+    /\ UNCHANGED <<mHead, lg, t, mOn, mEnd, mR, mDc, mOne, mLog, inflight, sSlot, sKind, anchor, pPend, mDone>>
+
+\* S leaves the session, off the air (LINGER): its DISCONNECT is out and
+\* unanswered (ABORT's one, or its retries spent).  What it was anchored on
+\* goes with the session.
+SLeave ==
+    /\ LINGER /\ ~lg /\ ~sOn
+    /\ lg' = TRUE /\ anchor' = NoAnchor
+    /\ UNCHANGED <<mHead, t, mOn, mEnd, mR, mDc, mOne, mLog, inflight, sOn, sEnd, sSlot, sKind, pPend, mDone>>
 
 SSkip ==
     /\ SlotNow
     /\ anchor' = NextSlot
-    /\ UNCHANGED <<t, mOn, mEnd, mR, mDc, mOne, mLog, inflight, sOn, sEnd, sSlot, sKind, pPend, mDone>>
+    /\ UNCHANGED <<mHead, lg, t, mOn, mEnd, mR, mDc, mOne, mLog, inflight, sOn, sEnd, sSlot, sKind, pPend, mDone>>
 
 \* S's keydown ends; M may hear it (at the earliest: as it ends) and so
 \* learn that slot is over.  The answer to a DISCONNECT is the FSM's: the
@@ -243,38 +288,38 @@ Named == [e |-> sSlot.e, i |-> sSlot.i]
 SStop ==
     /\ sOn /\ t = sEnd
     /\ sOn' = FALSE
-    /\ \/ UNCHANGED <<mDone, pPend>>
+    /\ \/ UNCHANGED <<mHead, lg, mDone, pPend>>
        \/ /\ sSlot.i >= 0 /\ ~sSlot.dc /\ sKind = "round"
           /\ mDone' = mDone \cup {Named} \cup Older(sSlot.e) /\ UNCHANGED pPend
        \/ /\ sSlot.i >= 0 /\ ~sSlot.dc /\ sKind = "status"
           /\ mDone' = mDone \cup AllOf(sSlot.e) \cup Older(sSlot.e) /\ UNCHANGED pPend
        \/ sKind = "pattern" /\ pPend' = t /\ UNCHANGED mDone
-    /\ UNCHANGED <<t, mOn, mEnd, mR, mDc, mOne, mLog, inflight, sEnd, sSlot, sKind, anchor>>
+    /\ UNCHANGED <<mHead, lg, t, mOn, mEnd, mR, mDc, mOne, mLog, inflight, sEnd, sSlot, sKind, anchor>>
 
 \* M's detector fires on S's pattern (car_on_pattern): ignored on the air or
 \* out of time.
 PatHear ==
     /\ pPend >= 0 /\ t >= pPend /\ pPend' = -1
     /\ IF ~mOn /\ InTime THEN TakePattern ELSE UNCHANGED mDone
-    /\ UNCHANGED <<t, mOn, mEnd, mR, mDc, mOne, mLog, inflight, sOn, sEnd, sSlot, sKind, anchor>>
+    /\ UNCHANGED <<mHead, lg, t, mOn, mEnd, mR, mDc, mOne, mLog, inflight, sOn, sEnd, sSlot, sKind, anchor>>
 PatMiss ==
     /\ pPend >= 0 /\ pPend' = -1
-    /\ UNCHANGED <<t, mOn, mEnd, mR, mDc, mOne, mLog, inflight, sOn, sEnd, sSlot, sKind, anchor, mDone>>
+    /\ UNCHANGED <<mHead, lg, t, mOn, mEnd, mR, mDc, mOne, mLog, inflight, sOn, sEnd, sSlot, sKind, anchor, mDone>>
 \* ...or on nothing at all
 PatFalse ==
     /\ FALSEPAT /\ ~mOn /\ InTime /\ TakePattern
-    /\ UNCHANGED <<t, mOn, mEnd, mR, mDc, mOne, mLog, inflight, sOn, sEnd, sSlot, sKind, anchor, pPend>>
+    /\ UNCHANGED <<mHead, lg, t, mOn, mEnd, mR, mDc, mOne, mLog, inflight, sOn, sEnd, sSlot, sKind, anchor, pPend>>
 
 \* ---- time ----
 \* Time moves on once everything due now has happened.
 Tick ==
     /\ t < H
-    /\ ~(mOn /\ t = mEnd) /\ ~(sOn /\ t = sEnd) /\ ~SlotNow
+    /\ ~(mOn /\ t = mEnd) /\ ~(mOn /\ t = mHead) /\ ~(sOn /\ t = sEnd) /\ ~SlotNow
     /\ \A k \in inflight : t < k.e + D + (IF Mutant = "late" THEN 1 ELSE 0)
     /\ ~(Mutant = "blind" /\ ~sOn /\ anchor.i < 0 /\ t = sEnd + Tg + D + A)
     /\ ~(pPend >= 0 /\ t >= pPend + DP)
     /\ t' = t + 1
-    /\ UNCHANGED <<mOn, mEnd, mR, mDc, mOne, mLog, inflight, sOn, sEnd, sSlot, sKind, anchor, pPend, mDone>>
+    /\ UNCHANGED <<mHead, lg, mOn, mEnd, mR, mDc, mOne, mLog, inflight, sOn, sEnd, sSlot, sKind, anchor, pPend, mDone>>
 
 \* The horizon: TLC stops here (a deadlock before it is a real one).
 Done == t = H /\ UNCHANGED vars
@@ -282,9 +327,10 @@ Done == t = H /\ UNCHANGED vars
 Next ==
     \/ Done
     \/ \E L \in ML, R \in RL, dc \in (IF DISC THEN BOOLEAN ELSE {FALSE}),
-          one \in (IF ONE THEN BOOLEAN ELSE {FALSE}) : MStart(L, R, dc, one)
-    \/ MStop \/ SStop \/ SSkip \/ Tick
-    \/ \E r \in RL \cup {SetMax(RL) + 1}, kind \in {"round", "status", "pattern"} : SStart(r, kind)
+          one \in (IF ONE THEN BOOLEAN ELSE {FALSE}) :
+          \E h \in (IF LINGER THEN 0 .. L - 1 ELSE {0}) : MStart(L, R, dc, one, h)
+    \/ MStop \/ MHead \/ SStop \/ SSkip \/ SLeave \/ Tick
+    \/ \E r \in RL \cup {SetMax(RL) + 1, LD}, kind \in {"round", "status", "pattern", "disc"} : SStart(r, kind)
     \/ SBlind \/ SReuse
     \/ PatHear \/ PatMiss \/ PatFalse
     \/ \E k \in mLog : MWatch(k)
@@ -295,7 +341,7 @@ Spec == Init /\ [][Next]_vars
 \* ---- properties ----
 NoOverlap == ~(mOn /\ sOn)
 TypeOK == /\ t \in 0 .. H /\ mOn \in BOOLEAN /\ sOn \in BOOLEAN
-          /\ anchor.i \in -1 .. K
+          /\ anchor.i \in -1 .. K /\ lg \in BOOLEAN
 \* M is never shut out: off the air, it has a time to key its shortest
 \* keydown within one whole slot pattern from now (whatever S does).
 W == SetMax({Tg, TgD}) + D + K * P(SetMax(RL)) + SetMax(RL) + 2 * G + SetMin(ML)
