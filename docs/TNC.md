@@ -509,6 +509,9 @@ the `PENDING` after the `DISCONNECTED` keeps the radio on the channel until
 the DISCONNECT is out.  Mercury holds a scanner the same way while a CQ is on
 the air.
 
+As the callee, the hold may go on after the DISCONNECT is out, for up to
+60 s more (see `PENDING`, the linger): no `CANCELPENDING\r` comes in between.
+
 An `ABORT` during a teardown already under way (after a `DISCONNECT`) cuts
 it short the same way: no more retries.  With its DISCONNECT already out,
 the caller is free when the retry interval running ends (or the peer
@@ -975,6 +978,21 @@ DISCONNECT frame is out or the teardown ends (see `ABORT`): a scanning host
 does not take the radio before the peer has been told. This is a second hold,
 apart from the answering hold above; both repeat `PENDING\r` every 20 s.
 
+And, as the callee, for up to 60 s after `DISCONNECTED\r` when the caller did
+not answer the session's DISCONNECT (the host's `ABORT`, or the DISCONNECT's
+retries spent; not after the 240 s watchdog, nor a hang-up on a quiet
+caller).  Mercury lingers: it keeps listening for the caller's polls, which
+mean it never heard the DISCONNECT, and answers each (at most two) with the
+DISCONNECT again.  `PENDING\r` (again every 20 s) holds a scanning host on the
+channel meanwhile, and one `CANCELPENDING\r` ends it: when the caller
+answers, sends its own DISCONNECT, or nothing more comes in 60 s.  After an
+`ABORT` the ABORT's hold above carries into this one with no `CANCELPENDING\r`
+between them.  A host's `CONNECT`, `LISTEN OFF`, or an incoming CALL ends the
+linger at once.  On 2026-11-27 BPQ32 hopped 2.5 s after an ABORTed session
+had ended, and the caller, which had missed the DISCONNECT, polled for
+4 minutes.  So a host may see `PENDING`/`CANCELPENDING` up to 60 s after a
+session's `DISCONNECTED`: it is that session's end, not a new connect.
+
 ### CANCELPENDING
 
 Sent when a previously pending incoming connect request does not complete and
@@ -982,7 +1000,8 @@ Mercury returns to the idle/listening state: its `ACCEPT`s ran out (and 90 s
 have passed since the last one, see `PENDING`), the host
 sent `DISCONNECT` or `LISTEN OFF`, or the caller sent a `DISCONNECT` for that
 call (it gave up calling before our `ACCEPT` reached it).  A scanning host
-then resumes its scan at once rather than holding the channel.
+then resumes its scan at once rather than holding the channel.  Also when a
+callee's linger after a session's end is over (see `PENDING`).
 
 Mercury also sends `CANCELPENDING\r` when an outgoing `CQFRAME` transmission
 finishes, which matches the lifecycle expected by VARA clients such as varim.

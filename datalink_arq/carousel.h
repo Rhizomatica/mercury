@@ -436,6 +436,17 @@ uint64_t car_free_at(const car_t *c, uint64_t now, uint64_t len);
 void     car_log_ctl(car_t *c, uint64_t end, uint32_t tg);
 void     car_log_disconnect(car_t *c, uint64_t end, uint32_t tg);
 void     car_request_end(car_t *c);
+/* A callee that has left the session, its DISCONNECT unanswered, answers the
+ * caller's polls with it again (arq_fsm.c, ARQ_TD_LINGER), in their response
+ * slots only.  car_linger_slot(): for a seeded frame decoded at now, age_ms
+ * after it ended, whether it ends a keydown of the caller's that leaves the
+ * callee a slot; if so, when it opens (*open_ms), how long a keydown it holds
+ * (*room_ms, against car_keydown_ms of the reply's mode), and whether the
+ * caller said it hears us below the control mode (*peer_deaf: the reply goes
+ * on the floor, as the slot was sized). */
+bool     car_linger_slot(const car_t *c, uint64_t now, const uint8_t *bytes, size_t len, int mode,
+                         bool control, uint32_t age_ms, uint64_t *open_ms, uint32_t *room_ms, bool *peer_deaf);
+uint32_t car_keydown_ms(int mode);
 /* The callee whose application has hung up while its DISCONNECT waits for
  * its data to be acknowledged: car_wish_end() makes its polls say so (type
  * 3, M_END) once it has all of the caller's.  The caller, with all of the

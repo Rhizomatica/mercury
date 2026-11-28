@@ -374,6 +374,7 @@ static void cb_notify_connected(const char *remote_call, const char *local_call,
 static uint64_t g_pending_ms;
 
 static void abort_hold_release(uint64_t now);
+static void abort_hold_to_linger(uint64_t now);
 static void linger_hold_drop(void);
 
 static void cb_notify_pending(const char *remote_call, const char *local_call)
@@ -462,8 +463,13 @@ static void cb_notify_disconnected(bool to_no_client)
         /* The ABORT hold's CANCELPENDING goes here, as the session ends, not
          * after the pass: fsm_disconnecting's RX_CALL ends the session and
          * answers the CALL in one dispatch, and that CALL's PENDING must
-         * come after it (abort_hold). */
-        abort_hold_release(time_now_ms());
+         * come after it (abort_hold).  A session ending into a linger keeps
+         * the host held instead: the linger's hold takes it over, with no
+         * CANCELPENDING and PENDING back to back (linger_hold). */
+        if (arq_fsm_lingers_next(&g_sess))
+            abort_hold_to_linger(time_now_ms());
+        else
+            abort_hold_release(time_now_ms());
     }
     else
     {
@@ -1116,24 +1122,33 @@ static uint64_t g_abort_hold_ms;   /* the hold's first PENDING; 0: none (g_sess_
 static uint64_t g_abort_hold_last; /* its last PENDING */
 static bool     g_abort_hold_done; /* this teardown has had its hold */
 
-/* While a session's end lingers (arq_fsm.c, end_unanswered: our DISCONNECT
- * went unanswered, and LISTENING keeps the seed ARQ_LINGER_MS for the peer's
- * polls), PENDING holds a scanning host on the channel, as abort_hold does
- * until the DISCONNECT is out, and CANCELPENDING lets it go when the linger
- * ends.  Without it the linger listened on a channel the host had left: on
- * air (K7EK, callee, ABORT 2026-11-27 02:44:57Z) BPQ32 hopped 2.5 s after
- * the session ended, its LISTEN OFF ended the linger, and KG9NI, which had
- * missed the DISCONNECT, polled for 4 min; K7EK heard two of its polls, on
- * visits to the channel.  The cost is the host's scan for at most
- * ARQ_LINGER_MS, after a session whose end the peer did not hear.  On the
- * event loop under g_sess_lock, as abort_hold. */
+/* While a callee's session end lingers (arq_fsm.c, ARQ_TD_LINGER: our
+ * DISCONNECT went unanswered, and LISTENING keeps the seed ARQ_LINGER_MS for
+ * the caller's polls), PENDING holds a scanning host on the channel, as
+ * abort_hold does until the DISCONNECT is out, and CANCELPENDING lets it go
+ * when the linger ends.  Without it the linger listened on a channel the host
+ * had left: on air (K7EK, callee, ABORT 2026-11-27 02:44:57Z) BPQ32 hopped
+ * 2.5 s after the session ended, its LISTEN OFF ended the linger, and KG9NI,
+ * which had missed the DISCONNECT, polled for 4 min; K7EK heard two of its
+ * polls, on visits to the channel.  The cost is the host's scan for at most
+ * ARQ_LINGER_MS, after a session whose end the caller did not hear.  After
+ * an ABORT the hold carries on from the ABORT's (abort_hold_to_linger).  A
+ * DISCONNECT of ours still on the air keeps the linger, and so the hold, on
+ * (arq_fsm.c, TIMER_RETRY).  On the event loop under g_sess_lock, as
+ * abort_hold. */
 static uint64_t g_linger_hold_ms;   /* the hold's first PENDING; 0: none */
 static uint64_t g_linger_hold_last; /* its last PENDING */
+static uint64_t g_arrival_ms;       /* arrival_hold's, below */
+static _Atomic uint64_t g_call_seen_ms;
+#define ARQ_ARRIVAL_STALE_MS 750
 
-static bool linger_hold_owed(uint64_t now)
+/* Owed through the linger, and from where an ABORT's hold handed over to it
+ * (abort_hold_to_linger) to the linger's start: the callee's DISCONNECT is
+ * out, unanswered so far. */
+static bool linger_hold_owed(void)
 {
-    return g_sess.linger_until_ms && now < g_sess.linger_until_ms &&
-           g_sess.conn_state == ARQ_CONN_LISTENING;
+    return (g_sess.conn_state == ARQ_CONN_LISTENING && g_sess.teardown == ARQ_TD_LINGER) ||
+           (g_linger_hold_ms && arq_fsm_lingers_next(&g_sess));
 }
 
 /* The hold is over because a call's PENDING takes its place. */
@@ -1141,21 +1156,31 @@ static void linger_hold_drop(void) { g_linger_hold_ms = 0; }
 
 static void linger_hold(uint64_t now)
 {
-    if (!linger_hold_owed(now))
+    if (!linger_hold_owed())
     {
         if (!g_linger_hold_ms)
             return;
-        arq_tnc_send_cancelpending();
-        HLOGI(LOG_COMP, "The linger is over: the scanner released (%llu s held)",
-              (unsigned long long)((now - g_linger_hold_ms) / 1000));
+        /* A frame arriving -- a CALL, maybe -- holds the host on its own
+         * (arrival_hold, after this in the pass): a CANCELPENDING now would
+         * release a scanner in the middle of it. */
+        uint64_t seen = atomic_load(&g_call_seen_ms);
+        if (g_arrival_ms || (seen && now - seen < ARQ_ARRIVAL_STALE_MS))
+            HLOGI(LOG_COMP, "The linger is over: the scanner stays held for the frame arriving (%llu s held)",
+                  (unsigned long long)((now - g_linger_hold_ms) / 1000));
+        else
+        {
+            arq_tnc_send_cancelpending();
+            HLOGI(LOG_COMP, "The linger is over: the scanner released (%llu s held)",
+                  (unsigned long long)((now - g_linger_hold_ms) / 1000));
+        }
         g_linger_hold_ms = 0;
         return;
     }
     if (!g_linger_hold_ms)
     {
-        /* In the pass that ended the session, after its notice (and the
-         * ABORT hold's CANCELPENDING, cb_notify_disconnected): a DISCONNECTED
-         * clears a pending connect at the host, so this PENDING comes last. */
+        /* In the pass that ended the session, after its notice: a
+         * DISCONNECTED clears a pending connect at the host, so this PENDING
+         * comes last. */
         g_linger_hold_ms = now;
         HLOGI(LOG_COMP, "Holding a scanning host while %s may still poll (PENDING)", g_sess.remote_call);
     }
@@ -1185,6 +1210,19 @@ static void abort_hold_release(uint64_t now)
     g_abort_hold_ms = 0;
 }
 
+/* The ABORTed session ends into a linger: its hold is the linger's now,
+ * the PENDING it last said still running. */
+static void abort_hold_to_linger(uint64_t now)
+{
+    if (!g_abort_hold_ms)
+        return;
+    HLOGI(LOG_COMP, "ABORT: the scanner stays held for the linger (%llu s so far)",
+          (unsigned long long)((now - g_abort_hold_ms) / 1000));
+    g_linger_hold_ms   = g_abort_hold_ms;
+    g_linger_hold_last = g_abort_hold_last;
+    g_abort_hold_ms    = 0;
+}
+
 static void abort_hold(uint64_t now)
 {
     pthread_mutex_lock(&g_conn_lock);
@@ -1201,7 +1239,12 @@ static void abort_hold(uint64_t now)
     }
     if (!owed)
     {
-        abort_hold_release(now);
+        /* The callee's DISCONNECT is out: a session that ends into a linger
+         * keeps the host held from here (linger_hold). */
+        if (arq_fsm_lingers_next(&g_sess))
+            abort_hold_to_linger(now);
+        else
+            abort_hold_release(now);
         if (!told || g_sess.conn_state != ARQ_CONN_DISCONNECTING)
             g_abort_hold_done = false;   /* a new teardown may hold again */
         return;
@@ -1254,9 +1297,9 @@ static void abort_hold(uint64_t now)
  * the grace together (2.75 s) reads as a lock gone, and the host is released
  * while the CALL may still be on the air -- as such a stall loses that CALL's
  * audio anyway. */
-#define ARQ_ARRIVAL_STALE_MS 750
-static _Atomic uint64_t g_call_seen_ms;     /* the last time a CALL decoder was locked; 0: never */
-static uint64_t        g_arrival_ms;       /* the hold's first PENDING; 0: none (g_sess_lock) */
+/* ARQ_ARRIVAL_STALE_MS, g_call_seen_ms (the last time a CALL decoder was
+ * locked; 0: never) and g_arrival_ms (the hold's first PENDING; 0: none,
+ * g_sess_lock) are defined above, for linger_hold. */
 static uint64_t        g_arrival_last_ms;  /* its last PENDING */
 static uint64_t        g_arrival_gone_ms;  /* when the lock was first seen gone; 0: it is there */
 static bool            g_arrival_noise;    /* the lock outlasted any frame: not held again until gone */

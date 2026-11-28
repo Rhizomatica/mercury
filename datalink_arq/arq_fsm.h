@@ -74,6 +74,12 @@ typedef enum
                           * its one DISCONNECT, on the control mode, is due */
     ARQ_TD_LOST_SENT,    /* DISCONNECTING: ...and is on the air: ARQ_TD_SENT
                           * for every rule that asks whether it is out     */
+    ARQ_TD_LINGER,       /* LISTENING, a callee whose DISCONNECT went
+                          * unanswered (end_unanswered): the session's seed
+                          * is kept ARQ_LINGER_MS from state_enter_ms, and
+                          * a poll of the caller's is answered with the
+                          * DISCONNECT again in its response slot, at most
+                          * tx_retries_left more times                     */
 } arq_teardown_t;
 
 /* ======================================================================
@@ -220,15 +226,6 @@ typedef struct
     uint64_t nav_busy_until_ms;     /* a NAV header heard: the peer's keydown runs until then */
     uint8_t  defer_count;              /* consecutive busy-channel deferrals
                                         * of our DISCONNECT, or our CALL    */
-    /* A session we ended with a DISCONNECT the peer never answered: its
-     * seed is kept in LISTENING until this, so a poll of the peer's still
-     * decodes, and is answered with our DISCONNECT (linger_*, arq_fsm.c).
-     * 0: no linger. */
-    uint64_t linger_until_ms;
-    uint8_t  linger_replies;           /* DISCONNECTs keyed in this linger    */
-    bool     linger_arm;               /* entering LISTENING keeps the seed   */
-    bool     linger_keyed;             /* our reply is on the air: its end
-                                        * releases the host (CANCELPENDING)  */
     bool     tx_active;                /* we are keyed (TX_STARTED seen, no
                                         * TX_COMPLETE yet)                   */
     uint64_t last_tx_end_ms;           /* when our last transmission ended  */
@@ -487,6 +484,9 @@ int arq_fsm_timeout_ms(const arq_session_t *sess, uint64_t now);
 int arq_call_carrier(const arq_session_t *sess);
 /** Whether a pattern can arrive now (the modem's detector runs only then). */
 bool arq_fsm_expect_pattern(const arq_session_t *sess, uint64_t now);
+/* The session ending now (DISCONNECTING) ends into a linger (ARQ_TD_LINGER):
+ * for arq.c, whose ABORT hold then carries on as the linger's. */
+bool arq_fsm_lingers_next(const arq_session_t *sess);
 /** Why the channel is busy now (a CAR_KEYED_* sign), 0 when clear: the
  *  listen-before-talk test the FSM keys by. */
 int arq_fsm_channel_keyed(const arq_session_t *sess);
