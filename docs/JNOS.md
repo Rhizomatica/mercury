@@ -169,6 +169,32 @@ the bandwidth (`BW2300` with `vara bw vara 2300`, `BW500` without it),
 `COMPRESSION ON` and `LISTEN ON`. Mercury answers with a `REGISTERED` for each
 callsign.
 
+### Connection timeout (`vara timeout connection`)
+
+JNOS gives up on an outgoing connection after `vara timeout connection`
+seconds. `vara timeout` takes `connection`, `startup`, `transmit` or `session`.
+The default for the connection timeout is 60 seconds.
+
+Since 1.9.25 Mercury does not give up after the wide MFSK attempt. It goes on
+to the 500 Hz MFSK fallback. With the 60 second default, JNOS cuts the call
+barely after the wide MFSK attempt ends, so the fallback never gets a chance.
+The value is a trade-off, and the same applies to any client software with a
+connect timeout:
+
+| `vara timeout connection` | What fits in the window |
+|---|---|
+| 60 (default) | Too short: cut off just after the wide MFSK attempt |
+| 80 | Two OFDM attempts and the wide MFSK attempt, with time for its response. Used on the 1.9.26 bench; the narrow MFSK fallback is not reached |
+| 180 | Everything, including the 500 Hz MFSK fallback |
+
+```
+vara timeout connection 80
+```
+
+80 is a good setting if no station you work uses the narrow mode, which is
+the usual case. Raise it to 180 only if you want the 500 Hz fallback to run.
+(Reported by the JNOS maintainer, who found the parameter.)
+
 ### Linux telnetd for `tncall`
 
 ```
