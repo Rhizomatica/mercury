@@ -3987,12 +3987,30 @@ uint32_t car_unsensed_round_ms(const car_t *c)
  * Not covered: a poll held off the air by listen-before-talk, or kept back
  * by the continuation slots of a floor poll that asked for more than one
  * frame, may start later than one exchange after S listens at the floor.
- * Such a session ends at this mark, not earlier than before #623. */
+ * Such a session ends at this mark, not earlier than before #623.
+ *
+ * S, the same race from my side: M's silence counts from the last frame of
+ * mine it heard, at most the decode of my last keydown (s_tx_end), so M's
+ * control is on the floor by s_tx_end + D_MFSK_MS + SILENT_MS + one exchange,
+ * and I listen there by heard_ms + S_FALLBACK_MS.  M's first floor poll after
+ * both is keyed within one exchange and over one poll (and my decode) later.
+ * My last keydown can come well after the last frame I heard -- an answer
+ * slot, a poll of mine M missed -- and 240 s from the frame I heard ended
+ * the session 1.2-7.4 s into that poll (sim, BW500, fade:-5, seeds 2211,
+ * 2473, 2763: M polled the floor at 519.7 s, S gave up at 520.9 s).  The
+ * same not-covered cases as M's. */
 uint64_t car_recover_by_ms(const car_t *c)
 {
-    if (!c || !c->master || !c->io.pattern || !(c->ctl_deaf && c->peer_ctl_deaf)) return 0;
+    if (!c || !c->io.pattern) return 0;
     uint64_t poll = s_ctl_for(c, true);                  /* a control frame at the floor */
     uint64_t exchange = poll + TG_MS + D_MFSK_MS + poll + 2 * TURN_G_MS + IDLE_POLL_MIN_MS;
+    if (!c->master) {
+        if (!c->s_tx_end) return 0;
+        uint64_t moved_by = c->s_tx_end + D_MFSK_MS + SILENT_MS + exchange;   /* M's control */
+        uint64_t floor_by = c->heard_ms + S_FALLBACK_MS;                       /* my decoder */
+        return (moved_by > floor_by ? moved_by : floor_by) + exchange + poll + D_MFSK_MS;
+    }
+    if (!(c->ctl_deaf && c->peer_ctl_deaf)) return 0;
     uint64_t moved_by = c->heard_ms + SILENT_MS + exchange;   /* either branch of the rule */
     return moved_by + D_MFSK_MS + S_FALLBACK_MS + exchange + poll;
 }

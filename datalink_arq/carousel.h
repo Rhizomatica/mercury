@@ -486,7 +486,10 @@ uint32_t car_unsensed_round_ms(const car_t *c);
 /* The caller, with its control on the floor: the time by which a floor poll
  * of mine has had a chance to reach a callee that heard my last frame before
  * my silence moved it there, and falls back to the floor only after its own
- * silence (#623).  0 when my control is not on the floor. */
+ * silence (#623).  0 when my control is not on the floor.
+ * The callee: the time by which the caller's silence has moved its control
+ * to the floor, counted from my last keydown, and a floor poll of its has
+ * had a chance to reach me listening there.  0 before I have keyed. */
 uint64_t car_recover_by_ms(const car_t *c);
 /* The caller has heard the callee say its application has hung up (M_END),
  * whether or not everything of the callee's has arrived since. */

@@ -834,7 +834,10 @@ static void disconnect_answered(arq_session_t *sess)
  * the last thing heard, or on the caller with its control on the floor, not
  * before car_recover_by_ms (#623: the callee may listen at the floor only
  * S_FALLBACK_MS after my last frame before my silence moved my control
- * there, and my next floor poll has to have reached it) -- and then, if the
+ * there, and my next floor poll has to have reached it), and on the callee
+ * not before its own car_recover_by_ms (the caller's silence counts from my
+ * last keydown, which may end a 27 s MFSK keydown after the last frame I
+ * heard, and its floor poll has to have reached me) -- and then, if the
  * callee's answer to a keydown of mine already on the air by that mark is
  * still due, once that answer's slot is over.
  * At the floor an answer is a 27 s keydown, and the 240 s fell inside it: on

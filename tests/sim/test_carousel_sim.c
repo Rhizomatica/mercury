@@ -1355,6 +1355,28 @@ void test_car_watchdog_waits_for_the_callee_at_the_floor(void)
     }
 }
 
+/* The same race from the callee's side (#623 follow-up): its watchdog counts
+ * from the last frame it decoded, the caller's silence from the callee's
+ * answer to it -- at BW500 an MFSK keydown of 27 s more -- and the callee
+ * ended the session 1.2-7.4 s into the caller's first floor poll.  BW500,
+ * fade:-5, the shorter B2F-shaped script: 3 of 3000 sessions so (18 with the
+ * longer one), none with car_recover_by_ms's callee bound. */
+void test_car_callee_watchdog_waits_for_the_floor_poll(void)
+{
+    static const uint64_t SEED[] = { 2211, 2473, 2763 };
+    int bw = arq_conn.bw;
+    arq_conn.bw = ARQ_BANDWIDTH_NARROW_HZ;         /* both ends' own (arq_get_bw) */
+    arq_test_session_bw_hz = ARQ_BANDWIDTH_NARROW_HZ;
+    for (size_t r = 0; r < sizeof(SEED) / sizeof(SEED[0]); r++) {
+        char what[64];
+        snprintf(what, sizeof(what), "BW500 fade:-5 seed %llu", (unsigned long long)SEED[r]);
+        bool ok = script_completes(SEED[r], 1, "B90/A85/B5/A300/B3/A3");
+        if (!ok) arq_conn.bw = bw;
+        TEST_ASSERT_TRUE_MESSAGE(ok, what);
+    }
+    arq_conn.bw = bw;
+}
+
 /* On air, 2026-11-16 18:32 (KG9NI calling K7EK, 1.9.24): K7EK sent its BBS's
  * last 3 bytes, KG9NI's BPQ32 hung up as they arrived, and KG9NI's one
  * DISCONNECT went unheard.  Its retry waited for K7EK's answer slot until
@@ -1447,6 +1469,7 @@ int main(void)
     RUN_TEST(test_car_idle_lossy_link_stays_connected);
     RUN_TEST(test_car_step_drop_watchdog_waits_for_the_floor_answer);
     RUN_TEST(test_car_watchdog_waits_for_the_callee_at_the_floor);
+    RUN_TEST(test_car_callee_watchdog_waits_for_the_floor_poll);
     RUN_TEST(test_car_disconnect_quiet_peer_one_try);
     RUN_TEST(test_car_disconnect_after_reply_is_prompt);
     RUN_TEST(test_car_winlink_tail_ends_cleanly);
