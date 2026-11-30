@@ -150,6 +150,8 @@ typedef struct {
 #define CAR_LOG_AFTER_ROUND 2u      /* keyed after a round of S's heard since my keydown
                                        before it: S is mid-stream (m_watch) */
 #define CAR_LOG_KEPT        4u      /* m_watch has kept its continuation slots (said once) */
+#define CAR_LOG_WATCHED     8u      /* m_watch freed its slots on silence alone: a guess
+                                       a round of S's in one of them proves wrong */
 
 typedef struct {
     car_io_t io;

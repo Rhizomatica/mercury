@@ -1956,7 +1956,15 @@ static uint64_t m_free_from(const car_t *c, uint64_t s, uint64_t len)
  * "a pattern"), and the slot.  And S re-anchors on every keydown of mine it
  * decodes, so once it answers one, it has abandoned the slots of every
  * keydown before it: those close too.  Unidentified (two candidates, or
- * none), only a slot that te can fall in alone is closed. */
+ * none), only a slot that te can fall in alone is closed.
+ * A keydown whose slots m_watch freed on silence alone (CAR_LOG_WATCHED) is
+ * still found by a frame that names it: S did answer it, I missed that, and
+ * it is continuing.  The slots up to this one are over, the ones after it
+ * open again -- S keys them while it hears nothing of mine.  Left freed, my
+ * next keydown went over the next one (on air, VE4KLM <- K7EK, 2026-11-28
+ * 23:16:27Z: VE4KLM decoded K7EK's slot-1 round of a poll whose slots it
+ * had freed, answered with a round K7EK missed, and keyed its "no answer"
+ * repeat 0.7 s before K7EK's slot 2; both were lost). */
 static void m_close_from(car_t *c, int j, int i)
 {
     c->mlog[j].done |= (uint8_t)(1u << i);
@@ -1969,12 +1977,23 @@ static void m_close_slot(car_t *c, uint64_t te, int mk, bool pat, int slot)
     if (slot >= 0) {
         for (int j = 0; j < c->nmlog; j++) {
             const car_mlog_t *l = &c->mlog[j];
-            if (slot > l->k || (l->done & (1u << slot))) continue;
+            if (slot > l->k || ((l->done & (1u << slot)) && !(l->flags & CAR_LOG_WATCHED))) continue;
             bool lpat = l->flags & CAR_LOG_PAT;
             if (pat ? !lpat : (lpat || l->mk != mk)) continue;
             if (mslot_lo(c, l, slot) <= te && te <= mslot_hi(c, l, slot) + ds) { hits++; hj = j; }
         }
-        if (hits == 1) { m_close_from(c, hj, slot); return; }
+        if (hits == 1) {
+            car_mlog_t *l = &c->mlog[hj];
+            if (l->flags & CAR_LOG_WATCHED) {
+                l->flags = (uint8_t)((l->flags & ~CAR_LOG_WATCHED) | CAR_LOG_KEPT);
+                l->done = (uint8_t)((1u << slot) - 1);
+                if (slot < l->k)
+                    car_trace(c, "rx: the peer's round in slot %d of a keydown whose slots I had freed -- "
+                              "its %d after it are kept", slot, l->k - slot);
+            }
+            m_close_from(c, hj, slot);
+            return;
+        }
     }
     int hi_ = -1;
     hits = 0;
@@ -2050,6 +2069,7 @@ static void m_watch(car_t *c, uint64_t now)
         } else if (c->last_carrier_ms < lo) {
             car_trace(c, "rx: nothing on the air in the peer's answer slot -- its %d continuation slots are free", l->k);
             l->done = 0xFF;
+            l->flags |= CAR_LOG_WATCHED;
             freed = true;
         }
     }
