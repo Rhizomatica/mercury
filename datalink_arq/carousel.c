@@ -3989,6 +3989,16 @@ uint32_t car_unsensed_round_ms(const car_t *c)
  * frame, may start later than one exchange after S listens at the floor.
  * Such a session ends at this mark, not earlier than before #623.
  *
+ * Before the move too: the bound is one, whether my control is on the floor
+ * yet or not.  Held back until it was, the mark stayed at 240 s whenever my
+ * silence had not moved my control by then, and with silence_fallback_s at
+ * ~230 or more it often had not: the move comes at the first keydown end at
+ * or after heard_ms + SILENT_MS, up to an exchange later, and the session
+ * ended with the floor never tried (sim, fade:-5, silence 230, seed 1173:
+ * the last frame heard at 225.46 s, my last keydown before the mark ended at
+ * 455.25 s, 0.2 s short of the rule, and the watchdog ended it at 472 s).
+ * specs/rungs/FloorSilence_Late.cfg; mutant Mut_fs_floorgate.
+ *
  * S, the same race from my side: M's silence counts from the last frame of
  * mine it heard, at most the decode of my last keydown (s_tx_end), so M's
  * control is on the floor by s_tx_end + D_MFSK_MS + SILENT_MS + one exchange,
@@ -4010,7 +4020,6 @@ uint64_t car_recover_by_ms(const car_t *c)
         uint64_t floor_by = c->heard_ms + S_FALLBACK_MS;                       /* my decoder */
         return (moved_by > floor_by ? moved_by : floor_by) + exchange + poll + D_MFSK_MS;
     }
-    if (!(c->ctl_deaf && c->peer_ctl_deaf)) return 0;
     uint64_t moved_by = c->heard_ms + SILENT_MS + exchange;   /* either branch of the rule */
     return moved_by + D_MFSK_MS + S_FALLBACK_MS + exchange + poll;
 }

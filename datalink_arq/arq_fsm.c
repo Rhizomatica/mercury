@@ -831,10 +831,11 @@ static void disconnect_answered(arq_session_t *sess)
 #define ARQ_CAR_PEER_QUIET_MS 120000
 
 /* When the lost-peer watchdog ends the session: ARQ_CAR_PEER_LOST_MS after
- * the last thing heard, or on the caller with its control on the floor, not
- * before car_recover_by_ms (#623: the callee may listen at the floor only
- * S_FALLBACK_MS after my last frame before my silence moved my control
- * there, and my next floor poll has to have reached it), and on the callee
+ * the last thing heard, or on the caller not before car_recover_by_ms (#623:
+ * my silence has to have moved my control to the floor, even past 240 s
+ * with a long silence_fallback_s; the callee may listen at the floor only
+ * S_FALLBACK_MS after my last frame before the move, and my next floor
+ * poll has to have reached it), and on the callee
  * not before its own car_recover_by_ms (the caller's silence counts from my
  * last keydown, which may end a 27 s MFSK keydown after the last frame I
  * heard, and its floor poll has to have reached me) -- and then, if the

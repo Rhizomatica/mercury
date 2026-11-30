@@ -37,11 +37,13 @@
 (* says so (car_on_frame), so its answer keeps M's control on the floor.  *)
 (*                                                                         *)
 (* M's lost-peer watchdog (car_lost_at), with LOST > 0: after LOST        *)
-(* exchanges with nothing of S's heard M ends the session -- or, once its *)
-(* control is on the floor, not before FM + FS + 2 (car_recover_by_ms,    *)
-(* #623): S may have decoded M's last keydown before the move and falls   *)
-(* back only FS exchanges after it, and M's next floor exchange is the    *)
-(* first S can hear.  LOST = 0: no watchdog (the checks before #623).     *)
+(* exchanges with nothing of S's heard M ends the session, and not before *)
+(* FM + FS + 2 (car_recover_by_ms, #623): S may have decoded M's last     *)
+(* keydown before the move and falls back only FS exchanges after it, and *)
+(* M's next floor exchange is the first S can hear.  The mark holds        *)
+(* before the move too: with FM >= LOST (silence_fallback_s past the      *)
+(* watchdog) the move comes only after LOST.  LOST = 0: no watchdog (the  *)
+(* checks before #623).                                                    *)
 (* A watchdog ends any session whose losses outlast it, so with LT > 0    *)
 (* the losses are LT in all, and only while the channel is up: the        *)
 (* asymmetry (S hears M, M misses S) that sets up the race, then a clean  *)
@@ -78,6 +80,8 @@ CONSTANTS N,      \* messages M sends
                   \*                control goes back to DATAC16
                   \*   "oldmark":   M's watchdog at LOST alone, as before #623
                   \*   "soldmark":  S's watchdog at SLOST alone, as before
+                  \*   "floorgate": M's mark past LOST only once its control is on the
+                  \*                floor, as #623 had it
 
 Floor == 0
 Fast  == 1
@@ -110,10 +114,12 @@ Spent(lost) == IF LT > 0 /\ lost THEN 1 ELSE 0
 Max(a, b) == IF a > b THEN a ELSE b
 Decodes(r) == up \/ r = Floor                        \* a keydown on rung r gets through
 SCtl == IF mCtl = "floor" THEN Floor ELSE Fast       \* S answers at the floor once M says so
-\* M's watchdog mark (car_lost_at): LOST, and with M's control moved to the
-\* floor no earlier than S's fallback after the move and one floor exchange
-\* more (car_recover_by_ms).
-Mark == IF mCtl = "floor" /\ Mutant # "oldmark" THEN Max(LOST, FM + FS + 2) ELSE LOST
+\* M's watchdog mark (car_lost_at): LOST, and no earlier than M's silence
+\* moving its control to the floor, S's fallback after the move and one
+\* floor exchange more (car_recover_by_ms), whether the move has come yet or
+\* not.
+Mark == IF Mutant = "oldmark" \/ (Mutant = "floorgate" /\ mCtl # "floor") THEN LOST
+        ELSE Max(LOST, FM + FS + 2)
 MaxMark == Max(LOST, FM + FS + 2)
 \* S's mark: SLOST, and no earlier than M's control on the floor, counted
 \* from S's last keydown, and one floor exchange with S listening there.

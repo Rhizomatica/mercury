@@ -32,7 +32,11 @@
 extern int arq_test_session_bw_hz;   /* arq_test_stubs.c: the negotiated BW */
 
 void setUp(void)    { }
-void tearDown(void) { arq_test_session_bw_hz = ARQ_BANDWIDTH_FULL_HZ; }
+void tearDown(void)
+{
+    arq_test_session_bw_hz = ARQ_BANDWIDTH_FULL_HZ;
+    atomic_store(&arq_silence_fallback_s, ARQ_SILENCE_FALLBACK_S_DEFAULT);
+}
 
 static sim_t *make_sim(uint64_t seed, double per)
 {
@@ -1377,6 +1381,26 @@ void test_car_callee_watchdog_waits_for_the_floor_poll(void)
     arq_conn.bw = bw;
 }
 
+/* silence_fallback_s at 230: the caller's silence moves its control at the
+ * first keydown end at or after 230 s, which may be past its 240 s
+ * watchdog, and car_recover_by_ms counted only once the move had come.  The
+ * caller ended the session with the floor never tried: at 2300 Hz, the last
+ * frame heard at 225.46 s, the last keydown before the mark ended 0.2 s
+ * short of the rule (seed 1173); at BW500 seed 2473.  14 of 3000 sessions
+ * over the cells measured, none with the bound held before the move. */
+void test_car_watchdog_waits_for_a_late_silence(void)
+{
+    int bw = arq_conn.bw;
+    atomic_store(&arq_silence_fallback_s, 230);
+    TEST_ASSERT_TRUE_MESSAGE(script_completes(1173, 1, "B90/A120/B6/A600/B45/A5/B400/A3/B3"),
+                             "silence 230 fade:-5 seed 1173");
+    arq_conn.bw = ARQ_BANDWIDTH_NARROW_HZ;
+    arq_test_session_bw_hz = ARQ_BANDWIDTH_NARROW_HZ;
+    bool ok = script_completes(2473, 1, "B90/A85/B5/A300/B3/A3");
+    arq_conn.bw = bw;
+    TEST_ASSERT_TRUE_MESSAGE(ok, "silence 230 BW500 fade:-5 seed 2473");
+}
+
 /* On air, 2026-11-16 18:32 (KG9NI calling K7EK, 1.9.24): K7EK sent its BBS's
  * last 3 bytes, KG9NI's BPQ32 hung up as they arrived, and KG9NI's one
  * DISCONNECT went unheard.  Its retry waited for K7EK's answer slot until
@@ -1470,6 +1494,7 @@ int main(void)
     RUN_TEST(test_car_step_drop_watchdog_waits_for_the_floor_answer);
     RUN_TEST(test_car_watchdog_waits_for_the_callee_at_the_floor);
     RUN_TEST(test_car_callee_watchdog_waits_for_the_floor_poll);
+    RUN_TEST(test_car_watchdog_waits_for_a_late_silence);
     RUN_TEST(test_car_disconnect_quiet_peer_one_try);
     RUN_TEST(test_car_disconnect_after_reply_is_prompt);
     RUN_TEST(test_car_winlink_tail_ends_cleanly);
