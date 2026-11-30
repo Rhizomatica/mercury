@@ -222,7 +222,9 @@ extern _Atomic int arq_retry_stagger_ms;
  * (the carousel's SILENT_MS), in seconds.  The receiver's own wait for the
  * floor (S_FALLBACK_MS) is 60 % of it.  Default 150 (so 90), range 110..600.
  * Shorter reacts faster to QRM but moved multipath links to a floor they did
- * not need in the sim (#442); see carousel.c.
+ * not need in the sim (#442); see carousel.c.  Longer also holds both
+ * ends' lost-peer watchdogs longer (car_recover_by_ms, #623): past ~230 the
+ * silence would otherwise come after the 240 s watchdog.
  *
  * The minimum keeps each timer at least one exchange long, which is what
  * specs/rungs/FloorSilence.tla counts them in (specs/rungs/README.md): the
@@ -318,6 +320,18 @@ void arq_protocol_session_calls(bool we_called, const char *remote_call,
  * deferral step: a decode at the allowance's very end otherwise ties with the
  * CALL (specs/connect/ConnectCarrier.tla, DW). */
 #define ARQ_CALL_DECODE_WAIT_MS       (4500 + ARQ_CHANNEL_DEFER_MS)
+/* After a session we ended with a DISCONNECT the peer never answered
+ * (ABORT's one, or retries spent): how long LISTENING keeps its seed, so
+ * that a poll of the peer's -- it never heard us hang up -- still decodes
+ * and is answered with the DISCONNECT again, at most LINGER_REPLIES times.
+ * The peer polls every 11-15 s above the floor, so 60 s is four or five of
+ * them.  On air (K7EK, callee, N3JXB caller, 2026-11-26 19:30:41Z): the
+ * host's ABORT came 0.3 s before the end of K7EK's DISCONNECT, N3JXB never
+ * decoded it, and polled for 70 s until its operator pressed Stop; K7EK's
+ * decoders locked on three of those polls in 30 s and could not read them
+ * (the seed was gone). */
+#define ARQ_LINGER_MS                 60000
+#define ARQ_LINGER_REPLIES            2
 /* Before a DISCONNECT: how long past the longer reply guard to leave for a
  * frame our last transmission invited to start and be heard, before keying
  * over the gap. */

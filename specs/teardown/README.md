@@ -334,6 +334,43 @@ its CALL reaches the callee while that one still owes its reply
 channel.  In the sim the CALL also keyed over the reply: both keyed for
 640 ms, and connected after 24.0 s against 13.8 s.
 
+## The callee's linger (`LINGER`, #679)
+
+A callee whose DISCONNECT went unanswered does not go idle at once
+(`arq_fsm.c`, `end_unanswered`, `ARQ_TD_LINGER`).  The caller may simply have
+missed the DISCONNECT, and then polls on in a session the callee has left,
+its polls seeded so that nothing without the seed can read them.  On air
+(K7EK, callee, 2026-11-26 and 27) such callers polled for 70 s and 4 min.
+So the callee keeps the seed 60 s and answers each poll of the session it
+hears, at most twice, with its DISCONNECT again, in that poll's response
+slot (`specs/turns`, `LINGER`).  Only the callee: a caller that ended has
+nobody to poll it.  Not after the watchdog's or a quiet caller's teardown
+(`arq_td_lost`): 120-240 s of silence before it.
+
+In the model: S's state `"linger"`, entered instead of `"idle"` where S's
+one DISCONNECT ends it (`SSlotDisc` and `SAbortKey` after an ABORT, the
+ABORT of a teardown whose DISCONNECT is out, `SGiveUp`), unless the
+watchdog or a quiet caller ended it (`sab = "lost"`).  Its host has had its
+`DISCONNECTED` (`Ends`), `gen` and `sid` stay the session's.  A poll of that
+session is answered with a DISCONNECT; the caller's ACK pattern of the
+session or its DISCONNECT ends the linger, and so does its timer
+(`LingerEnd`, fair).  A CALL is taken as when idle.  `Coming`: a lingering
+callee answers the polls of a caller still connected.  The ABORT hold
+carries on through the linger (`HoldOwed`), as arq.c hands it over
+(`abort_hold_to_linger`), with no `CANCELPENDING` between.  New property
+`NoRevive`: no end is ever back in a session it has left.
+
+The worry in review was resurrection: a linger reopening the session on the
+caller's frame.  `Mut_lingerconnect.cfg` has a linger that does (takes the
+session back up on a poll, as the ACCEPT fallback connects on its first
+frame).  It violates `NoRevive` in 8 states: the callee keys its ABORT's
+DISCONNECT and lingers, the caller polls before that DISCONNECT reaches it,
+and the lingering callee, hearing the poll, is back in the session its host
+was told had ended.
+
+With `LINGER = FALSE` the model is the one above: `sab` then takes the
+same two values as before (`LostSab`).
+
 Results:
 
 - `SessionTeardown.cfg`: the code's rules, lossless, 2 sessions, 2 caller
@@ -368,12 +405,29 @@ Results:
   only the hold's invariants: no error through 18.1 M distinct
   states at depth 28, 3.3 M still queued (7 workers, stopped after
   15 min); the mutant fails at depth 7.
+- `SessionTeardown_linger.cfg`: `SessionTeardown_abort.cfg` with the
+  callee's linger, and `NoRevive`.  No error,
+  11 842 186 distinct states, depth 48 (7 workers, 59 min).
+- `SessionTeardown_linger_lossy.cfg`: the same with any frame lost.
+  Not exhausted: no error through 6.30 M distinct states at depth 21
+  (7 workers, stopped after 30 min), 1.9 M still queued.
+- With `LINGER = FALSE`: `SessionTeardown.cfg` gives the same
+  669 778 distinct states as before, no error.
+- `Mut_lingerconnect.cfg`: lossless, the lingering callee takes its session
+  back up on a poll.  Violates `NoRevive` (8 states, above).
 - `Mut_abortnow.cfg`: lossless, the caller's ABORT with its DISCONNECT out
   ends it at once.  It violates `Clean`: its next CALL is dropped by a
   callee still replying.
 - `Mut_abortsilent.cfg`: lossless, the callee's ABORT ends it without
   keying its DISCONNECT.  It violates `Clean`: the caller is left to its
   watchdog (#218).
+- An ABORT while our DISCONNECT is on the air (#665): the model's keydowns are
+  atomic, so its ABORT has always let that keydown finish ("M sends one
+  DISCONNECT ... also when one is already out"), and the code, which cut it
+  since #592, drifted from it; #665 brings the code back.  A second ABORT
+  within 30 s cuts it at once (the operator's stop button): to the model that
+  is one lost keydown, which the lossy configurations cover -- the peer then
+  ends on its own silence, not on the frame.
 - `Mut_ignorepattern.cfg`: the end waiting for the answer to its
   DISCONNECT does not take the pattern.  It violates `Clean`: it retries
   and times out.
