@@ -70,6 +70,7 @@ const char *arq_event_name(arq_event_id_t ev)
         [ARQ_EV_RX_CAROUSEL]        = "RX_CAROUSEL",
         [ARQ_EV_TIMER_CAROUSEL]     = "TIMER_CAROUSEL",
         [ARQ_EV_RX_PATTERN]         = "RX_PATTERN",
+        [ARQ_EV_RX_ACCEPT_OLD]      = "RX_ACCEPT_OLD",
     };
     if ((unsigned)ev < ARQ_EV__COUNT) return names[ev];
     return "UNKNOWN";
@@ -1900,6 +1901,24 @@ static void fsm_calling(arq_session_t *sess, const arq_event_t *ev)
             arq_timing_record_connect(g_timing, sess->call_rx_mode > 0 ? sess->call_rx_mode : sess->control_mode);
         car_set_seed(sess, car_seed(sess, true));
         car_start(sess, true, time_now_ms());
+        break;
+
+    case ARQ_EV_RX_ACCEPT_OLD:
+        /* The station we called answered, from a protocol minor we do not
+         * connect to (arq.c, ARQ_CONNECT_MINOR_MIN): no CALL of ours will
+         * ever connect to it.  Calling on, every CALL kept it answering, and
+         * a scanning gateway answering holds its scanner on the channel: on
+         * air, KG9NI (minor 3) -> K7EK (1.9.26, minor 2), 2026-11-29, three
+         * calls of 300 s, 18 ACCEPTs decoded and ignored, K7EK held 427, 304
+         * and 246 s.  Ours by the same checks as a connecting ACCEPT. */
+        if (ev->session_id != sess->session_id ||
+            ev->car_called_crc != arq_protocol_callsign_crc16(sess->remote_call))
+            break;
+        HLOGI(LOG_COMP, "CALL: %s answered on a protocol minor this build does not connect to "
+              "-- giving up, not calling on", sess->remote_call);
+        sess->tx_retries_left = 0;
+        notify_session_ended(sess);
+        enter_idle_after_call(sess);
         break;
 
     case ARQ_EV_TX_COMPLETE:

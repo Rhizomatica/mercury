@@ -255,8 +255,11 @@ frame on MFSK.
   where DATAC4 was, and added the short control frame (PSKC), which a minor-2
   station cannot decode.  A station of minor 3 ignores minors 0-2 and logs
   them ("from Mercury 1.9.25 or older"); 1.9.25 takes minor 2 and up, so it
-  answers a minor-3 CALL and the caller ignores that ACCEPT, as above.  3 is
-  the last value the two bits hold.
+  answers a minor-3 CALL.  The caller does not take that ACCEPT: it ends
+  the call on it (`RX_ACCEPT_OLD`), as out of CALLs, instead of calling on
+  and keeping the old callee answering (a scanning gateway answering holds
+  its scanner: KG9NI -> K7EK, 2026-11-29, K7EK held 4 to 7 min a call).
+  specs/connect `HearOldAccept`.  3 is the last value the two bits hold.
 - 1.9.x carried a 2-bit protocol version in type CALL's extension: 1 was
   1.9.18 (MFSK at 1531-2500 Hz), 2 was 1.9.19 (MFSK centred on 1500 Hz), 3
   gave a BW500 session its own floor; 3 was the last value it held.

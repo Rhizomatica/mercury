@@ -981,6 +981,58 @@ void test_accept_transitions_to_connected(void)
     TEST_ASSERT_TRUE(fake_notify_connected_fake.arg2_val);    /* we called */
 }
 
+/* The station called answers from a protocol minor we do not connect to
+ * (arq.c: RX_ACCEPT_OLD): the call ends at once, the host told, and no more
+ * CALLs go -- each kept an old gateway answering and its scanner held (on
+ * air, KG9NI -> K7EK 2026-11-29: 18 ACCEPTs ignored over three calls). */
+void test_old_minor_accept_ends_the_call(void)
+{
+    arq_event_t ev = make_event(ARQ_EV_APP_LISTEN);
+    arq_fsm_dispatch(&sess, &ev);
+    ev = make_event(ARQ_EV_APP_CONNECT);
+    strncpy(ev.remote_call, "DST1", CALLSIGN_MAX_SIZE);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_CALLING, sess.conn_state);
+
+    ev = make_event(ARQ_EV_RX_ACCEPT_OLD);
+    ev.session_id = sess.session_id;
+    ev.car_called_crc = arq_protocol_callsign_crc16("DST1");
+    arq_fsm_dispatch(&sess, &ev);
+
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_LISTENING, sess.conn_state);
+    TEST_ASSERT_EQUAL_INT(1, fake_notify_disconnected_fake.call_count);
+    TEST_ASSERT_EQUAL_INT(0, fake_notify_connected_fake.call_count);
+    unsigned sent = fake_send_tx_frame_fake.call_count;
+    mock_set_uptime_ms(time_now_ms() + 60000);           /* no CALL comes due */
+    ev = make_event(ARQ_EV_TIMER_RETRY);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_UINT(sent, fake_send_tx_frame_fake.call_count);
+}
+
+/* ...but only one that answers this call: another session's, or one from a
+ * station we did not call, changes nothing. */
+void test_old_minor_accept_of_another_call_is_ignored(void)
+{
+    arq_event_t ev = make_event(ARQ_EV_APP_LISTEN);
+    arq_fsm_dispatch(&sess, &ev);
+    ev = make_event(ARQ_EV_APP_CONNECT);
+    strncpy(ev.remote_call, "DST1", CALLSIGN_MAX_SIZE);
+    arq_fsm_dispatch(&sess, &ev);
+
+    ev = make_event(ARQ_EV_RX_ACCEPT_OLD);
+    ev.session_id = (uint8_t)(sess.session_id ^ 0x02);
+    ev.car_called_crc = arq_protocol_callsign_crc16("DST1");
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_CALLING, sess.conn_state);
+
+    ev = make_event(ARQ_EV_RX_ACCEPT_OLD);
+    ev.session_id = sess.session_id;
+    ev.car_called_crc = arq_protocol_callsign_crc16("OTHER1");
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_CALLING, sess.conn_state);
+    TEST_ASSERT_EQUAL_INT(0, fake_notify_disconnected_fake.call_count);
+}
+
 /* A stale ACCEPT (the host gave up the call while the callee's ACCEPT was on
  * the air) is answered with a DISCONNECT one reply guard later, like every
  * other answer, not keyed over the callee's PTT-OFF.  On air (VE4KLM -> K7EK,
@@ -3706,6 +3758,8 @@ int main(void)
     RUN_TEST(test_incoming_call_transitions_to_accepting);
     RUN_TEST(test_incoming_call_records_dialed_secondary);
     RUN_TEST(test_accept_transitions_to_connected);
+    RUN_TEST(test_old_minor_accept_ends_the_call);
+    RUN_TEST(test_old_minor_accept_of_another_call_is_ignored);
     RUN_TEST(test_connect_behind_incoming_call_connects_as_caller);
     RUN_TEST(test_connect_clears_the_dialed_callsign);
     RUN_TEST(test_peer_states_are_connected_and_disconnecting);

@@ -81,8 +81,11 @@ Properties:
   2 and added the short control frame.  Each station takes a CALL or ACCEPT only from its lowest minor up
   (`CMin`, `EMin`: `ARQ_CONNECT_MINOR_MIN`,
   `arq_protocol_connect_compatible`); 1.9.20-1.9.24 read any minor (0) and
-  1.9.25 any from 2, so an older station still answers a newer CALL, and
-  the newer caller ignores that ACCEPT.
+  1.9.25 any from 2, so an older station still answers a newer CALL.  The
+  newer caller does not take that ACCEPT, and ends the call on it
+  (`HearOldAccept`, `RX_ACCEPT_OLD`): calling on, it kept the old callee
+  answering, and a scanning gateway's scanner held (KG9NI -> K7EK,
+  2026-11-29: 18 such ACCEPTs over three calls, K7EK held 4 to 7 min each).
 
 Results:
 
@@ -99,9 +102,11 @@ Results:
 - `ConnectHandshake_oldE.cfg` (a minor-3 caller, a 1.9.25 callee),
   `ConnectHandshake_old24.cfg` (a minor-3 caller, a 1.9.24 callee) and
   `ConnectHandshake_oldC.cfg` (a 1.9.25 caller, a minor-3 callee): no
-  error, `Settles` included, 6497, 6497 and 161 distinct states (5569 and
-  97 with two ids; 5105 and 65 before the stale CALL).  They never connect: the old callee answers and
-  the caller gives up, or the new callee never answers.
+  error, `Settles` included, 7649, 7649 and 161 distinct states (6497,
+  6497 and 161 before `HearOldAccept`; 5569 and 97 with two ids; 5105 and
+  65 before the stale CALL).  They never connect: the old callee answers
+  and the caller ends the call on that ACCEPT or gives up, or the new
+  callee never answers.
 - `Mut_mixed.cfg`: a minor-3 station takes any minor.  Violates
   `SameLadder`: the minor-3 caller connects on the 1.9.25 callee's ACCEPT.
 - `Mut_reanswer.cfg`: a repeated CALL gets a fresh answer to its offer (the
