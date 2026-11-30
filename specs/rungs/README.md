@@ -345,6 +345,55 @@ Which model covers the other 2.0 changes:
   `RungAgreement` allows for any rung, so agreement and delivery hold; the
   deafness itself is the `ctl_deaf` decision of `specs/ctldeaf`.
 
+### S's lost-peer watchdog (#623 follow-up)
+
+With `SLOST` > 0, S ends the session after `SLOST` exchanges with nothing of
+M's decoded, and not before M's control, moved by M's silence, has had a
+floor exchange with S listening there: `Max(FM + 1, FS) + 1` counted from
+S's last keydown (`car_recover_by_ms`, the callee's branch).  S's watchdog
+counts from the last frame it decoded, but M's silence counts from S's
+answer to it, which may end up to an exchange later (`sLate`: at BW500 a
+27 s MFSK keydown).  `SLOST = 0` is no watchdog on S, which is how every
+check above runs (696, 4831 and 4759 states, as before).
+
+    java -cp /opt/TLA+Toolbox/tla2tools.jar tlc2.TLC -workers 4 \
+        -metadir /tmp/tlc-floor -config FloorSilence_SLost.cfg FloorSilence.tla
+
+- `FloorSilence_SLost.cfg`: BW500 at the defaults in exchanges of ~64 s
+  (the floor exchange there): `FM` = 3 (150 s), `FS` = 2 (90 s), `LOST` =
+  `SLOST` = 4 (240 s), `L` = `LT` = 3, both watchdogs on.  `Delivered` and
+  `FloorHolds` hold: no error, 2197 distinct states.
+- `Mut_fs_soldmark.cfg`: S's mark at `SLOST` alone, as before.  Violates
+  `Delivered` (2197 states).  The trace is the sim's: S decodes M's message
+  and its answer ends late, the channel goes down, S falls back to the
+  floor, M's silence moves its control there, and S's watchdog ends the
+  session as M's first floor exchange comes.
+- Checked for `FM` in 1..6, `FS` in 1..4, `SLOST` in `FM + 1` ..
+  `Max(FM + 1, FS) + 2`, `LOST` = `SLOST`, `L` = `LT` = `FM`, `N` = 2 (76
+  runs).  The code's mark holds in all 76.  The old mark violates
+  `Delivered` in 34 of them: exactly those with `SLOST` <= `Max(FM, FS) + 1`.
+  At the 2300 Hz defaults (`FM` = 5, `FS` = 3, `SLOST` = 7) the old mark
+  holds; at BW500 (`FM` = 3, `FS` = 2, `SLOST` = 4) it does not.  The sim
+  agrees in the main (3,000 seeds a cell, before -> now, failed sessions,
+  all with the callee ending): BW500 fade:-5 3 -> 0, 18 -> 0 and 28 -> 0
+  over three scripts; at 2300 Hz only the longest script failed, 3 -> 0,
+  a sub-exchange margin the model's whole exchanges do not see.
+- The code counts from S's last keydown (`s_tx_end`), which the model's
+  `sLate` stands for, so it needs no state of its own.
+- What it costs: the time a callee takes to leave a vanished caller, every
+  frame lost from a connected session, in seconds after the loss (sim,
+  `script_bench dead` watching the callee, 20 seeds):
+
+  | session | before | now |
+  |---|---:|---:|
+  | idle, 2300 Hz | 235 | 249 |
+  | data in flight, 2300 Hz | 234 | 248 |
+  | idle, BW500 | 235 | 316 |
+  | idle, `silence_fallback_s` 200 | 235 | 299 |
+  | idle, BW500, `silence_fallback_s` 230 | 235 | 396 |
+
+  The caller's own times are as in the table above.
+
 ## PollRung
 
 The other direction: on which rung the callee's rounds go when the caller
