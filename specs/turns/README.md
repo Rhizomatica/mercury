@@ -15,6 +15,18 @@ that the two stations never transmit together, under any loss.
 - `Mut_*.cfg`: one rule broken each (`nogrid`, `late`, `long`, `blind`,
   `reuse`).  Each must report `Invariant NoOverlap is violated`.
 
+**Counts to rerun (#670, 2026-11-30).**  The model now has #679's `mHead`
+and `lg` and #670's `hr`, `mW` and `mHc` together, and every count grows.
+Rerun on that model (8 workers): every mutant here still violates its
+invariant; `CarouselTurns_reopen.cfg` and `CarouselTurns_linger.cfg` pass
+(counts below).  Not rerun yet, their counts below from before:
+`CarouselTurns.cfg`, `_mfsk`, `_mfsk500`, `_one`, `_watch`, `_watchmiss`,
+`_linger_close` (stopped past 56 M distinct states, not exhausted, on an
+8-core 15 GB machine), `_linger_mfsk`, and `_close` at `H = 14`.  At
+ef89da10 (#670 before the rebase, without `lg`): `CarouselTurns`
+26 539 760, `_mfsk` 38 087 905, `_one` 124 460 638, `_mfsk500`
+150 691 757, `_close` at `H = 14` 1 424 742.
+
 Give each TLC run its own `-metadir`: runs sharing a `states/` directory
 delete each other's state.
 
@@ -137,7 +149,7 @@ ideal).
   those slots too).  Violates `NoOverlap`: M polls, hears S's round, keys
   Q; S answers Q unheard and unsensed, continues in slot 1, and M, the
   slots freed, keys over the continuation -- the VE4KLM collision.
-  A 26-state counterexample (`NoContOverlap`, 0.43 M distinct states).  With
+  A 26-state counterexample (`NoContOverlap`, 0.51 M distinct states).  With
   `NoOverlap` instead the shortest one is that collision's cousin: the
   freed response slot loses its guard, and M keys into the tail of S's
   unheard answer.
@@ -158,6 +170,30 @@ ideal).
   is seen.  Listen-before-talk then saves a missed one only if M senses the
   continuation before it keys.  In the sim, with `CAR_CS_DECODABLE=1`
   (carrier sense only on decodable frames), the benches had no collisions.
+
+### A round in a slot `MWatch` freed (#670)
+
+`MWatch` frees on silence alone, and with carrier sense that can miss a
+round that is a guess.  A round of S's M then hears in one of those slots
+proves it wrong: S answered, M missed it, and S is continuing.  M takes
+the slots up to that one as over and opens the ones after it again
+(`Reopened`; `mW` holds the keydowns `MWatch` freed, `CAR_LOG_WATCHED` in
+`car_mlog_t`).  Left freed, M's next keydown went over the next one: on
+air, VE4KLM <- K7EK, 2026-11-28 23:16:27Z, VE4KLM decoded K7EK's slot-1
+round of a poll whose slots it had freed, answered with a round K7EK
+missed, and keyed its "no answer" repeat 0.7 s before K7EK's slot 2.
+`NoKnownContOverlap`: M never keys over a continuation of a keydown it has
+heard S continue on (`mHc`, a history).  With `CSMISS` `"none"` or
+`"after"`, `MWatch` never frees a keydown S keyed in, so the rule changes
+nothing there.
+
+- `CarouselTurns_reopen.cfg`: `CSMISS = "any"`, one-unit keydowns,
+  `H = 18`.  No error, 1 609 205 distinct states, depth 50 (4 min,
+  8 workers).
+- `Mut_noreopen.cfg`: the same without `Reopened`.  Violates
+  `NoKnownContOverlap` in 20 steps: M polls, S's answer goes unsensed,
+  `MWatch` frees the slots, M hears the answer end, and M keys over S's
+  slot-1 continuation.
 
 Not modelled: the wait in `s_slot` for an application answer.  S's start
 may move by up to `min(d/2, APP_GRACE_MS)` past the opening of its slot.
@@ -263,8 +299,8 @@ MFSK frames: decoding the first, the callee keyed a 13.5 s DISCONNECT over
 the second.
 
 - `CarouselTurns_linger.cfg`: the base timing, `LD = 2` (fits a slot of 3,
-  not one of 1), `H = 30`.  No error, 7 460 835
-  distinct states, depth 58 (17 min, 6 workers).
+  not one of 1), `H = 30`.  No error, 9 467 267 distinct states with
+  #670's variables (7 460 835 before; 10 min, 8 workers).
 - `CarouselTurns_linger_close.cfg`: with the slot-closing rules, M's
   DISCONNECTs and one-frame polls, `H = 16` (as `CarouselTurns_watch.cfg`).
   No error, 25 078 004 distinct states, depth 47
