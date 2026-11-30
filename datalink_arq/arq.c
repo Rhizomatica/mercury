@@ -1584,6 +1584,17 @@ bool arq_handle_incoming_connect_frame(uint8_t *data, size_t frame_size, float r
         HLOGW(LOG_COMP, "%s for %s from Mercury 1.9.25 or older (protocol minor %d): the versions do not connect, %s",
               is_accept ? "ACCEPT" : "CALL", dialed_call, arq_protocol_connect_minor(data),
               is_accept ? "ignored" : "not answered");
+        /* An ACCEPT has the wire format of every 2.x minor: the FSM checks it
+         * answers the CALL it is making, and that call ends. */
+        if (is_accept && arq_protocol_parse_accept(data, frame_size, &acc) == 0)
+        {
+            arq_event_t old = {0};
+            old.id             = ARQ_EV_RX_ACCEPT_OLD;
+            old.session_id     = acc.session_id;
+            old.car_called_crc = acc.called_crc;
+            old.mode           = mode;
+            evq_push(&old);
+        }
         return false;
     }
 

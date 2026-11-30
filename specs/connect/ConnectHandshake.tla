@@ -233,6 +233,20 @@ HearAccept ==
     /\ UNCHANGED <<cSid, cCalls, cSessions, eSt, eSid, eNonce, eLevel, eBw, sent>>
     /\ UNCHANGED <<eLeft, deaf, cPast, cOffer, eOffer, eTake>>
 
+\* C, still calling, decodes an ACCEPT of its session from a minor it does
+\* not take: the station it called answers, and no CALL of C's will ever
+\* connect to it.  C ends the call there, as it would out of CALLs, rather
+\* than keep it answering (RX_ACCEPT_OLD; on air, KG9NI -> K7EK 2026-11-29:
+\* 18 such ACCEPTs over three calls, K7EK's scanner held 4 to 7 min each).
+HearOldAccept ==
+    /\ cSt = "calling"
+    /\ \E a \in sent : a.sid = cSid
+    /\ ~Takes(CMin, EMinor)
+    /\ cSt' = "idle"
+    /\ cPast' = cPast \cup {cSid}
+    /\ UNCHANGED <<cSid, cCalls, cNonce, cLevel, cSessions, cBw, eSt, eSid, eNonce, eLevel, eBw, sent>>
+    /\ UNCHANGED <<eLeft, deaf>> /\ UNCHANGED cryptoVars
+
 \* Out of CALLs: C gives up.
 CallGiveUp ==
     /\ cSt = "calling" /\ cCalls = 0
@@ -332,7 +346,7 @@ Done == /\ \/ cSt = "connected" /\ eSt = "connected"
            \/ cSt = "idle" /\ cSessions = S /\ ~EHolds
         /\ UNCHANGED vars
 
-Next == AppConnect \/ Call \/ HearAccept \/ CallGiveUp \/ EFallback \/ EExpire \/ StaleAccept
+Next == AppConnect \/ Call \/ HearAccept \/ HearOldAccept \/ CallGiveUp \/ EFallback \/ EExpire \/ StaleAccept
         \/ ForeignCall \/ FirstFrame \/ PeerLost \/ CLinkLost \/ ELinkLost \/ StaleCall \/ Done
 
 \* Timers run out and the channel is not an adversary for ever: C's first

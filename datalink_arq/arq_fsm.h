@@ -113,6 +113,9 @@ typedef enum
     ARQ_EV_TIMER_CAROUSEL,          /* the carousel's next deadline  */
     ARQ_EV_RX_PATTERN,              /* a pattern heard (pattern_break) */
 
+    /* An ACCEPT for us from a protocol minor we do not connect to */
+    ARQ_EV_RX_ACCEPT_OLD,
+
     ARQ_EV__COUNT
 } arq_event_id_t;
 
