@@ -112,6 +112,9 @@ typedef enum
     ARQ_EV_RX_CAROUSEL,             /* a frame with the session's CRC seed */
     ARQ_EV_TIMER_CAROUSEL,          /* the carousel's next deadline  */
     ARQ_EV_RX_PATTERN,              /* a pattern heard (pattern_break) */
+    ARQ_EV_RX_RIVAL,                /* a CALL/ACCEPT between other stations
+                                     * (rival_accept, car_called_crc,
+                                     * rival_caller_crc, remote_call) */
 
     /* An ACCEPT for us from a protocol minor we do not connect to */
     ARQ_EV_RX_ACCEPT_OLD,
@@ -159,6 +162,12 @@ typedef struct
     float    rx_snr;
     /* RX_CAROUSEL: how long ago the frame ended when it was decoded. */
     uint32_t rx_age_ms;
+
+    /* RX_RIVAL: an ACCEPT from car_called_crc to rival_caller_crc, or a CALL
+     * to car_called_crc from rival_caller_crc (0: unknown), remote_call its
+     * callsign ("" unknown).  arq_protocol_rival_heard. */
+    bool     rival_accept;
+    uint16_t rival_caller_crc;
 
     /* RX_PATTERN: the BREAK kind, else the session ACK. */
     bool     pattern_break;

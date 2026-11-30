@@ -243,7 +243,8 @@ void arq_protocol_set_silence_fallback_s(int seconds);
  * new CALL is keyed past it.  A host's RETRIES 20 (BPQ32) is ~8 min of CALLs,
  * and on air (K7EK, Nov 3-5) 18 calls ran all of it unanswered, while of
  * the 21 that connected 20 did so within 300 s (the slowest 254 s; one at
- * 321 s).  0 = no cap: RETRIES alone decides, as before. */
+ * 321 s).  0 = no cap: RETRIES decides, as before, and a call held for a
+ * busy callee still resumes ARQ_CALL_RIVAL_MAX_MS into it at most. */
 #define ARQ_CALL_MAX_S_DEFAULT 300
 #define ARQ_CALL_MAX_S_MAX     3600
 extern _Atomic int arq_call_max_s;
@@ -332,6 +333,58 @@ void arq_protocol_session_calls(bool we_called, const char *remote_call,
  * (the seed was gone). */
 #define ARQ_LINGER_MS                 60000
 #define ARQ_LINGER_REPLIES            2
+/* A station we are calling is taking another caller (arq_fsm.c,
+ * call_held_for_rival): our CALLs wait until RIVAL_HOLD_MS after the last
+ * proof of it, or RIVAL_MAX_MS into the call if sooner, plus a spread of
+ * 0..RIVAL_SPREAD_MS.  The proof (arq_protocol_rival_heard) is the callee's own
+ * ACCEPT or CALL, or an ACCEPT to it: each renews the hold.  A third
+ * station's CALL to it holds from the first of that caller's run of CALLs,
+ * and its repeats do not extend the hold: a station that calls and is never
+ * answered says the callee is idle, not busy.  Mostly the session that
+ * follows is out of our hearing, and its frames are seeded, not connect
+ * frames: 180 s past the exchange covers the BBS forwards on air,
+ * 1.5-4 min.  On air (KG9NI calling K7EK, 1.9.26, 2026-11-26 22:21Z):
+ * KG9NI decoded N3JXB's two CALLs to K7EK, went to the MFSK floor 6 s later
+ * and keyed 13.5 s and two 27 s CALLs over the K7EK-N3JXB session for
+ * 3 minutes.
+ *
+ * The spread: every caller that heard the same exchange would release at
+ * the same moment, and a CALL that started less than a sync time ago is not
+ * yet heard (call_must_wait), so two waiting callers keyed together, retry
+ * for retry (review of #677).  Drawn per call, from our callsign and the
+ * call's start: about four control-mode CALL intervals, so two callers
+ * start within a sync time (~1.5 s) of each other about one time in ten;
+ * apart, the later one hears the first's CALL and holds on it.
+ * (specs/connect/CallHold.tla, NoOverlap; Mut_samerelease.)
+ *
+ * The ceiling holds with arq:call_max_s = 0 too, where RETRIES alone would
+ * end the call and no slot is spent while held: twice the default
+ * call_max_s.  (CallHold.tla, Bounded; Mut_anyframe.) */
+#define ARQ_CALL_RIVAL_HOLD_MS        180000
+#define ARQ_CALL_RIVAL_SPREAD_MS      30000
+#define ARQ_CALL_RIVAL_MAX_MS         600000
+
+/* The connect exchanges between other stations we decoded, kept for
+ * call_held_for_rival: channel observations, not a session's (one station
+ * per process; the sim, which runs several, decodes no other pair's
+ * exchange).  Written and read on the FSM's thread (RX_RIVAL).
+ *
+ * accept: an ACCEPT from called_crc to caller_crc; else a CALL to
+ * called_crc from caller_crc (0 with the caller unknown: another protocol
+ * version), caller its callsign ("" unknown). */
+void arq_protocol_rival_heard(bool accept, uint16_t called_crc, uint16_t caller_crc,
+                              const char *caller, uint64_t now_ms);
+/* The latest proof that the station with this CRC is taking another caller:
+ * when (0: none), whether it is its own exchange (it ACCEPTs, CALLs, or is
+ * ACCEPTed) or a third station's CALL to it, and the other station's
+ * callsign where known ("" else). */
+typedef struct {
+    uint64_t at_ms;
+    bool     own;
+    char     other[16];
+} arq_rival_seen_t;
+bool arq_protocol_rival_seen(uint16_t station_crc, arq_rival_seen_t *out);
+void arq_protocol_rivals_clear(void);
 /* Before a DISCONNECT: how long past the longer reply guard to leave for a
  * frame our last transmission invited to start and be heard, before keying
  * over the gap. */
