@@ -211,8 +211,8 @@ fallback) does not take a fallen-back S off the floor.
 ### M's lost-peer watchdog (#623)
 
 With `LOST` > 0, M ends the session after `LOST` exchanges with nothing of
-S's heard (`car_lost_at`, `ARQ_CAR_PEER_LOST_MS`), or, once its control is
-on the floor, not before `FM + FS + 2` (`car_recover_by_ms`).  S may decode
+S's heard (`car_lost_at`, `ARQ_CAR_PEER_LOST_MS`), and not before
+`FM + FS + 2` (`car_recover_by_ms`; see below for the move not yet made).  S may decode
 M's last DATAC16 control before the move while its own answers are lost, and
 then listens at the floor only `FS` exchanges after it.  M's next floor
 exchange is the first one S can hear.  `LOST` = 0 is no watchdog, which is
@@ -344,6 +344,30 @@ Which model covers the other 2.0 changes:
   mine, ends the deafness.  The probe is a sized poll naming a rung, which
   `RungAgreement` allows for any rung, so agreement and delivery hold; the
   deafness itself is the `ctl_deaf` decision of `specs/ctldeaf`.
+
+### M's mark before the move (silence past the watchdog)
+
+As #623 had it, M's mark went past `LOST` only once its control was on the
+floor (mutant `floorgate`).  With `silence_fallback_s` past the watchdog the
+move comes only after `LOST`, and M ended the session with the floor never
+tried.  The mark now holds whether the move has come or not.
+
+- `FloorSilence_Late.cfg`: ~260 s in exchanges of ~34 s, `FM` = 8, `FS` =
+  5 (156 s), `LOST` = `SLOST` = 7 (240 s), `L` = `LT` = 3, `N` = 2.
+  `Delivered` and `FloorHolds` hold: no error, 2219 distinct states.
+- `Mut_fs_floorgate.cfg`: the same with the mark held back until the move.
+  Violates `Delivered` (1991 states).
+- Checked for `FM` in 1..7, `FS` in 1..4, `LOST` in 2 .. `FM + 2`, `SLOST`
+  = 0, `L` = `LT` = `FM`, `N` = 2 (140 runs).  The code's mark holds in all
+  140.  `floorgate` violates `Delivered` in 60: exactly those with `LOST` <
+  `FM`.  The model's move comes at `FM` exactly; the code's comes at the
+  first keydown end at or after `SILENT_MS`, up to an exchange later, so
+  in the sim it bites already at 230 s, under the 240 s watchdog.
+- Sim (3,000 seeds a cell, fade:-5 and nvis, three scripts): caller-ended
+  sessions 14 -> 0 over `silence_fallback_s` 230, 260, 300 and BW500 with
+  230; means within 0.1 %.  An idle caller leaves a vanished peer at 481 s
+  with 230 and 588 s with 300, where it left at 240 s, the floor never
+  tried; with data in flight, at the defaults and at BW500, unchanged.
 
 ### S's lost-peer watchdog (#623 follow-up)
 

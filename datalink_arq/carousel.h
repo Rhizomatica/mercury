@@ -483,10 +483,10 @@ uint64_t car_answer_due_ms(const car_t *c, uint64_t keyed_by);
  * DISCONNECT keyed over a PSK3 round it had asked for (sim, -2/-1 dB, 2 of
  * 60 ABORT moments each, #628 review). */
 uint32_t car_unsensed_round_ms(const car_t *c);
-/* The caller, with its control on the floor: the time by which a floor poll
- * of mine has had a chance to reach a callee that heard my last frame before
- * my silence moved it there, and falls back to the floor only after its own
- * silence (#623).  0 when my control is not on the floor.
+/* The caller: the time by which my silence has moved my control to the
+ * floor and a floor poll of mine has had a chance to reach a callee that
+ * heard my last frame before the move, and falls back to the floor only
+ * after its own silence (#623), whether the move has come yet or not.
  * The callee: the time by which the caller's silence has moved its control
  * to the floor, counted from my last keydown, and a floor poll of its has
  * had a chance to reach me listening there.  0 before I have keyed. */
