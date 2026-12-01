@@ -1320,8 +1320,8 @@ static void mfsk_rx_drop(mfsk_modem_t *h, int drop)
  * nominal clock the payload is read again once it is in at every ratio
  * searched (mfsk_pay_ready), up to NPAY x MFSK_RATE_MAX later.  Clearing the
  * whole window then threw away the next burst's preamble with it, and that
- * burst failed although it decoded alone (#691: the second of two frames,
- * at 0.05-1 % off on MFSK, and on MFSK500).  Up to a symbol before the next
+ * burst failed although it decoded alone (#691: the second of two good
+ * frames, from 0.3 % off on MFSK and on MFSK500).  Up to a symbol before the next
  * preamble's place is dropped, so the decoded burst's postamble cannot be
  * taken for a new one. */
 static void mfsk_rx_consume(mfsk_modem_t *h, int pay8, int ref)
@@ -1413,16 +1413,17 @@ static int mfsk_be_rawdata_rx(void *ctx, uint8_t *bytes_out, const int16_t *demo
     {
         /* Resume past a peak we already proved wrong.  The search returns the
          * EARLIEST offset above threshold, so a rejected peak at X means there
-         * is nothing above threshold before X -- restarting after it cannot
-         * skip the real burst, and without this a single false peak is re-found
+         * is nothing above threshold before X -- restarting after it skips no
+         * real burst (but for one starting less than a symbol behind X, the
+         * same peak in practice), and without this a single false peak is re-found
          * and re-rejected forever while the true preamble sits behind it.
          * Two symbols past it, not one: the search refines its candidate by up
          * to a symbol either way (mfsk_sync_search), and from one symbol past a
          * real preamble that failed it refined back onto it, every look.  The
          * check below then threw it away, nothing was searched beyond it, and
          * the next burst of a train, P symbols past that one's postamble, never
-         * decoded, although it did alone (#691: every such case in the sim, on
-         * MFSK and MFSK500, at any clock). */
+         * decoded, although it did alone (#691: on MFSK500 at the nominal
+         * clock, on the floor from 0.05 % slow). */
         int start_symb = 0;
         if (h->reject_abs >= 0)
         {
@@ -2122,4 +2123,3 @@ void mfsk_pattern_window_free(mfsk_pattern_window_t *w)
     mfsk_stream_det_free(w->det);
     memset(w, 0, sizeof(*w));
 }
-
