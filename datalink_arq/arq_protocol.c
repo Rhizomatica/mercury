@@ -22,6 +22,7 @@ _Atomic int arq_accept_retry_slots     = ARQ_ACCEPT_RETRY_SLOTS_DEFAULT;
 _Atomic int arq_disconnect_retry_slots = ARQ_DISCONNECT_RETRY_SLOTS_DEFAULT;
 _Atomic int arq_silence_fallback_s    = ARQ_SILENCE_FALLBACK_S_DEFAULT;
 _Atomic int arq_call_max_s            = ARQ_CALL_MAX_S_DEFAULT;
+_Atomic int arq_call_mfsk500          = ARQ_CALL_MFSK500_DEFAULT;
 _Atomic int arq_retry_stagger_ms       = ARQ_RETRY_STAGGER_MS_DEFAULT;
 _Atomic int arq_disconnect_drain_timeout_s = ARQ_DISCONNECT_DRAIN_TIMEOUT_S_DEFAULT;
 _Atomic int arq_tx_mfsk_only           = 0;
@@ -90,6 +91,9 @@ const arq_mode_timing_t arq_mode_table[] = {
     /* The three-carrier PSK rung: a 3.86 s frame of 133 payload bytes,
      * no preamble, and the same ~0.45 s margin. */
     {  MERCURY_MODE_PSK3,      4.30f,    12.0f,          133  },
+    /* The short control frame: 1.42 s, the control mode's 14 bytes, and the
+     * same ~0.45 s margin. */
+    {  ARQ_CONTROL_MODE_FAST,  1.86f,    8.0f,           14   },
 };
 
 const int arq_mode_table_count =
@@ -162,6 +166,11 @@ void arq_protocol_set_call_max_s(int seconds)
     if (seconds < 0 || seconds > ARQ_CALL_MAX_S_MAX)
         seconds = ARQ_CALL_MAX_S_DEFAULT;
     atomic_store(&arq_call_max_s, seconds);
+}
+
+void arq_protocol_set_call_mfsk500(bool on)
+{
+    atomic_store(&arq_call_mfsk500, on ? 1 : 0);
 }
 
 void arq_protocol_set_call_fast_slots(int retries)
@@ -364,6 +373,84 @@ uint16_t arq_protocol_callsign_crc16(const char *callsign)
     }
     upper[n] = 0;
     return freedv_gen_crc16((unsigned char *)upper, n);
+}
+
+/* ---- Other stations' connect exchanges (arq_protocol_rival_heard) ----
+ * One row per exchange: an ACCEPT from called to caller, or a CALL to called
+ * from caller.  A CALL's row keeps the first of its run of CALLs (first_ms)
+ * and the latest (last_ms): a new run starts after RIVAL_HOLD_MS of silence
+ * from it.  The oldest row goes when a new one needs its place. */
+#define RIVAL_ROWS 8
+typedef struct {
+    bool     used, accept;
+    uint16_t called_crc, caller_crc;
+    char     caller[CALLSIGN_MAX_SIZE];
+    uint64_t first_ms, last_ms;
+} rival_row_t;
+static rival_row_t g_rivals[RIVAL_ROWS];
+
+void arq_protocol_rivals_clear(void)
+{
+    memset(g_rivals, 0, sizeof(g_rivals));
+}
+
+void arq_protocol_rival_heard(bool accept, uint16_t called_crc, uint16_t caller_crc,
+                              const char *caller, uint64_t now_ms)
+{
+    rival_row_t *row = NULL, *oldest = &g_rivals[0];
+    for (int i = 0; i < RIVAL_ROWS; i++)
+    {
+        rival_row_t *r = &g_rivals[i];
+        if (r->used && r->accept == accept && r->called_crc == called_crc &&
+            r->caller_crc == caller_crc)
+        {
+            row = r;
+            break;
+        }
+        if (!r->used || (oldest->used && r->last_ms < oldest->last_ms))
+            oldest = r;
+    }
+    if (!row)
+    {
+        row = oldest;
+        memset(row, 0, sizeof(*row));
+        row->used = true;
+        row->accept = accept;
+        row->called_crc = called_crc;
+        row->caller_crc = caller_crc;
+    }
+    if (caller && caller[0])
+        snprintf(row->caller, sizeof(row->caller), "%s", caller);
+    if (!row->first_ms || now_ms >= row->last_ms + ARQ_CALL_RIVAL_HOLD_MS)
+        row->first_ms = now_ms;        /* a new run */
+    row->last_ms = now_ms;
+}
+
+bool arq_protocol_rival_seen(uint16_t station_crc, arq_rival_seen_t *out)
+{
+    arq_rival_seen_t best = {0};
+    for (int i = 0; i < RIVAL_ROWS; i++)
+    {
+        const rival_row_t *r = &g_rivals[i];
+        if (!r->used)
+            continue;
+        /* its own exchange: it answers, it calls, or it is answered */
+        bool own = r->accept ? (r->called_crc == station_crc || r->caller_crc == station_crc)
+                             : (r->caller_crc && r->caller_crc == station_crc);
+        /* a third station's CALL to it: from the first of the run */
+        bool called = !r->accept && r->called_crc == station_crc && !own;
+        uint64_t at = own ? r->last_ms : called ? r->first_ms : 0;
+        if (!at || at <= best.at_ms)
+            continue;
+        best.at_ms = at;
+        best.own = own;
+        best.other[0] = '\0';
+        if (!r->accept && !own)
+            snprintf(best.other, sizeof(best.other), "%s", r->caller);
+    }
+    if (out)
+        *out = best;
+    return best.at_ms != 0;
 }
 
 /* CALL payload layout (frame bytes 2-13, i.e. 12 payload bytes; the ACCEPT's

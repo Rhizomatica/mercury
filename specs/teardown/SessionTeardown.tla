@@ -33,11 +33,18 @@
 (*   again while ending, it ends and takes the CALL; a callee whose      *)
 (*   DISCONNECT is out takes a CALL from any callsign (a station calls    *)
 (*   with another MYCALL per application).  Silence ends a connected      *)
-(*   session (ARQ_CAR_PEER_LOST_MS).                                       *)
+(*   session (ARQ_CAR_PEER_LOST_MS), the peer told once, as at ABORT.     *)
 (*   ABORT (the host's, with ABORT = TRUE): the peer is told once.  M     *)
 (*   sends one DISCONNECT, no retries, also when one is already out; S's  *)
 (*   goes in its next slot, or out of turn before its host's scan takes  *)
 (*   the radio (SAbortKey), and S ends once it is out.                    *)
+(*   With LINGER, a callee whose DISCONNECT went unanswered (ABORT's one,  *)
+(*   or its retries spent; not the watchdog's, nor a quiet caller's) does  *)
+(*   not go idle but lingers (arq_fsm.c, ARQ_TD_LINGER): its host told,   *)
+(*   it keeps the session's seed, and answers each poll of that session   *)
+(*   it hears with its DISCONNECT again -- in that poll's response slot,  *)
+(*   whose timing is specs/turns' (LINGER).  The peer's ACK pattern, its  *)
+(*   DISCONNECT, a CALL, or the linger's timer ends it.                   *)
 (*   A DISCONNECT is taken on its session id (6 bits on the air) alone:   *)
 (*   its CRC is plain.  Every other in-session frame is seeded with the   *)
 (*   session's nonce, so only its own session decodes it.                 *)
@@ -50,6 +57,8 @@
 (*                                                                         *)
 (* Properties:                                                             *)
 (*   NoKill  -- no end leaves a session on another session's frame.       *)
+(*   NoRevive -- no end is ever back in a session it has left (a linger   *)
+(*              answers its session's polls, but never resumes it).      *)
 (*   Clean   -- on a lossless channel no end ever times out: every        *)
 (*              teardown is answered.                                     *)
 (*   Mutual  -- once one end has finished a session, eventually neither   *)
@@ -106,6 +115,7 @@ CONSTANTS NS,      \* sessions the caller may place
           CALLS,   \* the callsigns the caller may call with (MYCALL per application)
           HOST,    \* what else the hosts may do: a subset of {"race"} (a host
                    \*   DISCONNECT answered at once, then a CALL first)
+          LINGER,  \* the callee lingers after an unanswered DISCONNECT (#679)
           Mutant   \* "none", or one rule broken:
                    \*   "crossedsilent": ending, the peer's DISCONNECT before mine
                    \*                    went out ends me without a reply
@@ -156,16 +166,23 @@ CONSTANTS NS,      \* sessions the caller may place
                    \*   "holdlate":      the ABORT hold's CANCELPENDING goes
                    \*                    after the event loop's pass, not as
                    \*                    the session ends (#560 as opened)
+                   \*   "lingerconnect": a lingering callee hearing a poll of
+                   \*                    its session takes the session back up
+                   \*                    (connects on the frame, as the ACCEPT
+                   \*                    fallback does)
 
 E == {"M", "S"}
 Other(e) == IF e = "M" THEN "S" ELSE "M"
 
 VARIABLES
-    st,      \* [E -> {"idle", "calling", "conn", "ending", "reply"}]
+    st,      \* [E -> {"idle", "calling", "conn", "ending", "reply", "linger"}]
              \*   "reply": ended, its reply to the peer's DISCONNECT still to key
+             \*   "linger": S ended, its DISCONNECT unanswered (LINGER): gen and
+             \*   sid are still the session's
     gen,     \* [E -> 0..NS]: the session it is (or last was) in -- the nonce
     sid,     \* [E -> SIDS \cup {0}]: that session's id on the air
-    sent,    \* [E -> BOOLEAN]: its DISCONNECT went out (ARQ_TD_SENT)
+    sent,    \* [E -> BOOLEAN]: its DISCONNECT went out (arq_td_sent: ARQ_TD_SENT,
+             \* or ARQ_TD_LOST_SENT for the watchdog's)
     tries,   \* M's DISCONNECT retries left
     slot,    \* S holds a slot (heard an M poll since its last keydown)
     q,       \* [E -> Seq(frame)]: frames on their way to e
@@ -205,8 +222,9 @@ VARIABLES
     hq,      \* [E -> BOOLEAN]: e's host DISCONNECT, answered at once, still
              \*   queued for the FSM
     raced,   \* ghost: such a DISCONNECT found its end in a session
-    sab,     \* S's host sent ABORT: its one DISCONNECT ends it once out
-             \*   (abort_teardown, tx_retries_left = 0 on the callee)
+    sab,     \* S's one DISCONNECT ends it once out (abort_teardown,
+             \*   tx_retries_left = 0 on the callee): "abort", its host's ABORT;
+             \*   "lost", the watchdog or a quiet caller (ARQ_TD_LOST); "no"
     held     \* [E -> 0..NS]: the session whose ABORT hold is on, PENDING said
              \*   after the ABORT's DISCONNECTED and no CANCELPENDING yet
              \*   (arq.c abort_hold); 0 none
@@ -235,7 +253,7 @@ Init == /\ st = [e \in E |-> "idle"] /\ gen = [e \in E |-> 0] /\ sid = [e \in E 
         /\ mcall = (CHOOSE c \in CALLS : TRUE) /\ scall = mcall /\ dropped = FALSE
         /\ wish = 0 /\ unasked = FALSE /\ word = "none" /\ lostword = FALSE /\ mw = "none" /\ sw = "none"
         /\ mdrain = FALSE /\ asked = FALSE /\ forced = FALSE
-        /\ mend = FALSE /\ cut = FALSE /\ wordgone = FALSE /\ sab = FALSE
+        /\ mend = FALSE /\ cut = FALSE /\ wordgone = FALSE /\ sab = "no"
         /\ told = [e \in E |-> [g \in 1 .. NS |-> 0]] /\ htold = [e \in E |-> 0]
         /\ hq = [e \in E |-> FALSE] /\ raced = FALSE /\ held = [e \in E |-> 0]
 
@@ -245,6 +263,7 @@ Init == /\ st = [e \in E |-> "idle"] /\ gen = [e \in E |-> 0] /\ sid = [e \in E 
 Coming(e) == LET o == Other(e) IN
              \/ q[e] # <<>>
              \/ st[o] = "reply"
+             \/ st[o] = "linger" /\ gen[o] = gen[e] /\ st[e] = "conn"   \* answers a poll
              \/ /\ gen[o] = gen[e]
                 /\ \/ st[o] = "conn"
                    \/ st[o] = "ending" /\ o = "M" /\ ~sent["M"]
@@ -391,10 +410,16 @@ SEndPoll == /\ st["S"] = "conn" /\ wish # 0 /\ slot
 SDrained == /\ st["S"] = "conn" /\ wish # 0 /\ word # "held" /\ mw # "owed"
             /\ st' = [st EXCEPT !["S"] = "ending"] /\ sent' = [sent EXCEPT !["S"] = FALSE]
             /\ UNCHANGED <<gen, sid, tries, slot, q, placed, how, mcall, scall, dropped, wish, unasked, word, lostword, mw, sw, mdrain, asked, forced, mend, cut, wordgone, sab>>
+\* Where S goes once its unanswered DISCONNECT ends it: it lingers, unless the
+\* watchdog or a quiet caller ended it (arq_td_lost).
+Gone == IF LINGER /\ sab # "lost" THEN "linger" ELSE "idle"
+\* What the watchdog's one DISCONNECT says in sab: "lost" only where the
+\* linger asks (without it, the model as before: one value for both)
+LostSab == IF LINGER THEN "lost" ELSE "abort"
 SSlotDisc == /\ st["S"] = "ending" /\ slot
              /\ slot' = FALSE /\ sent' = [sent EXCEPT !["S"] = TRUE]
              /\ Send("M", Frame("disc", sid["S"], gen["S"]))
-             /\ IF sab THEN st' = [st EXCEPT !["S"] = "idle"] /\ End("S", "abort")
+             /\ IF sab # "no" THEN st' = [st EXCEPT !["S"] = Gone] /\ End("S", "abort")
                        ELSE UNCHANGED <<st, how>>
              /\ UNCHANGED <<gen, sid, tries, placed, mcall, scall, dropped, wish, unasked, word, lostword, mw, sw, mdrain, asked, forced, mend, cut, wordgone, sab>>
 \* ABORT's DISCONNECT with no slot of M's in time (abort_key_by): the host
@@ -402,10 +427,10 @@ SSlotDisc == /\ st["S"] = "ending" /\ slot
 \* out of turn and ends once it is out -- on a clear channel only, never over
 \* a frame of M's it hears (q["S"] empty), which it would be lost on.  Time
 \* is abstract: it may come before any slot or after.
-SAbortKey == /\ st["S"] = "ending" /\ sab /\ ~sent["S"] /\ q["S"] = <<>>
+SAbortKey == /\ st["S"] = "ending" /\ sab # "no" /\ ~sent["S"] /\ q["S"] = <<>>
              /\ sent' = [sent EXCEPT !["S"] = TRUE]
              /\ Send("M", Frame("disc", sid["S"], gen["S"]))
-             /\ st' = [st EXCEPT !["S"] = "idle"] /\ End("S", "abort")
+             /\ st' = [st EXCEPT !["S"] = Gone] /\ End("S", "abort")
              /\ UNCHANGED <<gen, sid, tries, slot, placed, mcall, scall, dropped, wish, unasked, word, lostword, mw, sw, mdrain, asked, forced, mend, cut, wordgone, sab>>
 \* ABORT (#514, abort_teardown).  S, connected or ending: its DISCONNECT goes
 \* in its next slot, or out of turn by its key-by time (SAbortKey), and S
@@ -415,8 +440,9 @@ SAbortKey == /\ st["S"] = "ending" /\ sab /\ ~sent["S"] /\ q["S"] = <<>>
 \* The host's side (DISCONNECTED at once) is SAbort, below.
 SAbortAir ==
           /\ IF Mutant = "abortsilent" \/ (st["S"] = "ending" /\ sent["S"])
-             THEN st' = [st EXCEPT !["S"] = "idle"] /\ End("S", "abort") /\ UNCHANGED <<sent, sab>>
-             ELSE /\ sab' = TRUE
+             THEN /\ st' = [st EXCEPT !["S"] = IF Mutant = "abortsilent" THEN "idle" ELSE Gone]
+                  /\ End("S", "abort") /\ UNCHANGED <<sent, sab>>
+             ELSE /\ sab' = "abort"
                   /\ IF st["S"] = "conn"
                      THEN st' = [st EXCEPT !["S"] = "ending"] /\ sent' = [sent EXCEPT !["S"] = FALSE]
                      ELSE UNCHANGED <<st, sent>>
@@ -444,13 +470,39 @@ MAbortAir ==
                     /\ UNCHANGED <<st, sent, tries, mdrain, forced, how>>
           /\ UNCHANGED <<gen, sid, slot, q, placed, mcall, scall, dropped, wish, unasked, word, lostword, mw, sw, asked, mend, cut, wordgone, sab>>
 SGiveUp == /\ st["S"] = "ending" /\ TimerOK("S")
-           /\ st' = [st EXCEPT !["S"] = "idle"] /\ End("S", "timeout")
+           /\ st' = [st EXCEPT !["S"] = Gone] /\ End("S", "timeout")
            /\ UNCHANGED <<gen, sid, sent, tries, slot, q, placed, mcall, scall, dropped, wish, unasked, word, lostword, mw, sw, mdrain, asked, forced, mend, cut, wordgone, sab>>
 
 \* ---- either end ----
+\* The lost-peer watchdog (car_end_lost): nothing heard, but the path may be
+\* one way, so e tells its peer once, as at ABORT: M one DISCONNECT, no
+\* retries (MDisc, then MGiveUp); S out of turn or in a slot (SAbortKey,
+\* SSlotDisc).  What is undelivered is dropped.  The host hears DISCONNECTED
+\* at the end (FSMNotice), not at the watchdog.
+\* Mutant "lostsilent": the rule before #648, idle at once and nothing sent.
 Lost(e) == /\ st[e] = "conn" /\ TimerOK(e)
-           /\ st' = [st EXCEPT ![e] = "idle"] /\ End(e, "lost")
-           /\ UNCHANGED <<gen, sid, sent, tries, slot, q, placed, mcall, scall, dropped, wish, unasked, word, lostword, mw, sw, mdrain, asked, forced, mend, cut, wordgone, sab>>
+           /\ IF Mutant = "lostsilent"
+              THEN /\ st' = [st EXCEPT ![e] = "idle"] /\ End(e, "lost")
+                   /\ UNCHANGED <<sent, tries, mdrain, forced, sab>>
+              ELSE /\ st' = [st EXCEPT ![e] = "ending"] /\ sent' = [sent EXCEPT ![e] = FALSE]
+                   /\ forced' = TRUE /\ UNCHANGED how
+                   /\ IF e = "M" THEN tries' = 0 /\ mdrain' = FALSE /\ UNCHANGED sab
+                                ELSE sab' = LostSab /\ UNCHANGED <<tries, mdrain>>
+           /\ UNCHANGED <<gen, sid, slot, q, placed, mcall, scall, dropped, wish, unasked, word, lostword, mw, sw, asked, mend, cut, wordgone>>
+\* S's application hangs up with M quiet ARQ_CAR_PEER_QUIET_MS (a timer: only
+\* once nothing more is coming).  No slot of M's is coming, and nothing is
+\* drained to a peer that silent, but the path may be one way: S tells M
+\* once, as the watchdog does -- out of turn or in a slot (SAbortKey,
+\* SSlotDisc), what is undelivered dropped (car_begin_disconnect; on air,
+\* K7EK -> VE4KLM 2026-11-24, M sent on 128 s for a callee gone silently).
+\* Mutant "quietsilent": the rule before, idle at once and nothing sent.
+SQuietDisc == /\ st["S"] = "conn" /\ TimerOK("S")
+              /\ IF Mutant = "quietsilent"
+                 THEN /\ st' = [st EXCEPT !["S"] = "idle"] /\ End("S", "quiet")
+                      /\ UNCHANGED <<sent, forced, sab>>
+                 ELSE /\ st' = [st EXCEPT !["S"] = "ending"] /\ sent' = [sent EXCEPT !["S"] = FALSE]
+                      /\ forced' = TRUE /\ sab' = LostSab /\ UNCHANGED how
+              /\ UNCHANGED <<gen, sid, tries, slot, q, placed, mcall, scall, dropped, wish, unasked, word, lostword, mw, sw, mdrain, asked, mend, cut, wordgone>>
 Reply(e) == /\ st[e] = "reply"
             /\ st' = [st EXCEPT ![e] = "idle"]
             /\ Send(Other(e), Pattern(gen[e]))
@@ -466,7 +518,7 @@ SkipReply(e) == /\ Mutant = "skipreply" /\ st[e] = "reply"
 \* caller's callsign -- or from any once its DISCONNECT is out and it only
 \* waits for the answer.
 Waiting == st["S"] = "ending" /\ sent["S"]
-Takes(f) == \/ st["S"] = "idle"
+Takes(f) == \/ st["S"] \in {"idle", "linger"}
             \/ st["S"] = "ending" /\ f.c = scall
             \/ Waiting /\ Mutant # "samecall"
 \* e takes the frame at the head of its queue.
@@ -509,7 +561,7 @@ Receive(e) ==
           /\ IF st["S"] = "ending" THEN End("S", "recall") ELSE UNCHANGED how
           /\ Len(q["M"]) < QMAX
           /\ q' = [q EXCEPT !["S"] = Tail(@), !["M"] = Append(@, Frame("accept", f.sid, f.g))]
-          /\ sab' = FALSE
+          /\ sab' = "no"
           /\ UNCHANGED <<tries, placed, mcall, mdrain, asked, forced, mend, cut, wordgone>>
        \/ /\ e = "M" /\ f.k = "accept" /\ st["M"] = "calling" /\ Mine("M", f)
           /\ st' = [st EXCEPT !["M"] = "conn"] /\ Pop("M")
@@ -534,6 +586,23 @@ Receive(e) ==
        \/ /\ e = "S" /\ f.k = "poll" /\ st["S"] \in {"conn", "ending"} /\ Mine("S", f)
           /\ slot' = TRUE /\ Pop("S")
           /\ UNCHANGED <<st, gen, sid, sent, tries, placed, how, mcall, scall, dropped, wish, unasked, word, lostword, mw, sw, mdrain, asked, forced, mend, cut, wordgone, sab>>
+       \* S lingering hears a poll of its session: its DISCONNECT again
+       \* (in the poll's slot: specs/turns).  "lingerconnect": the session
+       \* is taken back up instead.
+       \/ /\ e = "S" /\ f.k = "poll" /\ st["S"] = "linger" /\ Mine("S", f)
+          /\ IF Mutant = "lingerconnect"
+             THEN /\ st' = [st EXCEPT !["S"] = "conn"] /\ slot' = TRUE /\ Pop("S")
+             ELSE /\ Len(q["M"]) < QMAX
+                  /\ q' = [q EXCEPT !["S"] = Tail(@), !["M"] = Append(@, Frame("disc", sid["S"], gen["S"]))]
+                  /\ UNCHANGED <<st, slot>>
+          /\ UNCHANGED <<gen, sid, sent, tries, placed, how, mcall, scall, dropped, wish, unasked, word, lostword, mw, sw, mdrain, asked, forced, mend, cut, wordgone, sab>>
+       \* ...the answer to it (the ACK pattern of its session), or the peer's
+       \* own DISCONNECT (its session id): the linger is over
+       \/ /\ e = "S" /\ st["S"] = "linger"
+          /\ \/ f.k = "pat" /\ Mine("S", f)
+             \/ f.k = "disc" /\ f.sid = sid["S"]
+          /\ st' = [st EXCEPT !["S"] = "idle"] /\ Pop("S")
+          /\ UNCHANGED <<gen, sid, sent, tries, slot, placed, how, mcall, scall, dropped, wish, unasked, word, lostword, mw, sw, mdrain, asked, forced, mend, cut, wordgone, sab>>
        \* anything else: not for it, or not in its state -- dropped
        \/ /\ ~(f.k = "disc" /\ st[e] \in {"conn", "ending"} /\ f.sid = sid[e])
           /\ ~(f.k = "pat" /\ TakesPat(e) /\ (Mine(e, f) \/ Mutant = "unkeyed"))
@@ -543,6 +612,8 @@ Receive(e) ==
           /\ ~(e = "S" /\ f.k = "mack" /\ st["S"] \in {"conn", "ending"} /\ Mine("S", f))
           /\ ~(e = "M" /\ TakesEnd(f))
           /\ ~(e = "M" /\ f.k = "ack" /\ st["M"] = "conn" /\ Mine("M", f))
+          /\ ~(e = "S" /\ st["S"] = "linger" /\ f.k \in {"poll", "pat"} /\ Mine("S", f))
+          /\ ~(e = "S" /\ st["S"] = "linger" /\ f.k = "disc" /\ f.sid = sid["S"])
           /\ Pop(e)
           /\ dropped' = (dropped \/ (e = "S" /\ f.k = "call" /\ (st["S"] = "idle" \/ Waiting)))
           \* an M_END M does not act on still acknowledges what S has of M's
@@ -553,6 +624,11 @@ Receive(e) ==
           /\ mend' = (mend \/ (e = "M" /\ f.k = "end" /\ st["M"] = "conn" /\ Mine("M", f)))
           /\ UNCHANGED <<wish, unasked, word, lostword>>
           /\ UNCHANGED <<st, gen, sid, sent, tries, slot, placed, mcall, scall, how, mdrain, asked, forced, cut, wordgone, sab>>
+
+\* The linger's timer (ARQ_LINGER_MS): S is idle.
+LingerEnd == /\ st["S"] = "linger"
+             /\ st' = [st EXCEPT !["S"] = "idle"]
+             /\ UNCHANGED <<gen, sid, sent, tries, slot, q, placed, how, mcall, scall, dropped, wish, unasked, word, lostword, mw, sw, mdrain, asked, forced, mend, cut, wordgone, sab>>
 
 \* ---- the channel ----
 Lose(e) == LOSS /\ q[e] # <<>> /\ Pop(e) /\ UNCHANGED <<st, gen, sid, sent, tries, slot, placed, how, mcall, scall, dropped, wish, unasked, word, lostword, mw, sw, mdrain, asked, forced, mend, cut, wordgone, sab>>
@@ -573,7 +649,7 @@ InSession(e) == st[e] \in {"calling", "conn", "ending", "reply"}
 \* session's CALL mid-teardown.  Not for an ABORTed session (g_host_told, htold).
 \* Not modelled: a CONNECT queued behind the teardown, whose end says
 \* nothing (call_queued); telling more here only makes ToldOnce harder.
-Ends(e) == InSession(e) /\ (st'[e] = "idle" \/ (st'[e] = "conn" /\ gen'[e] # gen[e]))
+Ends(e) == InSession(e) /\ (st'[e] \in {"idle", "linger"} \/ (st'[e] = "conn" /\ gen'[e] # gen[e]))
 FSMNotice == told' = [e \in E |->
                 IF Ends(e) /\ ~(htold[e] = gen[e] /\ Mutant # "aborttwice")
                 THEN Bump(told[e], gen[e]) ELSE told[e]]
@@ -608,7 +684,10 @@ HostDiscTaken(e) ==
 \* with its DISCONNECT not out: DISCONNECTING ("ending"; a reply to the
 \* peer's DISCONNECT is DISCONNECTED in arq_fsm.c, "reply" here), not
 \* ARQ_TD_SENT.  Derived from these, as abort_hold derives it.
-HoldOwed(e) == gen[e] # 0 /\ htold[e] = gen[e] /\ st[e] \in {"conn", "ending"} /\ ~sent[e]
+\* With LINGER, the ABORTed callee's hold carries on through its linger, with
+\* no CANCELPENDING between (arq.c abort_hold_to_linger, linger_hold).
+HoldOwed(e) == gen[e] # 0 /\ htold[e] = gen[e] /\
+               ((st[e] \in {"conn", "ending"} /\ ~sent[e]) \/ (LINGER /\ st[e] = "linger"))
 \* At the ABORT, after its DISCONNECTED: PENDING if a hold is owed.
 HoldAtAbort(e) == held' = [held EXCEPT ![e] = IF HoldOwed(e)' THEN gen[e] ELSE 0]
 \* On a step of the FSM: CANCELPENDING as the hold stops being owed, in the
@@ -631,7 +710,7 @@ Told(e) == /\ htold' = [htold EXCEPT ![e] = gen[e]]
            /\ UNCHANGED <<hq, raced>>
 MAbort == /\ ABORT /\ st["M"] \in {"conn", "ending", "reply"} /\ htold["M"] # gen["M"]
           /\ MAbortAir /\ Told("M") /\ HoldAtAbort("M")
-SAbort == /\ ABORT /\ st["S"] \in {"conn", "ending"} /\ ~sab /\ htold["S"] # gen["S"]
+SAbort == /\ ABORT /\ st["S"] \in {"conn", "ending"} /\ sab = "no" /\ htold["S"] # gen["S"]
           /\ SAbortAir /\ Told("S") /\ HoldAtAbort("S")
 \* The old rule: M's host is told when it hangs up, its session still up.
 MEarly == /\ Mutant = "toldearly" /\ st["M"] = "conn" /\ told["M"][gen["M"]] = 0
@@ -640,7 +719,8 @@ MEarly == /\ Mutant = "toldearly" /\ st["M"] = "conn" /\ told["M"][gen["M"]] = 0
 
 Air == \/ CallFails \/ Poll \/ MAppDisc \/ MDisc \/ MRetry \/ MGiveUp
        \/ MHold \/ MDrained \/ MDrainEnd \/ MAgain \/ MRedial \/ MEndSilent
-       \/ MWord \/ SWord \/ MAck \/ SAppDisc \/ SWish \/ SDeliver \/ SAck \/ SEndPoll \/ SDrained \/ SSlotDisc \/ SAbortKey \/ SGiveUp
+       \/ MWord \/ SWord \/ MAck \/ SAppDisc \/ SWish \/ SDeliver \/ SAck \/ SEndPoll \/ SDrained \/ SSlotDisc \/ SAbortKey \/ SGiveUp \/ SQuietDisc
+       \/ LingerEnd
        \/ \E e \in E : Lost(e) \/ Reply(e) \/ SkipReply(e) \/ Receive(e) \/ Lose(e) \/ Foreign(e)
 
 Next == \/ Done
@@ -655,23 +735,31 @@ Fair == /\ WF_avars(MDisc) /\ WF_avars(MRetry) /\ WF_avars(MGiveUp) /\ WF_avars(
         /\ WF_avars(MDrained) /\ WF_avars(MDrainEnd) /\ WF_avars(MAck)
         /\ WF_avars(SSlotDisc) /\ WF_avars(SAbortKey) /\ WF_avars(SGiveUp) /\ WF_avars(Poll)
         /\ WF_avars(SEndPoll) /\ WF_avars(SDrained) /\ WF_avars(SDeliver) /\ WF_avars(SAck)
+        /\ WF_avars(LingerEnd)
         /\ \A e \in E : WF_avars(Reply(e)) /\ WF_avars(Receive(e)) /\ WF_avars(Lost(e))
         /\ \A e \in E : WF_vars(HostDiscTaken(e))
 Spec == Init /\ [][Next]_vars /\ Fair
 
 \* ---- properties ----
-TypeOK == /\ st \in [E -> {"idle", "calling", "conn", "ending", "reply"}]
+TypeOK == /\ st \in [E -> {"idle", "calling", "conn", "ending", "reply", "linger"}]
           /\ tries \in 0 .. R /\ placed \in 0 .. NS /\ wish \in 0 .. NS
           /\ mw \in {"none", "owed", "acked", "conf"} /\ sw \in {"none", "owed", "acked", "conf"}
           /\ mdrain \in BOOLEAN /\ asked \in BOOLEAN /\ forced \in BOOLEAN
-          /\ mend \in BOOLEAN /\ cut \in BOOLEAN /\ wordgone \in BOOLEAN /\ sab \in BOOLEAN
+          /\ mend \in BOOLEAN /\ cut \in BOOLEAN /\ wordgone \in BOOLEAN /\ sab \in {"no", "abort", "lost"}
           /\ told \in [E -> [1 .. NS -> 0 .. 2]] /\ htold \in [E -> 0 .. NS]
           /\ hq \in [E -> BOOLEAN] /\ raced \in BOOLEAN /\ held \in [E -> 0 .. NS]
 NoKill == \A h \in how : h.why # "killed"
+\* No end is back in a session it has left: the linger answers its session's
+\* polls, it never takes the session up again.
+NoRevive == \A h \in how : ~(gen[h.e] = h.g /\ st[h.e] \in {"calling", "conn", "ending"})
 \* No end leaves on the answer to an earlier session's DISCONNECT, nor on
 \* another station's pattern.
 NoStale == \A h \in how : h.why # "stale"
 NoForeign == \A h \in how : h.why # "foreign"
+\* No end leaves a session on its watchdog alone, nor S on its application's
+\* hang-up with M quiet: it keys its DISCONNECT first, for a peer that may
+\* still hear it (one-way path, #648).
+NoSilentEnd == \A h \in how : h.why \notin {"lost", "quiet"}
 Answered == ~dropped
 NoUnasked == ~unasked
 \* M ending on an M_END while S held its word.  Not M ending on silence after

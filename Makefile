@@ -311,7 +311,7 @@ MERCURY_LINK_INPUTS = \
 	datalink_broadcast/broadcast.o datalink_broadcast/kiss.o modem/modem.o \
 	modem/modem_freedv.o modem/modem_mfsk.o modem/mfsk/mfsk.o modem/mfsk/mfsk_ofdm.o modem/mfsk/mfsk_sync.o \
 	modem/mfsk/mfsk_ldpc.o modem/mfsk/mfsk_ldpc_1_16.o modem/mfsk/mfsk_ldpc_2_16.o modem/mfsk/mfsk_ldpc_3_16.o \
-	modem/mfsk/mfsk_ldpc_5_16.o modem/mfsk/mfsk_ldpc_8_16.o modem/modem_psk.o modem/psk/mpsk.o modem/framer.o modem/channel_busy.o modem/monitor_frame.o modem/freedv/libfreedvdata.a \
+	modem/mfsk/mfsk_ldpc_5_16.o modem/mfsk/mfsk_ldpc_8_16.o modem/modem_psk.o modem/modem_ctl.o modem/psk/mpsk.o modem/framer.o modem/channel_busy.o modem/monitor_frame.o modem/freedv/libfreedvdata.a \
 	$(HOST_AUDIO_OBJS) common/os_interop.o $(HOST_SHM_OBJS) common/crc6.o common/hermes_log.o common/virtual_clock.o \
 	common/chan.o common/queue.o common/mercury_engine.o common/mercury_cli.o common/mercury_modes.o common/message_store.o data_interfaces/tcp_interfaces.o data_interfaces/net.o \
 	gui_interface/ui_communication.o gui_interface/ui_status.o gui_interface/ui_devices.o gui_interface/ui_history.o \
@@ -435,7 +435,7 @@ datalink_broadcast/bcast_rx_host.w64.o: datalink_broadcast/bcast_rx_host.c
 # checkout `make fyne-ui` reaches `ar` with none of them built.
 MODEM_TOP_OBJS = modem/modem_freedv.o modem/modem_mfsk.o modem/mfsk/mfsk.o modem/mfsk/mfsk_ofdm.o modem/mfsk/mfsk_sync.o \
 	modem/mfsk/mfsk_ldpc.o modem/mfsk/mfsk_ldpc_1_16.o modem/mfsk/mfsk_ldpc_2_16.o modem/mfsk/mfsk_ldpc_3_16.o \
-	modem/mfsk/mfsk_ldpc_5_16.o modem/mfsk/mfsk_ldpc_8_16.o modem/modem_psk.o modem/psk/mpsk.o
+	modem/mfsk/mfsk_ldpc_5_16.o modem/mfsk/mfsk_ldpc_8_16.o modem/modem_psk.o modem/modem_ctl.o modem/psk/mpsk.o
 
 datalink_broadcast/bcast_aead.o: datalink_broadcast/bcast_aead.c
 	$(CC) $(CFLAGS) -c $< -o $@
@@ -451,7 +451,7 @@ MERCURY_CORE_OBJS = \
 	datalink_broadcast/broadcast.o datalink_broadcast/kiss.o \
 	modem/modem.o modem/modem_freedv.o modem/modem_mfsk.o modem/mfsk/mfsk.o modem/mfsk/mfsk_ofdm.o modem/mfsk/mfsk_sync.o \
 	modem/mfsk/mfsk_ldpc.o modem/mfsk/mfsk_ldpc_1_16.o modem/mfsk/mfsk_ldpc_2_16.o modem/mfsk/mfsk_ldpc_3_16.o \
-	modem/mfsk/mfsk_ldpc_5_16.o modem/mfsk/mfsk_ldpc_8_16.o modem/modem_psk.o modem/psk/mpsk.o modem/framer.o modem/channel_busy.o modem/monitor_frame.o \
+	modem/mfsk/mfsk_ldpc_5_16.o modem/mfsk/mfsk_ldpc_8_16.o modem/modem_psk.o modem/modem_ctl.o modem/psk/mpsk.o modem/framer.o modem/channel_busy.o modem/monitor_frame.o \
 	common/os_interop.o $(HOST_SHM_OBJS) common/crc6.o common/hermes_log.o common/virtual_clock.o \
 	common/chan.o common/queue.o common/mercury_engine.o common/mercury_cli.o common/mercury_modes.o common/message_store.o \
 	data_interfaces/tcp_interfaces.o data_interfaces/net.o \
@@ -914,6 +914,13 @@ fyne-ui-macos-dmg: fyne-ui-macos
 # system has it.  libsodium the same (ARQ_CRYPTO=0): Homebrew's is one
 # architecture too.
 
+# The oldest macOS the universal builds run on: the vendored Hamlib and libusb
+# (radio_io/hamlib-macos) are built for 15.0.  Without a deployment target
+# clang and the linker target the build machine's macOS (a release built on
+# macos-latest needed macOS 26, #622), and fyne writes 10.11 into Info.plist.
+MACOS_MIN ?= 15.0
+macos-universal fyne-ui-macos-universal: export MACOSX_DEPLOYMENT_TARGET = $(MACOS_MIN)
+
 # Universal, self-contained mercury CLI (pure C).
 macos-universal:
 	@for A in x86_64 arm64; do \
@@ -952,7 +959,12 @@ fyne-ui-macos-universal:
 		-name $(MACOS_APP_NAME) -appID $(MACOS_APP_ID) -icon mercury-ui.png \
 		-executable $(abspath mercury-ui)
 	$(PLIST_BUDDY) -c "Add :NSMicrophoneUsageDescription string 'Mercury needs access to the radio audio to listen for data signals'" $(FYNE_UI_DIR)/$(MACOS_APP_NAME).app/Contents/Info.plist
-	@echo "  -> $(FYNE_UI_DIR)/$(MACOS_APP_NAME).app  (universal)"
+	@# fyne writes version 0.0.1 and 10.11; the app's own version and floor
+	P=$(FYNE_UI_DIR)/$(MACOS_APP_NAME).app/Contents/Info.plist; \
+	plutil -replace CFBundleShortVersionString -string $(MERCURY_VERSION) $$P && \
+	plutil -replace CFBundleVersion -string $(MACOS_BUILD) $$P && \
+	plutil -replace LSMinimumSystemVersion -string $(MACOS_MIN) $$P
+	@echo "  -> $(FYNE_UI_DIR)/$(MACOS_APP_NAME).app  (universal, macOS $(MACOS_MIN)+)"
 	@lipo -archs $(FYNE_UI_DIR)/$(MACOS_APP_NAME).app/Contents/MacOS/* || true
 
 # Universal .app wrapped in a drag-to-install .dmg.  The finished .dmg lands at
@@ -1044,23 +1056,16 @@ MACOS_APPSTORE_IDENTITY  ?=
 MACOS_INSTALLER_IDENTITY ?=
 MACOS_APPSTORE_PROFILE   ?=
 MACOS_BUILD              ?= $(shell echo $(MERCURY_VERSION) | awk -F. '{ print $$1 "." $$2 "." $$3 * 100 }')
-# The oldest macOS it runs on: the vendored Hamlib and libusb
-# (radio_io/hamlib-macos) are built for 15.0.  Without it clang targets the
-# build machine's SDK, and fyne writes 10.11 into Info.plist.
-MACOS_STORE_MIN          ?= 15.0
 MACOS_PKG                ?= $(MACOS_APP_NAME)-$(MERCURY_VERSION).pkg
 MACOS_STORE_STAGE         = $(FYNE_UI_DIR)/appstore-stage
 
 fyne-ui-macos-appstore-pkg:
 	@test -n "$(MACOS_APPSTORE_IDENTITY)" -a -n "$(MACOS_INSTALLER_IDENTITY)" -a -f "$(MACOS_APPSTORE_PROFILE)" || { \
 		echo "error: needs MACOS_APPSTORE_IDENTITY, MACOS_INSTALLER_IDENTITY and MACOS_APPSTORE_PROFILE"; exit 1; }
-	MACOSX_DEPLOYMENT_TARGET=$(MACOS_STORE_MIN) $(MAKE) fyne-ui-macos-universal
+	$(MAKE) fyne-ui-macos-universal
 	rm -rf $(MACOS_STORE_STAGE) && mkdir -p $(MACOS_STORE_STAGE)
 	cp -R $(FYNE_UI_DIR)/$(MACOS_APP_NAME).app $(MACOS_STORE_STAGE)/
 	P=$(MACOS_STORE_STAGE)/$(MACOS_APP_NAME).app/Contents/Info.plist; \
-	plutil -replace CFBundleShortVersionString -string $(MERCURY_VERSION) $$P && \
-	plutil -replace CFBundleVersion -string $(MACOS_BUILD) $$P && \
-	plutil -replace LSMinimumSystemVersion -string $(MACOS_STORE_MIN) $$P && \
 	plutil -replace LSApplicationCategoryType -string public.app-category.utilities $$P && \
 	plutil -replace ITSAppUsesNonExemptEncryption -bool NO $$P
 	# Readable by all: a profile kept 0600 with the other secrets is refused at
@@ -1369,25 +1374,30 @@ test:
 # -count=1: go caches test results keyed on the test binary's inputs, and those
 # inputs do not include the mercury binary the tests spawn.  Without it a rerun
 # after changing C code can print a cached pass for code that was never run.
-# go test's own limit (10 min by default) is tighter than the CI job's 30 min:
-# the suite took 577-581 s with #451's two cross-bandwidth connect tests.
+# go test's own limit (10 min by default) is tighter than the CI job's:
+# the suite took 577-581 s with #451's two cross-bandwidth connect tests, and
+# 1270-1307 s by 1.9.25, when 25 min left a slow runner too little room.
 integration-test:
-	cd tests/integration && go test -count=1 -timeout 25m -v ./...
+	cd tests/integration && go test -count=1 -timeout 40m -v ./...
 
 # The same suite on a new channel seed per test, to find what the fixed
 # channel hides; every seed lands in tests/integration/seed-history.log.
 # INTEGRATION_COUNT=N repeats it.
 integration-test-random:
-	cd tests/integration && MERCURY_TEST_SEED=random go test -count=$(or $(INTEGRATION_COUNT),1) -timeout 25m -v ./...
+	cd tests/integration && MERCURY_TEST_SEED=random go test -count=$(or $(INTEGRATION_COUNT),1) -timeout 40m -v ./...
 
 # Pull in the header dependencies generated by -MMD (see config.mk).  Include
 # only the .d files next to the objects THIS Makefile compiles: paths inside a
 # .d are relative to the directory the compiler ran in, so they only resolve
 # correctly from the Makefile that built them.  The top level compiles main.o,
-# the RaptorQ + bcast_file objects, the fyne-ui engine bridge, and the vendored
-# hidapi objects -- and must NOT sweep in the sub-makes' .d files (common/*.d,
-# datalink_arq/*.d, ...), whose relative paths would be resolved wrongly here.
+# the RaptorQ + bcast_file objects, the modem objects no sub-make builds
+# (MODEM_TOP_OBJS), the host and iOS objects, the fyne-ui engine bridge, and
+# the vendored hidapi objects -- and must NOT sweep in the sub-makes' .d files
+# (common/*.d, datalink_arq/*.d, ...), whose relative paths would be resolved
+# wrongly here.  Without MODEM_TOP_OBJS, a field added to modem_backend_t left
+# modem_freedv.o built against the old struct, and every session went deaf.
 TOP_DEPS := main.d \
+	$(MODEM_TOP_OBJS:.o=.d) host/*.d ios/*.d \
 	datalink_broadcast/bcast_file.d datalink_broadcast/bcast_file.w64.d \
 	datalink_broadcast/raptorq/lib/*.d datalink_broadcast/raptorq/deps/obl/*.d \
 	$(FYNE_UI_DIR)/engine/mercury_bridge.d $(FYNE_UI_DIR)/engine/mercury_bridge_w64.d \

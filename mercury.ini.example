@@ -218,14 +218,36 @@ retry_stagger_ms = 2000
 ; out, slower on multipath, which it moves to the slow floor it did not need
 ; (in the sim, 30 seeds both ways against 150: 110 s is ~1-2 % faster when the
 ; channel steps down and 11 % slower on NVIS; 300 s the reverse).  The sim has
-; no QRM, so the gain under interference is not measured (#442).
+; no QRM, so the gain under interference is not measured (#442).  It also
+; lengthens the caller's lost-peer watchdog: the caller waits for its own
+; silence to move its control to the floor, for the receiver to listen there
+; and for one floor poll (#623), so it gives up on a vanished peer about 1.6
+; times this setting plus two floor exchanges after the last frame heard (at
+; 150: ~330 s at 2300 Hz, ~400 s at 500 Hz; at 300: ~590 s) instead of 240 s.  The receiver waits for the caller's
+; control to reach the floor and for one floor poll: this setting plus two
+; floor exchanges after its own last transmission (at 150: ~250 s at 2300 Hz,
+; ~320 s at 500 Hz).
 silence_fallback_s = 150
 
 ; The longest a station calls, in seconds, whatever the host's RETRIES asks
-; for (default 300; 0 = no cap, RETRIES alone decides; max 3600).  No new CALL
-; is keyed past it.  BPQ32's RETRIES 20 is ~8 minutes of CALLs on the
-; frequency; on air nearly every connect came within 5 minutes.
+; for (default 300; 0 = no cap, RETRIES decides; max 3600).  No new CALL is
+; keyed past it.  BPQ32's RETRIES 20 is ~8 minutes of CALLs on the
+; frequency; on air nearly every connect came within 5 minutes.  A call to a
+; station heard taking another caller waits up to 180 s past that, and 10
+; minutes into the call at most, whatever this is; at this cap such a call
+; can end with no CALL sent (docs/TNC.md, RETRIES).
 call_max_s = 300
+
+; Wider than 500 Hz (BW2300, BW2750), also CALL on the 500 Hz MFSK (default:
+; true).  After the fast DATAC16 CALLs a call goes on the 1 kHz MFSK floor and
+; then twice on the 500 Hz MFSK, a 27 s frame that connects about 3 dB deeper
+; when the station called listens on one frequency.  A gateway that scans
+; never catches those 27 s CALLs: it stays only seconds on each frequency, and
+; it does not hold its scanner for one.  Set false if you mostly call scanning
+; gateways (Winlink RMS, BPQ32 with a scan list): the CALLs after the fast ones
+; are then the 1 kHz MFSK and DATAC16 in turn, as in 1.9.24.  At BW500 nothing
+; changes: its floor is the 500 Hz MFSK.
+call_mfsk500 = true
 
 ; Transmit MFSK only (default: false).  For radios that can only transmit FSK
 ; (not PSK/QAM) — the QRP Labs QDX, QRPguys AFSK III and similar — which can

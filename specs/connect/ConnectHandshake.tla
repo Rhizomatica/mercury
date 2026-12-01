@@ -96,6 +96,10 @@ CONSTANTS Sids,     \* session ids C may pick
                     \*   "remeasure": a repeated CALL gets a re-measured start rung
                     \*   "bwleak":    another station's CALL sets the session
                     \*                bandwidth (arq.c before the FSM owned it)
+                    \*   "fallbackbw": E's fallback loses the session bandwidth
+                    \*                its ACCEPTs named (the CANCELPENDING
+                    \*                cleared it before #658): a late connect
+                    \*                runs E at another bandwidth
                     \*   "ignorecall": E connected ignores every CALL (the code
                     \*                before 2026-10-18): a redial waits out E's
                     \*                watchdog
@@ -229,6 +233,20 @@ HearAccept ==
     /\ UNCHANGED <<cSid, cCalls, cSessions, eSt, eSid, eNonce, eLevel, eBw, sent>>
     /\ UNCHANGED <<eLeft, deaf, cPast, cOffer, eOffer, eTake>>
 
+\* C, still calling, decodes an ACCEPT of its session from a minor it does
+\* not take: the station it called answers, and no CALL of C's will ever
+\* connect to it.  C ends the call there, as it would out of CALLs, rather
+\* than keep it answering (RX_ACCEPT_OLD; on air, KG9NI -> K7EK 2026-11-29:
+\* 18 such ACCEPTs over three calls, K7EK's scanner held 4 to 7 min each).
+HearOldAccept ==
+    /\ cSt = "calling"
+    /\ \E a \in sent : a.sid = cSid
+    /\ ~Takes(CMin, EMinor)
+    /\ cSt' = "idle"
+    /\ cPast' = cPast \cup {cSid}
+    /\ UNCHANGED <<cSid, cCalls, cNonce, cLevel, cSessions, cBw, eSt, eSid, eNonce, eLevel, eBw, sent>>
+    /\ UNCHANGED <<eLeft, deaf>> /\ UNCHANGED cryptoVars
+
 \* Out of CALLs: C gives up.
 CallGiveUp ==
     /\ cSt = "calling" /\ cCalls = 0
@@ -237,11 +255,14 @@ CallGiveUp ==
     /\ UNCHANGED <<cSid, cCalls, cNonce, cLevel, cSessions, cBw, eSt, eSid, eNonce, eLevel, eBw, sent>>
     /\ UNCHANGED <<eLeft, deaf>> /\ UNCHANGED cryptoVars
 
-\* Out of ACCEPT retries: E listens again, keeping the seed.
+\* Out of ACCEPT retries: E listens again, keeping the seed -- and the
+\* session's bandwidth, which its ACCEPTs named and a late connect runs at
+\* (Mutant "fallbackbw": cb_notify_cancelpending cleared it before #658).
 EFallback ==
     /\ eSt = "accepting"
     /\ eSt' = "fallback"
-    /\ UNCHANGED <<cSt, cSid, cCalls, cNonce, cLevel, cSessions, cBw, eSid, eNonce, eLevel, eBw, sent>>
+    /\ \E b \in Bws : eBw' = (IF Mutant = "fallbackbw" THEN b ELSE eBw)
+    /\ UNCHANGED <<cSt, cSid, cCalls, cNonce, cLevel, cSessions, cBw, eSid, eNonce, eLevel, sent>>
     /\ UNCHANGED <<eLeft, deaf, cPast>> /\ UNCHANGED cryptoVars
 
 \* The kept seed lapses (ARQ_CAR_PEER_LOST_MS) -- with no caller connected on
@@ -325,7 +346,7 @@ Done == /\ \/ cSt = "connected" /\ eSt = "connected"
            \/ cSt = "idle" /\ cSessions = S /\ ~EHolds
         /\ UNCHANGED vars
 
-Next == AppConnect \/ Call \/ HearAccept \/ CallGiveUp \/ EFallback \/ EExpire \/ StaleAccept
+Next == AppConnect \/ Call \/ HearAccept \/ HearOldAccept \/ CallGiveUp \/ EFallback \/ EExpire \/ StaleAccept
         \/ ForeignCall \/ FirstFrame \/ PeerLost \/ CLinkLost \/ ELinkLost \/ StaleCall \/ Done
 
 \* Timers run out and the channel is not an adversary for ever: C's first
