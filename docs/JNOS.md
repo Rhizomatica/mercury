@@ -185,15 +185,26 @@ connect timeout:
 |---|---|
 | 60 (default) | Too short: cut off just after the wide MFSK attempt |
 | 80 | Two OFDM attempts and the wide MFSK attempt, with time for its response. Used on the 1.9.26 bench; the narrow MFSK fallback is not reached |
-| 180 | Everything, including the 500 Hz MFSK fallback |
+| 180 | The first 500 Hz MFSK CALL and its answer (the second CALL's answer would need about 200) |
+| 210 | Both 500 Hz MFSK CALLs and their answers |
 
 ```
 vara timeout connection 80
 ```
 
+With the default `RETRIES` (4) and `arq:call_mfsk500` on (the default), a
+BW2300 call goes out, in seconds from the CONNECT: two DATAC16 CALLs at 0
+and 12, the 1 kHz MFSK from 40 to 53 (its answer ends at about 68), and two
+500 Hz MFSK CALLs, 77 to 104 and 141 to 168, whose answers end at about 133
+and 196.  If JNOS sends a larger `RETRIES`, more fast CALLs go first and the
+MFSK CALLs come later than this.
+
 80 is a good setting if no station you work uses the narrow mode, which is
-the usual case. Raise it to 180 only if you want the 500 Hz fallback to run.
-(Reported by the JNOS maintainer, who found the parameter.)
+the usual case.  To give the 500 Hz CALLs their full chance, use 210, which
+is safer than 180: 180 cuts the second one's answer off.  The cost of a
+longer timeout is a call to a station that never answers holding the
+channel and JNOS that much longer.  (Reported by the JNOS maintainer, who
+found the parameter.)
 
 ### Linux telnetd for `tncall`
 
