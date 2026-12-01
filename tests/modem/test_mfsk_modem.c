@@ -1414,6 +1414,32 @@ void test_mfsk_modem_carrier_on_a_burst_behind_a_lost_one_off_clock(void)
     }
 }
 
+/* The burst right behind another decodes as it does alone (#691).  A decode
+ * emptied the whole window, and off the nominal clock a burst decodes only
+ * once it is in at every ratio searched, by when the next one's preamble is
+ * in the window too: it went with it, at 0.3 % off on MFSK500 and from
+ * 0.5 % on the floor.  Behind a failed burst the preamble search refined back
+ * onto the failed one from a symbol past it, every look, and never reached
+ * the next (MFSK500 at the nominal clock, the floor from 0.05 % slow). */
+void test_mfsk_modem_decodes_the_burst_behind_another(void)
+{
+    static const struct { int mode; int first_bad; double clock; } c[] = {
+        { MERCURY_MODE_MFSK,     0, 0.995 },
+        { MERCURY_MODE_MFSK,     1, 0.999 },
+        { MERCURY_MODE_MFSK_N32, 0, 0.997 },
+        { MERCURY_MODE_MFSK_N32, 1, 1.0 },
+    };
+    char msg[96];
+    for (size_t i = 0; i < sizeof c / sizeof c[0]; i++) {
+        int bad[2] = { c[i].first_bad, 0 };
+        be->close(ctx); ctx = be->open(c[i].mode);
+        train_t r = burst_train_ex(30.0, bad, 2, 0, 3.0, (train_opt_t){ c[i].clock, -1.0, 0.0 });
+        snprintf(msg, sizeof msg, "case %zu: the second burst did not decode (decoded mask %d)", i, r.decoded);
+        TEST_ASSERT_TRUE_MESSAGE(r.decoded & 2, msg);
+    }
+    be->close(ctx); ctx = be->open(MERCURY_MODE_MFSK);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -1441,6 +1467,7 @@ int main(void)
     RUN_TEST(test_mfsk_modem_carrier_on_a_burst_behind_a_lost_one);
     RUN_TEST(test_mfsk_modem_carrier_on_a_burst_inside_a_lost_one);
     RUN_TEST(test_mfsk_modem_carrier_on_a_burst_behind_a_lost_one_off_clock);
+    RUN_TEST(test_mfsk_modem_decodes_the_burst_behind_another);
     RUN_TEST(test_mfsk_pattern_heard_at_the_offset_its_frames_measured);
     RUN_TEST(test_mfsk_pattern_heard_at_the_offset_every_geometry_measured);
     return UNITY_END();
