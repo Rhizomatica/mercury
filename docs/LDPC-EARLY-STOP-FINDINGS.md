@@ -36,8 +36,10 @@ point, CPU seconds per trial of the receiver where every frame fails:
 | DATAC17 at +1 dB | 0.34 | 0.14 |
 | QAM16C2 at +7 dB | 0.19 | 0.11 |
 
-No frame was lost in those runs (36 of 36 and 40 of 40 delivered with and
-without it).
+Where frames do decode, it lost none: DATAC17 at +2 and +3 dB 40 of 40,
+QAM16C2 at +8 dB 36 of 40 and at +9 dB 40 of 40, the same with and without
+it (these four points with the fork's other receiver switches on, which make
+those levels decodable).
 
 Measured 2026-11-14, before the 1.9.25 geometry change (DATAC1 did not
 change), 200 trials a point: DATAC1 on white noise, frames delivered
