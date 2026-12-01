@@ -57,7 +57,9 @@
 (* ABORT moments at 3-12 dB).  Mutant "pskcpoll": the short-frame term   *)
 (* only after a poll for a round (poll_n > 0), as the PSK term is: M's    *)
 (* answer to a round of S's, or to a poll for nothing while S still has   *)
-(* data, can open with the short frame too.                               *)
+(* data, can open with the short frame too.  With the silence rule the    *)
+(* short-frame term no longer decides here (the silence bound is longer), *)
+(* so the mutant no longer violates -- the sim carries it.                *)
 (* Mutant "stalesync": no silence rule -- S keys on ClearAt alone, the    *)
 (* rule before #662, whose lock was the previous round's.  Violates       *)
 (* NoOverlap: M's idle-timer keydown begins inside S's DISCONNECT.        *)
@@ -121,8 +123,6 @@ M2End == m2Start + front + (IF m2Kind = "ctl" THEN 0 ELSE m2Len)
 \* frame) raises nothing -- at the floor nothing is sensed at all.
 M1Unsync == IF mStart # None /\ mKind = "ofdm" THEN MEnd ELSE None
 
-Sensed == mStart # None /\ mKind = "ofdm" /\ mStart + front + Acq <= t /\ t < MEnd
-
 ClearAt == Tg + W + Acq + (IF asked = "psk" /\ Mutant # "pskblind" THEN R ELSE 0)
                         + (IF hears /\ ~idle /\ Mutant # "pskcblind"
                               /\ ~(Mutant = "pskcpoll" /\ asked = "nothing") THEN C ELSE 0)
@@ -132,24 +132,39 @@ ClearAt == Tg + W + Acq + (IF asked = "psk" /\ Mutant # "pskblind" THEN R ELSE 0
 \* heard, whichever is later.  Mutant "stalesync" is the rule this
 \* replaces: S keys on ClearAt alone, whose lock was the previous round's.
 Silence == (IF unsync = None THEN 0 ELSE unsync) + Rm + Tg
-Quiet  == Mutant = "stalesync" \/ t >= Silence
+Bound  == IF ClearAt > Silence THEN ClearAt ELSE Silence
+
+\* S's decoder held sync at tt: the FSM's Sensed, at an arbitrary time.
+SensedAt(tt) == mStart # None /\ mKind = "ofdm"
+              /\ mStart + front + Acq <= tt /\ tt < MEnd
+
+\* S keys at its first opportunity, as the FSM's defer loop does: at the
+\* bound, unless a decoder holds sync there, then at the first tick after a
+\* held sync ends.  Mutant "stalesync" is the rule this replaces, whose
+\* defer loop keyed at any tick its (wrong) clear time had passed.
+SKey == /\ sKey = None
+        /\ ~SensedAt(t)
+        /\ IF Mutant = "stalesync"
+           THEN t >= ClearAt
+           ELSE (\/ t = Bound
+                 \/ /\ t > Bound
+                    /\ t - 1 >= Bound
+                    /\ SensedAt(t - 1))
+        /\ sKey' = t
+        /\ UNCHANGED <<t, asked, idle, hears, front, mKind, mLen, mStart, m2Kind, m2Len, m2Start, unsync>>
 
 MKey == /\ mStart = None /\ mKind # "none" /\ t >= Tg /\ t <= Tg + W
         /\ mStart' = t
-        /\ UNCHANGED <<t, asked, idle, hears, front, mLen, m2Kind, m2Len, m2Start, unsync, sKey>>
+        /\ UNCHANGED <<t, asked, idle, hears, front, mKind, mLen, m2Kind, m2Len, m2Start, unsync, sKey>>
 
 \* M's idle-timer keydown: one exchange past its last activity -- the end
 \* of the keydown its answer window owed, or that window's end if it keyed
 \* nothing.
+M2Anchor == IF mKind # "none" THEN MEnd ELSE Tg + W
 M2Key == /\ m2Start = None /\ m2Kind # "none"
-         /\ mStart = None \/ t >= MEnd + Exch
-         /\ mKind = "none" \/ t >= Tg + W
+         /\ t >= M2Anchor + Exch
          /\ m2Start' = t
          /\ UNCHANGED <<t, asked, idle, hears, front, mKind, mLen, mStart, m2Kind, m2Len, unsync, sKey>>
-
-SKey == /\ sKey = None /\ ~Sensed /\ t >= ClearAt /\ Quiet
-        /\ sKey' = t
-        /\ UNCHANGED <<t, asked, idle, hears, front, mKind, mLen, mStart, m2Kind, m2Len, m2Start, unsync>>
 
 \* Time passes; the unsync of M's keydown is stamped at its end.
 Tick == /\ t < H
@@ -163,6 +178,6 @@ Spec == Init /\ [][Next]_vars
 
 Meet(a, b, c, d) == a < d /\ c < b
 NoOverlap == sKey = None
-           \/ (mStart = None \/ ~Meet(sKey, sKey + Ld, mStart, MEnd))
-              /\ (m2Start = None \/ ~Meet(sKey, sKey + Ld, m2Start, M2End))
+           \/ ( (mStart = None \/ ~Meet(sKey, sKey + Ld, mStart, MEnd))
+              /\ (m2Start = None \/ ~Meet(sKey, sKey + Ld, m2Start, M2End)) )
 =============================================================================

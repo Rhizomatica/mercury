@@ -333,15 +333,29 @@ the turn rules' own, taken as given here; `CarouselTurns` is what derives
 it.  The safety claim rests on it: the silence bound and the exchange
 both count from the same activity, and the exchange is the longer.
 
-- `AbortKey.cfg`: as before, with the silence rule.  Expected: no error;
-  not yet run -- no TLC in the working copy, `make tla` (#687) or a
-  Toolbox run to confirm, state count to be filled in.
+- `AbortKey.cfg`: as before, with the silence rule and the caller's
+  idle-timer keydown `m2` (unsensed, one exchange -- `Exch`, the slot
+  period -- past the caller's last activity, an assumption the turn rules
+  own: `CarouselTurns` derives it; S keys at its first clear opportunity,
+  as the FSM's defer loop does).  No error, 104 496 distinct states, depth
+  20 (TLC 1.8.0, 4 workers, 4 s).
 - `Mut_stalesync.cfg`: without the silence rule -- S keys on
-  `channel_clear_at` alone, the rule before #662.  Expected: violates
-  `NoOverlap`; the caller's idle-timer keydown begins inside the
-  DISCONNECT.  Also not yet run.  The sim showed it for real: case 31 of
-  60 ABORT moments at 0 dB keyed 3.55 s over the caller, before the fix
+  `channel_clear_at` alone, the rule before #662, at any tick its wrong
+  clear time had passed.  Violates `NoOverlap` (165 205 distinct states):
+  the caller's idle-timer keydown begins inside the DISCONNECT.  The sim
+  showed it for real: case 31 of 60 ABORT moments at 0 dB keyed 3.55 s
+  over the caller, before the fix
   (`test_car_callee_abort_keeps_off_an_unsensed_round`).
+- `Mut_pskblind.cfg` and `Mut_pskcblind.cfg` still violate (32 126 and
+  36 968 distinct states): the reply-window hazards of #628 and #629 are
+  unaffected by the silence rule.
+- `Mut_pskcpoll.cfg` no longer violates: with the silence rule, the
+  short-frame term no longer decides in this model -- one whole keydown
+  of the caller's is longer than the short frame and its gap, so the
+  silence bound subsumes it (the same 104 496 states as the base).  The
+  term stays in the code as defense in depth, and the sim pin
+  (`test_car_callee_abort_keeps_off_a_short_control_frame`) carries the
+  regression.
 - The cost is the hop race: at 0 dB the sweep's worst tell-time moved
   from a lost DISCONNECT (keyed over the caller, told at 29.6 s only via
   the caller's own watchdog) to 33.3 s, every caller told, none keyed
