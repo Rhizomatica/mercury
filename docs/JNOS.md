@@ -169,6 +169,43 @@ the bandwidth (`BW2300` with `vara bw vara 2300`, `BW500` without it),
 `COMPRESSION ON` and `LISTEN ON`. Mercury answers with a `REGISTERED` for each
 callsign.
 
+### Connection timeout (`vara timeout connection`)
+
+JNOS gives up on an outgoing connection after `vara timeout connection`
+seconds. `vara timeout` takes `connection`, `startup`, `transmit` or `session`.
+The default for the connection timeout is 60 seconds.
+
+Since 1.9.25 Mercury does not give up after the wide MFSK attempt. It goes on
+to the 500 Hz MFSK fallback. With the 60 second default, JNOS cuts the call
+barely after the wide MFSK attempt ends, so the fallback never gets a chance.
+The value is a trade-off, and the same applies to any client software with a
+connect timeout:
+
+| `vara timeout connection` | What fits in the window |
+|---|---|
+| 60 (default) | Too short: cut off just after the wide MFSK attempt |
+| 80 | Two OFDM attempts and the wide MFSK attempt, with time for its response. Used on the 1.9.26 bench; the narrow MFSK fallback is not reached |
+| 180 | The first 500 Hz MFSK CALL and its answer (the second CALL's answer would need about 200) |
+| 210 | Both 500 Hz MFSK CALLs and their answers |
+
+```
+vara timeout connection 80
+```
+
+With the default `RETRIES` (4) and `arq:call_mfsk500` on (the default), a
+BW2300 call goes out, in seconds from the CONNECT: two DATAC16 CALLs at 0
+and 12, the 1 kHz MFSK from 40 to 53 (its answer ends at about 68), and two
+500 Hz MFSK CALLs, 77 to 104 and 141 to 168, whose answers end at about 133
+and 196.  If JNOS sends a larger `RETRIES`, more fast CALLs go first and the
+MFSK CALLs come later than this.
+
+80 is a good setting if no station you work uses the narrow mode, which is
+the usual case.  To give the 500 Hz CALLs their full chance, use 210, which
+is safer than 180: 180 cuts the second one's answer off.  The cost of a
+longer timeout is a call to a station that never answers holding the
+channel and JNOS that much longer.  (Reported by the JNOS maintainer, who
+found the parameter.)
+
 ### Linux telnetd for `tncall`
 
 ```
