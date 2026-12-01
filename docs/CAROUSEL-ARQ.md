@@ -254,8 +254,10 @@ frame on MFSK.
 - Minor 3 put the three-carrier PSK (PSK3) at rung 2 of BW2300 and BW2750,
   where DATAC4 was, and added the short control frame (PSKC), which a minor-2
   station cannot decode.  A station of minor 3 ignores minors 0-2 and logs
-  them ("from Mercury 1.9.25 or older"); 1.9.25 takes minor 2 and up, so it
-  answers a minor-3 CALL.  The caller does not take that ACCEPT: it ends
+  them ("from a station of protocol minor N (Mercury 1.9.26 or older ...)": the
+  1.9.26 release is minor 2, and a `mercuryv2` build still reading 1.9.26 is
+  minor 3); 1.9.25 takes minor 2 and up, so it answers a minor-3 CALL.  The
+  caller does not take that ACCEPT: it ends
   the call on it (`RX_ACCEPT_OLD`), as out of CALLs, instead of calling on
   and keeping the old callee answering (a scanning gateway answering holds
   its scanner: KG9NI -> K7EK, 2026-11-29, K7EK held 4 to 7 min a call).
