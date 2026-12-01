@@ -484,8 +484,15 @@ long: if none comes in time to be on the air and done within 15 s of the
 as it sends `ABORT` (see [Scanning hosts](#scanning-hosts-bpq32)).  The one
 DISCONNECT is never keyed over a station Mercury hears on the air, as it is
 not retried and the peer could not hear it: the caller's keeps to the
-callee's slots, and the callee's out-of-turn one waits for a clear channel
-(the slot after the caller's keydown carries it).  A keydown of Mercury's
+callee's slots, and the callee's out-of-turn one waits for a channel that
+is provably clear -- the slots its keydown asked for past, and one whole
+keydown of the peer's gone by since the last activity, its own keydown's
+end or the unsync of a round it heard (a lock gone stale is not witness:
+at 0 dB the peer keys again on its own timer, unsensed, and a DISCONNECT
+keyed 3.55 s into that round is lost for good, #662).  At the floor the
+wait is the price of the proof: near it the peer is told up to ~33 s after
+the `ABORT` instead of ~28, every time, rather than mostly and lost
+occasionally.  A keydown of Mercury's
 already on the air at the `ABORT` still runs to its end first.
 `DISCONNECTED\r` is sent on the control port at once, and it is the
 session's only one: the end of the teardown that follows sends no second

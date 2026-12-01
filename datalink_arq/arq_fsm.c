@@ -1459,6 +1459,65 @@ static uint64_t channel_clear_at(const arq_session_t *sess)
 /* ...and how many the caller's waits while it hears the peer on the air. */
 #define ARQ_ABORT_HEARD_MAX (ARQ_CAR_ABORT_WAIT_MS / ARQ_CHANNEL_DEFER_MS)
 
+/* When the ABORT's out-of-turn DISCONNECT may key: the channel provably
+ * clear -- provable, because nothing retries it; keyed over the caller's
+ * keydown it is lost for sure, a half-duplex caller cannot hear it (#662).
+ * Clear is, any of:
+ *  - the openings nothing senses are past the reply window: a PSK round my
+ *    keydown asked for (#628), a short control frame the peer opens its
+ *    keydown with (#629);
+ *  - the slots that keydown asked for are over (car_answer_due_ms: the
+ *    turns grid's latest end, its guard in it);
+ *  - one whole keydown of the peer has gone by since the last activity:
+ *    my keydown's end (what it invited may key anywhere in the peer's own
+ *    cycle: #662's caller keyed 24.5 s after mine, on its idle timer, and
+ *    its next round again 6.9 s after that one ended), or the unsync of
+ *    the round I heard, whose rung's cap covers a follow-up keyed at its
+ *    end.  Had the peer keyed within that silence, a decoder would have
+ *    locked it and the unsync would say so.
+ * The rule this replaces -- clear once a sync lock went
+ * ARQ_CHANNEL_SYNC_HOLD_MS (250 ms) stale -- keyed #662: the lock was the
+ * *previous* round's, and the next round had already begun. */
+static bool channel_provably_clear(const arq_session_t *sess, uint64_t now)
+{
+    uint64_t guard = (uint64_t)ARQ_CHANNEL_GUARD_MS;
+
+    /* Nothing invited, nothing heard: the old sense of clear. */
+    if (!sess->last_tx_end_ms && !sess->last_rx_unsync_ms)
+        return now >= channel_clear_at(sess);
+
+    if (sess->car_session && sess->last_tx_end_ms &&
+        now < car_answer_due_ms(sess->car, sess->last_tx_end_ms))
+        return false;
+
+    uint32_t unsensed = sess->car_session ? car_unsensed_round_ms(sess->car) : 0;
+    if (unsensed && sess->last_tx_end_ms)
+    {
+        uint64_t window = (uint64_t)(ARQ_ISS_POST_ACK_GUARD_MS > ARQ_CHANNEL_GUARD_MS
+                                        ? ARQ_ISS_POST_ACK_GUARD_MS : ARQ_CHANNEL_GUARD_MS) +
+                          ARQ_REPLY_WINDOW_MARGIN_MS;
+        if (now < sess->last_tx_end_ms + window + unsensed)
+            return false;
+    }
+
+    /* The blind bound: one whole keydown of the peer's past my own, and
+     * past the end of the round I heard. */
+    int lv = -1;
+    if (sess->car_session)
+        lv = sess->car->tx_level >= 0 ? sess->car->tx_level
+           : (sess->car->round_lv >= 0 ? sess->car->round_lv : 0);
+    if (sess->last_tx_end_ms &&
+        now < sess->last_tx_end_ms + car_peer_keydown_max_ms(sess->car) + guard)
+        return false;
+    if (sess->last_rx_unsync_ms)
+    {
+        int heard_lv = sess->car_session && sess->car->round_lv >= 0 ? sess->car->round_lv : lv;
+        if (now < sess->last_rx_unsync_ms + car_round_cap_ms(sess->car, heard_lv) + guard)
+            return false;
+    }
+    return true;
+}
+
 static bool abort_teardown(arq_session_t *sess, uint64_t now)
 {
     if (sess->conn_state != ARQ_CONN_DISCONNECTING)
@@ -2544,7 +2603,7 @@ static void fsm_disconnecting(arq_session_t *sess, const arq_event_t *ev)
                  * caller can't hear it, and with no retries it would be lost.
                  * Held, the slots go on: the caller's keydown is followed by
                  * my slot, which carries it (car_io_end). */
-                if (!sess->tx_active && !peer_is_transmitting(sess) && now >= channel_clear_at(sess))
+                if (!sess->tx_active && !peer_is_transmitting(sess) && channel_provably_clear(sess, now))
                 {
                     HLOGI(LOG_COMP, "%s: DISCONNECT keyed out of turn on a clear channel",
                           arq_td_lost(sess) ? (strcmp(lost_why(sess), "link lost") ? "Caller silent" : "Link lost") : "ABORT");

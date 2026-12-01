@@ -492,6 +492,14 @@ uint64_t car_answer_due_ms(const car_t *c, uint64_t keyed_by);
  * frame the callee's keyed over the caller in 4-12 of 60 at 3-12 dB (#629
  * review). */
 uint32_t car_unsensed_round_ms(const car_t *c);
+/* The longest keydown the peer can make, at any rung of this session's
+ * bandwidth (lead, round and tail included); and the same for one rung.
+ * The blind bound of the ABORT's out-of-turn key: at the floor nothing
+ * senses the peer's next round -- it keys on its own timer, unasked
+ * (#662) -- so only that keydown's worth of silence proves the channel
+ * clear. */
+uint32_t car_peer_keydown_max_ms(const car_t *c);
+uint32_t car_round_cap_ms(const car_t *c, int lv);
 /* The caller: the time by which my silence has moved my control to the
  * floor and a floor poll of mine has had a chance to reach a callee that
  * heard my last frame before the move, and falls back to the floor only

@@ -1034,6 +1034,20 @@ void test_car_caller_abort_keeps_off_a_psk_round(void)
     TEST_ASSERT_EQUAL_INT(0, untold);
 }
 
+/* ...and the floor, where the caller keys on its own timer, unasked, and
+ * nothing senses it: the callee's decoder locked the caller's round before
+ * the ABORT, the lock went stale (ARQ_CHANNEL_SYNC_HOLD_MS), and the
+ * DISCONNECT keyed 3.55 s into the caller's next round (case 31 of 60,
+ * #662).  The out-of-turn key now waits out one keydown of the peer's
+ * past the last activity -- mine, or the round I heard's unsync. */
+void test_car_callee_abort_keeps_off_an_unsensed_round(void)
+{
+    int untold, cases;
+    abort_sweep(true, 60, 0.0, &untold, &cases);
+    TEST_ASSERT_TRUE_MESSAGE(cases > 0, "no case reached the ABORT with the DISCONNECT still held");
+    TEST_ASSERT_EQUAL_INT(0, untold);
+}
+
 /* ...and over the short control frame's SNRs: a caller that hears the
  * callee well opens its keydown with it, and it raises no sync either, so
  * nothing senses the keydown until its round.  The callee keyed its
@@ -1539,6 +1553,9 @@ int main(void)
     RUN_TEST(test_car_callee_abort_keeps_off_a_psk_round);
     RUN_TEST(test_car_caller_abort_keeps_off_a_psk_round);
     RUN_TEST(test_car_callee_abort_keeps_off_a_short_control_frame);
+    
+    RUN_TEST(test_car_callee_abort_keeps_off_an_unsensed_round);
+    
     RUN_TEST(test_car_reply_during_final_poll);
     RUN_TEST(test_car_fuzz);
     RUN_TEST(test_car_bandwidth_caps_the_rungs);

@@ -305,6 +305,51 @@ idle timer.  `NoOverlap`: the DISCONNECT never meets the caller's keydown.
   the sim found it at -2/-1 dB, 2 of 60 ABORT moments each, before the fix
   (`test_car_caller_abort_keeps_off_a_psk_round`, #628 review).
 
+## One whole keydown of silence (`AbortKey.tla`, #662)
+
+The residual risk above is what keyed #662: at 0 dB the callee's decoder
+locked the caller's round before the ABORT, the lock went stale
+(`ARQ_CHANNEL_SYNC_HOLD_MS`, 250 ms), and the caller keyed again on its
+own idle timer -- 24.5 s after the callee's last keydown ended, and its
+next round again 6.9 s after that one ended -- and the callee keyed its
+DISCONNECT 3.55 s into the second round.  Every clear-time term read
+clear, because the only witness of the first round was a lock that had
+expired.
+
+The rule now: the modem's 1->0 sync edge is recorded (`last_rx_unsync_ms`,
+`arq_update_link_metrics`), and the out-of-turn key waits out one whole
+keydown of the caller's (`car_peer_keydown_max_ms`, the longest the
+session's bandwidth allows) past the last activity -- the callee's own
+keydown's end, or the unsync of the round it heard, whichever is later
+(`channel_provably_clear`).  Had the caller keyed within that silence, a
+decoder would have locked it and the unsync would say so.
+
+The model gains the idle-timer keydown (`m2`): unsensed, as at the floor,
+beginning one exchange of the caller's past its last activity -- the end
+of its keydown, or the reply window it owed if it keyed nothing, plus
+`Exch` (the round it may invite, S's decode of it, a control frame of S's
+and the guards: `slot_period` without S's frame decode).  That spacing is
+the turn rules' own, taken as given here; `CarouselTurns` is what derives
+it.  The safety claim rests on it: the silence bound and the exchange
+both count from the same activity, and the exchange is the longer.
+
+- `AbortKey.cfg`: as before, with the silence rule.  Expected: no error;
+  not yet run -- no TLC in the working copy, `make tla` (#687) or a
+  Toolbox run to confirm, state count to be filled in.
+- `Mut_stalesync.cfg`: without the silence rule -- S keys on
+  `channel_clear_at` alone, the rule before #662.  Expected: violates
+  `NoOverlap`; the caller's idle-timer keydown begins inside the
+  DISCONNECT.  Also not yet run.  The sim showed it for real: case 31 of
+  60 ABORT moments at 0 dB keyed 3.55 s over the caller, before the fix
+  (`test_car_callee_abort_keeps_off_an_unsensed_round`).
+- The cost is the hop race: at 0 dB the sweep's worst tell-time moved
+  from a lost DISCONNECT (keyed over the caller, told at 29.6 s only via
+  the caller's own watchdog) to 33.3 s, every caller told, none keyed
+  over; at +1 dB 32.95 s, from 27.6 s.  The 12-moment bound at 6 dB
+  (`test_car_callee_abort_disconnect_before_the_hop`, 15 s, BPQ32's scan)
+  still holds: where a decoder locks, the unsync releases the key at the
+  heard round's end.
+
 ## A callee that left the session (`LINGER`, #679)
 
 A callee whose DISCONNECT went unanswered lingers (`arq_fsm.c`,
