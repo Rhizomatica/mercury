@@ -72,6 +72,7 @@
 #define CFG_KEY_TX_GAIN_DB          "audio:tx_gain_db"
 #define CFG_KEY_TX_DELAY_MS         "audio:tx_delay_ms"
 #define CFG_KEY_PULSE_KEEPALIVE     "audio:pulse_keepalive"
+#define CFG_KEY_RX_NOTCH            "audio:rx_notch"
 #define CFG_KEY_TNC_KEEPALIVE_S     "tnc:keepalive_s"
 #define CFG_KEY_TNC_BUFFER_REPORT_MS "tnc:buffer_report_ms"
 #define CFG_KEY_TNC_ABSORB_IDLE_DISCONNECT_S "tnc:absorb_idle_disconnect_s"
@@ -162,6 +163,10 @@ typedef struct {
     bool     pulse_keepalive;       /* PulseAudio: keep playback fed with
                                     * silence between transmissions (#591);
                                     * costs idle CPU, so off by default. */
+    bool     rx_notch;              /* Automatic notch for steady carriers in
+                                    * the captured audio, before every
+                                    * decoder.  false (default): the audio
+                                    * reaches the decoders as always. */
     int      tnc_keepalive_s;       /* IAMALIVE interval on the TNC control
                                     * port. Default 60, clamped 5..600.   */
     int      tnc_buffer_report_ms;  /* BUFFER report interval on the TNC

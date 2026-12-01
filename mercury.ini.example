@@ -183,6 +183,19 @@ tx_delay_ms = 10
 ; card from suspending.  ALSA and the other sound systems ignore it.
 pulse_keepalive = false
 
+; Automatic notch for steady carriers in the received audio, before every
+; decoder (default: false).  A carrier inside the passband (a broadcast
+; heterodyne, a birdie, someone tuning up on the frequency) takes OFDM frames
+; with it well below the signal's level, and above about that level no frame
+; is acquired at all.  With this on, any line that stays on one frequency for
+; a second is measured to a fraction of a hertz and removed with a 6 Hz
+; notch, up to four at a time, each released two seconds after it is gone.
+; With no carrier the audio passes unchanged.  Receiver only, for every mode.
+; It also removes a peer's ATU tuning carrier (TUNE), which nothing decodes.
+; Bench-measured only: docs/RX-NOTCH-FINDINGS.md.  MERCURY_NOTCH in the
+; environment overrides it (1 = on).
+rx_notch = false
+
 [arq]
 
 ; Older files may still set no_progress_timeout_s, data_retry_slots,
