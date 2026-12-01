@@ -436,6 +436,17 @@ uint64_t car_free_at(const car_t *c, uint64_t now, uint64_t len);
 void     car_log_ctl(car_t *c, uint64_t end, uint32_t tg);
 void     car_log_disconnect(car_t *c, uint64_t end, uint32_t tg);
 void     car_request_end(car_t *c);
+/* A callee that has left the session, its DISCONNECT unanswered, answers the
+ * caller's polls with it again (arq_fsm.c, ARQ_TD_LINGER), in their response
+ * slots only.  car_linger_slot(): for a seeded frame decoded at now, age_ms
+ * after it ended, whether it ends a keydown of the caller's that leaves the
+ * callee a slot; if so, when it opens (*open_ms), how long a keydown it holds
+ * (*room_ms, against car_keydown_ms of the reply's mode), and whether the
+ * caller said it hears us below the control mode (*peer_deaf: the reply goes
+ * on the floor, as the slot was sized). */
+bool     car_linger_slot(const car_t *c, uint64_t now, const uint8_t *bytes, size_t len, int mode,
+                         bool control, uint32_t age_ms, uint64_t *open_ms, uint32_t *room_ms, bool *peer_deaf);
+uint32_t car_keydown_ms(int mode);
 /* The callee whose application has hung up while its DISCONNECT waits for
  * its data to be acknowledged: car_wish_end() makes its polls say so (type
  * 3, M_END) once it has all of the caller's.  The caller, with all of the
@@ -464,14 +475,25 @@ uint64_t car_drain_budget_ms(const car_t *c);
  * over, for an answer not heard yet -- it may be on the air until then.  0
  * when no such answer is due (only to a later keydown, or none). */
 uint64_t car_answer_due_ms(const car_t *c, uint64_t keyed_by);
-/* Either end: how long after my last keydown the round it asked for may be
- * on the air unsensed -- a PSK rung's, whose decoder finds a frame only
- * once it has ended and reports no sync (modem_psk.c).  0 for any other
- * rung, or when I asked for nothing.  The caller's poll fills poll_level and
- * poll_n as the callee's does (send_poll_ex): without it the caller's ABORT
- * DISCONNECT keyed over a PSK3 round it had asked for (sim, -2/-1 dB, 2 of
- * 60 ABORT moments each, #628 review). */
+/* Either end: how long after my last keydown the peer's next one may be
+ * on the air unsensed -- a PSK frame's decoder finds it only once it has
+ * ended and reports no sync (modem_psk.c).  The round my keydown asked for
+ * on a PSK rung, and the short control frame in front of it from a peer
+ * that hears me well; 0 when neither can come.  The caller's poll fills
+ * poll_level and poll_n as the callee's does (send_poll_ex): without it the
+ * caller's ABORT DISCONNECT keyed over a PSK3 round it had asked for (sim,
+ * -2/-1 dB, 2 of 60 ABORT moments each, #628 review); without the short
+ * frame the callee's keyed over the caller in 4-12 of 60 at 3-12 dB (#629
+ * review). */
 uint32_t car_unsensed_round_ms(const car_t *c);
+/* The caller: the time by which my silence has moved my control to the
+ * floor and a floor poll of mine has had a chance to reach a callee that
+ * heard my last frame before the move, and falls back to the floor only
+ * after its own silence (#623), whether the move has come yet or not.
+ * The callee: the time by which the caller's silence has moved its control
+ * to the floor, counted from my last keydown, and a floor poll of its has
+ * had a chance to reach me listening there.  0 before I have keyed. */
+uint64_t car_recover_by_ms(const car_t *c);
 /* The caller has heard the callee say its application has hung up (M_END),
  * whether or not everything of the callee's has arrived since. */
 bool     car_peer_ending(const car_t *c);

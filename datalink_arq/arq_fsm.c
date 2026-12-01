@@ -70,6 +70,8 @@ const char *arq_event_name(arq_event_id_t ev)
         [ARQ_EV_RX_CAROUSEL]        = "RX_CAROUSEL",
         [ARQ_EV_TIMER_CAROUSEL]     = "TIMER_CAROUSEL",
         [ARQ_EV_RX_PATTERN]         = "RX_PATTERN",
+        [ARQ_EV_RX_ACCEPT_OLD]      = "RX_ACCEPT_OLD",
+        [ARQ_EV_RX_RIVAL]           = "RX_RIVAL",
     };
     if ((unsigned)ev < ARQ_EV__COUNT) return names[ev];
     return "UNKNOWN";
@@ -106,6 +108,7 @@ void arq_fsm_init(arq_session_t *sess)
     memset(sess, 0, sizeof(*sess));
     sess->car = car ? car : calloc(1, sizeof(car_t));
     sess->conn_state     = ARQ_CONN_DISCONNECTED;
+    arq_protocol_rivals_clear();
     sess->deadline_ms    = UINT64_MAX;
     sess->deadline_event = ARQ_EV_TIMER_RETRY;
     sess->control_mode        = ARQ_CONTROL_MODE;
@@ -134,6 +137,7 @@ int arq_fsm_timeout_ms(const arq_session_t *sess, uint64_t now)
  * ====================================================================== */
 
 static void car_stop(arq_session_t *sess);
+static void end_linger(arq_session_t *sess, const char *why);
 static bool fsm_connected_carousel(arq_session_t *sess, const arq_event_t *ev);
 static void car_begin_disconnect(arq_session_t *sess, uint64_t now, bool lost);
 static bool abort_teardown(arq_session_t *sess, uint64_t now);
@@ -192,6 +196,12 @@ static void sess_enter_td(arq_session_t *sess, arq_conn_state_t new_state, arq_t
     HLOGD(LOG_COMP, "conn: %s -> %s",
           arq_conn_state_name(sess->conn_state),
           arq_conn_state_name(new_state));
+    /* A linger (ARQ_TD_LINGER) ends with any move: a CALL, a LISTEN OFF (a
+     * scanner hopping), a CONNECT of the host's. */
+    if (sess->teardown == ARQ_TD_LINGER)
+        end_linger(sess, new_state == ARQ_CONN_ACCEPTING   ? "a CALL came" :
+                         new_state == ARQ_CONN_DISCONNECTED ? "the host's LISTEN OFF or CONNECT" :
+                         arq_conn_state_name(new_state));
     sess->teardown = td;
     if (new_state == ARQ_CONN_CONNECTED && sess->conn_state != ARQ_CONN_CONNECTED)
     {
@@ -288,11 +298,6 @@ static void send_frame(int ptype, int mode, size_t len, const uint8_t *frame,
     g_cbs.send_tx_frame(ptype, mode, len, frame, burst_remaining);
 }
 
-static uint64_t deadline_from_s(float seconds)
-{
-    return time_now_ms() + (uint64_t)(seconds * 1000.0f + 0.5f);
-}
-
 static uint64_t retry_deadline_from_s(const arq_session_t *sess, float seconds)
 {
     char my_call[CALLSIGN_MAX_SIZE];
@@ -373,6 +378,10 @@ static int call_answer_carrier(const arq_session_t *sess)
  * air (KG9NI calling K7EK, 1.9.23, 2026-11-10) 5 of K7EK's 6 floor ACCEPTs
  * were keyed over, 3.7-4.9 s of each; no ACCEPT on the control mode got
  * through, so the floor's was the one that could have. */
+static bool call_held_for_rival(arq_session_t *sess);
+static void log_rival_hold(const arq_session_t *sess, bool extended);
+static void fsm_calling(arq_session_t *sess, const arq_event_t *ev);
+
 static float call_interval_s(const arq_session_t *sess)
 {
     return arq_protocol_call_interval_for_mode_s(call_answer_carrier(sess));
@@ -683,11 +692,14 @@ int arq_fsm_channel_keyed(const arq_session_t *sess) { return peer_is_transmitti
  * finish (arq.c): cut, it was the session's last word lost.  On air, K7EK
  * 2026-11-24 20:30:34Z, BPQ32's ABORT came 3.7 s into a 26.5 s MFSK500
  * DISCONNECT, the cut left nothing KG9NI could decode, and KG9NI, which had
- * heard K7EK's application hang up, sat out its 240 s watchdog. */
+ * heard K7EK's application hang up, sat out its 240 s watchdog.  A
+ * lingering callee's DISCONNECT, keyed again for a caller still polling, is
+ * one too. */
 bool arq_fsm_keydown_tells_peer(const arq_session_t *sess)
 {
     return (sess->conn_state == ARQ_CONN_DISCONNECTING && sess->teardown == ARQ_TD_SENT) ||
-           sess->teardown == ARQ_TD_NOTIFYING;
+           sess->teardown == ARQ_TD_NOTIFYING ||
+           (sess->teardown == ARQ_TD_LINGER && sess->tx_retries_left < ARQ_LINGER_REPLIES);
 }
 
 bool arq_fsm_notice_owed(const arq_session_t *sess)
@@ -778,11 +790,21 @@ static void send_disconnect_reply(arq_session_t *sess)
  * ====================================================================== */
 
 
+/* Lingering, our DISCONNECT has gone again (linger_heard): a caller that
+ * heard it answers with an ACK pattern keyed by the seed we keep, and leaves. */
+static bool linger_answered(const arq_session_t *sess)
+{
+    return sess->teardown == ARQ_TD_LINGER && sess->tx_retries_left < ARQ_LINGER_REPLIES;
+}
+
 bool arq_fsm_expect_pattern(const arq_session_t *sess, uint64_t now)
 {
     (void)now;
     /* My DISCONNECT is out: the answer is an ACK pattern (send_disconnect_reply). */
     if (sess->conn_state == ARQ_CONN_DISCONNECTING && arq_td_sent(sess) && !sess->tx_active)
+        return true;
+    /* ...or, lingering, it has gone again: a caller that heard it answers so. */
+    if (linger_answered(sess) && !sess->tx_active)
         return true;
     return sess->car_active && sess->car && car_expect_pattern(sess->car);
 }
@@ -811,17 +833,29 @@ static void disconnect_answered(arq_session_t *sess)
 #define ARQ_CAR_PEER_QUIET_MS 120000
 
 /* When the lost-peer watchdog ends the session: ARQ_CAR_PEER_LOST_MS after
- * the last thing heard -- or, if the callee's answer to a keydown of mine
- * already on the air by then is still due, once that answer's slot is over.
+ * the last thing heard, or on the caller not before car_recover_by_ms (#623:
+ * my silence has to have moved my control to the floor, even past 240 s
+ * with a long silence_fallback_s; the callee may listen at the floor only
+ * S_FALLBACK_MS after my last frame before the move, and my next floor
+ * poll has to have reached it), and on the callee
+ * not before its own car_recover_by_ms (the caller's silence counts from my
+ * last keydown, which may end a 27 s MFSK keydown after the last frame I
+ * heard, and its floor poll has to have reached me) -- and then, if the
+ * callee's answer to a keydown of mine already on the air by that mark is
+ * still due, once that answer's slot is over.
  * At the floor an answer is a 27 s keydown, and the 240 s fell inside it: on
  * NW8L's IONOS MPD at -10 dB (1.9.23, BW500) the caller polled at the floor,
  * the callee keyed its answer at once, and the session ended 6 s before the
  * frame was through, the file never sent.  Only a keydown that ended by the
- * 240 s mark: one keyed after it is not waited for, so a caller asking
- * again and again does not hold the session open. */
+ * mark: one keyed after it is not waited for, so a caller asking again and
+ * again does not hold the session open. */
 static uint64_t car_lost_at(const arq_session_t *sess)
 {
     uint64_t at = sess->car_last_rx_ms + ARQ_CAR_PEER_LOST_MS;
+    /* ...and not before my control, moved to the floor by my silence, has
+     * had a poll there that the callee listens for (car_recover_by_ms, #623). */
+    uint64_t rec = car_recover_by_ms(sess->car);
+    if (rec > at) at = rec;
     uint64_t due = car_answer_due_ms(sess->car, at);
     return due > at ? due : at;
 }
@@ -1088,8 +1122,107 @@ static void car_stop(arq_session_t *sess)
      * stays until it has gone out.  Cleared first, the reply went out on the
      * station-wide patterns and the peer, still in the session, never
      * detected it (harness, a callee ending at the floor: 3 runs of 3). */
-    if (sess->crc_seed && sess->teardown != ARQ_TD_REPLYING)
+    if (sess->crc_seed && sess->teardown != ARQ_TD_REPLYING && sess->teardown != ARQ_TD_LINGER)
         car_set_seed(sess, 0);
+}
+
+/* The linger is over (ARQ_LINGER_MS, its replies spent, the caller's ACK of
+ * one or its own DISCONNECT, or the station moved on): the seed goes, and
+ * plain frames on the payload modes -- broadcast -- decode again. */
+static void end_linger(arq_session_t *sess, const char *why)
+{
+    if (sess->teardown != ARQ_TD_LINGER)
+        return;
+    sess->teardown = ARQ_TD_NONE;
+    HLOGI(LOG_COMP, "No longer listening for %s's polls (%s)", sess->remote_call, why);
+    if (sess->crc_seed)
+        car_set_seed(sess, 0);
+}
+
+/* The linger's end: ARQ_LINGER_MS after it began. */
+static uint64_t linger_end_ms(const arq_session_t *sess)
+{
+    return sess->state_enter_ms + ARQ_LINGER_MS;
+}
+
+/* A session ending with its DISCONNECT unanswered (end_unanswered) lingers:
+ * a callee's, listening, and not ended by the watchdog or on a quiet caller
+ * (arq_td_lost).  A caller that ended has nobody to poll it, as the callee
+ * keys only in its slots: in the sim a caller-side linger keyed 0 replies in
+ * 23 runs of 23, yet held a scanning host and kept broadcast out for 60 s.
+ * An arq_td_lost() end follows 120-240 s of silence, or a caller already
+ * quiet. */
+static bool lingers(const arq_session_t *sess)
+{
+    return sess->crc_seed && sess->listen_enabled && sess->car && !car_is_master(sess->car) &&
+           !arq_td_lost(sess);
+}
+
+/* For arq.c: the session about to end is ending into a linger, which holds
+ * a scanning host on from where the ABORT's hold leaves it. */
+bool arq_fsm_lingers_next(const arq_session_t *sess)
+{
+    return sess->conn_state == ARQ_CONN_DISCONNECTING && lingers(sess);
+}
+
+/* The session is over and the peer never answered our DISCONNECT (ABORT's
+ * one, the channel never clear for it, or its retries spent): back to idle,
+ * but a callee (lingers) keeps the session's seed for ARQ_LINGER_MS
+ * (ARQ_TD_LINGER).  A caller that missed our DISCONNECT is still in the
+ * session, polling; its polls carry the seed, and without it they never
+ * decode.  Each one heard is answered with our DISCONNECT again, in its
+ * response slot (linger_heard), so the caller ends now instead of at its
+ * 240 s watchdog or its operator's Stop. */
+static void end_unanswered(arq_session_t *sess)
+{
+    if (!lingers(sess))
+    {
+        enter_idle_after_call(sess);
+        return;
+    }
+    sess->disc_req_ms = 0;
+    sess_enter_td(sess, ARQ_CONN_LISTENING, ARQ_TD_LINGER, time_now_ms() + ARQ_LINGER_MS, ARQ_EV_TIMER_RETRY);
+    sess->tx_retries_left = ARQ_LINGER_REPLIES;
+    HLOGI(LOG_COMP, "Listening %d s more for %s's polls: it may not have heard our DISCONNECT",
+          ARQ_LINGER_MS / 1000, sess->remote_call);
+}
+
+/* A frame of the session we ended, heard while lingering: the caller never
+ * heard our DISCONNECT.  Answered as the session's callee would answer it,
+ * in the response slot of a keydown whose end we decoded, and only where our
+ * DISCONNECT fits the slot the caller keeps (car_linger_slot): answered a
+ * reply guard after any frame instead, it keyed a 13.5 s DISCONNECT over the
+ * second frame of a two-frame floor round (sim, 8 runs of 20 at -9 and at
+ * -12 dB; specs/turns, Mut_lingerdecode).  One answer in flight at a time. */
+static void linger_heard(arq_session_t *sess, const arq_event_t *ev)
+{
+    if (!sess->crc_seed || sess->tx_active || sess->deadline_event == ARQ_EV_TIMER_ACK ||
+        sess->tx_retries_left == 0)
+        return;
+    uint64_t open = 0;
+    uint32_t room = 0;
+    bool deaf = false;
+    if (!car_linger_slot(sess->car, time_now_ms(), ev->payload, ev->payload_len, ev->mode,
+                         ev->from_control, ev->rx_age_ms, &open, &room, &deaf))
+    {
+        HLOGD(LOG_COMP, "linger: a frame of %s's that leaves us no slot (its keydown goes on, or it decoded late)",
+              sess->remote_call);
+        return;
+    }
+    /* The reply goes on the mode the caller's frame sized the slot for: the
+     * floor when it says it hears us below the control mode. */
+    sess->ctl_floor_at_stop = deaf;
+    uint32_t need = car_keydown_ms(session_ctl_mode(sess));
+    if (need > room)
+    {
+        HLOGI(LOG_COMP, "%s is still polling the session we ended, but our DISCONNECT (%u ms) does not fit its slot (%u ms)",
+              sess->remote_call, need, room);
+        return;
+    }
+    HLOGI(LOG_COMP, "%s is still polling the session we ended: our DISCONNECT again, in its slot (%d of %d)",
+          sess->remote_call, ARQ_LINGER_REPLIES - sess->tx_retries_left + 1, ARQ_LINGER_REPLIES);
+    sess->deadline_ms    = open;
+    sess->deadline_event = ARQ_EV_TIMER_ACK;
 }
 
 /* The session is over because the peer has gone, and the host is about to be
@@ -1333,7 +1466,7 @@ static bool abort_teardown(arq_session_t *sess, uint64_t now)
         HLOGI(LOG_COMP, "ABORT: our DISCONNECT is out -- ending now, the peer's answer not awaited");
         notify_session_ended(sess);
         if (g_timing) arq_timing_record_disconnect(g_timing, "abort");
-        enter_idle_after_call(sess);
+        end_unanswered(sess);
         return true;
     }
     if (arq_td_sent(sess))
@@ -1424,17 +1557,24 @@ static void fsm_disconnected(arq_session_t *sess, const arq_event_t *ev)
         sess->local_call[0] = '\0';
         /* 2..126: never 0, the low bit (the encryption offer) clear */
         sess->session_id      = (uint8_t)((time_now_ms() % 63 + 1) << 1);
-        sess->tx_retries_left = ARQ_CALL_RETRY_SLOTS;
+        /* The first CALL is TIMER_RETRY's, as every other: it counts it, so
+         * one slot more, and it waits as they do (call_held_for_rival: the
+         * station we call was just heard taking another caller;
+         * call_must_wait).  Its interval is then the floor's from a station
+         * that transmits only MFSK (call_interval_s), or its next CALL keys
+         * behind this one. */
+        sess->tx_retries_left = ARQ_CALL_RETRY_SLOTS + 1;
         sess->call_sends_done = 0;
         sess->call_carrier    = 0;
         sess->payload_mode       = FREEDV_MODE_DATAC15;
         sess->peer_tx_mode       = FREEDV_MODE_DATAC15;
-        send_call_accept(sess, false);
-        /* the first CALL's interval: the floor's from a station that
-         * transmits only MFSK, or its next CALL keys behind this one */
-        sess_enter(sess, ARQ_CONN_CALLING,
-                   deadline_from_s(call_interval_s(sess)),
-                   ARQ_EV_TIMER_RETRY);
+        sess_enter(sess, ARQ_CONN_CALLING, time_now_ms(), ARQ_EV_TIMER_RETRY);
+        log_rival_hold(sess, false);
+        {
+            arq_event_t due = {0};
+            due.id = ARQ_EV_TIMER_RETRY;
+            fsm_calling(sess, &due);
+        }
         break;
 
     default:
@@ -1565,10 +1705,36 @@ static void fsm_listening(arq_session_t *sess, const arq_event_t *ev)
         break;
 
     case ARQ_EV_TIMER_ACK:
-        /* The reply guard after a stale ACCEPT (RX_ACCEPT above) is over. */
+        /* The reply guard after a stale ACCEPT (RX_ACCEPT above) is over, or
+         * the slot a lingering caller's keydown left us has opened
+         * (linger_heard). */
         sess->deadline_ms    = UINT64_MAX;
         sess->deadline_event = ARQ_EV_TIMER_RETRY;
         send_disconnect_frame(sess);
+        if (sess->teardown == ARQ_TD_LINGER)
+        {
+            /* Its time may be up before TX_STARTED: not before the
+             * DISCONNECT has had its air (TIMER_RETRY), so the linger, and
+             * the host it holds, outlast it (TX_COMPLETE ends it then). */
+            uint64_t aired = time_now_ms() + car_keydown_ms(session_ctl_mode(sess)) + ARQ_CHANNEL_GUARD_MS;
+            sess->tx_retries_left--;
+            sess->deadline_ms = linger_end_ms(sess) > aired ? linger_end_ms(sess) : aired;
+        }
+        break;
+
+    case ARQ_EV_TX_COMPLETE:
+        /* Our answer to a lingering caller is off the air: the last of them
+         * ends the linger, as does its end coming while one was keyed (the
+         * host stays held meanwhile: arq.c, linger_hold). */
+        if (sess->teardown == ARQ_TD_LINGER)
+        {
+            if (sess->tx_retries_left == 0)
+                end_linger(sess, "our DISCONNECT sent again");
+            else if (time_now_ms() >= linger_end_ms(sess))
+                end_linger(sess, "nothing more from it");
+            if (sess->teardown != ARQ_TD_LINGER)
+                sess->deadline_ms = UINT64_MAX;
+        }
         break;
 
     case ARQ_EV_APP_CONNECT:
@@ -1587,9 +1753,19 @@ static void fsm_listening(arq_session_t *sess, const arq_event_t *ev)
     case ARQ_EV_RX_CAROUSEL:
         if (sess->accept_fallback && sess->crc_seed)
             car_connect_callee(sess, ev);
+        else if (sess->teardown == ARQ_TD_LINGER)
+            linger_heard(sess, ev);
         break;
 
     case ARQ_EV_TIMER_RETRY:
+        if (sess->teardown == ARQ_TD_LINGER)
+        {
+            /* A DISCONNECT of ours still on the air ends it (TX_COMPLETE). */
+            if (!sess->tx_active)
+                end_linger(sess, "nothing more from it");
+            sess->deadline_ms = UINT64_MAX;
+            break;
+        }
         if (sess->teardown == ARQ_TD_HOLDING)
         {
             /* The hold is over and the caller has not come: let the host go
@@ -1607,7 +1783,25 @@ static void fsm_listening(arq_session_t *sess, const arq_event_t *ev)
         end_accept_fallback(sess);
         break;
 
+    case ARQ_EV_RX_PATTERN:
+        /* The caller heard our DISCONNECT again and answered it: it has left,
+         * so the linger need not run to its end (in the sim, a caller gone
+         * at 46.5 s held the host to 93 s). */
+        if (linger_answered(sess) && !sess->tx_active && !ev->pattern_break)
+        {
+            end_linger(sess, "it heard our DISCONNECT");
+            sess->deadline_ms = UINT64_MAX;
+        }
+        break;
+
     case ARQ_EV_RX_DISCONNECT:
+        /* A lingering caller has ended the session itself. */
+        if (sess->teardown == ARQ_TD_LINGER && ev->session_id == sess->session_id)
+        {
+            end_linger(sess, "it hung up too");
+            sess->deadline_ms = UINT64_MAX;
+            break;
+        }
         /* The caller we stopped answering has given up: no frame of that
          * session is coming, so stop waiting for one (see fsm_accepting). */
         if (sess->accept_fallback && sess->crc_seed && ev->session_id == sess->session_id)
@@ -1674,6 +1868,100 @@ static bool call_must_wait(arq_session_t *sess)
     return true;
 }
 
+/* This call's share of the spread after a hold (ARQ_CALL_RIVAL_SPREAD_MS):
+ * from our callsign and the call's start, so two callers released by the
+ * same exchange draw apart, and it is the same at every look. */
+static uint64_t rival_spread_ms(const arq_session_t *sess)
+{
+    char my_call[CALLSIGN_MAX_SIZE];
+    arq_conn_get_calls(my_call, NULL, NULL, sizeof(my_call));
+    uint64_t x = sess->state_enter_ms ^
+                 ((uint64_t)arq_protocol_callsign_crc16(my_call) << 40) ^
+                 0x9E3779B97F4A7C15ULL;
+    x ^= x >> 30; x *= 0xBF58476D1CE4E5B9ULL;
+    x ^= x >> 27; x *= 0x94D049BB133111EBULL;
+    x ^= x >> 31;
+    return x % (ARQ_CALL_RIVAL_SPREAD_MS + 1);
+}
+
+/* In CALLING: until when the station we call (sess->remote_call) holds our
+ * CALLs, taking another caller (0: never heard so).  At most
+ * ARQ_CALL_RIVAL_MAX_MS into the call, arq:call_max_s or not; the spread
+ * comes after either bound, so two callers held to their ceilings do not
+ * release together either. */
+static uint64_t rival_hold_until(const arq_session_t *sess, arq_rival_seen_t *seen)
+{
+    arq_rival_seen_t s;
+    if (!sess->remote_call[0] ||
+        !arq_protocol_rival_seen(arq_protocol_callsign_crc16(sess->remote_call), &s))
+        return 0;
+    if (seen)
+        *seen = s;
+    uint64_t base = s.at_ms + ARQ_CALL_RIVAL_HOLD_MS;
+    uint64_t cap = sess->state_enter_ms + ARQ_CALL_RIVAL_MAX_MS;
+    return (base < cap ? base : cap) + rival_spread_ms(sess);
+}
+
+/* The hold, said where it starts or grows: at our CONNECT, or at the RX_RIVAL
+ * that proves it.  Nothing when it does not hold now. */
+static void log_rival_hold(const arq_session_t *sess, bool extended)
+{
+    arq_rival_seen_t s;
+    uint64_t now = time_now_ms();
+    uint64_t until = rival_hold_until(sess, &s);
+    if (until <= now)
+        return;
+    unsigned long long ago = (now - s.at_ms) / 1000, left = (until - now + 999) / 1000;
+    if (extended)
+        HLOGD(LOG_COMP, "CALL hold: more of %s's other connect heard, %llu s more",
+              sess->remote_call, left);
+    else if (s.own)
+        HLOGI(LOG_COMP, "CALL held: %s is connecting with another station (heard %llu s ago) "
+              "-- not calling over it, %llu s more", sess->remote_call, ago, left);
+    else
+        HLOGI(LOG_COMP, "CALL held: %s is being called by %s (first heard %llu s ago) "
+              "-- not calling over it, %llu s more", sess->remote_call,
+              s.other[0] ? s.other : "another station", ago, left);
+}
+
+/* A CALL waits while the station we call is taking another caller
+ * (ARQ_CALL_RIVAL_HOLD_MS, arq_protocol_rival_heard): its own ACCEPT, CALL,
+ * or an ACCEPT to it, or a third station's first CALL to it.  It is about to
+ * be in a session we cannot join, and mostly cannot hear: the escalation to
+ * the floor that follows unanswered CALLs keyed 13.5 s and 27 s CALLs over
+ * it (on air, KG9NI calling K7EK while K7EK answered N3JXB, 1.9.26,
+ * 2026-11-26 22:21Z: three floor CALLs over the session, 3 minutes).  No
+ * frame of ours renews it: a sync says nothing of whose frame it is, and a
+ * callee waiting for us keys ACCEPTs we may not decode.  No retry slot is
+ * spent while held; arq:call_max_s keeps running (call_over_time is checked
+ * first, and the hold's timer stops at it), and ARQ_CALL_RIVAL_MAX_MS ends
+ * the hold with call_max_s = 0 too.
+ *
+ * Sets the deadline to the hold's end when it holds. */
+static bool call_held_for_rival(arq_session_t *sess)
+{
+    uint64_t now = time_now_ms();
+    uint64_t until = rival_hold_until(sess, NULL);
+    if (now >= until)
+    {
+        if (until && sess->deadline_ms == until)      /* this hold's timer */
+        {
+            if (until == sess->state_enter_ms + ARQ_CALL_RIVAL_MAX_MS + rival_spread_ms(sess))
+                HLOGI(LOG_COMP, "CALL resumes: held %d s, the most one call waits",
+                      ARQ_CALL_RIVAL_MAX_MS / 1000);
+            else
+                HLOGI(LOG_COMP, "CALL resumes: nothing more of %s's other connect heard",
+                      sess->remote_call);
+        }
+        return false;
+    }
+    sess->deadline_ms = until;
+    int cap_s = atomic_load(&arq_call_max_s);
+    if (cap_s > 0 && sess->state_enter_ms + (uint64_t)cap_s * 1000 < until)
+        sess->deadline_ms = sess->state_enter_ms + (uint64_t)cap_s * 1000;
+    return true;
+}
+
 static void fsm_calling(arq_session_t *sess, const arq_event_t *ev)
 {
     switch (ev->id)
@@ -1717,6 +2005,24 @@ static void fsm_calling(arq_session_t *sess, const arq_event_t *ev)
         car_start(sess, true, time_now_ms());
         break;
 
+    case ARQ_EV_RX_ACCEPT_OLD:
+        /* The station we called answered, from a protocol minor we do not
+         * connect to (arq.c, ARQ_CONNECT_MINOR_MIN): no CALL of ours will
+         * ever connect to it.  Calling on, every CALL kept it answering, and
+         * a scanning gateway answering holds its scanner on the channel: on
+         * air, KG9NI (minor 3) -> K7EK (1.9.26, minor 2), 2026-11-29, three
+         * calls of 300 s, 18 ACCEPTs decoded and ignored, K7EK held 427, 304
+         * and 246 s.  Ours by the same checks as a connecting ACCEPT. */
+        if (ev->session_id != sess->session_id ||
+            ev->car_called_crc != arq_protocol_callsign_crc16(sess->remote_call))
+            break;
+        HLOGI(LOG_COMP, "CALL: %s answered on a protocol minor this build does not connect to "
+              "-- giving up, not calling on", sess->remote_call);
+        sess->tx_retries_left = 0;
+        notify_session_ended(sess);
+        enter_idle_after_call(sess);
+        break;
+
     case ARQ_EV_TX_COMPLETE:
         /* CALL frame just finished transmitting: re-anchor the retry deadline
          * to PTT-OFF rather than to whenever the frame was queued.
@@ -1744,6 +2050,8 @@ static void fsm_calling(arq_session_t *sess, const arq_event_t *ev)
                   (int)((time_now_ms() - sess->state_enter_ms) / 1000), sess->tx_retries_left);
             sess->tx_retries_left = 0;
         }
+        if (sess->tx_retries_left > 0 && call_held_for_rival(sess))
+            break;
         if (sess->tx_retries_left > 0 && call_must_wait(sess))
             break;
         if (sess->tx_retries_left > 0)
@@ -2201,7 +2509,7 @@ static void fsm_disconnecting(arq_session_t *sess, const arq_event_t *ev)
                       arq_td_lost(sess) ? lost_why(sess) : "ABORT");
                 notify_session_ended(sess);
                 if (g_timing) arq_timing_record_disconnect(g_timing, arq_td_lost(sess) ? "timeout" : "abort");
-                enter_idle_after_call(sess);
+                end_unanswered(sess);
                 return;
             }
             car_on_tx_done(sess->car, now);
@@ -2242,7 +2550,7 @@ static void fsm_disconnecting(arq_session_t *sess, const arq_event_t *ev)
                           arq_td_lost(sess) ? lost_why(sess) : "ABORT");
                     notify_session_ended(sess);
                     if (g_timing) arq_timing_record_disconnect(g_timing, arq_td_lost(sess) ? "timeout" : "abort");
-                    enter_idle_after_call(sess);
+                    end_unanswered(sess);
                     return;
                 }
                 sess->teardown_deadline_ms = now + ARQ_CHANNEL_DEFER_MS;
@@ -2252,7 +2560,7 @@ static void fsm_disconnecting(arq_session_t *sess, const arq_event_t *ev)
                 HLOGI(LOG_COMP, "Disconnect finalized (timeout: the caller never answered)");
                 notify_session_ended(sess);
                 if (g_timing) arq_timing_record_disconnect(g_timing, "timeout");
-                enter_idle_after_call(sess);
+                end_unanswered(sess);
                 return;
             }
             car_on_time(sess->car, now);
@@ -2418,7 +2726,7 @@ static void fsm_disconnecting(arq_session_t *sess, const arq_event_t *ev)
             HLOGI(LOG_COMP, "Disconnect finalized (timeout)");
             notify_session_ended(sess);
             if (g_timing) arq_timing_record_disconnect(g_timing, "timeout");
-            enter_idle_after_call(sess);
+            end_unanswered(sess);
         }
         break;
 
@@ -2774,6 +3082,21 @@ void arq_fsm_dispatch(arq_session_t *sess, const arq_event_t *ev)
     {
         HLOGD(LOG_COMP, "Session ID mismatch: got %d expected %d — dropped",
               (int)ev->session_id, (int)sess->session_id);
+        return;
+    }
+
+    /* A connect exchange between other stations: remembered whatever our
+     * state, so a CALL placed next to the station in it waits too
+     * (call_held_for_rival).  Not a frame of ours: no RX time, no state. */
+    if (ev->id == ARQ_EV_RX_RIVAL)
+    {
+        bool calling = sess->conn_state == ARQ_CONN_CALLING;
+        uint64_t now = time_now_ms();
+        uint64_t was = calling ? rival_hold_until(sess, NULL) : 0;
+        arq_protocol_rival_heard(ev->rival_accept, ev->car_called_crc, ev->rival_caller_crc,
+                                 ev->remote_call, now);
+        if (calling && rival_hold_until(sess, NULL) != was)
+            log_rival_hold(sess, was > now);
         return;
     }
 

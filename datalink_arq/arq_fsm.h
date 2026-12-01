@@ -74,6 +74,12 @@ typedef enum
                           * its one DISCONNECT, on the control mode, is due */
     ARQ_TD_LOST_SENT,    /* DISCONNECTING: ...and is on the air: ARQ_TD_SENT
                           * for every rule that asks whether it is out     */
+    ARQ_TD_LINGER,       /* LISTENING, a callee whose DISCONNECT went
+                          * unanswered (end_unanswered): the session's seed
+                          * is kept ARQ_LINGER_MS from state_enter_ms, and
+                          * a poll of the caller's is answered with the
+                          * DISCONNECT again in its response slot, at most
+                          * tx_retries_left more times                     */
 } arq_teardown_t;
 
 /* ======================================================================
@@ -106,6 +112,12 @@ typedef enum
     ARQ_EV_RX_CAROUSEL,             /* a frame with the session's CRC seed */
     ARQ_EV_TIMER_CAROUSEL,          /* the carousel's next deadline  */
     ARQ_EV_RX_PATTERN,              /* a pattern heard (pattern_break) */
+    ARQ_EV_RX_RIVAL,                /* a CALL/ACCEPT between other stations
+                                     * (rival_accept, car_called_crc,
+                                     * rival_caller_crc, remote_call) */
+
+    /* An ACCEPT for us from a protocol minor we do not connect to */
+    ARQ_EV_RX_ACCEPT_OLD,
 
     ARQ_EV__COUNT
 } arq_event_id_t;
@@ -150,6 +162,12 @@ typedef struct
     float    rx_snr;
     /* RX_CAROUSEL: how long ago the frame ended when it was decoded. */
     uint32_t rx_age_ms;
+
+    /* RX_RIVAL: an ACCEPT from car_called_crc to rival_caller_crc, or a CALL
+     * to car_called_crc from rival_caller_crc (0: unknown), remote_call its
+     * callsign ("" unknown).  arq_protocol_rival_heard. */
+    bool     rival_accept;
+    uint16_t rival_caller_crc;
 
     /* RX_PATTERN: the BREAK kind, else the session ACK. */
     bool     pattern_break;
@@ -478,6 +496,9 @@ int arq_fsm_timeout_ms(const arq_session_t *sess, uint64_t now);
 int arq_call_carrier(const arq_session_t *sess);
 /** Whether a pattern can arrive now (the modem's detector runs only then). */
 bool arq_fsm_expect_pattern(const arq_session_t *sess, uint64_t now);
+/* The session ending now (DISCONNECTING) ends into a linger (ARQ_TD_LINGER):
+ * for arq.c, whose ABORT hold then carries on as the linger's. */
+bool arq_fsm_lingers_next(const arq_session_t *sess);
 /** Why the channel is busy now (a CAR_KEYED_* sign), 0 when clear: the
  *  listen-before-talk test the FSM keys by. */
 int arq_fsm_channel_keyed(const arq_session_t *sess);

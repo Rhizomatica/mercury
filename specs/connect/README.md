@@ -78,11 +78,14 @@ Properties:
   their own).  The wire carries a rung's level, not its mode.  Minor 2
   (1.9.25) changed what the levels mean (BW2300 rung 1 the 2 kHz MFSK, the
   BW500 and BW2750 ladders, the deep floor), and minor 3 put PSK3 at rung
-  2.  Each station takes a CALL or ACCEPT only from its lowest minor up
+  2 and added the short control frame.  Each station takes a CALL or ACCEPT only from its lowest minor up
   (`CMin`, `EMin`: `ARQ_CONNECT_MINOR_MIN`,
   `arq_protocol_connect_compatible`); 1.9.20-1.9.24 read any minor (0) and
-  1.9.25 any from 2, so an older station still answers a newer CALL, and
-  the newer caller ignores that ACCEPT.
+  1.9.25 any from 2, so an older station still answers a newer CALL.  The
+  newer caller does not take that ACCEPT, and ends the call on it
+  (`HearOldAccept`, `RX_ACCEPT_OLD`): calling on, it kept the old callee
+  answering, and a scanning gateway's scanner held (KG9NI -> K7EK,
+  2026-11-29: 18 such ACCEPTs over three calls, K7EK held 4 to 7 min each).
 
 Results:
 
@@ -99,9 +102,11 @@ Results:
 - `ConnectHandshake_oldE.cfg` (a minor-3 caller, a 1.9.25 callee),
   `ConnectHandshake_old24.cfg` (a minor-3 caller, a 1.9.24 callee) and
   `ConnectHandshake_oldC.cfg` (a 1.9.25 caller, a minor-3 callee): no
-  error, `Settles` included, 6497, 6497 and 161 distinct states (5569 and
-  97 with two ids; 5105 and 65 before the stale CALL).  They never connect: the old callee answers and
-  the caller gives up, or the new callee never answers.
+  error, `Settles` included, 7649, 7649 and 161 distinct states (6497,
+  6497 and 161 before `HearOldAccept`; 5569 and 97 with two ids; 5105 and
+  65 before the stale CALL).  They never connect: the old callee answers
+  and the caller ends the call on that ACCEPT or gives up, or the new
+  callee never answers.
 - `Mut_mixed.cfg`: a minor-3 station takes any minor.  Violates
   `SameLadder`: the minor-3 caller connects on the 1.9.25 callee's ACCEPT.
 - `Mut_reanswer.cfg`: a repeated CALL gets a fresh answer to its offer (the
@@ -323,6 +328,77 @@ Results:
 Give each TLC run its own `-metadir`.  The state counts here are TLC
 2026.10.04 (`tlc2.TLC -h` prints the version); another version can count a
 few hundred states differently with the same results.
+
+## The hold for a busy callee (`CallHold`, #677)
+
+    java -cp /opt/TLA+Toolbox/tla2tools.jar tlc2.TLC -workers 4 \
+        -metadir /tmp/tlc-callhold -config CallHold.cfg CallHold.tla
+
+A CALL to a station heard taking another caller waits
+(`call_held_for_rival`, `rival_hold_until`, `arq_protocol_rival_heard`),
+before `call_must_wait`, which ConnectCarrier models for one caller.  The
+hold matters when there are two callers, so this model has them, and the
+callee K is only what they hear of it.
+
+- At t = 0 every caller decoded a third station's CALL to K.  Each CONNECTs
+  at a time of its own, draws its spread `d`, and its first CALL is due at
+  once (TIMER_RETRY keys it).  Every CALL is held until
+  `min(ev + HOLD, start + MAX) + d`, `ev` its latest proof, and then goes
+  through `call_must_wait`: a frame begun `SA` or more ago is heard, and once
+  held, so is `DW` past its end.
+- A caller decodes another's CALL within `DD < DW` of its end, if it did not
+  key over it, whatever its state.  That is a third station's CALL to K,
+  proof from the first of that caller's run of CALLs, not from its repeats.
+  K's own exchanges, one every `KI`, are each proof.  Other stations'
+  frames, one every `NI`, prove nothing: they only hold a CALL in
+  `call_must_wait`.
+- K answers nobody, so the callers keep calling: the harder case.
+  `arq:call_max_s` is 0: a positive one only ends a call sooner.
+
+Steps of about 2 s: a DATAC16 CALL 3.74 s -> `LC` 2; a sync caught 1.5 s
+in -> `SA` 1; the decode wait 5 s -> `DW` 3; the CALL interval 8 s -> `IV`
+4; the spread 30 s -> `SPREAD` 15.  `HOLD` stands for 180 s at 20 (and
+`MAX` for 600 s at 30 in the bounded configs): a hold only has to outlast
+the retries the horizon covers.
+
+Properties:
+
+- `NoOverlap`: two callers whose draws are `SA` or more apart never key at
+  once.  Draws closer than that are what the spread leaves: `SA / SPREAD`
+  of pairs, about one in ten with the code's 1.5 s and 30 s.
+- `Bounded`: at the horizon, a caller still calling has keyed a CALL.  The
+  callee stays busy, and other stations' frames are on the channel.
+
+Results (TLC 2.19 of 2024-08-08; the other counts here are 2026.10.04):
+
+- `CallHold.cfg`: two callers, CONNECTing anywhere in 0 .. 12, `R = 3`,
+  `H = 40`.  No error, 4 411 368 distinct states, depth 59.  Not vacuous:
+  both callers key in it, the later one 2 steps after the first, as the
+  first's CALL ends (before it has decoded it).
+- `Mut_samerelease.cfg`: no spread, the release is the proof's (#677 as
+  opened).  Violates `NoOverlap` at depth 27: both callers key at the hold's
+  end.  The review saw the same on the virtual clock, A and B both at
+  +180.000 s.
+- `CallHold_bounded.cfg`: one caller, K ACCEPTing every 10 (it stays busy),
+  a frame every 8.  No error, 1 376 distinct states.
+- `CallHold_frames.cfg`: K quiet after t = 0, a frame every 8.  No error,
+  1 330 distinct states.
+- `Mut_anyframe.cfg`: the same, with any frame a decoder catches renewing
+  the hold, and no ceiling (#677 as opened).  Violates `Bounded`: no CALL by
+  the horizon.  The review's run was an hour.
+- `Mut_noceiling.cfg`: the proof narrowed, but no ceiling, K busy.
+  Violates `Bounded`.
+
+Not modelled:
+
+- Callers that do not hear each other: nothing in a caller's rules can
+  keep two hidden callers apart.
+- A third station's frame that holds both callers in `call_must_wait`: both
+  then key at its decode bound, apart only by the phase of their 500 ms
+  deferral steps.  That is `call_must_wait`'s own, with or without the
+  hold.
+- The session K starts once it answers: the hold ends 180 s after the
+  ACCEPT that opened it, since its seeded frames are no connect frames.
 
 ## The notice that holds a scanning host while a CALL arrives (`arrival_hold`, #527)
 

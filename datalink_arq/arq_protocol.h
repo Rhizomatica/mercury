@@ -120,8 +120,14 @@ typedef struct
  * DISCONNECT/CQ, and the carousel's control frames).  Swapping the control mode is a
  * one-line change here; everything else references this define.  The mode
  * must carry exactly ARQ_CONTROL_FRAME_SIZE payload bytes and must be the
- * only mode with that frame size in arq_mode_table. */
+ * only mode with that frame size in arq_mode_table, but for the short
+ * control frame below, which carries the same frame. */
 #define ARQ_CONTROL_MODE  FREEDV_MODE_DATAC16
+/* The short control frame (modem_psk.h, MERCURY_MODE_PSKC): the same 14
+ * bytes in 1.42 s, from a sender whose peer hears it at ARQ_SNR_MIN_CTL_FAST_DB
+ * or more (carousel.c, ctl_mode).  The control plane's decoder hears both. */
+#define ARQ_CONTROL_MODE_FAST 111
+#define ARQ_MODE_IS_CONTROL(m) ((m) == ARQ_CONTROL_MODE || (m) == ARQ_CONTROL_MODE_FAST)
 
 /* Timing constants shared across modules.  The two guards are measured, not
  * tuned, and are no longer configuration: they bundle the radio's TX->RX
@@ -216,7 +222,9 @@ extern _Atomic int arq_retry_stagger_ms;
  * (the carousel's SILENT_MS), in seconds.  The receiver's own wait for the
  * floor (S_FALLBACK_MS) is 60 % of it.  Default 150 (so 90), range 110..600.
  * Shorter reacts faster to QRM but moved multipath links to a floor they did
- * not need in the sim (#442); see carousel.c.
+ * not need in the sim (#442); see carousel.c.  Longer also holds both
+ * ends' lost-peer watchdogs longer (car_recover_by_ms, #623): past ~230 the
+ * silence would otherwise come after the 240 s watchdog.
  *
  * The minimum keeps each timer at least one exchange long, which is what
  * specs/rungs/FloorSilence.tla counts them in (specs/rungs/README.md): the
@@ -235,7 +243,8 @@ void arq_protocol_set_silence_fallback_s(int seconds);
  * new CALL is keyed past it.  A host's RETRIES 20 (BPQ32) is ~8 min of CALLs,
  * and on air (K7EK, Nov 3-5) 18 calls ran all of it unanswered, while of
  * the 21 that connected 20 did so within 300 s (the slowest 254 s; one at
- * 321 s).  0 = no cap: RETRIES alone decides, as before. */
+ * 321 s).  0 = no cap: RETRIES decides, as before, and a call held for a
+ * busy callee still resumes ARQ_CALL_RIVAL_MAX_MS into it at most. */
 #define ARQ_CALL_MAX_S_DEFAULT 300
 #define ARQ_CALL_MAX_S_MAX     3600
 extern _Atomic int arq_call_max_s;
@@ -312,6 +321,70 @@ void arq_protocol_session_calls(bool we_called, const char *remote_call,
  * deferral step: a decode at the allowance's very end otherwise ties with the
  * CALL (specs/connect/ConnectCarrier.tla, DW). */
 #define ARQ_CALL_DECODE_WAIT_MS       (4500 + ARQ_CHANNEL_DEFER_MS)
+/* After a session we ended with a DISCONNECT the peer never answered
+ * (ABORT's one, or retries spent): how long LISTENING keeps its seed, so
+ * that a poll of the peer's -- it never heard us hang up -- still decodes
+ * and is answered with the DISCONNECT again, at most LINGER_REPLIES times.
+ * The peer polls every 11-15 s above the floor, so 60 s is four or five of
+ * them.  On air (K7EK, callee, N3JXB caller, 2026-11-26 19:30:41Z): the
+ * host's ABORT came 0.3 s before the end of K7EK's DISCONNECT, N3JXB never
+ * decoded it, and polled for 70 s until its operator pressed Stop; K7EK's
+ * decoders locked on three of those polls in 30 s and could not read them
+ * (the seed was gone). */
+#define ARQ_LINGER_MS                 60000
+#define ARQ_LINGER_REPLIES            2
+/* A station we are calling is taking another caller (arq_fsm.c,
+ * call_held_for_rival): our CALLs wait until RIVAL_HOLD_MS after the last
+ * proof of it, or RIVAL_MAX_MS into the call if sooner, plus a spread of
+ * 0..RIVAL_SPREAD_MS.  The proof (arq_protocol_rival_heard) is the callee's own
+ * ACCEPT or CALL, or an ACCEPT to it: each renews the hold.  A third
+ * station's CALL to it holds from the first of that caller's run of CALLs,
+ * and its repeats do not extend the hold: a station that calls and is never
+ * answered says the callee is idle, not busy.  Mostly the session that
+ * follows is out of our hearing, and its frames are seeded, not connect
+ * frames: 180 s past the exchange covers the BBS forwards on air,
+ * 1.5-4 min.  On air (KG9NI calling K7EK, 1.9.26, 2026-11-26 22:21Z):
+ * KG9NI decoded N3JXB's two CALLs to K7EK, went to the MFSK floor 6 s later
+ * and keyed 13.5 s and two 27 s CALLs over the K7EK-N3JXB session for
+ * 3 minutes.
+ *
+ * The spread: every caller that heard the same exchange would release at
+ * the same moment, and a CALL that started less than a sync time ago is not
+ * yet heard (call_must_wait), so two waiting callers keyed together, retry
+ * for retry (review of #677).  Drawn per call, from our callsign and the
+ * call's start: about four control-mode CALL intervals, so two callers
+ * start within a sync time (~1.5 s) of each other about one time in ten;
+ * apart, the later one hears the first's CALL and holds on it.
+ * (specs/connect/CallHold.tla, NoOverlap; Mut_samerelease.)
+ *
+ * The ceiling holds with arq:call_max_s = 0 too, where RETRIES alone would
+ * end the call and no slot is spent while held: twice the default
+ * call_max_s.  (CallHold.tla, Bounded; Mut_anyframe.) */
+#define ARQ_CALL_RIVAL_HOLD_MS        180000
+#define ARQ_CALL_RIVAL_SPREAD_MS      30000
+#define ARQ_CALL_RIVAL_MAX_MS         600000
+
+/* The connect exchanges between other stations we decoded, kept for
+ * call_held_for_rival: channel observations, not a session's (one station
+ * per process; the sim, which runs several, decodes no other pair's
+ * exchange).  Written and read on the FSM's thread (RX_RIVAL).
+ *
+ * accept: an ACCEPT from called_crc to caller_crc; else a CALL to
+ * called_crc from caller_crc (0 with the caller unknown: another protocol
+ * version), caller its callsign ("" unknown). */
+void arq_protocol_rival_heard(bool accept, uint16_t called_crc, uint16_t caller_crc,
+                              const char *caller, uint64_t now_ms);
+/* The latest proof that the station with this CRC is taking another caller:
+ * when (0: none), whether it is its own exchange (it ACCEPTs, CALLs, or is
+ * ACCEPTed) or a third station's CALL to it, and the other station's
+ * callsign where known ("" else). */
+typedef struct {
+    uint64_t at_ms;
+    bool     own;
+    char     other[16];
+} arq_rival_seen_t;
+bool arq_protocol_rival_seen(uint16_t station_crc, arq_rival_seen_t *out);
+void arq_protocol_rivals_clear(void);
 /* Before a DISCONNECT: how long past the longer reply guard to leave for a
  * frame our last transmission invited to start and be heard, before keying
  * over the gap. */
@@ -329,6 +402,14 @@ void arq_protocol_session_calls(bool we_called, const char *remote_call,
  * is the burst's S/N), plus 1.5 dB.  Faded it needs ~5 dB more (CCIR
  * Moderate/Poor 90 % at +1.6/+1.8 dB carrier, 0.2/0.4 dB burst). */
 #define ARQ_SNR_MIN_PSK3_DB          -3.0f
+/* The short control frame: 90 % at -2 dB carrier on white noise, +1/+2 dB
+ * under CCIR Poor/Moderate (24 markers, 80 bursts a point), against the
+ * control mode's -6 and +2/+1.  Used only where the peer reads my frames
+ * this far above it (a reading is the burst's S/N, ~3 dB under the
+ * carrier's): in the sim matrix a gate at 0 dB gave 0.926 of the session
+ * time, at 3 dB 0.939, at 6 dB 0.953, and none of them lost anything at the
+ * weak end; a burst 4 dB less robust than measured, gated at 3 dB, 0.943. */
+#define ARQ_SNR_MIN_CTL_FAST_DB       3.0f
 #define ARQ_SNR_MIN_DATAC15_DB       -7.0f  /* its cliff (sim, bench): below
                                              * it the carousel's MFSK rung wins */
 #define ARQ_SNR_MIN_DATAC4_DB        -6.0f  /* bench (docs/MODES.md):
@@ -512,7 +593,8 @@ int arq_protocol_build_disconnect(uint8_t *buf, size_t buf_len,
  * bandwidth its own ladder (BW2300 rung 1 the 2 kHz MFSK, the BW500 and
  * BW2750 ladders, the 500 Hz deep floor) and changed the QAM16C2 and DATAC17
  * frames.  Minor 3 put the three-carrier PSK (PSK3) at rung 2 of BW2300 and
- * BW2750, where DATAC4 was.  The wire carries a rung's level, not its
+ * BW2750, where DATAC4 was, and added the short control frame (PSKC), which
+ * a minor-2 station cannot decode.  The wire carries a rung's level, not its
  * mode, so a pair that maps a level to different modes would lose every
  * round there: the versions do not connect.  An older station still ACCEPTs
  * our CALL (1.9.20-1.9.24 read any minor, 1.9.25 any from 2); we ignore its

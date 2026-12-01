@@ -301,14 +301,17 @@ void test_mode_timing_fast_modes(void)
 
     /* Frame sizes stay pairwise unique across the OFDM rungs, where the
      * stop-and-wait plane once inferred the peer's TX mode from the size.
-     * The two MFSK floors carry the same frame: a frame's mode is the
-     * decoder's that produced it. */
+     * The two MFSK floors carry the same frame, and so do the two control
+     * modes: a frame's mode is the decoder's that produced it. */
     for (int i = 0; i < arq_mode_table_count; i++)
-        for (int j = i + 1; j < arq_mode_table_count; j++)
-            if (!mercury_mode_is_mfsk(arq_mode_table[i].freedv_mode) ||
-                !mercury_mode_is_mfsk(arq_mode_table[j].freedv_mode))
+        for (int j = i + 1; j < arq_mode_table_count; j++) {
+            int a = arq_mode_table[i].freedv_mode, b = arq_mode_table[j].freedv_mode;
+            if (ARQ_MODE_IS_CONTROL(a) && ARQ_MODE_IS_CONTROL(b))
+                TEST_ASSERT_EQUAL(arq_mode_table[i].payload_bytes, arq_mode_table[j].payload_bytes);
+            else if (!mercury_mode_is_mfsk(a) || !mercury_mode_is_mfsk(b))
                 TEST_ASSERT_NOT_EQUAL(arq_mode_table[i].payload_bytes,
                                       arq_mode_table[j].payload_bytes);
+        }
     TEST_ASSERT_EQUAL(arq_protocol_mode_timing(MERCURY_MODE_MFSK)->payload_bytes,
                       arq_protocol_mode_timing(MERCURY_MODE_MFSK_N32)->payload_bytes);
 }
@@ -532,6 +535,31 @@ void test_connect_other_version_refused(void)
     }
 }
 
+/* An ACCEPT of an older minor still parses: its session id and the called
+ * station's CRC are where they are at every minor.  arq.c relies on it to
+ * end a call the station called answers from a minor that does not connect
+ * (RX_ACCEPT_OLD) instead of calling on. */
+void test_old_minor_accept_still_parses(void)
+{
+    uint8_t frame[INT_BUFFER_SIZE];
+    TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_FRAME_SIZE,
+        arq_protocol_build_accept(frame, sizeof(frame), 0x2A, "K7EK", "KG9NI-7", 2300, 0, true, -9.0f,
+                                  0x1234, false));
+    for (unsigned minor = 0; minor < ARQ_CONNECT_MINOR_MIN; minor++)
+    {
+        uint8_t old[INT_BUFFER_SIZE];
+        memcpy(old, frame, ARQ_CONTROL_FRAME_SIZE);
+        write_frame_header(old, frame_header_packet_type(frame[0]),
+                           (uint8_t)(ARQ_BW_TOKEN_2300 | minor << ARQ_CONNECT_EXT_MINOR_SHIFT));
+        TEST_ASSERT_FALSE(arq_protocol_connect_compatible(old));
+        arq_accept_t acc;
+        TEST_ASSERT_EQUAL_INT(0, arq_protocol_parse_accept(old, sizeof(old), &acc));
+        TEST_ASSERT_EQUAL_UINT8(0x2A, acc.session_id);
+        TEST_ASSERT_EQUAL_UINT16(arq_protocol_callsign_crc16("K7EK"), acc.called_crc);
+        TEST_ASSERT_TRUE(arq_protocol_connect_dst_matches(old, sizeof(old), "KG9NI-7"));
+    }
+}
+
 /* A truncated CALL whose header reads as ARQ_CALL must not be read past its
  * end: dst_matches returns false rather than indexing bytes 2-3. */
 void test_connect_dst_matches_short_buf_refused(void)
@@ -667,6 +695,7 @@ int main(void)
     RUN_TEST(test_silence_fallback_setter_clamps_to_default);
     RUN_TEST(test_call_max_setter_clamps_to_default);
     RUN_TEST(test_call_mfsk500_setter);
+    RUN_TEST(test_old_minor_accept_still_parses);
     RUN_TEST(test_retry_rank_is_antisymmetric_and_deterministic);
     RUN_TEST(test_retry_rank_degenerate_pair_falls_back);
     RUN_TEST(test_session_calls_follow_the_side);
