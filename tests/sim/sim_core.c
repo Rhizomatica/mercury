@@ -324,16 +324,28 @@ static void drain_all_outframes(sim_t *s, uint64_t now_ms)
 
 /* Before an endpoint handles anything: if the peer's frame has been on the
  * air for at least acq_ms (and we are not keyed ourselves, which deafens a
- * half-duplex station), a decoder holds sync on it now. */
+ * half-duplex station), a decoder holds sync on it now -- and when a held
+ * sync ends, the 1->0 edge is stamped, as arq_update_link_metrics does for
+ * the modem's reports (#662: the unsync is what says the round I heard
+ * ended, against a lock gone stale). */
 static void sense(sim_t *s, sim_endpoint_t *ep, uint64_t now_ms)
 {
     if (!s->carrier_sense)
         return;
     int me = (ep == s->a) ? 0 : 1, peer = me ^ 1;
     bool keyed = s->tx_start_ms[me] <= now_ms && now_ms < s->tx_end_ms[me];
-    if (!keyed && s->tx_sense_from[peer] != UINT64_MAX &&
-        s->tx_sense_from[peer] + s->acq_ms <= now_ms && now_ms < s->tx_end_ms[peer])
-        sim_endpoint_session(ep)->last_rx_sync_ms = now_ms;
+    arq_session_t *ss = sim_endpoint_session(ep);
+    bool on = !keyed && s->tx_sense_from[peer] != UINT64_MAX &&
+              s->tx_sense_from[peer] + s->acq_ms <= now_ms && now_ms < s->tx_end_ms[peer];
+    if (on)
+        ss->last_rx_sync_ms = now_ms;
+    if (ss->rx_in_sync && !on)
+    {
+        ss->rx_in_sync = false;
+        ss->last_rx_unsync_ms = now_ms;
+    }
+    else if (on)
+        ss->rx_in_sync = true;
 }
 
 /* Fire one pending event. */
