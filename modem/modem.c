@@ -43,6 +43,7 @@
 #include "../datalink_broadcast/bcast_status.h"
 #include "../datalink_broadcast/kiss.h"     /* MAX_PAYLOAD */
 #include "channel_busy.h"
+#include "rx_notch.h"
 #include "tx_pacing.h"
 #include "freedv_api.h"
 #include "modem_freedv.h"
@@ -217,6 +218,25 @@ void modem_set_tx_delay_ms(int delay_ms)
 int modem_get_tx_delay_ms(void)
 {
     return atomic_load(&g_tx_delay_ms);
+}
+
+/* Automatic notch for steady carriers on the captured audio
+ * (modem/rx_notch.c, docs/RX-NOTCH-FINDINGS.md): off by default.  Read once,
+ * when the receive thread starts; MERCURY_NOTCH overrides the ini value when
+ * set ("1" switches it on, any other value off). */
+static _Atomic bool g_rx_notch = false;
+
+void modem_set_rx_notch(bool on)
+{
+    atomic_store(&g_rx_notch, on);
+}
+
+static bool rx_notch_setting(void)
+{
+    const char *e = getenv("MERCURY_NOTCH");
+    if (e && *e)
+        return e[0] == '1';
+    return atomic_load(&g_rx_notch);
 }
 
 float modem_get_tx_peak_dbfs(void)
@@ -3360,6 +3380,15 @@ void *rx_thread(void *g_modem)
         HLOGE("modem-rx", "could not allocate decoder rings; RX disabled");
         return NULL;
     }
+    /* The carrier notch, this thread's own.  Off, rx_notch_new() allocates
+     * nothing and returns NULL, and the notch is never called. */
+    bool notch_wanted = rx_notch_setting();
+    rx_notch_t *notch = rx_notch_new(notch_wanted, 8000);
+    uint64_t notch_engaged_seen = 0, notch_released_seen = 0;
+    if (notch)
+        HLOGI("modem-rx", "carrier notch on");
+    else if (notch_wanted)
+        HLOGE("modem-rx", "carrier notch: cannot allocate its state, running without it");
     atomic_store(&w_ctrl.mode, ARQ_CONTROL_MODE);
     atomic_store(&w_pay.mode,  FREEDV_MODE_DATAC15);
     atomic_store(&w_ctrl.running, true);
@@ -3696,6 +3725,26 @@ void *rx_thread(void *g_modem)
             capture_i16[i] = (int16_t)(capture_i32[i] >> 16);
         }
         rx_dump_chunk(capture_i16, chunk_samples);
+
+        /* After the dump, so a recording stays raw; before the tee, so every
+         * plane, the monitor decoders and the pattern-ACK detector get the
+         * same audio. */
+        if (notch)
+        {
+            rx_notch_process(notch, capture_i16, chunk_samples);
+            if (notch->engaged != notch_engaged_seen || notch->released != notch_released_seen)
+            {
+                float nf[RX_NOTCH_MAX];
+                int nn = rx_notch_active(notch, nf, RX_NOTCH_MAX);
+                char msg[96] = "none";
+                int off = 0;
+                for (int q = 0; q < nn && off < (int)sizeof(msg) - 16; q++)
+                    off += snprintf(msg + off, sizeof(msg) - (size_t)off, "%s%.1f Hz", q ? ", " : "", (double)nf[q]);
+                HLOGI("modem-rx", "carrier notch: %s", msg);
+                notch_engaged_seen = notch->engaged;
+                notch_released_seen = notch->released;
+            }
+        }
 
         /* Tee the chunk to both planes.  A worker that has fallen behind
          * overflows its own ring: drop there and log, never block the
@@ -4078,6 +4127,7 @@ void *rx_thread(void *g_modem)
 
     free(capture_i32);
     free(capture_i16);
+    rx_notch_free(notch);
     mfsk_pattern_window_free(&pat_win);
 
     pthread_mutex_lock(&g_spectrum_lock);
