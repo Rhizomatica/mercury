@@ -1372,7 +1372,7 @@ integration-test-random:
 
 # The TLA+ models (specs/): TLC on each configuration, its result checked
 # against the one its README gives (specs/tlc.list).  Needs java and
-# tla2tools.jar: TLA2TOOLS=/path/to/tla2tools.jar.  tla-quick runs the 145
+# tla2tools.jar: TLA2TOOLS=/path/to/tla2tools.jar.  tla-quick runs the 161
 # configurations that finish in a minute or two (~6 min in all on 4
 # workers, TLC_WORKERS=N); tla adds the long ones, hours.  TLA_ONLY=turns/
 # (or Mut_, or a config's name) runs only the lines that contain it, and is

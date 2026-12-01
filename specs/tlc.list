@@ -28,6 +28,9 @@ carousel  Spurious_Floor_Big               CarouselBlocks     ok                
 carousel  Stale_Above                      CarouselBlocks     ok                     quick
 carousel  Stale_Above_NoCheck              CarouselBlocks     Integrity              quick
 carousel  Stale_Poll                       CarouselBlocks     RetireSafe             quick
+connect   CallHold                         CallHold           ok                     long
+connect   CallHold_bounded                 CallHold           ok                     quick
+connect   CallHold_frames                  CallHold           ok                     quick
 connect   ConnectCarrier                   ConnectCarrier     ok                     quick -deadlock
 connect   ConnectCarrier_cemfsk            ConnectCarrier     ok                     quick -deadlock
 connect   ConnectCarrier_cemfsk_early      ConnectCarrier     ok                     quick -deadlock
@@ -72,6 +75,7 @@ connect   ConnectHandshake_old24           ConnectHandshake   ok                
 connect   ConnectHandshake_oldC            ConnectHandshake   ok                     quick
 connect   ConnectHandshake_oldE            ConnectHandshake   ok                     quick
 connect   Mut_anyaccept                    ConnectHandshake   ok                     quick
+connect   Mut_anyframe                     CallHold           Bounded                quick
 connect   Mut_bwleak                       ConnectHandshake   NoDoom                 quick
 connect   Mut_deepfloor                    ConnectCarrier     Connects               quick -deadlock
 connect   Mut_deepiv                       ConnectCarrier     NoOverlap              quick -deadlock
@@ -84,6 +88,7 @@ connect   Mut_lateanswer                   ConnectCarrier     NoOverlap         
 connect   Mut_loud                         ConnectCarrier     NoOverlap              quick -deadlock
 connect   Mut_mixed                        ConnectHandshake   SameLadder             quick
 connect   Mut_noalt                        ConnectCarrier     ok                     quick -deadlock
+connect   Mut_noceiling                    CallHold           Bounded                quick
 connect   Mut_nodecwait                    ConnectCarrier     ok                     quick -deadlock
 connect   Mut_nohold                       ConnectCarrier     ok                     quick -deadlock
 connect   Mut_nolisten                     ConnectCarrier     NoOverlap              quick -deadlock
@@ -91,6 +96,7 @@ connect   Mut_old                          ConnectCarrier     Early             
 connect   Mut_reanswer                     ConnectHandshake   Agree                  quick
 connect   Mut_remeasure                    ConnectHandshake   NoDoom                 quick
 connect   Mut_renonce                      ConnectHandshake   NoDoom                 quick
+connect   Mut_samerelease                  CallHold           NoOverlap              quick
 connect   Mut_staletake                    ConnectHandshake   NoDeadAnswer           quick
 ctldeaf   CtlDeaf                          CtlDeaf            ok                     quick
 ctldeaf   Mut_fellback                     CtlDeaf            LossNeedsAsks          quick
@@ -106,13 +112,19 @@ rungs     FallbacksAgree_Code              RungAgreement      FallbacksAgree    
 rungs     FloorFallback                    FloorFallback      ok                     quick
 rungs     FloorFallback_FS8                FloorFallback      ok                     quick
 rungs     FloorSilence                     FloorSilence       ok                     quick
+rungs     FloorSilence_Late                FloorSilence       ok                     quick
+rungs     FloorSilence_Lost                FloorSilence       ok                     quick
+rungs     FloorSilence_SLost               FloorSilence       ok                     quick
 rungs     Mut_deaf                         RungAgreement      Agree                  quick
 rungs     Mut_fb_six                       FloorFallback      WastedFB               quick
 rungs     Mut_fb_six_FS8                   FloorFallback      WastedFB               quick
+rungs     Mut_fs_floorgate                 FloorSilence       Delivered              quick
 rungs     Mut_fs_lagread                   FloorSilence       FloorHolds             quick
 rungs     Mut_fs_noread                    FloorSilence       Delivered              quick
 rungs     Mut_fs_nosilence                 FloorSilence       Delivered              quick
 rungs     Mut_fs_nostay                    FloorSilence       Delivered              quick
+rungs     Mut_fs_oldmark                   FloorSilence       Delivered              quick
+rungs     Mut_fs_soldmark                  FloorSilence       Delivered              quick
 rungs     Mut_nobind                       RungAgreement      Agree                  quick
 rungs     Mut_nodrop                       PollRung           Delivered              quick
 rungs     Mut_norecvfb                     RungAgreement      WastedF                quick
@@ -141,6 +153,7 @@ teardown  Mut_endheld                      SessionTeardown    NoLostWord        
 teardown  Mut_endsilence                   SessionTeardown    NoCut                  quick
 teardown  Mut_holdlate                     SessionTeardown    HoldOwnSession         quick
 teardown  Mut_ignorepattern                SessionTeardown    Clean                  quick
+teardown  Mut_lingerconnect                SessionTeardown    NoRevive               quick
 teardown  Mut_lostsilent                   SessionTeardown    NoSilentEnd            quick
 teardown  Mut_mackless                     SessionTeardown    SConfirmed             quick
 teardown  Mut_quietsilent                  SessionTeardown    NoSilentEnd            quick
@@ -156,10 +169,15 @@ teardown  Race                             SessionTeardown    NoRace            
 teardown  SessionTeardown                  SessionTeardown    ok                     long
 teardown  SessionTeardown_abort            SessionTeardown    ok                     long
 teardown  SessionTeardown_abort_lossy      SessionTeardown    ok                     huge
+teardown  SessionTeardown_linger           SessionTeardown    ok                     long
+teardown  SessionTeardown_linger_lossy     SessionTeardown    ok                     huge
 teardown  SessionTeardown_lossy            SessionTeardown    ok                     long
 turns     AbortKey                         AbortKey           ok                     quick
 turns     CarouselTurns                    CarouselTurns      ok                     long
 turns     CarouselTurns_close              CarouselTurns      ok                     huge
+turns     CarouselTurns_linger             CarouselTurns      ok                     long
+turns     CarouselTurns_linger_close       CarouselTurns      ok                     long
+turns     CarouselTurns_linger_mfsk        CarouselTurns      ok                     long
 turns     CarouselTurns_mfsk               CarouselTurns      ok                     long
 turns     CarouselTurns_mfsk500            CarouselTurns      ok                     long
 turns     CarouselTurns_one                CarouselTurns      ok                     long
@@ -170,10 +188,14 @@ turns     Mut_blind                        CarouselTurns      NoOverlap         
 turns     Mut_closenewer                   CarouselTurns      NoOverlap              quick
 turns     Mut_csmiss                       CarouselTurns      NoOverlap              quick
 turns     Mut_late                         CarouselTurns      NoOverlap              quick
+turns     Mut_lingerdecode                 CarouselTurns      NoOverlap              quick
+turns     Mut_lingerfit                    CarouselTurns      NoOverlap              quick
 turns     Mut_long                         CarouselTurns      NoOverlap              quick
 turns     Mut_nogrid                       CarouselTurns      NoOverlap              quick
 turns     Mut_nologdisc                    CarouselTurns      NoOverlap              quick
 turns     Mut_onecont                      CarouselTurns      NoOverlap              quick
 turns     Mut_pskblind                     AbortKey           NoOverlap              quick
+turns     Mut_pskcblind                    AbortKey           NoOverlap              quick
+turns     Mut_pskcpoll                     AbortKey           NoOverlap              quick
 turns     Mut_reuse                        CarouselTurns      NoOverlap              quick
 turns     Mut_spentany                     CarouselTurns      NoOverlap              quick
