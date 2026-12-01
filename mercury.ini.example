@@ -399,7 +399,8 @@ pa = true
 mode = off
 
 ; This station's X25519 private key: 32 raw bytes, readable only by the user
-; Mercury runs as (0600).  utils/mercury_keygen new <CALLSIGN> <dir> makes it
+; Mercury runs as (0600).  mercury-keygen new <CALLSIGN> <dir> makes it
+; (utils/mercury_keygen in a source tree)
 ; and the public key to give the other stations (docs/TNC.md, "Keys").
 ;key_file = /etc/mercury/station.key
 

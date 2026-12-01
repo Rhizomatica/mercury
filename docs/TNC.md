@@ -140,17 +140,16 @@ as it is for `PUBLIC` and `CHAT` (`CWID` takes either case).
 
 ### PUBLIC
 
-Accept calls addressed to any callsign (promiscuous mode).
+Accepted for VARA compatibility, and changes nothing: Mercury answers only
+the callsigns `MYCALL` set, `PUBLIC ON` or not.  Pat sends `PUBLIC ON` at
+every start.
 
 ```
 PUBLIC ON\r
 PUBLIC OFF\r
 ```
 
-**Response:** `OK\r` on success, `WRONG\r` on error.
-
-Default is OFF.  When ON, Mercury accepts incoming CALL frames regardless
-of the destination callsign.
+**Response:** `OK\r`, or `WRONG\r` for anything other than `ON` or `OFF`.
 
 ---
 
@@ -960,7 +959,8 @@ These are sent on the **control port** without a preceding command.
 | `BITRATE (<level>) <bps> BPS\r`            | Throughput update; while calling, every 20 s |
 | `IAMALIVE\r`                                | Heartbeat (sent periodically while idle)     |
 | `REGISTERED <callsign>\r`                  | Callsign registration confirmed (after MYCALL) |
-| `ENCRYPTED LINK\r` / `UNENCRYPTED LINK\r` | After `CONNECTED`, only with `[crypto]` on    |
+| `ENCRYPTION READY\r` / `ENCRYPTION DISABLED\r` | After the `REGISTERED` lines, and after `ENCRYPT` |
+| `ENCRYPTED LINK\r` / `UNENCRYPTED LINK\r` | After every `CONNECTED`                       |
 
 ### PENDING
 
@@ -1081,24 +1081,29 @@ ENCRYPTED LINK\r
 UNENCRYPTED LINK\r
 ```
 
-VARA's own lines, sent immediately after `CONNECTED`, and only by a station
-with `[crypto] mode = optional` or `required` -- a default station never sends
-either.  `UNENCRYPTED LINK` is possible only in `optional` mode.  An encrypted
-link means the peer proved it holds the key in `peers_dir` for its callsign;
-Mercury logs that key's fingerprint (the first 8 bytes of SHA-256 of the public
+VARA's own lines, sent immediately after every `CONNECTED`, as VARA sends
+them: `UNENCRYPTED LINK` on a station with `[crypto] mode = off` too, and in
+`optional` mode when the session went clear; never in `required` mode.  On the
+station that called, an encrypted link means the peer proved it holds the key
+in `peers_dir` for its callsign.  On the station that was called, it is
+reported as soon as the caller's first handshake message checks out, and a
+recording of that message could be played back to it: only the caller's
+first data record proves the caller is there now.  Either way nobody without
+the keys can read the session's data, a replayed message included.  Mercury
+logs the peer key's fingerprint (the first 8 bytes of SHA-256 of the public
 key, in hex), since VARA's line has no room for it.
 
 Encryption covers the data stream only.  Callsigns and ARQ headers always
 travel in the clear, for station identification.
 
-**Keys.**  `utils/mercury_keygen new <CALLSIGN> <dir>` writes a station's
+**Keys.**  `mercury-keygen new <CALLSIGN> <dir>` (`utils/mercury_keygen` in a source tree) writes a station's
 `station.key` (private, stays on the station) and `<CALLSIGN>.pub`, and prints
-the public key's fingerprint; `mercury_keygen fp <file.pub>` prints it for any
+the public key's fingerprint; `mercury-keygen fp <file.pub>` prints it for any
 public key.  Two stations exchange their `.pub` files, each into the other's
 `peers_dir`, and compare the fingerprints over a channel they trust (in
 person, by phone) before relying on them: a `.pub` file that arrived by
 email proves nothing by itself.  On every encrypted session Mercury logs the
-fingerprint of the key the peer proved it holds
+fingerprint of the peer's key
 (`Session encrypted; peer key fingerprint ...`), the same 16 hex digits.
 
 **Stations without encryption.**  The offer is the low bit of the CALL's
@@ -1398,7 +1403,13 @@ OK\r
 REGISTERED AAAA\r
 REGISTERED BBBB\r
 REGISTERED CCCC\r
+ENCRYPTION DISABLED\r
 ```
+
+After them comes VARA's station status, as VARA sends it: `ENCRYPTION READY`
+when the sessions this client makes and answers can be encrypted (`[crypto]
+mode = optional` or `required`, and no `ENCRYPT OFF` from it), else
+`ENCRYPTION DISABLED`, the line a station with `[crypto] mode = off` sends.
 
 Secondaries beyond the four Mercury can hold are dropped, and dropped ones are
 not acknowledged — the host would otherwise address a callsign this station
@@ -1514,6 +1525,7 @@ Client                          Mercury
   |--- MYCALL AAAA\r ------------>|
   |<-- OK\r ----------------------|
   |<-- REGISTERED AAAA\r ---------|
+  |<-- ENCRYPTION DISABLED\r -----|
   |                                |
   |--- LISTEN ON\r -------------->|
   |<-- OK\r ----------------------|

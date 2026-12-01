@@ -359,7 +359,7 @@ The format is `datalink_broadcast/bcast_aead.h`, shared with hermes-broadcast.
   loads `[crypto] broadcast_key_file` (default `/etc/mercury/broadcast.key`)
   at startup.  With no key file, files go clear as before.
 * **Command line**: `bcast_file_tool ... -k <keyfile>`.
-* **A new key**: `utils/mercury_keygen broadcast <file>`, the same file on
+* **A new key**: `mercury-keygen broadcast <file>` (`utils/mercury_keygen` in a source tree), the same file on
   every station of the network.
 
 A receiver with the key opens files sealed with it and still takes clear files,

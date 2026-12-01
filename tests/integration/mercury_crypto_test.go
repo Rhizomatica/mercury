@@ -87,6 +87,7 @@ type cryptoLink struct {
 	connA, connB net.Conn
 	rwA, rwB     *bufio.ReadWriter
 	dataA, dataB net.Conn
+	portA, portB int
 	logsA, logsB []string // stdout and stderr of each mercury
 	failWithLogs func(format string, args ...interface{})
 	cleanup      []func()
@@ -120,6 +121,7 @@ func startCryptoLink(t *testing.T, iniA, iniB string) *cryptoLink {
 		}
 	}
 	aPort, bPort := freePortPair(t), freePortPair(t)
+	l.portA, l.portB = aPort, bPort
 
 	ctx, cancel := context.WithCancel(context.Background())
 	l.cleanup = append(l.cleanup, cancel)
@@ -287,10 +289,26 @@ func encryptCommand(t *testing.T, conn net.Conn, rw *bufio.ReadWriter, arg strin
 	if !strings.HasPrefix(got, "OK") {
 		return got, ""
 	}
-	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	// The status after OK, the last of them: a REGISTERED's own status may
+	// still be queued ahead of it (both go through the TNC's line queue, in
+	// order), so read until the line has been quiet a moment.
 	defer conn.SetReadDeadline(time.Time{})
-	line, _ := rw.ReadString('\r')
-	return got, strings.TrimSpace(line)
+	status := ""
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); {
+		wait := 1500 * time.Millisecond
+		if status == "" {
+			wait = time.Until(end)
+		}
+		_ = conn.SetReadDeadline(time.Now().Add(wait))
+		line, err := rw.ReadString('\r')
+		if err != nil {
+			break
+		}
+		if l := strings.TrimSpace(line); strings.HasPrefix(l, "ENCRYPTION ") {
+			status = l
+		}
+	}
+	return got, status
 }
 
 func readExactly(t *testing.T, conn net.Conn, n int, within time.Duration) []byte {
@@ -436,6 +454,108 @@ func TestMercuryARQOptionalFallsBackToClear(t *testing.T) {
 
 // A station with encryption optional meets one that has none ([crypto] off:
 // it sends the offer and answer bits 0 and ignores them).  The session comes
+// ENCRYPT OFF is the client's that sent it (#410 review).  It must not
+// outlive that client: the next client at B gets the station's [crypto]
+// again, so the next session is encrypted.  And it must take effect when it
+// is a new client's very first line, which a reset queued to the command
+// thread could have undone after the OK.
+func TestMercuryARQEncryptOffIsTheClients(t *testing.T) {
+	a := newCryptoStation(t, "TESTA")
+	b := newCryptoStation(t, "TESTB")
+	a.trust(t, b)
+	b.trust(t, a)
+
+	l := startCryptoLink(t, a.ini(t, "optional"), b.ini(t, "optional"))
+	defer l.close()
+
+	reconnectB := func(firstLine string) {
+		// Mercury takes one host at a time: wait until it has seen this one go,
+		// or the new connection is refused as a second host.
+		gone := func() int {
+			n := 0
+			for _, p := range l.logsB {
+				data, _ := os.ReadFile(p)
+				n += strings.Count(string(data), "Control client disconnected")
+			}
+			return n
+		}
+		before := gone()
+		l.dataB.Close()
+		l.connB.Close()
+		for end := time.Now().Add(10 * time.Second); gone() <= before; time.Sleep(200 * time.Millisecond) {
+			if time.Now().After(end) {
+				l.failWithLogs("B never saw its control client leave")
+			}
+		}
+		time.Sleep(300 * time.Millisecond)
+		var err error
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		for end := time.Now().Add(15 * time.Second); time.Now().Before(end); time.Sleep(200 * time.Millisecond) {
+			if l.connB, err = net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", l.portB), 2*time.Second); err == nil {
+				break
+			}
+		}
+		if err != nil || ctx.Err() != nil {
+			l.failWithLogs("B control port again: %v", err)
+		}
+		l.rwB = bufio.NewReadWriter(bufio.NewReader(l.connB), bufio.NewWriter(l.connB))
+		if firstLine != "" {
+			if got, status := encryptCommand(t, l.connB, l.rwB, firstLine); !strings.HasPrefix(got, "OK") ||
+				status != "ENCRYPTION DISABLED" {
+				l.failWithLogs("first line ENCRYPT %s -> %q then %q", firstLine, got, status)
+			}
+		}
+		// The reconnect's own REGISTERED and status come unasked: let them pass
+		// first, so MYCALL's OK is the next line.
+		for {
+			_ = l.connB.SetReadDeadline(time.Now().Add(1500 * time.Millisecond))
+			if _, err := l.rwB.ReadString('\r'); err != nil {
+				break
+			}
+		}
+		_ = l.connB.SetReadDeadline(time.Time{})
+		for _, c := range []string{"MYCALL TESTB", "LISTEN ON"} {
+			if got := sendControlCommand(t, l.connB, l.rwB, c); !strings.HasPrefix(got, "OK") {
+				l.failWithLogs("%q -> %q, want OK", c, got)
+			}
+			if strings.HasPrefix(c, "MYCALL") {
+				if line, err := l.rwB.ReadString('\r'); err != nil || !strings.HasPrefix(line, "REGISTERED") {
+					l.failWithLogs("after MYCALL: %q (%v)", line, err)
+				}
+			}
+		}
+		if l.dataB, err = net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", l.portB+1), 5*time.Second); err != nil {
+			l.failWithLogs("B data port again: %v", err)
+		}
+	}
+	session := func(want, not string) {
+		if got := sendControlCommand(t, l.connA, l.rwA, "CONNECT TESTA TESTB"); !strings.HasPrefix(got, "OK") {
+			l.failWithLogs("CONNECT -> %q", got)
+		}
+		if seen, ok := awaitLines(t, l.connA, l.rwA, []string{"CONNECTED", want},
+			[]string{"DISCONNECTED", not}, 4*time.Minute); !ok {
+			l.failWithLogs("A: expected %s; saw %q", want, seen)
+		}
+		_ = sendControlCommand(t, l.connA, l.rwA, "DISCONNECT")
+		if seen, ok := awaitLines(t, l.connA, l.rwA, []string{"DISCONNECTED"}, nil, 3*time.Minute); !ok {
+			l.failWithLogs("A: no DISCONNECTED; saw %q", seen)
+		}
+	}
+
+	// 1. B's client turns it off and leaves; the next client never asked.
+	if got, status := encryptCommand(t, l.connB, l.rwB, "OFF"); !strings.HasPrefix(got, "OK") ||
+		status != "ENCRYPTION DISABLED" {
+		l.failWithLogs("ENCRYPT OFF -> %q then %q", got, status)
+	}
+	reconnectB("")
+	session("ENCRYPTED LINK", "UNENCRYPTED LINK")
+
+	// 2. A new client's first line is ENCRYPT OFF: it holds.
+	reconnectB("OFF")
+	session("UNENCRYPTED LINK", "ENCRYPTED LINK")
+}
+
 // up in the clear in both directions, A calling and A called.
 func TestMercuryARQOptionalMeetsAStationWithoutEncryption(t *testing.T) {
 	a := newCryptoStation(t, "TESTA")

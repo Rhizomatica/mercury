@@ -108,11 +108,18 @@ int mercury_init(int argc, char **argv, const char *default_config, const char *
     {
         uint8_t key[BCAST_AEAD_KEYLEN];
 
+        bool required = strcmp(cli.cfg.crypto_mode, "required") == 0;
         if (bcast_aead_key_load(cli.cfg.crypto_broadcast_key_file, key) == 0)
-            bcast_file_set_key(key, strcmp(cli.cfg.crypto_mode, "required") == 0);
+            bcast_file_set_key(key, required);
         else
+        {
+            /* In required mode no file goes or is taken clear (bcast_file.c). */
+            bcast_file_set_key(NULL, required);
             fprintf(stderr, "mercury: no 32-byte broadcast key at %s; broadcast "
-                            "files stay clear\n", cli.cfg.crypto_broadcast_key_file);
+                            "files %s\n", cli.cfg.crypto_broadcast_key_file,
+                    required ? "are neither sent nor received ([crypto] mode = required)"
+                             : "stay clear");
+        }
         memset(key, 0, sizeof(key));
     }
 

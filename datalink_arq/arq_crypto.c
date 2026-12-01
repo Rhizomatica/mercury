@@ -430,8 +430,11 @@ size_t arq_xs_tx_pending(const arq_xs_t *x, size_t plaintext_waiting)
         return x->hs_out_len - x->hs_out_off;
     case ARQ_XS_SECURE:
         n = (x->hs_out_len - x->hs_out_off) + (x->sealed_len - x->sealed_off);
+        /* One record's overhead per ARQ_CRYPTO_REC_MAX of plaintext: tx_read
+         * seals at most that much a record (#410 review). */
         if (plaintext_waiting > 0)
-            n += plaintext_waiting + ARQ_CRYPTO_REC_OVERHEAD;
+            n += plaintext_waiting + ARQ_CRYPTO_REC_OVERHEAD *
+                 ((plaintext_waiting + ARQ_CRYPTO_REC_MAX - 1) / ARQ_CRYPTO_REC_MAX);
         return n;
     default:
         return 0;

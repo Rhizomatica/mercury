@@ -405,6 +405,15 @@ static void crypto_session_start(const char *remote_call, const char *local_call
          * (cb_deliver_rx_data), so it cannot send a byte in the clear. */
         HLOGI(LOG_COMP, "Connected to %s; encryption handshake started as %s",
               remote_call, initiator ? "initiator" : "responder");
+        /* A late connect after the ACCEPT fallback's hold ended: that sent
+         * CANCELPENDING, and the host would be free to hop for the whole
+         * handshake (up to ~50 s on the floor).  Hold it again; pending_hold
+         * repeats it and the end of the handshake clears it (#410 review). */
+        if (!initiator && g_pending_ms == 0)
+        {
+            arq_tnc_send_pending();
+            g_pending_ms = time_now_ms();
+        }
         return;
     }
 
@@ -492,6 +501,7 @@ static void cb_notify_connected(const char *remote_call, const char *local_call,
     {
         g_pending_ms = 0;
         arq_tnc_send_connected();   /* dispatches to tnc_send_connected, which takes g_conn_lock via arq_conn_get_calls; must be outside our lock */
+        arq_tnc_send_encryption(false);   /* as VARA, after every CONNECTED */
         HLOGI(LOG_COMP, "Connected to %s", remote_call);
         return;
     }
@@ -1204,15 +1214,18 @@ static void handle_cmd(const arq_cmd_msg_t *msg)
         char call_copy[CALLSIGN_MAX_SIZE];
         bool has_callsign;
         HLOGD(LOG_COMP, "Client (re)connected");
-        /* ENCRYPT OFF belongs to the client that sent it. */
-        (void)arq_crypto_set_client_off(false);
+        /* ENCRYPT OFF belongs to the client that sent it: the TCP thread
+         * resets it as the client connects and leaves (tcp_interfaces.c). */
         pthread_mutex_lock(&g_conn_lock);
         has_callsign = (arq_conn.my_call_sign[0] != '\0');
         if (has_callsign)
             snprintf(call_copy, sizeof(call_copy), "%s", arq_conn.my_call_sign);
         pthread_mutex_unlock(&g_conn_lock);
         if (has_callsign)
+        {
             arq_tnc_send_registered(call_copy);
+            arq_tnc_send_crypto_status();
+        }
         return;
     }
 
@@ -1935,7 +1948,11 @@ bool arq_handle_incoming_connect_frame(uint8_t *data, size_t frame_size, float r
             return false;
         }
     }
-    if (!is_accept &&
+    /* Only required mode can refuse, so only there is the peer's key looked
+     * up here, on the modem's RX thread: a peers/<CALL>.pub read for every
+     * CALL to us, repeats included, put a blocking read on the demod path
+     * (an SD card, NFS) for an answer optional mode never uses (#410 review). */
+    if (!is_accept && arq_crypto_mode() == ARQ_CRYPTO_REQUIRED &&
         arq_crypto_answer_call(caller, crypto) == ARQ_CRYPTO_ANSWER_REFUSE)
     {
         HLOGI(LOG_COMP, "Not answering %s: encryption is required and %s",

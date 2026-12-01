@@ -331,6 +331,8 @@ docdir ?= $(prefix)/share/doc/mercury
 
 install: all
 	install -D -m 755 $(BINARY) $(DESTDIR)$(bindir)/mercury
+	# The key tool, where this build has the encryption (utils/Makefile).
+	if [ -x utils/mercury_keygen ]; then install -D -m 755 utils/mercury_keygen $(DESTDIR)$(bindir)/mercury-keygen; fi
 	install -D -m 644 mercury.1 $(DESTDIR)$(mandir)/man1/mercury.1
 	install -D -m 644 mercury.ini.example $(DESTDIR)$(docdir)/mercury.ini.example
 

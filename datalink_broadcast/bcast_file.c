@@ -34,12 +34,14 @@ void bcast_file_set_key(const uint8_t *key, bool required)
 {
     memset(s_bkey, 0, sizeof(s_bkey));
     s_have_bkey = false;
-    s_bkey_required = false;
+    /* required holds with no key too: then nothing is sent and nothing clear
+     * is taken (#410 review: an operator who asked for encryption must not
+     * silently get cleartext). */
+    s_bkey_required = required;
     if (key != NULL && bcast_aead_available())
     {
         memcpy(s_bkey, key, sizeof(s_bkey));
         s_have_bkey = true;
-        s_bkey_required = required;
     }
 }
 
@@ -327,6 +329,13 @@ static bool tx_mode_ok(int mode, char *err, size_t errlen)
 static bcast_file_tx_t *tx_open_bundle(uint8_t *bundle, size_t bundle_len, int mode,
                                        int cycles, int session_id, char *err, size_t errlen)
 {
+    if (s_bkey_required && !s_have_bkey)
+    {
+        free(bundle);
+        set_err(err, errlen, "[crypto] mode is required and there is no broadcast key: "
+                             "the file is not sent in the clear");
+        return NULL;
+    }
     /* With a broadcast key, seal the whole bundle ONCE, before RaptorQ: the
      * 41 bytes are paid per object, not per symbol (bcast_aead.h). */
     if (s_have_bkey)
@@ -771,15 +780,17 @@ bcast_rx_result_t bcast_file_rx_frame(bcast_file_rx_t *rx,
             rx->last_encrypted = true;
         }
         else
-        {
             free(plain);
-            if (s_bkey_required)
-                fprintf(stderr, "bcast_file: received a broadcast object that was "
-                        "not encrypted with this station's key\n");
-        }
     }
 
-    if (got == 0 || (!rx->last_encrypted && got != rx->expect_bytes))
+    if (s_bkey_required && !rx->last_encrypted && got == rx->expect_bytes)
+        /* Not sealed with this station's key, or no key here at all: in
+         * required mode it is not taken, as ARQ's required mode never
+         * delivers a clear byte; the error tells the UI why (#410 review). */
+        snprintf(rx->err, sizeof(rx->err),
+                 "a file not encrypted with this station's broadcast key was dropped "
+                 "([crypto] mode = required)");
+    else if (got == 0 || (!rx->last_encrypted && got != rx->expect_bytes))
         snprintf(rx->err, sizeof(rx->err), "decoded file could not be read back");
     else
     {

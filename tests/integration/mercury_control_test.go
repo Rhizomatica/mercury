@@ -363,11 +363,28 @@ func sendControlCommand(t *testing.T, conn net.Conn, rw *bufio.ReadWriter, comma
 	if err := rw.Flush(); err != nil {
 		t.Fatalf("flush %q: %v", command, err)
 	}
-	line, err := rw.ReadString('\r')
-	if err != nil {
-		t.Fatalf("read response for %q: %v", command, err)
+	// VARA's station status follows REGISTERED unasked (ENCRYPTION READY or
+	// DISABLED), as VARA sends it; a host reads past it, and so do these tests.
+	for {
+		line, err := rw.ReadString('\r')
+		if err != nil {
+			t.Fatalf("read response for %q: %v", command, err)
+		}
+		line = strings.TrimSuffix(line, "\r")
+		if line == "ENCRYPTION READY" || line == "ENCRYPTION DISABLED" {
+			continue
+		}
+		// ...REGISTERED, which also comes unasked as a client reconnects with
+		// the callsign already set...
+		if strings.HasPrefix(line, "REGISTERED ") && !strings.HasPrefix(command, "MYCALL") {
+			continue
+		}
+		// ...and the periodic BUFFER report, which may come at any moment.
+		if strings.HasPrefix(line, "BUFFER ") && !strings.HasPrefix(command, "BUFFER") {
+			continue
+		}
+		return line
 	}
-	return strings.TrimSuffix(line, "\r")
 }
 
 func stopProcess(t *testing.T, cmd *exec.Cmd, proc *processWait, stdoutPath, stderrPath string) error {

@@ -1000,10 +1000,60 @@ void test_another_keys_file_does_not_open(void)
     remove(TMP);
 }
 
+/* [crypto] mode = required with no broadcast key: nothing is sent at all,
+ * rather than a file in the clear (#410 review). */
+void test_required_without_a_key_sends_nothing(void)
+{
+    char err[192] = {0};
+
+    if (!bcast_aead_available()) TEST_IGNORE_MESSAGE("built without libsodium");
+    write_file(TMP, 2000, 81);
+    bcast_file_set_key(NULL, true);
+    TEST_ASSERT_NULL(bcast_file_tx_open(TMP, 0, 0, 0, err, sizeof(err)));
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(err, "required"), err);
+    TEST_ASSERT_NULL(bcast_file_tx_open_mem("x.bin", (const uint8_t *)"hello", 5, 0, 0, 0, err, sizeof(err)));
+    bcast_file_set_key(NULL, false);
+    remove(TMP);
+}
+
+/* ...and a required receiver drops what is not sealed with its key, a clear
+ * file or another key's alike, with the reason in its error: ARQ's required
+ * mode never delivers a clear byte either. */
+static void required_drops(const uint8_t *tx_key)
+{
+    char err[192] = {0};
+    char dir[] = "/tmp/.mercury_bcast_rxdirXXXXXX";
+
+    if (!bcast_aead_available()) TEST_IGNORE_MESSAGE("built without libsodium");
+    TEST_ASSERT_NOT_NULL(mkdtemp(dir));
+    write_file(TMP, 3000, 82);
+
+    bcast_file_set_key(tx_key, false);
+    bcast_file_tx_t *tx = bcast_file_tx_open(TMP, 0, 0, 0, err, sizeof(err));
+    TEST_ASSERT_NOT_NULL_MESSAGE(tx, err);
+    bcast_file_set_key(KEY_A, true);
+    bcast_file_rx_t *rx = bcast_file_rx_open(0, dir, err, sizeof(err));
+    TEST_ASSERT_NOT_NULL_MESSAGE(rx, err);
+
+    TEST_ASSERT_EQUAL_INT(BCAST_RX_ERROR, carry(tx, rx));
+    TEST_ASSERT_NOT_NULL_MESSAGE(strstr(bcast_file_rx_error(rx), "dropped"), bcast_file_rx_error(rx));
+    TEST_ASSERT_FALSE(bcast_file_rx_last_encrypted(rx));
+
+    bcast_file_tx_close(tx);
+    bcast_file_rx_close(rx);
+    bcast_file_set_key(NULL, false);
+    remove(TMP);
+}
+void test_required_receiver_drops_a_clear_file(void)       { required_drops(NULL); }
+void test_required_receiver_drops_another_keys_file(void)  { required_drops(KEY_B); }
+
 int main(void)
 {
     UNITY_BEGIN();
     RUN_TEST(test_rx_saves_a_payload_that_is_not_a_bundle);
+    RUN_TEST(test_required_without_a_key_sends_nothing);
+    RUN_TEST(test_required_receiver_drops_a_clear_file);
+    RUN_TEST(test_required_receiver_drops_another_keys_file);
     RUN_TEST(test_tx_and_rx_complete_a_transfer);
     RUN_TEST(test_tx_from_memory_completes_a_transfer);
     RUN_TEST(test_rx_ignores_frames_that_are_not_ours);

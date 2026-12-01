@@ -26,6 +26,8 @@ typedef struct
     /* After CONNECTED, on stations with [crypto] mode != off: VARA's
      * "ENCRYPTED LINK" or "UNENCRYPTED LINK". */
     void (*send_encryption)(bool encrypted);
+    /* VARA's station status after REGISTERED: ENCRYPTION READY or DISABLED */
+    void (*send_crypto_status)(void);
     void (*send_bitrate)(uint32_t speed_level, uint32_t bps);
     void (*send_cleantxbuffer)(bool dropped_any);
 } arq_tnc_callbacks_t;
@@ -45,6 +47,7 @@ void arq_tnc_send_disconnected(void);
 void arq_tnc_send_buffer(uint32_t bytes);
 void arq_tnc_send_registered(const char *callsign);
 void arq_tnc_send_encryption(bool encrypted);
+void arq_tnc_send_crypto_status(void);
 void arq_tnc_send_bitrate(uint32_t speed_level, uint32_t bps);
 void arq_tnc_send_cleantxbuffer(bool dropped_any);
 

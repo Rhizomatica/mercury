@@ -159,8 +159,10 @@ bcast_file_rx_t *bcast_file_rx_open(int mode, const char *dir,
  * The station's broadcast key ([crypto] broadcast_key_file), or NULL for none.
  * With a key, every file sent is sealed before RaptorQ, and every file received
  * is opened if it was sealed with this key; anything else is received as a
- * clear object, as before (bcast_aead.h).  `required` logs clear objects so
- * they do not pass silently.  Call once at startup, before any carousel.
+ * clear object, as before (bcast_aead.h).  `required` (with or without a key)
+ * sends nothing unsealed -- no key, no file sent -- and drops any object not
+ * sealed with this key, with the reason in the receiver's error.  Call once
+ * at startup, before any carousel.
  */
 void bcast_file_set_key(const uint8_t *key, bool required);
 
