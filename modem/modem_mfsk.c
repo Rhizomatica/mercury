@@ -1289,6 +1289,57 @@ static void mfsk_rx_window_clear(mfsk_modem_t *h)
     h->pre_fail_abs = -1;
 }
 
+/* Drop the window's oldest `drop` samples (a multiple of dec), keeping the
+ * derived buffers aligned with the raw one, so the incremental downmix
+ * carries on where it was. */
+static void mfsk_rx_drop(mfsk_modem_t *h, int drop)
+{
+    int bdrop = drop / h->dec;
+    memmove(h->rxbuf, h->rxbuf + drop, (size_t)(h->rxlen - drop) * sizeof(int16_t));
+    /* Keep the derived buffers aligned with the raw one, or the incremental
+     * downmix would recompute the wrong region. */
+    if (h->bb_len > drop)
+        memmove(h->bb, h->bb + drop, (size_t)(h->bb_len - drop) * sizeof(double complex));
+    if (h->bf_len > bdrop)
+        memmove(h->bf, h->bf + bdrop, (size_t)(h->bf_len - bdrop) * sizeof(double complex));
+    if (h->bf8 != h->bf && h->bf8_len > drop)
+        memmove(h->bf8, h->bf8 + drop, (size_t)(h->bf8_len - drop) * sizeof(double complex));
+    h->bb_len = (h->bb_len > drop) ? h->bb_len - drop : 0;
+    h->bf_len = (h->bf_len > bdrop) ? h->bf_len - bdrop : 0;
+    h->bf8_len = h->bf8 == h->bf ? h->bf_len : (h->bf8_len > drop) ? h->bf8_len - drop : 0;
+    h->bf8_lo  = (h->bf8_lo > drop) ? h->bf8_lo - drop : 0;
+    if (h->bf8_lo > h->bf8_len) h->bf8_lo = h->bf8_len;
+    h->n_abs += drop;
+    h->b_abs += bdrop;
+    h->rxlen -= drop;
+}
+
+/* A burst decoded: drop it from the window, and only it.  What came after
+ * it stays: the next burst of a train starts P symbols past its payload, at
+ * the burst's own clock, and a decode can come well after that -- off the
+ * nominal clock the payload is read again once it is in at every ratio
+ * searched (mfsk_pay_ready), up to NPAY x MFSK_RATE_MAX later.  Clearing the
+ * whole window then threw away the next burst's preamble with it, and that
+ * burst failed although it decoded alone (#691: the second of two good
+ * frames, from 0.3 % off on MFSK and on MFSK500).  Up to a symbol before the next
+ * preamble's place is dropped, so the decoded burst's postamble cannot be
+ * taken for a new one. */
+static void mfsk_rx_consume(mfsk_modem_t *h, int pay8, int ref)
+{
+    double st = mfsk_pay_start(h, pay8, ref, h->rate);
+    double end = st + ((double)h->NPAY + h->P) * h->Nofdm * h->rate - h->Nofdm;
+    int drop = end > 0.0 ? (int)end : 0;
+    drop = drop / h->dec * h->dec;
+    if (drop >= h->rxlen) { mfsk_rx_window_clear(h); return; }
+    mfsk_rx_drop(h, drop);
+    h->carrier_abs = h->carrier_scan_abs = -1;
+    h->pre_scan_abs = h->pst_scan_abs = -1;
+    h->anchor_abs = -1;
+    h->tried_abs  = -1;
+    h->reject_abs = -1;
+    h->pre_fail_abs = -1;
+}
+
 static int mfsk_be_rawdata_rx(void *ctx, uint8_t *bytes_out, const int16_t *demod_in)
 {
     mfsk_modem_t *h = ctx;
@@ -1300,24 +1351,7 @@ static int mfsk_be_rawdata_rx(void *ctx, uint8_t *bytes_out, const int16_t *demo
         int drop = h->rxlen + chunk - h->rxhold;
         /* A whole number of the receiver's samples, so bf keeps its grid. */
         drop = (drop + h->dec - 1) / h->dec * h->dec;
-        int bdrop = drop / h->dec;
-        memmove(h->rxbuf, h->rxbuf + drop, (size_t)(h->rxlen - drop) * sizeof(int16_t));
-        /* Keep the derived buffers aligned with the raw one, or the incremental
-         * downmix would recompute the wrong region. */
-        if (h->bb_len > drop)
-            memmove(h->bb, h->bb + drop, (size_t)(h->bb_len - drop) * sizeof(double complex));
-        if (h->bf_len > bdrop)
-            memmove(h->bf, h->bf + bdrop, (size_t)(h->bf_len - bdrop) * sizeof(double complex));
-        if (h->bf8 != h->bf && h->bf8_len > drop)
-            memmove(h->bf8, h->bf8 + drop, (size_t)(h->bf8_len - drop) * sizeof(double complex));
-        h->bb_len = (h->bb_len > drop) ? h->bb_len - drop : 0;
-        h->bf_len = (h->bf_len > bdrop) ? h->bf_len - bdrop : 0;
-        h->bf8_len = h->bf8 == h->bf ? h->bf_len : (h->bf8_len > drop) ? h->bf8_len - drop : 0;
-        h->bf8_lo  = (h->bf8_lo > drop) ? h->bf8_lo - drop : 0;
-        if (h->bf8_lo > h->bf8_len) h->bf8_lo = h->bf8_len;
-        h->n_abs += drop;
-        h->b_abs += bdrop;
-        h->rxlen -= drop;
+        mfsk_rx_drop(h, drop);
     }
     memcpy(h->rxbuf + h->rxlen, demod_in, (size_t)chunk * sizeof(int16_t));
     h->rxlen += chunk;
@@ -1379,15 +1413,23 @@ static int mfsk_be_rawdata_rx(void *ctx, uint8_t *bytes_out, const int16_t *demo
     {
         /* Resume past a peak we already proved wrong.  The search returns the
          * EARLIEST offset above threshold, so a rejected peak at X means there
-         * is nothing above threshold before X -- restarting after it cannot
-         * skip the real burst, and without this a single false peak is re-found
-         * and re-rejected forever while the true preamble sits behind it. */
+         * is nothing above threshold before X -- restarting after it skips no
+         * real burst (but for one starting less than a symbol behind X, the
+         * same peak in practice), and without this a single false peak is re-found
+         * and re-rejected forever while the true preamble sits behind it.
+         * Two symbols past it, not one: the search refines its candidate by up
+         * to a symbol either way (mfsk_sync_search), and from one symbol past a
+         * real preamble that failed it refined back onto it, every look.  The
+         * check below then threw it away, nothing was searched beyond it, and
+         * the next burst of a train, P symbols past that one's postamble, never
+         * decoded, although it did alone (#691: on MFSK500 at the nominal
+         * clock, on the floor from 0.05 % slow). */
         int start_symb = 0;
         if (h->reject_abs >= 0)
         {
             long rel = h->reject_abs - h->b_abs;
             if (rel < 0) h->reject_abs = -1;                 /* slid out */
-            else start_symb = (int)(rel / h->Nr) + 1;
+            else start_symb = (int)(rel / h->Nr) + 2;
         }
         /* Nor search again what an earlier look already found empty: the
          * window only grows at its end, and a correlation reads only the
@@ -1485,6 +1527,7 @@ static int mfsk_be_rawdata_rx(void *ctx, uint8_t *bytes_out, const int16_t *demo
     int payload_resident = (payoff8 >= 0) && mfsk_pay_ready(h, payoff8, h->P);
     int already_tried = (h->anchor_abs >= 0) && (h->tried_abs == h->anchor_abs);
     int nbytes = 0;
+    int dec_pay8 = payoff8, dec_ref = h->P;   /* the anchor that decoded */
     if (payoff >= 0 && !already_tried)
     {
         nbytes = mfsk_try_payload(h, payoff8, h->P, -1, bytes_out);
@@ -1559,6 +1602,8 @@ static int mfsk_be_rawdata_rx(void *ctx, uint8_t *bytes_out, const int16_t *demo
             {
                 off = poff;
                 nbytes = pn;
+                dec_pay8 = ppayoff8;
+                dec_ref = -h->NPAY;
             }
             else   /* its payload failed, or is not in view: it will not change */
                 h->pst_scan_abs = h->b_abs + (long)poff + (long)(SCAN_OVERLAP_SYMB + 1) * h->Nr;
@@ -1579,7 +1624,7 @@ static int mfsk_be_rawdata_rx(void *ctx, uint8_t *bytes_out, const int16_t *demo
     h->last_sync = nbytes <= 0 && arriving;
     if (nbytes <= 0)
         return 0;
-    mfsk_rx_window_clear(h);                /* burst consumed */
+    mfsk_rx_consume(h, dec_pay8, dec_ref);  /* burst consumed */
     return nbytes;
 }
 

@@ -1254,9 +1254,11 @@ void test_mfsk_modem_unsync_drops_a_frame_cut_by_a_hop(void)
  * before its end).  clock: receiver samples per transmitted one (1.0
  * nominal).  r_at_s >= 0: another station's burst R as well, starting that
  * long into the train, r_db weaker; r_held is how much of R past the
- * train's end the sync flag is up over (to 0.3 s before R's end). */
+ * train's end the sync flag is up over (to 0.3 s before R's end).
+ * no_pre0: burst 0 is sent without its preamble, so it can only decode on
+ * its postamble. */
 typedef struct { double after_s; double last_held; double r_held; int decoded; } train_t;
-typedef struct { double clock, r_at_s, r_db; } train_opt_t;
+typedef struct { double clock, r_at_s, r_db; int no_pre0; } train_opt_t;
 #define TRAIN_MAX 3
 static train_t burst_train_ex(double snr_db, const int *bad, int nb, int seed, double trail_s,
                               train_opt_t o)
@@ -1285,7 +1287,7 @@ static train_t burst_train_ex(double snr_db, const int *bad, int nb, int seed, d
     double *x = calloc((size_t)total, sizeof(double)), ps = 0.0;
     for (int b = 0; b < nb; b++)
         for (int k = 0; k < blen; k++) {
-            double v = k < np ? pre[k] : k < np + nd ? dat[b][k - np] : post[k - np - nd];
+            double v = k < np ? (b == 0 && o.no_pre0 ? 0.0 : pre[k]) : k < np + nd ? dat[b][k - np] : post[k - np - nd];
             x[preroll + b * blen + k] = v;
             ps += v * v;
         }
@@ -1414,6 +1416,53 @@ void test_mfsk_modem_carrier_on_a_burst_behind_a_lost_one_off_clock(void)
     }
 }
 
+/* The burst right behind another decodes as it does alone (#691).  A decode
+ * emptied the whole window, and off the nominal clock a burst decodes only
+ * once it is in at every ratio searched, by when the next one's preamble is
+ * in the window too: it went with it, from 0.3 % off on MFSK500 and on the
+ * floor.  Behind a failed burst the preamble search refined back
+ * onto the failed one from a symbol past it, every look, and never reached
+ * the next (MFSK500 at the nominal clock, the floor from 0.05 % slow). */
+void test_mfsk_modem_decodes_the_burst_behind_another(void)
+{
+    static const struct { int mode; int first_bad; double clock; } c[] = {
+        { MERCURY_MODE_MFSK,     0, 0.995 },
+        { MERCURY_MODE_MFSK,     1, 0.999 },
+        { MERCURY_MODE_MFSK_N32, 0, 0.997 },
+        { MERCURY_MODE_MFSK_N32, 1, 1.0 },
+    };
+    char msg[96];
+    for (size_t i = 0; i < sizeof c / sizeof c[0]; i++) {
+        int bad[2] = { c[i].first_bad, 0 };
+        be->close(ctx); ctx = be->open(c[i].mode);
+        train_t r = burst_train_ex(30.0, bad, 2, 0, 3.0, (train_opt_t){ c[i].clock, -1.0, 0.0 });
+        snprintf(msg, sizeof msg, "case %zu: the second burst did not decode (decoded mask %d)", i, r.decoded);
+        TEST_ASSERT_TRUE_MESSAGE(r.decoded & 2, msg);
+    }
+    be->close(ctx); ctx = be->open(MERCURY_MODE_MFSK);
+}
+
+/* ...and behind one decoded on its postamble, its preamble lost: the
+ * decoded burst is dropped from the window there too, and no further
+ * (mfsk_rx_consume with ref -NPAY).  Covers that path (#701 review); built
+ * this way it also passes on the code before #701. */
+void test_mfsk_modem_decodes_the_burst_behind_a_postamble_decode(void)
+{
+    static const struct { int mode; double clock; } c[] = {
+        { MERCURY_MODE_MFSK, 1.005 },
+        { MERCURY_MODE_MFSK_N32, 0.997 },
+    };
+    static const int good[2] = { 0, 0 };
+    char msg[96];
+    for (size_t i = 0; i < sizeof c / sizeof c[0]; i++) {
+        be->close(ctx); ctx = be->open(c[i].mode);
+        train_t r = burst_train_ex(30.0, good, 2, 0, 3.0, (train_opt_t){ c[i].clock, -1.0, 0.0, 1 });
+        snprintf(msg, sizeof msg, "case %zu: decoded mask %d, want both bursts", i, r.decoded);
+        TEST_ASSERT_TRUE_MESSAGE((r.decoded & 3) == 3, msg);
+    }
+    be->close(ctx); ctx = be->open(MERCURY_MODE_MFSK);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -1441,6 +1490,8 @@ int main(void)
     RUN_TEST(test_mfsk_modem_carrier_on_a_burst_behind_a_lost_one);
     RUN_TEST(test_mfsk_modem_carrier_on_a_burst_inside_a_lost_one);
     RUN_TEST(test_mfsk_modem_carrier_on_a_burst_behind_a_lost_one_off_clock);
+    RUN_TEST(test_mfsk_modem_decodes_the_burst_behind_another);
+    RUN_TEST(test_mfsk_modem_decodes_the_burst_behind_a_postamble_decode);
     RUN_TEST(test_mfsk_pattern_heard_at_the_offset_its_frames_measured);
     RUN_TEST(test_mfsk_pattern_heard_at_the_offset_every_geometry_measured);
     return UNITY_END();
