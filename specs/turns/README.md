@@ -245,5 +245,55 @@ the second.
   the DISCONNECT fits.  Violates `NoOverlap` in 13 states: S's 2-unit
   DISCONNECT runs out of a 1-unit slot into M's next keydown.
 
-With `LINGER = FALSE`, `CarouselTurns_watch.cfg` gives the same 2 151 441
+With `LINGER = FALSE` and `QUIET = FALSE`, `CarouselTurns_watch.cfg` gives the same 2 151 441
 distinct states as before.
+
+## A quiet peer's DISCONNECT (`QUIET`, #695)
+
+The caller's DISCONNECT for a peer it has not heard from in
+`ARQ_CAR_PEER_QUIET_MS` (120 s) is one frame, unretried
+(`car_begin_disconnect`).  It does not wait for all of the peer's slots,
+as `DISC` above does: that held one 17 s after the host's at the floor, for
+a peer silent 128 s (N3JXB -> VE4KLM, 1.9.22).  It used to key at once.
+But silent is only what the caller hears: on a one-way path the callee
+still answers every keydown, and VE4KLM keyed its DISCONNECT 0.8 s before
+K7EK's answer to its poll ended (2026-11-28 19:01Z).  K7EK never heard it
+and held the session to its own watchdog, 3 min 45 s later.  Now it waits
+out the response slot of each keydown of its own it has not heard the
+peer finish, a guard after it (`car_answer_due_ms`, as the lost-peer
+watchdog does), and no continuation slot (`car_disconnect_must_wait` in
+`datalink_arq/arq_fsm.c`).
+
+With `QUIET = TRUE`, M may also key such a DISCONNECT (`MStartQuiet`), at
+any time: the model does not track what M hears, so "quiet" may be any
+moment, which covers the code's.  S answers it as any DISCONNECT of M's.
+`NoOverlapAnswer` is `NoOverlap` except for a quiet DISCONNECT on the air
+with S in a continuation slot.  With `QUIET = FALSE` the model is the one
+above.
+
+- `CarouselTurns_quiet.cfg`: with the slot-closing rules and M's other
+  DISCONNECTs, at `H = 16` (as `CarouselTurns_watch.cfg`).  `NoOverlapAnswer`
+  and `MNotShutOut` hold: no error, 3 843 393 distinct states, depth 46
+  (11 min, 6 workers).
+- `Mut_quietany.cfg`: the rule before #695, keyed at once, clear of no
+  slot.  Violates `NoOverlapAnswer` in 8 states: M keys, then its quiet
+  DISCONNECT as soon as that keydown ends, and S, which decoded the
+  keydown, answers in its response slot into the DISCONNECT.
+- `CarouselTurns_quietcont.cfg`: the same as `CarouselTurns_quiet.cfg`,
+  checking `NoOverlap`.  Violates it in 16 states: S answers M's keydown
+  with a round in the response slot and continues in slot 1, and the
+  quiet DISCONNECT, keyed after the response slot, goes over that
+  continuation.
+
+That overlap is accepted, by design.  S keys a continuation only after a
+round of its own in the response slot (`s_slot`: `sent_round`), so it is a
+callee sending data the caller has not heard for 120 s.  On a one-way path
+those rounds never arrive, and the session is lost either way.  If the
+DISCONNECT goes over one, the callee ends on its own watchdog, as every
+quiet DISCONNECT could before #695.  Waiting for the continuation slots
+too would hold every quiet DISCONNECT up to `K` slot periods (17 s at the
+floor), mostly for a peer that is gone.  The case #695 fixes, the callee
+answering polls with a status or an empty round on a one-way path, is the
+response slot, which `NoOverlapAnswer` covers.  In the sim (#695 review,
+one-way path, carrier sense off) no DISCONNECT went over an answer with
+the change, against 4-107 of 300 sessions a point without it.
