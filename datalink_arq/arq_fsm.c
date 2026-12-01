@@ -1496,15 +1496,21 @@ static bool car_disconnect_must_wait(arq_session_t *sess, const arq_event_t *ev,
 {
     if (!sess->car_session || !car_is_master(sess->car))
         return false;
-    /* A peer silent ARQ_CAR_PEER_QUIET_MS has no slots in use to keep clear,
-     * and its one DISCONNECT has no retry to lose (car_begin_disconnect).
-     * Waiting for them held a DISCONNECT 17 s after the host's at the floor,
-     * for a peer silent 128 s (on air, N3JXB -> VE4KLM, 1.9.22). */
-    if (car_peer_quiet(sess, now))
-        return false;
     const arq_mode_timing_t *tm = arq_protocol_mode_timing(session_ctl_mode(sess));
     uint64_t len = 110 + (tm ? (uint64_t)(tm->frame_duration_s * 1000.0f) : 4400) + 200;
-    uint64_t at = car_free_at(sess->car, now, len);
+    /* A peer silent ARQ_CAR_PEER_QUIET_MS gets no wait for its continuation
+     * slots: waiting for all of them held a DISCONNECT 17 s after the host's
+     * at the floor, for a peer silent 128 s (on air, N3JXB -> VE4KLM,
+     * 1.9.22).  But silent is only what I hear: on a one-way path it still
+     * answers every keydown of mine, and its one DISCONNECT, unretried
+     * (car_begin_disconnect), is lost if it goes over that answer.  So it
+     * still waits out the answer slot of a keydown of mine, as the lost-peer
+     * watchdog does (car_answer_due_ms).  On air, VE4KLM -> K7EK,
+     * 2026-11-28 19:01Z: VE4KLM, deaf to K7EK for 4 min, keyed its one
+     * DISCONNECT 0.8 s before K7EK's answer to its poll ended; K7EK never
+     * heard it and held the session to its own watchdog, 3 min 45 s on. */
+    uint64_t at = car_peer_quiet(sess, now) ? car_answer_due_ms(sess->car, now)
+                                            : car_free_at(sess->car, now, len);
     if (at <= now)
         return false;
     HLOGD(LOG_COMP, "DISCONNECT waits %llu ms for the peer's slots", (unsigned long long)(at - now));

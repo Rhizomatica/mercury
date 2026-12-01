@@ -2037,9 +2037,10 @@ void test_disconnect_during_a_slow_exchange_still_drains(void)
     TEST_ASSERT_EQUAL_INT(ARQ_TD_DRAINING, sess.teardown);
 }
 
-/* With the peer quiet, the caller's DISCONNECT goes at the first chance,
- * not after the slots a silent peer is not using. */
-void test_quiet_peer_disconnect_does_not_wait_for_slots(void)
+/* With the peer quiet, the caller's DISCONNECT waits out the answer slot of
+ * its last keydown -- on a one-way path the peer still answers it (VE4KLM ->
+ * K7EK, 2026-11-28 19:01Z) -- and nothing after it. */
+void test_quiet_peer_disconnect_waits_only_for_the_answer_slot(void)
 {
     goto_connected();
     /* The carousel has just keyed a round: its answer slot is still ahead. */
@@ -2048,26 +2049,33 @@ void test_quiet_peer_disconnect_does_not_wait_for_slots(void)
     uint64_t now = time_now_ms();
     car_log_ctl(sess.car, now, ARQ_CHANNEL_GUARD_MS);
     sess.last_tx_end_ms = now;
+    uint64_t due = car_answer_due_ms(sess.car, now);
+    TEST_ASSERT_TRUE_MESSAGE(due > now + 3000, "the answer slot runs past the guard");
 
     arq_event_t ev = make_event(ARQ_EV_APP_DISCONNECT);
     arq_fsm_dispatch(&sess, &ev);
     TEST_ASSERT_EQUAL_INT(ARQ_CONN_DISCONNECTING, sess.conn_state);
 
+    /* Inside the answer slot, nothing is keyed. */
     RESET_FAKE(fake_send_tx_frame);
-    mock_set_uptime_ms(sess.deadline_ms);
-    ev = make_event(sess.deadline_event);
-    arq_fsm_dispatch(&sess, &ev);
-    /* disconnect_must_wait's own guard after our TX may still hold it once
-     * (the reply window, and a short control frame the answer may open
-     * with: 4.1 s); past that, nothing else does. */
-    if (sess.teardown != ARQ_TD_SENT)
+    /* disconnect_must_wait's own guard after our TX (the reply window, and a
+     * short control frame the answer may open with: 4.1 s) and the answer
+     * slot may each hold it; nothing past the slot does. */
+    for (int i = 0; i < 4 && sess.teardown != ARQ_TD_SENT && sess.deadline_ms < due; i++)
     {
         mock_set_uptime_ms(sess.deadline_ms);
         ev = make_event(sess.deadline_event);
         arq_fsm_dispatch(&sess, &ev);
     }
+    TEST_ASSERT_TRUE_MESSAGE(sess.teardown != ARQ_TD_SENT, "not over the peer's answer");
+    TEST_ASSERT_EQUAL_UINT64(due, sess.deadline_ms);
+
+    /* At its end the DISCONNECT goes. */
+    mock_set_uptime_ms(due);
+    ev = make_event(sess.deadline_event);
+    arq_fsm_dispatch(&sess, &ev);
     TEST_ASSERT_EQUAL_INT(ARQ_TD_SENT, sess.teardown);
-    TEST_ASSERT_TRUE(time_now_ms() < now + 5000);
+    TEST_ASSERT_GREATER_THAN(0, fake_send_tx_frame_fake.call_count);
 }
 
 /* What the callee gives its last word when it hangs up: the drain timeout
@@ -4027,7 +4035,7 @@ int main(void)
     RUN_TEST(test_redial_while_draining_ends_the_drain);
     RUN_TEST(test_drain_ends_when_the_peer_falls_silent);
     RUN_TEST(test_disconnect_during_a_slow_exchange_still_drains);
-    RUN_TEST(test_quiet_peer_disconnect_does_not_wait_for_slots);
+    RUN_TEST(test_quiet_peer_disconnect_waits_only_for_the_answer_slot);
     RUN_TEST(test_silent_peer_after_hangup_is_ended_early);
     RUN_TEST(test_silent_peer_after_hangup_waits_the_callees_drain);
     RUN_TEST(test_silent_peer_without_hangup_waits_for_the_watchdog);
