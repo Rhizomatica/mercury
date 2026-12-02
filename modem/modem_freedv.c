@@ -7,8 +7,36 @@
 #include "modem_freedv.h"
 #include "freedv_api.h"
 
+#include <stdatomic.h>
+#include <stdlib.h>
+
 /* ctx is the struct freedv *. */
 #define FDV(ctx) ((struct freedv *)(ctx))
+
+/* Early termination of LDPC decodes that are going nowhere
+ * (docs/LDPC-EARLY-STOP-FINDINGS.md): a frame that fails spends the decoder's
+ * whole iteration limit finding that out.  With this on a DATAC1 decode whose
+ * count of satisfied parity checks has stalled below 70 % is abandoned; the
+ * flag reaches every instance, and the decoder ignores it on the other codes.
+ * OFF unless asked for: audio:rx_early_stop in the ini
+ * (modem_freedv_set_early_stop(), before the instances are opened) or
+ * MERCURY_RX_EARLY_STOP, which wins when set ("1" switches it on, any other
+ * value off).  Both are read here, when an instance is opened, never while
+ * decoding. */
+static atomic_int g_early_stop = 0;
+
+void modem_freedv_set_early_stop(int on)
+{
+    atomic_store(&g_early_stop, on ? 1 : 0);
+}
+
+static int early_stop_setting(void)
+{
+    const char *e = getenv("MERCURY_RX_EARLY_STOP");
+    if (!e || !*e)
+        return atomic_load(&g_early_stop);
+    return e[0] == '1';
+}
 
 static void *fdv_open(int mode)
 {
@@ -18,9 +46,13 @@ static void *fdv_open(int mode)
     {
         char codename[80] = "H_256_768_22";
         struct freedv_advanced adv = {0, 4, 50, 8000, 750, 250, codename};
+        /* no early-stop setting: the rule applies to DATAC1's code only */
         return freedv_open_advanced(mode, &adv);
     }
-    return freedv_open(mode);
+    struct freedv *f = freedv_open(mode);
+    if (f)
+        freedv_set_ldpc_early_stop(f, early_stop_setting());
+    return f;
 }
 
 static void fdv_close(void *ctx)                 { if (ctx) freedv_close(FDV(ctx)); }

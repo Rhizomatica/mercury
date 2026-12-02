@@ -51,6 +51,7 @@ void test_defaults_match_constants(void)
     TEST_ASSERT_FALSE(c.busy_reseed_on_hop);   /* opt-in: a trade-off */
     TEST_ASSERT_FALSE(c.pulse_keepalive);      /* opt-in: costs idle CPU */
     TEST_ASSERT_FALSE(c.rx_notch);             /* opt-in: changes the audio */
+    TEST_ASSERT_FALSE(c.rx_early_stop);        /* opt-in: can lose a frame */
     TEST_ASSERT_FALSE(c.verbose);
     TEST_ASSERT_FALSE(c.trace);
     TEST_ASSERT_FALSE(c.log_utc);   /* local time unless asked */
@@ -77,6 +78,7 @@ void test_arq_tunables_roundtrip(void)
     w.busy_reseed_on_hop          = true;
     w.pulse_keepalive             = true;   /* non-default: proves it round-trips */
     w.rx_notch                    = true;   /* non-default: proves it round-trips */
+    w.rx_early_stop               = true;   /* non-default: proves it round-trips */
     w.call_mfsk500                = false;  /* non-default: proves it round-trips */
     snprintf(w.input_device, sizeof(w.input_device), "{0.0.1.00000000}.{c64a8dfa}");
     snprintf(w.input_device_name, sizeof(w.input_device_name), "Microphone (3- USB Audio CODEC )");
@@ -100,6 +102,7 @@ void test_arq_tunables_roundtrip(void)
     TEST_ASSERT_TRUE(r.busy_reseed_on_hop);
     TEST_ASSERT_TRUE(r.pulse_keepalive);
     TEST_ASSERT_TRUE(r.rx_notch);
+    TEST_ASSERT_TRUE(r.rx_early_stop);
     TEST_ASSERT_FALSE(r.call_mfsk500);
     TEST_ASSERT_EQUAL_STRING("{0.0.1.00000000}.{c64a8dfa}", r.input_device);
     TEST_ASSERT_EQUAL_STRING("Microphone (3- USB Audio CODEC )", r.input_device_name);
