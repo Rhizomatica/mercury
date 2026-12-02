@@ -1,80 +1,83 @@
 # Early termination of LDPC decodes that are going nowhere
 
-A frame that fails spends the LDPC decoder's whole iteration limit finding
-that out (100 iterations, 50 on the 16-QAM modes), against a handful for a
-frame that decodes. This switch stops such a decode early. It makes the
-receiver cheaper on a slow machine. It does not make it better, and it is
-not free of loss.
+A frame that fails spends the LDPC decoder's whole iteration limit (100 on
+DATAC1) finding that out. This switch stops such a decode early, on DATAC1
+only. It makes the receiver cheaper on a slow machine. It does not make it
+better.
 
-## The switch
+## The switch and the rule
 
-`[audio] rx_early_stop = true`, or `MERCURY_RX_EARLY_STOP=1` in the
-environment, which wins when set. Off by default; with it off every decode
-runs as it always has. Receiver only: nothing changes on the air, and the
-peer needs nothing.
+`[audio] rx_early_stop = true`, or `MERCURY_RX_EARLY_STOP=1`, which wins when
+set. Off by default; with it off every decode runs as it always has. Receiver
+only. On DATAC1's code (H_4096_8192_3d) a decode is abandoned once 15
+iterations have run, its best count of satisfied parity checks has not
+improved for 10 iterations, and that best is under 70 % of the checks. Every
+other code ignores the flag: DATAC17, DATAC17W, QAM16C2 and QAM16C2W included.
 
-## The rule
+## Method
 
-A decode is abandoned once 15 iterations have run, its best count of
-satisfied parity checks has not improved for 10 iterations, and that best is
-under 80 % of the checks. Only codes with at least 2048 parity checks: those
-of DATAC1 (4096) and of DATAC17 and QAM16C2 (6480). The four values are
-constants in `modem/freedv/mpdecode_core.c`.
+Measured by the reviewer of #702 (rafael2k) with `freedv_data_raw_tx`, `ch`
+(AWGN) and `freedv_data_raw_rx` reading `MERCURY_RX_EARLY_STOP`: 100 identical
+test frames a file, each noisy file decoded off and on, with and without
+`--harq`. He found the first version losing frames at the cliffs of DATAC17
+(22 of 294 without HARQ, 12 of 415 with it) and QAM16C2 (8.8 dB: 55 → 53,
+69 → 68), and none on DATAC1 at 0.4-1.4 dB. The no-loss points of this
+document's first version had used the fork's other receiver switches.
 
-## What was measured
+All figures below repeat his method (`--testframes 100 --bursts 100`,
+`ch --No --seed`, SNR as `ch` reports it), x86, CPU = user time of the
+receiver. This bench's SNR axis sits about 0.1 dB (DATAC17) and 0.25 dB
+(QAM16C2) above his, cause not found; at equal delivery the losses are of the
+same size (DATAC17 with HARQ: his 166 → 163 at 2.9 dB, here 166 → 163 at
+3.03 dB).
 
-All figures come from the bench tool `utils/rx_bench` of the fork this
-change was developed in (https://github.com/ericflores/mercury). The tool is
-not part of this change. One x86 core, one seed. Nothing here has been on
-the air and no Raspberry Pi has been timed.
+## Results
 
-On 1.9.26, with the current geometry of DATAC17 and QAM16C2, 40 trials a
-point, CPU seconds per trial of the receiver where every frame fails:
+The first version (10 iterations, 80 %, every code with ≥ 2048 checks) and
+this one, frames delivered off → on:
 
-| mode | off | on |
-|---|---|---|
-| DATAC17 at +1 dB | 0.34 | 0.14 |
-| QAM16C2 at +7 dB | 0.19 | 0.11 |
+| point | files | no HARQ | HARQ |
+|---|---|---|---|
+| DATAC17 3.03 / 3.13 / 3.23 dB | 3 each | 383 → 347 | 585 → 563 |
+| QAM16C2 8.98 / 9.08 / 9.28 dB | 3 each | 558 → 552 | 665 → 662 |
+| DATAC1 0.4-1.4 dB | 39 | 2715 → 2702 | 3133 → 3128 |
+| DATAC1 0.4-1.4 dB, 70 % (this rule) | 39 | 2715 → 2715 | 3133 → 3133 |
 
-Where frames do decode, it lost none: DATAC17 at +2 and +3 dB 40 of 40,
-QAM16C2 at +8 dB 36 of 40 and at +9 dB 40 of 40, the same with and without
-it (these four points with the fork's other receiver switches on, which make
-those levels decodable).
+On DATAC17's code a decode that converges can creep at about 60 % of the
+checks for 40 iterations and converge after iteration 90. Every rule tried
+lost DATAC17 frames at the cliff, and the one that lost fewest saves least
+(frames lost; all start at iteration 15, a later start changed little; no
+HARQ counted from the decode traces of the off runs, which match the real
+on-runs where both exist):
 
-Measured 2026-11-14, before the 1.9.25 geometry change (DATAC1 did not
-change), 200 trials a point: DATAC1 on white noise, frames delivered
-off / on: 0 / 0 at 0 dB, 4 / 3 at +0.5 dB, 172 / 171 at +1 dB, 198 / 198 at
-+1.5 dB, for 0.19 / 0.11 s of CPU per trial at 0 dB. On CCIR Poor from +6 to
-−0.1 dB: 188, 140, 34 and 0 delivered either way. Over all the long-code
-points of that sweep the switch lost 2 frames in about 950 delivered.
+| window, threshold | DATAC17, no HARQ (≈1440, 33 files) | DATAC17, HARQ (585, 9 files) | QAM16C2, no HARQ (≈580, 21 files) | DATAC1, no HARQ (2715, 39 files) | CPU per 100 frames, DATAC17 2.53 dB (off 26.9 s) |
+|---|---|---|---|---|---|
+| 10, 80 % (first version) | 100 | 22 | 8 | 13 | 6.5 s |
+| 20, 80 % | 26 | | 1 | 2 | 9.7 s |
+| 30, 80 % | 7 | 2 | 0 | 0 | 12.4 s |
+| 40, 80 % | 1 | 0 | 0 | 0 | 15.4 s |
+| 10, 60 % | 34 | | 2 | 0 | 6.5 s |
+| 30, 60 % | 1 | 1 | 0 | 0 | 12.8 s |
+| 10, 70 % (this rule; used on DATAC1 only) | 100 | | 8 | 0 | 6.3 s |
 
-## Why 80 %, and why not the short codes
-
-- At DATAC1's cliff a decode that ends up converging can sit between 80 and
-  97 % of the checks for more than ten iterations. With the threshold at
-  97 % the rule lost 3 frames of 37 (40 trials at +1 dB); at 90 %, 3 of 30;
-  at 80 %, none there, for the same time saved.
-- On the short codes the count is too noisy at any threshold tried. Per 200,
-  off → on: DATAC3 at −4 dB 127 → 116, DATAC15 at −11 dB 93 → 82, DATAC4 at
-  −9 dB 139 → 132. Their decodes are the cheap ones, so the rule skips them.
+On DATAC1 the frames lost at 80 % had sat at 75-80 % for ten iterations; of
+the DATAC1 decodes that delivered, none stayed under 70 % for more than 5.
+CPU per 100 DATAC1 frames where every frame fails, off → on, 3 files: 0 dB
+13.7 → 5.2 s (80 %: 4.5), −0.5 dB 13.2 → 3.8 s; with HARQ 14.6 → 5.9 s at
+0 dB.
 
 ## Limits
 
-- Bench only, one seed, timings taken on a machine under other load: they
-  compare columns and are not absolute.
-- On white noise the 2026-11-14 sweep did not reach the cliffs of DATAC17
-  and QAM16C2 (old geometry); their evidence there was the fading rows, and
-  on 1.9.26 the two points above.
-- DATAC17W and QAM16C2W use the same code, so the rule applies to them. They
-  were not measured.
-- The PSK rungs keep their own LDPC state, where the flag stays off, and
-  MFSK has its own decoder. Neither is affected.
+- AWGN on the bench only; nothing on the air, no fading, no Raspberry Pi.
+- A 100-frame file cannot show a loss under 1 %; the totals can.
+- Short codes: too noisy (first version: DATAC3 at −4 dB lost 11 of 127,
+  DATAC15 at −11 dB 11 of 93), and their decodes are cheap.
 
 ## Tests
 
-`tests/modem/test_ldpc_early_stop.c`: off in every code of the table and in
-every instance opened; the ini setting and the environment variable reach
-the instances; off, a decode of noise runs to the limit; on, it stops within
-30 iterations on the long codes and runs to the limit on a short one; a
-decode that converges gives the same bits in the same number of iterations
-either way.
+`tests/modem/test_ldpc_early_stop.c`: off by default everywhere; the ini key
+and the environment reach the instances; on, noise stops early on DATAC1's
+code and runs to the limit on the others; a frame at the cliff of DATAC17's
+code that converges at iteration 53 after a stall gives the same bits (the
+first version abandoned it at 18), and so does a DATAC1 frame converging at
+67.
