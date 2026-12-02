@@ -252,6 +252,13 @@ typedef struct
      * the caller's next round, unacquired at the floor. */
     uint64_t last_rx_unsync_ms;
     bool     rx_in_sync;             /* the modem's last sync report        */
+    /* When the ABORT's held DISCONNECT gives up: past this, the channel
+     * never provably cleared, the caller is not told and the session ends.
+     * Sized from the bound itself -- our keydown's own cap (30 s) plus one
+     * keydown of the peer's plus the guard, from the key-by time -- not a
+     * fixed count of defers, which ran out 0.6 s before the bound would
+     * have cleared (#662 review, case 14: bound +62.0 s, budget +61.8 s). */
+    uint64_t abort_give_up_ms;
     /* A decoder caught a frame's preamble: the frame is on the air until
      * this, whatever its sync does meanwhile (arq_note_rx_preamble). */
     uint64_t rx_frame_busy_until_ms;
