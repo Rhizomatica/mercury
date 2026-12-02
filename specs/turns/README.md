@@ -15,17 +15,34 @@ that the two stations never transmit together, under any loss.
 - `Mut_*.cfg`: one rule broken each (`nogrid`, `late`, `long`, `blind`,
   `reuse`).  Each must report `Invariant NoOverlap is violated`.
 
-**Counts to rerun (#670, 2026-11-30).**  The model now has #679's `mHead`
-and `lg` and #670's `hr`, `mW` and `mHc` together, and every count grows.
-Rerun on that model (8 workers): every mutant here still violates its
-invariant; `CarouselTurns_reopen.cfg` and `CarouselTurns_linger.cfg` pass
-(counts below).  Not rerun yet, their counts below from before:
-`CarouselTurns.cfg`, `_mfsk`, `_mfsk500`, `_one`, `_watch`, `_watchmiss`,
-`_linger_close` (stopped past 56 M distinct states, not exhausted, on an
-8-core 15 GB machine), `_linger_mfsk`, and `_close` at `H = 14`.  At
-ef89da10 (#670 before the rebase, without `lg`): `CarouselTurns`
-26 539 760, `_mfsk` 38 087 905, `_one` 124 460 638, `_mfsk500`
-150 691 757, `_close` at `H = 14` 1 424 742.
+**Counts on the current model (#670, 2026-12-02).**  The model has #679's
+`mHead` and `lg`, #670's `hr`, `mW` and `mHc`, and #695's `mQ`, and every
+count grows; the counts given with each config below are from before,
+unless said otherwise.  The large configs do not exhaust at their own `H`
+on an 8-core 15 GB machine, so they were run at `H = 14` (copies of their
+`.cfg`s with only the horizon changed).  These are Nate's counts at
+15a28946 (32 cores, 24 workers); the rebase onto #695 gives the same
+counts with `QUIET = FALSE`:
+
+| config at `H = 14` | distinct states | verdict |
+|---|---:|---|
+| `CarouselTurns.cfg` | 46 646 | no error |
+| `CarouselTurns_mfsk.cfg` | 80 634 | no error |
+| `CarouselTurns_mfsk500.cfg` | 90 395 | no error |
+| `CarouselTurns_one.cfg` | 235 570 | no error |
+| `CarouselTurns_linger_mfsk.cfg` | 71 251 | no error |
+| `CarouselTurns_close.cfg` | 1 510 006 | no error |
+| `CarouselTurns_watch.cfg` | 1 510 006 | no error |
+| `CarouselTurns_watchmiss.cfg` | 1 510 006 | no error |
+| `CarouselTurns_linger_close.cfg` | 14 692 991 at depth 34 | not exhausted |
+
+`_close`, `_watch` and `_watchmiss` are one graph at `H = 14`: `_close` and
+`_watch` differ only in their horizon, and `_watchmiss` has `_watch`'s graph
+(below).  `_linger_close` does not exhaust at `H = 14` either: stopped with
+1.57 M states still queued, and growing.  At their own horizons on the
+model before the rebase (ef89da10, without `lg`), Rafael's counts:
+`CarouselTurns` 26 539 760, `_mfsk` 38 087 905, `_one` 124 460 638,
+`_mfsk500` 150 691 757.
 
 Give each TLC run its own `-metadir`: runs sharing a `states/` directory
 delete each other's state.
@@ -76,7 +93,8 @@ frame is 6), so it stands for the code's whole lower bound, `TG_MS +
 PAT_MIN_MS` less `PAT_LATE_END_MS`; a change of a few hundred ms stays inside
 one unit.  Checked 2026-11-25 for #663 (the bound 200 ms sooner):
 `CarouselTurns_close.cfg` with `H = 14` gives the same 686 711 distinct
-states, no error, with `PMIN = 1` and with `PMIN = 0`.  What the lower bound
+states, no error, with `PMIN = 1` and with `PMIN = 0` (on the model before
+#670; 1 510 006 on the current one).  What the lower bound
 guards against is below the model's resolution: a spurious BREAK 1.2 s after
 a keydown made S send a round into M's (`car_explore`, cliff:-5 and cliff:-9
 both ways), and the explorer is what checks it, at ms resolution.  The code's
@@ -316,8 +334,8 @@ the second.
   the DISCONNECT fits.  Violates `NoOverlap` in 13 states: S's 2-unit
   DISCONNECT runs out of a 1-unit slot into M's next keydown.
 
-With `LINGER = FALSE` and `QUIET = FALSE`, `CarouselTurns_watch.cfg` gives the same 2 151 441
-distinct states as before.
+With `LINGER = FALSE`, `CarouselTurns_watch.cfg` gave the same 2 151 441
+distinct states as before (on the model before #670's `hr`, `mW` and `mHc`).
 
 ## A quiet peer's DISCONNECT (`QUIET`, #695)
 
@@ -344,8 +362,8 @@ above.
 
 - `CarouselTurns_quiet.cfg`: with the slot-closing rules and M's other
   DISCONNECTs, at `H = 16` (as `CarouselTurns_watch.cfg`).  `NoOverlapAnswer`
-  and `MNotShutOut` hold: no error, 3 843 393 distinct states, depth 46
-  (11 min, 6 workers).
+  and `MNotShutOut` hold: no error, 9 901 036 distinct states, depth 46,
+  with #670's `hr`, `mW` and `mHc` (3 843 393 before them).
 - `Mut_quietany.cfg`: the rule before #695, keyed at once, clear of no
   slot.  Violates `NoOverlapAnswer` in 8 states: M keys, then its quiet
   DISCONNECT as soon as that keydown ends, and S, which decoded the
