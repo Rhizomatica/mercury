@@ -139,3 +139,21 @@ back-to-back bursts of the control mode and of the OFDM rungs, and hopping
 tones, never engage it. `tests/modem/test_rx_filters_ladder.c`: 40 s of back-to-back bursts of
 PSK3, PSKC, the four MFSK geometries, DATAN1, QAM16N1, QAM16N2, DATAC17W
 and QAM16C2W never engage it, and the audio comes out bit for bit.
+
+## The busy detector and the waterfall (review of PR 703)
+
+The notch now writes into its own buffer (`rx_notch_process_into()`): the
+decoders, the monitor decoders and the pattern-ACK detector get the notched
+audio, while the captured audio stays raw for the channel-busy detector and
+the waterfall, which must keep seeing a steady carrier (someone is on the
+channel). With the notch off nothing changes: the decoders get the captured
+buffer itself. `test_into_leaves_the_capture_raw` checks that the input is
+never written, that the output equals the in-place notch, and that off is a
+plain copy. The engage/release log line is now at debug level, and the
+spectrum's Hann window is computed once per instance.
+
+A margin worth knowing: a steady carrier 10 dB under a DATAC1 burst engaged
+the notch in 19 of 20 noise realisations (the 20th stayed under the
+neighbourhood threshold; the in-band floor plays no part, 19 of 20 with it
+off too). With our tools a carrier at that level already costs DATAC17
+frames, so the detection threshold may deserve a look later.
