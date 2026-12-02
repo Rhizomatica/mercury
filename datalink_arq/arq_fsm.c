@@ -1074,6 +1074,31 @@ static int session_start_level(float snr_db)
     return lv > top ? top : lv;
 }
 
+/* Below what SNR a connect frame puts my control on MFSK.  One decoded on
+ * the control mode has just shown that mode gets through, and DATAC15's cliff
+ * (ARQ_SNR_MIN_DATAC15_DB) is a dB above where DATAC16 decodes: on the HF
+ * bench (WGN -3 dB) ACCEPTs decoded on DATAC16 read -7.0 to -7.6 dB, below
+ * the cliff, and the session on MFSK control took 148 to 167 s for 1 KB
+ * where one on the control mode took 106 to 119.  The
+ * carousel's own readings move it from there (CTL_DEAF_ON_DB, carousel.c).
+ * MERCURY_CONNECT_DEAF_DB sets the line for a frame on the control mode
+ * (A/B on air; -7 is the cliff, as before). */
+#define CONNECT_DEAF_CTL_DB (ARQ_SNR_MIN_DATAC15_DB - 1.0f)
+static float connect_deaf_db(int mode)
+{
+    if (mode != ARQ_CONTROL_MODE)
+        return ARQ_SNR_MIN_DATAC15_DB;
+    const char *env = getenv("MERCURY_CONNECT_DEAF_DB");
+    if (env && *env)
+    {
+        char *end = NULL;
+        float v = strtof(env, &end);
+        if (end != env && v > -30.0f && v < 10.0f)
+            return v;
+    }
+    return CONNECT_DEAF_CTL_DB;
+}
+
 static void car_start(arq_session_t *sess, bool is_caller, uint64_t now)
 {
     car_io_t io = {
@@ -1664,7 +1689,7 @@ static void fsm_listening(arq_session_t *sess, const arq_event_t *ev)
              * frame proves otherwise (carousel.c, CAR_DEAF_HARD).  For good
              * from a caller that transmits only MFSK (CAR_DEAF_MFSK_TX). */
             sess->car_ctl_deaf = ev->tx_mfsk ? CAR_DEAF_MFSK_TX
-                               : ev->rx_snr < ARQ_SNR_MIN_DATAC15_DB || mercury_mode_is_mfsk(ev->mode);
+                               : ev->rx_snr < connect_deaf_db(ev->mode) || mercury_mode_is_mfsk(ev->mode);
             if (sess->car_ctl_deaf) sess->car_rx_level = 0;
             sess->car_call_snr = ev->rx_snr;
             sess->car_my_snr   = ev->rx_snr;
@@ -2007,7 +2032,7 @@ static void fsm_calling(arq_session_t *sess, const arq_event_t *ev)
          * (sim, nvis: a callee's DISCONNECT 12.4 -> 17.1 s).  For good from a
          * callee that transmits only MFSK (CAR_DEAF_MFSK_TX). */
         sess->car_ctl_deaf = ev->tx_mfsk ? CAR_DEAF_MFSK_TX
-                           : ev->rx_snr < ARQ_SNR_MIN_DATAC15_DB ||
+                           : ev->rx_snr < connect_deaf_db(ev->mode) ||
                              (mercury_mode_is_mfsk(ev->mode) && mercury_mode_is_mfsk(sess->call_carrier));
         if (sess->car_ctl_deaf) sess->car_rx_level = 0;
         sess->car_my_snr   = ev->rx_snr;

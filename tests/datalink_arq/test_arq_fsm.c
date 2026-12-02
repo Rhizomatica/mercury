@@ -11,6 +11,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
+#include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
 
@@ -1310,6 +1311,48 @@ void test_floor_accept_to_a_control_mode_call_is_not_deafness(void)
     TEST_ASSERT_EQUAL_INT(ARQ_CONN_CONNECTED, sess.conn_state);
     TEST_ASSERT_FALSE(sess.car_ctl_deaf);
     TEST_ASSERT_GREATER_THAN(0, sess.car_rx_level);
+}
+
+/* A connect frame decoded on the control mode puts control on MFSK only
+ * below ARQ_SNR_MIN_DATAC15_DB - 1 (connect_deaf_db): it has just shown the
+ * control mode gets through.  At -7.5 dB, under DATAC15's cliff, the session
+ * keeps its control there; at -8.5 its control goes to MFSK.  Both ends, the
+ * callee at the CALL and the caller at the ACCEPT; MERCURY_CONNECT_DEAF_DB
+ * moves the line. */
+static bool connect_deaf_at(bool callee, float snr)
+{
+    arq_fsm_init(&sess);
+    arq_event_t ev = make_event(ARQ_EV_APP_LISTEN);
+    arq_fsm_dispatch(&sess, &ev);
+    if (callee) {
+        ev = make_event(ARQ_EV_RX_CALL);
+        ev.session_id = 0x42;
+        strncpy(ev.remote_call, "REMOTE1", CALLSIGN_MAX_SIZE);
+    } else {
+        ev = make_event(ARQ_EV_APP_CONNECT);
+        strncpy(ev.remote_call, "DST1", CALLSIGN_MAX_SIZE);
+        arq_fsm_dispatch(&sess, &ev);
+        ev = make_event(ARQ_EV_RX_ACCEPT);
+        ev.session_id = sess.session_id;
+        strncpy(ev.remote_call, "DST1", CALLSIGN_MAX_SIZE);
+    }
+    ev.rx_snr = snr;
+    ev.mode = FREEDV_MODE_DATAC16;
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(callee ? ARQ_CONN_ACCEPTING : ARQ_CONN_CONNECTED, sess.conn_state);
+    return sess.car_ctl_deaf;
+}
+
+void test_control_mode_connect_goes_deaf_a_db_under_datac15(void)
+{
+    TEST_ASSERT_EQUAL_FLOAT(-7.0f, ARQ_SNR_MIN_DATAC15_DB);   /* the lines below follow it */
+    for (int callee = 0; callee <= 1; callee++) {
+        TEST_ASSERT_FALSE(connect_deaf_at(callee, -7.5f));
+        TEST_ASSERT_TRUE(connect_deaf_at(callee, -8.5f));
+        setenv("MERCURY_CONNECT_DEAF_DB", "-7", 1);           /* the old line */
+        TEST_ASSERT_TRUE(connect_deaf_at(callee, -7.5f));
+        unsetenv("MERCURY_CONNECT_DEAF_DB");
+    }
 }
 
 /* The callee's carrier for each ACCEPT: the first on the CALL's; a repeat on
@@ -4058,6 +4101,7 @@ int main(void)
     RUN_TEST(test_peer_states_are_connected_and_disconnecting);
     RUN_TEST(test_mfsk_only_connect_starts_deaf_on_the_floor);
     RUN_TEST(test_floor_accept_to_a_control_mode_call_is_not_deafness);
+    RUN_TEST(test_control_mode_connect_goes_deaf_a_db_under_datac15);
     RUN_TEST(test_repeat_on_control_mode_is_answered_on_the_floor);
     RUN_TEST(test_wide_caller_also_calls_on_the_500_hz_mfsk);
     RUN_TEST(test_call_mfsk500_off_alternates_floor_and_control_mode);
