@@ -20,13 +20,27 @@
  *    second, gives f to a small fraction of a hertz; the bin number resolves
  *    the fs/H ambiguity.
  *
- * Removal: a second-order notch with zeros on the unit circle at f and poles
- * at radius r behind them, NOTCH_BW_HZ wide at -3 dB.  Narrow, because inside
- * an OFDM signal the notch also takes that slice out of the carrier it falls
- * on; the frequency estimate is good enough for it.
+ * Removal: a canceller, not a filter with coefficients.  Per line an
+ * oscillator at the line's frequency demodulates the input; a one-pole average
+ * (NOTCH_BW_HZ wide at -3 dB, the same as the second-order notch it replaced)
+ * gives the line's complex envelope; the line is rebuilt from the envelope and
+ * subtracted.  Narrow, because inside an OFDM signal the canceller also takes
+ * that slice out of the carrier it falls on.
  *
- * A notch follows its line while it moves less than a bin per second, and is
- * released when the line has been absent for NOTCH_RELEASE spectra.
+ * Why not a notch biquad that is re-coefficiented as the line moves: its state
+ * holds the carrier, and a coefficient change turns that state into a
+ * transient.  Every 64 ms, on a carrier drifting 0.5 Hz/s, that left the
+ * carrier only ~10 dB down under a burst instead of 40 (review of PR #703:
+ * DATAC17 lost 33 of 40 frames at 3.3 dB with the notch on, none with it off).
+ * Here following moves only the oscillator's phase step; the phase and the
+ * envelope are continuous, so there is no transient.
+ *
+ * The frequency lock: every spectrum, the envelope's rotation since the last
+ * one is the oscillator's frequency error, and a small proportional-integral
+ * loop on it keeps the oscillator on a drifting line (the FFT estimate lags a
+ * drift by half a second).  The FFT estimate seeds the oscillator and takes it
+ * back if it ever strays by more than NOTCH_RESEED_HZ.  A notch is released
+ * when its line has been absent for NOTCH_RELEASE spectra.
  *
  * Copyright (C) 2026 Rhizomatica
  * SPDX-License-Identifier: GPL-3.0-or-later
@@ -45,6 +59,10 @@
 #define NOTCH_SPAN      8     /* bins each side, beyond the guard, for the mean */
 #define NOTCH_FMIN_HZ 150.0f  /* nothing below or above the passband is touched */
 #define NOTCH_FMAX_HZ 3600.0f
+#define NOTCH_RESEED_HZ 2.0   /* oscillator this far from the FFT estimate: reseed */
+#define NOTCH_FLL_P     0.5   /* frequency lock, proportional gain per spectrum   */
+#define NOTCH_FLL_I     0.1   /* and integral gain                                */
+#define NOTCH_SEED_LEN  512   /* samples that seed a new line's envelope          */
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -115,18 +133,40 @@ int rx_notch_active(const rx_notch_t *s, float *f_hz, int max)
     return n;
 }
 
-static void set_coefs(rx_notch_filter_t *f, double f_hz, int fs)
+static void line_set_freq(rx_notch_filter_t *f, double f_hz, int fs)
 {
-    double w = 2.0 * M_PI * f_hz / fs;
-    double r = 1.0 - M_PI * NOTCH_BW_HZ / fs;
-    /* unity gain away from the notch: normalise at DC and at fs/2 alike */
-    double g = (1.0 + r * r) / 2.0;
-    f->b0 = g;
-    f->b1 = -2.0 * g * cos(w);
-    f->b2 = g;
-    f->a1 = -2.0 * r * cos(w);
-    f->a2 = r * r;
+    f->dphi = 2.0 * M_PI * f_hz / fs;
     f->f_hz = (float)f_hz;
+}
+
+void rx_notch_line_start(rx_notch_filter_t *f, double f_hz, int fs, const float *hist, int n)
+{
+    memset(f, 0, sizeof(*f));
+    line_set_freq(f, f_hz, fs);
+    /* the one-pole average of this weight has the -3 dB width NOTCH_BW_HZ once
+     * the line is subtracted: the old second-order notch's 1 - r */
+    f->alpha = M_PI * NOTCH_BW_HZ / fs;
+    /* the envelope: the mean of x e^-j phi over the last n samples, the last
+     * at phase 0, so the line starts cancelled and not 1/alpha samples late */
+    double re = 0.0, im = 0.0;
+    for (int i = 0; i < n; i++) {
+        double ph = -f->dphi * (n - 1 - i);
+        re += hist[i] * cos(ph);
+        im -= hist[i] * sin(ph);
+    }
+    f->a_re = f->p_re = re / n;
+    f->a_im = f->p_im = im / n;
+    f->active = true;
+}
+
+double rx_notch_line_run(rx_notch_filter_t *f, double x)
+{
+    f->phi += f->dphi;
+    if (f->phi > M_PI) f->phi -= 2.0 * M_PI;
+    double c = cos(f->phi), s = sin(f->phi);
+    f->a_re += f->alpha * (x * c - f->a_re);
+    f->a_im += f->alpha * (-x * s - f->a_im);
+    return x - 2.0 * (f->a_re * c - f->a_im * s);
 }
 
 /* Minimum of bin k over the history. */
@@ -212,9 +252,21 @@ static void spectrum(rx_notch_t *s)
             if (m > bm) { bm = m; best = k; }
         }
         if (best >= 0 && bm > hold_ratio * neighbourhood(s, best)) {
-            double fn = line_freq(s, best);
             f->miss = 0;
-            if (fabs(fn - f->f_hz) < bin_hz) set_coefs(f, fn, s->fs); /* follow it */
+            /* follow it: the envelope turned by this much since the last
+             * spectrum because the oscillator is off the line by this much */
+            double dth = atan2(f->a_im * f->p_re - f->a_re * f->p_im, f->a_re * f->p_re + f->a_im * f->p_im);
+            f->p_re = f->a_re;
+            f->p_im = f->a_im;
+            double err = dth / RX_NOTCH_HOP; /* rad per sample */
+            f->rate += NOTCH_FLL_I * err;
+            f->dphi += NOTCH_FLL_P * err + f->rate;
+            f->f_hz = (float)(f->dphi * s->fs / (2.0 * M_PI));
+            double fn = line_freq(s, best);
+            if (fabs(fn - f->f_hz) > NOTCH_RESEED_HZ) { /* lost it */
+                line_set_freq(f, fn, s->fs);
+                f->rate = 0.0;
+            }
         } else if (++f->miss >= NOTCH_RELEASE) {
             f->active = false;
             s->released++;
@@ -235,9 +287,12 @@ static void spectrum(rx_notch_t *s)
         if (have) continue;
         for (int i = 0; i < RX_NOTCH_MAX; i++)
             if (!s->n[i].active) {
-                memset(&s->n[i], 0, sizeof(s->n[i]));
-                set_coefs(&s->n[i], f_hz, s->fs);
-                s->n[i].active = true;
+                /* seed it from the samples before the newest, which the
+                 * canceller is about to process itself */
+                float seed[NOTCH_SEED_LEN];
+                for (int q = 0; q < NOTCH_SEED_LEN; q++)
+                    seed[q] = s->frame[(s->nsamp - 1 - NOTCH_SEED_LEN + q) % RX_NOTCH_NFFT];
+                rx_notch_line_start(&s->n[i], f_hz, s->fs, seed, NOTCH_SEED_LEN);
                 s->engaged++;
                 break;
             }
@@ -262,10 +317,7 @@ int rx_notch_process(rx_notch_t *s, int16_t *x, int n)
         for (int q = 0; q < RX_NOTCH_MAX; q++) {
             rx_notch_filter_t *f = &s->n[q];
             if (!f->active) continue;
-            double o = f->b0 * y + f->z1;
-            f->z1 = f->b1 * y - f->a1 * o + f->z2;
-            f->z2 = f->b2 * y - f->a2 * o;
-            y = o;
+            y = rx_notch_line_run(f, y);
         }
         if (y > 32767.0) y = 32767.0;
         if (y < -32768.0) y = -32768.0;

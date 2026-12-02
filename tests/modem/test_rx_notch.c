@@ -8,7 +8,12 @@
  *  - a carrier in noise is found within 1.3 s, its frequency to 0.2 Hz, and
  *    is 40 dB down afterwards; two carriers get two notches;
  *  - a notch is released a few seconds after its carrier stops;
- *  - a carrier that drifts 1 Hz per second stays notched;
+ *  - a carrier that drifts 1 Hz per second stays notched, and what stays is
+ *    frames, not power: DATAC3 bursts in noise under a carrier 10 dB over them,
+ *    drifting 1 Hz/s, are delivered (PR #703 review: a re-coefficiented biquad
+ *    left the carrier 10 dB down under the burst and lost most of them);
+ *  - the canceller is as deep and as wide as the second-order notch it
+ *    replaced, steady;
  *  - Mercury's own signals never engage it: back-to-back OFDM bursts of the
  *    control mode and of payload rungs, and tones that hop every 100-500 ms
  *    (what the MFSK floor and its patterns look like to this detector).
@@ -254,6 +259,149 @@ static void test_own_signals_never_engage(void)
     TEST_ASSERT_EQUAL_UINT64_MESSAGE(0, g.engaged, "hopping tones engaged the notch");
 }
 
+/* The second-order notch the canceller replaced (r from the same width),
+ * as the reference for its steady response. */
+typedef struct { double b0, b1, b2, a1, a2, z1, z2; } ref_biquad_t;
+static void ref_set(ref_biquad_t *f, double f_hz)
+{
+    double w = 2.0 * M_PI * f_hz / FS, r = 1.0 - M_PI * 6.0 / FS, g = (1.0 + r * r) / 2.0;
+    memset(f, 0, sizeof(*f));
+    f->b0 = g; f->b1 = -2.0 * g * cos(w); f->b2 = g; f->a1 = -2.0 * r * cos(w); f->a2 = r * r;
+}
+static double ref_run(ref_biquad_t *f, double y)
+{
+    double o = f->b0 * y + f->z1;
+    f->z1 = f->b1 * y - f->a1 * o + f->z2;
+    f->z2 = f->b2 * y - f->a2 * o;
+    return o;
+}
+
+/* A unit tone at f0 + d through the canceller and through the biquad, both
+ * notched at f0: the gain of each over the last second, in dB. */
+static void line_gain(double f0, double d, double *g_new, double *g_ref)
+{
+    enum { N = 3 * FS };
+    static float x[N];
+    for (int i = 0; i < N; i++) x[i] = (float)(1000.0 * cos(2.0 * M_PI * (f0 + d) * i / FS + 0.7));
+    rx_notch_filter_t f;
+    ref_biquad_t b;
+    /* the canceller starts the way the detector starts it, from the line itself */
+    rx_notch_line_start(&f, f0, FS, x, 512);
+    ref_set(&b, f0);
+    double pn = 0.0, pr = 0.0;
+    for (int i = 0; i < N; i++) {
+        double yn = rx_notch_line_run(&f, x[i]), yr = ref_run(&b, x[i]);
+        if (i >= 2 * FS) { pn += yn * yn; pr += yr * yr; }
+    }
+    double pin = 1000.0 * 1000.0 / 2.0 * FS;
+    *g_new = 10.0 * log10(pn / pin + 1e-30);
+    *g_ref = 10.0 * log10(pr / pin + 1e-30);
+}
+
+static void test_canceller_matches_the_biquad_steady(void)
+{
+    static const double offs[] = { 0.0, 1.0, 2.0, 3.0, 6.0, 12.0, 30.0, 100.0, -3.0, -12.0 };
+    for (unsigned i = 0; i < sizeof(offs) / sizeof(offs[0]); i++) {
+        double gn, gr;
+        line_gain(1500.0, offs[i], &gn, &gr);
+        char msg[120];
+        snprintf(msg, sizeof(msg), "%+6.1f Hz off the line: canceller %.2f dB, biquad %.2f dB", offs[i], gn, gr);
+        printf("    %s\n", msg);
+        if (offs[i] == 0.0)
+            TEST_ASSERT_TRUE_MESSAGE(gn < -40.0, msg); /* the biquad is exactly 0 here, the seed is not exact */
+        else
+            TEST_ASSERT_TRUE_MESSAGE(fabs(gn - gr) < 0.6, msg);
+    }
+}
+
+/* A carrier that drifts (never stands still enough for a filter that is
+ * re-coefficiented) must cost no frame: counts frames, not power. */
+static int drift_frames(int nbursts, double drift_hz_s, bool notch_on, int *lost_first)
+{
+    struct freedv *tx = freedv_open(FREEDV_MODE_DATAC3), *rx = freedv_open(FREEDV_MODE_DATAC3);
+    TEST_ASSERT_NOT_NULL(tx);
+    TEST_ASSERT_NOT_NULL(rx);
+    freedv_set_frames_per_burst(tx, 1);
+    freedv_set_frames_per_burst(rx, 1);
+    int nbytes = freedv_get_bits_per_modem_frame(tx) / 8;
+    int ntx = freedv_get_n_tx_modem_samples(tx);
+    int lead = 2 * FS, gap = FS / 2;
+    int burst_max = freedv_get_n_tx_preamble_modem_samples(tx) + ntx + freedv_get_n_tx_postamble_modem_samples(tx);
+    int cap = lead + nbursts * (burst_max + gap) + FS;
+    short *b = malloc(sizeof(short) * (size_t)burst_max);
+    int16_t *x = calloc((size_t)cap, sizeof(int16_t));
+    float *clean = calloc((size_t)cap, sizeof(float));
+    unsigned char payload[2048];
+    unsigned char (*sent)[256] = malloc((size_t)nbursts * 256);
+    int pos = lead, rms_n = 0;
+    double rms_acc = 0.0;
+    for (int k = 0; k < nbursts; k++) {
+        for (int i = 0; i < nbytes - 2; i++) payload[i] = (unsigned char)(uni() * 256.0);
+        uint16_t crc = freedv_gen_crc16(payload, nbytes - 2);
+        payload[nbytes - 2] = (unsigned char)(crc >> 8);
+        payload[nbytes - 1] = (unsigned char)(crc & 0xff);
+        memcpy(sent[k], payload, (size_t)nbytes - 2);
+        int n = freedv_rawdatapreambletx(tx, b);
+        freedv_rawdatatx(tx, b + n, payload);
+        n += ntx;
+        n += freedv_rawdatapostambletx(tx, b + n);
+        double pk = 1.0;
+        for (int i = 0; i < n; i++) if (fabs((double)b[i]) > pk) pk = fabs((double)b[i]);
+        for (int i = 0; i < n; i++) {
+            clean[pos + i] = (float)(b[i] * 3000.0 / pk);
+            rms_acc += (double)clean[pos + i] * clean[pos + i];
+        }
+        rms_n += n;
+        pos += n + gap;
+    }
+    /* white noise at 2 dB SNR over 3 kHz, a carrier 10 dB over the burst */
+    double rms = sqrt(rms_acc / rms_n), sigma = rms / sqrt(0.75 * pow(10.0, 0.2));
+    double amp = sqrt(2.0) * rms * pow(10.0, 10.0 / 20.0), ph = 0.0;
+    for (int i = 0; i < cap; i++) {
+        ph += 2.0 * M_PI * (1450.3 + drift_hz_s * i / FS) / FS;
+        x[i] = clip16(clean[i] + sigma * gauss() + amp * cos(ph));
+    }
+    if (notch_on) {
+        rx_notch_init(&g, true, FS);
+        run(x, cap);
+    }
+    int got = 0, p = 0, idle = 0;
+    short in[8192];
+    uint8_t out[2048];
+    int next = 0;
+    *lost_first = 0;
+    while (1) {
+        int nin = freedv_nin(rx);
+        if (nin < 0 || p + nin > cap || (nin == 0 && ++idle > 64)) break;
+        if (nin > 0) idle = 0;
+        for (int i = 0; i < nin; i++) in[i] = x[p + i];
+        size_t nb = freedv_rawdatarx(rx, out, in);
+        p += nin;
+        if (nb > 0 && !(freedv_get_rx_status(rx) & FREEDV_RX_BIT_ERRORS))
+            for (int k = next; k < nbursts; k++)
+                if (!memcmp(out, sent[k], (size_t)nbytes - 2)) { got++; next = k + 1; break; }
+    }
+    freedv_close(tx);
+    freedv_close(rx);
+    free(b); free(x); free(clean); free(sent);
+    return got;
+}
+
+static void test_frames_survive_a_drifting_carrier(void)
+{
+#if defined(__SANITIZE_THREAD__)
+    const int nb = 3; /* ThreadSanitizer slows the decoder ~10x */
+#else
+    const int nb = 8;
+#endif
+    int dummy;
+    int off = drift_frames(nb, 1.0, false, &dummy);
+    int on = drift_frames(nb, 1.0, true, &dummy);
+    printf("    DATAC3, 2 dB SNR, carrier +10 dB drifting 1 Hz/s: %d of %d frames with the notch off, %d with it on\n", off, nb, on);
+    TEST_ASSERT_TRUE_MESSAGE(off <= 1, "the carrier does not hurt without the notch: the test proves nothing");
+    TEST_ASSERT_TRUE_MESSAGE(on >= nb - 1, "more than one frame lost to a drifting carrier with the notch on");
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -263,5 +411,7 @@ int main(void)
     RUN_TEST(test_released_when_the_carrier_stops);
     RUN_TEST(test_follows_a_drifting_carrier);
     RUN_TEST(test_own_signals_never_engage);
+    RUN_TEST(test_canceller_matches_the_biquad_steady);
+    RUN_TEST(test_frames_survive_a_drifting_carrier);
     return UNITY_END();
 }

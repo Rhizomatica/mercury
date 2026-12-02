@@ -29,12 +29,19 @@
 #define RX_NOTCH_MAX    4     /* simultaneous notches                          */
 #define RX_NOTCH_NBINS  (RX_NOTCH_NFFT / 2 + 1)
 
+/* One line's canceller: an oscillator at the line's frequency and the line's
+ * complex envelope, tracked by a one-pole average.  A change of frequency
+ * changes only the oscillator's phase step, never the phase or the envelope,
+ * so following a drifting line costs no transient (docs/RX-NOTCH-FINDINGS.md). */
 typedef struct {
     bool   active;
     float  f_hz;              /* the frequency being notched                   */
     int    miss;              /* consecutive spectra without the line          */
-    double b0, b1, b2, a1, a2;
-    double z1, z2;            /* filter state (transposed direct form II)      */
+    double phi, dphi;         /* oscillator phase and step, radians            */
+    double alpha;             /* the envelope average's weight per sample      */
+    double rate;              /* the frequency lock's integrator, rad/sample   */
+    double a_re, a_im;        /* complex envelope of the line                  */
+    double p_re, p_im;        /* the envelope at the previous spectrum         */
 } rx_notch_filter_t;
 
 typedef struct {
@@ -68,6 +75,12 @@ void rx_notch_init(rx_notch_t *s, bool on, int fs);
 /* In place, no delay.  Returns the number of notches active after the call.
  * s == NULL or off: the buffer is not touched. */
 int rx_notch_process(rx_notch_t *s, int16_t *x, int n);
+
+/* One canceller on its own, for tests: start a line at f_hz with its envelope
+ * from the last n samples of hist (n >= 1), then cancel it sample by sample.
+ * The frequency lock that rx_notch_process() adds on top is not applied. */
+void rx_notch_line_start(rx_notch_filter_t *f, double f_hz, int fs, const float *hist, int n);
+double rx_notch_line_run(rx_notch_filter_t *f, double x);
 
 /* The frequencies being notched; returns how many (at most max). */
 int rx_notch_active(const rx_notch_t *s, float *f_hz, int max);
