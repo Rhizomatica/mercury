@@ -339,13 +339,6 @@ static void sense(sim_t *s, sim_endpoint_t *ep, uint64_t now_ms)
               s->tx_sense_from[peer] + s->acq_ms <= now_ms && now_ms < s->tx_end_ms[peer];
     if (on)
         ss->last_rx_sync_ms = now_ms;
-    if (ss->rx_in_sync && !on)
-    {
-        ss->rx_in_sync = false;
-        ss->last_rx_unsync_ms = now_ms;
-    }
-    else if (on)
-        ss->rx_in_sync = true;
 }
 
 /* Fire one pending event. */

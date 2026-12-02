@@ -7,9 +7,8 @@
 (* retried.  S keys when the channel is *provably* clear                  *)
 (* (channel_provably_clear): no decoder holds a sync                      *)
 (* (peer_is_transmitting), the openings nothing senses are past           *)
-(* (channel_clear_at), and one whole keydown of M's has gone by since the *)
-(* last activity -- S's keydown's end, or the unsync of the round S heard *)
-(* (last_rx_unsync_ms, arq.c's 1->0 edge of the modem's sync reports).    *)
+(* (channel_clear_at), and one whole keydown of M's has gone by since     *)
+(* S's own keydown's end (time 0).                                        *)
 (*                                                                         *)
 (* Time 0 is the end of S's last keydown, which asked M for a round on a  *)
 (* rung ("ofdm", any waveform a decoder syncs on, MFSK included; "psk",   *)
@@ -44,16 +43,15 @@
 (* (car_unsensed_round_ms).                                               *)
 (*                                                                         *)
 (* S's release: the blind bound -- one keydown of M's (Rm) plus the guard *)
-(* past S's own keydown's end (time 0), had M keyed within that silence a *)
-(* decoder would have locked it and the unsync would say so -- or the     *)
-(* moment the turn rules give: one guard past the unsync of the round S   *)
-(* heard, M then listening for S's reply before it may key again.  The    *)
-(* DISCONNECT keys there when it fits that window: Ld = 2 against W = 2,  *)
-(* one copy; two copies (Ld = 2*C) do not fit and take the blind bound    *)
-(* -- the code drops to one copy past the key-by.  That the release       *)
-(* clears M's idle-timer keydown too rests on M's spacing: its next       *)
-(* keydown waits out the exchange, and the exchange is at least the       *)
-(* release bound past the same activity -- what the model checks.         *)
+(* past S's own keydown's end (time 0): had M keyed within that silence a *)
+(* decoder would have locked it, and the round it held would have ended   *)
+(* with an unsync.  M's keydowns then wait out the exchange, and the      *)
+(* exchange is at least the release bound past the same activity -- what  *)
+(* the model checks, and what makes the release clear M's idle-timer      *)
+(* keydown too.  The rule reads no unsync: a release on the unsync of the *)
+(* round S heard -- M listening for S's reply before it may key again --  *)
+(* never fired, because the DISCONNECT does not fit the reply window, so  *)
+(* the code dropped it.                                                   *)
 (*                                                                        *)
 (* Safety: S's DISCONNECT never meets a keydown of M's (NoOverlap).       *)
 (* Mutant "pskblind": no PSK term (#628 before review; the sim keyed 2.8 s *)
@@ -132,17 +130,19 @@ ClearAt == Tg + W + Acq + (IF asked = "psk" /\ Mutant # "pskblind" THEN R ELSE 0
                         + (IF hears /\ ~idle /\ Mutant # "pskcblind"
                               /\ ~(Mutant = "pskcpoll" /\ asked = "nothing") THEN C ELSE 0)
 
-\* S's silence rule: one whole keydown of M's (Rm) plus the guard, past the
-\* last activity -- time 0 (S's keydown's end) or the unsync of the round S
-\* heard, whichever is later.  Mutant "stalesync" is the rule this
-\* replaces: S keys on ClearAt alone, whose lock was the previous round's.
-\* S's release: the blind bound past a keydown of M's since S's own (time
-\* 0), or -- the moment the turn rules give -- one guard past the unsync
-\* of the round S heard: M then listens for S's reply before it may key
-\* again, and the DISCONNECT keys there when it fits (see the header).
-\* Mutant "stalesync" is the rule this replaces: S keys on ClearAt alone,
-\* whose lock was the previous round's.
-Silence == (IF unsync = None THEN Rm ELSE unsync) + Tg
+\* S's silence rule, as the code has it: one whole keydown of M's (Rm) plus
+\* the guard, past S's own keydown's end (time 0).  Mutant "stalesync" is
+\* the rule this replaces: S keys on ClearAt alone, whose lock was the
+\* previous round's.
+\* The model keeps `unsync`, the 1->0 edge of the modem's sync reports
+\* (arq.c), because the channel really stamps it -- but this rule does not
+\* read it.  An earlier draft released on it: one guard past the unsync of
+\* the round S heard, when the DISCONNECT fits M's reply window.  The code
+\* could not make that release -- the shortest frame is 2.70 s, the session's
+\* control frame 3.74 s, against a window of 1.9 s -- so it was evaluated
+\* 607 times and fired 0 (#662 review), and the release is gone from the
+\* code and not modelled here.
+Silence == Rm + Tg
 Bound  == IF ClearAt > Silence THEN ClearAt ELSE Silence
 
 \* S's decoder held sync at tt: the FSM's Sensed, at an arbitrary time.

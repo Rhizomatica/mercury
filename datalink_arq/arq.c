@@ -2519,12 +2519,6 @@ void arq_update_link_metrics(int sync, float snr, int rx_status, bool frame_deco
     if (sync)
     {
         g_sess.last_rx_sync_ms = time_now_ms();
-        g_sess.rx_in_sync = true;
-    }
-    else if (g_sess.rx_in_sync)
-    {
-        g_sess.rx_in_sync = false;
-        g_sess.last_rx_unsync_ms = time_now_ms();
     }
     pthread_mutex_unlock(&g_sess_lock);
     if (frame_decoded && snr > -100.0f && snr < 100.0f)
