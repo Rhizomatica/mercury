@@ -1444,43 +1444,56 @@ static uint64_t channel_clear_at(const arq_session_t *sess)
     return clear_at;
 }
 
-/* How many ARQ_CHANNEL_DEFER_MS holds the out-of-turn DISCONNECT waits for a
- * clear channel past its key-by time: a whole keydown of the caller's, with
- * its guard.  The caller's rounds go to 30 s (the carousel's MAX_KEYDOWN_MS,
- * whatever arq:max_keydown_s), and one may start as the holds do: the caller
- * keys a round once my own keydown is off the air, and holds are counted
- * only while it is not.  Bounded at 30 s from the ABORT, the wait ended up
- * to ~5 s before such a round did, and the caller was never told: 9 of 60
- * ABORT moments in test_car_callee_abort_disconnect_before_the_hop's sweep
- * (the callee's host held all along: abort_hold's PENDING, 60 s backstop). */
+/* One keydown of the caller's, with its guard: the caller's rounds go to
+ * 30 s (the carousel's MAX_KEYDOWN_MS, whatever arq:max_keydown_s), and
+ * one may start as the holds do: the caller keys a round once my own
+ * keydown is off the air, and holds are counted only while it is not.
+ * Bounded at 30 s from the ABORT, the wait ended up to ~5 s before such a
+ * round did, and the caller was never told: 9 of 60 ABORT moments in
+ * test_car_callee_abort_disconnect_before_the_hop's sweep (the callee's
+ * host held all along: abort_hold's PENDING, 60 s backstop).  The ABORT
+ * hold's give-up is now the bound's own deadline (abort_give_up_ms); the
+ * caller's deferral still counts defers (ARQ_ABORT_HEARD_MAX). */
 #define ARQ_PEER_KEYDOWN_MAX_MS 30000
-#define ARQ_ABORT_HOLD_MAX ((ARQ_PEER_KEYDOWN_MAX_MS + ARQ_CHANNEL_GUARD_MS + ARQ_ABORT_MARGIN_MS + \
-                             ARQ_CHANNEL_DEFER_MS - 1) / ARQ_CHANNEL_DEFER_MS)
 /* ...and how many the caller's waits while it hears the peer on the air. */
 #define ARQ_ABORT_HEARD_MAX (ARQ_CAR_ABORT_WAIT_MS / ARQ_CHANNEL_DEFER_MS)
 
 /* When the ABORT's out-of-turn DISCONNECT may key: the channel provably
  * clear -- provable, because nothing retries it; keyed over the caller's
  * keydown it is lost for sure, a half-duplex caller cannot hear it (#662).
- * Clear is, any of:
+ * Clear is:
  *  - the openings nothing senses are past the reply window: a PSK round my
  *    keydown asked for (#628), a short control frame the peer opens its
- *    keydown with (#629);
- *  - the slots that keydown asked for are over (car_answer_due_ms: the
- *    turns grid's latest end, its guard in it);
- *  - one whole keydown of the peer has gone by since the last activity:
- *    my keydown's end (what it invited may key anywhere in the peer's own
- *    cycle: #662's caller keyed 24.5 s after mine, on its idle timer, and
- *    its next round again 6.9 s after that one ended), or the unsync of
- *    the round I heard, whose rung's cap covers a follow-up keyed at its
- *    end.  Had the peer keyed within that silence, a decoder would have
- *    locked it and the unsync would say so.
+ *    keydown with (#629), and the slots that keydown asked for are over
+ *    (car_answer_due_ms: the turns grid's latest end, its guard in it);
+ *    and then, either:
+ *  - the blind bound: one whole keydown of the peer's has gone by since my
+ *    own ended -- what it invited may key anywhere in the peer's own cycle
+ *    (#662's caller keyed 24.5 s after mine, on its idle timer, and its
+ *    next round again 6.9 s after that one ended); had the peer keyed
+ *    within that silence, a decoder would have locked it and the unsync
+ *    would say so -- or:
+ *  - the moment the turn rules give us: a keydown of the peer's has ended
+ *    (the unsync), and the peer then listens for our reply before it may
+ *    key again.  The DISCONNECT keys there when it fits that window; a
+ *    longer one -- two copies, a floor control frame -- does not, and
+ *    waits for the peer's next keydown's end, or the blind bound.  A fade
+ *    that drops a held sync mid-round reads as an end; the live carrier
+ *    check at the keying site and the re-lock that follows cover the
+ *    round's tail, and where neither does, the blind bound is the
+ *    airtight path.
  * The rule this replaces -- clear once a sync lock went
  * ARQ_CHANNEL_SYNC_HOLD_MS (250 ms) stale -- keyed #662: the lock was the
- * *previous* round's, and the next round had already begun. */
+ * *previous* round's, and the next round had already begun.  An earlier
+ * draft of this rule waited a whole rung cap past every unsync instead of
+ * this window: the cap ran longer than the caller's polling cycle, so
+ * each sensed keydown pushed the bound out again and a caller that is
+ * heard but not decoded starved the DISCONNECT for good (#662 review:
+ * 22 of 40 never keyed). */
 static bool channel_provably_clear(const arq_session_t *sess, uint64_t now)
 {
     uint64_t guard = (uint64_t)ARQ_CHANNEL_GUARD_MS;
+    bool blind = true;
 
     /* Nothing invited, nothing heard: the old sense of clear. */
     if (!sess->last_tx_end_ms && !sess->last_rx_unsync_ms)
@@ -1500,22 +1513,35 @@ static bool channel_provably_clear(const arq_session_t *sess, uint64_t now)
             return false;
     }
 
-    /* The blind bound: one whole keydown of the peer's past my own, and
-     * past the end of the round I heard. */
-    int lv = -1;
-    if (sess->car_session)
-        lv = sess->car->tx_level >= 0 ? sess->car->tx_level
-           : (sess->car->round_lv >= 0 ? sess->car->round_lv : 0);
+    /* The blind bound: one whole keydown of the peer's past my own. */
     if (sess->last_tx_end_ms &&
         now < sess->last_tx_end_ms + car_peer_keydown_max_ms(sess->car) + guard)
-        return false;
-    if (sess->last_rx_unsync_ms)
+        blind = false;
+
+    /* The moment the turn rules give us: a keydown of the peer's ended
+     * (the unsync), and the peer then listens for our reply before it may
+     * key again -- its reply window is the one channel_clear_at keeps
+     * after our own keydowns, the turn rules' own.  The DISCONNECT keys
+     * there when it fits the window; a longer one -- two copies, a floor
+     * control frame -- does not, and waits for the peer's next keydown's
+     * end, or the blind bound.
+     * This replaces a whole-round cap past the unsync: the cap ran longer
+     * than the caller's polling cycle, so every sensed keydown pushed the
+     * bound out again and a caller that is heard but not decoded starved
+     * the DISCONNECT for good (#662 review: 22 of 40 never keyed; the
+     * window released 18). */
+    if (sess->last_rx_unsync_ms && !blind)
     {
-        int heard_lv = sess->car_session && sess->car->round_lv >= 0 ? sess->car->round_lv : lv;
-        if (now < sess->last_rx_unsync_ms + car_round_cap_ms(sess->car, heard_lv) + guard)
-            return false;
+        uint64_t window = (uint64_t)(ARQ_ISS_POST_ACK_GUARD_MS > ARQ_CHANNEL_GUARD_MS
+                                        ? ARQ_ISS_POST_ACK_GUARD_MS : ARQ_CHANNEL_GUARD_MS) +
+                          ARQ_REPLY_WINDOW_MARGIN_MS;
+        const arq_mode_timing_t *tm = arq_protocol_mode_timing(session_ctl_mode(sess));
+        uint64_t air = tm ? (uint64_t)(tm->frame_duration_s * 1000.0f) : 4400;
+        if (now >= sess->last_rx_unsync_ms + guard &&
+            now + air <= sess->last_rx_unsync_ms + window)
+            blind = true;
     }
-    return true;
+    return blind;
 }
 
 static bool abort_teardown(arq_session_t *sess, uint64_t now)
@@ -1547,6 +1573,15 @@ static bool abort_teardown(arq_session_t *sess, uint64_t now)
     }
     sess->teardown_deadline_ms = abort_key_by(sess, now);
     sess->defer_count = 0;
+    /* The holds' budget is the bound itself: our own keydown may still be
+     * on the air at the key-by (up to its cap), and the out-of-turn key
+     * then waits one keydown of the peer's past its end -- so the give-up
+     * sits one defer step past that, not a fixed count of defers, which
+     * ran out 0.6 s short of the bound (#662 review: base keyed 40 of 40,
+     * the fixed budget 34). */
+    sess->abort_give_up_ms = sess->teardown_deadline_ms + ARQ_PEER_KEYDOWN_MAX_MS +
+                             (sess->car_session ? car_peer_keydown_max_ms(sess->car) : 0) +
+                             ARQ_CHANNEL_GUARD_MS + ARQ_CHANNEL_DEFER_MS;
     HLOGI(LOG_COMP, "ABORT: one DISCONNECT, no retries: in my next slot, or out of turn in %llu ms "
           "on a clear channel", (unsigned long long)(sess->teardown_deadline_ms - now));
     return false;
@@ -2623,8 +2658,11 @@ static void fsm_disconnecting(arq_session_t *sess, const arq_event_t *ev)
                  * the holds count from its end.  A round of 29 s keyed just
                  * before the ABORT used them all up, and the caller was
                  * never told (sim, the callee's ABORT 1.2 s into a six-frame
-                 * DATAC1 round). */
-                if (!sess->tx_active && sess->defer_count++ >= ARQ_ABORT_HOLD_MAX)
+                 * DATAC1 round).  The give-up is the bound's own deadline
+                 * (abort_give_up_ms), not a count of defers: the fixed
+                 * count ran out 0.6 s before the bound would have cleared
+                 * and the caller went untold (#662 review, case 14). */
+                if (!sess->tx_active && now >= sess->abort_give_up_ms)
                 {
                     HLOGI(LOG_COMP, "Disconnect finalized (%s: the channel never came clear, the caller not told)",
                           arq_td_lost(sess) ? lost_why(sess) : "ABORT");

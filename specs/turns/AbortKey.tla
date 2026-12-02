@@ -43,13 +43,18 @@
 (* short frame's C where M may open with it and the session is not idle   *)
 (* (car_unsensed_round_ms).                                               *)
 (*                                                                         *)
-(* S's silence rule: past max(0, unsync) + Rm + Tg, Rm = R + C being the  *)
-(* longest keydown M can make.  Had M keyed within that silence, a        *)
-(* decoder would have locked it, and the unsync would say so.  That the   *)
-(* rule clears M's idle-timer keydown too rests on M's spacing: its next  *)
-(* keydown waits out the exchange, and the exchange is at least the      *)
-(* silence bound past the same activity -- what the model checks.         *)
-(*                                                                         *)
+(* S's release: the blind bound -- one keydown of M's (Rm) plus the guard *)
+(* past S's own keydown's end (time 0), had M keyed within that silence a *)
+(* decoder would have locked it and the unsync would say so -- or the     *)
+(* moment the turn rules give: one guard past the unsync of the round S   *)
+(* heard, M then listening for S's reply before it may key again.  The    *)
+(* DISCONNECT keys there when it fits that window: Ld = 2 against W = 2,  *)
+(* one copy; two copies (Ld = 2*C) do not fit and take the blind bound    *)
+(* -- the code drops to one copy past the key-by.  That the release       *)
+(* clears M's idle-timer keydown too rests on M's spacing: its next       *)
+(* keydown waits out the exchange, and the exchange is at least the       *)
+(* release bound past the same activity -- what the model checks.         *)
+(*                                                                        *)
 (* Safety: S's DISCONNECT never meets a keydown of M's (NoOverlap).       *)
 (* Mutant "pskblind": no PSK term (#628 before review; the sim keyed 2.8 s *)
 (* into a PSK3 round at -1 dB).  Mutant "pskcblind": no short-frame term  *)
@@ -131,7 +136,13 @@ ClearAt == Tg + W + Acq + (IF asked = "psk" /\ Mutant # "pskblind" THEN R ELSE 0
 \* last activity -- time 0 (S's keydown's end) or the unsync of the round S
 \* heard, whichever is later.  Mutant "stalesync" is the rule this
 \* replaces: S keys on ClearAt alone, whose lock was the previous round's.
-Silence == (IF unsync = None THEN 0 ELSE unsync) + Rm + Tg
+\* S's release: the blind bound past a keydown of M's since S's own (time
+\* 0), or -- the moment the turn rules give -- one guard past the unsync
+\* of the round S heard: M then listens for S's reply before it may key
+\* again, and the DISCONNECT keys there when it fits (see the header).
+\* Mutant "stalesync" is the rule this replaces: S keys on ClearAt alone,
+\* whose lock was the previous round's.
+Silence == (IF unsync = None THEN Rm ELSE unsync) + Tg
 Bound  == IF ClearAt > Silence THEN ClearAt ELSE Silence
 
 \* S's decoder held sync at tt: the FSM's Sensed, at an arbitrary time.

@@ -1064,6 +1064,84 @@ void test_car_callee_abort_keeps_off_a_short_control_frame(void)
     }
 }
 
+/* The ABORT lands just as a keydown of the callee's begins -- its own
+ * keydown then runs past the key-by time, and the out-of-turn bound
+ * (one keydown of the peer's past its end) clears from that keydown's
+ * end.  From the ABORT on the caller is gone: -40 dB, and with carrier
+ * sense off no slot of its ever comes to carry the DISCONNECT.  The
+ * DISCONNECT is keyed in every case: the hold's give-up is the bound's
+ * own deadline, and the fixed count of defers it replaced ran out 0.6 s
+ * short of the bound -- base keyed 40 of 40, the starved build 34
+ * (#662 review, case 14: bound +62.0 s, budget +61.8 s). */
+static void abort_at_my_keydown(int n, bool sense, int *keyed, int *cases, int *both)
+{
+    static uint8_t blob[6000];
+    fill(blob, sizeof(blob), 5);
+    *keyed = *cases = *both = 0;
+    for (int k = 0; k < n; k++) {
+        sim_t *s = idle_session(31 + k, 6.0);
+        sim_endpoint_t *me = sim_b(s), *peer = sim_a(s);
+        sim_endpoint_queue_tx(sim_a(s), blob, sizeof blob);
+        sim_endpoint_queue_tx(sim_b(s), blob, sizeof blob);
+        sim_run_until_idle(s, 8000 + 1700 * k);
+        int g = 0;
+        while (g++ < 2000 && sim_keyed(s, me)) sim_run_until_idle(s, 50);
+        g = 0;
+        while (g++ < 2000 && !sim_keyed(s, me)) sim_run_until_idle(s, 50);
+        const arq_session_t *ss = sim_endpoint_session(me);
+        if (!sim_keyed(s, me) || state(me) != ARQ_CONN_CONNECTED) { sim_destroy(s); continue; }
+        arq_event_t ab = { .id = ARQ_EV_APP_DISCONNECT, .abort = true };
+        sim_inject(s, me, &ab);
+        sim_set_snr(s, -40.0);
+        if (!sense) sim_set_carrier_sense(s, false, 0);
+        bool was_keyed = false;
+        for (uint64_t t = 0; t < 90000; t += 50) {
+            if (!was_keyed && arq_td_sent(ss)) was_keyed = true;
+            if (sim_keyed(s, me) && sim_keyed(s, peer)) (*both)++;
+            if (state(me) != ARQ_CONN_CONNECTED && state(me) != ARQ_CONN_DISCONNECTING) break;
+            sim_run_until_idle(s, 50);
+        }
+        (*cases)++;
+        if (was_keyed) (*keyed)++;
+        sim_destroy(s);
+    }
+}
+
+void test_car_callee_abort_keys_after_its_own_keydown(void)
+{
+    int keyed, cases, both;
+    abort_at_my_keydown(40, false, &keyed, &cases, &both);
+    TEST_ASSERT_TRUE_MESSAGE(cases > 20, "too few cases reached the ABORT on a keydown of the callee's");
+    char msg[64];
+    snprintf(msg, sizeof msg, "DISCONNECT keyed in %d of %d", keyed, cases);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(cases, keyed, msg);
+}
+
+/* ...and with the caller still on the air and sensed but not decoded
+ * (-40 dB, carrier sense on: "a decoder syncs on the caller's keydowns
+ * but cannot decode them" -- a real state near the floor and in a fade,
+ * and where this path matters).  The caller does not hear us, so it keeps
+ * polling on its own timer.  An earlier draft waited a whole rung cap
+ * past every unsync: each sensed keydown pushed the bound out again, past
+ * the caller's polling cycle, and 22 of 40 were never keyed.  The window
+ * the turn rules give -- right after a heard keydown ends, where its
+ * frame fits -- keys the DISCONNECT in every case, and never over a
+ * keydown of the caller's that a decoder can hold.  The caller's polls at
+ * this SNR ride the PSK3 rung (#628): those raise no sync at either end,
+ * so no clear-time rule keeps the DISCONNECT off them -- a caller that
+ * keeps polling blind is the residual the blind bound shares with the
+ * rule it replaced, not a regression of this one. */
+void test_car_callee_abort_keys_off_a_sensed_poller(void)
+{
+    int keyed, cases, both;
+    abort_at_my_keydown(40, true, &keyed, &cases, &both);
+    TEST_ASSERT_TRUE_MESSAGE(cases > 20, "too few cases reached the ABORT on a keydown of the callee's");
+    char msg[96];
+    snprintf(msg, sizeof msg, "DISCONNECT keyed in %d of %d (%d ms over the caller's keydowns)",
+             keyed, cases, both * 50);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(cases, keyed, msg);
+}
+
 /* Request and reply, as UUCP talks: A's request arrives, B's application
  * answers while B's last poll (nothing left either way) is on the air.  The
  * reply came too late for that poll and B was not idle yet, so it waited for
@@ -1553,9 +1631,8 @@ int main(void)
     RUN_TEST(test_car_callee_abort_keeps_off_a_psk_round);
     RUN_TEST(test_car_caller_abort_keeps_off_a_psk_round);
     RUN_TEST(test_car_callee_abort_keeps_off_a_short_control_frame);
-    
-    RUN_TEST(test_car_callee_abort_keeps_off_an_unsensed_round);
-    
+    RUN_TEST(test_car_callee_abort_keys_after_its_own_keydown);
+    RUN_TEST(test_car_callee_abort_keys_off_a_sensed_poller);
     RUN_TEST(test_car_reply_during_final_poll);
     RUN_TEST(test_car_fuzz);
     RUN_TEST(test_car_bandwidth_caps_the_rungs);
