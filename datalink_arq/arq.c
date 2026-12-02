@@ -501,7 +501,8 @@ static void cb_notify_connected(const char *remote_call, const char *local_call,
     {
         g_pending_ms = 0;
         arq_tnc_send_connected();   /* dispatches to tnc_send_connected, which takes g_conn_lock via arq_conn_get_calls; must be outside our lock */
-        arq_tnc_send_encryption(false);   /* as VARA, after every CONNECTED */
+        /* With [crypto] off the host gets exactly what it got before
+         * encryption existed: no UNENCRYPTED LINK after CONNECTED. */
         HLOGI(LOG_COMP, "Connected to %s", remote_call);
         return;
     }
@@ -1224,7 +1225,8 @@ static void handle_cmd(const arq_cmd_msg_t *msg)
         if (has_callsign)
         {
             arq_tnc_send_registered(call_copy);
-            arq_tnc_send_crypto_status();
+            if (arq_crypto_mode() != ARQ_CRYPTO_OFF)   /* off: nothing new to the host */
+                arq_tnc_send_crypto_status();
         }
         return;
     }

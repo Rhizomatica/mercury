@@ -506,19 +506,18 @@ void test_cmd_mycall_registered_follows_ok(void)
 
 /* "REGISTERED <Call>" is per call sign in VARA, and MYCALL can carry
  * secondaries that Mercury will answer for, so each accepted one is
- * acknowledged -- in the order given, primary first -- and then VARA's
- * station status, ENCRYPTION DISABLED with [crypto] off. */
+ * acknowledged -- in the order given, primary first.  With [crypto] off no
+ * station status follows: the host sees what it saw before encryption. */
 void test_cmd_mycall_registers_every_callsign(void)
 {
     char cmd[] = "MYCALL TEST1 SEC1 SEC2";
     execute_control_command(cmd);
 
     assert_ok_response();
-    TEST_ASSERT_EQUAL_INT(4, queued_line_count);
+    TEST_ASSERT_EQUAL_INT(3, queued_line_count);
     TEST_ASSERT_EQUAL_STRING("REGISTERED TEST1\r", queued_lines[0]);
     TEST_ASSERT_EQUAL_STRING("REGISTERED SEC1\r",  queued_lines[1]);
     TEST_ASSERT_EQUAL_STRING("REGISTERED SEC2\r",  queued_lines[2]);
-    TEST_ASSERT_EQUAL_STRING("ENCRYPTION DISABLED\r", queued_lines[3]);
 }
 
 /* Past CALLSIGN_MAX_SECONDARY the ARQ layer drops the extras, so the host
@@ -530,8 +529,8 @@ void test_cmd_mycall_does_not_register_dropped_secondaries(void)
     execute_control_command(cmd);
 
     assert_ok_response();
-    /* the registered ones, then the station status line */
-    TEST_ASSERT_EQUAL_INT(1 + CALLSIGN_MAX_SECONDARY + 1, queued_line_count);
+    /* the registered ones only (with [crypto] off no station status line) */
+    TEST_ASSERT_EQUAL_INT(1 + CALLSIGN_MAX_SECONDARY, queued_line_count);
 }
 
 void test_cmd_listen_on(void)

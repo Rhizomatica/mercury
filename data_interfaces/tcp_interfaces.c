@@ -667,7 +667,10 @@ static void execute_control_command(char *buffer)
          * host addressing a callsign we will never answer. */
         for (int i = 0; i < accepted_count; i++)
             tnc_send_registered(accepted_secondaries[i]);
-        tnc_send_crypto_status();   /* then VARA's station status, as VARA does */
+        /* then VARA's station status, as VARA does; with [crypto] off none,
+         * so a host sees exactly what it saw before encryption existed */
+        if (arq_crypto_mode() != ARQ_CRYPTO_OFF)
+            tnc_send_crypto_status();
         return;
     }
 
@@ -806,8 +809,9 @@ static void execute_control_command(char *buffer)
      * required mode, where a clear session is never allowed.  After OK comes
      * VARA's station status for what is now in effect: ENCRYPTION READY, or
      * ENCRYPTION DISABLED -- also on a station with [crypto] off, where ON
-     * changes nothing.  The same line follows REGISTERED unasked, as VARA
-     * sends it (tnc_send_crypto_status); ENCRYPT itself is Mercury's own. */
+     * changes nothing.  With [crypto] on the same line follows REGISTERED
+     * unasked, as VARA sends it (tnc_send_crypto_status); ENCRYPT itself is
+     * Mercury's own. */
     const char *enc = command_args(buffer, "ENCRYPT");
     if (enc && *enc)
     {
@@ -2992,9 +2996,10 @@ void tnc_send_buffer(uint32_t bytes)
     }
 }
 
-/* Sent right after every CONNECTED, as VARA does: UNENCRYPTED LINK on a
- * station with [crypto] off too.  VARA's line has no room for the peer's key
- * fingerprint; Mercury logs it instead. */
+/* Sent right after every CONNECTED, as VARA does, on a station with [crypto]
+ * on (never with it off: the host gets what it got before encryption existed,
+ * arq.c).  VARA's line has no room for the peer's key fingerprint; Mercury
+ * logs it instead. */
 void tnc_send_encryption(bool encrypted)
 {
     const char *line = encrypted ? "ENCRYPTED LINK\r" : "UNENCRYPTED LINK\r";
@@ -3003,11 +3008,12 @@ void tnc_send_encryption(bool encrypted)
         HLOGW("tcp-ctl", "Error queuing encryption status");
 }
 
-/* VARA's station status, after the REGISTERED lines: whether this station
- * can encrypt the sessions its client makes and answers now.  READY with
- * [crypto] optional or required (and no ENCRYPT OFF from this client), else
- * DISABLED -- also with [crypto] off, as VARA says it when its encryption is
- * off.  The same line answers ENCRYPT ON|OFF (Mercury's own command). */
+/* VARA's station status, after the REGISTERED lines with [crypto] optional or
+ * required (the callers skip it with [crypto] off, so the host sees what it
+ * saw before encryption existed): whether this station can encrypt the
+ * sessions its client makes and answers now.  READY (no ENCRYPT OFF from this
+ * client), else DISABLED.  The same line answers ENCRYPT ON|OFF (Mercury's
+ * own command), DISABLED also with [crypto] off, where ON changes nothing. */
 void tnc_send_crypto_status(void)
 {
     bool on = arq_crypto_mode() != ARQ_CRYPTO_OFF && !arq_crypto_client_off();

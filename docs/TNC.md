@@ -959,8 +959,8 @@ These are sent on the **control port** without a preceding command.
 | `BITRATE (<level>) <bps> BPS\r`            | Throughput update; while calling, every 20 s |
 | `IAMALIVE\r`                                | Heartbeat (sent periodically while idle)     |
 | `REGISTERED <callsign>\r`                  | Callsign registration confirmed (after MYCALL) |
-| `ENCRYPTION READY\r` / `ENCRYPTION DISABLED\r` | After the `REGISTERED` lines, and after `ENCRYPT` |
-| `ENCRYPTED LINK\r` / `UNENCRYPTED LINK\r` | After every `CONNECTED`                       |
+| `ENCRYPTION READY\r` / `ENCRYPTION DISABLED\r` | After the `REGISTERED` lines with `[crypto]` on, and after `ENCRYPT` |
+| `ENCRYPTED LINK\r` / `UNENCRYPTED LINK\r` | After every `CONNECTED`, with `[crypto]` on    |
 
 ### PENDING
 
@@ -1081,9 +1081,10 @@ ENCRYPTED LINK\r
 UNENCRYPTED LINK\r
 ```
 
-VARA's own lines, sent immediately after every `CONNECTED`, as VARA sends
-them: `UNENCRYPTED LINK` on a station with `[crypto] mode = off` too, and in
-`optional` mode when the session went clear; never in `required` mode.  On the
+VARA's own lines, sent immediately after every `CONNECTED` on a station with
+`[crypto]` on: `UNENCRYPTED LINK` in `optional` mode when the session went
+clear, never in `required` mode.  With `[crypto] mode = off` neither is sent:
+the host sees exactly what it saw before Mercury had encryption.  On the
 station that called, an encrypted link means the peer proved it holds the key
 in `peers_dir` for its callsign.  On the station that was called, it is
 reported as soon as the caller's first handshake message checks out, and a
@@ -1403,13 +1404,13 @@ OK\r
 REGISTERED AAAA\r
 REGISTERED BBBB\r
 REGISTERED CCCC\r
-ENCRYPTION DISABLED\r
 ```
 
-After them comes VARA's station status, as VARA sends it: `ENCRYPTION READY`
-when the sessions this client makes and answers can be encrypted (`[crypto]
-mode = optional` or `required`, and no `ENCRYPT OFF` from it), else
-`ENCRYPTION DISABLED`, the line a station with `[crypto] mode = off` sends.
+With `[crypto] mode = optional` or `required`, VARA's station status follows
+them, as VARA sends it: `ENCRYPTION READY` when the sessions this client makes
+and answers can be encrypted (no `ENCRYPT OFF` from it), else `ENCRYPTION
+DISABLED`.  With `[crypto] mode = off` (the default) no status line follows,
+so the host sees exactly what it saw before Mercury had encryption.
 
 Secondaries beyond the four Mercury can hold are dropped, and dropped ones are
 not acknowledged — the host would otherwise address a callsign this station
@@ -1525,7 +1526,6 @@ Client                          Mercury
   |--- MYCALL AAAA\r ------------>|
   |<-- OK\r ----------------------|
   |<-- REGISTERED AAAA\r ---------|
-  |<-- ENCRYPTION DISABLED\r -----|
   |                                |
   |--- LISTEN ON\r -------------->|
   |<-- OK\r ----------------------|
