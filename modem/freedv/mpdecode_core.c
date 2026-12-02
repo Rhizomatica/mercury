@@ -372,17 +372,22 @@ void init_c_v_nodes(struct c_node *c_nodes, int shift, int NumberParityBits,
  * improved for STALL_ITERS iterations, and that best is below STALL_FRAC of
  * the checks.
  *
- * STALL_FRAC is what decides whether frames are lost.  At the cliff a decode
- * that ends up converging can sit between 80 % and 97 % of the checks for
- * more than ten iterations first: with 0.97 DATAC1 lost 3 frames of 37 at
- * +1 dB, with 0.90 it lost 3 of 30, with 0.80 none, for the same time saved
- * on the frames that fail (their best count is under 80 %).
+ * STALL_FRAC is what decides whether frames are lost.  Measured with
+ * freedv_data_raw_tx, ch (AWGN) and freedv_data_raw_rx, 100 test frames a
+ * file, each file decoded off and on, with and without --harq (the method of
+ * the #702 review), at DATAC1's cliff (0.4-1.4 dB, 39 files): a decode that
+ * ends up converging can sit at 75-80 % of the checks for more than ten
+ * iterations, and 0.80 lost 13 of 2715 frames without HARQ and 5 of 3133
+ * with it.  0.70 lost none; of the decodes that delivered without HARQ none
+ * stayed under 70 % for more than 5 iterations.  Where every frame fails
+ * (0 dB) the receiver took 5.2 s of CPU per 100 frames with 0.70, 4.5 s with
+ * 0.80, 13.7 s off.
  *
  * The values are constants on purpose: they are part of the rule that was
  * measured, and the decoder runs on several receive threads. */
 #define STALL_MIN_ITERS 15
 #define STALL_ITERS 10
-#define STALL_FRAC 0.80f
+#define STALL_FRAC 0.70f
 /* Only DATAC1's code.  At the cliffs of DATAC17 and QAM16C2 (H_16200_9720,
  * also used by DATAC17W and QAM16C2W) a decode that converges can sit near
  * 60 % of the checks for 40 iterations and converge after iteration 90:

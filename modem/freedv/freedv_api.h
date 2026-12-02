@@ -436,7 +436,7 @@ float freedv_get_modem_bandwidth_hz(struct freedv *freedv);
 
 /* Stop an LDPC decode that is going nowhere: once 15 iterations have run,
  * the count of satisfied parity checks has not improved for 10 and sits
- * below 80 %, the decode is abandoned instead of running to its iteration
+ * below 70 %, the decode is abandoned instead of running to its iteration
  * limit.  That limit is where the time of a frame that fails goes.  Applies
  * to every decode of this instance, but only on DATAC1's code
  * (H_4096_8192_3d); on any other code the flag changes nothing.  0 = off

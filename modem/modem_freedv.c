@@ -16,7 +16,7 @@
 /* Early termination of LDPC decodes that are going nowhere
  * (docs/LDPC-EARLY-STOP-FINDINGS.md): a frame that fails spends the decoder's
  * whole iteration limit finding that out.  With this on a DATAC1 decode whose
- * count of satisfied parity checks has stalled below 80 % is abandoned; the
+ * count of satisfied parity checks has stalled below 70 % is abandoned; the
  * flag reaches every instance, and the decoder ignores it on the other codes.
  * OFF unless asked for: audio:rx_early_stop in the ini
  * (modem_freedv_set_early_stop(), before the instances are opened) or
