@@ -46,6 +46,7 @@ static void *fdv_open(int mode)
     {
         char codename[80] = "H_256_768_22";
         struct freedv_advanced adv = {0, 4, 50, 8000, 750, 250, codename};
+        /* no early-stop setting: the rule applies to DATAC1's code only */
         return freedv_open_advanced(mode, &adv);
     }
     struct freedv *f = freedv_open(mode);

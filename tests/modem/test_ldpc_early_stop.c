@@ -161,6 +161,9 @@ static void test_noise_stops_early_only_when_on(void)
                 TEST_ASSERT_TRUE_MESSAGE(it_on <= 30, msg);
             else
                 TEST_ASSERT_EQUAL_INT_MESSAGE(ldpc.max_iter, it_on, msg);
+            /* a decode stopped early reports the checks it left unsatisfied,
+             * so no caller can take it for a frame that decoded */
+            TEST_ASSERT_TRUE_MESSAGE(pcc < ldpc.NumberParityBits, msg);
         }
         free(llr);
         free(out);
