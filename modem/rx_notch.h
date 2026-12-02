@@ -9,7 +9,14 @@
  * before any decoder sees the audio (docs/RX-NOTCH-FINDINGS.md).
  *
  * Nothing Mercury transmits stays on one frequency that long except the ATU
- * tuning carrier (TUNE), which nothing needs to decode.
+ * tuning carrier (TUNE), which nothing needs to decode: a station tuning up on
+ * the channel is notched like any other carrier, and a notch is released 2 s
+ * after its line has gone.
+ *
+ * Only the decoders get the notched audio.  The channel-busy detector and
+ * the waterfall must keep seeing carriers (a steady carrier is someone on the
+ * channel), so the caller keeps the captured audio as it was and passes the
+ * notch a separate output buffer (rx_notch_process_into()).
  *
  * All state is in the rx_notch_t: one per audio stream, no globals.  No
  * dependencies beyond libm, so it is unit-testable alone.
@@ -58,6 +65,8 @@ typedef struct {
     float  dph_im[RX_NOTCH_NBINS];         /*   as a vector                    */
     int    hpos, hcount;
 
+    float  hann[RX_NOTCH_NFFT];            /* the spectrum's window, once      */
+
     rx_notch_filter_t n[RX_NOTCH_MAX];
     uint64_t engaged, released;            /* counters                         */
 } rx_notch_t;
@@ -72,8 +81,13 @@ void rx_notch_free(rx_notch_t *s);
  * the buffer alone. */
 void rx_notch_init(rx_notch_t *s, bool on, int fs);
 
-/* In place, no delay.  Returns the number of notches active after the call.
- * s == NULL or off: the buffer is not touched. */
+/* No delay.  in is read and never written; out gets the notched audio (out
+ * may be in, for in place).  Returns the number of notches active after the
+ * call.  s == NULL or off: out is a copy of in (nothing is written when out is
+ * in). */
+int rx_notch_process_into(rx_notch_t *s, const int16_t *in, int16_t *out, int n);
+
+/* In place: rx_notch_process_into(s, x, x, n). */
 int rx_notch_process(rx_notch_t *s, int16_t *x, int n);
 
 /* One canceller on its own, for tests: start a line at f_hz with its envelope

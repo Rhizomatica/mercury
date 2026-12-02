@@ -118,6 +118,8 @@ void rx_notch_init(rx_notch_t *s, bool on, int fs)
     memset(s, 0, sizeof(*s));
     s->on = on;
     s->fs = fs > 0 ? fs : 8000;
+    for (int i = 0; i < RX_NOTCH_NFFT; i++)
+        s->hann[i] = 0.5f - 0.5f * (float)cos(2.0 * M_PI * i / RX_NOTCH_NFFT);
 }
 
 rx_notch_t *rx_notch_new(bool on, int fs)
@@ -227,13 +229,11 @@ static double line_freq(const rx_notch_t *s, int k)
 
 static void spectrum(rx_notch_t *s)
 {
-    const double two_pi = 2.0 * M_PI;
     float re[RX_NOTCH_NFFT], im[RX_NOTCH_NFFT];
     /* frame is a ring whose oldest sample is at nsamp mod NFFT */
     int start = (int)(s->nsamp % RX_NOTCH_NFFT);
     for (int i = 0; i < RX_NOTCH_NFFT; i++) {
-        float w = 0.5f - 0.5f * (float)cos(two_pi * i / RX_NOTCH_NFFT);
-        re[i] = s->frame[(start + i) % RX_NOTCH_NFFT] * w;
+        re[i] = s->frame[(start + i) % RX_NOTCH_NFFT] * s->hann[i];
         im[i] = 0.0f;
     }
     notch_fft(re, im, RX_NOTCH_NFFT);
@@ -334,21 +334,24 @@ static void spectrum(rx_notch_t *s)
     }
 }
 
-int rx_notch_process(rx_notch_t *s, int16_t *x, int n)
+int rx_notch_process_into(rx_notch_t *s, const int16_t *in, int16_t *out, int n)
 {
-    if (!s || !s->on)
+    if (!s || !s->on) {
+        if (out != in && n > 0)
+            memcpy(out, in, sizeof(int16_t) * (size_t)n);
         return 0;
+    }
     for (int i = 0; i < n; i++) {
-        float in = (float)x[i];
+        float x = (float)in[i];
         /* the last NFFT samples, as a ring */
-        s->frame[s->nsamp % RX_NOTCH_NFFT] = in;
+        s->frame[s->nsamp % RX_NOTCH_NFFT] = x;
         s->nsamp++;
         if (++s->fill >= RX_NOTCH_HOP && s->nsamp >= RX_NOTCH_NFFT) {
             spectrum(s);
             s->fill = 0;
         }
         /* With no notch engaged y stays the input sample, bit for bit. */
-        double y = in;
+        double y = x;
         for (int q = 0; q < RX_NOTCH_MAX; q++) {
             rx_notch_filter_t *f = &s->n[q];
             if (!f->active) continue;
@@ -356,7 +359,12 @@ int rx_notch_process(rx_notch_t *s, int16_t *x, int n)
         }
         if (y > 32767.0) y = 32767.0;
         if (y < -32768.0) y = -32768.0;
-        x[i] = (int16_t)lrint(y);
+        out[i] = (int16_t)lrint(y);
     }
     return rx_notch_active(s, NULL, 0);
+}
+
+int rx_notch_process(rx_notch_t *s, int16_t *x, int n)
+{
+    return rx_notch_process_into(s, x, x, n);
 }

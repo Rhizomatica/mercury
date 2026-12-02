@@ -112,6 +112,33 @@ static void test_off_and_idle_are_passthrough(void)
     TEST_ASSERT_EQUAL_MEMORY(ref, x, sizeof(x));
 }
 
+/* The receive thread keeps the captured audio raw for the channel-busy
+ * detector and the waterfall and hands the decoders the notched copy
+ * (review of upstream PR 703): rx_notch_process_into() never writes its
+ * input, its output is what rx_notch_process() makes in place, and off it is
+ * a plain copy. */
+static void test_into_leaves_the_capture_raw(void)
+{
+    enum { N = 5 * FS };
+    static int16_t raw[N], ref[N], out[N], inplace[N];
+    for (int i = 0; i < N; i++)
+        raw[i] = ref[i] = inplace[i] = clip16(1000.0 * gauss() + 4472.0 * cos(2.0 * M_PI * 1234.5 * i / FS));
+    rx_notch_init(&g, true, FS);
+    for (int pos = 0; pos < N; pos += 160) rx_notch_process_into(&g, raw + pos, out + pos, 160);
+    TEST_ASSERT_EQUAL_INT(1, rx_notch_active(&g, NULL, 0));
+    TEST_ASSERT_EQUAL_MEMORY(ref, raw, sizeof(raw));              /* the capture: untouched */
+    TEST_ASSERT_TRUE(tone_amp(raw, N - FS, N, 1234.5) > 4000.0);  /* the busy detector still sees it */
+    TEST_ASSERT_TRUE(tone_amp(out, N - FS, N, 1234.5) < 50.0);    /* the decoders do not */
+    rx_notch_init(&g, true, FS);
+    run(inplace, N);
+    TEST_ASSERT_EQUAL_MEMORY(inplace, out, sizeof(out));          /* same as in place */
+    /* off: a copy */
+    rx_notch_t *off = rx_notch_new(false, FS);
+    memset(out, 0, sizeof(out));
+    rx_notch_process_into(off, raw, out, N);
+    TEST_ASSERT_EQUAL_MEMORY(raw, out, sizeof(out));
+}
+
 static void check_carrier(double f, double tone_db)
 {
     enum { N = 6 * FS };
@@ -460,5 +487,6 @@ int main(void)
     RUN_TEST(test_frames_survive_a_drifting_carrier);
     RUN_TEST(test_spurs_outside_the_signals_do_not_engage);
     RUN_TEST(test_a_carrier_under_a_burst_still_engages);
+    RUN_TEST(test_into_leaves_the_capture_raw);
     return UNITY_END();
 }

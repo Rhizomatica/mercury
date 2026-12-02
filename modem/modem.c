@@ -3346,6 +3346,10 @@ void *rx_thread(void *g_modem)
     generic_modem_t *modem = (generic_modem_t *)g_modem;
     int32_t *capture_i32 = NULL;
     int16_t *capture_i16 = NULL;
+    /* What the decoders get: the notched copy when the notch is on, else
+     * capture_i16 itself.  capture_i16 stays as captured for the channel-busy
+     * detector and the waterfall, which must keep seeing carriers. */
+    int16_t *notched_i16 = NULL;
     int capture_cap = 0;
     /* One worker per plane.  rx_thread keeps ownership of reading
      * capture_buffer, the flush policy and the spectrum/busy work; the workers
@@ -3694,6 +3698,16 @@ void *rx_thread(void *g_modem)
             }
             capture_i32 = new_i32;
             capture_i16 = new_i16;
+            if (notch)
+            {
+                int16_t *new_n = (int16_t *)realloc(notched_i16, sizeof(int16_t) * (size_t)chunk_samples);
+                if (!new_n)
+                {
+                    HLOGE("modem-rx", "Failed to allocate the notch's output buffer");
+                    break;
+                }
+                notched_i16 = new_n;
+            }
             capture_cap = chunk_samples;
         }
 
@@ -3728,10 +3742,14 @@ void *rx_thread(void *g_modem)
 
         /* After the dump, so a recording stays raw; before the tee, so every
          * plane, the monitor decoders and the pattern-ACK detector get the
-         * same audio. */
+         * same audio.  Into its own buffer: capture_i16 stays raw for the
+         * channel-busy detector and the waterfall below (a steady carrier is
+         * someone on the channel; review of upstream PR 703). */
+        int16_t *dec_i16 = capture_i16;
         if (notch)
         {
-            rx_notch_process(notch, capture_i16, chunk_samples);
+            rx_notch_process_into(notch, capture_i16, notched_i16, chunk_samples);
+            dec_i16 = notched_i16;
             if (notch->engaged != notch_engaged_seen || notch->released != notch_released_seen)
             {
                 float nf[RX_NOTCH_MAX];
@@ -3740,7 +3758,7 @@ void *rx_thread(void *g_modem)
                 int off = 0;
                 for (int q = 0; q < nn && off < (int)sizeof(msg) - 16; q++)
                     off += snprintf(msg + off, sizeof(msg) - (size_t)off, "%s%.1f Hz", q ? ", " : "", (double)nf[q]);
-                HLOGI("modem-rx", "carrier notch: %s", msg);
+                HLOGD("modem-rx", "carrier notch: %s", msg);
                 notch_engaged_seen = notch->engaged;
                 notch_released_seen = notch->released;
             }
@@ -3769,7 +3787,7 @@ void *rx_thread(void *g_modem)
                           atomic_load(&tee[t]->mode), d);
                 continue;
             }
-            write_buffer(tee[t]->ring, (uint8_t *)capture_i16, tee_bytes);
+            write_buffer(tee[t]->ring, (uint8_t *)dec_i16, tee_bytes);
         }
 
         /* Tee the same chunk to the monitor decoders (one per mode). */
@@ -3786,7 +3804,7 @@ void *rx_thread(void *g_modem)
                           atomic_load(&w->mode), d);
                 continue;
             }
-            write_buffer(w->ring, (uint8_t *)capture_i16, tee_bytes);
+            write_buffer(w->ring, (uint8_t *)dec_i16, tee_bytes);
         }
 
         /* --- Pattern ACK detector (3rd consumer) ---
@@ -3823,7 +3841,7 @@ void *rx_thread(void *g_modem)
         if (pat_armed)
         {
             mfsk_pattern_ev_t pev[8];
-            int npev = mfsk_pattern_window_events(&pat_win, capture_i16, chunk_samples, pev, 8);
+            int npev = mfsk_pattern_window_events(&pat_win, dec_i16, chunk_samples, pev, 8);
             long long pat_now = mfsk_pattern_window_samples(&pat_win);
             int best = -1, best_kind = -1;
             for (int e = 0; e < npev; e++)
@@ -4127,6 +4145,7 @@ void *rx_thread(void *g_modem)
 
     free(capture_i32);
     free(capture_i16);
+    free(notched_i16);
     rx_notch_free(notch);
     mfsk_pattern_window_free(&pat_win);
 
