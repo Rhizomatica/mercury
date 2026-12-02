@@ -215,4 +215,5 @@ void ldpc_codes_setup(struct LDPC *ldpc, char name[]) {
   assert(code_index != -1);
   memcpy(ldpc, &ldpc_codes[code_index], sizeof(struct LDPC));
   set_up_ldpc_constants(ldpc, ldpc->CodeLength, ldpc->NumberParityBits);
+  ldpc->early_stop_code = ldpc_early_stop_applies(ldpc->name);
 }

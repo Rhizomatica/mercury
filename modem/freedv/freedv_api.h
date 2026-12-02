@@ -434,6 +434,17 @@ int freedv_get_protocol_bits(struct freedv *freedv);
 void freedv_ofdm_print_info(struct freedv *freedv);
 float freedv_get_modem_bandwidth_hz(struct freedv *freedv);
 
+/* Stop an LDPC decode that is going nowhere: once 15 iterations have run,
+ * the count of satisfied parity checks has not improved for 10 and sits
+ * below 70 %, the decode is abandoned instead of running to its iteration
+ * limit.  That limit is where the time of a frame that fails goes.  Applies
+ * to every decode of this instance, but only on DATAC1's code
+ * (H_4096_8192_3d); on any other code the flag changes nothing.  0 = off
+ * (the default): every decode runs as it always has.
+ * docs/LDPC-EARLY-STOP-FINDINGS.md. */
+void freedv_set_ldpc_early_stop(struct freedv *freedv, int on);
+int freedv_get_ldpc_early_stop(struct freedv *freedv);
+
 #ifdef __cplusplus
 }
 #endif

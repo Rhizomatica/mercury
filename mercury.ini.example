@@ -183,6 +183,18 @@ tx_delay_ms = 10
 ; card from suspending.  ALSA and the other sound systems ignore it.
 pulse_keepalive = false
 
+; Abandon an LDPC decode that is going nowhere (default: false).  A frame
+; that fails spends the decoder's whole iteration limit finding that out.
+; With this on, a DATAC1 decode whose count of satisfied parity checks has
+; not improved for 10 iterations and sits below 70 % is stopped.  It makes the
+; receiver cheaper on a slow machine, not better.  DATAC1 only: DATAC17,
+; DATAC17W, QAM16C2, QAM16C2W and the other modes decode as always (at the
+; edge of DATAC17 and QAM16C2 the rule lost frames).  On the bench it lost no
+; DATAC1 frame of about 5800 at the edge of the mode, with and without HARQ;
+; it has not been measured on the air.  docs/LDPC-EARLY-STOP-FINDINGS.md.
+; MERCURY_RX_EARLY_STOP in the environment overrides it (1 = on).
+rx_early_stop = false
+
 [arq]
 
 ; Older files may still set no_progress_timeout_s, data_retry_slots,

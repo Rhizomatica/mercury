@@ -15,4 +15,9 @@
 
 extern const modem_backend_t modem_backend_freedv;
 
+/* Early termination of hopeless LDPC decodes (DATAC1 only) for instances
+ * opened from now on: 0 = off (default), 1 = on.  Overridden by
+ * MERCURY_RX_EARLY_STOP when that is set. */
+void modem_freedv_set_early_stop(int on);
+
 #endif /* MERCURY_MODEM_FREEDV_H */
