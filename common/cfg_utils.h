@@ -164,7 +164,7 @@ typedef struct {
                                     * silence between transmissions (#591);
                                     * costs idle CPU, so off by default. */
     bool     rx_early_stop;         /* Abandon LDPC decodes that are going
-                                    * nowhere (long OFDM codes only).  false
+                                    * nowhere (DATAC1 only).  false
                                     * (default) runs every decode to its
                                     * limit, as always. */
     int      tnc_keepalive_s;       /* IAMALIVE interval on the TNC control

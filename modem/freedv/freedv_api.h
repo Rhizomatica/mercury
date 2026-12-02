@@ -438,9 +438,10 @@ float freedv_get_modem_bandwidth_hz(struct freedv *freedv);
  * the count of satisfied parity checks has not improved for 10 and sits
  * below 80 %, the decode is abandoned instead of running to its iteration
  * limit.  That limit is where the time of a frame that fails goes.  Applies
- * to every decode of this instance, and only to codes with at least 2048
- * parity checks.  0 = off (the default): every decode runs as it always
- * has.  docs/LDPC-EARLY-STOP-FINDINGS.md. */
+ * to every decode of this instance, but only on DATAC1's code
+ * (H_4096_8192_3d); on any other code the flag changes nothing.  0 = off
+ * (the default): every decode runs as it always has.
+ * docs/LDPC-EARLY-STOP-FINDINGS.md. */
 void freedv_set_ldpc_early_stop(struct freedv *freedv, int on);
 int freedv_get_ldpc_early_stop(struct freedv *freedv);
 

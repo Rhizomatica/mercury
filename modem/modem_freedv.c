@@ -15,12 +15,14 @@
 
 /* Early termination of LDPC decodes that are going nowhere
  * (docs/LDPC-EARLY-STOP-FINDINGS.md): a frame that fails spends the decoder's
- * whole iteration limit finding that out.  With this on a decode whose count
- * of satisfied parity checks has stalled below 80 % is abandoned.  OFF unless
- * asked for: audio:rx_early_stop in the ini (modem_freedv_set_early_stop(),
- * before the instances are opened) or MERCURY_RX_EARLY_STOP, which wins when
- * set ("1" switches it on, any other value off).  Both are read here, when an
- * instance is opened, never while decoding. */
+ * whole iteration limit finding that out.  With this on a DATAC1 decode whose
+ * count of satisfied parity checks has stalled below 80 % is abandoned; the
+ * flag reaches every instance, and the decoder ignores it on the other codes.
+ * OFF unless asked for: audio:rx_early_stop in the ini
+ * (modem_freedv_set_early_stop(), before the instances are opened) or
+ * MERCURY_RX_EARLY_STOP, which wins when set ("1" switches it on, any other
+ * value off).  Both are read here, when an instance is opened, never while
+ * decoding. */
 static atomic_int g_early_stop = 0;
 
 void modem_freedv_set_early_stop(int on)

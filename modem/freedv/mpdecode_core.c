@@ -14,6 +14,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #ifndef USE_ORIGINAL_PHI0
 #include "phi0.h"
 #endif
@@ -363,13 +364,13 @@ void init_c_v_nodes(struct c_node *c_nodes, int shift, int NumberParityBits,
 /* function for doing the MP decoding */
 // Returns the iteration count
 /* Early termination (Mercury, docs/LDPC-EARLY-STOP-FINDINGS.md).  A decode
- * that will converge raises the number of satisfied parity checks iteration
- * after iteration; one that will not stalls around a level set by the noise
- * and stays there to max_iter, which is where the time of a failed frame
- * goes (the full iteration limit against a handful for a frame that
- * decodes).  With early_stop on, the decode is abandoned once STALL_MIN_ITERS
- * iterations have run, the best count has not improved for STALL_ITERS
- * iterations, and that best is below STALL_FRAC of the checks.
+ * that will not converge stalls around a level set by the noise and stays
+ * there to max_iter, which is where the time of a failed frame goes (the full
+ * iteration limit against a handful for a frame that decodes).  With
+ * early_stop on, a decode of STALL_CODE is abandoned once STALL_MIN_ITERS
+ * iterations have run, its best count of satisfied parity checks has not
+ * improved for STALL_ITERS iterations, and that best is below STALL_FRAC of
+ * the checks.
  *
  * STALL_FRAC is what decides whether frames are lost.  At the cliff a decode
  * that ends up converging can sit between 80 % and 97 % of the checks for
@@ -382,12 +383,15 @@ void init_c_v_nodes(struct c_node *c_nodes, int shift, int NumberParityBits,
 #define STALL_MIN_ITERS 15
 #define STALL_ITERS 10
 #define STALL_FRAC 0.80f
-/* Only the long codes (DATAC1's 4096 checks, DATAC17's and QAM16C2's 6480).
- * On the short ones the count of satisfied checks is too noisy to tell a
- * decode that will converge from one that will not: with the rule on, DATAC3
- * (1024 checks) lost 11 frames of 127 at -4 dB and DATAC15 11 of 93 at
- * -11 dB, and their decodes are the cheap ones anyway. */
-#define STALL_MIN_PARITY 2048
+/* Only DATAC1's code.  At the cliffs of DATAC17 and QAM16C2 (H_16200_9720,
+ * also used by DATAC17W and QAM16C2W) a decode that converges can sit near
+ * 60 % of the checks for 40 iterations and converge after iteration 90:
+ * every window tried (10 to 40 iterations, 60 to 80 %) lost frames there, and
+ * a window long enough to keep them saves little.  On the short codes the
+ * count is too noisy (with the rule on, DATAC3 lost 11 frames of 127 at
+ * -4 dB and DATAC15 11 of 93 at -11 dB), and their decodes are the cheap ones
+ * anyway. */
+#define STALL_CODE "H_4096_8192_3d"
 
 static int SumProductStall(int *parityCheckCount, char DecodedBits[],
                            struct c_node c_nodes[], struct v_node v_nodes[],
@@ -499,7 +503,7 @@ static int SumProductStall(int *parityCheckCount, char DecodedBits[],
       break;
     }
 
-    if (early_stop && NumberParityBits >= STALL_MIN_PARITY) {
+    if (early_stop) {
       if (ssum > best_ssum) {
         best_ssum = ssum;
         best_iter = iter;
@@ -572,11 +576,13 @@ int run_ldpc_decoder(struct LDPC *ldpc, uint8_t out_char[], float input[],
 
   for (i = 0; i < CodeLength; i++) DecodedBits[i] = 0;
 
-  /* Call function to do the actual decoding */
+  /* Call function to do the actual decoding.  The rule applies to
+   * STALL_CODE only, whatever the instance asked for. */
+  int early_stop = ldpc->early_stop && strcmp(ldpc->name, STALL_CODE) == 0;
   int iter = SumProductStall(parityCheckCount, DecodedBits, c_nodes, v_nodes,
                              CodeLength, NumberParityBits, max_iter,
                              r_scale_factor, q_scale_factor, data_int,
-                             ldpc->early_stop);
+                             early_stop);
 
   for (i = 0; i < CodeLength; i++) out_char[i] = DecodedBits[i];
 

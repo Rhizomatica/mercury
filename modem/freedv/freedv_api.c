@@ -1761,7 +1761,8 @@ float freedv_get_modem_bandwidth_hz(struct freedv *freedv) {
 
 /* Early termination of LDPC decodes that are going nowhere
  * (docs/LDPC-EARLY-STOP-FINDINGS.md).  Set it before the instance receives:
- * the decoder reads the flag at the start of each decode. */
+ * the decoder reads the flag at the start of each decode, and acts on it on
+ * DATAC1's code only. */
 void freedv_set_ldpc_early_stop(struct freedv *f, int on) {
   if (f != NULL && f->ldpc != NULL) f->ldpc->early_stop = on ? 1 : 0;
 }

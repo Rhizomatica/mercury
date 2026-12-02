@@ -7,11 +7,16 @@
  *    always;
  *  - the switch reaches an instance from the ini setting and from
  *    MERCURY_RX_EARLY_STOP, and the environment wins;
- *  - on, a decode of noise is abandoned within 30 iterations on the long
- *    codes, and runs to the limit as always on a short one;
+ *  - on, a decode of noise is abandoned within 30 iterations on DATAC1's
+ *    code, and runs to the limit as always on every other code (DATAC17's
+ *    and QAM16C2's, DATAC3's);
  *  - on, a codeword that decodes comes out the same, in the same number of
  *    iterations, as with it off (the rule never fires on a decode that is
- *    converging).
+ *    converging);
+ *  - on, a frame at the cliff of DATAC17's code that converges only after a
+ *    long stall, and one at the cliff of DATAC1's code that converges late,
+ *    give the same bits as with it off.  The first is the case the #702
+ *    review found: the first version of the rule abandoned it.
  *
  * The loss at each mode's cliff is a bench figure, not a unit test:
  * docs/LDPC-EARLY-STOP-FINDINGS.md.
@@ -27,6 +32,7 @@
 
 #include "unity.h"
 #include "freedv_api.h"
+#include "interldpc.h"
 #include "ldpc_codes.h"
 #include "modem_freedv.h"
 #include "mpdecode_core.h"
@@ -143,8 +149,8 @@ static void test_noise_stops_early_only_when_on(void)
             snprintf(msg, sizeof(msg), "%s: noise ran %d iterations off, %d on (limit %d)", CODES[c], it_off, it_on,
                      ldpc.max_iter);
             TEST_ASSERT_EQUAL_INT_MESSAGE(ldpc.max_iter, it_off, msg);
-            /* the rule is for the long codes; a short one runs to its limit */
-            if (ldpc.NumberParityBits >= 2048)
+            /* the rule is for DATAC1's code; any other runs to its limit */
+            if (strcmp(CODES[c], "H_4096_8192_3d") == 0)
                 TEST_ASSERT_TRUE_MESSAGE(it_on <= 30, msg);
             else
                 TEST_ASSERT_EQUAL_INT_MESSAGE(ldpc.max_iter, it_on, msg);
@@ -191,6 +197,88 @@ static void test_converging_decode_is_the_same(void)
     }
 }
 
+/* A frame at the cliff of a code, made the same on every platform: random
+ * data from a fixed seed, encoded, BPSK, and Gaussian noise (the sum of 12
+ * uniforms) scaled to LLRs in integer arithmetic, so the decoder gets
+ * bit-identical input everywhere.  aq and bq are 2/sigma^2 and 2/sigma in
+ * Q16. */
+static void cliff_frame(struct LDPC *ldpc, uint64_t seed, int64_t aq, int64_t bq, unsigned char *data, float *llr)
+{
+    uint64_t s = seed * 0x9E3779B97F4A7C15ULL + 1;
+#define U20() (s ^= s >> 12, s ^= s << 25, s ^= s >> 27, (uint32_t)((s * 2685821657736338717ULL) >> 44))
+    int ndata = ldpc->data_bits_per_frame, ncoded = ldpc->coded_bits_per_frame;
+    int *cw = malloc(sizeof(int) * (size_t)ncoded);
+    for (int i = 0; i < ndata; i++) data[i] = U20() & 1;
+    ldpc_encode_frame(ldpc, cw, data);
+    for (int i = 0; i < ncoded; i++) {
+        int64_t g = -6 * (1 << 20);
+        for (int k = 0; k < 12; k++) g += U20();
+        int64_t v = aq * (cw[i] ? -1 : 1) * (1 << 20) + bq * g; /* Q36 */
+        llr[i] = (float)v * (1.0f / 68719476736.0f);
+    }
+#undef U20
+    free(cw);
+}
+
+/* off: it decodes, late (more than min_iter iterations); on: the same bits,
+ * pcc and iterations.  Under ThreadSanitizer only the decode with the switch
+ * on, checked against the data sent: a decode of these codes costs twenty
+ * times as much there. */
+static void late_frame_is_the_same(const char *code, int ndata, uint64_t seed, int64_t aq, int64_t bq, int min_iter)
+{
+    struct LDPC ldpc;
+    ldpc_codes_setup(&ldpc, (char *)code);
+    set_data_bits_per_frame(&ldpc, ndata);
+    unsigned char *data = malloc((size_t)ndata);
+    float *llr = malloc(sizeof(float) * (size_t)ldpc.coded_bits_per_frame);
+    uint8_t *a = malloc((size_t)ldpc.CodeLength), *b = malloc((size_t)ldpc.CodeLength);
+    cliff_frame(&ldpc, seed, aq, bq, data, llr);
+    int pa = 0, pb = 0, ia = 0, ib = 0;
+    char msg[160];
+#ifndef UNDER_TSAN
+    ldpc.early_stop = 0;
+    ldpc_decode_frame(&ldpc, &pa, &ia, a, llr);
+    snprintf(msg, sizeof(msg), "%s seed %llu off: %d iterations, %d/%d checks", code, (unsigned long long)seed, ia, pa,
+             ldpc.NumberParityBits);
+    TEST_ASSERT_EQUAL_MEMORY_MESSAGE(data, a, (size_t)ndata, msg);
+    TEST_ASSERT_TRUE_MESSAGE(ia > min_iter, msg);
+#endif
+    ldpc.early_stop = 1;
+    ldpc_decode_frame(&ldpc, &pb, &ib, b, llr);
+    snprintf(msg, sizeof(msg), "%s seed %llu: off %d iterations %d checks, on %d iterations %d checks", code,
+             (unsigned long long)seed, ia, pa, ib, pb);
+    TEST_ASSERT_EQUAL_MEMORY_MESSAGE(data, b, (size_t)ndata, msg);
+#ifndef UNDER_TSAN
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ia, ib, msg);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(pa, pb, msg);
+    TEST_ASSERT_EQUAL_MEMORY_MESSAGE(a, b, (size_t)ldpc.CodeLength, msg);
+#endif
+    free(data);
+    free(llr);
+    free(a);
+    free(b);
+}
+
+/* DATAC17's code as DATAC17 uses it (9488 data bits, the rest of the 9720
+ * known), sigma 0.79: off, the count of satisfied checks creeps at about
+ * 60 % until iteration 40 or so, then the decode converges at iteration 53
+ * (gcc on x86-64; the same with x87 arithmetic and with clang fusing
+ * multiply-adds).  The first version of the rule (it applied to this code,
+ * 10 iterations, 80 %) abandoned it at iteration 18 with 3978 of 6480
+ * checks, with each of those. */
+static void test_datac17_cliff_frame_after_a_stall(void)
+{
+    late_frame_is_the_same("H_16200_9720", 9488, 68, 210018, 165914, 40);
+}
+
+/* DATAC1's code (4096 data bits), sigma 0.90: off, the count stalls at about
+ * 91 % for some 20 iterations and the decode converges at iteration 67.  The
+ * rule must keep it: a stall that high is a decode on its way. */
+static void test_datac1_cliff_frame_converging_late(void)
+{
+    late_frame_is_the_same("H_4096_8192_3d", 4096, 1238, 161817, 145636, 50);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -198,5 +286,7 @@ int main(void)
     RUN_TEST(test_switch_reaches_the_instances);
     RUN_TEST(test_noise_stops_early_only_when_on);
     RUN_TEST(test_converging_decode_is_the_same);
+    RUN_TEST(test_datac17_cliff_frame_after_a_stall);
+    RUN_TEST(test_datac1_cliff_frame_converging_late);
     return UNITY_END();
 }
