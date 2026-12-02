@@ -345,9 +345,9 @@ static void test_canceller_matches_the_biquad_steady(void)
 
 /* A carrier that drifts (never stands still enough for a filter that is
  * re-coefficiented) must cost no frame: counts frames, not power. */
-static int drift_frames(int nbursts, double drift_hz_s, bool notch_on, int *lost_first)
+static int drift_frames_mode(int mode, double snr_db, int nbursts, double drift_hz_s, bool notch_on, int *lost_first)
 {
-    struct freedv *tx = freedv_open(FREEDV_MODE_DATAC3), *rx = freedv_open(FREEDV_MODE_DATAC3);
+    struct freedv *tx = freedv_open(mode), *rx = freedv_open(mode);
     TEST_ASSERT_NOT_NULL(tx);
     TEST_ASSERT_NOT_NULL(rx);
     freedv_set_frames_per_burst(tx, 1);
@@ -361,7 +361,7 @@ static int drift_frames(int nbursts, double drift_hz_s, bool notch_on, int *lost
     int16_t *x = calloc((size_t)cap, sizeof(int16_t));
     float *clean = calloc((size_t)cap, sizeof(float));
     unsigned char payload[2048];
-    unsigned char (*sent)[256] = malloc((size_t)nbursts * 256);
+    unsigned char (*sent)[2048] = malloc((size_t)nbursts * 2048); /* DATAC1: 510 bytes */
     int pos = lead, rms_n = 0;
     double rms_acc = 0.0;
     for (int k = 0; k < nbursts; k++) {
@@ -383,8 +383,8 @@ static int drift_frames(int nbursts, double drift_hz_s, bool notch_on, int *lost
         rms_n += n;
         pos += n + gap;
     }
-    /* white noise at 2 dB SNR over 3 kHz, a carrier 10 dB over the burst */
-    double rms = sqrt(rms_acc / rms_n), sigma = rms / sqrt(0.75 * pow(10.0, 0.2));
+    /* white noise at snr_db over 3 kHz, a carrier 10 dB over the burst */
+    double rms = sqrt(rms_acc / rms_n), sigma = rms / sqrt(0.75 * pow(10.0, snr_db / 10.0));
     double amp = sqrt(2.0) * rms * pow(10.0, 10.0 / 20.0), ph = 0.0;
     for (int i = 0; i < cap; i++) {
         ph += 2.0 * M_PI * (1450.3 + drift_hz_s * i / FS) / FS;
@@ -416,6 +416,11 @@ static int drift_frames(int nbursts, double drift_hz_s, bool notch_on, int *lost
     return got;
 }
 
+static int drift_frames(int nbursts, double drift_hz_s, bool notch_on, int *lost_first)
+{
+    return drift_frames_mode(FREEDV_MODE_DATAC3, 2.0, nbursts, drift_hz_s, notch_on, lost_first);
+}
+
 static void test_frames_survive_a_drifting_carrier(void)
 {
 #if defined(__SANITIZE_THREAD__)
@@ -427,6 +432,24 @@ static void test_frames_survive_a_drifting_carrier(void)
     int off = drift_frames(nb, 1.0, false, &dummy);
     int on = drift_frames(nb, 1.0, true, &dummy);
     printf("    DATAC3, 2 dB SNR, carrier +10 dB drifting 1 Hz/s: %d of %d frames with the notch off, %d with it on\n", off, nb, on);
+    TEST_ASSERT_TRUE_MESSAGE(off <= 1, "the carrier does not hurt without the notch: the test proves nothing");
+    TEST_ASSERT_TRUE_MESSAGE(on >= nb - 1, "more than one frame lost to a drifting carrier with the notch on");
+}
+
+/* The review's own case: DATAC1 near its cliff, a carrier 10 dB over the
+ * burst drifting 0.5 Hz/s.  The biquad notch the review measured lost 34 of
+ * 40 frames there, and 39 of 40 with our tools (docs/rx-notch-results/). */
+static void test_datac1_frames_survive_the_reviews_drift(void)
+{
+#if defined(__SANITIZE_THREAD__)
+    const int nb = 2;
+#else
+    const int nb = 6;
+#endif
+    int dummy;
+    int off = drift_frames_mode(FREEDV_MODE_DATAC1, 1.5, nb, 0.5, false, &dummy);
+    int on = drift_frames_mode(FREEDV_MODE_DATAC1, 1.5, nb, 0.5, true, &dummy);
+    printf("    DATAC1, 1.5 dB SNR, carrier +10 dB drifting 0.5 Hz/s: %d of %d frames off, %d on\n", off, nb, on);
     TEST_ASSERT_TRUE_MESSAGE(off <= 1, "the carrier does not hurt without the notch: the test proves nothing");
     TEST_ASSERT_TRUE_MESSAGE(on >= nb - 1, "more than one frame lost to a drifting carrier with the notch on");
 }
@@ -485,6 +508,7 @@ int main(void)
     RUN_TEST(test_own_signals_never_engage);
     RUN_TEST(test_canceller_matches_the_biquad_steady);
     RUN_TEST(test_frames_survive_a_drifting_carrier);
+    RUN_TEST(test_datac1_frames_survive_the_reviews_drift);
     RUN_TEST(test_spurs_outside_the_signals_do_not_engage);
     RUN_TEST(test_a_carrier_under_a_burst_still_engages);
     RUN_TEST(test_into_leaves_the_capture_raw);

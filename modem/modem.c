@@ -3703,10 +3703,13 @@ void *rx_thread(void *g_modem)
                 int16_t *new_n = (int16_t *)realloc(notched_i16, sizeof(int16_t) * (size_t)chunk_samples);
                 if (!new_n)
                 {
-                    HLOGE("modem-rx", "Failed to allocate the notch's output buffer");
-                    break;
+                    /* receive on without the notch rather than stop */
+                    HLOGE("modem-rx", "Failed to allocate the notch's output buffer: notch off");
+                    rx_notch_free(notch);
+                    notch = NULL;
                 }
-                notched_i16 = new_n;
+                else
+                    notched_i16 = new_n;
             }
             capture_cap = chunk_samples;
         }
