@@ -58,7 +58,22 @@
 #define NOTCH_GUARD     3     /* bins each side that belong to the line itself  */
 #define NOTCH_SPAN      8     /* bins each side, beyond the guard, for the mean */
 #define NOTCH_FMIN_HZ 150.0f  /* nothing below or above the passband is touched */
-#define NOTCH_FMAX_HZ 3600.0f
+/* Upper edge of the widest signal Mercury receives: DATAC17W and QAM16C2W
+ * (BW2750's top rungs, modem/freedv/ofdm_mode.c), 44 carriers 62.5 Hz apart
+ * from 125 to 2812.5 Hz, half a spacing more for the outer carrier's edge
+ * (2843.75), and 50 Hz more for the radios' frequency offset.  A line above
+ * this cannot be in anyone's way, and the band edge above it is empty, so a
+ * faint spur there only looked like a line (review of PR #703: one at 3500 Hz,
+ * 94 dB under a carrier, 23 dB over the empty edge, took a notch slot). */
+#define NOTCH_FMAX_HZ 2900.0f
+/* A line must also stand NOTCH_FLOOR_DB over the median power of the bins in
+ * NOTCH_FLOOR_LO..HI (where the signals are): the neighbourhood test has no
+ * absolute level, so a spur 90 dB under a strong carrier passed it wherever
+ * the spectrum around it was empty.  The median, not the mean, so a strong
+ * carrier does not lift the floor. */
+#define NOTCH_FLOOR_DB  6.0f
+#define NOTCH_FLOOR_LO_HZ 400.0f
+#define NOTCH_FLOOR_HI_HZ 2400.0f
 #define NOTCH_RESEED_HZ 2.0   /* oscillator this far from the FFT estimate: reseed */
 #define NOTCH_FLL_P     0.5   /* frequency lock, proportional gain per spectrum   */
 #define NOTCH_FLL_I     0.1   /* and integral gain                                */
@@ -193,6 +208,12 @@ static float neighbourhood(const rx_notch_t *s, int k)
     return cnt ? (float)(acc / cnt) : 0.0f;
 }
 
+static int cmp_float(const void *a, const void *b)
+{
+    float x = *(const float *)a, y = *(const float *)b;
+    return (x > y) - (x < y);
+}
+
 /* The line's frequency from the averaged phase advance of bin k. */
 static double line_freq(const rx_notch_t *s, int k)
 {
@@ -240,6 +261,20 @@ static void spectrum(rx_notch_t *s)
     float hold_ratio = powf(10.0f, NOTCH_HOLD_DB / 10.0f);
     double bin_hz = (double)s->fs / RX_NOTCH_NFFT;
 
+    /* the floor: the median, over the signals' band, of each bin's mean power */
+    float floor_pw;
+    {
+        float tmp[RX_NOTCH_NBINS];
+        int lo = (int)(NOTCH_FLOOR_LO_HZ / bin_hz), hi = (int)(NOTCH_FLOOR_HI_HZ / bin_hz), cnt = 0;
+        for (int k = lo; k <= hi && k < RX_NOTCH_NBINS; k++) {
+            float acc = 0.0f;
+            for (int h = 0; h < RX_NOTCH_HIST; h++) acc += s->hist[h][k];
+            tmp[cnt++] = acc / RX_NOTCH_HIST;
+        }
+        qsort(tmp, (size_t)cnt, sizeof(float), cmp_float);
+        floor_pw = cnt ? tmp[cnt / 2] * powf(10.0f, NOTCH_FLOOR_DB / 10.0f) : 0.0f;
+    }
+
     /* the notches already engaged: is the line still there, and where */
     for (int i = 0; i < RX_NOTCH_MAX; i++) {
         rx_notch_filter_t *f = &s->n[i];
@@ -278,7 +313,7 @@ static void spectrum(rx_notch_t *s)
         float m = min_hold(s, k);
         if (m <= min_hold(s, k - 1) || m < min_hold(s, k + 1)) continue;
         float nb = neighbourhood(s, k);
-        if (!(m > on_ratio * nb) || nb <= 0.0f) continue;
+        if (!(m > on_ratio * nb) || nb <= 0.0f || m < floor_pw) continue;
         double f_hz = line_freq(s, k);
         if (fabs(f_hz - k * bin_hz) > bin_hz) continue; /* the phase and the peak disagree */
         bool have = false;

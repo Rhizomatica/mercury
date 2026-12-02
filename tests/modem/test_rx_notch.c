@@ -14,6 +14,8 @@
  *    left the carrier 10 dB down under the burst and lost most of them);
  *  - the canceller is as deep and as wide as the second-order notch it
  *    replaced, steady;
+ *  - a faint spur outside the widest mode's band, or far under the in-band
+ *    level, does not take a notch; a carrier 10 dB under an OFDM burst does;
  *  - Mercury's own signals never engage it: back-to-back OFDM bursts of the
  *    control mode and of payload rungs, and tones that hop every 100-500 ms
  *    (what the MFSK floor and its patterns look like to this detector).
@@ -402,6 +404,49 @@ static void test_frames_survive_a_drifting_carrier(void)
     TEST_ASSERT_TRUE_MESSAGE(on >= nb - 1, "more than one frame lost to a drifting carrier with the notch on");
 }
 
+/* Lines that do not belong to any signal. */
+static void test_spurs_outside_the_signals_do_not_engage(void)
+{
+    enum { CAP = 20 * FS };
+    static int16_t x[CAP], ref[CAP];
+    /* 3500 Hz, faint: under the in-band floor (PR #703 review); 2860 Hz, fainter
+     * still, inside NOTCH_FMAX_HZ: the floor alone; 3500 Hz, strong: above the
+     * widest mode's upper edge (DATAC17W, 2812.5 Hz + margin), so no signal
+     * can be in its way */
+    double spur_hz[] = { 3500.0, 2860.0, 3500.0 };
+    double spur_amp[] = { 40.0, 10.0, 4000.0 };
+    for (int s = 0; s < 3; s++) {
+        /* back-to-back DATAC1 bursts (the widest OFDM mode of the rungs the test file
+         * builds quickly), almost no noise, so the band edges are empty */
+        int n = fill_bursts(FREEDV_MODE_DATAC1, x, CAP, 12000.0);
+        for (int i = 0; i < n; i++) x[i] = clip16(x[i] + spur_amp[s] * cos(2.0 * M_PI * spur_hz[s] * i / FS));
+        memcpy(ref, x, sizeof(int16_t) * (size_t)n);
+        rx_notch_init(&g, true, FS);
+        run(x, n);
+        char msg[100];
+        snprintf(msg, sizeof(msg), "a %.0f Hz spur of amplitude %.0f took a notch", spur_hz[s], spur_amp[s]);
+        TEST_ASSERT_EQUAL_UINT64_MESSAGE(0, g.engaged, msg);
+        TEST_ASSERT_EQUAL_MEMORY_MESSAGE(ref, x, sizeof(int16_t) * (size_t)n, msg);
+    }
+}
+
+/* ...while a carrier 10 dB under an OFDM burst, in its band, still does. */
+static void test_a_carrier_under_a_burst_still_engages(void)
+{
+    enum { CAP = 20 * FS };
+    static int16_t x[CAP];
+    int n = fill_bursts(FREEDV_MODE_DATAC1, x, CAP, 12000.0);
+    double acc = 0.0;
+    for (int i = 0; i < n; i++) acc += (double)x[i] * x[i];
+    double rms = sqrt(acc / n), amp = sqrt(2.0) * rms * pow(10.0, -10.0 / 20.0);
+    for (int i = 0; i < n; i++) x[i] = clip16(x[i] + amp * cos(2.0 * M_PI * 1500.7 * i / FS));
+    rx_notch_init(&g, true, FS);
+    run(x, n);
+    float fr[RX_NOTCH_MAX];
+    TEST_ASSERT_EQUAL_INT(1, rx_notch_active(&g, fr, RX_NOTCH_MAX));
+    TEST_ASSERT_TRUE(fabs(fr[0] - 1500.7) < 0.3);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -413,5 +458,7 @@ int main(void)
     RUN_TEST(test_own_signals_never_engage);
     RUN_TEST(test_canceller_matches_the_biquad_steady);
     RUN_TEST(test_frames_survive_a_drifting_carrier);
+    RUN_TEST(test_spurs_outside_the_signals_do_not_engage);
+    RUN_TEST(test_a_carrier_under_a_burst_still_engages);
     return UNITY_END();
 }
