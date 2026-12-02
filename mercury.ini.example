@@ -188,12 +188,16 @@ pulse_keepalive = false
 ; heterodyne, a birdie, someone tuning up on the frequency) takes OFDM frames
 ; with it well below the signal's level, and above about that level no frame
 ; is acquired at all.  With this on, any line that stays on one frequency for
-; a second is measured to a fraction of a hertz and removed with a 6 Hz
-; notch, up to four at a time, each released two seconds after it is gone.
+; a second (150-2900 Hz) is measured to a fraction of a hertz and cancelled
+; with a 6 Hz-wide canceller that follows a drifting carrier without a
+; transient, up to four at a time, each released two seconds after it is gone.
 ; With no carrier the audio passes unchanged.  Receiver only, for every mode.
 ; It also removes a peer's ATU tuning carrier (TUNE), which nothing decodes.
-; Bench-measured only: docs/RX-NOTCH-FINDINGS.md.  MERCURY_NOTCH in the
-; environment overrides it (1 = on).
+; Measured with the stock modem tools (freedv_data_raw_tx/ch/_rx), DATAC17 and
+; DATAC1 at 0.9 to 5.4 dB SNR, 40 frames a cell, carrier 0 and +10 dB re the
+; burst: without it 0 of 40 frames; with it 33 to 39 of 40, steady or drifting
+; up to 1 Hz/s.  One seed, not on the air: docs/RX-NOTCH-FINDINGS.md.
+; MERCURY_NOTCH in the environment overrides it (1 = on).
 rx_notch = false
 
 [arq]
