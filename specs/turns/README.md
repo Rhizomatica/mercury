@@ -6,19 +6,35 @@ that the two stations never transmit together, under any loss.
     java -cp /opt/TLA+Toolbox/tla2tools.jar tlc2.TLC -workers 6 \
         -metadir /tmp/tlc-turns -config CarouselTurns.cfg CarouselTurns.tla
 
-- `CarouselTurns.cfg`: OFDM-like timing.  No error, 18.5 M distinct states.
+- `CarouselTurns.cfg`: OFDM-like timing.  No error, 26 539 760 distinct
+  states (18.5 M before #670's variables).
 - `CarouselTurns_mfsk.cfg`: a slow decode and long answers.  No error,
-  27.1 M distinct states.
+  107 938 386 distinct states (27.1 M before #670, 38 087 905 at ef89da10).
 - `CarouselTurns_mfsk500.cfg`: the BW500 floor's 26.2 s frame, 6 units of
   4.5 s, with the same slow decode and spacing.  No error, 107.0 M distinct
-  states (2 h 06 min, 6 workers).
+  states before #670 (2 h 06 min, 6 workers), 150 691 757 at ef89da10; on
+  the current model, still running past 10 h.
 - `Mut_*.cfg`: one rule broken each (`nogrid`, `late`, `long`, `blind`,
   `reuse`).  Each must report `Invariant NoOverlap is violated`.
 
 **Counts on the current model (#670, 2026-12-02).**  The model has #679's
 `mHead` and `lg`, #670's `hr`, `mW` and `mHc`, and #695's `mQ`, and every
-count grows; the counts given with each config below are from before,
-unless said otherwise.  The large configs do not exhaust at their own `H`
+count grows.  The counts below are on the current model, where they say
+so.  Rafael's at their own horizons, on 15a28946 merged with mercuryv2
+before #695 (the current model with `QUIET = FALSE`; 5 workers, `-Xmx10g`),
+all no error, 0 states left:
+
+| config | distinct states | time |
+|---|---:|---|
+| `CarouselTurns_one.cfg` | 124 460 638 | 2 h 06 min |
+| `CarouselTurns_mfsk.cfg` | 107 938 386 | 2 h 04 min |
+| `CarouselTurns.cfg` | 26 539 760 | 34 min |
+| `CarouselTurns_linger.cfg` | 9 467 267 | 10 min |
+| `CarouselTurns_watch.cfg` | 6 217 066 | 31 min |
+| `CarouselTurns_watchmiss.cfg` | 6 217 066 | 32 min |
+| `CarouselTurns_linger_mfsk.cfg` | 5 722 596 | 11 min |
+
+`_mfsk500` is still running (past 10 h).  The large configs do not exhaust at their own `H`
 on an 8-core 15 GB machine, so they were run at `H = 14` (copies of their
 `.cfg`s with only the horizon changed).  These are Nate's counts at
 15a28946 (32 cores, 24 workers); the rebase onto #695 gives the same
@@ -39,10 +55,7 @@ counts with `QUIET = FALSE`:
 `_close`, `_watch` and `_watchmiss` are one graph at `H = 14`: `_close` and
 `_watch` differ only in their horizon, and `_watchmiss` has `_watch`'s graph
 (below).  `_linger_close` does not exhaust at `H = 14` either: stopped with
-1.57 M states still queued, and growing.  At their own horizons on the
-model before the rebase (ef89da10, without `lg`), Rafael's counts:
-`CarouselTurns` 26 539 760, `_mfsk` 38 087 905, `_one` 124 460 638,
-`_mfsk500` 150 691 757.
+1.57 M states still queued, and growing.
 
 Give each TLC run its own `-metadir`: runs sharing a `states/` directory
 delete each other's state.
@@ -62,7 +75,7 @@ passed, and the slots of a few lost asks stacked.  In the sim a try took
 peer, and the watchdog ended it (#407).
 
 - `CarouselTurns_one.cfg`: one-frame polls, otherwise the base timing.  No
-  error, 70.6 M distinct states (1 h 25 min, 3 workers).
+  error, 124 460 638 distinct states (70.6 M before #670's variables).
 - `Mut_onecont.cfg`: S continues after a one-frame poll, for which M keeps
   no continuation slots.  Violates `NoOverlap`: S keys in slot 1 while M is
   on the air.
@@ -159,8 +172,8 @@ ideal).
 `"any"` for any.
 
 - `CarouselTurns_watchmiss.cfg`: `CarouselTurns_watch.cfg` with `CSMISS =
-  "after"`.  No error, 5.74 M distinct states, the same graph as
-  `CarouselTurns_watch.cfg` (21 min, 8 workers): with the rule, `MWatch`
+  "after"`.  No error, 6 217 066 distinct states, the same graph as
+  `CarouselTurns_watch.cfg` (5.74 M at ef89da10, without `lg`): with the rule, `MWatch`
   never frees those slots, so a missed carrier there changes nothing M
   does.
 - `Mut_freeafter.cfg`: the same with the rule before #670 (`MWatch` frees
@@ -174,8 +187,8 @@ ideal).
 
 - `CarouselTurns_watch.cfg`: the slot-closing rules with `MWatch`, at
   `H = 16` (the full `H = 24` does not exhaust, as for
-  `CarouselTurns_close.cfg`).  No error, 5.74 M distinct states
-  with #670's `hr`/`ar` (2.15 M before; 18 min, 8 workers).
+  `CarouselTurns_close.cfg`).  No error, 6 217 066 distinct states
+  with #670's variables (2.15 M before; 5.74 M at ef89da10, without `lg`).
 - `Mut_csmiss.cfg`: M's carrier sense misses S's round in the response
   slot, whatever came before it.  Violates `NoOverlap`: M frees the slots,
   then keys over S's continuation.  Since #670 that is a residual risk only
@@ -325,8 +338,8 @@ the second.
   (71 min, 6 workers).
 - `CarouselTurns_linger_mfsk.cfg`: MFSK-like timing, a 13.5 s DISCONNECT
   (`LD = 3`) against floor keydowns of 1, 3 and 6 units, `H = 32`.
-  No error, 4 978 973 distinct states, depth 58 (13 min,
-  6 workers).
+  No error, 5 722 596 distinct states with #670's variables (4 978 973
+  before).
 - `Mut_lingerdecode.cfg`: the first rule, any frame answered a guard after
   its decode, whether it fits or not.  Violates `NoOverlap` in 8 states: M
   keys a two-frame keydown, S decodes its head and keys over the rest.
