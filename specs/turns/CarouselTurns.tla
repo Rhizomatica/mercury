@@ -220,7 +220,7 @@ TakePattern == mDone' = mDone \cup {[e |-> Latest.e, i |-> 0]} \cup Older(Latest
 
 Init ==
     /\ t = 0 /\ mOn = FALSE /\ mEnd = 0 /\ mR = 0 /\ mDc = FALSE /\ mQ = FALSE /\ mOne = FALSE /\ mHead = -1 /\ mLog = {}
-    /\ inflight = {} /\ sOn = FALSE /\ sEnd = 0 /\ anchor = NoAnchor
+    /\ inflight = {} /\ sOn = FALSE /\ sEnd = 0 /\ sBeg = -1 /\ anchor = NoAnchor
     /\ sSlot = [e |-> 0, i |-> -1, dc |-> FALSE] /\ sKind = "round" /\ pPend = -1 /\ mDone = {} /\ lg = FALSE
     /\ hr = FALSE /\ mW = {} /\ mHc = {}
 
