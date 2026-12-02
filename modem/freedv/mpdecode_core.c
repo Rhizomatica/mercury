@@ -398,6 +398,10 @@ void init_c_v_nodes(struct c_node *c_nodes, int shift, int NumberParityBits,
  * anyway. */
 #define STALL_CODE "H_4096_8192_3d"
 
+int ldpc_early_stop_applies(const char *code_name) {
+  return code_name != NULL && strcmp(code_name, STALL_CODE) == 0;
+}
+
 static int SumProductStall(int *parityCheckCount, char DecodedBits[],
                            struct c_node c_nodes[], struct v_node v_nodes[],
                            int CodeLength, int NumberParityBits, int max_iter,
@@ -582,8 +586,9 @@ int run_ldpc_decoder(struct LDPC *ldpc, uint8_t out_char[], float input[],
   for (i = 0; i < CodeLength; i++) DecodedBits[i] = 0;
 
   /* Call function to do the actual decoding.  The rule applies to
-   * STALL_CODE only, whatever the instance asked for. */
-  int early_stop = ldpc->early_stop && strcmp(ldpc->name, STALL_CODE) == 0;
+   * STALL_CODE only, whatever the instance asked for (early_stop_code, set
+   * once in ldpc_codes_setup()). */
+  int early_stop = ldpc->early_stop && ldpc->early_stop_code;
   int iter = SumProductStall(parityCheckCount, DecodedBits, c_nodes, v_nodes,
                              CodeLength, NumberParityBits, max_iter,
                              r_scale_factor, q_scale_factor, data_int,

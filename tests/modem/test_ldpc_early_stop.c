@@ -83,6 +83,13 @@ static void test_off_by_default(void)
     struct LDPC ldpc;
     ldpc_codes_setup(&ldpc, (char *)CODES[0]);
     TEST_ASSERT_EQUAL_INT(0, ldpc.early_stop);
+    /* the rule is resolved to its one code once, at setup */
+    for (int i = 0; i < ldpc_codes_num(); i++) {
+        struct LDPC c;
+        ldpc_codes_setup(&c, ldpc_codes[i].name);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(strcmp(ldpc_codes[i].name, "H_4096_8192_3d") == 0, c.early_stop_code,
+                                      ldpc_codes[i].name);
+    }
     struct freedv *f = freedv_open(FREEDV_MODE_DATAC1);
     TEST_ASSERT_NOT_NULL(f);
     TEST_ASSERT_EQUAL_INT(0, freedv_get_ldpc_early_stop(f));
