@@ -1,4 +1,7 @@
-/* nt_tool carrier IN OUT dB_re_burst f0_hz drift_hz_per_s   (adds a carrier; level re the burst's RMS over its active samples)
+/* Bench tool for docs/RX-NOTCH-FINDINGS.md, not built by any Makefile:
+ *   gcc -O2 -Imodem -o nt_tool docs/rx-notch-results/nt_tool.c modem/rx_notch.c -lm
+ *
+ * nt_tool carrier IN OUT dB_re_burst f0_hz drift_hz_per_s   (adds a carrier; level re the burst's RMS over its active samples)
  * nt_tool notch IN OUT on|off                                (runs rx_notch_process over the file in 160-sample chunks) */
 #include <math.h>
 #include <stdio.h>

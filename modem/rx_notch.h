@@ -13,6 +13,13 @@
  * the channel is notched like any other carrier, and a notch is released 2 s
  * after its line has gone.
  *
+ * Two limits worth knowing.  A line is engaged only after a full second of
+ * history (RX_NOTCH_HIST spectra), so a carrier that appears in the middle of
+ * a session costs about one second of audio, usually the frame on the air
+ * then.  And at most RX_NOTCH_MAX (4) lines are cancelled: a new line takes
+ * the first free slot, found lowest frequency first, and a fifth line gets
+ * none even if it is stronger than one of the four.
+ *
  * Only the decoders get the notched audio.  The channel-busy detector and
  * the waterfall must keep seeing carriers (a steady carrier is someone on the
  * channel), so the caller keeps the captured audio as it was and passes the

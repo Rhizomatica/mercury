@@ -16,9 +16,10 @@
  *    below that level a carrier does no harm (DATAC1 at +5 dB lost no frame
  *    to a carrier 9 dB under the signal; docs/RX-NOTCH-FINDINGS.md);
  *  - its frequency: the bin's phase advances by 2 pi f H / fs from one
- *    spectrum to the next.  The advance, averaged as a vector over the
- *    second, gives f to a small fraction of a hertz; the bin number resolves
- *    the fs/H ambiguity.
+ *    spectrum to the next.  The advance, averaged as a vector over about
+ *    half a second (a leaky average of RX_NOTCH_HIST / 2 = 8 hops), gives f
+ *    to a small fraction of a hertz; the bin number resolves the ambiguity
+ *    of fs / RX_NOTCH_HOP (15.625 Hz).
  *
  * Removal: a canceller, not a filter with coefficients.  Per line an
  * oscillator at the line's frequency demodulates the input; a one-pole average
@@ -243,7 +244,7 @@ static void spectrum(rx_notch_t *s)
         float ph = (float)atan2((double)im[k], (double)re[k]);
         if (s->hcount > 0) {
             float d = ph - s->ph[k];
-            /* a leaky vector average over about a second */
+            /* a leaky vector average over about half a second (8 hops) */
             s->dph_re[k] += ((float)cos((double)d) - s->dph_re[k]) / (RX_NOTCH_HIST / 2);
             s->dph_im[k] += ((float)sin((double)d) - s->dph_im[k]) / (RX_NOTCH_HIST / 2);
         }

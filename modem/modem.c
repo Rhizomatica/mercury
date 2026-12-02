@@ -3707,6 +3707,8 @@ void *rx_thread(void *g_modem)
                     HLOGE("modem-rx", "Failed to allocate the notch's output buffer: notch off");
                     rx_notch_free(notch);
                     notch = NULL;
+                    free(notched_i16);
+                    notched_i16 = NULL;
                 }
                 else
                     notched_i16 = new_n;
