@@ -302,9 +302,16 @@ static void spectrum(rx_notch_t *s)
                 line_set_freq(f, fn, s->fs);
                 f->rate = 0.0;
             }
-        } else if (++f->miss >= NOTCH_RELEASE) {
-            f->active = false;
-            s->released++;
+        } else {
+            /* keep the reference one hop old even while the line is not
+             * seen, so the next turn measured is over one hop, not several
+             * divided by one (review of upstream PR 703) */
+            f->p_re = f->a_re;
+            f->p_im = f->a_im;
+            if (++f->miss >= NOTCH_RELEASE) {
+                f->active = false;
+                s->released++;
+            }
         }
     }
 
