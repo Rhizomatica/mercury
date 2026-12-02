@@ -244,21 +244,6 @@ typedef struct
      * arq_update_link_metrics() under g_sess_lock, read by the FSM; used to
      * avoid keying into the peer's frame. */
     uint64_t last_rx_sync_ms;
-    /* A decoder dropped the sync it held: the burst it was on ended, or the
-     * decoder gave up on it.  Written on the 1->0 edge of the modem's sync
-     * reports (arq_update_link_metrics()) under g_sess_lock.  With
-     * last_rx_sync_ms it separates "the round I heard ended" from "the lock
-     * I held is stale": the stale-sync rule keyed #662's DISCONNECT into
-     * the caller's next round, unacquired at the floor. */
-    uint64_t last_rx_unsync_ms;
-    bool     rx_in_sync;             /* the modem's last sync report        */
-    /* When the ABORT's held DISCONNECT gives up: past this, the channel
-     * never provably cleared, the caller is not told and the session ends.
-     * Sized from the bound itself -- our keydown's own cap (30 s) plus one
-     * keydown of the peer's plus the guard, from the key-by time -- not a
-     * fixed count of defers, which ran out 0.6 s before the bound would
-     * have cleared (#662 review, case 14: bound +62.0 s, budget +61.8 s). */
-    uint64_t abort_give_up_ms;
     /* A decoder caught a frame's preamble: the frame is on the air until
      * this, whatever its sync does meanwhile (arq_note_rx_preamble). */
     uint64_t rx_frame_busy_until_ms;

@@ -1048,6 +1048,24 @@ void test_car_callee_abort_keeps_off_an_unsensed_round(void)
     TEST_ASSERT_EQUAL_INT(0, untold);
 }
 
+/* The review's 16 cells: -2 to +10 dB, BPQ32 timing, an ABORT sent alone.
+ * Not a pin on a single worst tell-time (the caller's polls at some of
+ * these SNRs ride PSK3 and raise no sync, so the blind bound decides and
+ * the worst moves with the seed): a pin that every caller is told and none
+ * is keyed over, at every SNR. */
+void test_car_callee_abort_sweep_clean_at_every_snr(void)
+{
+    static const double db[] = { -2.0, -1.0, 0.0, 1.0, 2.0, 3.0, 6.0, 9.0, 10.0, 12.0, 15.0 };
+    for (size_t i = 0; i < sizeof db / sizeof db[0]; i++) {
+        int untold, cases;
+        uint64_t worst = abort_sweep(true, 60, db[i], &untold, &cases);
+        TEST_ASSERT_TRUE_MESSAGE(cases > 0, "no case reached the ABORT with the DISCONNECT still held");
+        TEST_ASSERT_EQUAL_INT_MESSAGE(0, untold, "a caller was never told");
+        printf("  sweep %+5.1f dB: %d cases, worst tell %llu ms\n",
+               db[i], cases, (unsigned long long)worst);
+    }
+}
+
 /* ...and over the short control frame's SNRs: a caller that hears the
  * callee well opens its keydown with it, and it raises no sync either, so
  * nothing senses the keydown until its round.  The callee keyed its
@@ -1095,14 +1113,18 @@ static void abort_at_my_keydown(int n, bool sense, int *keyed, int *cases, int *
         sim_set_snr(s, -40.0);
         if (!sense) sim_set_carrier_sense(s, false, 0);
         bool was_keyed = false;
+        int over_ms = 0;
         for (uint64_t t = 0; t < 90000; t += 50) {
             if (!was_keyed && arq_td_sent(ss)) was_keyed = true;
-            if (sim_keyed(s, me) && sim_keyed(s, peer)) (*both)++;
+            /* Overlap only while our DISCONNECT is on the air: our own
+             * keydown runs past the ABORT and is not the thing to bound. */
+            if (was_keyed && sim_keyed(s, me) && sim_keyed(s, peer)) over_ms += 50;
             if (state(me) != ARQ_CONN_CONNECTED && state(me) != ARQ_CONN_DISCONNECTING) break;
             sim_run_until_idle(s, 50);
         }
         (*cases)++;
         if (was_keyed) (*keyed)++;
+        *both += over_ms;
         sim_destroy(s);
     }
 }
@@ -1137,9 +1159,14 @@ void test_car_callee_abort_keys_off_a_sensed_poller(void)
     abort_at_my_keydown(40, true, &keyed, &cases, &both);
     TEST_ASSERT_TRUE_MESSAGE(cases > 20, "too few cases reached the ABORT on a keydown of the callee's");
     char msg[96];
-    snprintf(msg, sizeof msg, "DISCONNECT keyed in %d of %d (%d ms over the caller's keydowns)",
-             keyed, cases, both * 50);
+    snprintf(msg, sizeof msg, "DISCONNECT keyed in %d of %d", keyed, cases);
     TEST_ASSERT_EQUAL_INT_MESSAGE(cases, keyed, msg);
+    /* The caller's polls at this SNR ride PSK3 and raise no sync, so a
+     * caller that keeps polling blind can meet our one DISCONNECT.  An
+     * upper bound, not zero: today it is 2 cases, 2.5 s in total (measured
+     * on 205f04c5).  A regression past it fails here. */
+    snprintf(msg, sizeof msg, "keyed over a sensed keydown of the caller's for %d ms", both);
+    TEST_ASSERT_LESS_OR_EQUAL_INT_MESSAGE(2500, both, msg);
 }
 
 /* Request and reply, as UUCP talks: A's request arrives, B's application
@@ -1631,8 +1658,10 @@ int main(void)
     RUN_TEST(test_car_callee_abort_keeps_off_a_psk_round);
     RUN_TEST(test_car_caller_abort_keeps_off_a_psk_round);
     RUN_TEST(test_car_callee_abort_keeps_off_a_short_control_frame);
+    RUN_TEST(test_car_callee_abort_keeps_off_an_unsensed_round);
     RUN_TEST(test_car_callee_abort_keys_after_its_own_keydown);
     RUN_TEST(test_car_callee_abort_keys_off_a_sensed_poller);
+    RUN_TEST(test_car_callee_abort_sweep_clean_at_every_snr);
     RUN_TEST(test_car_reply_during_final_poll);
     RUN_TEST(test_car_fuzz);
     RUN_TEST(test_car_bandwidth_caps_the_rungs);

@@ -486,10 +486,12 @@ DISCONNECT is never keyed over a station Mercury hears on the air, as it is
 not retried and the peer could not hear it: the caller's keeps to the
 callee's slots, and the callee's out-of-turn one waits for a channel that
 is provably clear -- the slots its keydown asked for past, and one whole
-keydown of the peer's gone by since the last activity, its own keydown's
-end or the unsync of a round it heard (a lock gone stale is not witness:
-at 0 dB the peer keys again on its own timer, unsensed, and a DISCONNECT
-keyed 3.55 s into that round is lost for good, #662).  At the floor the
+keydown of the peer's gone by since its own keydown's end (a lock gone
+stale is not witness: at 0 dB the peer keys again on its own timer,
+unsensed, and a DISCONNECT keyed 3.55 s into that round is lost for good,
+#662).  Held, it gives up after two of the peer's keydowns -- the bound
+can clear while a keydown of the caller's straddles it, and the hold waits
+that one out too.  At the floor the
 wait is the price of the proof: near it the peer is told up to ~33 s after
 the `ABORT` instead of ~28, every time, rather than mostly and lost
 occasionally.  A keydown of Mercury's
