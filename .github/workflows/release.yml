@@ -180,10 +180,11 @@ jobs:
       # every login then failed with an empty form (the 1.9.18 release run).
       # SimplySign 2.9.14, jsign 7.5.  Move it only together with a
       # recalibration of the clicks.
-      # Our own build (.github/docker/certum-signer, signer-image.yml):
+      # Our own build (.github/docker/certum-signer, signer-image.yml run
+      # 47118229252, tag simplysign-2.9.14):
       # reactiveui deleted ghcr.io/reactiveui/certum-signer, and the digest we
       # pinned there stopped resolving ("manifest unknown", 1.9.27 run).
-      image: ghcr.io/rhizomatica/mercury/certum-signer:simplysign-2.9.14
+      image: ghcr.io/rhizomatica/mercury/certum-signer@sha256:3b77341e902675136ff9553520e4e246474377ed233249074b67af6af566e475
     timeout-minutes: 15
     steps:
       # Full checkout, not sparse: building the installer needs installer.iss,

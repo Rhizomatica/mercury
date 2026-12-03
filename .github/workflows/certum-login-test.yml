@@ -20,7 +20,7 @@ jobs:
     runs-on: ubuntu-latest
     container:
       # The image release.yml signs with.
-      image: ghcr.io/rhizomatica/mercury/certum-signer:simplysign-2.9.14
+      image: ghcr.io/rhizomatica/mercury/certum-signer@sha256:3b77341e902675136ff9553520e4e246474377ed233249074b67af6af566e475
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
