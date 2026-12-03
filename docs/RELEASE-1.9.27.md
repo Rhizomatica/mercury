@@ -136,6 +136,11 @@ station decodes a 1.9.27 broadcast, and the other way round.
     late for the round.
   - The 16-QAM modes stop the decoder at 50 iterations.
   - The SNR maps are refitted.
+  - A short message (90 bytes or less) is asked for on the rung that
+    already delivers, not on a higher rung probed within half the margin
+    of its threshold (#667). On the bench, short UUCP replies asked for on
+    QAM16C2 at 12 dB were lost in 6 sessions of 16, 30-40 s each time. A
+    peer that says it has more to send still gets the probe.
 - **TCP ports**: a web page is turned away by how its connection starts
   (`GET`, `POST`, a TLS handshake), on the control port and the broadcast
   port alike (#683). A long URL used to run its body as TNC commands, and a
@@ -155,9 +160,11 @@ disconnect reason and the byte counts in each journal:
 | Bench, 2 kB and 8 kB both ways, 3 rounds | 1548 s | 1210 s (0.78) | 24/24 |
 
 The build measured was trunk plus #670 (be3dd6b0). The release adds #702
-and #703, which are off by default, and #410. On the bench, trunk with and
-without #410 (encryption off) tied: 1162 s against 1170 s, 12 transfers
-each, all intact.
+and #703, which are off by default, #410 and #667. On the bench, trunk with
+and without #410 (encryption off) tied: 1162 s against 1170 s, 12 transfers
+each, all intact. In the simulator, #667 took 0.999 of trunk's time over 17
+channels and 5 kinds of traffic, with no session lost that trunk
+completed.
 
 CPU on a Raspberry Pi 4, with the daemon listening and uucpd attached: 1.9.26
 used 30.4 % of a core, trunk before #410 28.4 %, and with #410 28.6 %
