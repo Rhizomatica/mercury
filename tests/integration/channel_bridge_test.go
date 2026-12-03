@@ -425,6 +425,14 @@ func runChannelDirOnce(ctx context.Context, chBin, txPath, rxPath string, params
 	inArg, outArg := "-", "-"
 	chCmd := exec.CommandContext(ctx, chBin, inArg, outArg)
 	chCmd.Args = append(chCmd.Args, params.args()...)
+	// MERCURY_CH_SSBFILT=0|1: the engine's SSB passband filter (300-2700 Hz,
+	// a 2400 Hz LPF centred 1500) models a standard-passband radio.  The W
+	// rungs occupy 125-2812.5 Hz and are designed for wide-TX radios
+	// (FT-710 class, 50-3050) -- this knob is the BW2750 divergence check's
+	// other arm.  Bench-only.
+	if v := os.Getenv("MERCURY_CH_SSBFILT"); v != "" {
+		chCmd.Args = append(chCmd.Args, "--ssbfilt", v)
+	}
 	chCmd.Dir = filepath.Dir(chBin) // so --fading_dir 'unittest' resolves
 	// Keep the child's stderr: its banner (the fading seed, which is how an
 	// unpinned run is replayed), its path report and exit summary, and the
