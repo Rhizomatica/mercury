@@ -1011,7 +1011,11 @@ silence row of the rules table); they are listed here too.
 ## 23. Mercury 2.0 (mercuryv2)
 
 Since 1.9.25.  Up to #673 (1.9.26) no connect, poll or data frame changed: 1.9.25 and
-1.9.26 connect both ways (Go harness, each as station A and B).  The teardown and
+1.9.26 connect both ways (Go harness, each as station A and B).  1.9.27 is connect
+minor 3 (#628: PSK3 at rung 2, and #629's short control frame), so it refuses
+1.9.26 and older both ways and logs both minors (#693, #696).  With `[crypto] mode =
+off` (#410, the default) it sends what a build without encryption sends, on the air
+and to the host.  The teardown and
 connect changes of the same release are in the TLA+ READMEs: #648 and #665 in
 `specs/teardown`, #657 in `specs/notices`, #658 in `specs/connect`.  #646 (the
 watchdog cuts the keydown) and #673 (a stale ACCEPT's DISCONNECT waits one reply
