@@ -14,6 +14,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #ifndef USE_ORIGINAL_PHI0
 #include "phi0.h"
 #endif
@@ -362,10 +363,66 @@ void init_c_v_nodes(struct c_node *c_nodes, int shift, int NumberParityBits,
 ///////////////////////////////////////
 /* function for doing the MP decoding */
 // Returns the iteration count
+/* Early termination (Mercury, docs/LDPC-EARLY-STOP-FINDINGS.md).  A decode
+ * that will not converge stalls around a level set by the noise and stays
+ * there to max_iter, which is where the time of a failed frame goes (the full
+ * iteration limit against a handful for a frame that decodes).  With
+ * early_stop on, a decode of STALL_CODE is abandoned once STALL_MIN_ITERS
+ * iterations have run, its best count of satisfied parity checks has not
+ * improved for STALL_ITERS iterations, and that best is below STALL_FRAC of
+ * the checks.
+ *
+ * STALL_FRAC is what decides whether frames are lost.  Measured with
+ * freedv_data_raw_tx, ch (AWGN) and freedv_data_raw_rx, 100 test frames a
+ * file, each file decoded off and on, with and without --harq (the method of
+ * the #702 review), at DATAC1's cliff (0.4-1.4 dB, 39 files): a decode that
+ * ends up converging can sit at 75-80 % of the checks for more than ten
+ * iterations, and 0.80 lost 13 of 2715 frames without HARQ and 5 of 3133
+ * with it.  0.70 lost none; of the decodes that delivered without HARQ none
+ * stayed under 70 % for more than 5 iterations.  Where every frame fails
+ * (0 dB) the receiver took 5.2 s of CPU per 100 frames with 0.70, 4.5 s with
+ * 0.80, 13.7 s off.
+ *
+ * The values are constants on purpose: they are part of the rule that was
+ * measured, and the decoder runs on several receive threads. */
+#define STALL_MIN_ITERS 15
+#define STALL_ITERS 10
+#define STALL_FRAC 0.70f
+/* Only DATAC1's code.  At the cliffs of DATAC17 and QAM16C2 (H_16200_9720,
+ * also used by DATAC17W and QAM16C2W) a decode that converges can sit near
+ * 60 % of the checks for 40 iterations and converge after iteration 90:
+ * every window tried (10 to 40 iterations, 60 to 80 %) lost frames there, and
+ * a window long enough to keep them saves little.  On the short codes the
+ * count is too noisy (with the rule on, DATAC3 lost 11 frames of 127 at
+ * -4 dB and DATAC15 11 of 93 at -11 dB), and their decodes are the cheap ones
+ * anyway. */
+#define STALL_CODE "H_4096_8192_3d"
+
+int ldpc_early_stop_applies(const char *code_name) {
+  return code_name != NULL && strcmp(code_name, STALL_CODE) == 0;
+}
+
+static int SumProductStall(int *parityCheckCount, char DecodedBits[],
+                           struct c_node c_nodes[], struct v_node v_nodes[],
+                           int CodeLength, int NumberParityBits, int max_iter,
+                           float r_scale_factor, float q_scale_factor,
+                           int data[], int early_stop);
+
 int SumProduct(int *parityCheckCount, char DecodedBits[],
                struct c_node c_nodes[], struct v_node v_nodes[], int CodeLength,
                int NumberParityBits, int max_iter, float r_scale_factor,
                float q_scale_factor, int data[]) {
+  return SumProductStall(parityCheckCount, DecodedBits, c_nodes, v_nodes,
+                         CodeLength, NumberParityBits, max_iter,
+                         r_scale_factor, q_scale_factor, data, 0);
+}
+
+static int SumProductStall(int *parityCheckCount, char DecodedBits[],
+                           struct c_node c_nodes[], struct v_node v_nodes[],
+                           int CodeLength, int NumberParityBits, int max_iter,
+                           float r_scale_factor, float q_scale_factor,
+                           int data[], int early_stop) {
+  int best_ssum = -1, best_iter = 0;
   int result;
   int bitErrors;
   int i, j, iter;
@@ -454,6 +511,18 @@ int SumProduct(int *parityCheckCount, char DecodedBits[],
       result = iter + 1;
       break;
     }
+
+    if (early_stop) {
+      if (ssum > best_ssum) {
+        best_ssum = ssum;
+        best_iter = iter;
+      }
+      if (iter + 1 >= STALL_MIN_ITERS && iter - best_iter >= STALL_ITERS &&
+          (float)best_ssum < STALL_FRAC * (float)NumberParityBits) {
+        result = iter + 1;
+        break;
+      }
+    }
   }
 
   return (result);
@@ -516,10 +585,14 @@ int run_ldpc_decoder(struct LDPC *ldpc, uint8_t out_char[], float input[],
 
   for (i = 0; i < CodeLength; i++) DecodedBits[i] = 0;
 
-  /* Call function to do the actual decoding */
-  int iter = SumProduct(parityCheckCount, DecodedBits, c_nodes, v_nodes,
-                        CodeLength, NumberParityBits, max_iter, r_scale_factor,
-                        q_scale_factor, data_int);
+  /* Call function to do the actual decoding.  The rule applies to
+   * STALL_CODE only, whatever the instance asked for (early_stop_code, set
+   * once in ldpc_codes_setup()). */
+  int early_stop = ldpc->early_stop && ldpc->early_stop_code;
+  int iter = SumProductStall(parityCheckCount, DecodedBits, c_nodes, v_nodes,
+                             CodeLength, NumberParityBits, max_iter,
+                             r_scale_factor, q_scale_factor, data_int,
+                             early_stop);
 
   for (i = 0; i < CodeLength; i++) out_char[i] = DecodedBits[i];
 

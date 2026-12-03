@@ -69,6 +69,17 @@ typedef enum
     ARQ_TD_NOTIFYING,    /* DISCONNECTED: the reply is out; the host hears
                           * DISCONNECTED when it has finished (TX_COMPLETE),
                           * so data_rx_buffer_arq drains to it first       */
+    ARQ_TD_LOST,         /* DISCONNECTING: the lost-peer watchdog fired, or
+                          * the host hung up a callee whose caller is quiet;
+                          * its one DISCONNECT, on the control mode, is due */
+    ARQ_TD_LOST_SENT,    /* DISCONNECTING: ...and is on the air: ARQ_TD_SENT
+                          * for every rule that asks whether it is out     */
+    ARQ_TD_LINGER,       /* LISTENING, a callee whose DISCONNECT went
+                          * unanswered (end_unanswered): the session's seed
+                          * is kept ARQ_LINGER_MS from state_enter_ms, and
+                          * a poll of the caller's is answered with the
+                          * DISCONNECT again in its response slot, at most
+                          * tx_retries_left more times                     */
 } arq_teardown_t;
 
 /* ======================================================================
@@ -101,6 +112,12 @@ typedef enum
     ARQ_EV_RX_CAROUSEL,             /* a frame with the session's CRC seed */
     ARQ_EV_TIMER_CAROUSEL,          /* the carousel's next deadline  */
     ARQ_EV_RX_PATTERN,              /* a pattern heard (pattern_break) */
+    ARQ_EV_RX_RIVAL,                /* a CALL/ACCEPT between other stations
+                                     * (rival_accept, car_called_crc,
+                                     * rival_caller_crc, remote_call) */
+
+    /* An ACCEPT for us from a protocol minor we do not connect to */
+    ARQ_EV_RX_ACCEPT_OLD,
 
     ARQ_EV__COUNT
 } arq_event_id_t;
@@ -146,6 +163,12 @@ typedef struct
     /* RX_CAROUSEL: how long ago the frame ended when it was decoded. */
     uint32_t rx_age_ms;
 
+    /* RX_RIVAL: an ACCEPT from car_called_crc to rival_caller_crc, or a CALL
+     * to car_called_crc from rival_caller_crc (0: unknown), remote_call its
+     * callsign ("" unknown).  arq_protocol_rival_heard. */
+    bool     rival_accept;
+    uint16_t rival_caller_crc;
+
     /* RX_PATTERN: the BREAK kind, else the session ACK. */
     bool     pattern_break;
 
@@ -160,7 +183,19 @@ typedef struct
      * when not applicable; the callee reports this as the connection's local
      * address so a station listening on multiple SSIDs shows the dialed one. */
     char     local_call[CALLSIGN_MAX_SIZE];
+
+    /* RX_CALL / RX_ACCEPT: the frame's encryption bit (arq_crypto.h). */
+    bool     crypto;
 } arq_event_t;
+
+/* The steps of a connect's encryption negotiation (crypto_negotiate). */
+typedef enum {
+    ARQ_NEG_CALL_OUT,     /* a CONNECT picks its session id (low bit
+                             clear): offer?  The offer is its low bit.     */
+    ARQ_NEG_CALL_IN,      /* we take a CALL: what it offered               */
+    ARQ_NEG_ACCEPT_OUT,   /* our ACCEPT is built: take the offer?          */
+    ARQ_NEG_ACCEPT_IN,    /* the ACCEPT of our CALL: what it took          */
+} arq_neg_step_t;
 
 /* ======================================================================
  * Session structure — replaces arq_ctx_t
@@ -302,6 +337,18 @@ typedef struct
     arq_event_id_t deadline_event;   /* event to fire when deadline fires     */
 } arq_session_t;
 
+/* Our DISCONNECT is on the air, the watchdog's or any other. */
+static inline bool arq_td_sent(const arq_session_t *sess)
+{
+    return sess->teardown == ARQ_TD_SENT || sess->teardown == ARQ_TD_LOST_SENT;
+}
+/* The lost-peer watchdog ended the session: one DISCONNECT, to a peer that
+ * may still hear us (car_end_lost). */
+static inline bool arq_td_lost(const arq_session_t *sess)
+{
+    return sess->teardown == ARQ_TD_LOST || sess->teardown == ARQ_TD_LOST_SENT;
+}
+
 /* ======================================================================
  * FSM action callbacks
  *
@@ -378,6 +425,14 @@ typedef struct
     /** The session's MFSK floor (arq_floor_mode), set with its seed: the
      *  geometry patterns are keyed and detected at.  Optional. */
     void (*set_floor_mode)(int mode);
+    /** The connect's encryption bit (arq_crypto.h), at each step of it: the
+     *  offer as a CONNECT picks its session id, the answer as an ACCEPT is
+     *  built, and what the peer's said
+     *  (peer_bit) as we take its CALL or hear its ACCEPT.  The bits are kept
+     *  there, by session id, not in the session.  Optional: NULL never
+     *  encrypts. */
+    bool (*crypto_negotiate)(arq_neg_step_t step, const char *remote_call,
+                             uint8_t session_id, bool peer_bit);
     /** Stop what the modem is keying: a session that ends with no peer left
      *  to hear it does not play its keydown out.  Optional. */
     void (*cut_tx)(const char *why);
@@ -461,9 +516,16 @@ int arq_fsm_timeout_ms(const arq_session_t *sess, uint64_t now);
 int arq_call_carrier(const arq_session_t *sess);
 /** Whether a pattern can arrive now (the modem's detector runs only then). */
 bool arq_fsm_expect_pattern(const arq_session_t *sess, uint64_t now);
+/* The session ending now (DISCONNECTING) ends into a linger (ARQ_TD_LINGER):
+ * for arq.c, whose ABORT hold then carries on as the linger's. */
+bool arq_fsm_lingers_next(const arq_session_t *sess);
 /** Why the channel is busy now (a CAR_KEYED_* sign), 0 when clear: the
  *  listen-before-talk test the FSM keys by. */
 int arq_fsm_channel_keyed(const arq_session_t *sess);
+/** Whether the keydown on the air, if any, is our DISCONNECT or our reply to
+ *  the peer's: the frame that tells the peer the session is over, which
+ *  ABORT does not cut (arq.c). */
+bool arq_fsm_keydown_tells_peer(const arq_session_t *sess);
 /** Whether the FSM will still tell the host DISCONNECTED for this session:
  *  it is up, or it ended on the peer's DISCONNECT and the reply (then the
  *  notice) is still to go.  A host DISCONNECT or ABORT is answered at once

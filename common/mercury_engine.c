@@ -23,6 +23,7 @@
 #include "arq_events.h"
 #include "arq_protocol.h"
 #include "modem.h"
+#include "modem_freedv.h"
 #include "broadcast.h"
 #include "defines_modem.h"
 #include "audioio/audioio.h"
@@ -32,6 +33,7 @@
 #include "cfg_utils.h"
 #include "ui_communication.h"
 #include "mercury_engine.h"
+#include "arq_crypto.h"
 #include "virtual_clock.h"
 #include "message_store.h"
 #include "mercury_version.h"
@@ -198,6 +200,8 @@ int mercury_engine_init(const mercury_config *cfg,
     arq_set_max_keydown_s(cfg->max_keydown_s);
     modem_set_tx_gain(powf(10.0f, cfg->tx_gain_db / 20.0f));
     modem_set_tx_delay_ms(cfg->tx_delay_ms);
+    modem_set_rx_notch(cfg->rx_notch);
+    modem_freedv_set_early_stop(cfg->rx_early_stop ? 1 : 0);
     modem_set_busy_cfg((float)cfg->busy_threshold_db,
                        (float)cfg->busy_hysteresis_db,
                        (uint32_t)cfg->busy_on_debounce_ms,
@@ -268,6 +272,24 @@ int mercury_engine_init(const mercury_config *cfg,
     else
     {
         fprintf(stderr, "mercury_engine: async logger unavailable\n");
+    }
+
+    /* ---- ARQ session encryption ----
+     * Before any audio or radio is touched: an operator who configured
+     * encryption and cannot have it (no libsodium, no readable station key)
+     * gets a refusal to start, never a station quietly transmitting clear. */
+    {
+        arq_crypto_mode_t crypto_mode = ARQ_CRYPTO_OFF;
+
+        if (arq_crypto_mode_from_name(cfg->crypto_mode, &crypto_mode) != 0 ||
+            arq_crypto_configure(crypto_mode, cfg->crypto_key_file,
+                                 cfg->crypto_peers_dir) != 0)
+        {
+            fprintf(stderr, "mercury_engine: [crypto] mode = %s cannot be honoured; "
+                            "not starting\n", cfg->crypto_mode);
+            hermes_log_shutdown();
+            return -1;
+        }
     }
 
     /* ---- audio I/O ---- */

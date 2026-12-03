@@ -45,7 +45,8 @@
 (* ignored like another session's), the disconnect of a session once up.  *)
 (*                                                                         *)
 (* Encryption (arq_crypto.h, crypto_negotiate): each CONNECT's CALLs     *)
-(* offer it or not (a key for E, the client's ENCRYPT ON/OFF); E, taking  *)
+(* offer it or not (a key for E, the client's ENCRYPT ON/OFF), in the     *)
+(* session id's low bit (Offers: odd ids offer); E, taking                *)
 (* a CALL, answers the offer once for the session (it holds a key for C,  *)
 (* its client has not said OFF) and every ACCEPT of the session carries   *)
 (* that answer; C takes an ACCEPT's bit only with an offer of its own.    *)
@@ -71,8 +72,9 @@
 (*                  fails closed);                                        *)
 (*   ReqGate        a required end connected is encrypted;                *)
 (*   SameLadder     C connected: both ends map the ladder's levels to the *)
-(*                  same modes (both of minor >= MinMinor, or both older).*)
-(*                  The wire carries a rung's level, not its mode.        *)
+(*                  same modes (minors 0 and 1 share a ladder; 2 and 3    *)
+(*                  each have their own).  The wire carries a rung's      *)
+(*                  level, not its mode.                                  *)
 (***************************************************************************)
 EXTENDS Integers
 
@@ -84,14 +86,20 @@ CONSTANTS Sids,     \* session ids C may pick
           Bws,      \* bandwidths a CALL may advertise
           CReq,     \* C's [crypto] mode is required
           EReq,     \* E's
-          CMinor,   \* C's protocol minor (1.9.24: 1, 1.9.25: 2)
+          CMinor,   \* C's protocol minor (1.9.24: 1, 1.9.25: 2, PSK3: 3)
           EMinor,   \* E's
-          MinMinor, \* the lowest minor a station of MinMinor or later connects to
+          CMin,     \* the lowest minor C takes a frame of
+                    \* (ARQ_CONNECT_MINOR_MIN; 1.9.20-1.9.24: 0)
+          EMin,     \* E's
           Mutant    \* "none", or one rule broken (to show the model can fail):
                     \*   "renonce":   a repeated CALL gets a fresh nonce
                     \*   "remeasure": a repeated CALL gets a re-measured start rung
                     \*   "bwleak":    another station's CALL sets the session
                     \*                bandwidth (arq.c before the FSM owned it)
+                    \*   "fallbackbw": E's fallback loses the session bandwidth
+                    \*                its ACCEPTs named (the CANCELPENDING
+                    \*                cleared it before #658): a late connect
+                    \*                runs E at another bandwidth
                     \*   "ignorecall": E connected ignores every CALL (the code
                     \*                before 2026-10-18): a redial waits out E's
                     \*                watchdog
@@ -107,9 +115,8 @@ CONSTANTS Sids,     \* session ids C may pick
                     \*   "staletake": E answering answers a stale CALL, one of
                     \*                a session C keyed earlier and left (the
                     \*                switch before the age check, 2026-11-20)
-                    \*   "mixed":    a station of MinMinor or later takes a CALL
-                    \*                or ACCEPT of any minor (no
-                    \*                arq_protocol_connect_compatible)
+                    \*   "mixed":    a station takes a CALL or ACCEPT of any
+                    \*                minor (no arq_protocol_connect_compatible)
 
 VARIABLES
     cSt, cSid, cCalls, cNonce, cLevel, cSessions, cBw,
@@ -136,12 +143,17 @@ Init ==
     /\ cPast = {}
     /\ cOffer = FALSE /\ cEnc = FALSE /\ eOffer = FALSE /\ eTake = FALSE
 
-\* Does a station of minor `me` take a CALL or ACCEPT of minor `peer`?  One of
-\* MinMinor or later only from MinMinor up (arq_protocol_connect_compatible);
-\* an older one (1.9.20-1.9.24) reads any minor.
-Takes(me, peer) == me < MinMinor \/ peer >= MinMinor \/ Mutant = "mixed"
-\* The ladder a minor maps levels with: before MinMinor, or from it.
-Ladder(m) == m >= MinMinor
+\* Does a station whose lowest minor is `min` take a CALL or ACCEPT of minor
+\* `peer`?  Only from `min` up (arq_protocol_connect_compatible); 1.9.20-1.9.24
+\* read any minor (min 0).
+Takes(min, peer) == peer >= min \/ Mutant = "mixed"
+\* The ladder a minor maps levels with: minors 0 and 1 share one, minor 2
+\* (the per-bandwidth ladders) and minor 3 (PSK3 at rung 2) have their own.
+Ladder(m) == IF m < 2 THEN 1 ELSE m
+
+\* The offer is the session id's low bit (ARQ_CALL_CRYPTO_OFFER): an ACCEPT,
+\* echoing the id, answers that id's offer.
+Offers(s) == s % 2 = 1
 
 \* E holds a session's seed: answering its CALLs, or keeping it after them.
 EHolds == eSt \in {"accepting", "fallback"}
@@ -153,7 +165,7 @@ AppConnect ==
     /\ cSt' = "calling" /\ cCalls' = R /\ cSessions' = cSessions + 1
     /\ cNonce' = 0 /\ cLevel' = 0
     \* A required C calls only to offer (arq_crypto_may_call).
-    /\ \E o \in BOOLEAN : /\ cOffer' = o /\ (CReq => o)
+    /\ cOffer' = Offers(cSid') /\ (CReq => cOffer')
     /\ cEnc' = FALSE
     /\ UNCHANGED <<eSt, eSid, eNonce, eLevel, eBw, sent>>
     /\ UNCHANGED <<eLeft, deaf, cPast, eOffer, eTake>>
@@ -191,7 +203,7 @@ Call ==
             \* a required E answers only a CALL it takes; silence is the
             \* refusal (arq_handle_incoming_connect_frame)
             refused == (EReq /\ ~(cOffer /\ take) /\ ~(EHolds /\ eSid = cSid))
-                       \/ ~Takes(EMinor, CMinor)
+                       \/ ~Takes(EMin, CMinor)
         IN
         IF ~heard \/ busy \/ refused
         THEN \* lost, or E is busy with another session: no ACCEPT
@@ -213,13 +225,27 @@ HearAccept ==
     /\ \E a \in sent :
         /\ a.sid = cSid
         /\ (a.crypto => cOffer) \/ Mutant = "anyaccept"
-        /\ Takes(CMinor, EMinor)
+        /\ Takes(CMin, EMinor)
         /\ IF CReq /\ ~a.crypto
            THEN cSt' = "idle" /\ UNCHANGED <<cNonce, cLevel, cBw, cEnc>>
            ELSE /\ cSt' = "connected" /\ cNonce' = a.nonce /\ cLevel' = a.level /\ cBw' = a.bw
                 /\ cEnc' = (cOffer /\ a.crypto)
     /\ UNCHANGED <<cSid, cCalls, cSessions, eSt, eSid, eNonce, eLevel, eBw, sent>>
     /\ UNCHANGED <<eLeft, deaf, cPast, cOffer, eOffer, eTake>>
+
+\* C, still calling, decodes an ACCEPT of its session from a minor it does
+\* not take: the station it called answers, and no CALL of C's will ever
+\* connect to it.  C ends the call there, as it would out of CALLs, rather
+\* than keep it answering (RX_ACCEPT_OLD; on air, KG9NI -> K7EK 2026-11-29:
+\* 18 such ACCEPTs over three calls, K7EK's scanner held 4 to 7 min each).
+HearOldAccept ==
+    /\ cSt = "calling"
+    /\ \E a \in sent : a.sid = cSid
+    /\ ~Takes(CMin, EMinor)
+    /\ cSt' = "idle"
+    /\ cPast' = cPast \cup {cSid}
+    /\ UNCHANGED <<cSid, cCalls, cNonce, cLevel, cSessions, cBw, eSt, eSid, eNonce, eLevel, eBw, sent>>
+    /\ UNCHANGED <<eLeft, deaf>> /\ UNCHANGED cryptoVars
 
 \* Out of CALLs: C gives up.
 CallGiveUp ==
@@ -229,11 +255,14 @@ CallGiveUp ==
     /\ UNCHANGED <<cSid, cCalls, cNonce, cLevel, cSessions, cBw, eSt, eSid, eNonce, eLevel, eBw, sent>>
     /\ UNCHANGED <<eLeft, deaf>> /\ UNCHANGED cryptoVars
 
-\* Out of ACCEPT retries: E listens again, keeping the seed.
+\* Out of ACCEPT retries: E listens again, keeping the seed -- and the
+\* session's bandwidth, which its ACCEPTs named and a late connect runs at
+\* (Mutant "fallbackbw": cb_notify_cancelpending cleared it before #658).
 EFallback ==
     /\ eSt = "accepting"
     /\ eSt' = "fallback"
-    /\ UNCHANGED <<cSt, cSid, cCalls, cNonce, cLevel, cSessions, cBw, eSid, eNonce, eLevel, eBw, sent>>
+    /\ \E b \in Bws : eBw' = (IF Mutant = "fallbackbw" THEN b ELSE eBw)
+    /\ UNCHANGED <<cSt, cSid, cCalls, cNonce, cLevel, cSessions, cBw, eSid, eNonce, eLevel, sent>>
     /\ UNCHANGED <<eLeft, deaf, cPast>> /\ UNCHANGED cryptoVars
 
 \* The kept seed lapses (ARQ_CAR_PEER_LOST_MS) -- with no caller connected on
@@ -317,7 +346,7 @@ Done == /\ \/ cSt = "connected" /\ eSt = "connected"
            \/ cSt = "idle" /\ cSessions = S /\ ~EHolds
         /\ UNCHANGED vars
 
-Next == AppConnect \/ Call \/ HearAccept \/ CallGiveUp \/ EFallback \/ EExpire \/ StaleAccept
+Next == AppConnect \/ Call \/ HearAccept \/ HearOldAccept \/ CallGiveUp \/ EFallback \/ EExpire \/ StaleAccept
         \/ ForeignCall \/ FirstFrame \/ PeerLost \/ CLinkLost \/ ELinkLost \/ StaleCall \/ Done
 
 \* Timers run out and the channel is not an adversary for ever: C's first

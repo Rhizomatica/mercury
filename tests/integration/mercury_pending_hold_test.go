@@ -105,6 +105,9 @@ func TestAnsweringHoldsTheHostChannel(t *testing.T) {
 	}
 	setup(connA, rwA, "TESTA")
 	setup(connB, rwB, "TESTB", "RETRIES 8", "LISTEN ON")
+	// sendControlCommand left its deadline on A's connection, and A's
+	// DISCONNECT goes out when B hears a CALL, which may be the second one.
+	_ = connA.SetDeadline(time.Time{})
 
 	// sendControlCommand leaves its 2 s deadline on A's connection; B's setup
 	// and the first PENDING can outlast it on a busy runner, so each send sets

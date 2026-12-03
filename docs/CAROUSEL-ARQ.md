@@ -39,6 +39,17 @@ side that sees what arrives.  Per direction:
 - every frame says how many follow, so the receiver knows when the round ends
   and polls again.  No sequence numbers, no per-frame ACKs.
 
+**The short control frame.**  A control frame (POLL, HANDOVER, STATUS) goes
+on the short control frame (`PSKC`, 1.42 s, the same 14 bytes) instead of
+DATAC16 (3.30 s) when the peer says it hears me at
+`ARQ_SNR_MIN_CTL_FAST_DB` (3 dB) or more (`ctl_mode`, as the floor's choice
+in `ctl_on_floor`).  The control decoder hears both (`modem_ctl.c`), so
+nothing on the air says which comes, and the peer's slots stay sized for
+DATAC16.  The connect stays on DATAC16.  In the Go harness (8 kB, white
+noise and CCIR Moderate at 5/10/15 dB, 3 seeds) sessions took 0.865 of the
+time, 17 of 18 faster; in the sim matrix 0.952, faster from 5 dB up and on
+NVIS, unchanged at the weak end, where control stays on DATAC16.
+
 **Only the receiver keeps a round timer.**  It polls again when the round's
 window closes, or when the sender's carrier drops if it heard the carrier.
 A round that brought nothing is repeated once unscored, keeping its poll id,
@@ -53,11 +64,12 @@ SNR threshold, or once two rounds in a row brought nothing of the peer at all),
 re-probed after 60 s, doubling to 8 min.  A direction starts on the rung the connect's SNR
 supports (`ARQ_SNR_MIN_*`), as a one-frame probe.  Each bandwidth has its own
 ladder, in both directions (`car_set_bandwidth`; the rung on the wire maps to
-the session's mode): rungs 2-3 (DATAC4, DATAC3) are shared; BW500 has the
-500 Hz MFSK floor, DATAC15 and 9-carrier top rungs (DATAN1, QAM16N1,
-QAM16N2), BW2300 the 2 kHz MFSK (MFSK2K) as rung 1 and DATAC1, DATAC17 and
+the session's mode): rung 3 (DATAC3) is shared; BW500 has the
+500 Hz MFSK floor, DATAC15, DATAC4 and 9-carrier top rungs (DATAN1, QAM16N1,
+QAM16N2), BW2300 the 2 kHz MFSK (MFSK2K) as rung 1, the three-carrier
+differential QPSK (PSK3) as rung 2 and DATAC1, DATAC17 and
 QAM16C2 on 36 carriers (inside a 300-2700 Hz transmit passband), BW2750 the
-same rung 1, DATAC1 and 44-carrier DATAC17W and QAM16C2W
+same rungs 1 and 2, DATAC1 and 44-carrier DATAC17W and QAM16C2W
 ([MODES.md](MODES.md)).
 
 **The BW500 floor.**  A BW500 session's rung 0 is the 500 Hz MFSK (`MFSK500`,
@@ -198,16 +210,16 @@ frame on MFSK.
 
 | byte | CALL | ACCEPT |
 |---|---|---|
-| 0 | framer: type CALL2, 6 (3 bits); extension: bandwidth token (2), 2.x minor revision (2, = 2), the sender transmits only MFSK (1) | the same |
-| 1 | 0, session id (7) | 1, session id (7) |
+| 0 | framer: type CALL2, 6 (3 bits); extension: bandwidth token (2), 2.x minor revision (2, = 3), the sender transmits only MFSK (1) | the same |
+| 1 | 0, session id (7; its low bit the encryption offer) | 1, session id (7) |
 | 2-3 | CRC16 of the callsign it calls | CRC16 of the caller's callsign |
 | 4-5 | the caller's callsign, arithmetic-coded, to byte 13 | CRC16 of the callsign the caller called (the callee's, primary or secondary) |
 | 6-7 | | the callee's session nonce |
-| 8 | | the caller's start rung (3 bits, 0-6), the callee hears the caller below the control mode (1; the rung is then the floor), 4 bits zero |
+| 8 | | the caller's start rung (3 bits, 0-6), the callee hears the caller below the control mode (1; the rung is then the floor), the answer to the encryption offer (1), 3 bits zero |
 | 9 | | the SNR the callee read the CALL at, dB + 128 (0: unknown) |
 | 10-13 | | zero |
 
-- A station takes a CALL or ACCEPT only of type CALL2, of minor 2 or later
+- A station takes a CALL or ACCEPT only of type CALL2, of minor 3 or later
   (`ARQ_CONNECT_MINOR_MIN`, `arq_protocol_connect_compatible`); every 1.9.x
   release drops the type.  The versions do not
   connect to each other.  A 1.9.x CALL (type CALL) for this station is
@@ -239,9 +251,28 @@ frame on MFSK.
   answers a 1.9.25 CALL; the 1.9.25 caller ignores that ACCEPT and gives up
   as with no answer.  This drops the minor-1 TX-MFSK-only rule above (minor
   0 is no longer connected at all).  specs/connect `SameLadder`.
+- Minor 3 put the three-carrier PSK (PSK3) at rung 2 of BW2300 and BW2750,
+  where DATAC4 was, and added the short control frame (PSKC), which a minor-2
+  station cannot decode.  A station of minor 3 ignores minors 0-2 and logs
+  them ("from a station of protocol minor N (Mercury 1.9.26 or older ...)": the
+  1.9.26 release is minor 2, and a `mercuryv2` build still reading 1.9.26 is
+  minor 3); 1.9.25 takes minor 2 and up, so it answers a minor-3 CALL.  The
+  caller does not take that ACCEPT: it ends
+  the call on it (`RX_ACCEPT_OLD`), as out of CALLs, instead of calling on
+  and keeping the old callee answering (a scanning gateway answering holds
+  its scanner: KG9NI -> K7EK, 2026-11-29, K7EK held 4 to 7 min a call).
+  specs/connect `HearOldAccept`.  3 is the last value the two bits hold.
 - 1.9.x carried a 2-bit protocol version in type CALL's extension: 1 was
   1.9.18 (MFSK at 1531-2500 Hz), 2 was 1.9.19 (MFSK centred on 1500 Hz), 3
   gave a BW500 session its own floor; 3 was the last value it held.
+- The encryption offer (the CALL's session id, low bit) and answer (ACCEPT
+  byte 8, bit 4), `[crypto]` (docs/TNC.md, off by default): the caller
+  decides the offer once per CONNECT, as it picks the session id, and the
+  callee answers it once per session.  A station with encryption off sends
+  both 0 and ignores them, so a pair with one end off connects in the clear.
+  The offer is part of the session id, which the ACCEPT echoes, so an ACCEPT
+  answers the offer of the CALLs of its id; a CONNECT that offers and one
+  that does not never share an id.  specs/connect `Agree`.
 - An ACCEPT with a reserved bit set is dropped.  The caller takes an ACCEPT
   only if its session id, its own CRC and the called station's CRC all
   match: 39 bits, and every one of them full.

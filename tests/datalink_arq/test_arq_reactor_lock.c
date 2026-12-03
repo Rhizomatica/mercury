@@ -386,6 +386,81 @@ void test_an_abort_the_full_bus_refused_goes_on_the_event_loops_next_pass(void)
     TEST_ASSERT_EQUAL_INT(ARQ_CMD_ABORT, types[0]);
 }
 
+/* ---- #410 review: a late connect's handshake holds the scanning host ----
+ * The ACCEPT fallback's hold ended (CANCELPENDING, g_pending_ms 0), and the
+ * caller connected later, inside the fallback: as the responder, the
+ * encryption handshake runs before CONNECTED, up to ~50 s on the floor.
+ * PENDING goes out again as it starts, so the host does not hop meanwhile. */
+#if defined(ARQ_HAVE_CRYPTO)
+#include <sodium.h>
+#include <sys/stat.h>
+
+static int pending_sent;
+static void count_pending(void) { pending_sent++; }
+static const arq_tnc_callbacks_t count_tnc = { .send_pending = count_pending };
+
+static void write_key(const char *path, const uint8_t *k)
+{
+    FILE *f = fopen(path, "wb");
+    TEST_ASSERT_NOT_NULL(f);
+    TEST_ASSERT_EQUAL_size_t(32, fwrite(k, 1, 32, f));
+    fclose(f);
+    chmod(path, 0600);
+}
+#endif
+
+void test_late_connect_handshake_sends_pending_again(void)
+{
+#if !defined(ARQ_HAVE_CRYPTO)
+    TEST_IGNORE_MESSAGE("built without libsodium");
+#else
+    char dir[] = "crypto_late_XXXXXX", key[64], peers[64], pub[96];
+    uint8_t mine[32], peer_priv[32], peer_pub[32];
+
+    TEST_ASSERT_NOT_NULL(mkdtemp(dir));
+    TEST_ASSERT_TRUE(sodium_init() >= 0);
+    randombytes_buf(mine, sizeof(mine));
+    randombytes_buf(peer_priv, sizeof(peer_priv));
+    TEST_ASSERT_EQUAL_INT(0, crypto_scalarmult_base(peer_pub, peer_priv));
+    snprintf(key, sizeof(key), "%s/station.key", dir);
+    snprintf(peers, sizeof(peers), "%s/peers", dir);
+    snprintf(pub, sizeof(pub), "%s/PEERA.pub", peers);
+    write_key(key, mine);
+    TEST_ASSERT_EQUAL_INT(0, mkdir(peers, 0700));
+    write_key(pub, peer_pub);
+    TEST_ASSERT_EQUAL_INT(0, arq_crypto_configure(ARQ_CRYPTO_OPTIONAL, key, peers));
+
+    arq_set_tnc_callbacks(&count_tnc);
+    pending_sent = 0;
+    g_sess.session_id = 0x2B;
+    g_neg.session_id = 0x2B;
+    g_neg.valid = true;
+    g_neg.caller = false;
+    g_neg.offer = true;
+    g_neg.accept = true;
+
+    /* The hold had ended: nothing outstanding. */
+    g_pending_ms = 0;
+    crypto_session_start("PEERA", "MYSTA");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(1, pending_sent, "no PENDING as the handshake started");
+
+    /* A PENDING still outstanding (the usual connect): none more here.  (Set
+     * by hand: this test's clock stands at 0, the "none" value.) */
+    arq_xs_end(&g_xs);
+    g_pending_ms = 12345;
+    pending_sent = 0;
+    crypto_session_start("PEERA", "MYSTA");
+    TEST_ASSERT_EQUAL_INT(0, pending_sent);
+
+    arq_xs_end(&g_xs);
+    g_neg.valid = false;
+    g_pending_ms = 0;
+    arq_set_tnc_callbacks(NULL);
+    TEST_ASSERT_EQUAL_INT(0, arq_crypto_configure(ARQ_CRYPTO_OFF, NULL, NULL));
+    remove(pub); rmdir(peers); remove(key); rmdir(dir);
+#endif
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -395,5 +470,6 @@ int main(void)
     RUN_TEST(test_a_drop_ends_the_session_with_one_abort);
     RUN_TEST(test_nothing_is_delivered_after_a_drop_even_to_a_returning_reader);
     RUN_TEST(test_an_abort_the_full_bus_refused_goes_on_the_event_loops_next_pass);
+    RUN_TEST(test_late_connect_handshake_sends_pending_again);
     return UNITY_END();
 }

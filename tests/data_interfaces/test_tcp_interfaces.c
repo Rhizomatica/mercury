@@ -506,7 +506,8 @@ void test_cmd_mycall_registered_follows_ok(void)
 
 /* "REGISTERED <Call>" is per call sign in VARA, and MYCALL can carry
  * secondaries that Mercury will answer for, so each accepted one is
- * acknowledged -- in the order given, primary first. */
+ * acknowledged -- in the order given, primary first.  With [crypto] off no
+ * station status follows: the host sees what it saw before encryption. */
 void test_cmd_mycall_registers_every_callsign(void)
 {
     char cmd[] = "MYCALL TEST1 SEC1 SEC2";
@@ -528,6 +529,7 @@ void test_cmd_mycall_does_not_register_dropped_secondaries(void)
     execute_control_command(cmd);
 
     assert_ok_response();
+    /* the registered ones only (with [crypto] off no station status line) */
     TEST_ASSERT_EQUAL_INT(1 + CALLSIGN_MAX_SECONDARY, queued_line_count);
 }
 

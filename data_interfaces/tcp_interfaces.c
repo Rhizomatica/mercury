@@ -45,6 +45,7 @@
 
 #include "tcp_interfaces.h"
 #include "arq_tnc.h"
+#include "arq_crypto.h"
 #include <errno.h>
 #include <string.h>
 #include "ring_buffer_posix.h"
@@ -666,6 +667,10 @@ static void execute_control_command(char *buffer)
          * host addressing a callsign we will never answer. */
         for (int i = 0; i < accepted_count; i++)
             tnc_send_registered(accepted_secondaries[i]);
+        /* then VARA's station status, as VARA does; with [crypto] off none,
+         * so a host sees exactly what it saw before encryption existed */
+        if (arq_crypto_mode() != ARQ_CRYPTO_OFF)
+            tnc_send_crypto_status();
         return;
     }
 
@@ -795,6 +800,42 @@ static void execute_control_command(char *buffer)
             tcp_write(CTL_TCP_PORT, (uint8_t *)"OK\r", 3);
         else
             reply_wrong(received);
+        return;
+    }
+
+    /* ENCRYPT OFF: for clients that already encrypt end to end (NNCP), skip
+     * the session handshake and the per-record overhead.  Applies to calls
+     * made and answered while this client stays connected.  Refused in
+     * required mode, where a clear session is never allowed.  After OK comes
+     * VARA's station status for what is now in effect: ENCRYPTION READY, or
+     * ENCRYPTION DISABLED -- also on a station with [crypto] off, where ON
+     * changes nothing.  With [crypto] on the same line follows REGISTERED
+     * unasked, as VARA sends it (tnc_send_crypto_status); ENCRYPT itself is
+     * Mercury's own. */
+    const char *enc = command_args(buffer, "ENCRYPT");
+    if (enc && *enc)
+    {
+        int rc = -1;
+        char arg[16] = "", extra[2] = "";
+
+        if (sscanf(enc, " %15s %1s", arg, extra) == 1)
+        {
+            if (!strcmp(arg, "OFF"))
+                rc = arq_crypto_set_client_off(true);
+            else if (!strcmp(arg, "ON"))
+                rc = arq_crypto_set_client_off(false);
+        }
+        if (rc == 0)
+        {
+            tcp_write(CTL_TCP_PORT, (uint8_t *)"OK\r", 3);
+            /* Through the line queue, as the status after REGISTERED goes: the
+             * two stay in order, so the last one a host reads is what is in
+             * effect.  Written straight out, it could pass a REGISTERED's
+             * status still queued, and READY came after DISABLED. */
+            tnc_send_crypto_status();
+        }
+        else
+            tcp_write(CTL_TCP_PORT, (uint8_t *)"WRONG\r", 6);
         return;
     }
 
@@ -1561,6 +1602,28 @@ static bool is_http_request(const uint8_t *data, ssize_t len)
     return false;
 }
 
+/* What a web page's connection starts with, however long its request line:
+ * the methods a browser sends without asking first (GET, HEAD, POST), the
+ * OPTIONS of its preflight, or a TLS handshake record (an https:// URL).
+ *
+ * is_http_request() needs " HTTP/" in the first read, and a page picks its
+ * URL: past one read of TCP_BLOCK_SIZE the request line no longer shows it,
+ * and the request's body, which the page also picks, ran as TNC commands.
+ * On the broadcast port a request's body was read as KISS frames and
+ * transmitted, as were the 0xC0 bytes of a TLS client hello.
+ *
+ * No TNC command and no KISS stream starts with any of these. */
+static bool is_web_client_opening(const uint8_t *data, ssize_t len)
+{
+    static const char *const opening[] = { "GET ", "HEAD ", "POST ", "OPTIONS ", "\x16\x03" };
+    for (size_t i = 0; i < sizeof(opening) / sizeof(opening[0]); i++) {
+        size_t n = strlen(opening[i]);
+        if (len >= (ssize_t)n && memcmp(data, opening[i], n) == 0)
+            return true;
+    }
+    return false;
+}
+
 static void refuse_web_client(int *ctl_client_fd)
 {
     static const char reply[] =
@@ -1612,6 +1675,9 @@ static void close_ctl_client(int *ctl_client_fd, int *data_client_fd, bool notif
         return;
 
     close_ctl_socket(ctl_client_fd);
+    /* ENCRYPT OFF is the leaving client's: the next one, or the host program,
+     * starts with encryption as the station's [crypto] says (#410 review). */
+    (void)arq_crypto_set_client_off(false);
     /* The monitor runs nine extra decoders; a host that crashed or exited
      * must not leave them spinning until the modem restarts.  Clear it on the
      * same disconnect that tears down the rest of the host's state. */
@@ -1646,6 +1712,7 @@ static bool host_release_tnc(void)
 {
     if (!atomic_exchange(&host_holds_tnc, false))
         return false;
+    (void)arq_crypto_set_client_off(false);   /* as close_ctl_client */
     modem_set_monitor_enabled(false);
     arq_cmd_msg_t cmd;
     memset(&cmd, 0, sizeof(cmd));
@@ -1882,6 +1949,10 @@ void *arq_reactor_thread(void *port)
                     pthread_mutex_lock(&host_tnc_lock);
                     if (host_release_tnc())
                         HLOGI("tcp-ctl", "Control client connected: it takes the TNC from the host program");
+                    /* Here, before any line of this client's is read: a reset
+                     * queued to the command thread could run after its
+                     * ENCRYPT OFF, and undo it (#410 review). */
+                    (void)arq_crypto_set_client_off(false);
                     ctl_client = fd;
                     cli_ctl_sockfd = fd;
                     net_set_status(CTL_TCP_PORT, NET_CONNECTED);
@@ -2001,7 +2072,7 @@ void *arq_reactor_thread(void *port)
                     HLOGD("tcp-ctl", "recv %zd bytes from control client", n);
                     bool first = ctl_first_read;
                     ctl_first_read = false;
-                    if (first && is_http_request(rx_buf, n))
+                    if (first && (is_web_client_opening(rx_buf, n) || is_http_request(rx_buf, n)))
                         refuse_web_client(&ctl_client);
                     else
                     {
@@ -2579,11 +2650,25 @@ void *recv_thread(void *client_socket_ptr)
 
     HLOGI("tcp-bcast", "Receive thread started (expected frame_size=%zu)", frame_size);
 
+    bool first_read = true;
+
     while (!mercury_stop && !bcast_client_done)
     {
         ssize_t received = recv(client_socket, (char *)buffer, DATA_TX_BUFFER_SIZE, 0);
         if (received > 0)
         {
+            /* Nothing a web page sends is transmitted.  Checked on what is
+             * read first, so it holds too for a client that waited in the
+             * backlog and has since gone. */
+            if (first_read && is_web_client_opening(buffer, received))
+            {
+                HLOGW("tcp-bcast", "broadcast connection is a web browser: closed. "
+                      "This port is for KISS host programs");
+                /* The server thread watches the socket, not this thread. */
+                SOCK_SHUTDOWN(client_socket);
+                break;
+            }
+            first_read = false;
             HLOGD("tcp-bcast", "recv %zd bytes from broadcast client", received);
             for (ssize_t i = 0; i < received; i++)
             {
@@ -2911,6 +2996,32 @@ void tnc_send_buffer(uint32_t bytes)
     }
 }
 
+/* Sent right after every CONNECTED, as VARA does, on a station with [crypto]
+ * on (never with it off: the host gets what it got before encryption existed,
+ * arq.c).  VARA's line has no room for the peer's key fingerprint; Mercury
+ * logs it instead. */
+void tnc_send_encryption(bool encrypted)
+{
+    const char *line = encrypted ? "ENCRYPTED LINK\r" : "UNENCRYPTED LINK\r";
+
+    if (tnc_queue_line_critical(line) < 0)
+        HLOGW("tcp-ctl", "Error queuing encryption status");
+}
+
+/* VARA's station status, after the REGISTERED lines with [crypto] optional or
+ * required (the callers skip it with [crypto] off, so the host sees what it
+ * saw before encryption existed): whether this station can encrypt the
+ * sessions its client makes and answers now.  READY (no ENCRYPT OFF from this
+ * client), else DISABLED.  The same line answers ENCRYPT ON|OFF (Mercury's
+ * own command), DISABLED also with [crypto] off, where ON changes nothing. */
+void tnc_send_crypto_status(void)
+{
+    bool on = arq_crypto_mode() != ARQ_CRYPTO_OFF && !arq_crypto_client_off();
+
+    if (tnc_queue_line_critical(on ? "ENCRYPTION READY\r" : "ENCRYPTION DISABLED\r") < 0)
+        HLOGW("tcp-ctl", "Error queuing encryption station status");
+}
+
 void tnc_send_cleantxbuffer(bool dropped_any)
 {
     if (tnc_queue_line_critical(dropped_any ? "CLEANTXBUFFER OK\r"
@@ -2928,6 +3039,8 @@ static const arq_tnc_callbacks_t g_arq_tnc_cbs = {
     .send_disconnected  = tnc_send_disconnected,
     .send_buffer        = tnc_send_buffer,
     .send_registered    = tnc_send_registered,
+    .send_encryption    = tnc_send_encryption,
+    .send_crypto_status = tnc_send_crypto_status,
     .send_bitrate       = tnc_send_bitrate_progress,
     .send_cleantxbuffer = tnc_send_cleantxbuffer,
 };

@@ -125,6 +125,8 @@ bool tnc_buffer_report_due(int buffered, int last_reported, bool connected,
 bool tnc_buffer_pulse_due(int buffered, bool connected, bool rx_open,
                           uint64_t now_ms, uint64_t last_traffic_ms);
 void tnc_send_registered(const char *callsign);
+void tnc_send_encryption(bool encrypted);
+void tnc_send_crypto_status(void);
 void tnc_send_sn(float snr);
 void tnc_send_busy(bool busy);
 void tnc_send_bitrate(uint32_t speed_level, uint32_t bps);

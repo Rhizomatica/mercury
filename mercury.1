@@ -3,7 +3,7 @@
 .\" Copyright (C) 2025 Rhizomatica
 .\" Author: Rafael Diniz <rafael@riseup.net>
 .\" SPDX-License-Identifier: GPL-3.0-or-later
-.TH MERCURY 1 "2026" "Mercury 1.9.25" "Mercury Manual"
+.TH MERCURY 1 "2026" "Mercury 1.9.26" "Mercury Manual"
 .SH NAME
 mercury \- HF radio modem with ARQ and broadcast data links
 .SH SYNOPSIS
@@ -399,8 +399,14 @@ arq:max_keydown_s	0	Longest transmission, s (0: the protocol's 30 s; else 5\-30)
 audio:tx_gain_db	0.0	Modulator gain, dB; at 0 every mode peaks at about \-2 dBFS (\-4 keeps the pre\-1.9.25 level)
 audio:tx_delay_ms	10	Delay from PTT on to audio
 audio:pulse_keepalive	false	PulseAudio: feed playback with silence between transmissions, for cards whose output does not restart after a long idle spell (costs idle CPU)
+audio:rx_notch	false	Find steady carriers in the received audio and cancel each (a canceller that follows the carrier, 6 Hz wide), before every decoder; the busy detector and the waterfall keep the raw audio; MERCURY_NOTCH=1 in the environment overrides it, and any other value, "true" included, turns it off
+audio:rx_early_stop	false	Abandon LDPC decodes that are going nowhere, DATAC1 only (not DATAC17, DATAC17W, QAM16C2 or QAM16C2W): less CPU on a failed frame; on the bench no DATAC1 frame lost of about 5800 at the edge of the mode
 channel:busy_detect	false	Channel-busy (BUSY ON/OFF) detector
 channel:busy_reseed_on_hop	false	Busy detector takes a new noise floor at each scan hop (LISTEN OFF)
+crypto:mode	off	off, optional or required (ARQ encryption)
+crypto:key_file	/etc/mercury/station.key	X25519 private key, 32 bytes
+crypto:peers_dir	/etc/mercury/peers	<CALLSIGN>.pub per trusted station
+crypto:broadcast_key_file	/etc/mercury/broadcast.key	Broadcast group key
 .TE
 .PP
 Keys that older versions read and this one ignores (the stop-and-wait ARQ's
@@ -567,6 +573,24 @@ Accepted for VARA compatibility; no-op.
 .TP
 .B IGNOREKISSDCD
 Accepted for VARA compatibility; no-op.
+.TP
+.B ENCRYPT ON|OFF
+With
+.BR "[crypto] mode = optional" ,
+.B ENCRYPT OFF
+stops Mercury encrypting this client's sessions, for clients that already
+encrypt end to end (such as NNCP).  Lasts until
+.B ENCRYPT ON
+or the client reconnects.  Refused in
+.B required
+mode.
+The
+.B OK
+is followed by VARA's
+.B ENCRYPTION READY
+or
+.BR "ENCRYPTION DISABLED" ,
+for the state now in effect.
 .SS "Responses (control port)"
 .TP
 .B OK
@@ -614,6 +638,26 @@ Current bitrate in bits per second, and a code for the mode on the air:
 .BI "CQFRAME " callsign " " bandwidth
 Received a CQ broadcast from
 .IR callsign .
+.TP
+.B ENCRYPTED LINK
+Sent after
+.B CONNECTED
+on a station with
+.B [crypto]
+enabled: the session is encrypted, and the peer proved it holds the key
+configured for its callsign (Mercury logs that key's fingerprint).
+On an encrypted session
+.B CONNECTED
+itself is sent only once the handshake has completed.
+.TP
+.B UNENCRYPTED LINK
+Sent after
+.B CONNECTED
+on a station with
+.B [crypto]
+enabled when the session is not encrypted (possible only in
+.B optional
+mode).
 .SH MODES
 .B mercury \-l
 lists the modes by index.
