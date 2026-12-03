@@ -333,58 +333,102 @@ func readExactly(t *testing.T, conn net.Conn, n int, within time.Duration) []byt
 // must come up encrypted, report the right peer on each side, and carry data
 // intact in both directions.
 func TestMercuryARQEncrypted(t *testing.T) {
+	// MERCURY_TEST_CRYPTO: off runs the same link unencrypted, so the
+	// encrypted connect and transfer can be paired against it (the #410
+	// cost measurement).  MERCURY_TEST_PAYLOAD_B: A->B payload bytes
+	// (default: the 1 KiB probe below).
+	mode := os.Getenv("MERCURY_TEST_CRYPTO")
+	if mode == "" {
+		mode = "required"
+	}
+	payloadN := 0
+	if v := os.Getenv("MERCURY_TEST_PAYLOAD_B"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 {
+			t.Fatalf("bad MERCURY_TEST_PAYLOAD_B %q", v)
+		}
+		payloadN = n
+	}
 	a := newCryptoStation(t, "TESTA")
 	b := newCryptoStation(t, "TESTB")
 	a.trust(t, b)
 	b.trust(t, a)
 
-	l := startCryptoLink(t, a.ini(t, "required"), b.ini(t, "required"))
+	l := startCryptoLink(t, a.ini(t, mode), b.ini(t, mode))
 	defer l.close()
 
 	// Required mode refuses to be turned off, and says encryption is ready.
-	if got, _ := encryptCommand(t, l.connA, l.rwA, "OFF"); !strings.HasPrefix(got, "WRONG") {
-		l.failWithLogs("ENCRYPT OFF in required mode -> %q, want WRONG", got)
-	}
-	if got, status := encryptCommand(t, l.connA, l.rwA, "ON"); !strings.HasPrefix(got, "OK") ||
-		status != "ENCRYPTION READY" {
-		l.failWithLogs("ENCRYPT ON -> %q then %q, want OK then ENCRYPTION READY", got, status)
+	if mode == "required" {
+		if got, _ := encryptCommand(t, l.connA, l.rwA, "OFF"); !strings.HasPrefix(got, "WRONG") {
+			l.failWithLogs("ENCRYPT OFF in required mode -> %q, want WRONG", got)
+		}
+		if got, status := encryptCommand(t, l.connA, l.rwA, "ON"); !strings.HasPrefix(got, "OK") ||
+			status != "ENCRYPTION READY" {
+			l.failWithLogs("ENCRYPT ON -> %q then %q, want OK then ENCRYPTION READY", got, status)
+		}
 	}
 
+	t0 := time.Now()
 	if got := sendControlCommand(t, l.connA, l.rwA, "CONNECT TESTA TESTB"); !strings.HasPrefix(got, "OK") {
 		l.failWithLogs("CONNECT -> %q", got)
 	}
 
 	// CONNECTED must be followed by VARA's ENCRYPTED LINK -- and no CONNECTED
-	// may appear before the handshake has finished.
+	// may appear before the handshake has finished.  Off mode: plain
+	// CONNECTED, no ENCRYPTED LINK ever.
+	wants := []string{"CONNECTED"}
+	fails := []string{"DISCONNECTED", "UNENCRYPTED LINK"}
+	if mode != "off" {
+		wants = append(wants, "ENCRYPTED LINK")
+	}
 	seen, ok := awaitLines(t, l.connA, l.rwA,
-		[]string{"CONNECTED", "ENCRYPTED LINK"},
-		[]string{"DISCONNECTED", "UNENCRYPTED LINK"}, 4*time.Minute)
+		wants, fails, 6*time.Minute)
 	if !ok {
-		l.failWithLogs("A: no encrypted CONNECTED; saw %q", seen)
+		l.failWithLogs("A: no CONNECTED; saw %q", seen)
 	}
 	seen, ok = awaitLines(t, l.connB, l.rwB,
-		[]string{"CONNECTED", "ENCRYPTED LINK"},
-		[]string{"DISCONNECTED", "UNENCRYPTED LINK"}, 2*time.Minute)
+		wants, fails, 2*time.Minute)
 	if !ok {
-		l.failWithLogs("B: no encrypted CONNECTED; saw %q", seen)
+		l.failWithLogs("B: no CONNECTED; saw %q", seen)
 	}
-	// Each side authenticated the other's key.
-	if !logContains(l.logsA, "peer key fingerprint "+fingerprint(b.pub), 10*time.Second) {
-		l.failWithLogs("A did not log B's fingerprint %s", fingerprint(b.pub))
-	}
-	if !logContains(l.logsB, "peer key fingerprint "+fingerprint(a.pub), 10*time.Second) {
-		l.failWithLogs("B did not log A's fingerprint %s", fingerprint(a.pub))
+	connectS := time.Since(t0).Seconds()
+	// Each side authenticated the other's key.  Off mode: no handshake, no
+	// fingerprint lines.
+	if mode != "off" {
+		if !logContains(l.logsA, "peer key fingerprint "+fingerprint(b.pub), 10*time.Second) {
+			l.failWithLogs("A did not log B's fingerprint %s", fingerprint(b.pub))
+		}
+		if !logContains(l.logsB, "peer key fingerprint "+fingerprint(a.pub), 10*time.Second) {
+			l.failWithLogs("B did not log A's fingerprint %s", fingerprint(a.pub))
+		}
 	}
 
 	// Several records' worth in each direction, so records span frames.
-	ab := []byte(strings.Repeat("A->B encrypted payload 0123456789. ", 30))
+	var ab []byte
+	if payloadN > 0 {
+		ab = make([]byte, payloadN)
+		for i := range ab {
+			ab[i] = byte('0' + (i/64)%10)
+		}
+	} else {
+		ab = []byte(strings.Repeat("A->B encrypted payload 0123456789. ", 30))
+	}
 	ba := []byte(strings.Repeat("B->A reply, also encrypted. ", 20))
+	t1 := time.Now()
 	if _, err := l.dataA.Write(ab); err != nil {
 		l.failWithLogs("write A: %v", err)
 	}
-	if got := readExactly(t, l.dataB, len(ab), 6*time.Minute); string(got) != string(ab) {
+	to := 6 * time.Minute
+	if payloadN > 1024 {
+		to = time.Duration(payloadN)*8*time.Second/40 + to // room for a slow rung
+	}
+	if got := readExactly(t, l.dataB, len(ab), to); string(got) != string(ab) {
 		l.failWithLogs("A->B: got %d bytes, want %d", len(got), len(ab))
 	}
+	transferS := time.Since(t1).Seconds()
+	bps := float64(len(ab)) * 8 / transferS
+	t.Logf("CRYPTO-TIMING: mode=%s payload=%d connect=%.1fs transfer=%.1fs bps=%.0f",
+		mode, len(ab), connectS, transferS, bps)
 	if _, err := l.dataB.Write(ba); err != nil {
 		l.failWithLogs("write B: %v", err)
 	}
