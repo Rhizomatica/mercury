@@ -9,8 +9,10 @@
  *
  *   rung_sweep <mode> <trials> <lo> <hi> <step> [channel] [seed]
  *
- * <mode> is a shipped mode (datac1, datac3, datac17, qam16c2, ...) or a
- * candidate, built in codec2's custom slot with no change to the modem:
+ * <mode> is a shipped mode (datac1, datac3, datac17, qam16c2, ...), one of
+ * the experimental 64-QAM configs (qam64c2, qam64c2w: no FreeDV mode ID,
+ * opened in codec2's custom slot), or a candidate, built in the custom slot
+ * with no change to the modem:
  *
  *   x:<carriers>,<np>,<LDPC code>[,<uw bits>]
  *
@@ -38,6 +40,14 @@
  * detected at all is a detector miss; one detected and then dropped is the
  * unique word; one detected, past the unique word (no failure counted) and
  * still not delivered was lost in the decode (a fade over its data symbols).
+ * It also gives the receiver's CPU time per burst (clock(): the demod, the
+ * decode and the search over the burst's noise tail).
+ *
+ * RS_DRIVE=<gain1>[,<gain2>] clips the transmitter at that drive instead of
+ * the mode's own (freedv_set_tx_clip_config, the mode's amp_scale; gain2
+ * defaults to 1.0).  RS_VERBOSE=<n> sets the receiver's freedv verbosity:
+ * at 1 every decoded packet prints a line on stderr with its LDPC
+ * iterations ("iter:"), ahead of the point's row.
  *
  * Copyright (C) 2026 Rhizomatica
  * SPDX-License-Identifier: GPL-3.0-or-later
@@ -47,6 +57,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "bench_common.h"
 #include "chanutil.h"
@@ -68,9 +79,10 @@ static double seq_noise(void *ctx) { return bench_seq_next((bench_seq *)ctx); }
 
 static struct OFDM_CONFIG custom;
 
-/* x[17|q]:<nc>,<np>,<code>[,<nuw>[,<ns>[,<guard ms>[,<edge pilots>]]]] into codec2's custom
- * slot: on DATAC1's settings (x:), DATAC17's (x17:) or QAM16C2's (xq:, 16-QAM,
- * clipped, its estimator).  ns is the symbols from one pilot to the next
+/* x[17|q|64]:<nc>,<np>,<code>[,<nuw>[,<ns>[,<guard ms>[,<edge pilots>]]]] into codec2's custom
+ * slot: on DATAC1's settings (x:), DATAC17's (x17:), QAM16C2's (xq:, 16-QAM,
+ * clipped, its estimator) or the experimental QAM64C2's (x64:, 64-QAM, its
+ * lighter clip and LLR scale).  ns is the symbols from one pilot to the next
  * (5 in every shipped mode); the guard is the cyclic prefix (6 ms, QAM16C2's
  * 4); edge pilots 0 or 1 (an extra pilot carrier at each end, as QAM16C2
  * has).  Omitted (or 0 for ns and guard): the base mode's. */
@@ -82,6 +94,7 @@ static struct freedv *open_candidate(const char *spec) {
   const char *args = spec + 2;
   if (!strncmp(spec, "x17:", 4)) base = "datac17", args = spec + 4;
   else if (!strncmp(spec, "xq:", 3)) base = "qam16c2", args = spec + 3;
+  else if (!strncmp(spec, "x64:", 4)) base = "qam64c2", args = spec + 4;
   if (sscanf(args, "%d,%d,%63[^,],%d,%d,%f,%d", &nc, &np, code, &nuw, &ns, &guard, &edge) < 3 || nc < 1 || np < 1)
     return NULL;
 
@@ -161,6 +174,15 @@ static struct freedv *open_candidate(const char *spec) {
 
 static struct freedv *open_mode(const char *name) {
   if (name[0] == 'x' && strchr(name, ':')) return open_candidate(name);
+  if (!strcmp(name, "qam64c2") || !strcmp(name, "qam64c2w")) {
+    struct freedv_advanced adv;
+    char mode[16];
+    memset(&adv, 0, sizeof(adv));
+    strcpy(mode, name);
+    ofdm_init_mode(mode, &custom);
+    adv.config = &custom;
+    return freedv_open_advanced(FREEDV_MODE_DATA_CUSTOM, &adv);
+  }
   int m = bench_mode_from_name(name);
   return m < 0 ? NULL : freedv_open(m);
 }
@@ -186,7 +208,7 @@ static int make_burst(struct freedv *tx, short *burst, unsigned char *payload,
 int main(int argc, char **argv) {
   if (argc < 6) {
     fprintf(stderr,
-            "usage: %s <mode | x[17|q]:carriers,np,code[,uwbits[,ns[,guard ms]]]> <trials> <lo> <hi> <step> [channel] [seed]\n"
+            "usage: %s <mode | x[17|q|64]:carriers,np,code[,uwbits[,ns[,guard ms]]]> <trials> <lo> <hi> <step> [channel] [seed]\n"
             "  the axis is the S/N in 3 kHz of a steady carrier at the transmitter's peak\n"
             "  channel: awgn (default) or a chanutil preset (ccir-poor = MPP)\n",
             argv[0]);
@@ -212,6 +234,17 @@ int main(int argc, char **argv) {
   }
   freedv_set_frames_per_burst(tx, 1);
   freedv_set_frames_per_burst(rx, 1);
+  const char *drive = getenv("RS_DRIVE");
+  if (drive) {
+    float g1 = 0.0f, g2 = 1.0f;
+    if (sscanf(drive, "%f,%f", &g1, &g2) < 1 || g1 <= 0.0f || g2 <= 0.0f) {
+      fprintf(stderr, "RS_DRIVE: want <gain1>[,<gain2>]\n");
+      return 1;
+    }
+    freedv_set_tx_clip_config(tx, true, g1, g2, tx->ofdm->amp_scale);
+    printf("drive %.2f, gain2 %.2f (RS_DRIVE)\n", (double)g1, (double)g2);
+  }
+  if (getenv("RS_VERBOSE")) freedv_set_verbose(rx, atoi(getenv("RS_VERBOSE")));
 
   int nbytes = freedv_get_bits_per_modem_frame(tx) / 8;
   int nburst = freedv_get_n_tx_preamble_modem_samples(tx) + freedv_get_n_tx_modem_samples(tx) +
@@ -264,6 +297,7 @@ int main(int argc, char **argv) {
     int delivered = 0, acquired = 0, nest = 0;
     int pre0 = rx->ofdm->pre, post0 = rx->ofdm->post, uwf0 = rx->ofdm->uw_fails;
     double achieved = 0.0;
+    clock_t rx_cpu = 0;
     float est = 0.0f;
     bench_seq tailseq = {0};
     for (int t = 0; t < trials; t++) {
@@ -286,7 +320,9 @@ int main(int argc, char **argv) {
       }
       bench_seq_init(&tailseq, &rngB, nburst + 8192);
       int saw, got;
+      clock_t c0 = clock();
       bench_run_burst(rx, noisy, n, nburst, sigma, out, seq_noise, &tailseq, &saw, &got, &est, &nest);
+      rx_cpu += clock() - c0;
       bench_seq_free(&tailseq);
       acquired += saw ? 1 : 0;
       delivered += got ? 1 : 0;
@@ -297,8 +333,9 @@ int main(int argc, char **argv) {
     printf("  %+7.1f     %+7.1f      %7s      %3d/%-3d     %3d/%-3d   %6.0f\n", s, achieved / trials, reads,
            delivered, trials, acquired, trials, rate * delivered / trials);
     if (getenv("RS_DIAG"))
-      printf("      diag: pre %d post %d uw_fails %d\n", rx->ofdm->pre - pre0, rx->ofdm->post - post0,
-             rx->ofdm->uw_fails - uwf0);
+      printf("      diag: pre %d post %d uw_fails %d rx %.1f ms/burst\n", rx->ofdm->pre - pre0,
+             rx->ofdm->post - post0, rx->ofdm->uw_fails - uwf0,
+             1000.0 * (double)rx_cpu / CLOCKS_PER_SEC / trials);
     fflush(stdout);
   }
 

@@ -43,6 +43,25 @@ static COMP S_matrix_qam16[] = {
     {-4.4721e-01, -2.7756e-17}, {-8.9443e-01, -4.4721e-01},
     {-8.9443e-01, 4.4721e-01},  {-1.3416e+00, -1.1102e-16}};
 
+/* 64-QAM as ofdm.c's qam64_mod() sends it: bits 5..3 of the index are the
+ * in-phase level's Gray label, bits 2..0 the quadrature one's; label g sits
+ * at level (2p - 7) / sqrt(42), where g = p ^ (p >> 1). */
+#define Q64L(g)                                                              \
+  (0.15430335f * ((g) == 0 ? -7 : (g) == 1 ? -5 : (g) == 3 ? -3 : (g) == 2 ? -1 \
+                : (g) == 6 ? 1  : (g) == 7 ? 3  : (g) == 5 ? 5  : 7))
+#define Q64(i) {Q64L((i) >> 3), Q64L((i) & 7)}
+static COMP S_matrix_qam64[] = {
+    Q64(0), Q64(1), Q64(2), Q64(3), Q64(4), Q64(5), Q64(6), Q64(7),
+    Q64(8), Q64(9), Q64(10), Q64(11), Q64(12), Q64(13), Q64(14), Q64(15),
+    Q64(16), Q64(17), Q64(18), Q64(19), Q64(20), Q64(21), Q64(22), Q64(23),
+    Q64(24), Q64(25), Q64(26), Q64(27), Q64(28), Q64(29), Q64(30), Q64(31),
+    Q64(32), Q64(33), Q64(34), Q64(35), Q64(36), Q64(37), Q64(38), Q64(39),
+    Q64(40), Q64(41), Q64(42), Q64(43), Q64(44), Q64(45), Q64(46), Q64(47),
+    Q64(48), Q64(49), Q64(50), Q64(51), Q64(52), Q64(53), Q64(54), Q64(55),
+    Q64(56), Q64(57), Q64(58), Q64(59), Q64(60), Q64(61), Q64(62), Q64(63)};
+#undef Q64
+#undef Q64L
+
 // c_nodes will be an array of NumberParityBits of struct c_node
 // Each c_node contains an array of <degree> c_sub_node elements
 // This structure reduces the indexing calclations in SumProduct()
@@ -748,9 +767,10 @@ void symbols_to_llrs(float llr[], COMP rx_psk_symbols[], float rx_amps[],
   COMP *S_matrix;
   assert(symbol_likelihood != NULL);
   assert(bit_likelihood != NULL);
-  assert((bps == 2) || (bps == 4));
+  assert((bps == 2) || (bps == 4) || (bps == 6));
   if (bps == 2) S_matrix = S_matrix_qpsk;
   if (bps == 4) S_matrix = S_matrix_qam16;
+  if (bps == 6) S_matrix = S_matrix_qam64;
 
   Demod2D(symbol_likelihood, rx_psk_symbols, S_matrix, constellation_points,
           EsNo, rx_amps, mean_amp, nsyms);

@@ -231,8 +231,11 @@ void freedv_ofdm_data_open(struct freedv *f, struct freedv_advanced *adv) {
    * frames, 60 a point, delivered at 50 against 100 iterations: QAM16C2W
    * 59/60 = 59/60 at 11 dB, QAM16C2 56/60 against 57/60 at 10 dB.  The QPSK
    * modes need theirs near threshold (DATAC17 at 3.5 dB: 40/60 against
-   * 44/60) and keep them. */
-  if (f->mode == FREEDV_MODE_QAM16C2 || f->mode == FREEDV_MODE_QAM16C2W)
+   * 44/60) and keep them.  The experimental 64-QAM configs (ofdm_mode.c,
+   * opened through the custom slot) take the same cap: their decode must
+   * fit the same round timer. */
+  if (f->mode == FREEDV_MODE_QAM16C2 || f->mode == FREEDV_MODE_QAM16C2W ||
+      f->ofdm->bps == 6)
     f->ldpc->max_iter = 50;
 #ifdef __EMBEDDED__
   f->ldpc->max_iter = 10; /* limit LDPC decoder iterations to limit CPU load */
@@ -871,7 +874,7 @@ int freedv_comp_short_rx_ofdm(struct freedv *f, void *demod_in_8kHz,
       }
 
       ofdm_get_demod_stats(ofdm, &f->stats, rx_syms, Nsymsperpacket);
-      if (ofdm->bps == 4)
+      if (ofdm->bps >= 4)
         f->stats.snr_est = ofdm_snr_from_esno(
             ofdm, ofdm_esno_est_dd(ofdm->bps, rx_syms, rx_amps, Nsymsperpacket));
       f->stats.snr_est = freedv_snr_calib(f->mode, f->stats.snr_est);
