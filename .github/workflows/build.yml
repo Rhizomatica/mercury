@@ -95,6 +95,7 @@ jobs:
             libssl-dev \
             libsodium-dev \
             libiniparser-dev \
+            libgpiod-dev \
             pkg-config
 
       - name: Checkout
@@ -403,6 +404,7 @@ jobs:
             libssl-dev \
             libsodium-dev \
             libhidapi-dev \
+            libgpiod-dev \
             libgl1-mesa-dev \
             libegl1-mesa-dev \
             libgles-dev \
@@ -462,6 +464,7 @@ jobs:
             libhamlib-dev \
             libssl-dev \
             libhidapi-dev \
+            libgpiod-dev \
             libgl1-mesa-dev \
             libegl1-mesa-dev \
             xorg-dev \
