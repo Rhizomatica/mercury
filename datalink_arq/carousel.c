@@ -1440,7 +1440,8 @@ static int fall_level(const car_t *c, int top)
     return lv < top ? lv : top;
 }
 
-static int choose_level(const car_t *c, uint64_t now)
+/* The measured rung that delivers most per second (-1: none measured). */
+static int best_level(const car_t *c, double *pgp)
 {
     int best = -1;
     double best_gp = -1.0;
@@ -1449,6 +1450,14 @@ static int choose_level(const car_t *c, uint64_t now)
         double gp = level_goodput(c, lv);
         if (gp > best_gp) { best_gp = gp; best = lv; }
     }
+    if (pgp) *pgp = best_gp;
+    return best;
+}
+
+static int choose_level(const car_t *c, uint64_t now)
+{
+    double best_gp;
+    int best = best_level(c, &best_gp);
     if (best < 0) {
         /* A start stays where the connect's SNR put it: a fade's reading
          * started fading +10 one rung low, and seed 58 took 17 % longer. */
@@ -2423,6 +2432,41 @@ static int deaf_rung(const car_t *c, int lv)
          ? lv : 0;
 }
 
+/* What S takes the peer's next message to be, for no_marginal_probe: what
+ * it said, or, with nothing said (BL_NONE), as long as its last one. */
+static size_t s_probe_want(const car_t *c)
+{
+    size_t want = s_peer_expect(c);
+    if (!want && c->peer_backlog == BL_NONE && c->peer_has_data && c->peer_last_msg)
+        want = peer_next_guess(c);
+    return want;
+}
+
+/* No probe of a rung within half the gate of its threshold for a short
+ * message: one frame carries it on the rung that delivers best, and the
+ * probe wins nothing for it -- it only risks the exchange.  On air (sBitx
+ * bench, 2026-11-25, UUCP at 9-17 dB) short replies were asked on
+ * QAM16C2 at 12 dB and a frame lost, 30-40 s each time, in 6 sessions
+ * of 16.  Short is what the peer's backlog says, or, with nothing said,
+ * as long as its last message -- a guess: after UUCP's short commands
+ * comes a file.  So a rung with more room is still probed (the whole
+ * gate cost 14 % at cliff:8, where DATAC17 carried the file), and so is
+ * anything for a peer whose backlog is not short: a large one said
+ * (BL_LARGE, 0 bytes in want) is not guessed short.  Every poll that names
+ * the rung of the peer's data goes through here: S's (rx_next) and M's
+ * (m_start_recv, offer_both; want from m_peer_expect).  From the floor
+ * (best 0) the probe stays: a probe up is the only way off it. */
+static int no_marginal_probe(const car_t *c, int lv, size_t want)
+{
+    int best = best_level(c, NULL);
+    if (best > 0 && lv > best && c->snr_valid && c->snr_ema < level_min_db(c, lv) + SNR_GATE_DB / 2 &&
+        want && want <= BL_SMALL_BYTES) {
+        car_trace(c, "rx: a short message -- lv=%d, no probe of lv=%d", best, lv);
+        return best;
+    }
+    return lv;
+}
+
 static int rx_next(car_t *c, uint64_t now, int *plv, int *pn)
 {
     if (peer_direction_done(c)) {
@@ -2431,7 +2475,7 @@ static int rx_next(car_t *c, uint64_t now, int *plv, int *pn)
         return KD_DONE;
     }
     bool floor = c->poll_level == 0 && c->io.pattern;
-    int lv = choose_level(c, now);
+    int lv = no_marginal_probe(c, choose_level(c, now), s_probe_want(c));
     /* Leave the floor only when a poll can reach the sender: asking for
      * another rung re-binds my decoder to it at once.  And a receiver that
      * hears the peer's control only on MFSK stays there (deaf_rung). */
@@ -2754,7 +2798,7 @@ static void m_start_recv(car_t *c, uint64_t now)
 {
     m_enter(c, PH_RECV, now);
     c->silent_polls &= ~SILENT_ASKED;
-    int lv = deaf_rung(c, choose_level(c, now));
+    int lv = deaf_rung(c, no_marginal_probe(c, choose_level(c, now), m_peer_expect(c)));
     int n = poll_size(c, lv, now);
     int sl = short_rung(c, lv, m_peer_expect(c), &n);
     if (sl != lv) car_trace(c, "rx: a small backlog -- lv=%d n=%d, not lv=%d", sl, n, lv);
@@ -2812,7 +2856,7 @@ static bool offer_both(car_t *c, uint64_t now)
      * (sim, nvis both ways 3743 -> 3853 s over 60 seeds). */
     if (!peer_direction_done(c)) return false;
     if (!c->peer_has_data && !(c->peer_data_ms && now - c->peer_data_ms < OFFER_RECENT_MS)) return false;
-    int lv = choose_level(c, now);
+    int lv = no_marginal_probe(c, choose_level(c, now), m_peer_expect(c));
     if (c->ctl_deaf && c->io.pattern) lv = 0;
     if (!both_ok(c, lv)) return false;
     m_enter(c, PH_RECV, now);

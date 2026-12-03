@@ -337,6 +337,13 @@ Which model covers the other 2.0 changes:
   the reading, less the gate, would start a session (`s_idle_rung`): both
   change only which rung is named, which `RungAgreement` leaves free.
   Rerun 2026-11-25: `RungAgreement.cfg` and `PollRung.cfg`, no error.
+- no probe of a rung within half the gate of its threshold for a short
+  message (`no_marginal_probe`, from S's `rx_next` and M's `m_start_recv`
+  and `offer_both`): the receiver asks on the best measured rung instead.
+  It only narrows the rung the receiver names, which `RungAgreement` leaves
+  free (any rung).  Rerun 2026-11-25: `RungAgreement.cfg` and `PollRung.cfg`,
+  no error; 2026-12-03, with M's paths and on mercuryv2 e845be23: every
+  rungs/ line of `specs/tlc.list`, 33 passed, 0 failed.
 - a connect heard only on MFSK starts deaf to the control mode
   (`CAR_DEAF_HARD`, arq_fsm.c), and an MFSK reading does not clear that;
   a deaf S may then name, for one frame, the rung its ladder chose
