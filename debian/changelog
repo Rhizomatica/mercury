@@ -1,3 +1,175 @@
+mercury (1.9.27-1) unstable; urgency=medium
+
+  * Release 1.9.27.
+  * README: the Mac App Store, and the Sailfish build at 1.9.26.
+  * tcp: turn a web page away by how its connection starts.
+  * macOS: logs go to ~/Library/Logs/Mercury; Soundcards re-lists devices (#556).
+  * modem/psk: a three-carrier differential QPSK rung (PSK3), rung 2 of BW2300 and BW2750.
+  * freedv: QAM16C2W's own clip drive, its SNR map, and a 50-iteration LDPC cap for 16-QAM.
+  * A data frame's spare room looks random; SNR maps refitted on random frames.
+  * macOS: settings go to ~/Library/Application Support/mercury; #681 doc follow-ups.
+  * docs: MFSK-PORT, the pattern connect confirm is gone since 6d8d2ccb.
+  * docs: JNOS, BW500 tops at QAM16N2 since 1.9.25.
+  * mfsk: no carrier sensed on a lost frame's tail.
+  * arq: a peer that missed our DISCONNECT is answered when it polls.
+  * carousel: the caller's lost-peer watchdog waits for the callee at the floor (#623).
+  * carousel: the callee's lost-peer watchdog waits for the caller's floor poll (#623 follow-up).
+  * carousel: the caller's watchdog waits for its silence past 240 s too (stacked on #697).
+  * carousel, modem: a short control frame (PSKC) to a peer that hears me well.
+  * arq: an ACCEPT from a minor that does not connect ends the call.
+  * arq: a CALL waits while its callee takes another caller.
+  * docs: a station calling scanning gateways sets call_mfsk500 = false.
+  * arq: name the protocol minors when a CALL of an older one is refused.
+  * fyne-ui: info flags read the config path without creating anything.
+  * docs: JNOS connection timeout for the wide/narrow MFSK fallback.
+  * mfsk: the burst behind another decodes as it does alone (#691).
+  * arq: a quiet peer's DISCONNECT still waits out its answer slot.
+  * carousel: continuation slots kept after a round, and reopened when S is heard continuing.
+  * freedv: optional early termination of LDPC decodes that are going nowhere.
+  * crypto: optional encryption of sessions and broadcast files, on 2.0.
+  * docs: 1.9.27 release notes, README compatibility and the docs index.
+  * tests: pace the idle queue fill in TestIdleDataClientOversizeWriteDroppedOnClose (flaky 1 in 3).
+  * modem: optional automatic notch for steady carriers in the received audio.
+  * docs: the 1.9.27 release notes list the carrier notch (#703).
+  * carousel: no probe near a threshold for a short message.
+  * docs: the 1.9.27 release notes list #667.
+
+ -- Rafael Diniz <rafael@riseup.net>  Thu, 03 Dec 2026 13:23:34 +0000
+
+mercury (1.9.26-1) unstable; urgency=medium
+
+  * Release 1.9.26.
+  * macos: the universal CLI, app and DMG target macOS 15.0, not the build machine's.
+  * carousel: a small message leaves a failing rung.
+  * carousel: a poll for a small answer asks only for the frames it takes.
+  * arq: the connect log names the carrier the handshake used.
+  * tcp: keep BPQ32 idle timer off a stalled inbound transfer (#392).
+  * arq: a session ended by a lost peer stops its keydown.
+  * modem: the frame-in-flight timer survives a pass with no decoder report.
+  * arq: arq:call_mfsk500, to call a scanning gateway without 27 s CALLs.
+  * carousel: no probe up from a rung that has delivered nothing.
+  * Fix flaky Integration Tests: rigctld reopen race, hold-test deadline, suite timeout.
+  * build: a build from a source archive (Download ZIP) knows its commit.
+  * arq: hold the host on PENDING into the accept fallback, so a late connect is not lost to a scanner hop.
+  * tcp: GATEWAY, DRIVELEVEL (incl. data power), refuse CONNECT ... VIA, whole-line parser.
+  * macos: the app's Info.plist carries Mercury's version, not fyne's 0.0.1.
+  * fyne-ui: the TX gain slider follows the engine's gain.
+  * arq: the accept fallback keeps the session's bandwidth for a late connect.
+  * modem: the pattern detectors look for the peer where its MFSK frames were measured.
+  * fyne-ui: send the TX gain once per drag, not per step.
+  * arq: a station whose watchdog gives up tells the peer once.
+  * carousel: a pattern keyed on time is not ignored as early.
+  * carousel: a start misread low follows the reading up.
+  * arq: ABORT leaves our DISCONNECT on the air.
+  * carousel: a lost poll does not score the rung it asked for.
+  * Makefile: track headers of the modem, host and iOS objects the top level builds.
+  * arq: a stale ACCEPT's DISCONNECT waits one reply guard.
+  * docs: 1.9.26 release notes, the docs index, spec §23 since 1.9.25.
+
+ -- Rafael Diniz <rafael@riseup.net>  Thu, 26 Nov 2026 15:14:16 +0000
+
+mercury (1.9.25-1) unstable; urgency=medium
+
+  * Release 1.9.25.
+  * host: the daemon build defines #534's two audioio calls; CI links it.
+  * ci: run the unit tests on macOS arm64.
+  * Add libxxf86vm-dev for fyne-ui to Linux build instructions.
+  * docs: Winlink gateways with Mercury.
+  * fix: don't read rig_caps.macro_name from a mismatched Hamlib (#568).
+  * radio_io: reopen a network rig's Hamlib session after its server restarts.
+  * arq: after an ABORT, hold a scanning host until our one DISCONNECT is out.
+  * arq: a CALL whose listening gap has gone is not answered.
+  * audioio: with pulse, "default" lets PulseAudio choose the device.
+  * radio_io: reopen a network rig's Hamlib session on a timeout too.
+  * arq: the DISCONNECT deferral log shows the cap in force.
+  * tcp: drop idle data-port bytes when their data client leaves (#572).
+  * tnc: a web browser on the control port is told so and closed.
+  * Comment on reset clients in the broadcast backlog.
+  * arq: a DISCONNECT that is never retried goes twice to a marginal peer.
+  * windows-installer: an upgrade keeps the station's mercury.ini.
+  * tcp: a host write is held, not dropped, in a call; the reactor never waits on the session lock.
+  * modem: clip QAM16C2 like the other data modes (on air: 58 of 64 frames against none).
+  * carousel: size the poll that rides with an ack and a round for the answer.
+  * arq: ABORT cuts the keydown on the air short.
+  * modem, carousel: a ladder per bandwidth on a faster geometry; thresholds on the accurate S/N scale.
+  * arq: BUFFER counts a floor block as in at its BREAK, never 0 early.
+  * tnc: opt-in absorb of Winlink Express's P2P idle DISCONNECT (#392).
+  * modem, carousel: a 2 kHz MFSK as rung 1 of BW2300 and BW2750.
+  * tests: #579 regression -- the reactor never waits on the session lock.
+  * docs/WINLINK: several Trimode instances, one SSID and service code per mode.
+  * carousel: the caller acks the callee's last bytes before it hangs up (#585).
+  * carousel: a busy channel holds the caller for one keydown at most, then it keys.
+  * tnc: a host that resets its connection is logged as leaving, not as a warning.
+  * modem: a scan hop drops the MFSK listeners' half-heard CALL too.
+  * arq: with no application reading, received data is dropped, not waited on.
+  * carousel: the caller's DISCONNECT retry is not held for a floor answer.
+  * engine: an exit with a session up ends it on the air first.
+  * carousel: floor rounds unanswered set CAR_DEAF_LOSS, so a lost "done" moves to MFSK (#604).
+  * arq: an ABORT the full command bus refused is retried on the event loop.
+  * modem, docs, tests: the 2 kHz MFSK follow-ups (#602 review).
+  * docs: EFFICIENCY-FINDINGS -- throughput, airtime, and CPU on current trunk.
+  * freedv: the 16-QAM rungs' preamble detector at 0.10, as DATAC1/3/17.
+  * Deep floor: a wider caller also CALLs on the 500 Hz MFSK.
+  * tcp: CLEANTXBUFFER, WINLINK SESSION and CWID, which BPQ32 and Pat send.
+  * docs: EFFICIENCY-FINDINGS -- name the rung changes since 237481e7, fix a citation.
+  * docs: EFFICIENCY-FOLLOWUPS -- where the protocol can still gain (the #552 split).
+  * tcp: a BUFFER query is answered also when the count has not changed (#584).
+  * docs: README and TNC.md name each bandwidth's ladder (MFSK2K, BW500, BW2750).
+  * arq: PENDING when a CALL decoder locks, not when the CALL has decoded (#527).
+  * audio: reopen a playback device that stops taking audio.
+  * docs: BW500's 9-carrier rungs span 562 Hz, not 560.
+  * modem: transmit 4 dB louder, peaks at -2 dBFS instead of -6.
+  * radio_io: hermes_shm PTT on the trx_v1 (uBitx) controller.
+  * arq: 1.9.25 (connect minor 2) does not connect to 1.9.20-1.9.24.
+  * Log listener bind errors; document an nftables rule for Mercury's ports.
+  * tests/fuzz: fix the fuzz_arq_hdr link, add a scheduled fuzz workflow.
+  * Add SECURITY.md: how to report a vulnerability privately.
+  * carousel: one blind floor round after an unconfirmed fall-back, then ask (#529).
+  * audio: opt-in silence feed for PulseAudio playback between transmissions.
+  * tcp: VERSION also answers VARA's "VERSION ..." line, or Pat's VARA HF start-up hangs.
+  * arq: a callee answering a CALL takes its caller's newer session.
+  * docs: transmit level and power -- sBitx, ALC and no-ALC radios.
+  * arq: a callee's ABORT always tells the caller (waits out a whole caller round).
+
+ -- Rafael Diniz <rafael@riseup.net>  Sat, 21 Nov 2026 19:47:30 +0000
+
+mercury (1.9.24-1) unstable; urgency=medium
+
+  * Release 1.9.24.
+  * carousel: a round M asks about (REQ) is scored as the frames M sent.
+  * fyne-ui: vendored GLFW takes Wayland touch as the left mouse button (Sailfish taps).
+  * fyne-ui: vendored GLFW's upstreamTreeSHA follows its tree, so #512 is rebuilt.
+  * arq: the callee lets go when the caller's DISCONNECT ends the call it answers.
+  * fyne-ui: Sailfish OS's on-screen keyboard for text fields, through Maliit.
+  * carousel: free the continuation slots of a floor poll the peer never answered.
+  * carousel: a "done" poll asks for nothing, so the round after it is not raised to the old poll size.
+  * main: wake the forced-exit thread through a pipe, so it exists on macOS.
+  * arq: ABORT tells the peer once and lets go, also during a teardown.
+  * carousel: a round with its tail lost is scored as no more frames than fit in its time.
+  * tnc: send DISCONNECTED when the session has closed, as VARA does.
+  * carousel: M's side, and a round M carried with its poll, scored as no more frames than were sent.
+  * log: one line per Hamlib error, a logged exit, a client's close is not a warning.
+  * tnc: a shutdown while keyed tells the host PTT OFF; log when capture returns.
+  * log: no host DISCONNECT where there was none; a broadcast client's leaving is not an error.
+  * macos: pick files and folders in the system's open panel (App Review 2.4.5(i)).
+  * arq: a CALL waits out an ACCEPT that may come on the MFSK floor.
+  * audioio: a capture device that stays dead is reported, and found again by name.
+  * arq: a BITRATE line at least every 20 s while calling.
+  * tests: the watterson golden checksum is checked only under glibc (fixes #520).
+  * sim: CAR_CTL_SNR_OFFSET applied in the channel -- decode failure follows the SNR (alternative to #522).
+  * arq: ABORT's one DISCONNECT keys before a scanning host takes the radio.
+  * audio: a saved device whose Windows id has changed is found by its name.
+  * carousel: control follows the floor when the peer's control goes missing.
+  * arq: PENDING every 20 s while answering a call, so a scanning host keeps the channel.
+  * audioio: the capture recovery line says how long the device was silent.
+  * carousel: the rung estimate goes by the data frames' readings, the control mode's as the fallback.
+  * tcp: one host at a time on the control and data ports.
+  * docs: update HERMES URL in readme.
+  * arq: the lost-peer watchdog waits out an answer already on the air.
+  * carousel: S hearing M below the control mode stays at the floor it asked for.
+
+ -- Rafael Diniz <rafael@riseup.net>  Fri, 13 Nov 2026 17:29:07 +0000
+
 mercury (1.9.23-1) unstable; urgency=medium
 
   * Release 1.9.23.

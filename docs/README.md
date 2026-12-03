@@ -3,6 +3,11 @@
 Start with the [project README](../README.md) if you are new. This page is the
 map of everything else.
 
+**Install the app:** [Google Play (Android)](https://play.google.com/store/apps/details?id=org.rhizomatica.mercury) ·
+[App Store (iPhone, iPad)](https://apps.apple.com/app/mercury-hf-modem/id6822504870) ·
+[Releases (Linux, Windows, macOS)](https://github.com/Rhizomatica/mercury/releases) ·
+[Debian packages](../README.md#install-via-debian-package-on-linux).
+
 Documentation here falls into three kinds, and it helps to know which you are
 reading: **reference** describes how Mercury behaves today and is kept current;
 **guides** are task-oriented; **findings** are dated records of an
@@ -13,6 +18,10 @@ having — they are not updated as the code moves on.
 
 | Document | What it covers |
 |---|---|
+| [RELEASE-1.9.27.md](RELEASE-1.9.27.md) | **1.9.27 does not talk to 1.9.26 or older.** PSK3 at rung 2 and the short control frame (PSKC): 0.64 of 1.9.26's time on air. Optional session encryption, off by default. No CALL over a busy callee, a lingering callee for a missed DISCONNECT, watchdogs that wait for the floor, MFSK burst trains, and `call_mfsk500 = false` for stations that call scanning gateways. |
+| [RELEASE-1.9.26.md](RELEASE-1.9.26.md) | **1.9.26 talks to 1.9.25.** Fixes from BPQ32, JNOS and Pat field reports: the peer told when a session ends badly, a late connect kept for a scanning host, faster short messages, ACK patterns from an off-frequency peer, `call_mfsk500`, and `DRIVELEVEL` and a stricter TNC parser to check before upgrading. |
+| [RELEASE-1.9.25.md](RELEASE-1.9.25.md) | **1.9.25 does not talk to 1.9.24 or older.** 4 dB more transmit level, a ladder of its own for each bandwidth (the 2 kHz MFSK, BW500 up to QAM16N2, two wider BW2750 rungs), the 500 Hz deep floor, `PENDING` as a CALL starts arriving, and BPQ32 and Pat commands. |
+| [RELEASE-1.9.24.md](RELEASE-1.9.24.md) | **1.9.24 talks to 1.9.23 and back to 1.9.20.** Fixes from BPQ32, LinBPQ, vARIM and Pat field reports: `ABORT` tells the peer once, `DISCONNECTED` at the session's end, one host at a time on the TNC ports, control frames that follow the data to the MFSK floor, the rung estimate from the data frames, rungs no longer dropped for frames never sent, and a Windows sound card found again by name. |
 | [RELEASE-1.9.23.md](RELEASE-1.9.23.md) | **1.9.23 talks to 1.9.22, 1.9.21 and 1.9.20.** Fixes for scanning hosts and teardowns from BPQ32, LinBPQ, JNOS and QTermTCP field reports, `call_max_s` and `log_max_mb`, `RETRIES=n`, the GUI's chat window driving its own engine, busy-detector switches, HERMES beacon frames, and each mode's tolerance to a mistuned carrier, measured. |
 | [RELEASE-1.9.22.md](RELEASE-1.9.22.md) | **1.9.22 talks to 1.9.21 and 1.9.20.** Stations on different bandwidths connect on the MFSK floor, `max_keydown_s` for vARIM, the receiver unsync fix (a crash, and a search of old audio), the unanswered-probe fall-back, `silence_fallback_s` and the fast CALL count, and log dates and UTC. |
 | [RELEASE-1.9.21.md](RELEASE-1.9.21.md) | **1.9.21 talks to 1.9.20.** The fix for a session whose link falls below the control mode (Pat stalling at `FF>`, #431), MFSK-only transmit for FSK-only radios, the Hermes-Lite 2 backend, and the Mac App Store package. |
@@ -43,6 +52,7 @@ having — they are not updated as the code moves on.
 | [HERMES-LITE-2.md](HERMES-LITE-2.md) | A Hermes-Lite 2 on the network as Mercury's radio and sound card (`-x hl2`): no sound card, CAT or PTT; settings, what goes on the wire, networking, and what was tested. |
 | [RETICULUM.md](RETICULUM.md) | Carrying a Reticulum mesh over HF, via the broadcast port or an ARQ backbone. |
 | [JNOS.md](JNOS.md) | JNOS 2.0 over Mercury's VARA-compatible TNC: BBS to BBS, and telnet to the other station's Linux with no IP on the air. Bench setup, configs, test transcripts and the problems found. |
+| [WINLINK.md](WINLINK.md) | Winlink gateways with Mercury: finding them (service code `MERCURY`, Pat, DigiPi), running one with RMS Trimode, and the known issues. |
 | [BROADCAST-FILE.md](BROADCAST-FILE.md) | Broadcasting a file to whoever is listening, with no return path: the RaptorQ carousel, `bcast_file_tool`, and which modes can carry it. |
 | [MACOS-UNIVERSAL.md](MACOS-UNIVERSAL.md) | Building the self-contained universal macOS app with vendored static Hamlib. |
 | [WINDOWS-SIGNING.md](WINDOWS-SIGNING.md) | Authenticode signing for Windows releases. |
@@ -61,6 +71,8 @@ them for reasoning, not for current behaviour.
 | Document | The question it answered |
 |---|---|
 | [CAROUSEL-REPORT.md](CAROUSEL-REPORT.md) | Was the carousel with the MFSK floor ready to replace stop-and-wait? On-air and simulator results, what broke on the way, and the deep-fade collisions still open. |
+| [EFFICIENCY-FINDINGS.md](EFFICIENCY-FINDINGS.md) | Where a session's time and CPU actually go: throughput vs VARA's published figures, the control tax on message traffic, and the modem's cost per mode — measured, on the bench and the simulator. |
+| [EFFICIENCY-FOLLOWUPS.md](EFFICIENCY-FOLLOWUPS.md) | Which of those measured losses a protocol change can buy back, and which are waveform ceilings: per-peer rung memory, HARQ in the retx path, the connect round trip, and the two codec2-scale asks. |
 | [HARQ-FINDINGS.md](HARQ-FINDINGS.md) | Does soft-combining repeated frames actually rescue a link at the fading cliff? (Yes — roughly half the frames, where single-shot delivers none.) |
 | [ACQ-TUNING-FINDINGS.md](ACQ-TUNING-FINDINGS.md) | Can the DATAC15/16 acquisition knee be moved by tuning knobs? (Yes — `timing_mx_thresh` 0.45 -> 0.40, ~1.5-2 dB at ~0-2% noise-only false syncs; the UW budget buys nothing. Its frequency-offset section was wrong — a defective instrument — and is corrected in place.) |
 | [OFFSET-ACQUISITION-FINDINGS.md](OFFSET-ACQUISITION-FINDINGS.md) | How far off carrier can the acquisition capture a mistuned signal, and what does it cost to widen? (±55 Hz today, set by the search's geometry; a ±20 Hz offset is nearly free. A ±150 Hz span captures ±153 Hz for 2.5x the idle CPU. Also the correction of the instrument that got the earlier offset answer wrong.) |

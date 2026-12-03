@@ -92,11 +92,24 @@ bool modem_channel_busy(void);
 void  modem_set_tx_gain(float linear);
 float modem_get_tx_gain(void);
 
+/* Host DRIVELEVEL: MODEM_DRIVE_MIN_DB..0 dB of attenuation on everything
+ * keyed: data frames below the TX gain, the tuning carrier below the level
+ * TUNE set.  Returns -1 (and changes nothing) out of range. */
+#define MODEM_DRIVE_MIN_DB (-30.0f)
+int   modem_set_drive_db(float db);
+
 /* TX keying delay (ms, clamped 0..2000) waited after PTT ON before audio is
  * written to the playback device. Default 10ms covers the local radio
  * relay's switch time; raise it for a slower external PTT path. */
 void modem_set_tx_delay_ms(int delay_ms);
 int  modem_get_tx_delay_ms(void);
+
+/* Automatic notch for steady carriers on the captured audio, before every
+ * decoder: a line that stays on one frequency for a second is measured and
+ * removed with a 6 Hz notch, up to four at a time.  false = off (the
+ * default).  Takes effect when the receive thread starts.  MERCURY_NOTCH=1
+ * overrides it. */
+void modem_set_rx_notch(bool on);
 
 // Most recent TX burst peak amplitude in dBFS (0 dBFS = INT32 full-scale,
 // i.e. the clip ceiling).  Measured post-gain but pre-saturation, once per

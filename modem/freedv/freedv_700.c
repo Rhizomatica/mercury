@@ -202,6 +202,11 @@ void freedv_ofdm_data_open(struct freedv *f, struct freedv_advanced *adv) {
   if (f->mode == FREEDV_MODE_DATAC16) strcpy(mode, "datac16");
   if (f->mode == FREEDV_MODE_DATAC17) strcpy(mode, "datac17");
   if (f->mode == FREEDV_MODE_QAM16C2) strcpy(mode, "qam16c2");
+  if (f->mode == FREEDV_MODE_DATAC17W) strcpy(mode, "datac17w");
+  if (f->mode == FREEDV_MODE_QAM16C2W) strcpy(mode, "qam16c2w");
+  if (f->mode == FREEDV_MODE_DATAN1) strcpy(mode, "datan1");
+  if (f->mode == FREEDV_MODE_QAM16N1) strcpy(mode, "qam16n1");
+  if (f->mode == FREEDV_MODE_QAM16N2) strcpy(mode, "qam16n2");
   if (f->mode == FREEDV_MODE_DATA_CUSTOM) {
     assert(adv != NULL);
     assert(adv->config != NULL);
@@ -218,6 +223,17 @@ void freedv_ofdm_data_open(struct freedv *f, struct freedv_advanced *adv) {
   assert(f->ldpc != NULL);
   ldpc_codes_setup(f->ldpc, f->ofdm->codename);
   ldpc_mode_specific_setup(f->ofdm, f->ldpc);
+  /* The 16-QAM modes on the (16200,9720) code: a frame that has not settled
+   * by 50 iterations almost never does by the code's 100, and 100 of them
+   * take ~0.8 s on a Pi 4 -- a decode that late outlasts the margin the
+   * caller's round timer leaves past a burst (carousel.c, m_on_ctl), and
+   * the round was scored lost before it came (bench, 2026-11-28).  Random
+   * frames, 60 a point, delivered at 50 against 100 iterations: QAM16C2W
+   * 59/60 = 59/60 at 11 dB, QAM16C2 56/60 against 57/60 at 10 dB.  The QPSK
+   * modes need theirs near threshold (DATAC17 at 3.5 dB: 40/60 against
+   * 44/60) and keep them. */
+  if (f->mode == FREEDV_MODE_QAM16C2 || f->mode == FREEDV_MODE_QAM16C2W)
+    f->ldpc->max_iter = 50;
 #ifdef __EMBEDDED__
   f->ldpc->max_iter = 10; /* limit LDPC decoder iterations to limit CPU load */
 #endif
@@ -465,18 +481,65 @@ int freedv_comprx_700c(struct freedv *f, COMP demod_in_8kHz[]) {
  * ~9 dB low raw and flattened past 20 dB (21.3 at 27.6).  The
  * decision-directed estimate rises to 27.6 dB and is mapped by a table of
  * its own.  It compresses near 8 dB, where QAM16C2 barely decodes.
- */
+ *
+ * DATAC3, DATAC1 and DATAC15 refitted (2026-11-28).  The lines and tables
+ * above were fitted on `mercury -t` frames, which were zeros with one byte
+ * set; the estimate depends on what the frame carries, and on random frames
+ * (as real traffic is, and as the carousel's spare room now is) those three
+ * read low: at 14 dB true, DATAC3 9.3, DATAC1 11.3, DATAC15 12.9, and DATAC3
+ * 9.4 dB low at 20.  That was the bench's DATAC3 reading 5-6 dB under the
+ * wide modes on one link.  Each now maps its raw estimate by a table of its
+ * own: 30 random frames a point on white noise, SNR3k from the modem frames'
+ * power, the median raw estimate.  The raw estimate flattens (DATAC3 7.7 at
+ * 14, 8.4 at 18, +-0.4 a frame), so each table stops where its last segment
+ * is still under ~7 dB a raw dB: DATAC3 at 18, DATAC1 at 20, DATAC15 at 22;
+ * past that SNR_MAP_MAX_SLOPE holds it.  DATAC16, DATAC4 and the 2.0 rungs
+ * read within 0.5 dB of the truth on random frames up to 16 dB, and keep
+ * their maps. */
 typedef struct { float x, y; } snr_knot_t;
-static const snr_knot_t SNR_MAP_DATAC15[] = {{10.77f, 10.77f}, {14.34f, 14.90f}, {17.66f, 18.90f}, {20.17f, 22.90f}};
+static const snr_knot_t SNR_MAP_DATAC15[] = {{-7.47f, -8.00f}, {-6.15f, -6.00f}, {-4.37f, -4.00f}, {-2.44f, -2.00f},
+                                             {-0.51f, 0.00f},  {1.51f, 2.00f},   {3.55f, 4.00f},   {5.47f, 6.00f},
+                                             {7.44f, 8.00f},   {9.26f, 10.00f},  {11.02f, 12.00f}, {12.65f, 14.00f},
+                                             {13.92f, 16.00f}, {15.11f, 18.00f}, {16.13f, 20.00f}, {16.93f, 22.00f}};
 static const snr_knot_t SNR_MAP_DATAC16[] = {{10.72f, 10.72f}, {13.94f, 14.80f}, {16.34f, 18.80f}, {17.28f, 22.80f}};
 static const snr_knot_t SNR_MAP_DATAC4[]  = {{12.00f, 12.00f}, {15.05f, 16.20f}, {17.07f, 20.20f}};
-static const snr_knot_t SNR_MAP_DATAC3[]  = {{9.75f, 9.75f}, {12.64f, 13.87f}, {14.58f, 17.87f}, {15.49f, 21.87f}};
-static const snr_knot_t SNR_MAP_DATAC1[]  = {{9.64f, 9.64f}, {14.33f, 13.43f}, {18.54f, 17.43f}, {22.04f, 21.43f}};
-static const snr_knot_t SNR_MAP_DATAC17[] = {{11.60f, 11.60f}, {13.23f, 13.52f}, {14.41f, 15.52f}, {15.32f, 17.52f}, {16.40f, 21.52f}};
-/* QAM16C2: the decision-directed estimate (raw) against the truth. */
-static const snr_knot_t SNR_MAP_QAM16C2[] = {{8.62f, 6.58f}, {8.97f, 7.58f}, {9.41f, 8.58f}, {9.95f, 9.58f},
-                                             {10.62f, 10.58f}, {11.38f, 11.58f}, {12.20f, 12.58f}, {13.10f, 13.58f},
-                                             {14.98f, 15.58f}, {19.83f, 20.58f}, {26.37f, 27.58f}};
+static const snr_knot_t SNR_MAP_DATAC3[]  = {{-3.10f, -4.00f}, {-2.16f, -2.00f}, {-0.94f, 0.00f}, {0.62f, 2.00f},
+                                             {2.20f, 4.00f},   {3.70f, 6.00f},   {5.06f, 8.00f},  {6.18f, 10.00f},
+                                             {7.04f, 12.00f},  {7.69f, 14.00f},  {8.07f, 16.00f}, {8.37f, 18.00f}};
+static const snr_knot_t SNR_MAP_DATAC1[]  = {{2.00f, 2.00f},   {3.09f, 4.00f},   {4.46f, 6.00f},   {5.95f, 8.00f},
+                                             {7.43f, 10.00f},  {8.75f, 12.00f},  {9.90f, 14.00f},  {10.80f, 16.00f},
+                                             {11.46f, 18.00f}, {11.93f, 20.00f}};
+/* DATAC17 on the 2.0 geometry (36 carriers, 4 ms guard, a pilot every 8
+ * symbols): the raw estimate against the truth, 40 frames a point on white
+ * noise, SNR3k from the modem frames' power.  It flattens past 20 dB
+ * (11.87 raw at 26 true); per frame it varies ~0.1 dB. */
+static const snr_knot_t SNR_MAP_DATAC17[] = {{3.00f, 4.00f},   {4.01f, 6.00f},   {5.27f, 8.00f},   {6.56f, 10.00f},
+                                             {7.84f, 12.00f},  {9.01f, 14.00f},  {9.92f, 16.00f},  {10.64f, 18.00f},
+                                             {11.17f, 20.00f}, {11.50f, 22.00f}, {11.76f, 24.00f}};
+/* QAM16C2: the decision-directed estimate (raw) against the truth, on the
+ * clipped frames it sends (ofdm_mode.c, drive 2.0) and the 2.0 geometry.
+ * The clip's in-band distortion counts as noise, so the raw estimate
+ * flattens: 11.99 at 20 dB true, 12.48 at 28 (through the unclipped frames'
+ * map it never reached the rung's 13 dB on any channel).  Per frame it
+ * varies ~0.1 dB, about +-0.7 dB mapped at 20 dB and +-1.2 at 24; past the
+ * last knot SNR_MAP_MAX_SLOPE holds it.  Fitted with 40 frames a point on
+ * white noise, SNR3k from the modem frames' power.  An unclipped sender
+ * (1.9.24 and before) reads high through it. */
+static const snr_knot_t SNR_MAP_QAM16C2[] = {{9.78f, 10.00f},  {10.32f, 12.00f}, {10.83f, 14.00f}, {11.34f, 16.00f},
+                                             {11.70f, 18.00f}, {11.99f, 20.00f}, {12.20f, 22.00f}, {12.32f, 24.00f}};
+/* The 2.0 bandwidth ladders' rungs: BW2750's 44-carrier DATAC17W and
+ * QAM16C2W, BW500's 9-carrier DATAN1, QAM16N1 and QAM16N2.  Raw estimate
+ * against the truth, 30 frames a point on white noise, SNR3k from the modem
+ * frames' power.  The narrow 16-QAM ones flatten from ~16 dB (7.4 raw at
+ * 20 true): their maps are steep there, as QAM16C2's is past 20. */
+static const snr_knot_t SNR_MAP_DATAC17W[] = {{3.91f, 5.00f}, {4.96f, 7.00f}, {6.17f, 9.00f}, {7.41f, 11.00f}, {8.57f, 13.00f}, {9.65f, 15.00f}, {10.41f, 17.00f}, {11.01f, 19.00f}, {11.42f, 21.00f}, {11.71f, 23.00f}};
+/* QAM16C2W refitted for its own clip drive, 1.8 (ofdm_mode.c; 2026-11-28):
+ * on random frames, 30 a point, the raw estimate rises to 13.9 at 28 dB true,
+ * +-0.08 a frame, where at QAM16C2's 2.0 it flattened at 12.5. */
+static const snr_knot_t SNR_MAP_QAM16C2W[] = {{11.34f, 12.00f}, {11.88f, 14.00f}, {12.41f, 16.00f}, {12.86f, 18.00f}, {13.23f, 20.00f}, {13.50f, 22.00f}, {13.70f, 24.00f}};
+static const snr_knot_t SNR_MAP_DATAN1[] = {{-2.69f, -2.00f}, {-1.38f, 0.00f}, {0.17f, 2.00f}, {1.73f, 4.00f}, {3.27f, 6.00f}, {4.57f, 8.00f}, {5.67f, 10.00f}, {6.65f, 12.00f}, {7.23f, 14.00f}, {7.69f, 16.00f}, {7.89f, 18.00f}, {8.28f, 20.00f}, {8.41f, 22.00f}};
+static const snr_knot_t SNR_MAP_QAM16N1[] = {{4.50f, 4.00f}, {5.02f, 6.00f}, {5.50f, 8.00f}, {6.07f, 10.00f}, {6.47f, 12.00f}, {6.84f, 14.00f}, {7.02f, 16.00f}, {7.26f, 18.00f}, {7.36f, 20.00f}, {7.40f, 22.00f}, {7.51f, 24.00f}};
+static const snr_knot_t SNR_MAP_QAM16N2[] = {{5.08f, 6.00f}, {5.60f, 8.00f}, {6.09f, 10.00f}, {6.54f, 12.00f}, {6.82f, 14.00f}, {7.08f, 16.00f}, {7.35f, 18.00f}, {7.41f, 20.00f}, {7.46f, 22.00f}};
 #define SNR_MAP_MAX_SLOPE 4.0f
 #define SNR_MAP_MAX_DB    25.0f
 
@@ -499,10 +562,15 @@ static float freedv_snr_calib(int mode, float snr_raw) {
   switch (mode) {
     case FREEDV_MODE_DATAC16: return SNR_MAP(SNR_MAP_DATAC16, 1.045f * snr_raw + 0.29f);
     case FREEDV_MODE_DATAC4:  return SNR_MAP(SNR_MAP_DATAC4,  1.071f * snr_raw + 0.33f);
-    case FREEDV_MODE_DATAC3:  return SNR_MAP(SNR_MAP_DATAC3,  1.154f * snr_raw + 0.37f);
-    case FREEDV_MODE_DATAC1:  return SNR_MAP(SNR_MAP_DATAC1,  1.220f * snr_raw - 0.42f);
-    case FREEDV_MODE_DATAC17: return SNR_MAP(SNR_MAP_DATAC17, 1.604f * snr_raw - 0.66f);
+    case FREEDV_MODE_DATAC3:  return SNR_MAP(SNR_MAP_DATAC3,  snr_raw);
+    case FREEDV_MODE_DATAC1:  return SNR_MAP(SNR_MAP_DATAC1,  snr_raw);
+    case FREEDV_MODE_DATAC17: return SNR_MAP(SNR_MAP_DATAC17, snr_raw);
     case FREEDV_MODE_QAM16C2: return SNR_MAP(SNR_MAP_QAM16C2, snr_raw);
+    case FREEDV_MODE_DATAC17W: return SNR_MAP(SNR_MAP_DATAC17W, snr_raw);
+    case FREEDV_MODE_QAM16C2W: return SNR_MAP(SNR_MAP_QAM16C2W, snr_raw);
+    case FREEDV_MODE_DATAN1: return SNR_MAP(SNR_MAP_DATAN1, snr_raw);
+    case FREEDV_MODE_QAM16N1: return SNR_MAP(SNR_MAP_QAM16N1, snr_raw);
+    case FREEDV_MODE_QAM16N2: return SNR_MAP(SNR_MAP_QAM16N2, snr_raw);
     case FREEDV_MODE_DATAC15: return SNR_MAP(SNR_MAP_DATAC15, snr_raw);
     default:                  return snr_raw;
   }

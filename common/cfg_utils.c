@@ -39,6 +39,13 @@ void cfg_set_defaults(mercury_config *cfg)
     cfg->tls_enabled        = false;                 /* ws     */
     snprintf(cfg->tls_cert, sizeof(cfg->tls_cert), "%s", CFG_SSL_CERT);
     snprintf(cfg->tls_key,  sizeof(cfg->tls_key),  "%s", CFG_SSL_KEY);
+    snprintf(cfg->crypto_mode, sizeof(cfg->crypto_mode), "off");
+    snprintf(cfg->crypto_key_file, sizeof(cfg->crypto_key_file), "%s",
+             CFG_CRYPTO_DEFAULT_KEY_FILE);
+    snprintf(cfg->crypto_peers_dir, sizeof(cfg->crypto_peers_dir), "%s",
+             CFG_CRYPTO_DEFAULT_PEERS_DIR);
+    snprintf(cfg->crypto_broadcast_key_file, sizeof(cfg->crypto_broadcast_key_file),
+             "%s", CFG_CRYPTO_DEFAULT_BROADCAST_KEY_FILE);
     cfg->waterfall_enabled  = true;
     cfg->ptt.method         = PTT_METHOD_NONE;
     cfg->ptt.device[0]      = '\0';
@@ -70,11 +77,16 @@ void cfg_set_defaults(mercury_config *cfg)
     cfg->disconnect_drain_timeout_s = ARQ_DISCONNECT_DRAIN_TIMEOUT_S_DEFAULT;
     cfg->tnc_keepalive_s = 60;
     cfg->tnc_buffer_report_ms = 1000;
+    cfg->tnc_absorb_idle_disconnect_s = 0;
     cfg->tx_gain_db            = 0.0f;
     cfg->tx_delay_ms           = 10;
+    cfg->pulse_keepalive       = false;
+    cfg->rx_notch              = false;
+    cfg->rx_early_stop         = false;
     cfg->retry_stagger_ms            = ARQ_RETRY_STAGGER_MS_DEFAULT;
     cfg->silence_fallback_s          = ARQ_SILENCE_FALLBACK_S_DEFAULT;
     cfg->call_max_s                  = ARQ_CALL_MAX_S_DEFAULT;
+    cfg->call_mfsk500                = ARQ_CALL_MFSK500_DEFAULT;
     cfg->removed_keys                = 0;
     cfg->mfsk_tx_only                = false;
     cfg->max_keydown_s               = 0;
@@ -455,6 +467,10 @@ bool cfg_read(mercury_config *cfg, const char *ini_path)
     if (i >= 100 && i <= 10000)
         cfg->tnc_buffer_report_ms = i;
 
+    i = iniparser_getint(ini, CFG_KEY_TNC_ABSORB_IDLE_DISCONNECT_S, cfg->tnc_absorb_idle_disconnect_s);
+    if (i == 0 || (i >= TNC_ABSORB_IDLE_DISCONNECT_S_MIN && i <= TNC_ABSORB_IDLE_DISCONNECT_S_MAX))
+        cfg->tnc_absorb_idle_disconnect_s = i;
+
     i = iniparser_getint(ini, CFG_KEY_ARQ_RETRY_STAGGER_MS, cfg->retry_stagger_ms);
     if (i >= 0 && i <= ARQ_RETRY_STAGGER_MS_MAX) cfg->retry_stagger_ms = i;
 
@@ -465,6 +481,9 @@ bool cfg_read(mercury_config *cfg, const char *ini_path)
     i = iniparser_getint(ini, CFG_KEY_ARQ_CALL_MAX_S, cfg->call_max_s);
     if (i >= 0 && i <= ARQ_CALL_MAX_S_MAX)
         cfg->call_max_s = i;
+
+    cfg->call_mfsk500 = (bool) iniparser_getboolean(ini, CFG_KEY_ARQ_CALL_MFSK500,
+                                                    cfg->call_mfsk500 ? 1 : 0);
 
     cfg->mfsk_tx_only = (bool) iniparser_getboolean(ini, CFG_KEY_ARQ_MFSK_TX_ONLY,
                                                     cfg->mfsk_tx_only ? 1 : 0);
@@ -498,6 +517,12 @@ bool cfg_read(mercury_config *cfg, const char *ini_path)
 
     i = iniparser_getint(ini, CFG_KEY_TX_DELAY_MS, cfg->tx_delay_ms);
     if (i >= 0 && i <= 2000) cfg->tx_delay_ms = i;
+    cfg->pulse_keepalive = (bool) iniparser_getboolean(ini, CFG_KEY_PULSE_KEEPALIVE,
+                                                       cfg->pulse_keepalive ? 1 : 0);
+    cfg->rx_notch = (bool) iniparser_getboolean(ini, CFG_KEY_RX_NOTCH,
+                                                cfg->rx_notch ? 1 : 0);
+    cfg->rx_early_stop = (bool) iniparser_getboolean(ini, CFG_KEY_RX_EARLY_STOP,
+                                                     cfg->rx_early_stop ? 1 : 0);
 
     cfg->store_enabled = (bool) iniparser_getboolean(ini, CFG_KEY_STORE_ENABLED,
                                                      cfg->store_enabled ? 1 : 0);
@@ -521,6 +546,30 @@ bool cfg_read(mercury_config *cfg, const char *ini_path)
     if (i >= 0 && i <= 255) cfg->hl2_tx_drive = i;
 
     cfg->hl2_pa = (bool) iniparser_getboolean(ini, CFG_KEY_HL2_PA, cfg->hl2_pa ? 1 : 0);
+
+    /* An unknown crypto mode is refused, never read as "off": a typo such as
+     * "requierd" from an operator who meant to encrypt must not quietly give
+     * them cleartext. */
+    s = iniparser_getstring(ini, CFG_KEY_CRYPTO_MODE, NULL);
+    if (s) {
+        if (strcmp(s, "off") && strcmp(s, "optional") && strcmp(s, "required")) {
+            fprintf(stderr, "cfg_read: invalid [crypto] mode '%s' "
+                    "(use off, optional or required)\n", s);
+            iniparser_freedict(ini);
+            return false;
+        }
+        snprintf(cfg->crypto_mode, sizeof(cfg->crypto_mode), "%s", s);
+    }
+    s = iniparser_getstring(ini, CFG_KEY_CRYPTO_KEY_FILE, NULL);
+    if (s && *s)
+        snprintf(cfg->crypto_key_file, sizeof(cfg->crypto_key_file), "%s", s);
+    s = iniparser_getstring(ini, CFG_KEY_CRYPTO_PEERS_DIR, NULL);
+    if (s && *s)
+        snprintf(cfg->crypto_peers_dir, sizeof(cfg->crypto_peers_dir), "%s", s);
+    s = iniparser_getstring(ini, CFG_KEY_CRYPTO_BROADCAST_KEY_FILE, NULL);
+    if (s && *s)
+        snprintf(cfg->crypto_broadcast_key_file,
+                 sizeof(cfg->crypto_broadcast_key_file), "%s", s);
 
     iniparser_freedict(ini);
     return true;
@@ -639,6 +688,7 @@ bool cfg_write(const mercury_config *cfg, const char *ini_path)
     fprintf(f, "retry_stagger_ms = %d\n", cfg->retry_stagger_ms);
     fprintf(f, "silence_fallback_s = %d\n", cfg->silence_fallback_s);
     fprintf(f, "call_max_s = %d\n", cfg->call_max_s);
+    fprintf(f, "call_mfsk500 = %s\n", cfg->call_mfsk500 ? "true" : "false");
     fprintf(f, "mfsk_tx_only = %s\n", cfg->mfsk_tx_only ? "true" : "false");
     fprintf(f, "max_keydown_s = %d\n", cfg->max_keydown_s);
 
@@ -653,10 +703,14 @@ bool cfg_write(const mercury_config *cfg, const char *ini_path)
     fprintf(f, "\n[audio]\n");
     fprintf(f, "tx_gain_db = %.2f\n", cfg->tx_gain_db);
     fprintf(f, "tx_delay_ms = %d\n", cfg->tx_delay_ms);
+    fprintf(f, "pulse_keepalive = %s\n", cfg->pulse_keepalive ? "true" : "false");
+    fprintf(f, "rx_notch = %s\n", cfg->rx_notch ? "true" : "false");
+    fprintf(f, "rx_early_stop = %s\n", cfg->rx_early_stop ? "true" : "false");
 
     fprintf(f, "\n[tnc]\n");
     fprintf(f, "keepalive_s = %d\n", cfg->tnc_keepalive_s);
     fprintf(f, "buffer_report_ms = %d\n", cfg->tnc_buffer_report_ms);
+    fprintf(f, "absorb_idle_disconnect_s = %d\n", cfg->tnc_absorb_idle_disconnect_s);
 
     fprintf(f, "\n[store]\n");
     fprintf(f, "enabled = %s\n", cfg->store_enabled ? "true" : "false");
@@ -669,6 +723,12 @@ bool cfg_write(const mercury_config *cfg, const char *ini_path)
     fprintf(f, "rx_gain_db = %d\n", cfg->hl2_rx_gain_db);
     fprintf(f, "tx_drive = %d\n", cfg->hl2_tx_drive);
     fprintf(f, "pa = %s\n", cfg->hl2_pa ? "true" : "false");
+
+    fprintf(f, "\n[crypto]\n");
+    fprintf(f, "mode = %s\n", cfg->crypto_mode);
+    fprintf(f, "key_file = %s\n", cfg->crypto_key_file);
+    fprintf(f, "peers_dir = %s\n", cfg->crypto_peers_dir);
+    fprintf(f, "broadcast_key_file = %s\n", cfg->crypto_broadcast_key_file);
 
     fclose(f);
     return true;

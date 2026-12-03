@@ -35,6 +35,22 @@ it: 30 s idle, then 3 probes 10 s apart on Linux (about a minute), or 10
 probes 1 s apart on Windows (about 40 s).  After that the next connection
 gets in.
 
+**A web browser on the control port.** The control port is not a web page.
+A browser pointed at it (`http://<host>:8300`) gets a short HTTP 400 reply
+saying so, and only its own connection is closed: a host's data connection
+stays, and the host gets the control port at once.  Mercury takes a
+connection for a web client when what it reads first starts with `GET `,
+`HEAD `, `POST `, `OPTIONS ` or a TLS handshake (`https://`), however long
+the request line is; an HTTP request line within that first read counts too.
+Nothing in such a request runs as a command.  Mercury logs
+
+    control connection from 192.168.1.20:52344 is a web browser: closed. ...
+
+Mercury's web interface, when it is enabled (`-G`), is on the UI port, 10000
+by default (`-U`).  Before this, the browser kept the control port while it
+stayed connected (K7EK, 2026-11-14), each line of its request answered
+`WRONG`, and its leaving closed the host's data connection.
+
 A host program that hangs without closing its connection keeps the port for
 good.  This happens on the same machine: the program is stuck, but its OS still
 answers the keepalive probes for it, so keepalive never gives up.  A new
@@ -44,6 +60,12 @@ process first, then start the new one.  (Before this rule, the new instance
 took over.)
 
 All control commands and responses are **CR-terminated ASCII** (`\r`).
+
+Command names are matched as **whole words**: `ABORTX` is not `ABORT`, and
+`MONITORING` is not `MONITOR`.  Extra words where a command takes none, or a
+word after its last argument, are `WRONG` (`ABORT SESSION`, `DISCONNECT
+NOW`, `MONITOR ON junk`); the no-ops `COMPRESSION`, `IGNOREKISSDCD` and
+`GATEWAY` take whatever follows without checking it.
 
 ---
 
@@ -63,7 +85,7 @@ MYCALL <callsign> [<secondary1> <secondary2> ...]\r
 asynchronous `REGISTERED <callsign>\r` notification confirms the callsign is
 recognised (VARA compatibility).
 
-The first token is the **primary callsign** (up to 15 characters), used as the
+The first token is the **primary callsign**, used as the
 source address for outgoing `CALL` and `ACCEPT` frames.  Any additional
 space-separated tokens are registered as **secondary callsigns** — Mercury will
 accept incoming `CALL` frames addressed to any of them, up to a maximum of
@@ -73,6 +95,18 @@ Sending a new `MYCALL` command replaces the primary callsign and **clears all
 previously registered secondary callsigns**.
 
 Must be set before `LISTEN ON` or `CONNECT`.
+
+The primary callsign is what this station's `CALL` frames carry, coded over
+the letters `A`–`Z` (either case), the digits and `-`, in at most 14
+characters.  A primary of more than 15 characters is `WRONG`: it used to be
+cut short, which named a different station.  Up to 15, a primary outside
+the CALL's alphabet is still taken (`OK`): the station can
+answer calls, since an `ACCEPT` carries only CRC16s of the callsigns, but it
+cannot make them: Mercury logs a warning saying so, and every `CONNECT`
+after it answers `WRONG` until a `MYCALL` gives a primary a `CALL` can
+carry.  (A callsign set only in the ini is not checked.)  Secondary callsigns
+go on the air only as a CRC16 and have no such limit.  Long station names and
+any SSID work.
 
 Examples:
 
@@ -98,23 +132,24 @@ LISTEN CQ\r
 When enabled, Mercury enters the LISTENING state and will accept incoming
 CALL frames addressed to the local callsign (or any callsign if PUBLIC is ON).
 
-`LISTEN CQ` is treated as `LISTEN ON` (VARA compatibility).
+`LISTEN CQ` is treated as `LISTEN ON`.  Any other
+argument is `WRONG`: the argument is compared as a whole word, in upper case,
+as it is for `PUBLIC` and `CHAT` (`CWID` takes either case).
 
 ---
 
 ### PUBLIC
 
-Accept calls addressed to any callsign (promiscuous mode).
+Accepted for VARA compatibility, and changes nothing: Mercury answers only
+the callsigns `MYCALL` set, `PUBLIC ON` or not.  Pat sends `PUBLIC ON` at
+every start.
 
 ```
 PUBLIC ON\r
 PUBLIC OFF\r
 ```
 
-**Response:** `OK\r` on success, `WRONG\r` on error.
-
-Default is OFF.  When ON, Mercury accepts incoming CALL frames regardless
-of the destination callsign.
+**Response:** `OK\r`, or `WRONG\r` for anything other than `ON` or `OFF`.
 
 ---
 
@@ -130,18 +165,20 @@ BW2750\r
 
 **Response:** `OK\r` on success, `WRONG\r` on error.
 
-- **BW2300** — Full bandwidth: the whole rung ladder, MFSK, DATAC15, DATAC4,
-  DATAC3, DATAC1, DATAC17 and QAM16C2.
-- **BW500** — Narrow bandwidth: MFSK, DATAC15, DATAC4 and DATAC3.  The
-  wideband rungs (DATAC1, DATAC17, QAM16C2, 1.7–2.1 kHz) are not used.
-  DATAC3 occupies 562 Hz and the MFSK floor 1000 Hz; both are kept, the
-  floor for its reach.
+- **BW2300** — Full bandwidth: MFSK, MFSK2K, DATAC4, DATAC3, DATAC1,
+  DATAC17 and QAM16C2.  If the ACCEPT goes on the 500 Hz MFSK (the deep
+  floor), the session keeps MFSK500 as rung 0.
+- **BW500** — Narrow bandwidth: the 500 Hz MFSK floor (MFSK500), DATAC15,
+  DATAC4, DATAC3 and the 9-carrier DATAN1, QAM16N1 and QAM16N2.  The
+  wideband rungs are not used.
 - **BW2750** — Accepted for VARA compatibility, negotiated and reported as
-  `2750`.  No rung is wider than 2.1 kHz yet, so it has the same ladder as
-  **BW2300**.
+  `2750`: the BW2300 ladder, deep floor included, with the 44-carrier
+  DATAC17W and QAM16C2W as rungs 5 and 6.
 
-The cap holds in both directions for the whole session, from the start rung
-the ACCEPT names onward (`car_max_level_for_bw` in `datalink_arq/carousel.c`).
+The per-rung table is in [MODES.md](MODES.md).
+
+Both directions use the negotiated ladder for the whole session
+(`car_set_bandwidth` in `datalink_arq/carousel.c`).
 A `BW` command during a session applies to the next one.
 
 During connection setup, Mercury advertises the local BW token in `CALL` and
@@ -183,19 +220,123 @@ state.  This matches VARA behavior, where chat applications expect the modem
 to be ready for incoming connections after `CHAT ON`.
 
 `CHAT OFF` is acknowledged but has no effect — Mercury does not currently
-differentiate chat and file-transfer timing.
+differentiate chat and file-transfer timing.  Any other argument is `WRONG`.
 
 ---
 
 ### P2P
 
-No-op for VARA client compatibility.
+No-op for VARA client compatibility.  Pat sends `P2P SESSION` before a
+peer-to-peer `CONNECT`, as it sends `WINLINK SESSION` before a gateway one.
 
 ```
 P2P\r
+P2P SESSION\r
+```
+
+**Response:** `OK\r`; `WRONG\r` with any other argument.
+
+---
+
+### WINLINK SESSION
+
+No-op for VARA client compatibility.  Pat sends it (or `P2P SESSION`)
+before each `CONNECT`; Mercury runs both kinds of session the same way.
+
+```
+WINLINK SESSION\r
 ```
 
 **Response:** `OK\r` (always).
+
+VARA gives it a meaning: connect retries on a 4.0 s cycle, for RMS gateways
+that dwell 4 s on a frequency (`P2P SESSION`: 4.6 s).  Mercury does not act
+on it yet.
+
+---
+
+### CLEANTXBUFFER
+
+Drop the host's bytes not yet sent, and keep the session.
+
+```
+CLEANTXBUFFER\r
+```
+
+**Response:** VARA's lines, not `OK`, with a space as a VARA-compatible
+modem tested against VARA HF 4.9.0 sends them (VARA's command reference
+writes them without one):
+
+- `CLEANTXBUFFER OK\r` when unsent bytes were dropped
+- `CLEANTXBUFFER BUFFEREMPTY\r` when there were none
+- `CLEANTXBUFFER FAILED\r` when the command could not be queued
+
+The reply comes once the clear is done.  Kept are the frames already on the
+air and waiting for an ACK, and what the carousel already took into its open
+block (up to about 2 kB); `ABORT` drops those too.  Bytes the host wrote
+that Mercury has not yet read from the data socket are out of reach and
+are still sent.  BPQ32 sends `CLEANTXBUFFER` right before `DISCONNECT` when
+a session reaches its time limit, so the disconnect does not wait for the
+backlog to be sent.
+
+---
+
+### CWID
+
+Accepted so a host's start-up does not fail.  Mercury sends no CW ID and no
+periodic ID.  A `CALL` or `CQ` frame carries the sending station's callsign;
+other frames do not (an `ACCEPT` carries only CRC16s of the callsigns, data
+and `DISCONNECT` frames only the session id).  Identifying the station as
+your licence requires is up to the operator or the host program.
+
+```
+CWID ON\r
+CWID OFF\r
+```
+
+**Response:** `OK\r` for `ON` or `OFF`, in either case, `WRONG\r` otherwise.
+`CWID ON` logs an info line that no CW ID is sent.  Pat sends `CWID ON` at
+every start.
+
+---
+
+### GATEWAY
+
+Accepted and ignored: Mercury runs a gateway and a client the same way.
+
+```
+GATEWAY [<argument>]\r
+```
+
+**Response:** `OK\r`, whatever follows.
+
+---
+
+### DRIVELEVEL
+
+Set the drive level without keying the transmitter.
+
+```
+DRIVELEVEL <-dB>\r
+```
+
+**Response:** `OK\r` for a number from `-30` to `0` (a fraction is rounded
+to a whole dB: `-9.5` gives `-10`), `WRONG\r` for anything else, which
+leaves the level as it was.
+
+The value is attenuation, never gain, for both transmissions:
+
+- The [tuning carrier](#tune) keeps the level `TUNE` set (`TUNE ?` still
+  reports that level, −15 dBFS by default) and goes out that many dB below
+  it: `DRIVELEVEL -6` puts it 6 dB lower, and `DRIVELEVEL 0` leaves it as
+  it is.  A carrier already on changes to it.
+- Data frames take it as attenuation on top of the TX gain set in the GUI
+  or `audio:tx_gain_db`: `DRIVELEVEL -6` sends data 6 dB below that gain,
+  and `DRIVELEVEL 0` sends it at that gain.
+
+So a host can lower the drive, to protect an amplifier for example, but can
+never raise it past what the operator set.  It is not saved: each start
+begins at 0 dB.
 
 ---
 
@@ -207,7 +348,17 @@ Initiate an ARQ connection to a remote station.
 CONNECT <mycall> <theircall>\r
 ```
 
-**Response:** `OK\r` if the command was accepted, `WRONG\r` on error.
+**Response:** `OK\r` if the command was accepted, `WRONG\r` on error,
+including anything after `<theircall>` and a callsign longer than 15
+characters (it used to be cut short, which named a different station).
+The `CALL` carries [`MYCALL`](#mycall)'s primary callsign; `<mycall>` is
+reported back in `CONNECTED`.  When the last `MYCALL` gave a primary a
+`CALL` cannot carry, `CONNECT` is `WRONG` (before, `OK` and then nothing
+was sent).
+
+The digipeated form, `CONNECT <mycall> <theircall> VIA <digi1> [<digi2>]`,
+is `WRONG`: Mercury has no relay.  Before, it was answered `OK` and
+connected direct, the path dropped.
 
 Mercury will transmit CALL frames on DATAC16 (the control mode) -- the first
 two, then MFSK and DATAC16 alternately, so a station that cannot hear DATAC16
@@ -232,7 +383,10 @@ Transmit a compact CQ frame on the control mode (DATAC16).
 CQFRAME <sourcecall> <bandwidth>\r
 ```
 
-`<bandwidth>` must be one of `500`, `2300`, or `2750`.
+`<bandwidth>` must be one of `500`, `2300`, or `2750`; it is not optional,
+and nothing may follow it.  `<sourcecall>` is coded into the CQ frame over the
+same alphabet as [`MYCALL`](#mycall)'s primary (`A`–`Z`, digits and `-`);
+a CQ has room for 15 characters, one more than a `CALL`.
 
 **Response:** `OK\r` if the command was accepted, `WRONG\r` on error.
 
@@ -277,6 +431,31 @@ While that delivery is under way:
   its DISCONNECT goes out, and the new call is placed after it.  A
   `DISCONNECT` before that call is placed cancels the call.
 
+**Winlink Express P2P (opt-in).** Winlink Express sends `DISCONNECT` in a
+P2P session 5 minutes after it last wrote to the data port ("P2P session
+inactivity timeout"), even while the modem is still sending that data.
+`BUFFER`, `PTT` and `SN` lines do not reset its timer, so a message that
+takes longer than 5 minutes to send is lost: the session ends and the
+message stays in the Outbox.  VARA HF behaves the same way (#392).  The
+timer restarts with each write, so every long message brings its own
+`DISCONNECT`, and one that takes over 10 minutes brings one every 300 s.
+
+With `[tnc] absorb_idle_disconnect_s = 240`, a `DISCONNECT` in a session is
+answered `OK` and otherwise ignored when nothing has been written to the
+data port for that long (or since the session came up), as often as it
+comes.  Winlink then carries on.  A real end of session comes seconds
+after the host's last write, never with host data held back, and goes
+through.  A `DISCONNECT` that comes while Mercury is holding the host's
+data back because the TX queue is full is absorbed too.  Winlink's timer
+starts when its write returns, but Mercury reads that data only as the
+queue has room, so its idle time can start minutes later.  A `DISCONNECT`
+within 60 s of the previous one always goes through, so a host or operator
+that means it is heard on the second.  Once one has gone through, none is
+absorbed for the rest of that session, so a `DISCONNECT` during its drain
+still ends the session at once.  `ABORT` ends the session at once as usual.
+The default is 0 (off), which keeps VARA's behaviour.  Accepted values are
+0 or 30–3600 s.
+
 ---
 
 ### ABORT
@@ -294,7 +473,10 @@ pieces the peer has not yet confirmed.  `ABORT` does not wait.  It discards
 the unsent TX data, the unconfirmed pieces and received data not yet read,
 then sends one DISCONNECT frame straight away (after any frame already on
 the air, and clear of the peer's reply window), so the peer is told rather
-than left to time out.  It is not retried: the caller is free once the
+than left to time out.  To a peer that last reported hearing the control
+mode below -3 dB, that DISCONNECT goes twice, back to back in one keydown
+(3.7 s more on the air): on 15 Nov 2026 a single one was lost twice at -3 to
+-9 dB, and the peer waited out its 240 s watchdog.  It is not retried: the caller is free once the
 peer answers or one retry interval passes, and the callee once its
 DISCONNECT is out.  The callee's waits for its own next slot only so
 long: if none comes in time to be on the air and done within 15 s of the
@@ -308,6 +490,26 @@ already on the air at the `ABORT` still runs to its end first.
 `DISCONNECTED\r` is sent on the control port at once, and it is the
 session's only one: the end of the teardown that follows sends no second
 `DISCONNECTED\r`.
+
+After that `DISCONNECTED\r`, while the one DISCONNECT is still to go out,
+Mercury sends `PENDING\r` (again every 20 s, as when answering a call: see
+`PENDING`), then `CANCELPENDING\r` once the DISCONNECT is out or the
+teardown has ended. As the callee, the teardown ends about 30 s after the
+`ABORT` at the latest: a DISCONNECT that never finds a clear channel is then
+dropped, and the `CANCELPENDING\r` comes without it. A 60 s limit on the hold is only a
+backstop.  The reason
+is a scanning BPQ32: it restarts its scan 15 s after it sends `ABORT`, and
+the hop's `LISTEN OFF` takes the radio.  At BW500 the peer's frame on the
+air can be 26 s.  On 2026-11-13 the hop came 16.6 s after K7EK's `ABORT`,
+while KG9NI was still sending; the DISCONNECT was never sent, and KG9NI
+waited out its 240 s watchdog.  BPQ32 refuses a hop while a connect is
+pending (`PENDING` sets it; `DISCONNECTED` or `CANCELPENDING` clears it), so
+the `PENDING` after the `DISCONNECTED` keeps the radio on the channel until
+the DISCONNECT is out.  Mercury holds a scanner the same way while a CQ is on
+the air.
+
+As the callee, the hold may go on after the DISCONNECT is out, for up to
+60 s more (see `PENDING`, the linger): no `CANCELPENDING\r` comes in between.
 
 An `ABORT` during a teardown already under way (after a `DISCONNECT`) cuts
 it short the same way: no more retries.  With its DISCONNECT already out,
@@ -325,10 +527,25 @@ Query the modem identification string.
 VERSION\r
 ```
 
-**Response:** A VARA-compatible version string on the control port.
+**Response:** two lines on the control port:
+
+```
+VARA version 4.9.0 registered\r
+VERSION VARA HF v4.9.0\r
+```
 
 This command exists for VARA-compatible clients that check the modem version
-at startup.
+at startup, and two of them want different lines:
+
+- VarAC needs `VARA version 4.9.0 registered` exactly. It comes first and
+  is unchanged.
+- Pat waits, with no timeout, for a line starting with `VERSION` (or
+  `WRONG`), and ignores any other. Before the second line was added, Pat's
+  VARA HF start-up got past the wait only while `CWID ON` was answered
+  `WRONG`.
+- The second line has real VARA's form, `VERSION VARA HF v<n>`. VarAC
+  parses it as well, and a shorter `VERSION 4.9.0` made it log "Failed to
+  read VARA version".
 
 ---
 
@@ -352,7 +569,11 @@ Query the number of bytes pending in the ARQ transmit buffer.
 BUFFER\r
 ```
 
-**Response:** `BUFFER <bytes>\r` on the control port.
+**Response:** `BUFFER <bytes>\r` on the control port, to every query, also
+when the count is the one the last `BUFFER` line said.  The unsolicited
+reports ([BUFFER](#buffer-1) below) go only when the count changes, or every
+50 s in a session while bytes wait; an answered query counts as the last
+line for them.
 
 ---
 
@@ -379,7 +600,8 @@ BITRATE\r
 **Response:** `BITRATE (<code>) <bps> BPS\r` on the control port.  `<code>`
 names the mode on the air: 1 DATAC1, 3 DATAC3, 4 DATAC4, 15 DATAC15,
 16 DATAC16 (the control mode, while calling only), 17 DATAC17, 25 QAM16C2,
-100 MFSK, 103 MFSK at 500 Hz.
+26 DATAC17W, 27 QAM16C2W, 28 DATAN1, 29 QAM16N1, 30 QAM16N2, 100 MFSK,
+103 MFSK at 500 Hz (MFSK500), 104 MFSK at 2 kHz (MFSK2K), 110 PSK3.
 
 Mercury also sends the line unprompted: in a session, for each frame on a
 payload mode keyed or decoded; and while a `CONNECT` is calling, on the
@@ -414,6 +636,26 @@ callee may answer it on the floor (#536), so the first MFSK CALL comes about
 However many CALLs `RETRIES` allows, no new one is keyed after
 `arq:call_max_s` seconds of calling (default 300; 0 = no cap).  `RETRIES 20`
 alone is about 8 minutes on the frequency.
+
+A call to a station Mercury has just heard taking another caller waits
+instead of calling over that session.  The proof is a connect frame not
+for us: the station's own ACCEPT or CALL, an ACCEPT to it, or another
+station's CALL to it.  The CALLs, the first included, wait until 180 s
+after the last proof, plus up to 30 s more drawn per call so that two
+stations waiting for the same callee do not key at once.  Another
+station's repeated CALLs to it count from the first one: a station that
+keeps calling and is never answered says the callee is free.  No retry is
+spent while held.  The wait ends 10 minutes into the call at the latest,
+with `arq:call_max_s = 0` too.  With the default `call_max_s`, a call to a
+station that stays busy can end with no CALL sent, and the host tries
+again later.  The log says `CALL held: ...` and `CALL resumes: ...`.
+
+After the fast CALLs, a caller at BW2300 or BW2750 calls on the 1 kHz MFSK
+floor and then twice on the 500 Hz MFSK (27 s), which reaches about 3 dB
+deeper.  A scanning gateway never catches a 27 s CALL, so a station that
+mostly calls scanning gateways can set `arq:call_mfsk500 = false`: its CALLs
+after the fast ones are then the 1 kHz MFSK and DATAC16 in turn.  See
+[Calling a scanning gateway](#calling-a-scanning-gateway).
 
 ```
 RETRIES 10\r
@@ -671,6 +913,28 @@ asynchronous lines bracket the carrier exactly as they do a data burst.
 **Response:** `OK\r` on success, `WRONG\r` on error.
 `TUNE ?` replies `TUNE <level>\r` (for example `TUNE -15\r`).
 
+### ENCRYPT
+
+```
+ENCRYPT ON|OFF\r
+```
+
+Only meaningful on a station with `[crypto] mode = optional` (see the
+configuration file).  `ENCRYPT OFF` stops Mercury encrypting the sessions this
+client makes and answers, for clients that already encrypt end to end -- NNCP
+is the obvious one -- so they do not pay for the handshake (48 bytes each way)
+and the per-record overhead twice.  It lasts until `ENCRYPT ON` or until the
+client reconnects.
+
+VARA has no such command (its encryption is chosen in its own window), so this
+one is Mercury's; VARA-only clients never send it.
+
+**Response:** `OK\r` followed by VARA's station status for what is now in
+effect -- `ENCRYPTION READY\r`, or `ENCRYPTION DISABLED\r` (also on a station
+with `[crypto] mode = off`, where `ENCRYPT ON` changes nothing).  `WRONG\r` for
+anything else, including `ENCRYPT OFF` in `required` mode, where a clear session
+is never allowed.
+
 ---
 
 
@@ -695,6 +959,8 @@ These are sent on the **control port** without a preceding command.
 | `BITRATE (<level>) <bps> BPS\r`            | Throughput update; while calling, every 20 s |
 | `IAMALIVE\r`                                | Heartbeat (sent periodically while idle)     |
 | `REGISTERED <callsign>\r`                  | Callsign registration confirmed (after MYCALL) |
+| `ENCRYPTION READY\r` / `ENCRYPTION DISABLED\r` | After the `REGISTERED` lines with `[crypto]` on, and after `ENCRYPT` |
+| `ENCRYPTED LINK\r` / `UNENCRYPTED LINK\r` | After every `CONNECTED`, with `[crypto]` on    |
 
 ### PENDING
 
@@ -717,16 +983,61 @@ with `CANCELPENDING`. A repeated CALL is not enough on a weak path: on
 2026-11-12 K7EK decoded 2 of a caller's 13 CALLs, and BPQ32 hopped 66 s after
 the one `PENDING` while the caller went on calling for 2 minutes.
 
+When the `ACCEPT` retries run out less than 90 s after the last `ACCEPT` went
+out (the default 4 slots: about 43 s), the hold goes on until those 90 s are
+up: a caller that decoded that `ACCEPT` is connected and polling, and its
+next poll completes the connect after the retries have ended.  On 2026-11-23
+(VE4KLM answering K7EK on 30 m) the `CANCELPENDING` came first and the
+`CONNECTED` 31 s and 12 s later; a scanning host would have hopped in
+between.  A host's `DISCONNECT`, `ABORT`, `LISTEN OFF` or `CONNECT`, or the
+caller's DISCONNECT, ends the hold at once with `CANCELPENDING`.
+
+Mercury sends it as soon as a decoder has locked onto a frame while LISTENING,
+about a second into a CALL, not when the CALL has decoded: a scanning host
+that stays 4 s on a frequency (RMS Trimode, with 0.5 s deaf while it changes)
+almost never holds the whole 3.74 s of a control-mode CALL (13.5 s on the MFSK
+floor), and `PENDING` is the only thing that keeps it there (#527).  It is
+repeated every 20 s while the lock lasts, and ends with `CANCELPENDING` two
+seconds after the lock is gone if no CALL for this station followed: a frame
+for another station, or noise, holds the host for its length and that grace.
+A lock that outlasts any frame (45 s) is noise and is released.  The 500 Hz
+MFSK is left out of this, at every bandwidth (the floor a BW500 station
+listens on, the second listener above it): on the 40 m band its carrier
+sense held a false lock for a whole 27 s frame twice in 9 minutes.  A CALL
+on it gets its `PENDING` when it decodes.
+
 Mercury also sends `PENDING\r` when an outgoing `CQFRAME` actually begins
 transmitting so VARA clients can treat CQ send as an in-progress operation.
+
+And after an `ABORT`, following its `DISCONNECTED\r`, until the one
+DISCONNECT frame is out or the teardown ends (see `ABORT`): a scanning host
+does not take the radio before the peer has been told. This is a second hold,
+apart from the answering hold above; both repeat `PENDING\r` every 20 s.
+
+And, as the callee, for up to 60 s after `DISCONNECTED\r` when the caller did
+not answer the session's DISCONNECT (the host's `ABORT`, or the DISCONNECT's
+retries spent; not after the 240 s watchdog, nor a hang-up on a quiet
+caller).  Mercury lingers: it keeps listening for the caller's polls, which
+mean it never heard the DISCONNECT, and answers each (at most two) with the
+DISCONNECT again.  `PENDING\r` (again every 20 s) holds a scanning host on the
+channel meanwhile, and one `CANCELPENDING\r` ends it: when the caller
+answers, sends its own DISCONNECT, or nothing more comes in 60 s.  After an
+`ABORT` the ABORT's hold above carries into this one with no `CANCELPENDING\r`
+between them.  A host's `CONNECT`, `LISTEN OFF`, or an incoming CALL ends the
+linger at once.  On 2026-11-27 BPQ32 hopped 2.5 s after an ABORTed session
+had ended, and the caller, which had missed the DISCONNECT, polled for
+4 minutes.  So a host may see `PENDING`/`CANCELPENDING` up to 60 s after a
+session's `DISCONNECTED`: it is that session's end, not a new connect.
 
 ### CANCELPENDING
 
 Sent when a previously pending incoming connect request does not complete and
-Mercury returns to the idle/listening state: its `ACCEPT`s ran out, the host
+Mercury returns to the idle/listening state: its `ACCEPT`s ran out (and 90 s
+have passed since the last one, see `PENDING`), the host
 sent `DISCONNECT` or `LISTEN OFF`, or the caller sent a `DISCONNECT` for that
 call (it gave up calling before our `ACCEPT` reached it).  A scanning host
-then resumes its scan at once rather than holding the channel.
+then resumes its scan at once rather than holding the channel.  Also when a
+callee's linger after a session's end is over (see `PENDING`).
 
 Mercury also sends `CANCELPENDING\r` when an outgoing `CQFRAME` transmission
 finishes, which matches the lifecycle expected by VARA clients such as varim.
@@ -749,6 +1060,61 @@ If either peer is `BW500`, both sides report `500`. If both peers stay wide,
 Mercury reports the lower of the two wide tokens, preserving `2750` only when
 both sides advertised it. `<sourcecall>` is always the station that initiated
 the session, and `<destcall>` is always the station that was called.
+
+On an encrypted session `CONNECTED` is sent only once the encryption handshake
+has completed, so a client can never send a byte before the session is
+secure.  The handshake is one exchange of the session's first data: the
+station that was called finishes it as it hears the caller's first block, and
+the caller one exchange later, 48-57 s on the MFSK floor (two-daemon harness,
+-10 dB) and a few seconds on a good channel.  Until `CONNECTED` the hosts
+hear what they hear while a call is placed and answered: the caller's a
+`BITRATE` line at least every 20 s, the called station's `PENDING` at least
+every 20 s.  A session that ends before `CONNECTED` (the peer's key did not
+match, or the link was lost) is reported as a call that failed: `DISCONNECTED`
+to the caller's host, `CANCELPENDING` then `DISCONNECTED` to the called
+station's.
+
+### ENCRYPTED LINK / UNENCRYPTED LINK
+
+```
+ENCRYPTED LINK\r
+UNENCRYPTED LINK\r
+```
+
+VARA's own lines, sent immediately after every `CONNECTED` on a station with
+`[crypto]` on: `UNENCRYPTED LINK` in `optional` mode when the session went
+clear, never in `required` mode.  With `[crypto] mode = off` neither is sent:
+the host sees exactly what it saw before Mercury had encryption.  On the
+station that called, an encrypted link means the peer proved it holds the key
+in `peers_dir` for its callsign.  On the station that was called, it is
+reported as soon as the caller's first handshake message checks out, and a
+recording of that message could be played back to it: only the caller's
+first data record proves the caller is there now.  Either way nobody without
+the keys can read the session's data, a replayed message included.  Mercury
+logs the peer key's fingerprint (the first 8 bytes of SHA-256 of the public
+key, in hex), since VARA's line has no room for it.
+
+Encryption covers the data stream only.  Callsigns and ARQ headers always
+travel in the clear, for station identification.
+
+**Keys.**  `mercury-keygen new <CALLSIGN> <dir>` (`utils/mercury_keygen` in a source tree) writes a station's
+`station.key` (private, stays on the station) and `<CALLSIGN>.pub`, and prints
+the public key's fingerprint; `mercury-keygen fp <file.pub>` prints it for any
+public key.  Two stations exchange their `.pub` files, each into the other's
+`peers_dir`, and compare the fingerprints over a channel they trust (in
+person, by phone) before relying on them: a `.pub` file that arrived by
+email proves nothing by itself.  On every encrypted session Mercury logs the
+fingerprint of the peer's key
+(`Session encrypted; peer key fingerprint ...`), the same 16 hex digits.
+
+**Stations without encryption.**  The offer is the low bit of the CALL's
+session id and the answer a spare bit of the ACCEPT (docs/CAROUSEL-ARQ.md,
+"Wire formats"); a station with `[crypto] mode = off` sends both 0 and ignores
+them.  An `optional` station and one with encryption off connect in the clear
+in both directions; a `required` station does not connect to it.  Tested in
+the two-daemon harness (`TestMercuryARQOptionalMeetsAStationWithoutEncryption`).
+Releases up to 1.9.25 do not connect to this protocol at all (connect minor
+3), encrypted or not.
 
 ### CQFRAME
 
@@ -842,7 +1208,10 @@ scanning, Mercury 1.9.22, 10 incoming sessions, November 2026):
     the DATAC16 decoder's, the payload decoder's and the two MFSK call
     listeners', sync included.  A partly received CALL is dropped even when
     `LISTEN ON` follows a moment later on the same frequency; the caller's
-    next CALL is heard as usual.  Up to 1.9.22 such a CALL could still
+    next CALL is heard as usual.  The same holds for a host that pauses the
+    modem with `LISTEN OFF` and resumes it on the same channel without
+    scanning: a CALL on the air across the pause costs that one CALL, and
+    the caller's retry is answered.  Up to 1.9.22 such a CALL could still
     decode, on the next channel, and was answered there, where the caller
     could not hear it.  BPQ32 then held the wrong channel for about 2 min
     (six scan intervals) while the caller's repeats went unheard:
@@ -852,6 +1221,13 @@ scanning, Mercury 1.9.22, 10 incoming sessions, November 2026):
       0.2-4.2 s after it);
     - DATAC16: its decoder was not flushed at all (K7EK, 2026-11-07: two
       calls decoded 1.4 s and 1.9 s after the hop);
+    - MFSK, up to 1.9.24: the flush emptied only the audio queue in front of
+      the listener, which keeps up to two frames of audio of its own, and
+      the next channel's audio completed a CALL cut off near its end (K7EK,
+      2026-11-14 and 15: decoded 1.2 s and 4.2 s after a hop that logged
+      "drops it"; KG9NI, 2026-11-16: decoded 1.1 s after its scanner came
+      back to the channel, 30 s after the CALL, and answered once the caller
+      had given up);
   - a `BW` change between `BW500` and `BW2300`/`BW2750` flushes both too: the
     listeners swap floors, and each swap drops what it holds.
 
@@ -932,6 +1308,54 @@ Either frame is lost to the `LISTEN OFF` itself.  A CALL cut off by a hop
 shows as one of these lines with no `RX_CALL` after it.  The lock can also be noise or another station's
 traffic, so read the line together with the caller's log.
 
+#### Calling a scanning gateway
+
+A gateway that scans visits each of its frequencies for a few seconds in
+turn: 4 s on an RMS Trimode, 10 to 17 s on BPQ32 scan lists seen on air.
+It stops on a frequency when Mercury sends it `PENDING`, which happens about
+a second into a CALL on DATAC16 or the 1 kHz MFSK, if the CALL starts while
+the gateway is listening there.  A 500 Hz MFSK CALL, at 27 s, never fits a
+stay and does not stop the scan: Mercury does not hold a scanner on that
+mode's lock, which false-locked on 40 m noise for whole frames.
+
+A caller at BW2300 or BW2750 sends, after its fast DATAC16 CALLs, the 1 kHz
+MFSK and then the 500 Hz MFSK twice.  On KG9NI's calls to K7EK (Nov 22,
+2026; four channels, 16.7 s each) the two 500 Hz CALLs and the waits after
+them took 133 s of the 300 a call lasts, and none could be caught.  On
+Nov 28, 2026 K7EK and KG9NI, both BPQ32 scan lists, called each other:
+
+| | 500 Hz CALLs keyed | a hop inside the frame | decoded |
+|---|---|---|---|
+| KG9NI → K7EK | 6 | 6 | 0 |
+| K7EK → KG9NI | 24 | 15 | 1 (KG9NI's scanner had stopped for 40 s) |
+
+The calls that connected at K7EK that day did so on DATAC16 (9) and on the
+1 kHz MFSK (2), none on the 500 Hz MFSK, and the failed ones ran 5 to 6
+minutes, mostly on those CALLs.  Holding the scanner on the 500 Hz MFSK
+lock is no way out: that lock was present at 6-8% of all hops (236 of 3952
+at K7EK, 311 of 3785 at KG9NI), nearly all of it noise.
+
+With `arq:call_mfsk500 = false` the CALLs after the fast ones are the 1 kHz
+MFSK and DATAC16 in turn, as in 1.9.24, and a scanner is held for both:
+
+| CALL | default | `call_mfsk500 = false` |
+|---|---|---|
+| 1 to `F` | DATAC16 | DATAC16 |
+| then, repeating | 1 kHz MFSK, 500 Hz MFSK, 500 Hz MFSK | 1 kHz MFSK, DATAC16 |
+
+The cost is the deepest connects to a station that does not scan: the
+500 Hz MFSK reaches about 3 dB further (1.9.25 release notes, #618).  In the
+simulator, calling a station that listens on one frequency (40 seeds), every
+call at -14 to -16 dB connected with it on and none with it off, and under
+fading at -13 dB 39 of 40 against 15.  That is why it stays on by default.
+
+**A station that mostly calls scanning gateways (Winlink RMS Trimode, BPQ32
+with a scan list) should set `call_mfsk500 = false` in the `[arq]` section
+of `mercury.ini`.**  Leave it on for one that calls stations listening on
+one frequency over weak paths, or that transmits MFSK only
+(`mfsk_tx_only`).  It changes nothing at BW500, where the 500 Hz MFSK is
+the floor, nor for the station called.
+
 ### DISCONNECTED
 
 Sent when the session ends, either by local DISCONNECT, remote DISCONNECT,
@@ -942,6 +1366,23 @@ or timeout.
 Sent periodically during data transfer.  The value reflects the number of
 application bytes still queued for transmission.  When it reaches `0`, all
 data has been acknowledged by the peer.
+
+Above `0` it can run ahead of the acknowledgements.  At the MFSK floor the
+receiver answers rounds with short patterns and polls only every few rounds,
+so a block's acknowledgement can come minutes after the block is in, or be
+lost.  A BREAK pattern ("the block you are on is in") takes that block's
+bytes off `BUFFER` at once; the poll that acknowledges it comes later.  A
+pattern carries no session, so the block is still held and resent until that
+poll; if the poll says it is not in after all, its bytes go back on `BUFFER`.
+`0` itself is only ever sent once every byte has been acknowledged: while any
+is not, `BUFFER` says at least `1`.
+
+While the peer's data is still on its way and neither data nor a `BUFFER`
+above `0` has passed for 50 s, Mercury sends `BUFFER 1` followed at once by
+the true count.  BPQ32 closes a Winlink session after about 130 s with neither,
+even when an upload is only stalled, and a receiving station has nothing of
+its own to report (#392).  Treat a `BUFFER 1` immediately followed by `BUFFER 0`
+as no change.
 
 ### IAMALIVE
 
@@ -965,6 +1406,12 @@ REGISTERED BBBB\r
 REGISTERED CCCC\r
 ```
 
+With `[crypto] mode = optional` or `required`, VARA's station status follows
+them, as VARA sends it: `ENCRYPTION READY` when the sessions this client makes
+and answers can be encrypted (no `ENCRYPT OFF` from it), else `ENCRYPTION
+DISABLED`.  With `[crypto] mode = off` (the default) no status line follows,
+so the host sees exactly what it saw before Mercury had encryption.
+
 Secondaries beyond the four Mercury can hold are dropped, and dropped ones are
 not acknowledged — the host would otherwise address a callsign this station
 never answers.
@@ -980,6 +1427,27 @@ bytes received from the remote station are delivered on the data port.
 No framing is needed — Mercury handles segmentation internally.  The data
 port only carries payload when a session is CONNECTED.
 
+Bytes written while no session is up are held in the TX queue (`BUFFER`
+counts them) and go out as the first payload of the next session.  A host
+may write as soon as it sends `CONNECT`; those bytes are kept for that call.
+Bytes are dropped when:
+
+- the data client disconnects while the station is idle or listening (no
+  call being placed or answered), with a warning in the log: their writer is
+  gone, and they would otherwise reach whatever station connects next;
+- the host sends `ABORT`;
+- a session ends (bytes it did not carry are not kept for the next one).
+
+A host that keeps its data connection open and must start a session with an
+empty queue should check `BUFFER` and send `ABORT` if it is not 0.
+
+While a call is being placed, answered or carried, nothing a host writes is
+dropped for lack of room: when the TX queue (64 kB) and the bus in front of
+it are full, Mercury stops reading the data port until the session has made
+room, and TCP holds the host's writes.  A host may write a whole file at
+once.  (With no call up, bytes beyond the queue are not kept: nothing would
+send them, and they would be dropped with the rest when the host leaves.)
+
 ---
 
 ## Broadcast Port
@@ -994,6 +1462,13 @@ connected broadcast client picks up a new frame size on its next frame — the
 socket does not need to be reopened — so a `MODE` change re-frames the plane
 underneath a live client.  Size your client's frames from the mode you
 selected, not from a cached value.
+
+A web client is closed here too, silently, with no HTTP reply: when what
+Mercury reads first from a connection starts with `GET `, `HEAD `, `POST `,
+`OPTIONS ` or a TLS handshake, it closes the connection and transmits nothing
+from it.  No KISS stream starts like that.  Mercury logs
+
+    broadcast connection is a web browser: closed. This port is for KISS host programs
 
 Three client framings are accepted, distinguished by the KISS command byte:
 

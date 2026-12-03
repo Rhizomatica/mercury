@@ -669,6 +669,181 @@ void test_mfsk_modem_decodes_burst_with_a_playback_gap(void)
  * that symbol happened to use (a 4096-sample window spans 12.8 symbols and
  * measures ~690 Hz).  Only across the full burst does the modulation visit the
  * whole grid it occupies. */
+/* Every MFSK geometry, not only the floor's: the 1 kHz floor (100), the
+ * 500 Hz floor (103) and the 2 kHz rung (104) each have their own carrier
+ * table, tone spacing and frequency search.  For each: a round trip at
+ * offsets of 0, half a tone, 1.5 tones (between two whole-bin hypotheses)
+ * and the edge of the +/-94 Hz dial search, the offset it reports, its
+ * reported bandwidth against the spectrum it emits, centred on 1500 Hz, and
+ * no clipping.  A carrier table whose phase is not continuous over its
+ * period, or a search scaled wrongly for the spacing, fails here. */
+static int decode_at_offset(int mode, double offset_hz, float *foff_out)
+{
+    void *c = be->open(mode);
+    TEST_ASSERT_NOT_NULL(c);
+    if (be->configure) be->configure(c, 1, 0);
+    int bytes = be->bits_per_frame(c) / 8, nin = be->nin(c), cap = be->n_tx_samples(c) + 40000;
+    uint8_t *frame = malloc((size_t)bytes);
+    for (int i = 0; i < bytes - 2; i++) frame[i] = (uint8_t)(i * 23 + mode);
+    uint16_t crc = freedv_gen_crc16(frame, bytes - 2);
+    frame[bytes - 2] = crc >> 8; frame[bytes - 1] = crc & 0xff;
+    int16_t *pre = calloc((size_t)cap, 2), *dat = calloc((size_t)cap, 2), *post = calloc((size_t)cap, 2);
+    int np = be->preamble_tx(c, pre), nd = be->rawdata_tx(c, dat, frame), ns = be->postamble_tx(c, post);
+    int lead = 2 * nin, trail = 8 * nin, total = lead + np + nd + ns + trail;
+    int16_t *pb = calloc((size_t)total, 2);
+    memcpy(pb + lead, pre, (size_t)np * 2);
+    memcpy(pb + lead + np, dat, (size_t)nd * 2);
+    memcpy(pb + lead + np + nd, post, (size_t)ns * 2);
+    if (offset_hz != 0.0) shift_hz(pb, total, offset_hz, 8000.0);
+    int match = 0, held = 0, chunk = 880;
+    int16_t *acc = calloc((size_t)chunk + (size_t)nin, 2);
+    uint8_t *out = calloc((size_t)bytes, 1);
+    for (int off = 0; off + chunk <= total && !match; off += chunk) {
+        memcpy(acc + held, &pb[off], (size_t)chunk * 2);
+        held += chunk;
+        while (held >= nin) {
+            if (be->rawdata_rx(c, out, acc) > 0 && memcmp(out, frame, (size_t)bytes) == 0) match = 1;
+            held -= nin;
+            if (held > 0) memmove(acc, acc + nin, (size_t)held * 2);
+        }
+    }
+    float f = 0.0f;
+    if (!be->get_freq_offset(c, &f)) f = NAN;
+    *foff_out = f;
+    free(acc); free(out); free(frame); free(pre); free(dat); free(post); free(pb);
+    be->close(c);
+    return match;
+}
+
+/* The pattern detector looks for the peer's ACK and BREAK where its MFSK
+ * frames were measured (mfsk_pattern_set_rx_offset), with the offset the frame
+ * decoder reports, as modem.c passes it on.  On air (N3JXB and KG9NI,
+ * 2026-11-23) the stations were ~100 Hz apart: frames decoded, and no pattern
+ * was heard either way, the detector being centred on nominal.  A frame and a
+ * pattern sent at the same offset: centred, the pattern is missed; at the
+ * frame's measured offset, it is heard.  Either side of nominal. */
+static int pattern_heard_at(double df, float rx_off)
+{
+    const int burst = mfsk_pattern_max_tx_samples();
+    int total = 4 * burst;
+    int16_t *pb = calloc((size_t)total, sizeof(int16_t));
+    int n = mfsk_pattern_tx(pb + burst, 0);
+    TEST_ASSERT_TRUE(n > 0);
+    shift_hz(pb, total, df, 8000.0);
+    mfsk_pattern_set_rx_offset(rx_off);
+    mfsk_pattern_window_t w = {0};
+    int hit = 0, isb = 0;
+    for (int off = 0; off + 160 <= total && !hit; off += 160)
+        hit = mfsk_pattern_window_push(&w, pb + off, 160, &isb);
+    mfsk_pattern_window_free(&w);
+    mfsk_pattern_set_rx_offset(0.0f);
+    free(pb);
+    return hit && !isb;
+}
+
+void test_mfsk_pattern_heard_at_the_offset_its_frames_measured(void)
+{
+    static const double DF[] = { 105.0, -105.0 };
+    for (unsigned i = 0; i < sizeof DF / sizeof DF[0]; i++) {
+        float foff = 0.0f;
+        char msg[96];
+        snprintf(msg, sizeof msg, "frame lost %+.0f Hz off", DF[i]);
+        TEST_ASSERT_TRUE_MESSAGE(decode_at_offset(MERCURY_MODE_MFSK, DF[i], &foff), msg);
+        snprintf(msg, sizeof msg, "pattern %+.0f Hz off heard centred", DF[i]);
+        TEST_ASSERT_FALSE_MESSAGE(pattern_heard_at(DF[i], 0.0f), msg);
+        snprintf(msg, sizeof msg, "pattern %+.0f Hz off missed at the measured %+.1f Hz", DF[i], (double)foff);
+        TEST_ASSERT_TRUE_MESSAGE(pattern_heard_at(DF[i], foff), msg);
+    }
+}
+
+/* The same at the session's other MFSK geometries, which modem.c takes the
+ * offset from too: a frame on the 2 kHz MFSK (MFSK_W2, rung 1 of BW2300 and
+ * BW2750), whose session's patterns are the floor's; and one on the 500 Hz
+ * MFSK (MFSK_N32, the floor of BW500 and the deep floor of a wider session),
+ * whose patterns are the narrow geometry's.  There, centred, the pattern
+ * search (+/-2.5 bins of 15.625 Hz) held to ~45 Hz where the frames decode to
+ * ~100: a BW500 link 50 Hz off already lost every pattern.  Each case is off
+ * by more than its centred pattern range (#661 review). */
+void test_mfsk_pattern_heard_at_the_offset_every_geometry_measured(void)
+{
+    static const struct { int frame, geom; double df; } C[] = {
+        { MERCURY_MODE_MFSK_W2,  MERCURY_MODE_MFSK,     100.0 },
+        { MERCURY_MODE_MFSK_W2,  MERCURY_MODE_MFSK,     -95.0 },
+        { MERCURY_MODE_MFSK_N32, MERCURY_MODE_MFSK_N32,  60.0 },
+        { MERCURY_MODE_MFSK_N32, MERCURY_MODE_MFSK_N32, -60.0 },
+        { MERCURY_MODE_MFSK_N32, MERCURY_MODE_MFSK_N32,  95.0 },
+    };
+    for (unsigned i = 0; i < sizeof C / sizeof C[0]; i++) {
+        char msg[128];
+        float foff = 0.0f;
+        mfsk_pattern_set_geometry(C[i].geom);
+        snprintf(msg, sizeof msg, "mode %d frame lost %+.0f Hz off", C[i].frame, C[i].df);
+        TEST_ASSERT_TRUE_MESSAGE(decode_at_offset(C[i].frame, C[i].df, &foff), msg);
+        snprintf(msg, sizeof msg, "mode %d: pattern %+.0f Hz off heard centred", C[i].geom, C[i].df);
+        TEST_ASSERT_FALSE_MESSAGE(pattern_heard_at(C[i].df, 0.0f), msg);
+        snprintf(msg, sizeof msg, "mode %d: pattern %+.0f Hz off missed at the measured %+.1f Hz",
+                 C[i].geom, C[i].df, (double)foff);
+        TEST_ASSERT_TRUE_MESSAGE(pattern_heard_at(C[i].df, foff), msg);
+    }
+    mfsk_pattern_set_geometry(MERCURY_MODE_MFSK);
+}
+
+void test_mfsk_modem_every_geometry(void)
+{
+    const struct { int mode; double tone_hz; int bw_hz; } g[] = {
+        { MERCURY_MODE_MFSK, 31.25, 1000 }, { MERCURY_MODE_MFSK_N32, 15.625, 500 }, { MERCURY_MODE_MFSK_W2, 62.5, 2000 },
+    };
+    for (unsigned gi = 0; gi < sizeof g / sizeof g[0]; gi++) {
+        const double offs[] = { 0.0, 0.5 * g[gi].tone_hz, 1.5 * g[gi].tone_hz, 94.0 };
+        for (unsigned oi = 0; oi < sizeof offs / sizeof offs[0]; oi++) {
+            float foff = 0.0f;
+            int ok = decode_at_offset(g[gi].mode, offs[oi], &foff);
+            char msg[128];
+            snprintf(msg, sizeof msg, "mode %d: burst lost at a %.1f Hz dial offset", g[gi].mode, offs[oi]);
+            TEST_ASSERT_TRUE_MESSAGE(ok, msg);
+            /* to an eighth of a tone, as the floor's test asks */
+            snprintf(msg, sizeof msg, "mode %d: offset %.1f Hz reported as %.1f", g[gi].mode, offs[oi], (double)foff);
+            TEST_ASSERT_FLOAT_WITHIN_MESSAGE((float)(g[gi].tone_hz / 8.0 + 0.5), (float)offs[oi], foff, msg);
+        }
+        /* reported bandwidth, centre and no clipping, on the emitted burst */
+        void *c = be->open(g[gi].mode);
+        TEST_ASSERT_NOT_NULL(c);
+        TEST_ASSERT_EQUAL_INT(g[gi].bw_hz, be->bandwidth_hz(c));
+        int bytes = be->bits_per_frame(c) / 8;
+        uint8_t *frame = calloc((size_t)bytes, 1);
+        for (int i = 0; i < bytes; i++) frame[i] = (uint8_t)(i * 7 + 1);
+        int16_t *dat = calloc((size_t)be->n_tx_samples(c) + 40000, 2);
+        int nd = be->rawdata_tx(c, dat, frame);
+        int peak = 0;
+        for (int i = 0; i < nd; i++) if (abs(dat[i]) > peak) peak = abs(dat[i]);
+        TEST_ASSERT_TRUE_MESSAGE(peak <= 16384, "MFSK TX peak leaves no headroom for the operator's TX gain");
+        const int N = 512, hop = 256;
+        double *psd = calloc((size_t)N / 2, sizeof(double)), total = 0.0;
+        for (int off = 0; off + N <= nd; off += hop)
+            for (int k = 0; k < N / 2; k++) {
+                double re = 0, im = 0;
+                for (int n = 0; n < N; n++) {
+                    double w = 0.5 - 0.5 * cos(2.0 * M_PI * n / (N - 1)), a = 2.0 * M_PI * k * n / N;
+                    re += w * dat[off + n] * cos(a); im -= w * dat[off + n] * sin(a);
+                }
+                psd[k] += re * re + im * im;
+            }
+        for (int k = 0; k < N / 2; k++) total += psd[k];
+        double acc = 0; int lo = 0, hi = N / 2 - 1;
+        for (int k = 0; k < N / 2; k++) { acc += psd[k]; if (acc >= 0.005 * total) { lo = k; break; } }
+        acc = 0;
+        for (int k = N / 2 - 1; k >= 0; k--) { acc += psd[k]; if (acc >= 0.005 * total) { hi = k; break; } }
+        double bin = 8000.0 / N, occ = (hi - lo + 1) * bin, centre = (hi + lo) / 2.0 * bin;
+        char msg[160];
+        snprintf(msg, sizeof msg, "mode %d: reported %d Hz, occupies %.0f Hz centred on %.0f",
+                 g[gi].mode, g[gi].bw_hz, occ, centre);
+        TEST_ASSERT_TRUE_MESSAGE(fabs(occ - g[gi].bw_hz) <= 0.15 * g[gi].bw_hz + 2 * bin, msg);
+        TEST_ASSERT_TRUE_MESSAGE(fabs(centre - MFSK_CENTRE_HZ) <= 20.0, msg);
+        free(psd); free(dat); free(frame);
+        be->close(c);
+    }
+}
+
 void test_mfsk_modem_reported_bandwidth_matches_emitted_spectrum(void)
 {
     TEST_ASSERT_NOT_NULL_MESSAGE(be->bandwidth_hz,
@@ -1009,10 +1184,290 @@ void test_mfsk_modem_no_carrier_in_noise(void)
     }
 }
 
+/* A scan hop cuts a CALL off near its end.  What the receiver holds of it
+ * must go with the hop (unsync, as modem.c asks at every LISTEN OFF that hands
+ * the radio back), or the next channel's audio completes it.  On air (KG9NI,
+ * 1.9.24, 2026-11-16) the hop left 1.3 s of a 13.5 s CALL unheard, and 1.1 s
+ * of audio after the scanner came back decoded it, 30 s late: KG9NI answered
+ * a caller that had given up and held its scanner 3.7 min.  cut_tail_decodes
+ * returns whether the cut frame decodes; unsync drops it first. */
+static int cut_tail_decodes(int unsync)
+{
+    int bytes = be->bits_per_frame(ctx) / 8;
+    int nin   = be->nin(ctx);
+    uint8_t *frame = malloc(bytes);
+    for (int i = 0; i < bytes - 2; i++) frame[i] = (uint8_t)(i * 11 + 5);
+    uint16_t crc = freedv_gen_crc16(frame, bytes - 2);
+    frame[bytes - 2] = crc >> 8; frame[bytes - 1] = crc & 0xff;
+
+    int cap = be->n_tx_samples(ctx) * 2 + 40000;
+    int16_t *pre = calloc(cap, 2), *dat = calloc(cap, 2), *post = calloc(cap, 2);
+    int np = be->preamble_tx(ctx, pre);
+    int nd = be->rawdata_tx(ctx, dat, frame);
+    int ns = be->postamble_tx(ctx, post);
+
+    /* [lead | preamble | data | postamble], then the burst's last ~10 %
+     * (1.3 s of 13.5 s, as on air) replaced by noise: the hop. */
+    int lead = 4 * nin;
+    int burst = np + nd + ns;
+    int keep = lead + (burst - burst / 10) / nin * nin;
+    int after = (int)(3.0 * 8000) / nin * nin;     /* 3 s of the next channel */
+    int total = lead + burst + after;
+    int16_t *pb = calloc(total, 2);
+    memcpy(pb + lead, pre, (size_t)np * 2);
+    memcpy(pb + lead + np, dat, (size_t)nd * 2);
+    memcpy(pb + lead + np + nd, post, (size_t)ns * 2);
+    double e = 0.0;
+    for (int k = 0; k < nd; k++) e += (double)dat[k] * dat[k];
+    double sigma = sqrt(e / nd) * 0.05;            /* ~26 dB SNR */
+    for (int k = 0; k < total; k++) {
+        double v = (k < keep ? pb[k] : 0.0) + sigma * gauss();
+        pb[k] = (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
+    }
+
+    uint8_t *out = calloc(bytes, 1);
+    int got = 0;
+    for (int off = 0; off + nin <= keep && !got; off += nin)
+        got = be->rawdata_rx(ctx, out, &pb[off]) > 0;
+    TEST_ASSERT_FALSE_MESSAGE(got, "the cut frame decoded before the hop");
+    if (unsync) be->unsync(ctx);
+    for (int off = keep; off + nin <= total && !got; off += nin)
+        got = be->rawdata_rx(ctx, out, &pb[off]) > 0 && !memcmp(out, frame, bytes);
+
+    free(frame); free(pre); free(dat); free(post); free(pb); free(out);
+    return got;
+}
+
+void test_mfsk_modem_unsync_drops_a_frame_cut_by_a_hop(void)
+{
+    TEST_ASSERT_NOT_NULL(be->unsync);
+    /* Without it the next channel's audio completes the frame (the bug)... */
+    TEST_ASSERT_TRUE_MESSAGE(cut_tail_decodes(0), "a cut frame no longer completes: the test lost its point");
+    be->close(ctx); ctx = be->open(MERCURY_MODE_MFSK);
+    /* ...and with it, nothing decodes. */
+    TEST_ASSERT_FALSE(cut_tail_decodes(1));
+}
+
+/* A train of nb bursts back to back, burst i's CRC broken where bad[i], then
+ * trail_s of noise: how long the sync flag stays up once the train is over,
+ * and over how much of the last burst it is up (from 1.5 s in to 0.3 s
+ * before its end).  clock: receiver samples per transmitted one (1.0
+ * nominal).  r_at_s >= 0: another station's burst R as well, starting that
+ * long into the train, r_db weaker; r_held is how much of R past the
+ * train's end the sync flag is up over (to 0.3 s before R's end).
+ * no_pre0: burst 0 is sent without its preamble, so it can only decode on
+ * its postamble. */
+typedef struct { double after_s; double last_held; double r_held; int decoded; } train_t;
+typedef struct { double clock, r_at_s, r_db; int no_pre0; } train_opt_t;
+#define TRAIN_MAX 3
+static train_t burst_train_ex(double snr_db, const int *bad, int nb, int seed, double trail_s,
+                              train_opt_t o)
+{
+    TEST_ASSERT_TRUE_MESSAGE(nb >= 1 && nb <= TRAIN_MAX, "burst_train: 1 to TRAIN_MAX bursts");
+    s_rng = 0x9E3779B97F4A7C15ULL + (uint64_t)seed * 7919;
+    int bytes = be->bits_per_frame(ctx) / 8, nin = be->nin(ctx);
+    int ndata = be->n_tx_samples(ctx), fs = be->sample_rate(ctx);
+    int cap = ndata * 2 + 40000;
+    int16_t *pre = calloc(cap, 2), *post = calloc(cap, 2), *dat[TRAIN_MAX + 1];
+    uint8_t *fr[TRAIN_MAX + 1];
+    int np = be->preamble_tx(ctx, pre), ns = be->postamble_tx(ctx, post), nd = 0;
+    int nf = nb + (o.r_at_s >= 0.0 ? 1 : 0);    /* R's frame is the last */
+    for (int b = 0; b < nf; b++) {
+        fr[b] = malloc(bytes); dat[b] = calloc(cap, 2);
+        for (int i = 0; i < bytes - 2; i++) fr[b][i] = (uint8_t)(i * (7 + 6 * b) + 3 + 2 * b);
+        uint16_t crc = freedv_gen_crc16(fr[b], bytes - 2);
+        fr[b][bytes - 2] = crc >> 8;
+        fr[b][bytes - 1] = (uint8_t)((crc & 0xff) ^ (b < nb && bad[b] ? 0x55 : 0));
+        nd = be->rawdata_tx(ctx, dat[b], fr[b]);
+    }
+    int blen = np + nd + ns, preroll = 5 * fs;
+    int r0 = o.r_at_s >= 0.0 ? preroll + (int)(o.r_at_s * fs) : 0;
+    int last = preroll + nb * blen > r0 + (o.r_at_s >= 0.0 ? blen : 0) ? preroll + nb * blen : r0 + blen;
+    int total = last + (int)(trail_s * fs);
+    double *x = calloc((size_t)total, sizeof(double)), ps = 0.0;
+    for (int b = 0; b < nb; b++)
+        for (int k = 0; k < blen; k++) {
+            double v = k < np ? (b == 0 && o.no_pre0 ? 0.0 : pre[k]) : k < np + nd ? dat[b][k - np] : post[k - np - nd];
+            x[preroll + b * blen + k] = v;
+            ps += v * v;
+        }
+    ps /= (double)nb * blen;
+    if (o.r_at_s >= 0.0) {
+        double g = pow(10.0, -o.r_db / 20.0);
+        for (int k = 0; k < blen; k++)
+            x[r0 + k] += g * (k < np ? pre[k] : k < np + nd ? dat[nb][k - np] : post[k - np - nd]);
+    }
+    double sigma = sqrt(ps * (fs / 2.0) / (3000.0 * pow(10.0, snr_db / 10.0)));
+    int16_t *tx = malloc((size_t)total * 2);
+    for (int k = 0; k < total; k++) {
+        double v = x[k] + sigma * gauss();
+        tx[k] = (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
+    }
+    int m = total;
+    int16_t *pb = o.clock != 1.0 ? resample_clock(tx, total, o.clock, &m) : tx;
+    uint8_t *out = calloc(bytes, 1);
+    /* times at the receiver */
+    double end = o.clock * (preroll + nb * blen) / fs, last0 = o.clock * (preroll + (nb - 1) * blen) / fs;
+    double rend = o.clock * (r0 + blen) / fs;
+    train_t r = { 0.0, 0.0, 0.0, 0 };
+    int steps = 0, held = 0, rsteps = 0, rheld = 0;
+    for (int off = 0; off + nin <= m; off += nin) {
+        int n = be->rawdata_rx(ctx, out, &pb[off]);
+        int sync = 0; float snr = 0;
+        be->get_stats(ctx, &sync, &snr);
+        double t = (double)(off + nin) / fs;
+        for (int b = 0; n > 0 && b < nf; b++)
+            if (!memcmp(out, fr[b], bytes)) r.decoded |= 1 << b;
+        if (t > end + 0.05 && sync && (o.r_at_s < 0.0 || t > rend + 0.05)) r.after_s += (double)nin / fs;
+        if (t > last0 + 1.5 && t <= end - 0.3) { steps++; held += sync; }
+        if (o.r_at_s >= 0.0 && t > end + 0.3 && t <= rend - 0.3) { rsteps++; rheld += sync; }
+    }
+    r.last_held = steps ? (double)held / steps : 0.0;
+    r.r_held = rsteps ? (double)rheld / rsteps : 0.0;
+    for (int b = 0; b < nf; b++) { free(fr[b]); free(dat[b]); }
+    if (pb != tx) free(pb);
+    free(pre); free(post); free(x); free(tx); free(out);
+    return r;
+}
+static train_t burst_train(double snr_db, const int *bad, int nb, int seed, double trail_s)
+{
+    return burst_train_ex(snr_db, bad, nb, seed, trail_s, (train_opt_t){ 1.0, -1.0, 0.0 });
+}
+
+/* A burst that fails stays in the window, and carrier sense took a preamble
+ * match on its last symbols -- the postamble is the preamble two symbols
+ * late on half its tones -- for a new burst: sync held for up to a burst's
+ * length after the sender had unkeyed, and the ARQ held its turn for it (on
+ * air, KG9NI 2026-11-27 02:44:10Z: 13.5 s, and K7EK's BBS hung up as the
+ * reply went out).  Each case here held sync 12-13 s.
+ *
+ * Not fixed: a random match inside a lost burst's payload, which carrier
+ * sense scans afresh once the burst is resident (-4 dB, one burst, seed 2:
+ * sync 8.7 s after it).  Skipping the payload would hide another station's
+ * preamble there (test_mfsk_modem_carrier_on_a_burst_inside_a_lost_one): a
+ * false hold costs time, a missed carrier a collision. */
+void test_mfsk_modem_no_carrier_after_a_lost_frame(void)
+{
+    static const struct { double snr; int nb; int bad[3]; int seed; } c[] = {
+        { 30.0, 2, {0, 1}, 0 },     /* the tail: two symbols before the postamble */
+        { -4.0, 2, {0, 1}, 2 },     /* ...four before it */
+    };
+    char msg[96];
+    for (size_t i = 0; i < sizeof c / sizeof c[0]; i++) {
+        be->close(ctx); ctx = be->open(MERCURY_MODE_MFSK);
+        train_t r = burst_train(c[i].snr, c[i].bad, c[i].nb, c[i].seed, 15.0);
+        snprintf(msg, sizeof msg, "case %zu: sync %.1f s after the last burst", i, r.after_s);
+        TEST_ASSERT_TRUE_MESSAGE(r.after_s < 0.5, msg);
+    }
+}
+
+/* ...and the burst right behind a lost one is still sensed, all of it: its
+ * preamble starts P symbols past the lost one's postamble, and the postamble
+ * search's own alias -- a "postamble" two symbols into that preamble -- must
+ * not hide it. */
+void test_mfsk_modem_carrier_on_a_burst_behind_a_lost_one(void)
+{
+    static const int bad[2] = {1, 0};
+    char msg[96];
+    for (int seed = 0; seed < 2; seed++) {
+        be->close(ctx); ctx = be->open(MERCURY_MODE_MFSK);
+        train_t r = burst_train(30.0, bad, 2, seed, 3.0);
+        snprintf(msg, sizeof msg, "seed %d: sync over %.0f %% of the second burst", seed, 100.0 * r.last_held);
+        TEST_ASSERT_TRUE_MESSAGE(r.last_held >= 0.95, msg);
+        TEST_ASSERT_TRUE_MESSAGE(r.decoded & 2, "the second burst did not decode");
+    }
+}
+
+/* Another station's burst R inside a lost one: carrier sense must see R,
+ * the overlap being often why the first was lost.  A skip over the failed
+ * burst's payload, as this fix was first written, hid R: sync over R past
+ * the lost burst's end 0.000 to 0.926 in a probe of 12 runs (Rafael's
+ * #684 review), against 1.000 without it.  Unsensed, LBT and m_watch key
+ * over R (specs/turns, Mut_csmiss). */
+void test_mfsk_modem_carrier_on_a_burst_inside_a_lost_one(void)
+{
+    static const int bad[1] = {1};
+    static const double at[] = { 2.0, 5.0, 8.0, 11.0 };
+    char msg[96];
+    for (size_t i = 0; i < sizeof at / sizeof at[0]; i++) {
+        be->close(ctx); ctx = be->open(MERCURY_MODE_MFSK);
+        train_t r = burst_train_ex(20.0, bad, 1, (int)i, 3.0, (train_opt_t){ 1.0, at[i], 3.0 });
+        snprintf(msg, sizeof msg, "R %.0f s in: sync over %.0f %% of R past the lost burst",
+                 at[i], 100.0 * r.r_held);
+        TEST_ASSERT_TRUE_MESSAGE(r.r_held >= 0.95, msg);
+    }
+}
+
+/* ...and the burst right behind a lost one at a sample clock off by a few
+ * tenths of a percent: its preamble starts P - 320 c symbols past the lost
+ * one's postamble.  With the window's late edge at P - 1/2 symbols, none of
+ * it was sensed from 0.3 % slow (#684 review). */
+void test_mfsk_modem_carrier_on_a_burst_behind_a_lost_one_off_clock(void)
+{
+    static const int bad[2] = {1, 0};
+    static const double clock[] = { 0.997, 1.003, 0.990 };
+    char msg[96];
+    for (size_t i = 0; i < sizeof clock / sizeof clock[0]; i++) {
+        be->close(ctx); ctx = be->open(MERCURY_MODE_MFSK);
+        train_t r = burst_train_ex(30.0, bad, 2, 0, 3.0, (train_opt_t){ clock[i], -1.0, 0.0 });
+        snprintf(msg, sizeof msg, "clock x%.3f: sync over %.0f %% of the second burst",
+                 clock[i], 100.0 * r.last_held);
+        TEST_ASSERT_TRUE_MESSAGE(r.last_held >= 0.95, msg);
+    }
+}
+
+/* The burst right behind another decodes as it does alone (#691).  A decode
+ * emptied the whole window, and off the nominal clock a burst decodes only
+ * once it is in at every ratio searched, by when the next one's preamble is
+ * in the window too: it went with it, from 0.3 % off on MFSK500 and on the
+ * floor.  Behind a failed burst the preamble search refined back
+ * onto the failed one from a symbol past it, every look, and never reached
+ * the next (MFSK500 at the nominal clock, the floor from 0.05 % slow). */
+void test_mfsk_modem_decodes_the_burst_behind_another(void)
+{
+    static const struct { int mode; int first_bad; double clock; } c[] = {
+        { MERCURY_MODE_MFSK,     0, 0.995 },
+        { MERCURY_MODE_MFSK,     1, 0.999 },
+        { MERCURY_MODE_MFSK_N32, 0, 0.997 },
+        { MERCURY_MODE_MFSK_N32, 1, 1.0 },
+    };
+    char msg[96];
+    for (size_t i = 0; i < sizeof c / sizeof c[0]; i++) {
+        int bad[2] = { c[i].first_bad, 0 };
+        be->close(ctx); ctx = be->open(c[i].mode);
+        train_t r = burst_train_ex(30.0, bad, 2, 0, 3.0, (train_opt_t){ c[i].clock, -1.0, 0.0 });
+        snprintf(msg, sizeof msg, "case %zu: the second burst did not decode (decoded mask %d)", i, r.decoded);
+        TEST_ASSERT_TRUE_MESSAGE(r.decoded & 2, msg);
+    }
+    be->close(ctx); ctx = be->open(MERCURY_MODE_MFSK);
+}
+
+/* ...and behind one decoded on its postamble, its preamble lost: the
+ * decoded burst is dropped from the window there too, and no further
+ * (mfsk_rx_consume with ref -NPAY).  Covers that path (#701 review); built
+ * this way it also passes on the code before #701. */
+void test_mfsk_modem_decodes_the_burst_behind_a_postamble_decode(void)
+{
+    static const struct { int mode; double clock; } c[] = {
+        { MERCURY_MODE_MFSK, 1.005 },
+        { MERCURY_MODE_MFSK_N32, 0.997 },
+    };
+    static const int good[2] = { 0, 0 };
+    char msg[96];
+    for (size_t i = 0; i < sizeof c / sizeof c[0]; i++) {
+        be->close(ctx); ctx = be->open(c[i].mode);
+        train_t r = burst_train_ex(30.0, good, 2, 0, 3.0, (train_opt_t){ c[i].clock, -1.0, 0.0, 1 });
+        snprintf(msg, sizeof msg, "case %zu: decoded mask %d, want both bursts", i, r.decoded);
+        TEST_ASSERT_TRUE_MESSAGE((r.decoded & 3) == 3, msg);
+    }
+    be->close(ctx); ctx = be->open(MERCURY_MODE_MFSK);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
     RUN_TEST(test_mfsk_modem_roundtrip);
+    RUN_TEST(test_mfsk_modem_every_geometry);
     RUN_TEST(test_mfsk_modem_reported_bandwidth_matches_emitted_spectrum);
     RUN_TEST(test_mfsk_modem_out_of_band_emission);
     RUN_TEST(test_mfsk_modem_decodes_next_burst_after_joining_midway);
@@ -1030,5 +1485,14 @@ int main(void)
     RUN_TEST(test_mfsk_modem_sync_while_burst_arrives);
     RUN_TEST(test_mfsk_modem_sync_soon_after_open);
     RUN_TEST(test_mfsk_modem_no_carrier_in_noise);
+    RUN_TEST(test_mfsk_modem_unsync_drops_a_frame_cut_by_a_hop);
+    RUN_TEST(test_mfsk_modem_no_carrier_after_a_lost_frame);
+    RUN_TEST(test_mfsk_modem_carrier_on_a_burst_behind_a_lost_one);
+    RUN_TEST(test_mfsk_modem_carrier_on_a_burst_inside_a_lost_one);
+    RUN_TEST(test_mfsk_modem_carrier_on_a_burst_behind_a_lost_one_off_clock);
+    RUN_TEST(test_mfsk_modem_decodes_the_burst_behind_another);
+    RUN_TEST(test_mfsk_modem_decodes_the_burst_behind_a_postamble_decode);
+    RUN_TEST(test_mfsk_pattern_heard_at_the_offset_its_frames_measured);
+    RUN_TEST(test_mfsk_pattern_heard_at_the_offset_every_geometry_measured);
     return UNITY_END();
 }

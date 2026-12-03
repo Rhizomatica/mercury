@@ -22,6 +22,7 @@ _Atomic int arq_accept_retry_slots     = ARQ_ACCEPT_RETRY_SLOTS_DEFAULT;
 _Atomic int arq_disconnect_retry_slots = ARQ_DISCONNECT_RETRY_SLOTS_DEFAULT;
 _Atomic int arq_silence_fallback_s    = ARQ_SILENCE_FALLBACK_S_DEFAULT;
 _Atomic int arq_call_max_s            = ARQ_CALL_MAX_S_DEFAULT;
+_Atomic int arq_call_mfsk500          = ARQ_CALL_MFSK500_DEFAULT;
 _Atomic int arq_retry_stagger_ms       = ARQ_RETRY_STAGGER_MS_DEFAULT;
 _Atomic int arq_disconnect_drain_timeout_s = ARQ_DISCONNECT_DRAIN_TIMEOUT_S_DEFAULT;
 _Atomic int arq_tx_mfsk_only           = 0;
@@ -30,6 +31,7 @@ _Atomic int arq_tx_mfsk_only           = 0;
 /* Include FreeDV mode constants */
 #include "../modem/freedv/freedv_api.h"
 #include "../modem/modem_mfsk.h"   /* MERCURY_MODE_MFSK */
+#include "../modem/modem_psk.h"    /* MERCURY_MODE_PSK3 */
 
 /* Framer layer (write_frame_header, PACKET_TYPE_* constants) */
 #include "../modem/framer.h"
@@ -65,8 +67,15 @@ const arq_mode_timing_t arq_mode_table[] = {
     {  FREEDV_MODE_DATAC4,    5.80f,     14.0f,          54   },
     {  FREEDV_MODE_DATAC3,    3.82f,     12.0f,          126  },
     {  FREEDV_MODE_DATAC1,    4.81f,     13.0f,          510  },
-    {  FREEDV_MODE_DATAC17,   7.40f,     15.0f,          1180 },
-    {  FREEDV_MODE_QAM16C2,   3.70f,     12.0f,          1213 },
+    {  FREEDV_MODE_DATAC17,   5.90f,     15.0f,          1184 },
+    {  FREEDV_MODE_QAM16C2,   3.30f,     12.0f,          1183 },
+    /* BW2750's top rungs (44 carriers) and BW500's above DATAC3 (9):
+     * the burst and the same ~0.45 s margin as their BW2300 versions. */
+    {  FREEDV_MODE_DATAC17W,  4.95f,     15.0f,          1170 },
+    {  FREEDV_MODE_QAM16C2W,  2.85f,     12.0f,          1169 },
+    {  FREEDV_MODE_DATAN1,    4.60f,     12.0f,          243  },
+    {  FREEDV_MODE_QAM16N1,   2.70f,     12.0f,          179  },
+    {  FREEDV_MODE_QAM16N2,   2.70f,     12.0f,          242  },
     /* The MFSK fringe rung: non-coherent 32-MFSK, a ~13.5 s burst of 98
      * payload bytes, below DATAC15 (50 % FER at -11.2 dB AWGN against
      * DATAC15's -10.3, docs/MFSK-PORT.md).  Its row also sets the
@@ -76,6 +85,15 @@ const arq_mode_timing_t arq_mode_table[] = {
     /* The BW500 floor: the same frame on 32 tones 15.6 Hz apart, twice the
      * symbol length, 26.2 s on the air (arq_floor_mode). */
     {  MERCURY_MODE_MFSK_N32, 27.00f,    32.0f,          98   },
+    /* The 2 kHz rung: the same frame on 62.5 Hz tones, half the symbol
+     * length, 6.56 s on the air. */
+    {  MERCURY_MODE_MFSK_W2,   6.95f,    12.0f,          98   },
+    /* The three-carrier PSK rung: a 3.86 s frame of 133 payload bytes,
+     * no preamble, and the same ~0.45 s margin. */
+    {  MERCURY_MODE_PSK3,      4.30f,    12.0f,          133  },
+    /* The short control frame: 1.42 s, the control mode's 14 bytes, and the
+     * same ~0.45 s margin. */
+    {  ARQ_CONTROL_MODE_FAST,  1.86f,    8.0f,           14   },
 };
 
 const int arq_mode_table_count =
@@ -148,6 +166,11 @@ void arq_protocol_set_call_max_s(int seconds)
     if (seconds < 0 || seconds > ARQ_CALL_MAX_S_MAX)
         seconds = ARQ_CALL_MAX_S_DEFAULT;
     atomic_store(&arq_call_max_s, seconds);
+}
+
+void arq_protocol_set_call_mfsk500(bool on)
+{
+    atomic_store(&arq_call_mfsk500, on ? 1 : 0);
 }
 
 void arq_protocol_set_call_fast_slots(int retries)
@@ -352,6 +375,84 @@ uint16_t arq_protocol_callsign_crc16(const char *callsign)
     return freedv_gen_crc16((unsigned char *)upper, n);
 }
 
+/* ---- Other stations' connect exchanges (arq_protocol_rival_heard) ----
+ * One row per exchange: an ACCEPT from called to caller, or a CALL to called
+ * from caller.  A CALL's row keeps the first of its run of CALLs (first_ms)
+ * and the latest (last_ms): a new run starts after RIVAL_HOLD_MS of silence
+ * from it.  The oldest row goes when a new one needs its place. */
+#define RIVAL_ROWS 8
+typedef struct {
+    bool     used, accept;
+    uint16_t called_crc, caller_crc;
+    char     caller[CALLSIGN_MAX_SIZE];
+    uint64_t first_ms, last_ms;
+} rival_row_t;
+static rival_row_t g_rivals[RIVAL_ROWS];
+
+void arq_protocol_rivals_clear(void)
+{
+    memset(g_rivals, 0, sizeof(g_rivals));
+}
+
+void arq_protocol_rival_heard(bool accept, uint16_t called_crc, uint16_t caller_crc,
+                              const char *caller, uint64_t now_ms)
+{
+    rival_row_t *row = NULL, *oldest = &g_rivals[0];
+    for (int i = 0; i < RIVAL_ROWS; i++)
+    {
+        rival_row_t *r = &g_rivals[i];
+        if (r->used && r->accept == accept && r->called_crc == called_crc &&
+            r->caller_crc == caller_crc)
+        {
+            row = r;
+            break;
+        }
+        if (!r->used || (oldest->used && r->last_ms < oldest->last_ms))
+            oldest = r;
+    }
+    if (!row)
+    {
+        row = oldest;
+        memset(row, 0, sizeof(*row));
+        row->used = true;
+        row->accept = accept;
+        row->called_crc = called_crc;
+        row->caller_crc = caller_crc;
+    }
+    if (caller && caller[0])
+        snprintf(row->caller, sizeof(row->caller), "%s", caller);
+    if (!row->first_ms || now_ms >= row->last_ms + ARQ_CALL_RIVAL_HOLD_MS)
+        row->first_ms = now_ms;        /* a new run */
+    row->last_ms = now_ms;
+}
+
+bool arq_protocol_rival_seen(uint16_t station_crc, arq_rival_seen_t *out)
+{
+    arq_rival_seen_t best = {0};
+    for (int i = 0; i < RIVAL_ROWS; i++)
+    {
+        const rival_row_t *r = &g_rivals[i];
+        if (!r->used)
+            continue;
+        /* its own exchange: it answers, it calls, or it is answered */
+        bool own = r->accept ? (r->called_crc == station_crc || r->caller_crc == station_crc)
+                             : (r->caller_crc && r->caller_crc == station_crc);
+        /* a third station's CALL to it: from the first of the run */
+        bool called = !r->accept && r->called_crc == station_crc && !own;
+        uint64_t at = own ? r->last_ms : called ? r->first_ms : 0;
+        if (!at || at <= best.at_ms)
+            continue;
+        best.at_ms = at;
+        best.own = own;
+        best.other[0] = '\0';
+        if (!r->accept && !own)
+            snprintf(best.other, sizeof(best.other), "%s", r->caller);
+    }
+    if (out)
+        *out = best;
+    return best.at_ms != 0;
+}
+
 /* CALL payload layout (frame bytes 2-13, i.e. 12 payload bytes; the ACCEPT's
  * is in arq_protocol.h):
  *   Frame bytes 2-3  (payload [0..1]):  CRC16-CCITT of DST callsign, LE  (ARQ_CONNECT_DST_CRC_SIZE)
@@ -469,6 +570,15 @@ static uint8_t connect_ext(uint8_t bw_token, bool tx_mfsk)
                      (tx_mfsk ? ARQ_CONNECT_EXT_TXMFSK : 0));
 }
 
+bool arq_protocol_connect_crypto(const uint8_t *buf)
+{
+    if (!buf)
+        return false;
+    if (buf[ARQ_CONNECT_SESSION_IDX] & ARQ_CONNECT_ACCEPT_FLAG)
+        return (buf[ARQ_ACCEPT_LEVEL_IDX] & ARQ_ACCEPT_CRYPTO_BIT) != 0;
+    return (buf[ARQ_CONNECT_SESSION_IDX] & ARQ_CALL_CRYPTO_OFFER) != 0;
+}
+
 static void put_crc16(uint8_t *p, uint16_t crc) { p[0] = (uint8_t)crc; p[1] = (uint8_t)(crc >> 8); }
 static uint16_t get_crc16(const uint8_t *p) { return (uint16_t)(p[0] | p[1] << 8); }
 
@@ -483,6 +593,11 @@ bool arq_protocol_connect_version_ok(const uint8_t *buf, size_t buf_len)
 int arq_protocol_connect_minor(const uint8_t *buf)
 {
     return (frame_header_extension(buf[0]) & ARQ_CONNECT_EXT_MINOR_MASK) >> ARQ_CONNECT_EXT_MINOR_SHIFT;
+}
+
+bool arq_protocol_connect_compatible(const uint8_t *buf)
+{
+    return arq_protocol_connect_minor(buf) >= ARQ_CONNECT_MINOR_MIN;
 }
 
 static bool connect_tx_mfsk(const uint8_t *buf)
@@ -530,7 +645,7 @@ int arq_protocol_build_accept(uint8_t *buf, size_t buf_len,
                               const char *called, const char *caller,
                               int bw_hz, int start_level, bool ctl_deaf,
                               float call_snr_db, uint16_t nonce,
-                              bool tx_mfsk)
+                              bool tx_mfsk, bool crypto)
 {
     if (!buf || !called || !caller || buf_len < ARQ_CONTROL_FRAME_SIZE ||
         start_level < 0 || start_level > ARQ_ACCEPT_LEVEL_MASK)
@@ -544,7 +659,8 @@ int arq_protocol_build_accept(uint8_t *buf, size_t buf_len,
     put_crc16(buf + ARQ_CONNECT_PAYLOAD_IDX, arq_protocol_callsign_crc16(caller));
     put_crc16(buf + ARQ_ACCEPT_CALLED_CRC_IDX, arq_protocol_callsign_crc16(called));
     put_crc16(buf + ARQ_ACCEPT_NONCE_IDX, nonce);
-    buf[ARQ_ACCEPT_LEVEL_IDX] = (uint8_t)(start_level | (ctl_deaf ? ARQ_ACCEPT_CTL_DEAF_BIT : 0));
+    buf[ARQ_ACCEPT_LEVEL_IDX] = (uint8_t)(start_level | (ctl_deaf ? ARQ_ACCEPT_CTL_DEAF_BIT : 0) |
+                                          (crypto ? ARQ_ACCEPT_CRYPTO_BIT : 0));
     buf[ARQ_ACCEPT_SNR_IDX] = snr_byte(call_snr_db);
     write_frame_header(buf, PACKET_TYPE_ARQ_CALL2, connect_ext(bw_token, tx_mfsk));
     return ARQ_CONTROL_FRAME_SIZE;
@@ -581,11 +697,13 @@ int arq_protocol_parse_accept(const uint8_t *buf, size_t buf_len, arq_accept_t *
     if (!out || !arq_protocol_connect_version_ok(buf, buf_len) ||
         !(buf[ARQ_CONNECT_SESSION_IDX] & ARQ_CONNECT_ACCEPT_FLAG))
         return -1;
-    /* The rung (3 bits) and the deaf bit, the rest of byte 8 and bytes
-     * 10-13 zero: a frame that passed its CRC with any of them set is not
-     * an ACCEPT.  Rung 7 is off the ladder. */
+    /* The rung (3 bits), the deaf bit and the encryption answer
+     * (arq_protocol_connect_crypto), the rest of byte 8 and bytes 10-13
+     * zero: a frame that passed its CRC with any of them set is not an
+     * ACCEPT.  Rung 7 is off the ladder. */
     uint8_t lv = buf[ARQ_ACCEPT_LEVEL_IDX];
-    if (lv & ~(ARQ_ACCEPT_LEVEL_MASK | ARQ_ACCEPT_CTL_DEAF_BIT) || (lv & ARQ_ACCEPT_LEVEL_MASK) == 7)
+    if (lv & ~(ARQ_ACCEPT_LEVEL_MASK | ARQ_ACCEPT_CTL_DEAF_BIT | ARQ_ACCEPT_CRYPTO_BIT) ||
+        (lv & ARQ_ACCEPT_LEVEL_MASK) == 7)
         return -1;
     for (int i = ARQ_ACCEPT_SNR_IDX + 1; i < ARQ_CONTROL_FRAME_SIZE; i++)
         if (buf[i])

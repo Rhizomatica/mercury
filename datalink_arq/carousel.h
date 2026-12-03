@@ -144,8 +144,14 @@ typedef struct {
     uint8_t  k;                     /* continuation slots after the response slot */
     uint8_t  done;                  /* slots I heard S's keydown in, end to end */
     uint8_t  mk;                    /* its id */
-    bool     pat;                   /* a pattern: S's answers name no id */
+    uint8_t  flags;                 /* CAR_LOG_*, below */
 } car_mlog_t;
+#define CAR_LOG_PAT         1u      /* a pattern: S's answers name no id */
+#define CAR_LOG_AFTER_ROUND 2u      /* keyed after a round of S's heard since my keydown
+                                       before it: S is mid-stream (m_watch) */
+#define CAR_LOG_KEPT        4u      /* m_watch has kept its continuation slots (said once) */
+#define CAR_LOG_WATCHED     8u      /* m_watch freed its slots on silence alone: a guess
+                                       a round of S's in one of them proves wrong */
 
 typedef struct {
     car_io_t io;
@@ -155,7 +161,8 @@ typedef struct {
     int      snr_level;             /* where the SNR measured here starts the peer */
     int      max_level;             /* the highest rung the session's bandwidth
                                      * allows (car_set_max_level) */
-    int      floor_mode;            /* rung 0's mode (car_set_floor_mode) */
+    const int *ladder;              /* the session bandwidth's modes, rung by
+                                     * rung (car_set_bandwidth); NULL: BW2300's */
     uint8_t  ctl_deaf;              /* I hear the peer below the control mode
                                      * (CAR_DEAF_*): its control must reach me
                                      * on MFSK (reported) */
@@ -220,6 +227,9 @@ typedef struct {
                                      * M: CAR_END_WISH, a poll of S's said S's application
                                      * has hung up (M_END), whatever S still holds
                                      * (car_peer_ending); never CAR_END_SLOT */
+    bool     hung_up;               /* M: my application has hung up (car_wish_end): the
+                                     * ack I owe S goes at once, saying so (M_END), and
+                                     * gives S no slot (#585) */
     int      req_lv, req_n;         /* a REQ: M's round I may not have heard */
     uint8_t  req_mk;
     uint8_t  rx_mk;                 /* the M round whose frames I am counting */
@@ -261,7 +271,8 @@ typedef struct {
         int      probe_fails;       /* its rounds in a row that lost half */
         double   p_ok;              /* the delivery it showed when it last delivered */
         uint32_t round_at;          /* polls, when last measured */
-        uint64_t probe_at, backoff_ms;
+        uint64_t probe_at, backoff_ms;  /* probe_at with rounds == 0: a probe held at the
+                                         * fallback, not yet scored (s_settle_probe) */
     } rung[CAR_NLEVELS];
     uint32_t polls;
     double   loss_est;
@@ -307,9 +318,19 @@ void car_set_max_level(car_t *c, int lv);
 /* The highest rung a session bandwidth (Hz, VARA's BW500/BW2300/BW2750)
  * allows. */
 int  car_max_level_for_bw(int bw_hz);
-/* The session's floor, rung 0 (arq_floor_mode of its bandwidth): the 1 kHz
- * MFSK unless set.  Both ends set the same, after car_init. */
-void car_set_floor_mode(car_t *c, int mode);
+/* The session's ladder, its bandwidth's (Hz): BW500's floor is the 500 Hz
+ * MFSK and its top rungs the 9-carrier modes, BW2750's top rungs the
+ * 44-carrier ones; BW2300's unless set.  floor_mode the session's floor:
+ * MERCURY_MODE_MFSK_N32 on a wider bandwidth puts the 500 Hz MFSK at level 0
+ * (a session connected there, the deep floor).  Both ends set the same,
+ * after car_init. */
+void car_set_bandwidth(car_t *c, int bw_hz, int floor_mode);
+/* A level's mode on a bandwidth's ladder (car_level_mode: BW2300's). */
+int  car_bw_level_mode(int bw_hz, int level);
+/* The latest a frame on this mode decodes after its end, on time: D in
+ * docs/CAROUSEL-TURNS.md R4 (1 s OFDM, 4.5 s MFSK).  A frame decoded later
+ * is used, but not answered: the slot its end opened has passed. */
+uint32_t car_decode_bound_ms(int mode);
 /* car_t.ctl_deaf: deaf by the SNR reading, or HARD -- deaf though the reading
  * says the control mode works (the connect got through on MFSK only).  A
  * reading on an MFSK frame does not clear HARD: MFSK copes with what may be
@@ -335,6 +356,10 @@ void car_seed_snr(car_t *c, float mine, float peers);
 /* The peer hears us below the control mode, as it last reported: our control
  * frames go on MFSK.  The session's own control frames follow the same rule. */
 bool car_peer_ctl_deaf(const car_t *c);
+/* The peer hears my control mode, but below -3 dB as it last reported
+ * (moved by my readings since): a frame there gets through only part of the
+ * time.  False with no report. */
+bool car_peer_hears_ctl_marginal(const car_t *c);
 void car_start_sender(car_t *c, uint64_t now);
 void car_start_receiver(car_t *c, uint64_t now);
 
@@ -407,23 +432,46 @@ float car_rung_gate_db(int lv);
 /* The session's own control keydowns (its DISCONNECT) follow the turn rules
  * too.  The caller: car_free_at() is the earliest time from now a keydown of
  * len ms misses every slot the callee could be using; once one has gone out,
- * car_log_ctl() keeps the callee's reply (tg ms after it) clear of the next.
+ * car_log_disconnect() keeps the callee's reply (tg ms after it) clear of the
+ * next; car_log_ctl() does the same for another keydown of mine that ends in
+ * the teardown (one an ABORT cut short).
  * The callee: car_request_end() makes its next slot call io.end instead of
  * answering -- it never keys a DISCONNECT on a timer of its own. */
 bool     car_is_master(const car_t *c);
 uint64_t car_free_at(const car_t *c, uint64_t now, uint64_t len);
 void     car_log_ctl(car_t *c, uint64_t end, uint32_t tg);
+void     car_log_disconnect(car_t *c, uint64_t end, uint32_t tg);
 void     car_request_end(car_t *c);
+/* A callee that has left the session, its DISCONNECT unanswered, answers the
+ * caller's polls with it again (arq_fsm.c, ARQ_TD_LINGER), in their response
+ * slots only.  car_linger_slot(): for a seeded frame decoded at now, age_ms
+ * after it ended, whether it ends a keydown of the caller's that leaves the
+ * callee a slot; if so, when it opens (*open_ms), how long a keydown it holds
+ * (*room_ms, against car_keydown_ms of the reply's mode), and whether the
+ * caller said it hears us below the control mode (*peer_deaf: the reply goes
+ * on the floor, as the slot was sized). */
+bool     car_linger_slot(const car_t *c, uint64_t now, const uint8_t *bytes, size_t len, int mode,
+                         bool control, uint32_t age_ms, uint64_t *open_ms, uint32_t *room_ms, bool *peer_deaf);
+uint32_t car_keydown_ms(int mode);
 /* The callee whose application has hung up while its DISCONNECT waits for
  * its data to be acknowledged: car_wish_end() makes its polls say so (type
  * 3, M_END) once it has all of the caller's.  The caller, with all of the
- * callee's, then ends the session itself (car_on_frame returns true). */
+ * callee's, then ends the session itself (car_on_frame returns true).
+ * On the caller, car_wish_end() marks its application hung up (hung_up): the
+ * ack it owes the callee goes at once, as an M_END that opens no slot, and
+ * its DISCONNECT follows (#585). */
 enum { CAR_END_NONE, CAR_END_WISH, CAR_END_SLOT };
 void     car_wish_end(car_t *c);
-/* The callee has delivered data of the caller's that no answer of its own
- * has acknowledged yet: a DISCONNECT keyed now would take that answer's
- * slot, and the caller would never hear that its last bytes arrived. */
+/* This end has delivered data of the peer's that no poll of its own has
+ * acknowledged yet: a DISCONNECT keyed now would take that ack's place, and
+ * the peer would never hear that its last bytes arrived.  Either end: the
+ * callee's ack is its answer (#468), the caller's the DONE it holds
+ * APP_GRACE_MS for its application (#585). */
 bool     car_owes_ack(const car_t *c);
+/* A keydown of mine is on the air (keyed, its TX_COMPLETE not yet seen).
+ * The owed ack is paid when it is keyed, before the radio's TX_STARTED:
+ * a teardown begun then took its TX_COMPLETE for the DISCONNECT's (#585). */
+bool     car_keyed(const car_t *c);
 
 /* How long delivering what is left may take on the rung the session is on:
  * a few exchanges -- my round, the peer's control answer -- there.  Seconds
@@ -433,10 +481,34 @@ uint64_t car_drain_budget_ms(const car_t *c);
  * over, for an answer not heard yet -- it may be on the air until then.  0
  * when no such answer is due (only to a later keydown, or none). */
 uint64_t car_answer_due_ms(const car_t *c, uint64_t keyed_by);
+/* Either end: how long after my last keydown the peer's next one may be
+ * on the air unsensed -- a PSK frame's decoder finds it only once it has
+ * ended and reports no sync (modem_psk.c).  The round my keydown asked for
+ * on a PSK rung, and the short control frame in front of it from a peer
+ * that hears me well; 0 when neither can come.  The caller's poll fills
+ * poll_level and poll_n as the callee's does (send_poll_ex): without it the
+ * caller's ABORT DISCONNECT keyed over a PSK3 round it had asked for (sim,
+ * -2/-1 dB, 2 of 60 ABORT moments each, #628 review); without the short
+ * frame the callee's keyed over the caller in 4-12 of 60 at 3-12 dB (#629
+ * review). */
+uint32_t car_unsensed_round_ms(const car_t *c);
+/* The caller: the time by which my silence has moved my control to the
+ * floor and a floor poll of mine has had a chance to reach a callee that
+ * heard my last frame before the move, and falls back to the floor only
+ * after its own silence (#623), whether the move has come yet or not.
+ * The callee: the time by which the caller's silence has moved its control
+ * to the floor, counted from my last keydown, and a floor poll of its has
+ * had a chance to reach me listening there.  0 before I have keyed. */
+uint64_t car_recover_by_ms(const car_t *c);
 /* The caller has heard the callee say its application has hung up (M_END),
  * whether or not everything of the callee's has arrived since. */
 bool     car_peer_ending(const car_t *c);
 /* Bytes taken from the application that the peer has not confirmed yet. */
 size_t car_tx_inflight(const car_t *c);
+/* ...of them, those no floor BREAK has said are in: what BUFFER shows. */
+size_t car_tx_inflight_unstopped(const car_t *c);
+/* The peer still has data on its way to me: a block it opened is not all
+ * delivered, or it says it holds bytes it has not opened. */
+bool   car_peer_data_open(const car_t *c);
 
 #endif

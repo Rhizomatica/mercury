@@ -93,6 +93,8 @@ jobs:
             libasound2-dev \
             libhamlib-dev \
             libssl-dev \
+            libsodium-dev \
+            libiniparser-dev \
             pkg-config
 
       - name: Checkout
@@ -120,6 +122,11 @@ jobs:
             exit 1
           fi
           echo "Linux amd64 build succeeded"
+
+      # hermes-radio-daemon's build (MERCURY_HOST=daemon): every core call
+      # resolves against host/, so the daemon's link can't break on a tag.
+      - name: Daemon build links (libmercury_host.a)
+        run: make -j$(nproc) check-host-link MERCURY_HOST=daemon
 
   build-linux-arm64:
     name: Build Linux arm64 (cross-compile, Debian 13)
@@ -151,7 +158,8 @@ jobs:
             libpulse-dev:arm64 \
             libasound2-dev:arm64 \
             libhamlib-dev:arm64 \
-            libssl-dev:arm64
+            libssl-dev:arm64 \
+            libsodium-dev:arm64
 
       - name: Checkout
         uses: actions/checkout@v4
@@ -211,7 +219,8 @@ jobs:
             libpulse-dev:armhf \
             libasound2-dev:armhf \
             libhamlib-dev:armhf \
-            libssl-dev:armhf
+            libssl-dev:armhf \
+            libsodium-dev:armhf
 
       - name: Checkout
         uses: actions/checkout@v4
@@ -296,9 +305,8 @@ jobs:
   # Nothing in CI built macOS, so nothing caught it -- while the repo does ship
   # macOS artifacts (make fyne-ui-macos-universal-dmg).
   #
-  # Build-only on purpose: tests/Makefile links -lrt, which does not exist on
-  # macOS, so `make -C tests test` cannot run here without a separate change.
-  # A build is enough for this class of bug, which fails at link time.
+  # Build-only: the unit tests run on macOS in ut.yml (unit-tests-macos).  A
+  # build is enough for this class of bug, which fails at link time.
   #
   # Note the plain checkout, unlike the four jobs above: they pass
   # ssh-key: secrets.SSH_PRIVATE_KEY, and secrets are not available to pull
@@ -393,6 +401,7 @@ jobs:
             libasound2-dev \
             libhamlib-dev \
             libssl-dev \
+            libsodium-dev \
             libhidapi-dev \
             libgl1-mesa-dev \
             libegl1-mesa-dev \

@@ -6,14 +6,56 @@ that the two stations never transmit together, under any loss.
     java -cp /opt/TLA+Toolbox/tla2tools.jar tlc2.TLC -workers 6 \
         -metadir /tmp/tlc-turns -config CarouselTurns.cfg CarouselTurns.tla
 
-- `CarouselTurns.cfg`: OFDM-like timing.  No error, 18.5 M distinct states.
+- `CarouselTurns.cfg`: OFDM-like timing.  No error, 26 539 760 distinct
+  states (18.5 M before #670's variables).
 - `CarouselTurns_mfsk.cfg`: a slow decode and long answers.  No error,
-  27.1 M distinct states.
+  107 938 386 distinct states (27.1 M before #670, 38 087 905 at ef89da10).
 - `CarouselTurns_mfsk500.cfg`: the BW500 floor's 26.2 s frame, 6 units of
   4.5 s, with the same slow decode and spacing.  No error, 107.0 M distinct
-  states (2 h 06 min, 6 workers).
+  states before #670 (2 h 06 min, 6 workers), 150 691 757 at ef89da10; on
+  the current model, still running past 10 h.
 - `Mut_*.cfg`: one rule broken each (`nogrid`, `late`, `long`, `blind`,
   `reuse`).  Each must report `Invariant NoOverlap is violated`.
+
+**Counts on the current model (#670, 2026-12-02).**  The model has #679's
+`mHead` and `lg`, #670's `hr`, `mW` and `mHc`, and #695's `mQ`, and every
+count grows.  The counts below are on the current model, where they say
+so.  Rafael's at their own horizons, on 15a28946 merged with mercuryv2
+before #695 (the current model with `QUIET = FALSE`; 5 workers, `-Xmx10g`),
+all no error, 0 states left:
+
+| config | distinct states | time |
+|---|---:|---|
+| `CarouselTurns_one.cfg` | 124 460 638 | 2 h 06 min |
+| `CarouselTurns_mfsk.cfg` | 107 938 386 | 2 h 04 min |
+| `CarouselTurns.cfg` | 26 539 760 | 34 min |
+| `CarouselTurns_linger.cfg` | 9 467 267 | 10 min |
+| `CarouselTurns_watch.cfg` | 6 217 066 | 31 min |
+| `CarouselTurns_watchmiss.cfg` | 6 217 066 | 32 min |
+| `CarouselTurns_linger_mfsk.cfg` | 5 722 596 | 11 min |
+
+`_mfsk500` is still running (past 10 h).  The large configs do not exhaust at their own `H`
+on an 8-core 15 GB machine, so they were run at `H = 14` (copies of their
+`.cfg`s with only the horizon changed).  These are Nate's counts at
+15a28946 (32 cores, 24 workers); the rebase onto #695 gives the same
+counts with `QUIET = FALSE`:
+
+| config at `H = 14` | distinct states | verdict |
+|---|---:|---|
+| `CarouselTurns.cfg` | 46 646 | no error |
+| `CarouselTurns_mfsk.cfg` | 80 634 | no error |
+| `CarouselTurns_mfsk500.cfg` | 90 395 | no error |
+| `CarouselTurns_one.cfg` | 235 570 | no error |
+| `CarouselTurns_linger_mfsk.cfg` | 71 251 | no error |
+| `CarouselTurns_close.cfg` | 1 510 006 | no error |
+| `CarouselTurns_watch.cfg` | 1 510 006 | no error |
+| `CarouselTurns_watchmiss.cfg` | 1 510 006 | no error |
+| `CarouselTurns_linger_close.cfg` | 14 692 991 at depth 34 | not exhausted |
+
+`_close`, `_watch` and `_watchmiss` are one graph at `H = 14`: `_close` and
+`_watch` differ only in their horizon, and `_watchmiss` has `_watch`'s graph
+(below).  `_linger_close` does not exhaust at `H = 14` either: stopped with
+1.57 M states still queued, and growing.
 
 Give each TLC run its own `-metadir`: runs sharing a `states/` directory
 delete each other's state.
@@ -33,7 +75,7 @@ passed, and the slots of a few lost asks stacked.  In the sim a try took
 peer, and the watchdog ended it (#407).
 
 - `CarouselTurns_one.cfg`: one-frame polls, otherwise the base timing.  No
-  error, 70.6 M distinct states (1 h 25 min, 3 workers).
+  error, 124 460 638 distinct states (70.6 M before #670's variables).
 - `Mut_onecont.cfg`: S continues after a one-frame poll, for which M keeps
   no continuation slots.  Violates `NoOverlap`: S keys in slot 1 while M is
   on the air.
@@ -58,6 +100,18 @@ With `CLOSE = TRUE`, M may take a slot as over before its time is up, as
   keydowns, only when it is off the air and the pattern is in time: no
   sooner than `Tg + PMIN` after that keydown, and no later than `DP` past its
   response slot.
+
+`PMIN` is in the model's units (a unit is ~4.4 s: the BW500 floor's 26.2 s
+frame is 6), so it stands for the code's whole lower bound, `TG_MS +
+PAT_MIN_MS` less `PAT_LATE_END_MS`; a change of a few hundred ms stays inside
+one unit.  Checked 2026-11-25 for #663 (the bound 200 ms sooner):
+`CarouselTurns_close.cfg` with `H = 14` gives the same 686 711 distinct
+states, no error, with `PMIN = 1` and with `PMIN = 0` (on the model before
+#670; 1 510 006 on the current one).  What the lower bound
+guards against is below the model's resolution: a spurious BREAK 1.2 s after
+a keydown made S send a round into M's (`car_explore`, cliff:-5 and cliff:-9
+both ways), and the explorer is what checks it, at ms resolution.  The code's
+earliest pattern taken is 1.25 s after a keydown.
 
 With `DISC = TRUE`, M also keys the FSM's DISCONNECT.  It keys it clear of
 S's slots (`car_disconnect_must_wait`) and logs it (`car_log_ctl`).  S
@@ -98,13 +152,48 @@ one off the air for 97 s (NW8L-KA8RYU, IONOS MPD at -5 dB).
 response slot, and `CarouselTurns.cfg` with the rule added gives a
 `NoOverlap` counterexample at once.
 
+### Not after a round M heard (#670)
+
+The premise holds for a poll S never heard.  It does not for a keydown M
+keyed after hearing a round of S's (`hr`, logged as `ar`; `car_mlog_t`:
+`CAR_LOG_AFTER_ROUND`): S is then mid-stream, and its silence in the
+response slot means it missed the keydown and continues the round M heard,
+or answered and M missed that, and continues this one.  At the floor M
+misses a round whenever its MFSK preamble fades: carrier sense is a
+preamble search.  On air (VE4KLM <- K7EK, 2026-11-24 23:51Z and 23:52Z,
+1.9.25) the caller freed such a keydown's slots and keyed 1.3 s into the
+callee's continuation, twice.  `MWatch` now leaves those slots as they are,
+and never frees a keydown whose response slot M heard S finish (`done &
+1u` in the code; the model had no need of it while carrier sense was
+ideal).
+
+`CSMISS` lets carrier sense miss a whole round of S's in the response slot:
+`"after"` only for a keydown logged after a round (the on-air case),
+`"any"` for any.
+
+- `CarouselTurns_watchmiss.cfg`: `CarouselTurns_watch.cfg` with `CSMISS =
+  "after"`.  No error, 6 217 066 distinct states, the same graph as
+  `CarouselTurns_watch.cfg` (5.74 M at ef89da10, without `lg`): with the rule, `MWatch`
+  never frees those slots, so a missed carrier there changes nothing M
+  does.
+- `Mut_freeafter.cfg`: the same with the rule before #670 (`MWatch` frees
+  those slots too).  Violates `NoOverlap`: M polls, hears S's round, keys
+  Q; S answers Q unheard and unsensed, continues in slot 1, and M, the
+  slots freed, keys over the continuation -- the VE4KLM collision.
+  A 26-state counterexample (`NoContOverlap`, 0.51 M distinct states).  With
+  `NoOverlap` instead the shortest one is that collision's cousin: the
+  freed response slot loses its guard, and M keys into the tail of S's
+  unheard answer.
+
 - `CarouselTurns_watch.cfg`: the slot-closing rules with `MWatch`, at
   `H = 16` (the full `H = 24` does not exhaust, as for
-  `CarouselTurns_close.cfg`).  No error, 2.15 M distinct states (4 min,
-  4 workers).
+  `CarouselTurns_close.cfg`).  No error, 6 217 066 distinct states
+  with #670's variables (2.15 M before; 5.74 M at ef89da10, without `lg`).
 - `Mut_csmiss.cfg`: M's carrier sense misses S's round in the response
-  slot.  Violates `NoOverlap`: M frees the slots, then keys over S's
-  continuation.  This is the residual risk, next to `FalsePattern`'s.  With
+  slot, whatever came before it.  Violates `NoOverlap`: M frees the slots,
+  then keys over S's continuation.  Since #670 that is a residual risk only
+  after rounds of S's M did not hear (`CSMISS = "any"`), next to
+  `FalsePattern`'s.  With
   the busy detector off, carrier sense is a decoder in sync, so a round M
   cannot sync on (a deep fade) is not sensed.  The watch samples carrier
   sense once a second from the slot's opening, and a floor round is far
@@ -112,6 +201,30 @@ response slot, and `CarouselTurns.cfg` with the rule added gives a
   is seen.  Listen-before-talk then saves a missed one only if M senses the
   continuation before it keys.  In the sim, with `CAR_CS_DECODABLE=1`
   (carrier sense only on decodable frames), the benches had no collisions.
+
+### A round in a slot `MWatch` freed (#670)
+
+`MWatch` frees on silence alone, and with carrier sense that can miss a
+round that is a guess.  A round of S's M then hears in one of those slots
+proves it wrong: S answered, M missed it, and S is continuing.  M takes
+the slots up to that one as over and opens the ones after it again
+(`Reopened`; `mW` holds the keydowns `MWatch` freed, `CAR_LOG_WATCHED` in
+`car_mlog_t`).  Left freed, M's next keydown went over the next one: on
+air, VE4KLM <- K7EK, 2026-11-28 23:16:27Z, VE4KLM decoded K7EK's slot-1
+round of a poll whose slots it had freed, answered with a round K7EK
+missed, and keyed its "no answer" repeat 0.7 s before K7EK's slot 2.
+`NoKnownContOverlap`: M never keys over a continuation of a keydown it has
+heard S continue on (`mHc`, a history).  With `CSMISS` `"none"` or
+`"after"`, `MWatch` never frees a keydown S keyed in, so the rule changes
+nothing there.
+
+- `CarouselTurns_reopen.cfg`: `CSMISS = "any"`, one-unit keydowns,
+  `H = 18`.  No error, 1 609 205 distinct states, depth 50 (4 min,
+  8 workers).
+- `Mut_noreopen.cfg`: the same without `Reopened`.  Violates
+  `NoKnownContOverlap` in 20 steps: M polls, S's answer goes unsensed,
+  `MWatch` frees the slots, M hears the answer end, and M keys over S's
+  slot-1 continuation.
 
 Not modelled: the wait in `s_slot` for an application answer.  S's start
 may move by up to `min(d/2, APP_GRACE_MS)` past the opening of its slot.
@@ -127,3 +240,162 @@ M_END (poll type 3, `car_wish_end`) is S's ordinary poll with its type
 changed: it goes in the same slots, with the same length, so the slot
 rules here cover it as they cover any poll of S's.  Which end may end the
 session on it, and when, is `specs/teardown` (`NoUnasked`, `NoLostWord`).
+
+The short control frame (`PSKC`, 1.42 s, `carousel.c` `ctl_mode`) needs no
+change to the slots (it does to the out-of-turn DISCONNECT, below): M's keydowns may have any length in `ML`, and an S keydown is
+at most the length M allowed, which the peer's slots still size for the
+control mode (DATAC16); a shorter control keydown is one of the lengths the
+model already covers.
+
+## The callee's out-of-turn DISCONNECT (`AbortKey.tla`)
+
+An ABORTed callee whose slot does not come by the host's key-by time keys
+its one DISCONNECT out of turn, on a clear channel (`abort_must_key`,
+`channel_clear_at` in `datalink_arq/arq_fsm.c`).  The model starts at the
+end of the callee's last keydown, which asked the caller for a round on an
+OFDM or MFSK rung (a decoder syncs on it), on a PSK rung (none does: the
+PSK decoder finds a frame once it has ended), or for nothing.  The caller
+answers within the reply window, with that round or with control, or not
+at all, and does not hear the callee's keydown.  The caller's keydown may
+open with the short control frame (`ctl_mode`), which no decoder syncs on
+either, followed by the round or by nothing; it does so only when the
+callee's reading of it says it may (`hears`).  Or the session is idle
+(`car_is_idle`: the callee asked for nothing and has nothing in flight):
+the caller then keys nothing in the reply window, and keys next on its own
+idle timer.  `NoOverlap`: the DISCONNECT never meets the caller's keydown.
+
+    java -cp tla2tools.jar tlc2.TLC -workers 4 \
+        -metadir /tmp/tlc-abortkey -config AbortKey.cfg AbortKey.tla
+
+- `AbortKey.cfg`: the clear time waits out the PSK round asked for, and
+  the short control frame and its gap where the caller may open with it
+  (`car_unsensed_round_ms`), the latter only when the session is not idle.
+  No error, 16250 distinct states.
+- `Mut_pskblind.cfg`: without that term (#628 before review).  Violates
+  `NoOverlap`: the caller keys a PSK round at the end of its window, and the
+  callee keys over it once its reply window and the acquisition time are
+  over.  The sim showed the same at -1 dB, 2.8 s into a PSK3 round
+  (`test_car_callee_abort_keeps_off_a_psk_round`).
+- `Mut_pskcblind.cfg`: without the short-frame term (#629 before review).
+  Violates `NoOverlap`: the caller opens with the short frame at the end of
+  its window, and the callee keys over it before the round behind it is
+  sensed.  The sim showed the same at 3-12 dB once it sensed a keydown from
+  its first frame that is not PSK, 4-12 of 60 ABORT moments
+  (`test_car_callee_abort_keeps_off_a_short_control_frame`).
+- `Mut_pskcpoll.cfg`: the short-frame term only after a poll for a round
+  (`poll_n > 0`), as the PSK term is.  Violates `NoOverlap`: the caller's
+  answer to a poll for nothing while the callee still has data in flight
+  opens with the short frame too.  Hence the idle gate, not `poll_n`.
+- Why the gate (#629 review): held for the short frame in an idle session,
+  the callee's DISCONNECT went 4.06 s after its keydown, into the caller's
+  idle poll 3.2 s after it, the short frame alone, which no decoder syncs on.
+  `ctl_loss_abort_told` (callee at 5 dB, caller at -6.5 dB, 40 % DATAC16
+  loss to the caller, 120 ABORT moments from each of seeds 300, 1000 and
+  5000): 342 callers told without the term, 314 with it, 341 with the gate.
+- Residual risk: a keydown the caller starts on its own timer (an idle
+  poll, or data its host wrote) that opens with the short frame can't be
+  sensed at all, so no clear time keeps the DISCONNECT off it.  Outside
+  the reply window this model is about, as before the short frame, when
+  the same caller's keydown was sensed from its first frame.
+- The caller's out-of-turn DISCONNECT waits out the same term: its poll
+  fills `poll_level`/`poll_n` as the callee's does, and `car_unsensed_round_ms`
+  no longer returns 0 for it.  The model's roles are symmetric here -- the
+  end that keys the DISCONNECT asked the other for a round it cannot sense --
+  so `AbortKey.cfg` and `Mut_pskblind.cfg` cover the caller as they stand;
+  the sim found it at -2/-1 dB, 2 of 60 ABORT moments each, before the fix
+  (`test_car_caller_abort_keeps_off_a_psk_round`, #628 review).
+
+## A callee that left the session (`LINGER`, #679)
+
+A callee whose DISCONNECT went unanswered lingers (`arq_fsm.c`,
+`ARQ_TD_LINGER`): it keeps the session's seed for 60 s, and answers a poll
+of the caller's, which never heard it go, with the DISCONNECT again.  That
+is a keydown of a station that has left the session, so it must keep to
+the rules here as any keydown of S's does.
+
+With `LINGER = TRUE`, S may leave the session at any time it is off the air
+(`SLeave`; what it was anchored on goes with it), and M keys on by its slot
+rule.  An M keydown may then be two frames: a head that ends `h` into it (a
+poll with a round behind it, or the first frame of a floor round) and the
+rest.  S may decode either.  The lingering S answers the way the session's
+callee answers (`car_linger_slot`): only a keydown whose end it decoded (a
+frame with `left = 0`), in that keydown's response slot, with its
+DISCONNECT, `LD` long, and only if `LD` fits the slot M keeps (`LD <= r`).
+It answers no DISCONNECT of M's: the linger ends on one.  With
+`LINGER = FALSE` the model is the one above.
+
+The PR as first written answered any frame it decoded, one reply guard
+later, with no listen-before-talk.  At the floor the caller's round is two
+MFSK frames: decoding the first, the callee keyed a 13.5 s DISCONNECT over
+the second.
+
+- `CarouselTurns_linger.cfg`: the base timing, `LD = 2` (fits a slot of 3,
+  not one of 1), `H = 30`.  No error, 9 467 267 distinct states with
+  #670's variables (7 460 835 before; 10 min, 8 workers).
+- `CarouselTurns_linger_close.cfg`: with the slot-closing rules, M's
+  DISCONNECTs and one-frame polls, `H = 16` (as `CarouselTurns_watch.cfg`).
+  No error, 25 078 004 distinct states, depth 47
+  (71 min, 6 workers).
+- `CarouselTurns_linger_mfsk.cfg`: MFSK-like timing, a 13.5 s DISCONNECT
+  (`LD = 3`) against floor keydowns of 1, 3 and 6 units, `H = 32`.
+  No error, 5 722 596 distinct states with #670's variables (4 978 973
+  before).
+- `Mut_lingerdecode.cfg`: the first rule, any frame answered a guard after
+  its decode, whether it fits or not.  Violates `NoOverlap` in 8 states: M
+  keys a two-frame keydown, S decodes its head and keys over the rest.
+- `Mut_lingerfit.cfg`: only a keydown's end, in its slot, but whether or not
+  the DISCONNECT fits.  Violates `NoOverlap` in 13 states: S's 2-unit
+  DISCONNECT runs out of a 1-unit slot into M's next keydown.
+
+With `LINGER = FALSE`, `CarouselTurns_watch.cfg` gave the same 2 151 441
+distinct states as before (on the model before #670's `hr`, `mW` and `mHc`).
+
+## A quiet peer's DISCONNECT (`QUIET`, #695)
+
+The caller's DISCONNECT for a peer it has not heard from in
+`ARQ_CAR_PEER_QUIET_MS` (120 s) is one frame, unretried
+(`car_begin_disconnect`).  It does not wait for all of the peer's slots,
+as `DISC` above does: that held one 17 s after the host's at the floor, for
+a peer silent 128 s (N3JXB -> VE4KLM, 1.9.22).  It used to key at once.
+But silent is only what the caller hears: on a one-way path the callee
+still answers every keydown, and VE4KLM keyed its DISCONNECT 0.8 s before
+K7EK's answer to its poll ended (2026-11-28 19:01Z).  K7EK never heard it
+and held the session to its own watchdog, 3 min 45 s later.  Now it waits
+out the response slot of each keydown of its own it has not heard the
+peer finish, a guard after it (`car_answer_due_ms`, as the lost-peer
+watchdog does), and no continuation slot (`car_disconnect_must_wait` in
+`datalink_arq/arq_fsm.c`).
+
+With `QUIET = TRUE`, M may also key such a DISCONNECT (`MStartQuiet`), at
+any time: the model does not track what M hears, so "quiet" may be any
+moment, which covers the code's.  S answers it as any DISCONNECT of M's.
+`NoOverlapAnswer` is `NoOverlap` except for a quiet DISCONNECT on the air
+with S in a continuation slot.  With `QUIET = FALSE` the model is the one
+above.
+
+- `CarouselTurns_quiet.cfg`: with the slot-closing rules and M's other
+  DISCONNECTs, at `H = 16` (as `CarouselTurns_watch.cfg`).  `NoOverlapAnswer`
+  and `MNotShutOut` hold: no error, 9 901 036 distinct states, depth 46,
+  with #670's `hr`, `mW` and `mHc` (3 843 393 before them).
+- `Mut_quietany.cfg`: the rule before #695, keyed at once, clear of no
+  slot.  Violates `NoOverlapAnswer` in 8 states: M keys, then its quiet
+  DISCONNECT as soon as that keydown ends, and S, which decoded the
+  keydown, answers in its response slot into the DISCONNECT.
+- `CarouselTurns_quietcont.cfg`: the same as `CarouselTurns_quiet.cfg`,
+  checking `NoOverlap`.  Violates it in 16 states: S answers M's keydown
+  with a round in the response slot and continues in slot 1, and the
+  quiet DISCONNECT, keyed after the response slot, goes over that
+  continuation.
+
+That overlap is accepted, by design.  S keys a continuation only after a
+round of its own in the response slot (`s_slot`: `sent_round`), so it is a
+callee sending data the caller has not heard for 120 s.  On a one-way path
+those rounds never arrive, and the session is lost either way.  If the
+DISCONNECT goes over one, the callee ends on its own watchdog, as every
+quiet DISCONNECT could before #695.  Waiting for the continuation slots
+too would hold every quiet DISCONNECT up to `K` slot periods (17 s at the
+floor), mostly for a peer that is gone.  The case #695 fixes, the callee
+answering polls with a status or an empty round on a one-way path, is the
+response slot, which `NoOverlapAnswer` covers.  In the sim (#695 review,
+one-way path, carrier sense off) no DISCONNECT went over an answer with
+the change, against 4-107 of 300 sessions a point without it.

@@ -268,8 +268,8 @@ FYNE_UI_DIR   = gui_interface/fyne-ui
 FYNE_UI_BIN   = mercury-ui.exe
 MINGW_GO_CC   = x86_64-w64-mingw32-gcc
 
-.PHONY: ios-app fyne-ui-ios fyne-ui-ios-ipa fyne-ui-android fyne-ui-android-aab android-prep
-.PHONY: all install internal_deps utils clean doxygen doxygen-clean windows windows-zip windows-installer-signed windows-installer-stage check-installer-names fyne-ui fyne-ui-macos fyne-ui-macos-dmg macos-universal fyne-ui-macos-universal fyne-ui-macos-universal-dmg fyne-ui-macos-appstore-pkg sign-macos-bin macos-notarize-dmg fyne-ui-windows windows-installer test integration-test integration-test-random FORCE
+.PHONY: check-host-link host-ldflags ios-app fyne-ui-ios fyne-ui-ios-ipa fyne-ui-android fyne-ui-android-aab android-prep
+.PHONY: all install internal_deps utils clean doxygen doxygen-clean windows windows-zip windows-installer-signed windows-installer-stage check-installer-names fyne-ui fyne-ui-macos fyne-ui-macos-dmg macos-universal fyne-ui-macos-universal fyne-ui-macos-universal-dmg fyne-ui-macos-appstore-pkg sign-macos-bin macos-notarize-dmg fyne-ui-windows windows-installer test integration-test integration-test-random tla tla-quick FORCE
 
 prefix ?= /usr
 bindir ?= $(prefix)/bin
@@ -290,7 +290,7 @@ else
 BINARY = mercury
 endif
 
-LDFLAGS=$(FFAUDIO_LINKFLAGS) -lm $(HAMLIB_LDFLAGS) $(HIDAPI_LDFLAGS) $(ATOMIC_LDFLAGS) $(WS_TLS_LDFLAGS) $(LIBGPIOD_LDFLAGS)
+LDFLAGS=$(FFAUDIO_LINKFLAGS) -lm $(HAMLIB_LDFLAGS) $(HIDAPI_LDFLAGS) $(ATOMIC_LDFLAGS) $(WS_TLS_LDFLAGS) $(CRYPTO_LDFLAGS) $(LIBGPIOD_LDFLAGS)
 
 # The modules a host program can replace, one implementation per build
 # (MERCURY_HOST, config.mk).  Each has one interface: audioio/audioio.h,
@@ -329,12 +329,12 @@ HOST_API_OBJS_W64 = host/api_host.w64.o
 MERCURY_LINK_INPUTS = \
 	main.o common/cfg_utils.o $(HOST_INI_OBJS) \
 	datalink_arq/arq.o datalink_arq/arq_trace.o datalink_arq/arq_tnc.o datalink_arq/arith.o datalink_arq/arq_channels.o \
-	datalink_arq/arq_fsm.o datalink_arq/arq_protocol.o datalink_arq/arq_timing.o datalink_arq/arq_modem.o \
+	datalink_arq/arq_fsm.o datalink_arq/arq_protocol.o datalink_arq/arq_timing.o datalink_arq/arq_modem.o datalink_arq/arq_crypto.o common/noise_kk.o \
 	datalink_arq/carousel.o datalink_arq/rs_erasure.o \
 	datalink_broadcast/broadcast.o datalink_broadcast/kiss.o modem/modem.o \
 	modem/modem_freedv.o modem/modem_mfsk.o modem/mfsk/mfsk.o modem/mfsk/mfsk_ofdm.o modem/mfsk/mfsk_sync.o \
 	modem/mfsk/mfsk_ldpc.o modem/mfsk/mfsk_ldpc_1_16.o modem/mfsk/mfsk_ldpc_2_16.o modem/mfsk/mfsk_ldpc_3_16.o \
-	modem/mfsk/mfsk_ldpc_5_16.o modem/mfsk/mfsk_ldpc_8_16.o modem/framer.o modem/channel_busy.o modem/monitor_frame.o modem/freedv/libfreedvdata.a \
+	modem/mfsk/mfsk_ldpc_5_16.o modem/mfsk/mfsk_ldpc_8_16.o modem/modem_psk.o modem/modem_ctl.o modem/psk/mpsk.o modem/framer.o modem/channel_busy.o modem/monitor_frame.o modem/rx_notch.o modem/freedv/libfreedvdata.a \
 	$(HOST_AUDIO_OBJS) common/os_interop.o $(HOST_SHM_OBJS) common/crc6.o common/hermes_log.o common/virtual_clock.o \
 	common/chan.o common/queue.o common/mercury_engine.o common/mercury_cli.o common/mercury_modes.o common/message_store.o data_interfaces/tcp_interfaces.o data_interfaces/net.o \
 	gui_interface/ui_communication.o gui_interface/ui_status.o gui_interface/ui_devices.o gui_interface/ui_history.o \
@@ -354,6 +354,8 @@ docdir ?= $(prefix)/share/doc/mercury
 
 install: all
 	install -D -m 755 $(BINARY) $(DESTDIR)$(bindir)/mercury
+	# The key tool, where this build has the encryption (utils/Makefile).
+	if [ -x utils/mercury_keygen ]; then install -D -m 755 utils/mercury_keygen $(DESTDIR)$(bindir)/mercury-keygen; fi
 	install -D -m 644 mercury.1 $(DESTDIR)$(mandir)/man1/mercury.1
 	install -D -m 644 mercury.ini.example $(DESTDIR)$(docdir)/mercury.ini.example
 
@@ -425,8 +427,8 @@ RAPTORQ_CFLAGS = -Idatalink_broadcast/raptorq/include -Idatalink_broadcast/rapto
 # the two builds simply independent.
 RAPTORQ_OBJS     = $(patsubst %.c,%.o,$(RAPTORQ_SRCS))
 RAPTORQ_OBJS_W64 = $(patsubst %.c,%.w64.o,$(RAPTORQ_SRCS))
-BCAST_FILE_OBJS     = datalink_broadcast/bcast_file.o datalink_broadcast/bcast_carousel.o datalink_broadcast/bcast_rx_host.o $(RAPTORQ_OBJS)
-BCAST_FILE_OBJS_W64 = datalink_broadcast/bcast_file.w64.o datalink_broadcast/bcast_carousel.w64.o datalink_broadcast/bcast_rx_host.w64.o $(RAPTORQ_OBJS_W64)
+BCAST_FILE_OBJS     = datalink_broadcast/bcast_file.o datalink_broadcast/bcast_carousel.o datalink_broadcast/bcast_rx_host.o datalink_broadcast/bcast_aead.o $(RAPTORQ_OBJS)
+BCAST_FILE_OBJS_W64 = datalink_broadcast/bcast_file.w64.o datalink_broadcast/bcast_carousel.w64.o datalink_broadcast/bcast_rx_host.w64.o datalink_broadcast/bcast_aead.w64.o $(RAPTORQ_OBJS_W64)
 
 $(RAPTORQ_OBJS): %.o: %.c
 	$(CC) $(CFLAGS) $(RAPTORQ_CFLAGS) -c $< -o $@
@@ -458,17 +460,23 @@ datalink_broadcast/bcast_rx_host.w64.o: datalink_broadcast/bcast_rx_host.c
 # checkout `make fyne-ui` reaches `ar` with none of them built.
 MODEM_TOP_OBJS = modem/modem_freedv.o modem/modem_mfsk.o modem/mfsk/mfsk.o modem/mfsk/mfsk_ofdm.o modem/mfsk/mfsk_sync.o \
 	modem/mfsk/mfsk_ldpc.o modem/mfsk/mfsk_ldpc_1_16.o modem/mfsk/mfsk_ldpc_2_16.o modem/mfsk/mfsk_ldpc_3_16.o \
-	modem/mfsk/mfsk_ldpc_5_16.o modem/mfsk/mfsk_ldpc_8_16.o
+	modem/mfsk/mfsk_ldpc_5_16.o modem/mfsk/mfsk_ldpc_8_16.o modem/modem_psk.o modem/modem_ctl.o modem/psk/mpsk.o
+
+datalink_broadcast/bcast_aead.o: datalink_broadcast/bcast_aead.c
+	$(CC) $(CFLAGS) -c $< -o $@
+
+datalink_broadcast/bcast_aead.w64.o: datalink_broadcast/bcast_aead.c
+	$(MINGW_CC) $(CFLAGS) -c $< -o $@
 
 MERCURY_CORE_OBJS = \
 	common/cfg_utils.o $(HOST_INI_OBJS) \
 	datalink_arq/arq.o datalink_arq/arq_trace.o datalink_arq/arq_tnc.o datalink_arq/arith.o datalink_arq/arq_channels.o \
-	datalink_arq/arq_fsm.o datalink_arq/arq_protocol.o datalink_arq/arq_timing.o datalink_arq/arq_modem.o \
+	datalink_arq/arq_fsm.o datalink_arq/arq_protocol.o datalink_arq/arq_timing.o datalink_arq/arq_modem.o datalink_arq/arq_crypto.o common/noise_kk.o \
 	datalink_arq/carousel.o datalink_arq/rs_erasure.o \
 	datalink_broadcast/broadcast.o datalink_broadcast/kiss.o \
 	modem/modem.o modem/modem_freedv.o modem/modem_mfsk.o modem/mfsk/mfsk.o modem/mfsk/mfsk_ofdm.o modem/mfsk/mfsk_sync.o \
 	modem/mfsk/mfsk_ldpc.o modem/mfsk/mfsk_ldpc_1_16.o modem/mfsk/mfsk_ldpc_2_16.o modem/mfsk/mfsk_ldpc_3_16.o \
-	modem/mfsk/mfsk_ldpc_5_16.o modem/mfsk/mfsk_ldpc_8_16.o modem/framer.o modem/channel_busy.o modem/monitor_frame.o \
+	modem/mfsk/mfsk_ldpc_5_16.o modem/mfsk/mfsk_ldpc_8_16.o modem/modem_psk.o modem/modem_ctl.o modem/psk/mpsk.o modem/framer.o modem/channel_busy.o modem/monitor_frame.o modem/rx_notch.o \
 	common/os_interop.o $(HOST_SHM_OBJS) common/crc6.o common/hermes_log.o common/virtual_clock.o \
 	common/chan.o common/queue.o common/mercury_engine.o common/mercury_cli.o common/mercury_modes.o common/message_store.o \
 	data_interfaces/tcp_interfaces.o data_interfaces/net.o \
@@ -507,7 +515,8 @@ libmercury_core.a: internal_deps $(HIDAPI_OBJS) $(BCAST_FILE_OBJS) $(MODEM_TOP_O
 
 # The daemon build: everything but the host-replaceable modules, plus host/,
 # for a program that links Mercury in (hermes-radio-daemon).  Link it with
-# modem/freedv/libfreedvdata.a and -liniparser; the host also provides the
+# modem/freedv/libfreedvdata.a, -liniparser and, where this build found
+# libsodium (config.mk, ARQ_CRYPTO), -lsodium; the host also provides the
 # hermes_shm rings (ring_buffer_posix, shm_posix).  It runs the engine through
 # the bridge's mercury_init/mercury_shutdown and host/mercury_host.h.
 HOST_CFLAGS = $(CFLAGS) -Ihost $(INIPARSER_CFLAGS)
@@ -525,6 +534,25 @@ endif
 	$(CC) $(CFLAGS) $(RAPTORQ_CFLAGS) -I. -c $(FYNE_UI_DIR)/engine/mercury_bridge.c -o $(FYNE_UI_DIR)/engine/mercury_bridge.o
 	rm -f $@
 	$(AR) rcs $@ $(MERCURY_CORE_OBJS) $(HOST_AUDIO_OBJS) $(HOST_API_OBJS) $(BCAST_FILE_OBJS) $(FYNE_UI_DIR)/engine/mercury_bridge.o
+
+# What this build of libmercury_host.a adds to the host program's link line,
+# beyond freedv's archive and -liniparser: -lsodium where the encryption is
+# built in (config.mk, ARQ_CRYPTO), nothing otherwise.  For the host's
+# Makefile, so the two never disagree:
+#   $(shell $(MAKE) -s -C vendor/mercury host-ldflags MERCURY_HOST=daemon)
+host-ldflags:
+	@echo $(CRYPTO_LDFLAGS)
+
+# Links every object of libmercury_host.a into a program, with what a host
+# supplies (iniparser, the hermes_shm rings) taken from our own copies: a
+# function the core calls that host/ doesn't define fails here, not in the
+# host's build (1.9.24: #534's two audioio calls).
+check-host-link: libmercury_host.a
+	echo 'int main(void) { return 0; }' > .check_host_link.c
+	$(CC) -o .check_host_link .check_host_link.c -Wl,--whole-archive libmercury_host.a -Wl,--no-whole-archive \
+		modem/freedv/libfreedvdata.a common/iniparser/iniparser.o common/iniparser/dictionary.o \
+		common/ring_buffer_posix.o common/shm_posix.o -lm -lpthread $(ATOMIC_LDFLAGS) $(CRYPTO_LDFLAGS)
+	rm -f .check_host_link .check_host_link.c
 
 # The OS=Windows_NT internal_deps sub-make compiles cm108_ptt.o with
 # -DHAVE_HIDAPI, so the archive must carry the matching vendored hidapi object.
@@ -571,7 +599,7 @@ fyne-ui: libmercury_core.a
 	cd $(FYNE_UI_DIR) && CGO_ENABLED=1 \
 		CGO_CPPFLAGS="$(EXTRA_CPPFLAGS)" \
 		CGO_CFLAGS="$(or $(strip $(EXTRA_CFLAGS)),-g -O2)" \
-		CGO_LDFLAGS="$(COMMON_LDFLAGS) $(HIDAPI_LDFLAGS) $(WS_TLS_LDFLAGS) $(LIBGPIOD_LDFLAGS)" \
+		CGO_LDFLAGS="$(COMMON_LDFLAGS) $(HIDAPI_LDFLAGS) $(WS_TLS_LDFLAGS) $(CRYPTO_LDFLAGS) $(LIBGPIOD_LDFLAGS)" \
 		go build -buildmode=pie -tags mercury_embedded$(if $(FYNE_UI_TAGS),$(comma)$(FYNE_UI_TAGS)) \
 		-ldflags "-X main.coreBuildID=$$(cksum $(abspath libmercury_core.a) | cut -d' ' -f1)" \
 		-o $(abspath mercury-ui) .
@@ -911,15 +939,23 @@ fyne-ui-macos-dmg: fyne-ui-macos
 # for one architecture, so the slice that does not match fails to link, and a
 # universal binary that only builds on half the Macs is worse than one without
 # wss://.  A single-arch `make fyne-ui-macos` still picks up OpenSSL if the
-# system has it.
+# system has it.  libsodium the same (ARQ_CRYPTO=0): Homebrew's is one
+# architecture too.
+
+# The oldest macOS the universal builds run on: the vendored Hamlib and libusb
+# (radio_io/hamlib-macos) are built for 15.0.  Without a deployment target
+# clang and the linker target the build machine's macOS (a release built on
+# macos-latest needed macOS 26, #622), and fyne writes 10.11 into Info.plist.
+MACOS_MIN ?= 15.0
+macos-universal fyne-ui-macos-universal: export MACOSX_DEPLOYMENT_TARGET = $(MACOS_MIN)
 
 # Universal, self-contained mercury CLI (pure C).
 macos-universal:
 	@for A in x86_64 arm64; do \
 		echo "== building mercury slice: $$A =="; \
 		$(MAKE) clean >/dev/null; \
-		$(MAKE) internal_deps CC="clang -arch $$A" WS_TLS=0 || exit 1; \
-		$(MAKE) $(BINARY) CC="clang -arch $$A" WS_TLS=0 || exit 1; \
+		$(MAKE) internal_deps CC="clang -arch $$A" WS_TLS=0 ARQ_CRYPTO=0 || exit 1; \
+		$(MAKE) $(BINARY) CC="clang -arch $$A" WS_TLS=0 ARQ_CRYPTO=0 || exit 1; \
 		mv $(BINARY) mercury-$$A || exit 1; \
 	done
 	lipo -create mercury-x86_64 mercury-arm64 -output $(BINARY)
@@ -938,7 +974,7 @@ fyne-ui-macos-universal:
 		case $$A in x86_64) GOA=amd64;; arm64) GOA=arm64;; esac; \
 		echo "== building mercury-ui slice: $$A =="; \
 		$(MAKE) clean >/dev/null; \
-		$(MAKE) libmercury_core.a CC="clang -arch $$A" WS_TLS=0 || exit 1; \
+		$(MAKE) libmercury_core.a CC="clang -arch $$A" WS_TLS=0 ARQ_CRYPTO=0 || exit 1; \
 		( cd $(FYNE_UI_DIR) && CGO_ENABLED=1 GOOS=darwin GOARCH=$$GOA CC="clang -arch $$A" \
 			go build -tags mercury_embedded \
 			-ldflags "-X main.coreBuildID=$$(cksum $(abspath libmercury_core.a) | cut -d' ' -f1)" \
@@ -951,7 +987,12 @@ fyne-ui-macos-universal:
 		-name $(MACOS_APP_NAME) -appID $(MACOS_APP_ID) -icon mercury-ui.png \
 		-executable $(abspath mercury-ui)
 	$(PLIST_BUDDY) -c "Add :NSMicrophoneUsageDescription string 'Mercury needs access to the radio audio to listen for data signals'" $(FYNE_UI_DIR)/$(MACOS_APP_NAME).app/Contents/Info.plist
-	@echo "  -> $(FYNE_UI_DIR)/$(MACOS_APP_NAME).app  (universal)"
+	@# fyne writes version 0.0.1 and 10.11; the app's own version and floor
+	P=$(FYNE_UI_DIR)/$(MACOS_APP_NAME).app/Contents/Info.plist; \
+	plutil -replace CFBundleShortVersionString -string $(MERCURY_VERSION) $$P && \
+	plutil -replace CFBundleVersion -string $(MACOS_BUILD) $$P && \
+	plutil -replace LSMinimumSystemVersion -string $(MACOS_MIN) $$P
+	@echo "  -> $(FYNE_UI_DIR)/$(MACOS_APP_NAME).app  (universal, macOS $(MACOS_MIN)+)"
 	@lipo -archs $(FYNE_UI_DIR)/$(MACOS_APP_NAME).app/Contents/MacOS/* || true
 
 # Universal .app wrapped in a drag-to-install .dmg.  The finished .dmg lands at
@@ -1043,23 +1084,16 @@ MACOS_APPSTORE_IDENTITY  ?=
 MACOS_INSTALLER_IDENTITY ?=
 MACOS_APPSTORE_PROFILE   ?=
 MACOS_BUILD              ?= $(shell echo $(MERCURY_VERSION) | awk -F. '{ print $$1 "." $$2 "." $$3 * 100 }')
-# The oldest macOS it runs on: the vendored Hamlib and libusb
-# (radio_io/hamlib-macos) are built for 15.0.  Without it clang targets the
-# build machine's SDK, and fyne writes 10.11 into Info.plist.
-MACOS_STORE_MIN          ?= 15.0
 MACOS_PKG                ?= $(MACOS_APP_NAME)-$(MERCURY_VERSION).pkg
 MACOS_STORE_STAGE         = $(FYNE_UI_DIR)/appstore-stage
 
 fyne-ui-macos-appstore-pkg:
 	@test -n "$(MACOS_APPSTORE_IDENTITY)" -a -n "$(MACOS_INSTALLER_IDENTITY)" -a -f "$(MACOS_APPSTORE_PROFILE)" || { \
 		echo "error: needs MACOS_APPSTORE_IDENTITY, MACOS_INSTALLER_IDENTITY and MACOS_APPSTORE_PROFILE"; exit 1; }
-	MACOSX_DEPLOYMENT_TARGET=$(MACOS_STORE_MIN) $(MAKE) fyne-ui-macos-universal
+	$(MAKE) fyne-ui-macos-universal
 	rm -rf $(MACOS_STORE_STAGE) && mkdir -p $(MACOS_STORE_STAGE)
 	cp -R $(FYNE_UI_DIR)/$(MACOS_APP_NAME).app $(MACOS_STORE_STAGE)/
 	P=$(MACOS_STORE_STAGE)/$(MACOS_APP_NAME).app/Contents/Info.plist; \
-	plutil -replace CFBundleShortVersionString -string $(MERCURY_VERSION) $$P && \
-	plutil -replace CFBundleVersion -string $(MACOS_BUILD) $$P && \
-	plutil -replace LSMinimumSystemVersion -string $(MACOS_STORE_MIN) $$P && \
 	plutil -replace LSApplicationCategoryType -string public.app-category.utilities $$P && \
 	plutil -replace ITSAppUsesNonExemptEncryption -bool NO $$P
 	# Readable by all: a profile kept 0600 with the other secrets is refused at
@@ -1368,25 +1402,44 @@ test:
 # -count=1: go caches test results keyed on the test binary's inputs, and those
 # inputs do not include the mercury binary the tests spawn.  Without it a rerun
 # after changing C code can print a cached pass for code that was never run.
-# go test's own limit (10 min by default) is tighter than the CI job's 30 min:
-# the suite took 577-581 s with #451's two cross-bandwidth connect tests.
+# go test's own limit (10 min by default) is tighter than the CI job's:
+# the suite took 577-581 s with #451's two cross-bandwidth connect tests, and
+# 1270-1307 s by 1.9.25, when 25 min left a slow runner too little room.
 integration-test:
-	cd tests/integration && go test -count=1 -timeout 25m -v ./...
+	cd tests/integration && go test -count=1 -timeout 40m -v ./...
 
 # The same suite on a new channel seed per test, to find what the fixed
 # channel hides; every seed lands in tests/integration/seed-history.log.
 # INTEGRATION_COUNT=N repeats it.
 integration-test-random:
-	cd tests/integration && MERCURY_TEST_SEED=random go test -count=$(or $(INTEGRATION_COUNT),1) -timeout 25m -v ./...
+	cd tests/integration && MERCURY_TEST_SEED=random go test -count=$(or $(INTEGRATION_COUNT),1) -timeout 40m -v ./...
+
+# The TLA+ models (specs/): TLC on each configuration, its result checked
+# against the one its README gives (specs/tlc.list).  Needs java and
+# tla2tools.jar: TLA2TOOLS=/path/to/tla2tools.jar.  tla-quick runs the
+# configurations that finish in a minute or two (a few minutes in all on 4
+# workers, TLC_WORKERS=N); tla adds the long ones, hours.  TLA_ONLY=turns/
+# (or Mut_, or a config's name) runs only the lines that contain it.  The few
+# that are not exhausted (class huge) run only when TLA_ONLY names one
+# exactly (turns/CarouselTurns_close).
+tla:
+	sh specs/tlc.sh all $(TLA_ONLY)
+
+tla-quick:
+	sh specs/tlc.sh quick $(TLA_ONLY)
 
 # Pull in the header dependencies generated by -MMD (see config.mk).  Include
 # only the .d files next to the objects THIS Makefile compiles: paths inside a
 # .d are relative to the directory the compiler ran in, so they only resolve
 # correctly from the Makefile that built them.  The top level compiles main.o,
-# the RaptorQ + bcast_file objects, the fyne-ui engine bridge, and the vendored
-# hidapi objects -- and must NOT sweep in the sub-makes' .d files (common/*.d,
-# datalink_arq/*.d, ...), whose relative paths would be resolved wrongly here.
+# the RaptorQ + bcast_file objects, the modem objects no sub-make builds
+# (MODEM_TOP_OBJS), the host and iOS objects, the fyne-ui engine bridge, and
+# the vendored hidapi objects -- and must NOT sweep in the sub-makes' .d files
+# (common/*.d, datalink_arq/*.d, ...), whose relative paths would be resolved
+# wrongly here.  Without MODEM_TOP_OBJS, a field added to modem_backend_t left
+# modem_freedv.o built against the old struct, and every session went deaf.
 TOP_DEPS := main.d \
+	$(MODEM_TOP_OBJS:.o=.d) host/*.d ios/*.d \
 	datalink_broadcast/bcast_file.d datalink_broadcast/bcast_file.w64.d \
 	datalink_broadcast/raptorq/lib/*.d datalink_broadcast/raptorq/deps/obl/*.d \
 	$(FYNE_UI_DIR)/engine/mercury_bridge.d $(FYNE_UI_DIR)/engine/mercury_bridge_w64.d \
