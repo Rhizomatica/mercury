@@ -183,6 +183,23 @@ tx_delay_ms = 10
 ; card from suspending.  ALSA and the other sound systems ignore it.
 pulse_keepalive = false
 
+; Automatic notch for steady carriers in the received audio, before every
+; decoder (default: false).  A carrier inside the passband (a broadcast
+; heterodyne, a birdie, someone tuning up on the frequency) takes OFDM frames
+; with it well below the signal's level, and above about that level no frame
+; is acquired at all.  With this on, any line that stays on one frequency for
+; a second (150-2900 Hz) is measured to a fraction of a hertz and cancelled
+; with a 6 Hz-wide canceller that follows a drifting carrier without a
+; transient, up to four at a time, each released two seconds after it is gone.
+; With no carrier the audio passes unchanged.  Receiver only, for every mode.
+; It also removes a peer's ATU tuning carrier (TUNE), which nothing decodes.
+; Measured with the stock modem tools (freedv_data_raw_tx/ch/_rx), DATAC17 and
+; DATAC1 at 0.9 to 5.4 dB SNR, 40 frames a cell, carrier 0 and +10 dB re the
+; burst: without it 0 of 40 frames; with it 33 to 39 of 40, steady or drifting
+; up to 1 Hz/s.  One seed, not on the air: docs/RX-NOTCH-FINDINGS.md.
+; MERCURY_NOTCH in the environment overrides it (1 = on).
+rx_notch = false
+
 ; Abandon an LDPC decode that is going nowhere (default: false).  A frame
 ; that fails spends the decoder's whole iteration limit finding that out.
 ; With this on, a DATAC1 decode whose count of satisfied parity checks has
@@ -389,3 +406,39 @@ rx_gain_db = 20
 tx_drive = 128
 ; The 5 W PA (default true); false = the ~10 mW low-power output.
 pa = true
+
+[crypto]
+; Encryption of ARQ sessions (Noise_KK_25519_ChaChaPoly_SHA256).
+;
+; OFF BY DEFAULT, and it must stay off where your licence forbids encryption:
+; amateur rules do in many countries.  Callsigns and ARQ headers always travel
+; in the clear for identification; only the data stream is encrypted.
+;
+;   off       never encrypt (default).  On the air and to the host program
+;             this is what a release without encryption sends, byte for
+;             byte.
+;   optional  encrypt whenever both stations hold each other's key; otherwise
+;             run the session in the clear.  An active attacker on the channel
+;             can force a clear session in this mode.
+;   required  never run a session in the clear: calls to or from a station
+;             without a key are refused.  The only mode that resists a
+;             downgrade.
+;
+; Needs a build with libsodium; without it Mercury refuses to start with any
+; mode other than off, rather than quietly sending in the clear.
+mode = off
+
+; This station's X25519 private key: 32 raw bytes, readable only by the user
+; Mercury runs as (0600).  mercury-keygen new <CALLSIGN> <dir> makes it
+; (utils/mercury_keygen in a source tree)
+; and the public key to give the other stations (docs/TNC.md, "Keys").
+;key_file = /etc/mercury/station.key
+
+; One file per trusted station: <CALLSIGN>.pub, 32 raw bytes, named by the
+; callsign as it goes on air -- uppercase, with the SSID (e.g. PU2UIT-2.pub).
+;peers_dir = /etc/mercury/peers
+
+; Group key for encrypted broadcast objects: 32 raw bytes.  With mode set to
+; optional or required, the UI's broadcast file panel seals the files it sends
+; and opens the ones it receives (docs/BROADCAST-FILE.md).
+;broadcast_key_file = /etc/mercury/broadcast.key

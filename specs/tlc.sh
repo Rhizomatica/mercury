@@ -5,24 +5,27 @@
 #
 #   specs/tlc.sh [quick|all] [pattern]
 #
-#   quick    the configurations marked quick (~6 min in all on 4 workers)
+#   quick    the configurations marked quick (a few minutes on 4 workers)
 #   all      quick and long ones: hours
 #   pattern  only the lines of tlc.list that contain it, e.g. turns/ or Mut_;
 #            a huge configuration (not exhausted, or about a day) runs only
-#            when a pattern selects it
+#            when the pattern names it exactly: dir/config or config
 #
 # Environment:
 #   TLA2TOOLS    path to tla2tools.jar (default /opt/TLA+Toolbox/tla2tools.jar)
 #   JAVA         the java to run (default java)
 #   TLC_WORKERS  TLC worker threads per run (default 4)
-#   TLC_JAVA_OPTS  options for the JVM (default -Xmx4g -XX:+UseParallelGC)
+#   TLC_JAVA_OPTS  options for the JVM (default -Xmx4g -XX:+UseParallelGC;
+#                the long ones, 100 M states and more, want -Xmx10g)
 #   TLC_OUT      where TLC's state and each run's output go (default
-#                specs/.tlc, ignored by git)
+#                specs/.tlc, ignored by git).  One run per TLC_OUT: two runs
+#                of the same configuration there share its state directory.
 #
 # Each line of tlc.list is `dir config spec expect class [tlc flags...]`:
 # `expect` is `ok` (no error), `deadlock`, or the name of the invariant or
-# property TLC must report violated (the mutants); `class` is quick or long.
-# Exits non-zero if any result differs from its line, or TLC did not finish.
+# property TLC must report violated (the mutants); `class` is quick, long or
+# huge.  Exits non-zero if a .cfg has no line, if any result differs from its
+# line, or if TLC did not finish.
 set -u
 here=$(cd "$(dirname "$0")" && pwd)
 mode=${1:-quick}
@@ -37,11 +40,22 @@ out=${TLC_OUT:-$here/.tlc}
 command -v "$java" >/dev/null 2>&1 || { echo "$java not found (set JAVA)" >&2; exit 2; }
 mkdir -p "$out"
 
+# Every model's configuration has a line: one without would be skipped
+# silently, the drift this runner is here to catch.  (A line whose .cfg is
+# gone fails below, as no-result.)
+missing=0
+for f in "$here"/*/*.cfg; do
+    d=${f%/*}; d=${d##*/}; c=${f##*/}; c=${c%.cfg}
+    grep -Eq "^$d[[:space:]]+$c([[:space:]]|\$)" "$here/tlc.list" ||
+        { echo "no tlc.list line: $d/$c" >&2; missing=1; }
+done
+[ "$missing" -eq 0 ] || exit 1
+
 pass=0; fail=0; failed=""
 while read -r dir cfg spec expect class flags; do
     case $dir in ''|'#'*) continue;; esac
     [ "$mode" = quick ] && [ "$class" != quick ] && continue
-    [ "$class" = huge ] && [ -z "$pat" ] && continue
+    [ "$class" = huge ] && [ "$pat" != "$dir/$cfg" ] && [ "$pat" != "$cfg" ] && continue
     [ -n "$pat" ] && case "$dir/$cfg $spec" in *"$pat"*) ;; *) continue;; esac
     name=$dir-$cfg
     log=$out/$name.out

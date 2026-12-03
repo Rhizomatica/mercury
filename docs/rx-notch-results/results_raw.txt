@@ -1,0 +1,192 @@
+off datac17 No=-44 car=10 f=1234.5 drift=0 notch=off snr3k=14.13 ok=0 
+old datac17 No=-44 car=10 f=1234.5 drift=0 notch=on snr3k=14.13 ok=39 notch engaged 1 released 0
+new datac17 No=-44 car=10 f=1234.5 drift=0 notch=on snr3k=14.13 ok=39 notch engaged 1 released 0
+off datac17 No=-44 car=0 f=1234.5 drift=0 notch=off snr3k=6.57 ok=0 
+old datac17 No=-44 car=0 f=1234.5 drift=0 notch=on snr3k=6.57 ok=40 notch engaged 1 released 0
+off datac17 No=-44 car=10 f=1234.5 drift=0.1 notch=off snr3k=14.13 ok=0 
+new datac17 No=-44 car=0 f=1234.5 drift=0 notch=on snr3k=6.57 ok=39 notch engaged 1 released 0
+old datac17 No=-44 car=10 f=1234.5 drift=0.1 notch=on snr3k=14.13 ok=37 notch engaged 1 released 0
+new datac17 No=-44 car=10 f=1234.5 drift=0.1 notch=on snr3k=14.13 ok=38 notch engaged 1 released 0
+old datac17 No=-44 car=0 f=1234.5 drift=0.1 notch=on snr3k=6.56 ok=39 notch engaged 1 released 0
+off datac17 No=-44 car=0 f=1234.5 drift=0.1 notch=off snr3k=6.56 ok=0 
+off datac17 No=-44 car=10 f=1234.5 drift=0.5 notch=off snr3k=14.13 ok=0 
+new datac17 No=-44 car=0 f=1234.5 drift=0.1 notch=on snr3k=6.56 ok=38 notch engaged 1 released 0
+new datac17 No=-44 car=10 f=1234.5 drift=0.5 notch=on snr3k=14.13 ok=39 notch engaged 1 released 0
+old datac17 No=-44 car=10 f=1234.5 drift=0.5 notch=on snr3k=14.13 ok=0 notch engaged 1 released 0
+off datac17 No=-44 car=0 f=1234.5 drift=0.5 notch=off snr3k=6.57 ok=0 
+old datac17 No=-44 car=0 f=1234.5 drift=0.5 notch=on snr3k=6.57 ok=35 notch engaged 1 released 0
+off datac17 No=-44 car=10 f=1234.5 drift=1.0 notch=off snr3k=14.13 ok=0 
+new datac17 No=-44 car=0 f=1234.5 drift=0.5 notch=on snr3k=6.57 ok=39 notch engaged 1 released 0
+new datac17 No=-44 car=10 f=1234.5 drift=1.0 notch=on snr3k=14.13 ok=38 notch engaged 1 released 0
+old datac17 No=-44 car=10 f=1234.5 drift=1.0 notch=on snr3k=14.13 ok=0 notch engaged 2 released 0
+off datac17 No=-44 car=0 f=1234.5 drift=1.0 notch=off snr3k=6.57 ok=0 
+old datac17 No=-44 car=0 f=1234.5 drift=1.0 notch=on snr3k=6.57 ok=5 notch engaged 1 released 0
+new datac17 No=-44 car=0 f=1234.5 drift=1.0 notch=on snr3k=6.57 ok=38 notch engaged 1 released 0
+off datac17 No=-44 car=10 f=1000 drift=0 notch=off snr3k=14.10 ok=0 
+old datac17 No=-44 car=10 f=1000 drift=0 notch=on snr3k=14.10 ok=39 notch engaged 2 released 0
+new datac17 No=-44 car=10 f=1000 drift=0 notch=on snr3k=14.10 ok=38 notch engaged 1 released 0
+old datac17 No=-44 car=0 f=1000 drift=0 notch=on snr3k=6.51 ok=39 notch engaged 1 released 0
+off datac17 No=-44 car=0 f=1000 drift=0 notch=off snr3k=6.51 ok=0 
+off datac17 No=-44 car=10 f=1234.5 drift=0 notch=off snr3k=14.13 ok=0 
+new datac17 No=-44 car=0 f=1000 drift=0 notch=on snr3k=6.51 ok=38 notch engaged 1 released 0
+old datac17 No=-44 car=10 f=1234.5 drift=0 notch=on snr3k=14.13 ok=39 notch engaged 1 released 0
+new datac17 No=-44 car=10 f=1234.5 drift=0 notch=on snr3k=14.13 ok=39 notch engaged 1 released 0
+old datac17 No=-44 car=0 f=1234.5 drift=0 notch=on snr3k=6.57 ok=40 notch engaged 1 released 0
+off datac17 No=-44 car=0 f=1234.5 drift=0 notch=off snr3k=6.57 ok=0 
+new datac17 No=-44 car=0 f=1234.5 drift=0 notch=on snr3k=6.57 ok=39 notch engaged 1 released 0
+off datac17 No=-44 car=10 f=1500 drift=0 notch=off snr3k=14.20 ok=0 
+old datac17 No=-44 car=10 f=1500 drift=0 notch=on snr3k=14.20 ok=37 notch engaged 2 released 0
+new datac17 No=-44 car=10 f=1500 drift=0 notch=on snr3k=14.20 ok=36 notch engaged 1 released 0
+old datac17 No=-44 car=0 f=1500 drift=0 notch=on snr3k=6.69 ok=38 notch engaged 1 released 0
+off datac17 No=-44 car=0 f=1500 drift=0 notch=off snr3k=6.69 ok=0 
+off datac17 No=-44 car=10 f=2010.3 drift=0 notch=off snr3k=14.13 ok=0 
+new datac17 No=-44 car=0 f=1500 drift=0 notch=on snr3k=6.69 ok=37 notch engaged 1 released 0
+old datac17 No=-44 car=10 f=2010.3 drift=0 notch=on snr3k=14.13 ok=38 notch engaged 1 released 0
+new datac17 No=-44 car=10 f=2010.3 drift=0 notch=on snr3k=14.13 ok=38 notch engaged 1 released 0
+old datac17 No=-44 car=0 f=2010.3 drift=0 notch=on snr3k=6.57 ok=38 notch engaged 1 released 0
+off datac17 No=-44 car=0 f=2010.3 drift=0 notch=off snr3k=6.57 ok=0 
+new datac17 No=-44 car=0 f=2010.3 drift=0 notch=on snr3k=6.57 ok=38 notch engaged 1 released 0
+off datac17 No=-46 car=10 f=1234.5 drift=0 notch=off snr3k=16.13 ok=0 
+old datac17 No=-46 car=10 f=1234.5 drift=0 notch=on snr3k=16.13 ok=39 notch engaged 1 released 0
+new datac17 No=-46 car=10 f=1234.5 drift=0 notch=on snr3k=16.13 ok=39 notch engaged 1 released 0
+old datac17 No=-46 car=0 f=1234.5 drift=0 notch=on snr3k=8.57 ok=40 notch engaged 1 released 0
+new datac17 No=-46 car=0 f=1234.5 drift=0 notch=on snr3k=8.57 ok=39 notch engaged 1 released 0
+off datac17 No=-46 car=0 f=1234.5 drift=0 notch=off snr3k=8.57 ok=0 
+off datac17 No=-46 car=10 f=1234.5 drift=0.1 notch=off snr3k=16.13 ok=0 
+new datac17 No=-46 car=10 f=1234.5 drift=0.1 notch=on snr3k=16.13 ok=39 notch engaged 1 released 0
+old datac17 No=-46 car=10 f=1234.5 drift=0.1 notch=on snr3k=16.13 ok=39 notch engaged 1 released 0
+old datac17 No=-46 car=0 f=1234.5 drift=0.1 notch=on snr3k=8.56 ok=39 notch engaged 1 released 0
+new datac17 No=-46 car=0 f=1234.5 drift=0.1 notch=on snr3k=8.56 ok=39 notch engaged 1 released 0
+off datac17 No=-46 car=0 f=1234.5 drift=0.1 notch=off snr3k=8.56 ok=0 
+off datac17 No=-46 car=10 f=1234.5 drift=0.5 notch=off snr3k=16.13 ok=0 
+new datac17 No=-46 car=10 f=1234.5 drift=0.5 notch=on snr3k=16.13 ok=39 notch engaged 1 released 0
+old datac17 No=-46 car=10 f=1234.5 drift=0.5 notch=on snr3k=16.13 ok=13 notch engaged 1 released 0
+old datac17 No=-46 car=0 f=1234.5 drift=0.5 notch=on snr3k=8.57 ok=39 notch engaged 1 released 0
+off datac17 No=-46 car=0 f=1234.5 drift=0.5 notch=off snr3k=8.57 ok=0 
+new datac17 No=-46 car=0 f=1234.5 drift=0.5 notch=on snr3k=8.57 ok=39 notch engaged 1 released 0
+off datac17 No=-46 car=10 f=1234.5 drift=1.0 notch=off snr3k=16.13 ok=0 
+new datac17 No=-46 car=10 f=1234.5 drift=1.0 notch=on snr3k=16.13 ok=39 notch engaged 1 released 0
+old datac17 No=-46 car=10 f=1234.5 drift=1.0 notch=on snr3k=16.13 ok=0 notch engaged 2 released 0
+off datac17 No=-46 car=0 f=1234.5 drift=1.0 notch=off snr3k=8.57 ok=0 
+old datac17 No=-46 car=0 f=1234.5 drift=1.0 notch=on snr3k=8.57 ok=39 notch engaged 1 released 0
+new datac17 No=-46 car=0 f=1234.5 drift=1.0 notch=on snr3k=8.57 ok=39 notch engaged 1 released 0
+off datac17 No=-46 car=10 f=1000 drift=0 notch=off snr3k=16.10 ok=0 
+old datac17 No=-46 car=10 f=1000 drift=0 notch=on snr3k=16.10 ok=39 notch engaged 2 released 0
+new datac17 No=-46 car=10 f=1000 drift=0 notch=on snr3k=16.10 ok=39 notch engaged 1 released 0
+old datac17 No=-46 car=0 f=1000 drift=0 notch=on snr3k=8.51 ok=39 notch engaged 1 released 0
+new datac17 No=-46 car=0 f=1000 drift=0 notch=on snr3k=8.51 ok=39 notch engaged 1 released 0
+off datac17 No=-46 car=0 f=1000 drift=0 notch=off snr3k=8.51 ok=0 
+old datac17 No=-46 car=10 f=1234.5 drift=0 notch=on snr3k=16.13 ok=39 notch engaged 1 released 0
+off datac17 No=-46 car=10 f=1234.5 drift=0 notch=off snr3k=16.13 ok=0 
+new datac17 No=-46 car=10 f=1234.5 drift=0 notch=on snr3k=16.13 ok=39 notch engaged 1 released 0
+old datac17 No=-46 car=0 f=1234.5 drift=0 notch=on snr3k=8.57 ok=40 notch engaged 1 released 0
+off datac17 No=-46 car=0 f=1234.5 drift=0 notch=off snr3k=8.57 ok=0 
+new datac17 No=-46 car=0 f=1234.5 drift=0 notch=on snr3k=8.57 ok=39 notch engaged 1 released 0
+off datac17 No=-46 car=10 f=1500 drift=0 notch=off snr3k=16.20 ok=0 
+old datac17 No=-46 car=10 f=1500 drift=0 notch=on snr3k=16.20 ok=39 notch engaged 2 released 0
+new datac17 No=-46 car=10 f=1500 drift=0 notch=on snr3k=16.20 ok=39 notch engaged 1 released 0
+old datac17 No=-46 car=0 f=1500 drift=0 notch=on snr3k=8.69 ok=39 notch engaged 1 released 0
+off datac17 No=-46 car=0 f=1500 drift=0 notch=off snr3k=8.69 ok=0 
+new datac17 No=-46 car=0 f=1500 drift=0 notch=on snr3k=8.69 ok=39 notch engaged 1 released 0
+old datac17 No=-46 car=10 f=2010.3 drift=0 notch=on snr3k=16.13 ok=39 notch engaged 1 released 0
+off datac17 No=-46 car=10 f=2010.3 drift=0 notch=off snr3k=16.13 ok=0 
+new datac17 No=-46 car=10 f=2010.3 drift=0 notch=on snr3k=16.13 ok=39 notch engaged 1 released 0
+old datac17 No=-46 car=0 f=2010.3 drift=0 notch=on snr3k=8.57 ok=39 notch engaged 1 released 0
+off datac17 No=-46 car=0 f=2010.3 drift=0 notch=off snr3k=8.57 ok=0 
+new datac17 No=-46 car=0 f=2010.3 drift=0 notch=on snr3k=8.57 ok=39 notch engaged 1 released 0
+old datac1 No=-42 car=10 f=1234.5 drift=0 notch=on snr3k=11.72 ok=38 notch engaged 1 released 0
+off datac1 No=-42 car=10 f=1234.5 drift=0 notch=off snr3k=11.72 ok=0 
+new datac1 No=-42 car=10 f=1234.5 drift=0 notch=on snr3k=11.72 ok=37 notch engaged 1 released 0
+off datac1 No=-42 car=0 f=1234.5 drift=0 notch=off snr3k=4.12 ok=0 
+old datac1 No=-42 car=0 f=1234.5 drift=0 notch=on snr3k=4.12 ok=37 notch engaged 1 released 0
+new datac1 No=-42 car=0 f=1234.5 drift=0 notch=on snr3k=4.12 ok=37 notch engaged 1 released 0
+off datac1 No=-42 car=10 f=1234.5 drift=0.1 notch=off snr3k=11.71 ok=0 
+old datac1 No=-42 car=10 f=1234.5 drift=0.1 notch=on snr3k=11.71 ok=36 notch engaged 1 released 0
+new datac1 No=-42 car=10 f=1234.5 drift=0.1 notch=on snr3k=11.71 ok=35 notch engaged 1 released 0
+off datac1 No=-42 car=0 f=1234.5 drift=0.1 notch=off snr3k=4.11 ok=0 
+old datac1 No=-42 car=0 f=1234.5 drift=0.1 notch=on snr3k=4.11 ok=37 notch engaged 1 released 0
+new datac1 No=-42 car=0 f=1234.5 drift=0.1 notch=on snr3k=4.11 ok=35 notch engaged 1 released 0
+off datac1 No=-42 car=10 f=1234.5 drift=0.5 notch=off snr3k=11.72 ok=0 
+old datac1 No=-42 car=10 f=1234.5 drift=0.5 notch=on snr3k=11.72 ok=1 notch engaged 1 released 0
+new datac1 No=-42 car=10 f=1234.5 drift=0.5 notch=on snr3k=11.72 ok=38 notch engaged 1 released 0
+old datac1 No=-42 car=0 f=1234.5 drift=0.5 notch=on snr3k=4.12 ok=37 notch engaged 1 released 0
+off datac1 No=-42 car=0 f=1234.5 drift=0.5 notch=off snr3k=4.12 ok=0 
+new datac1 No=-42 car=0 f=1234.5 drift=0.5 notch=on snr3k=4.12 ok=37 notch engaged 1 released 0
+off datac1 No=-42 car=10 f=1234.5 drift=1.0 notch=off snr3k=11.72 ok=0 
+new datac1 No=-42 car=10 f=1234.5 drift=1.0 notch=on snr3k=11.72 ok=37 notch engaged 1 released 0
+old datac1 No=-42 car=10 f=1234.5 drift=1.0 notch=on snr3k=11.72 ok=0 notch engaged 1 released 0
+off datac1 No=-42 car=0 f=1234.5 drift=1.0 notch=off snr3k=4.12 ok=0 
+old datac1 No=-42 car=0 f=1234.5 drift=1.0 notch=on snr3k=4.12 ok=19 notch engaged 1 released 0
+new datac1 No=-42 car=0 f=1234.5 drift=1.0 notch=on snr3k=4.12 ok=38 notch engaged 1 released 0
+off datac1 No=-42 car=10 f=1000 drift=0 notch=off snr3k=11.69 ok=0 
+old datac1 No=-42 car=10 f=1000 drift=0 notch=on snr3k=11.69 ok=36 notch engaged 1 released 0
+new datac1 No=-42 car=10 f=1000 drift=0 notch=on snr3k=11.69 ok=36 notch engaged 1 released 0
+off datac1 No=-42 car=0 f=1000 drift=0 notch=off snr3k=4.07 ok=0 
+old datac1 No=-42 car=0 f=1000 drift=0 notch=on snr3k=4.07 ok=37 notch engaged 1 released 0
+new datac1 No=-42 car=0 f=1000 drift=0 notch=on snr3k=4.07 ok=37 notch engaged 1 released 0
+off datac1 No=-42 car=10 f=1234.5 drift=0 notch=off snr3k=11.72 ok=0 
+old datac1 No=-42 car=10 f=1234.5 drift=0 notch=on snr3k=11.72 ok=38 notch engaged 1 released 0
+new datac1 No=-42 car=10 f=1234.5 drift=0 notch=on snr3k=11.72 ok=37 notch engaged 1 released 0
+old datac1 No=-42 car=0 f=1234.5 drift=0 notch=on snr3k=4.12 ok=37 notch engaged 1 released 0
+off datac1 No=-42 car=0 f=1234.5 drift=0 notch=off snr3k=4.12 ok=0 
+new datac1 No=-42 car=0 f=1234.5 drift=0 notch=on snr3k=4.12 ok=37 notch engaged 1 released 0
+off datac1 No=-42 car=10 f=1500 drift=0 notch=off snr3k=11.63 ok=0 
+old datac1 No=-42 car=10 f=1500 drift=0 notch=on snr3k=11.63 ok=34 notch engaged 2 released 0
+new datac1 No=-42 car=10 f=1500 drift=0 notch=on snr3k=11.63 ok=33 notch engaged 1 released 0
+off datac1 No=-42 car=0 f=1500 drift=0 notch=off snr3k=3.96 ok=0 
+old datac1 No=-42 car=0 f=1500 drift=0 notch=on snr3k=3.96 ok=37 notch engaged 1 released 0
+new datac1 No=-42 car=0 f=1500 drift=0 notch=on snr3k=3.96 ok=37 notch engaged 1 released 0
+off datac1 No=-42 car=10 f=2010.3 drift=0 notch=off snr3k=11.72 ok=0 
+old datac1 No=-42 car=10 f=2010.3 drift=0 notch=on snr3k=11.72 ok=37 notch engaged 1 released 0
+new datac1 No=-42 car=10 f=2010.3 drift=0 notch=on snr3k=11.72 ok=37 notch engaged 1 released 0
+old datac1 No=-42 car=0 f=2010.3 drift=0 notch=on snr3k=4.12 ok=37 notch engaged 1 released 0
+off datac1 No=-42 car=0 f=2010.3 drift=0 notch=off snr3k=4.12 ok=0 
+new datac1 No=-42 car=0 f=2010.3 drift=0 notch=on snr3k=4.12 ok=37 notch engaged 1 released 0
+off datac1 No=-44 car=10 f=1234.5 drift=0 notch=off snr3k=13.72 ok=0 
+old datac1 No=-44 car=10 f=1234.5 drift=0 notch=on snr3k=13.72 ok=39 notch engaged 1 released 0
+new datac1 No=-44 car=10 f=1234.5 drift=0 notch=on snr3k=13.72 ok=39 notch engaged 1 released 0
+old datac1 No=-44 car=0 f=1234.5 drift=0 notch=on snr3k=6.12 ok=39 notch engaged 1 released 0
+off datac1 No=-44 car=0 f=1234.5 drift=0 notch=off snr3k=6.12 ok=0 
+new datac1 No=-44 car=0 f=1234.5 drift=0 notch=on snr3k=6.12 ok=39 notch engaged 1 released 0
+old datac1 No=-44 car=10 f=1234.5 drift=0.1 notch=on snr3k=13.71 ok=39 notch engaged 1 released 0
+off datac1 No=-44 car=10 f=1234.5 drift=0.1 notch=off snr3k=13.71 ok=0 
+new datac1 No=-44 car=10 f=1234.5 drift=0.1 notch=on snr3k=13.71 ok=39 notch engaged 1 released 0
+old datac1 No=-44 car=0 f=1234.5 drift=0.1 notch=on snr3k=6.11 ok=39 notch engaged 1 released 0
+off datac1 No=-44 car=0 f=1234.5 drift=0.1 notch=off snr3k=6.11 ok=0 
+new datac1 No=-44 car=0 f=1234.5 drift=0.1 notch=on snr3k=6.11 ok=39 notch engaged 1 released 0
+off datac1 No=-44 car=10 f=1234.5 drift=0.5 notch=off snr3k=13.72 ok=0 
+old datac1 No=-44 car=10 f=1234.5 drift=0.5 notch=on snr3k=13.72 ok=19 notch engaged 1 released 0
+new datac1 No=-44 car=10 f=1234.5 drift=0.5 notch=on snr3k=13.72 ok=39 notch engaged 1 released 0
+old datac1 No=-44 car=0 f=1234.5 drift=0.5 notch=on snr3k=6.12 ok=39 notch engaged 1 released 0
+new datac1 No=-44 car=0 f=1234.5 drift=0.5 notch=on snr3k=6.12 ok=39 notch engaged 1 released 0
+off datac1 No=-44 car=0 f=1234.5 drift=0.5 notch=off snr3k=6.12 ok=0 
+off datac1 No=-44 car=10 f=1234.5 drift=1.0 notch=off snr3k=13.72 ok=0 
+old datac1 No=-44 car=10 f=1234.5 drift=1.0 notch=on snr3k=13.72 ok=0 notch engaged 1 released 0
+new datac1 No=-44 car=10 f=1234.5 drift=1.0 notch=on snr3k=13.72 ok=39 notch engaged 1 released 0
+old datac1 No=-44 car=0 f=1234.5 drift=1.0 notch=on snr3k=6.12 ok=38 notch engaged 1 released 0
+off datac1 No=-44 car=0 f=1234.5 drift=1.0 notch=off snr3k=6.12 ok=0 
+new datac1 No=-44 car=0 f=1234.5 drift=1.0 notch=on snr3k=6.12 ok=39 notch engaged 1 released 0
+old datac1 No=-44 car=10 f=1000 drift=0 notch=on snr3k=13.69 ok=39 notch engaged 2 released 0
+off datac1 No=-44 car=10 f=1000 drift=0 notch=off snr3k=13.69 ok=0 
+new datac1 No=-44 car=10 f=1000 drift=0 notch=on snr3k=13.69 ok=39 notch engaged 1 released 0
+old datac1 No=-44 car=0 f=1000 drift=0 notch=on snr3k=6.07 ok=39 notch engaged 1 released 0
+off datac1 No=-44 car=0 f=1000 drift=0 notch=off snr3k=6.07 ok=0 
+new datac1 No=-44 car=0 f=1000 drift=0 notch=on snr3k=6.07 ok=39 notch engaged 1 released 0
+old datac1 No=-44 car=10 f=1234.5 drift=0 notch=on snr3k=13.72 ok=39 notch engaged 1 released 0
+off datac1 No=-44 car=10 f=1234.5 drift=0 notch=off snr3k=13.72 ok=0 
+new datac1 No=-44 car=10 f=1234.5 drift=0 notch=on snr3k=13.72 ok=39 notch engaged 1 released 0
+old datac1 No=-44 car=0 f=1234.5 drift=0 notch=on snr3k=6.12 ok=39 notch engaged 1 released 0
+off datac1 No=-44 car=0 f=1234.5 drift=0 notch=off snr3k=6.12 ok=0 
+new datac1 No=-44 car=0 f=1234.5 drift=0 notch=on snr3k=6.12 ok=39 notch engaged 1 released 0
+old datac1 No=-44 car=10 f=1500 drift=0 notch=on snr3k=13.63 ok=39 notch engaged 2 released 0
+off datac1 No=-44 car=10 f=1500 drift=0 notch=off snr3k=13.63 ok=0 
+new datac1 No=-44 car=10 f=1500 drift=0 notch=on snr3k=13.63 ok=39 notch engaged 1 released 0
+old datac1 No=-44 car=0 f=1500 drift=0 notch=on snr3k=5.96 ok=39 notch engaged 1 released 0
+off datac1 No=-44 car=0 f=1500 drift=0 notch=off snr3k=5.96 ok=0 
+new datac1 No=-44 car=0 f=1500 drift=0 notch=on snr3k=5.96 ok=39 notch engaged 1 released 0
+old datac1 No=-44 car=10 f=2010.3 drift=0 notch=on snr3k=13.72 ok=39 notch engaged 1 released 0
+off datac1 No=-44 car=10 f=2010.3 drift=0 notch=off snr3k=13.72 ok=0 
+new datac1 No=-44 car=10 f=2010.3 drift=0 notch=on snr3k=13.72 ok=39 notch engaged 1 released 0
+off datac1 No=-44 car=0 f=2010.3 drift=0 notch=off snr3k=6.12 ok=0 
+old datac1 No=-44 car=0 f=2010.3 drift=0 notch=on snr3k=6.12 ok=39 notch engaged 1 released 0
+new datac1 No=-44 car=0 f=2010.3 drift=0 notch=on snr3k=6.12 ok=39 notch engaged 1 released 0

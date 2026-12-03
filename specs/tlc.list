@@ -182,6 +182,7 @@ turns     CarouselTurns_mfsk               CarouselTurns      ok                
 turns     CarouselTurns_mfsk500            CarouselTurns      ok                     huge
 turns     CarouselTurns_one                CarouselTurns      ok                     long
 turns     CarouselTurns_quiet              CarouselTurns      ok                     long
+# the overlap the #695 rule accepts by design (README): not a mutant, expected to violate
 turns     CarouselTurns_quietcont          CarouselTurns      NoOverlap              quick
 turns     CarouselTurns_reopen             CarouselTurns      ok                     long
 turns     CarouselTurns_watch              CarouselTurns      ok                     long

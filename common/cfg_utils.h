@@ -72,6 +72,7 @@
 #define CFG_KEY_TX_GAIN_DB          "audio:tx_gain_db"
 #define CFG_KEY_TX_DELAY_MS         "audio:tx_delay_ms"
 #define CFG_KEY_PULSE_KEEPALIVE     "audio:pulse_keepalive"
+#define CFG_KEY_RX_NOTCH            "audio:rx_notch"
 #define CFG_KEY_RX_EARLY_STOP       "audio:rx_early_stop"
 #define CFG_KEY_TNC_KEEPALIVE_S     "tnc:keepalive_s"
 #define CFG_KEY_TNC_BUFFER_REPORT_MS "tnc:buffer_report_ms"
@@ -98,6 +99,18 @@
 
 /* Max stored callsign length incl. NUL — matches CALLSIGN_MAX_SIZE (arq.h). */
 #define CFG_CALLSIGN_MAX_SIZE 16
+/* ARQ session encryption (datalink_arq/arq_crypto.h).  Off by default:
+ * amateur rules forbid encryption in many places.  The paths are the ones the
+ * HERMES installer writes; they are config keys, not constants, so a station
+ * can run as a normal user or on a system where /etc/mercury does not exist. */
+#define CFG_KEY_CRYPTO_MODE                   "crypto:mode"
+#define CFG_KEY_CRYPTO_KEY_FILE               "crypto:key_file"
+#define CFG_KEY_CRYPTO_PEERS_DIR              "crypto:peers_dir"
+#define CFG_KEY_CRYPTO_BROADCAST_KEY_FILE     "crypto:broadcast_key_file"
+
+#define CFG_CRYPTO_DEFAULT_KEY_FILE           "/etc/mercury/station.key"
+#define CFG_CRYPTO_DEFAULT_PEERS_DIR          "/etc/mercury/peers"
+#define CFG_CRYPTO_DEFAULT_BROADCAST_KEY_FILE "/etc/mercury/broadcast.key"
 
 /* Holds all values read from the init configuration file */
 typedef struct {
@@ -106,6 +119,10 @@ typedef struct {
     bool     tls_enabled;           /* false = ws, true = wss */
     char     tls_cert[512];         /* PEM certificate chain, wss only */
     char     tls_key[512];          /* PEM private key, wss only */
+    char     crypto_mode[16];       /* "off" | "optional" | "required" */
+    char     crypto_key_file[512];
+    char     crypto_peers_dir[512];
+    char     crypto_broadcast_key_file[512];
     bool     waterfall_enabled;
     ptt_config_t ptt;               /* selected PTT method and backend config */
     char     input_device[512];
@@ -163,6 +180,10 @@ typedef struct {
     bool     pulse_keepalive;       /* PulseAudio: keep playback fed with
                                     * silence between transmissions (#591);
                                     * costs idle CPU, so off by default. */
+    bool     rx_notch;              /* Automatic notch for steady carriers in
+                                    * the captured audio, before every
+                                    * decoder.  false (default): the audio
+                                    * reaches the decoders as always. */
     bool     rx_early_stop;         /* Abandon LDPC decodes that are going
                                     * nowhere (DATAC1 only).  false
                                     * (default) runs every decode to its
