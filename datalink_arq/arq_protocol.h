@@ -412,6 +412,13 @@ void arq_protocol_rivals_clear(void);
 #define ARQ_SNR_MIN_CTL_FAST_DB       3.0f
 #define ARQ_SNR_MIN_DATAC15_DB       -7.0f  /* its cliff (sim, bench): below
                                              * it the carousel's MFSK rung wins */
+/* The control-deafness hysteresis (carousel.c, car_on_frame): a session
+ * whose smoothed reading of the peer falls below ON puts its control on
+ * MFSK, and takes it back above OFF.  A connect frame decoded on the control
+ * mode decides at ON too (arq_protocol_connect_deaf_db), so the connect and
+ * the carousel's first reading agree. */
+#define ARQ_SNR_CTL_DEAF_ON_DB       (ARQ_SNR_MIN_DATAC15_DB - 0.5f)
+#define ARQ_SNR_CTL_DEAF_OFF_DB      (ARQ_SNR_MIN_DATAC15_DB + 1.0f)
 #define ARQ_SNR_MIN_DATAC4_DB        -6.0f  /* bench (docs/MODES.md):
                                              * DATAC15/DATAC4 goodput crossover
                                              * ~-7.5 dB MPP / -8.5 dB AWGN     */
@@ -513,6 +520,13 @@ float arq_protocol_longest_burst_s(void);
  * CALLINT override.  Falls back to the DATAC16 table default (8.0s).
  */
 float arq_protocol_call_interval_s(void);
+
+/** Below what SNR a connect frame (CALL, ACCEPT) received on mode puts the
+ *  session's control on MFSK: ARQ_SNR_CTL_DEAF_ON_DB on the control mode,
+ *  ARQ_SNR_MIN_DATAC15_DB on any other.  MERCURY_CONNECT_DEAF_DB sets the
+ *  control mode's line for an A/B on air, within [-10, ARQ_SNR_CTL_DEAF_OFF_DB);
+ *  any other value is ignored.  *overridden (may be NULL): the variable set it. */
+float arq_protocol_connect_deaf_db(int mode, bool *overridden);
 /* The wait after a CALL on this carrier.  After an MFSK CALL: the callee
  * decodes it ~4 s after it ends, answers one guard later with a 13.5 s MFSK
  * ACCEPT, which this end decodes ~4 s after -- about 24 s, where the table's

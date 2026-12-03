@@ -806,8 +806,10 @@ void carousel_sim_run(uint64_t seed, const char *chan, bool bidir, uint64_t limi
         bool mine = mt && (strchr(mt, 'A' + i) || strchr(mt, 'a' + i)), peers = mt && strchr(mt, 'B' - i);
         bool known = mt && strchr(mt, 'A' + i);   /* ...and the peer knows it */
         car_init(&s->car, &io, peers ? 0 : car_start_level((float)hears), known ? 0 : car_start_level((float)heard));
-        car_seed_ctl_deaf(&s->car, peers ? CAR_DEAF_MFSK_TX : hears < ARQ_SNR_MIN_DATAC15_DB,
-                          mine ? CAR_DEAF_MFSK_TX : heard < ARQ_SNR_MIN_DATAC15_DB);
+        /* The sim's connect frames go on the control mode (arq_fsm.c, connect_deaf). */
+        float line = arq_protocol_connect_deaf_db(ARQ_CONTROL_MODE, NULL);
+        car_seed_ctl_deaf(&s->car, peers ? CAR_DEAF_MFSK_TX : hears < line,
+                          mine ? CAR_DEAF_MFSK_TX : heard < line);
         if (!getenv("CAR_NOHINT")) car_seed_snr(&s->car, (float)hears, (float)heard);   /* as arq_fsm.c's car_start */
         /* CAR_BW=500 or 2750: that bandwidth's ladder (car_set_bandwidth);
          * CAR_DEEP=1: a wider session connected on the 500 Hz MFSK, its floor */
