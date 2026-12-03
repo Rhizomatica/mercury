@@ -72,6 +72,7 @@
 #define CFG_KEY_TX_GAIN_DB          "audio:tx_gain_db"
 #define CFG_KEY_TX_DELAY_MS         "audio:tx_delay_ms"
 #define CFG_KEY_PULSE_KEEPALIVE     "audio:pulse_keepalive"
+#define CFG_KEY_RX_NOTCH            "audio:rx_notch"
 #define CFG_KEY_RX_EARLY_STOP       "audio:rx_early_stop"
 #define CFG_KEY_TNC_KEEPALIVE_S     "tnc:keepalive_s"
 #define CFG_KEY_TNC_BUFFER_REPORT_MS "tnc:buffer_report_ms"
@@ -179,6 +180,10 @@ typedef struct {
     bool     pulse_keepalive;       /* PulseAudio: keep playback fed with
                                     * silence between transmissions (#591);
                                     * costs idle CPU, so off by default. */
+    bool     rx_notch;              /* Automatic notch for steady carriers in
+                                    * the captured audio, before every
+                                    * decoder.  false (default): the audio
+                                    * reaches the decoders as always. */
     bool     rx_early_stop;         /* Abandon LDPC decodes that are going
                                     * nowhere (DATAC1 only).  false
                                     * (default) runs every decode to its
