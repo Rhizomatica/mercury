@@ -220,8 +220,13 @@ Select the PTT method:
 .BR hamlib ,
 .BR serial ,
 .BR cm108 ,
+.BR hermes_shm ,
 or
-.BR hermes_shm .
+.B gpio
+(a Raspberry Pi GPIO line through libgpiod 2.x; Linux builds with libgpiod
+only, see
+.B ptt:gpio_chip
+below).
 .TP
 .BI \-R " model"
 Set Hamlib radio model (numeric ID) and select the Hamlib PTT method.
@@ -382,10 +387,13 @@ trace	false	Log raw decoded connect-frame bytes (TRACE)
 log_utc	false	Log timestamps in UTC (with a Z), not local time
 log_max_mb	20	Log file cap in MB; past it, moved to <file>.1 (0: none)
 freedv_verbosity	0	FreeDV modem verbosity (0\-3)
-ptt:method	none	none, hamlib, serial, cm108, or hermes_shm
+ptt:method	none	none, hamlib, serial, cm108, hermes_shm, or gpio
 ptt:line	rts	rts, dtr, or both (serial method)
 ptt:invert	none	none, rts, dtr, or both (serial method)
 ptt:cm108_gpio	3	CM108 GPIO pin 1..4
+ptt:gpio_chip	/dev/gpiochip0	GPIO chip (gpio method; Pi 5 on a kernel before 6.6.45: /dev/gpiochip4)
+ptt:gpio_line	17	GPIO line, BCM number (gpio method; 17 is header pin 11)
+ptt:gpio_invert	false	Drive the line active-low (gpio method)
 ptt:device	(empty)	Serial device or Hamlib endpoint
 ptt:hamlib_model	\-1	Hamlib model ID
 ptt:hamlib_serial_speed	0	Serial baud rate (0=Hamlib default)
