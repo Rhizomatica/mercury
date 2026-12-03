@@ -1842,6 +1842,49 @@ bool arq_handle_incoming_connect_frame(uint8_t *data, size_t frame_size, float r
                 dialed_call = sec[i];
             }
         }
+        /* Not ours in this epoch: one of epoch 0 -- 1.9.27 or older, every
+         * 1.9.x CALL type included -- names its recipient with the plain CRC
+         * (ARQ_CONNECT_EPOCH).  The versions do not connect: logged, not
+         * answered. */
+        bool old = false;
+        if (!match)
+        {
+            old = arq_protocol_connect_dst_matches_old(data, frame_size, my_call);
+            for (int i = 0; !old && i < sec_count; i++)
+                if (arq_protocol_connect_dst_matches_old(data, frame_size, sec[i]))
+                {
+                    old = true;
+                    dialed_call = sec[i];
+                }
+        }
+        if (old)
+        {
+            if (rc == -2)
+            {
+                if (!is_accept)
+                    HLOGW(LOG_COMP, "CALL for %s from another protocol version (Mercury 1.9.19 or older?): "
+                          "not answered", dialed_call);
+                return false;
+            }
+            HLOGW(LOG_COMP, "%s for %s from a station of protocol epoch 0 (Mercury 1.9.27 or older; "
+                  "this build is epoch %d): the versions do not connect, %s",
+                  is_accept ? "ACCEPT" : "CALL", dialed_call, ARQ_CONNECT_EPOCH,
+                  is_accept ? "ignored" : "not answered");
+            /* The station we call answers on epoch 0: no CALL of ours will
+             * connect to it, so the call ends there, rather than keep a
+             * scanning host held answering it (#696).  Its CRCs are plain:
+             * the parser's unkeyed called CRC is keyed back. */
+            if (is_accept && arq_protocol_parse_accept(data, frame_size, &acc) == 0)
+            {
+                arq_event_t oldev = {0};
+                oldev.id             = ARQ_EV_RX_ACCEPT_OLD;
+                oldev.session_id     = acc.session_id;
+                oldev.car_called_crc = (uint16_t)(acc.called_crc ^ ARQ_CONNECT_EPOCH_KEY);
+                oldev.mode           = mode;
+                evq_push(&oldev);
+            }
+            return false;
+        }
         if (!match)
         {
             /* Bytes 2-3 are the recipient's CRC in every version (the called
@@ -1852,8 +1895,8 @@ bool arq_handle_incoming_connect_frame(uint8_t *data, size_t frame_size, float r
             char dst[16];
             if (frame_size >= ARQ_CONNECT_PAYLOAD_IDX + 2)
                 snprintf(dst, sizeof(dst), "crc16:0x%04X",
-                         (unsigned)(data[ARQ_CONNECT_PAYLOAD_IDX] |
-                                    (data[ARQ_CONNECT_PAYLOAD_IDX + 1] << 8)));
+                         (unsigned)((data[ARQ_CONNECT_PAYLOAD_IDX] |
+                                     (data[ARQ_CONNECT_PAYLOAD_IDX + 1] << 8)) ^ ARQ_CONNECT_EPOCH_KEY));
             else
                 snprintf(dst, sizeof(dst), "?");
             const char *kind = is_accept ? "ACCEPT" : "CALL";
@@ -1875,8 +1918,11 @@ bool arq_handle_incoming_connect_frame(uint8_t *data, size_t frame_size, float r
             {
                 arq_event_t rev = {0};
                 rev.id = ARQ_EV_RX_RIVAL;
-                uint16_t b23 = (uint16_t)(data[ARQ_CONNECT_PAYLOAD_IDX] |
-                                          (data[ARQ_CONNECT_PAYLOAD_IDX + 1] << 8));
+                /* Unkeyed: the plain CRC the FSM compares (a frame of
+                 * epoch 0 gives a CRC of no one, and a station busy with
+                 * a peer of epoch 0 is no one our CALL could reach). */
+                uint16_t b23 = (uint16_t)((data[ARQ_CONNECT_PAYLOAD_IDX] |
+                                           (data[ARQ_CONNECT_PAYLOAD_IDX + 1] << 8)) ^ ARQ_CONNECT_EPOCH_KEY);
                 rev.rival_accept = is_accept;
                 if (is_accept)
                 {
@@ -1899,9 +1945,10 @@ bool arq_handle_incoming_connect_frame(uint8_t *data, size_t frame_size, float r
     }
     if (rc == -2)
     {
-        /* Bytes 2-3 are the called CRC in every version, so this is a call
-         * for us from an older release, 1.9.19, 1.9.18 or 1.9.x: the
-         * versions do not connect (docs/CAROUSEL-ARQ.md, "Wire formats"). */
+        /* A frame of another packet type whose bytes 2-3 match our keyed
+         * CRC: a 1.9.19-or-older CALL whose plain CRC of the callsign it
+         * calls happens to equal ours keyed (1 in 65536).  Not answered,
+         * like any of epoch 0 (above). */
         if (!is_accept)
             HLOGW(LOG_COMP, "CALL for %s from another protocol version (Mercury 1.9.x?): not answered",
                   dialed_call);
@@ -1909,15 +1956,14 @@ bool arq_handle_incoming_connect_frame(uint8_t *data, size_t frame_size, float r
     }
     if (rc == -3)
     {
-        /* Minors 0-2 (1.9.20-1.9.26) map the ladder's levels to other
-         * modes and cannot decode the short control frame
-         * (ARQ_CONNECT_MINOR_MIN): a session would lose its rounds.  The
-         * 1.9.26 release is minor 2 too, and a mercuryv2 build that says
-         * "1.9.26" is minor 3: the log must name the minors. */
-        HLOGW(LOG_COMP, "%s for %s from a station of protocol minor %d (Mercury 1.9.26 or older; "
-              "this build is minor %d): the versions do not connect, %s",
+        /* An older minor of this epoch maps the ladder's levels to other
+         * modes (ARQ_CONNECT_MINOR_MIN): a session would lose its rounds.
+         * Epoch 1 has no older minor yet; the next one will.  A build's
+         * version string does not say its minor: the log names them. */
+        HLOGW(LOG_COMP, "%s for %s from a station of protocol minor %d of epoch %d "
+              "(this build is minor %d): the versions do not connect, %s",
               is_accept ? "ACCEPT" : "CALL", dialed_call, arq_protocol_connect_minor(data),
-              ARQ_CONNECT_MINOR, is_accept ? "ignored" : "not answered");
+              ARQ_CONNECT_EPOCH, ARQ_CONNECT_MINOR, is_accept ? "ignored" : "not answered");
         /* An ACCEPT has the wire format of every 2.x minor: the FSM checks it
          * answers the CALL it is making, and that call ends. */
         if (is_accept && arq_protocol_parse_accept(data, frame_size, &acc) == 0)

@@ -460,6 +460,14 @@ bool arq_protocol_rival_seen(uint16_t station_crc, arq_rival_seen_t *out)
  *
  * 10 bytes encodes up to ~14 characters (38-symbol alphabet, ~5.25 bits/sym).
  * Callsigns longer than 14 characters will fail to encode. */
+/* A callsign's CRC as CALL and ACCEPT carry it: keyed with the epoch
+ * (ARQ_CONNECT_EPOCH_KEY), so a station of another epoch reads no callsign
+ * of its own in it. */
+static uint16_t connect_crc16(const char *callsign)
+{
+    return (uint16_t)(arq_protocol_callsign_crc16(callsign) ^ ARQ_CONNECT_EPOCH_KEY);
+}
+
 static int encode_callsign_payload(const char *src, const char *dst,
                                    uint8_t *out, size_t out_cap)
 {
@@ -469,8 +477,8 @@ static int encode_callsign_payload(const char *src, const char *dst,
     if (out_cap < ARQ_CONNECT_DST_CRC_SIZE)
         return -1;
 
-    /* Bytes [0..1]: CRC16 of DST, little-endian */
-    uint16_t crc = arq_protocol_callsign_crc16(dst);
+    /* Bytes [0..1]: CRC16 of DST, keyed with the epoch, little-endian */
+    uint16_t crc = connect_crc16(dst);
     out[0] = (uint8_t)(crc & 0xFF);
     out[1] = (uint8_t)(crc >> 8);
 
@@ -656,8 +664,8 @@ int arq_protocol_build_accept(uint8_t *buf, size_t buf_len,
     memset(buf, 0, ARQ_CONTROL_FRAME_SIZE);
     buf[ARQ_CONNECT_SESSION_IDX] = (uint8_t)((session_id & ARQ_CONNECT_SESSION_MASK) |
                                              ARQ_CONNECT_ACCEPT_FLAG);
-    put_crc16(buf + ARQ_CONNECT_PAYLOAD_IDX, arq_protocol_callsign_crc16(caller));
-    put_crc16(buf + ARQ_ACCEPT_CALLED_CRC_IDX, arq_protocol_callsign_crc16(called));
+    put_crc16(buf + ARQ_CONNECT_PAYLOAD_IDX, connect_crc16(caller));
+    put_crc16(buf + ARQ_ACCEPT_CALLED_CRC_IDX, connect_crc16(called));
     put_crc16(buf + ARQ_ACCEPT_NONCE_IDX, nonce);
     buf[ARQ_ACCEPT_LEVEL_IDX] = (uint8_t)(start_level | (ctl_deaf ? ARQ_ACCEPT_CTL_DEAF_BIT : 0) |
                                           (crypto ? ARQ_ACCEPT_CRYPTO_BIT : 0));
@@ -668,6 +676,14 @@ int arq_protocol_build_accept(uint8_t *buf, size_t buf_len,
 
 bool arq_protocol_connect_dst_matches(const uint8_t *buf, size_t buf_len,
                                       const char *callsign)
+{
+    if (!buf || !callsign || buf_len < ARQ_CONNECT_PAYLOAD_IDX + 2)
+        return false;
+    return get_crc16(buf + ARQ_CONNECT_PAYLOAD_IDX) == connect_crc16(callsign);
+}
+
+bool arq_protocol_connect_dst_matches_old(const uint8_t *buf, size_t buf_len,
+                                          const char *callsign)
 {
     if (!buf || !callsign || buf_len < ARQ_CONNECT_PAYLOAD_IDX + 2)
         return false;
@@ -714,7 +730,7 @@ int arq_protocol_parse_accept(const uint8_t *buf, size_t buf_len, arq_accept_t *
         return -1;
     out->session_id  = buf[ARQ_CONNECT_SESSION_IDX] & ARQ_CONNECT_SESSION_MASK;
     out->tx_mfsk     = connect_tx_mfsk(buf);
-    out->called_crc  = get_crc16(buf + ARQ_ACCEPT_CALLED_CRC_IDX);
+    out->called_crc  = (uint16_t)(get_crc16(buf + ARQ_ACCEPT_CALLED_CRC_IDX) ^ ARQ_CONNECT_EPOCH_KEY);
     out->nonce       = get_crc16(buf + ARQ_ACCEPT_NONCE_IDX);
     out->start_level = lv & ARQ_ACCEPT_LEVEL_MASK;
     out->ctl_deaf    = (lv & ARQ_ACCEPT_CTL_DEAF_BIT) != 0;

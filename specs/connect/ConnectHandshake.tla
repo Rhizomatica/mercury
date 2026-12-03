@@ -86,7 +86,13 @@ CONSTANTS Sids,     \* session ids C may pick
           Bws,      \* bandwidths a CALL may advertise
           CReq,     \* C's [crypto] mode is required
           EReq,     \* E's
-          CMinor,   \* C's protocol minor (1.9.24: 1, 1.9.25: 2, PSK3: 3)
+          CEpoch,   \* C's protocol epoch (1.9.20-1.9.27: 0; 2.0: 1).  On the wire
+                    \* it is a key XORed into the callsign CRCs of CALL and
+                    \* ACCEPT (ARQ_CONNECT_EPOCH_KEY): a frame of another epoch
+                    \* names no station of this one, so neither end takes it
+          EEpoch,   \* E's
+          CMinor,   \* C's protocol minor within its epoch (epoch 0: 1.9.24 1,
+                    \* 1.9.25 2, 1.9.27 3; epoch 1: 2.0 0)
           EMinor,   \* E's
           CMin,     \* the lowest minor C takes a frame of
                     \* (ARQ_CONNECT_MINOR_MIN; 1.9.20-1.9.24: 0)
@@ -117,6 +123,9 @@ CONSTANTS Sids,     \* session ids C may pick
                     \*                switch before the age check, 2026-11-20)
                     \*   "mixed":    a station takes a CALL or ACCEPT of any
                     \*                minor (no arq_protocol_connect_compatible)
+                    \*   "noepoch":  the minor wraps (3 -> 0) with no epoch on
+                    \*                the wire: a station takes a frame of
+                    \*                another epoch whose minor it reads
 
 VARIABLES
     cSt, cSid, cCalls, cNonce, cLevel, cSessions, cBw,
@@ -143,13 +152,16 @@ Init ==
     /\ cPast = {}
     /\ cOffer = FALSE /\ cEnc = FALSE /\ eOffer = FALSE /\ eTake = FALSE
 
-\* Does a station whose lowest minor is `min` take a CALL or ACCEPT of minor
-\* `peer`?  Only from `min` up (arq_protocol_connect_compatible); 1.9.20-1.9.24
-\* read any minor (min 0).
-Takes(min, peer) == peer >= min \/ Mutant = "mixed"
-\* The ladder a minor maps levels with: minors 0 and 1 share one, minor 2
-\* (the per-bandwidth ladders) and minor 3 (PSK3 at rung 2) have their own.
-Ladder(m) == IF m < 2 THEN 1 ELSE m
+\* Does a station of epoch `ep` whose lowest minor is `min` take a CALL or
+\* ACCEPT of epoch `pep` and minor `peer`?  Only of its own epoch: another
+\* epoch's callsign CRCs name no station it knows (arq_protocol_connect_dst_
+\* matches), whatever the minor.  Within it, only from `min` up (arq_protocol_
+\* connect_compatible); 1.9.20-1.9.24 read any minor (min 0).
+Takes(ep, min, pep, peer) == (pep = ep \/ Mutant = "noepoch") /\ (peer >= min \/ Mutant = "mixed")
+\* The ladder an epoch's minor maps levels with.  Epoch 0: minors 0 and 1
+\* share one, minor 2 (the per-bandwidth ladders) and minor 3 (PSK3 at rung
+\* 2) have their own.  Epoch 1 starts again: taken as a ladder of its own.
+Ladder(ep, m) == IF ep = 0 THEN (IF m < 2 THEN 1 ELSE m) ELSE 4 + m
 
 \* The offer is the session id's low bit (ARQ_CALL_CRYPTO_OFFER): an ACCEPT,
 \* echoing the id, answers that id's offer.
@@ -203,7 +215,7 @@ Call ==
             \* a required E answers only a CALL it takes; silence is the
             \* refusal (arq_handle_incoming_connect_frame)
             refused == (EReq /\ ~(cOffer /\ take) /\ ~(EHolds /\ eSid = cSid))
-                       \/ ~Takes(EMin, CMinor)
+                       \/ ~Takes(EEpoch, EMin, CEpoch, CMinor)
         IN
         IF ~heard \/ busy \/ refused
         THEN \* lost, or E is busy with another session: no ACCEPT
@@ -225,7 +237,7 @@ HearAccept ==
     /\ \E a \in sent :
         /\ a.sid = cSid
         /\ (a.crypto => cOffer) \/ Mutant = "anyaccept"
-        /\ Takes(CMin, EMinor)
+        /\ Takes(CEpoch, CMin, EEpoch, EMinor)
         /\ IF CReq /\ ~a.crypto
            THEN cSt' = "idle" /\ UNCHANGED <<cNonce, cLevel, cBw, cEnc>>
            ELSE /\ cSt' = "connected" /\ cNonce' = a.nonce /\ cLevel' = a.level /\ cBw' = a.bw
@@ -241,7 +253,7 @@ HearAccept ==
 HearOldAccept ==
     /\ cSt = "calling"
     /\ \E a \in sent : a.sid = cSid
-    /\ ~Takes(CMin, EMinor)
+    /\ ~Takes(CEpoch, CMin, EEpoch, EMinor)
     /\ cSt' = "idle"
     /\ cPast' = cPast \cup {cSid}
     /\ UNCHANGED <<cSid, cCalls, cNonce, cLevel, cSessions, cBw, eSt, eSid, eNonce, eLevel, eBw, sent>>
@@ -380,5 +392,5 @@ Settles == <>[]((cSt = "connected" /\ eSt = "connected") \/ (cSt = "idle" /\ ~EH
 Agree == eSt = "connected" /\ ~eLeft => cEnc = (eOffer /\ eTake)
 ReqGate == /\ (CReq /\ cSt = "connected") => cEnc
            /\ (EReq /\ eSt = "connected") => (eOffer /\ eTake)
-SameLadder == cSt = "connected" => Ladder(CMinor) = Ladder(EMinor)
+SameLadder == cSt = "connected" => Ladder(CEpoch, CMinor) = Ladder(EEpoch, EMinor)
 =============================================================================

@@ -112,10 +112,16 @@ void test_translate_disconnect_only(void)
     TEST_ASSERT_FALSE(sim_translate_frame(frame, ARQ_FRAME_HDR_SIZE, 3.0f, "B0BBB", &ev));
 }
 
-/* A CALL or ACCEPT of an older 2.x minor (1.9.20-1.9.25) is for us but is
- * not taken: those releases map the ladder's levels to other modes
- * (ARQ_CONNECT_MINOR_MIN).  The current minor is. */
-void test_translate_older_minor_not_connected(void)
+/* A CALL or ACCEPT of epoch 0 (1.9.20-1.9.27: the callsign CRCs plain, not
+ * keyed with ARQ_CONNECT_EPOCH_KEY) names no station of this epoch, whatever
+ * its minor -- 1.9.20's minor 0 is 2.0's too.  The current frames are taken. */
+static void plain_crc(uint8_t *frame, int idx, const char *call)
+{
+    uint16_t c = arq_protocol_callsign_crc16(call);
+    frame[idx] = (uint8_t)c;
+    frame[idx + 1] = (uint8_t)(c >> 8);
+}
+void test_translate_older_epoch_not_connected(void)
 {
     uint8_t frame[1280];
     arq_event_t ev = {0};
@@ -123,7 +129,8 @@ void test_translate_older_minor_not_connected(void)
     TEST_ASSERT_TRUE(fs > 0);
     TEST_ASSERT_TRUE(sim_translate_frame(frame, (size_t)fs, 3.0f, "B0BBB", &ev));
     TEST_ASSERT_EQUAL_INT(ARQ_EV_RX_CALL, ev.id);
-    for (unsigned minor = 0; minor < ARQ_CONNECT_MINOR_MIN; minor++) {
+    plain_crc(frame, ARQ_CONNECT_PAYLOAD_IDX, "B0BBB");
+    for (unsigned minor = 0; minor < 4; minor++) {
         write_frame_header(frame, PACKET_TYPE_ARQ_CALL2,
                            (uint8_t)(ARQ_BW_TOKEN_2300 | minor << ARQ_CONNECT_EXT_MINOR_SHIFT));
         TEST_ASSERT_FALSE(sim_translate_frame(frame, (size_t)fs, 3.0f, "B0BBB", &ev));
@@ -132,7 +139,9 @@ void test_translate_older_minor_not_connected(void)
     TEST_ASSERT_TRUE(fs > 0);
     TEST_ASSERT_TRUE(sim_translate_frame(frame, (size_t)fs, 3.0f, "B0AAA", &ev));
     TEST_ASSERT_EQUAL_INT(ARQ_EV_RX_ACCEPT, ev.id);
-    for (unsigned minor = 0; minor < ARQ_CONNECT_MINOR_MIN; minor++) {
+    plain_crc(frame, ARQ_CONNECT_PAYLOAD_IDX, "B0AAA");
+    plain_crc(frame, ARQ_ACCEPT_CALLED_CRC_IDX, "B0BBB");
+    for (unsigned minor = 0; minor < 4; minor++) {
         write_frame_header(frame, PACKET_TYPE_ARQ_CALL2,
                            (uint8_t)(ARQ_BW_TOKEN_2300 | minor << ARQ_CONNECT_EXT_MINOR_SHIFT));
         TEST_ASSERT_FALSE(sim_translate_frame(frame, (size_t)fs, 3.0f, "B0AAA", &ev));
@@ -669,7 +678,7 @@ int main(void)
 
     /* Task 4: frame translation */
     RUN_TEST(test_translate_disconnect_only);
-    RUN_TEST(test_translate_older_minor_not_connected);
+    RUN_TEST(test_translate_older_epoch_not_connected);
 
     /* Task 5: connect handshake */
     RUN_TEST(test_sim_connect_handshake);

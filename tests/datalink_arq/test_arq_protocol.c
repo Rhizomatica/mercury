@@ -535,29 +535,70 @@ void test_connect_other_version_refused(void)
     }
 }
 
-/* An ACCEPT of an older minor still parses: its session id and the called
- * station's CRC are where they are at every minor.  arq.c relies on it to
- * end a call the station called answers from a minor that does not connect
- * (RX_ACCEPT_OLD) instead of calling on. */
-void test_old_minor_accept_still_parses(void)
+/* The connect epoch (ARQ_CONNECT_EPOCH): CALL and ACCEPT carry the
+ * callsign CRCs keyed with ARQ_CONNECT_EPOCH_KEY.  A frame of this epoch
+ * names its recipient keyed; one of epoch 0 (1.9.20-1.9.27) with the plain
+ * CRC, which a station of this epoch reads only as that -- and a station of
+ * epoch 0 reads ours as a frame for no callsign of its own. */
+void test_connect_epoch_keys_the_callsign_crcs(void)
+{
+    uint8_t call[INT_BUFFER_SIZE];
+    TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_FRAME_SIZE,
+        arq_protocol_build_call(call, sizeof(call), 0x11, "PU2UIT-2", "PU2UIT-3", 2300, false));
+    uint16_t plain = arq_protocol_callsign_crc16("PU2UIT-3");
+    uint16_t wire = (uint16_t)(call[ARQ_CONNECT_PAYLOAD_IDX] | call[ARQ_CONNECT_PAYLOAD_IDX + 1] << 8);
+    TEST_ASSERT_EQUAL_HEX16((uint16_t)(plain ^ ARQ_CONNECT_EPOCH_KEY), wire);
+    TEST_ASSERT_TRUE(arq_protocol_connect_dst_matches(call, sizeof(call), "PU2UIT-3"));
+    TEST_ASSERT_FALSE(arq_protocol_connect_dst_matches_old(call, sizeof(call), "PU2UIT-3"));
+    TEST_ASSERT_EQUAL_INT(ARQ_CONNECT_MINOR, arq_protocol_connect_minor(call));
+    TEST_ASSERT_TRUE(arq_protocol_connect_compatible(call));
+
+    /* 1.9.27's CALL: minor 3, the plain CRC */
+    uint8_t old[INT_BUFFER_SIZE];
+    memcpy(old, call, ARQ_CONTROL_FRAME_SIZE);
+    old[ARQ_CONNECT_PAYLOAD_IDX] = (uint8_t)plain;
+    old[ARQ_CONNECT_PAYLOAD_IDX + 1] = (uint8_t)(plain >> 8);
+    write_frame_header(old, PACKET_TYPE_ARQ_CALL2,
+                       (uint8_t)(ARQ_BW_TOKEN_2300 | 3 << ARQ_CONNECT_EXT_MINOR_SHIFT));
+    TEST_ASSERT_FALSE(arq_protocol_connect_dst_matches(old, sizeof(old), "PU2UIT-3"));
+    TEST_ASSERT_TRUE(arq_protocol_connect_dst_matches_old(old, sizeof(old), "PU2UIT-3"));
+    /* ...and 1.9.20's, minor 0 like ours: the minor alone would take it */
+    write_frame_header(old, PACKET_TYPE_ARQ_CALL2, (uint8_t)ARQ_BW_TOKEN_2300);
+    TEST_ASSERT_TRUE(arq_protocol_connect_compatible(old));
+    TEST_ASSERT_FALSE(arq_protocol_connect_dst_matches(old, sizeof(old), "PU2UIT-3"));
+    TEST_ASSERT_TRUE(arq_protocol_connect_dst_matches_old(old, sizeof(old), "PU2UIT-3"));
+}
+
+/* An ACCEPT's CRCs are keyed on the air and plain once parsed: the FSM
+ * compares the plain CRC of the station it calls.  One of epoch 0 still
+ * parses (arq.c keys its called CRC back to plain, to end a call that
+ * station answers: RX_ACCEPT_OLD). */
+void test_connect_epoch_accept_crcs(void)
 {
     uint8_t frame[INT_BUFFER_SIZE];
     TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_FRAME_SIZE,
         arq_protocol_build_accept(frame, sizeof(frame), 0x2A, "K7EK", "KG9NI-7", 2300, 0, true, -9.0f,
                                   0x1234, false, false));
-    for (unsigned minor = 0; minor < ARQ_CONNECT_MINOR_MIN; minor++)
-    {
-        uint8_t old[INT_BUFFER_SIZE];
-        memcpy(old, frame, ARQ_CONTROL_FRAME_SIZE);
-        write_frame_header(old, frame_header_packet_type(frame[0]),
-                           (uint8_t)(ARQ_BW_TOKEN_2300 | minor << ARQ_CONNECT_EXT_MINOR_SHIFT));
-        TEST_ASSERT_FALSE(arq_protocol_connect_compatible(old));
-        arq_accept_t acc;
-        TEST_ASSERT_EQUAL_INT(0, arq_protocol_parse_accept(old, sizeof(old), &acc));
-        TEST_ASSERT_EQUAL_UINT8(0x2A, acc.session_id);
-        TEST_ASSERT_EQUAL_UINT16(arq_protocol_callsign_crc16("K7EK"), acc.called_crc);
-        TEST_ASSERT_TRUE(arq_protocol_connect_dst_matches(old, sizeof(old), "KG9NI-7"));
-    }
+    arq_accept_t acc;
+    TEST_ASSERT_EQUAL_INT(0, arq_protocol_parse_accept(frame, sizeof(frame), &acc));
+    TEST_ASSERT_EQUAL_UINT8(0x2A, acc.session_id);
+    TEST_ASSERT_EQUAL_UINT16(arq_protocol_callsign_crc16("K7EK"), acc.called_crc);
+    TEST_ASSERT_TRUE(arq_protocol_connect_dst_matches(frame, sizeof(frame), "KG9NI-7"));
+    uint16_t wire = (uint16_t)(frame[ARQ_ACCEPT_CALLED_CRC_IDX] | frame[ARQ_ACCEPT_CALLED_CRC_IDX + 1] << 8);
+    TEST_ASSERT_EQUAL_HEX16((uint16_t)(arq_protocol_callsign_crc16("K7EK") ^ ARQ_CONNECT_EPOCH_KEY), wire);
+
+    /* the same ACCEPT from 1.9.27: plain CRCs, minor 3 */
+    uint8_t old[INT_BUFFER_SIZE];
+    memcpy(old, frame, ARQ_CONTROL_FRAME_SIZE);
+    uint16_t cr = arq_protocol_callsign_crc16("KG9NI-7"), cd = arq_protocol_callsign_crc16("K7EK");
+    old[ARQ_CONNECT_PAYLOAD_IDX] = (uint8_t)cr; old[ARQ_CONNECT_PAYLOAD_IDX + 1] = (uint8_t)(cr >> 8);
+    old[ARQ_ACCEPT_CALLED_CRC_IDX] = (uint8_t)cd; old[ARQ_ACCEPT_CALLED_CRC_IDX + 1] = (uint8_t)(cd >> 8);
+    write_frame_header(old, PACKET_TYPE_ARQ_CALL2,
+                       (uint8_t)(ARQ_BW_TOKEN_2300 | 3 << ARQ_CONNECT_EXT_MINOR_SHIFT));
+    TEST_ASSERT_FALSE(arq_protocol_connect_dst_matches(old, sizeof(old), "KG9NI-7"));
+    TEST_ASSERT_TRUE(arq_protocol_connect_dst_matches_old(old, sizeof(old), "KG9NI-7"));
+    TEST_ASSERT_EQUAL_INT(0, arq_protocol_parse_accept(old, sizeof(old), &acc));
+    TEST_ASSERT_EQUAL_UINT16(cd, (uint16_t)(acc.called_crc ^ ARQ_CONNECT_EPOCH_KEY));
 }
 
 /* A truncated CALL whose header reads as ARQ_CALL must not be read past its
@@ -736,7 +777,8 @@ int main(void)
     RUN_TEST(test_silence_fallback_setter_clamps_to_default);
     RUN_TEST(test_call_max_setter_clamps_to_default);
     RUN_TEST(test_call_mfsk500_setter);
-    RUN_TEST(test_old_minor_accept_still_parses);
+    RUN_TEST(test_connect_epoch_keys_the_callsign_crcs);
+    RUN_TEST(test_connect_epoch_accept_crcs);
     RUN_TEST(test_retry_rank_is_antisymmetric_and_deterministic);
     RUN_TEST(test_retry_rank_degenerate_pair_falls_back);
     RUN_TEST(test_session_calls_follow_the_side);

@@ -566,12 +566,10 @@ int arq_protocol_build_disconnect(uint8_t *buf, size_t buf_len,
  * MFSK (arq_floor_mode), and was the last value the two bits held.
  * Mercury 2.0 took another packet type (CALL2, above).
  *
- * Minor 1 added the TX-MFSK-only bit, a station capability: "I can only
- * transmit MFSK" (arq:mfsk_tx_only; an FSK-only radio).  1.9.20 sent minor
- * 0 in 3 bits and reads any minor, so it reads a minor-1 frame as before,
- * the bit as part of the minor; a station of minor 1 or later reads 1.9.20's
- * frames as before too.  Only a station that sets the bit needs a peer that
- * reads it, so it ignores frames of minor 0 (arq_protocol_connect_minor).
+ * Minor 1 of epoch 0 added the TX-MFSK-only bit, a station capability: "I
+ * can only transmit MFSK" (arq:mfsk_tx_only; an FSK-only radio).  1.9.20
+ * sent minor 0 in 3 bits and read the bit as part of the minor.  Every
+ * station of epoch 1 reads the bit, minor 0 included.
  *
  *   CALL    1: 0 | session id (its low bit: the encryption offer)
  *           2-3: CRC16 of the called callsign
@@ -589,19 +587,35 @@ int arq_protocol_build_disconnect(uint8_t *buf, size_t buf_len,
  * and the offer is part of that id, which the ACCEPT and every frame of the
  * session carry; an ACCEPT of the id answers that id's offer.  A station
  * with [crypto] off sends both 0 and ignores them. */
-#define ARQ_CONNECT_MINOR             3
-/* The lowest minor this station connects to.  Minor 2 (1.9.25) gave each
+/* The connect epoch.  The minor's two bits ran out at 3 (1.9.27), so they
+ * wrap: 2.0 is minor 0 again, of epoch 1.  An epoch is not a field -- none
+ * is left in CALL or ACCEPT -- but a key XORed into the callsign CRCs they
+ * carry (bytes 2-3, and 4-5 of an ACCEPT; ARQ_CONNECT_EPOCH_KEY).  A frame
+ * of another epoch then names no station of this one: a 1.9.x station reads
+ * a 2.0 CALL as one for another callsign and stays silent, whatever minor it
+ * reads, and a 2.0 station reads the CRCs of a 1.9.20-1.9.27 frame, keyed
+ * with 0, only as that: a frame of epoch 0 (arq_protocol_connect_dst_
+ * matches_old), logged and not answered.  Within an epoch the minor works
+ * as before (ARQ_CONNECT_MINOR_MIN).  The next wrap is epoch 2, another key.
+ * The CRCs are keyed on the air only: arq_protocol_parse_accept returns the
+ * plain CRC, the one every station computes of a callsign. */
+#define ARQ_CONNECT_EPOCH             1
+#define ARQ_CONNECT_EPOCH_KEY         0x4D32u
+/* This station's minor, within its epoch. */
+#define ARQ_CONNECT_MINOR             0
+/* The lowest minor of its own epoch this station connects to.  Epoch 0:
+ * minor 2 (1.9.25) gave each
  * bandwidth its own ladder (BW2300 rung 1 the 2 kHz MFSK, the BW500 and
  * BW2750 ladders, the 500 Hz deep floor) and changed the QAM16C2 and DATAC17
  * frames.  Minor 3 put the three-carrier PSK (PSK3) at rung 2 of BW2300 and
  * BW2750, where DATAC4 was, and added the short control frame (PSKC), which
  * a minor-2 station cannot decode.  The wire carries a rung's level, not its
  * mode, so a pair that maps a level to different modes would lose every
- * round there: the versions do not connect.  An older station still ACCEPTs
- * our CALL (1.9.20-1.9.24 read any minor, 1.9.25 any from 2); we ignore its
- * ACCEPT and do not answer its CALL.  3 is the last value the two bits
- * hold. */
-#define ARQ_CONNECT_MINOR_MIN         3
+ * round there: the versions do not connect.  Minor 3 was the last value the
+ * two bits hold, and epoch 1 starts at 0: a 1.9.20-1.9.24 station reads any
+ * minor, so a wrap without the epoch would connect 2.0 to it on another
+ * ladder (specs/connect, Mut_noepoch). */
+#define ARQ_CONNECT_MINOR_MIN         0
 #define ARQ_CONNECT_EXT_BW_MASK       0x03
 #define ARQ_CONNECT_EXT_MINOR_SHIFT   2
 #define ARQ_CONNECT_EXT_MINOR_MASK    0x0C
@@ -651,10 +665,15 @@ bool arq_protocol_connect_compatible(const uint8_t *buf);
  *  answer (ARQ_ACCEPT_CRYPTO_BIT). */
 bool arq_protocol_connect_crypto(const uint8_t *buf);
 
-/** Is a CALL or ACCEPT addressed to callsign (bytes 2-3, all 16 bits)?
+/** Is a CALL or ACCEPT of this epoch addressed to callsign (bytes 2-3, all
+ *  16 bits, keyed with ARQ_CONNECT_EPOCH_KEY)?
  *  Requires at least ARQ_CONNECT_PAYLOAD_IDX + 2 bytes in @p buf. */
 bool arq_protocol_connect_dst_matches(const uint8_t *buf, size_t buf_len,
                                       const char *callsign);
+/** Is it one of epoch 0 (Mercury 1.9.27 and older, every 1.9.x CALL type
+ *  included) addressed to callsign: bytes 2-3 its plain CRC? */
+bool arq_protocol_connect_dst_matches_old(const uint8_t *buf, size_t buf_len,
+                                          const char *callsign);
 
 /** Parse a CALL: session id, the caller's callsign, the bandwidth, and the
  *  caller's TX-MFSK-only capability.  @return 0, or -1 (wrong version, bad

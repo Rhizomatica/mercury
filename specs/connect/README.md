@@ -74,18 +74,24 @@ Properties:
   other never sends, and the session fails closed.
 - `ReqGate`: a required end that is connected is encrypted.
 - `SameLadder`: a connected caller maps the ladder's levels to the same modes
-  as its callee (`Ladder`: minors 0 and 1 share one; 2 and 3 each have
-  their own).  The wire carries a rung's level, not its mode.  Minor 2
-  (1.9.25) changed what the levels mean (BW2300 rung 1 the 2 kHz MFSK, the
-  BW500 and BW2750 ladders, the deep floor), and minor 3 put PSK3 at rung
-  2 and added the short control frame.  Each station takes a CALL or ACCEPT only from its lowest minor up
-  (`CMin`, `EMin`: `ARQ_CONNECT_MINOR_MIN`,
+  as its callee (`Ladder`: epoch 0's minors 0 and 1 share one, 2 and 3 each
+  have their own; epoch 1 starts again, each of its minors a ladder of its
+  own).  The wire carries a rung's level, not its mode.  Minor 2 (1.9.25)
+  changed what the levels mean (BW2300 rung 1 the 2 kHz MFSK, the BW500 and
+  BW2750 ladders, the deep floor), and minor 3 put PSK3 at rung 2 and added
+  the short control frame.  Minor 3 was the last value the two bits hold:
+  2.0 is epoch 1, minor 0 (`CEpoch`, `EEpoch`: `ARQ_CONNECT_EPOCH`, a key
+  in the callsign CRCs).  Each station takes a CALL or ACCEPT only of its
+  own epoch -- another epoch's CRCs name no station it knows -- and from its
+  lowest minor up (`CMin`, `EMin`: `ARQ_CONNECT_MINOR_MIN`,
   `arq_protocol_connect_compatible`); 1.9.20-1.9.24 read any minor (0) and
-  1.9.25 any from 2, so an older station still answers a newer CALL.  The
-  newer caller does not take that ACCEPT, and ends the call on it
-  (`HearOldAccept`, `RX_ACCEPT_OLD`): calling on, it kept the old callee
-  answering, and a scanning gateway's scanner held (KG9NI -> K7EK,
+  1.9.25 any from 2, so within epoch 0 an older station still answers a
+  newer CALL.  The newer caller does not take that ACCEPT, and ends the call
+  on it (`HearOldAccept`, `RX_ACCEPT_OLD`): calling on, it kept the old
+  callee answering, and a scanning gateway's scanner held (KG9NI -> K7EK,
   2026-11-29: 18 such ACCEPTs over three calls, K7EK held 4 to 7 min each).
+  Across epochs no station answers: an epoch-0 station never reads a 2.0
+  CALL as its own.
 
 Results:
 
@@ -97,18 +103,24 @@ Results:
 - `ConnectHandshake_creq.cfg`, `ConnectHandshake_ereq.cfg`: the caller, or
   the callee, required.  No error: 4833 and 4113 distinct states (4833 and
   3313 with two ids; 3009 and 2913 before the stale CALL).
-  (Every configuration above is of two minor-3 stations; the counts are
-  unchanged by the minors.)
-- `ConnectHandshake_oldE.cfg` (a minor-3 caller, a 1.9.25 callee),
-  `ConnectHandshake_old24.cfg` (a minor-3 caller, a 1.9.24 callee) and
-  `ConnectHandshake_oldC.cfg` (a 1.9.25 caller, a minor-3 callee): no
-  error, `Settles` included, 7649, 7649 and 161 distinct states (6497,
-  6497 and 161 before `HearOldAccept`; 5569 and 97 with two ids; 5105 and
-  65 before the stale CALL).  They never connect: the old callee answers
-  and the caller ends the call on that ACCEPT or gives up, or the new
-  callee never answers.
-- `Mut_mixed.cfg`: a minor-3 station takes any minor.  Violates
-  `SameLadder`: the minor-3 caller connects on the 1.9.25 callee's ACCEPT.
+  (Every configuration above is of two 2.0 stations, epoch 1 minor 0; the
+  counts are those of two minor-3 stations before the wrap.)
+- `ConnectHandshake_oldE.cfg` (a 2.0 caller, a 1.9.27 callee),
+  `ConnectHandshake_old24.cfg` (a 2.0 caller, a 1.9.24 callee, which reads
+  any minor), `ConnectHandshake_old20.cfg` (a 2.0 caller, a 1.9.20 callee:
+  minor 0 like 2.0's), `ConnectHandshake_oldC.cfg` (a 1.9.27 caller, a 2.0
+  callee) and `ConnectHandshake_oldC20.cfg` (a 1.9.20 caller, a 2.0
+  callee): no error, `Settles` included, 161 distinct states each.  They
+  never connect, and no callee answers: the epoch keeps every pair apart,
+  1.9.20's minor 0 included.  (Before the epoch, a minor-3 caller and a
+  1.9.25 or 1.9.24 callee took 7649: the old callee answered, and the
+  caller ended the call on that ACCEPT.)
+- `Mut_noepoch.cfg`: the minor wraps to 0 with no epoch on the wire (a 2.0
+  caller, a 1.9.20 callee).  Violates `SameLadder`: each reads the other's
+  minor 0, and they connect on different ladders.
+- `Mut_mixed.cfg`: within epoch 0, a minor-3 station takes any minor.
+  Violates `SameLadder`: the minor-3 caller connects on the 1.9.25 callee's
+  ACCEPT.
 - `Mut_reanswer.cfg`: a repeated CALL gets a fresh answer to its offer (the
   first port of #306 to 2.0 did this: the callee in its ACCEPT fallback
   answered a repeat anew).  Violates `Agree`: the callee's answer changes

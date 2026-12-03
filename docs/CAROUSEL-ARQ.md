@@ -212,15 +212,16 @@ frame on MFSK.
 |---|---|---|
 | 0 | framer: type CALL2, 6 (3 bits); extension: bandwidth token (2), 2.x minor revision (2, = 3), the sender transmits only MFSK (1) | the same |
 | 1 | 0, session id (7; its low bit the encryption offer) | 1, session id (7) |
-| 2-3 | CRC16 of the callsign it calls | CRC16 of the caller's callsign |
-| 4-5 | the caller's callsign, arithmetic-coded, to byte 13 | CRC16 of the callsign the caller called (the callee's, primary or secondary) |
+| 2-3 | CRC16 of the callsign it calls, keyed with the epoch | CRC16 of the caller's callsign, keyed with the epoch |
+| 4-5 | the caller's callsign, arithmetic-coded, to byte 13 | CRC16 of the callsign the caller called (the callee's, primary or secondary), keyed with the epoch |
 | 6-7 | | the callee's session nonce |
 | 8 | | the caller's start rung (3 bits, 0-6), the callee hears the caller below the control mode (1; the rung is then the floor), the answer to the encryption offer (1), 3 bits zero |
 | 9 | | the SNR the callee read the CALL at, dB + 128 (0: unknown) |
 | 10-13 | | zero |
 
-- A station takes a CALL or ACCEPT only of type CALL2, of minor 3 or later
-  (`ARQ_CONNECT_MINOR_MIN`, `arq_protocol_connect_compatible`); every 1.9.x
+- A station takes a CALL or ACCEPT only of type CALL2, of its own epoch,
+  and of its lowest minor or later (epoch 1: minor 0; `ARQ_CONNECT_EPOCH`,
+  `ARQ_CONNECT_MINOR_MIN`, `arq_protocol_connect_compatible`); every 1.9.x
   release drops the type.  The versions do not
   connect to each other.  A 1.9.x CALL (type CALL) for this station is
   logged ("another protocol version (Mercury 1.9.x?)") and not answered.
@@ -262,6 +263,24 @@ frame on MFSK.
   and keeping the old callee answering (a scanning gateway answering holds
   its scanner: KG9NI -> K7EK, 2026-11-29, K7EK held 4 to 7 min a call).
   specs/connect `HearOldAccept`.  3 is the last value the two bits hold.
+- Epoch 1 (2.0) wraps the minor back to 0.  No field is left to say so, so
+  the epoch is a key, `ARQ_CONNECT_EPOCH_KEY` (0x4D32), XORed into the
+  callsign CRCs CALL and ACCEPT carry (bytes 2-3, and 4-5 of an ACCEPT); the
+  frames are otherwise those of epoch 0, minor 3.  A station of epoch 0
+  (1.9.20-1.9.27) reads a 2.0 CALL as one for another callsign and stays
+  silent, whatever minor it reads; 1.9.20-1.9.24 read any minor, so the wrap
+  alone would have connected them to 2.0 on another ladder (specs/connect
+  `Mut_noepoch` violates `SameLadder`).  A 2.0 station reads a frame whose
+  plain CRC names it as one of epoch 0 (`arq_protocol_connect_dst_matches_old`,
+  every 1.9.x CALL type included): it logs it ("from a station of protocol
+  epoch 0 (Mercury 1.9.27 or older ...)") and does not answer, and an epoch-0
+  ACCEPT of the session it calls ends that call (`RX_ACCEPT_OLD`).  The
+  parser returns the plain CRC, the one the FSM and the busy-peer check
+  compare; a frame of epoch 0 not for us yields a CRC of no one, and a
+  station busy with an epoch-0 peer is none our CALL could reach.  The next
+  wrap is epoch 2, another key.  A wrong pair whose CRCs collide (1 in 65536
+  per pair of callsigns) reads as before: an epoch-0 station may answer such
+  a CALL, and the 2.0 caller does not take that ACCEPT.
 - 1.9.x carried a 2-bit protocol version in type CALL's extension: 1 was
   1.9.18 (MFSK at 1531-2500 Hz), 2 was 1.9.19 (MFSK centred on 1500 Hz), 3
   gave a BW500 session its own floor; 3 was the last value it held.
