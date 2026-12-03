@@ -2312,6 +2312,68 @@ void test_watchdog_cuts_the_keydown_on_the_air(void)
     TEST_ASSERT_EQUAL_UINT_MESSAGE(0, disconnected_at_cut, "cut before the host is told");
 }
 
+/* The keydown the watchdog cuts can still reach the peer, and the peer
+ * answers it.  On air, K7EK -> VE4KLM, 2026-12-02, both 1.9.26, control at
+ * the MFSK floor: K7EK's watchdog cut a 13.4 s MFSK keydown 10.85 s in
+ * (15:25:13.3Z); VE4KLM decoded it anyway at 15:25:15.6, when the whole
+ * frame would have ended, and answered 15:25:16.7-30.2, 3.4-16.9 s after
+ * the cut.  K7EK's one DISCONNECT went 2.0 s after the cut, over that
+ * answer: VE4KLM never heard it and held the session 2 min more.  The cut
+ * keydown is logged at its TX_COMPLETE (car_log_ctl) and the quiet peer's
+ * DISCONNECT waits out its answer slot (#695): with the floor's patterns,
+ * that slot is a floor frame's. */
+static void floor_pattern(int kind) { (void)kind; }
+
+void test_watchdog_disconnect_waits_out_the_answer_to_the_cut_keydown(void)
+{
+    arq_fsm_callbacks_t cbs = test_callbacks;
+    cbs.send_pattern = floor_pattern;          /* the MFSK floor, as on air */
+    arq_fsm_set_callbacks(&cbs);
+    goto_connected();
+    /* Nothing decoded for minutes: control at the floor (car_on_tx_done). */
+    sess.car->ctl_deaf = CAR_DEAF_SNR;
+    sess.car->peer_ctl_deaf = CAR_DEAF_SNR;
+
+    arq_event_t ev = make_event(ARQ_EV_TX_STARTED);
+    arq_fsm_dispatch(&sess, &ev);
+    /* The watchdog's mark: 240 s, or later at the floor (car_recover_by_ms). */
+    uint64_t lost = sess.car_last_rx_ms + 240000;
+    for (int i = 0; i < 3000 && sess.conn_state == ARQ_CONN_CONNECTED; i++)
+    {
+        mock_set_uptime_ms(lost);
+        ev = make_event(ARQ_EV_TIMER_CAROUSEL);
+        arq_fsm_dispatch(&sess, &ev);
+        if (sess.conn_state == ARQ_CONN_CONNECTED) lost += 100;
+    }
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_DISCONNECTING, sess.conn_state);
+    TEST_ASSERT_EQUAL_UINT(1, fake_cut_tx_fake.call_count);
+    TEST_ASSERT_EQUAL_STRING("link lost", fake_cut_tx_fake.arg0_val);
+
+    uint64_t cut = lost + 140;                 /* PTT off 143 ms after the watchdog, on air */
+    mock_set_uptime_ms(cut);
+    ev = make_event(ARQ_EV_TX_COMPLETE);
+    arq_fsm_dispatch(&sess, &ev);
+    uint64_t due = car_answer_due_ms(sess.car, cut);
+    TEST_ASSERT_TRUE_MESSAGE(due >= cut + 16900, "the slot holds the answer VE4KLM keyed");
+
+    unsigned sent = fake_send_tx_frame_fake.call_count;
+    uint64_t t = cut;
+    for (int i = 0; i < 6000 && !arq_td_sent(&sess); i++)
+    {
+        t += 10;
+        mock_set_uptime_ms(t);
+        if (t >= sess.deadline_ms)
+        {
+            ev = make_event(sess.deadline_event);
+            arq_fsm_dispatch(&sess, &ev);
+        }
+    }
+    TEST_ASSERT_TRUE_MESSAGE(arq_td_sent(&sess), "the DISCONNECT goes");
+    TEST_ASSERT_GREATER_THAN(sent, fake_send_tx_frame_fake.call_count);
+    TEST_ASSERT_TRUE_MESSAGE(t >= cut + 16900, "not over the answer to the cut keydown");
+    TEST_ASSERT_TRUE_MESSAGE(t <= due, "not held past its slot");
+}
+
 /* The path can be one way: the watchdog's end sends one DISCONNECT, after the
  * cut keydown, and only then tells the host. */
 void test_watchdog_sends_one_disconnect_then_tells_the_host(void)
@@ -4104,6 +4166,7 @@ int main(void)
     RUN_TEST(test_watchdog_waits_for_an_answer_on_the_air);
     RUN_TEST(test_watchdog_does_not_wait_for_a_keydown_after_the_mark);
     RUN_TEST(test_watchdog_cuts_the_keydown_on_the_air);
+    RUN_TEST(test_watchdog_disconnect_waits_out_the_answer_to_the_cut_keydown);
     RUN_TEST(test_watchdog_sends_one_disconnect_then_tells_the_host);
     RUN_TEST(test_watchdog_disconnect_mfsk_only);
     RUN_TEST(test_callee_watchdog_sends_one_disconnect_out_of_turn);
