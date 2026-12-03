@@ -7,11 +7,12 @@
 #   CERTUM_OTP_URI   the otpauth:// URI (TOTP seed)  <-- treat as a password
 # Nothing secret is committed; the job reads both from the encrypted secrets.
 #
-# The job runs inside reactiveui's prebuilt image, which already contains
+# The job runs inside our prebuilt signer image (.github/docker/certum-signer,
+# built by .github/workflows/signer-image.yml), which already contains
 # SimplySign Desktop + jsign + Xvfb/fluxbox/xdotool + OpenSC — the same stack
-# code-signing/sign.sh expects, so no per-run install is needed.  (That image is
-# the maintained upstream of this whole approach:
-# https://github.com/reactiveui/actions-common/tree/main/.github/actions/certum-sign)
+# code-signing/sign.sh expects, so no per-run install is needed.  It was
+# vendored from reactiveui/actions-common, which no longer publishes its
+# ghcr.io/reactiveui/certum-signer image.
 
 name: sign-windows
 
@@ -26,7 +27,7 @@ jobs:
   sign:
     runs-on: ubuntu-latest
     container:
-      image: ghcr.io/reactiveui/certum-signer:latest
+      image: ghcr.io/rhizomatica/mercury/certum-signer:simplysign-2.9.14
     steps:
       - uses: actions/checkout@v4
 

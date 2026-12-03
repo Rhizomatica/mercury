@@ -153,9 +153,19 @@ account or the clock; if they are not, it is the GUI layout.
 
 A ready-to-adapt GitHub Actions workflow is in
 `code-signing/.github-workflow-example/sign-windows.yml`. It runs inside
-reactiveui's prebuilt `ghcr.io/reactiveui/certum-signer` image (SimplySign +
-jsign + X11 already installed) and reads `CERTUM_EMAIL` / `CERTUM_OTP_URI` from
-GitHub Actions secrets. Move it to `.github/workflows/` and add the two secrets.
+our prebuilt `ghcr.io/rhizomatica/mercury/certum-signer` image (SimplySign
+2.9.14 + jsign + X11 already installed) and reads `CERTUM_EMAIL` /
+`CERTUM_OTP_URI` from GitHub Actions secrets. Move it to `.github/workflows/`
+and add the two secrets.
+
+The image is built from `.github/docker/certum-signer/Dockerfile` by
+`.github/workflows/signer-image.yml`. It was vendored from reactiveui's
+`actions-common` after reactiveui deleted `ghcr.io/reactiveui/certum-signer`,
+the image the release used to pull. That deletion is what broke the 1.9.27
+release's sign job ("manifest unknown"). SimplySign stays at 2.9.14 because
+`code-signing/sign-lib.sh` fills a login form whose layout changed in 2.9.15.
+`release.yml` and `certum-login-test.yml` pin the image by digest. After a
+rebuild, copy the digest from the signer-image run summary into both files.
 
 ## What can be signed, and where
 

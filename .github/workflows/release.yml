@@ -178,9 +178,13 @@ jobs:
       # Desktop by clicking at positions calibrated for 2.9.14; the image's
       # :latest moved to 2.9.15 on 2026-10-08, whose login form sits lower, and
       # every login then failed with an empty form (the 1.9.18 release run).
-      # This digest is the image that signed 1.9.17: SimplySign 2.9.14,
-      # jsign 7.5.  Move it only together with a recalibration of the clicks.
-      image: ghcr.io/reactiveui/certum-signer@sha256:5b2b171610dd0fbc381e31368d1a801b11d654b74c850ab2b133e8b86334e15c
+      # SimplySign 2.9.14, jsign 7.5.  Move it only together with a
+      # recalibration of the clicks.
+      # Our own build (.github/docker/certum-signer, signer-image.yml run
+      # 47118229252, tag simplysign-2.9.14):
+      # reactiveui deleted ghcr.io/reactiveui/certum-signer, and the digest we
+      # pinned there stopped resolving ("manifest unknown", 1.9.27 run).
+      image: ghcr.io/rhizomatica/mercury/certum-signer@sha256:3b77341e902675136ff9553520e4e246474377ed233249074b67af6af566e475
     timeout-minutes: 15
     steps:
       # Full checkout, not sparse: building the installer needs installer.iss,
