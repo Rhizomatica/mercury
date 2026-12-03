@@ -266,11 +266,23 @@ func TestMercuryARQTransfer(t *testing.T) {
 			transport = []string{"-x", "sock", "-i", rxPath}
 		}
 		args := append([]string{"-L", timing}, transport...)
+		// MERCURY_TEST_INI_BODY: a config to run with, instead of the
+		// deliberately-missing one -- the bench hook for ini-gated features
+		// (audio:rx_early_stop, [compression], the notch) measured end to
+		// end.  Bench-only.
+		iniPath := filepath.Join(t.TempDir(), "missing-mercury.ini")
+		if body := os.Getenv("MERCURY_TEST_INI_BODY"); body != "" {
+			p := filepath.Join(t.TempDir(), name+".mercury.ini")
+			if err := os.WriteFile(p, []byte(body), 0600); err != nil {
+				t.Fatalf("write %s: %v", p, err)
+			}
+			iniPath = p
+		}
 		args = append(args,
 			"-p", fmt.Sprint(port),
 			"-b", fmt.Sprint(bcastPort),
 			"-m", "1",
-			"-C", filepath.Join(t.TempDir(), "missing-mercury.ini"),
+			"-C", iniPath,
 		)
 		// MERCURY_TEST_VERBOSE=1: -v on both stations, for diagnosis (it
 		// perturbs timing, see -L above).
