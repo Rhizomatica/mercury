@@ -3,10 +3,11 @@
  *
  * Every OFDM row's frame_duration_s is its burst as the modem sends it --
  * preamble, frame and postamble, from the modem's own sample counts -- plus
- * the margin the table keeps (0.41-0.47 s), and its payload column is the
- * modem's.  The 64-QAM rows once carried the frame alone (1.60 / 1.28 s):
- * level_rate rated rung 7 ~1.62x rung 6 instead of ~1.40x, and its round
- * timers had 0.3 s less slack.
+ * the slack the table keeps (400-460 ms on the slow rows; 200 ms on the
+ * fast rungs, QAM16C2, DATAC17W and QAM16C2W, since #714's scheduling
+ * move), and its payload column is the modem's.  The 64-QAM rows once
+ * carried the frame alone (1.60 / 1.28 s): level_rate rated rung 7 ~1.62x
+ * rung 6 instead of ~1.40x, and its round timers had 0.3 s less slack.
  *
  * And every mode in the table can be a listen or beacon mode, so its frame
  * must fit the broadcast path: QAM64C2's 1192 bytes once did not
@@ -48,7 +49,13 @@ void test_ofdm_rows_match_the_modem(void)
         char msg[96];
         snprintf(msg, sizeof(msg), "mode %d: table %.2f s, burst %.3f s", m,
                  arq_mode_table[i].frame_duration_s, burst);
-        TEST_ASSERT_TRUE_MESSAGE(margin >= 0.35 && margin <= 0.55, msg);
+        /* Two bands, the table's own: 200 ms of scheduling slack on the
+         * fast rungs (#714), 400-460 ms on the rest.  A row that moves out
+         * of its band argues here first. */
+        int fast = m == FREEDV_MODE_QAM16C2 || m == FREEDV_MODE_DATAC17W ||
+                   m == FREEDV_MODE_QAM16C2W;
+        double slack_lo = fast ? 0.15 : 0.35;
+        TEST_ASSERT_TRUE_MESSAGE(margin >= slack_lo && margin <= 0.55, msg);
         TEST_ASSERT_EQUAL_MESSAGE(freedv_get_bits_per_modem_frame(f) / 8 - 2,
                                   arq_mode_table[i].payload_bytes, msg);
         freedv_close(f);
