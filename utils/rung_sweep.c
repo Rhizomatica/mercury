@@ -47,7 +47,8 @@
  * the mode's own (freedv_set_tx_clip_config, the mode's amp_scale; gain2
  * defaults to 1.0).  RS_VERBOSE=<n> sets the receiver's freedv verbosity:
  * at 1 every decoded packet prints a line on stderr with its LDPC
- * iterations ("iter:"), ahead of the point's row.
+ * iterations ("iter:"), ahead of the point's row.  RS_ESNO=<dB> sets the
+ * receiver's LLR scale (the mode's EsNodB) instead of the mode's own.
  *
  * Copyright (C) 2026 Rhizomatica
  * SPDX-License-Identifier: GPL-3.0-or-later
@@ -245,6 +246,10 @@ int main(int argc, char **argv) {
     printf("drive %.2f, gain2 %.2f (RS_DRIVE)\n", (double)g1, (double)g2);
   }
   if (getenv("RS_VERBOSE")) freedv_set_verbose(rx, atoi(getenv("RS_VERBOSE")));
+  if (getenv("RS_ESNO")) {
+    rx->ofdm->EsNodB = (float)atof(getenv("RS_ESNO"));
+    printf("LLR scale EsNodB %.1f (RS_ESNO)\n", (double)rx->ofdm->EsNodB);
+  }
 
   int nbytes = freedv_get_bits_per_modem_frame(tx) / 8;
   int nburst = freedv_get_n_tx_preamble_modem_samples(tx) + freedv_get_n_tx_modem_samples(tx) +

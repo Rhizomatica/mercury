@@ -271,6 +271,64 @@ goodput crossover with the rung below: DATAC17 5.5, QAM16C2 11.5, DATAC17W
 (DATAC17 +7, QAM16C2 +13) were set on readings about 2 dB high.  The
 carousel uses them for its start rung and its SNR gate.
 
+## QAM64C2 and QAM64C2W: experimental, not on the ladder
+
+Two 64-QAM configs in `modem/freedv/ofdm_mode.c`, for a possible rung above
+QAM16C2/W.  **They are not on any ladder and have no FreeDV mode ID**: no
+session, mode table, SNR map, `mercury -l` index or monitor list knows them,
+and they open only through codec2's custom slot (`utils/rung_sweep qam64c2`,
+`utils/qam16_papr_sweep qam64c2`, or `x64:` candidates in rung_sweep).
+
+- QAM16C2's and QAM16C2W's geometries (36 and 44 carriers, 16 ms symbols, a
+  4 ms guard, a pilot every 8 symbols, the 168-bit unique word) with square
+  Gray-labelled 64-QAM, the generic soft demapper, and the DVB-S2 short
+  rate-2/3 code (`H_16200_10800`) shortened to the packet.
+- QAM64C2: np 10, 1192-byte payloads, 1.60 s a frame in a keydown (5970
+  bit/s in-burst, 1.6x QAM16C2), 1.92 s alone.  QAM64C2W: np 8, 1150 bytes,
+  1.28 s (7200 bit/s, 1.6x QAM16C2W), 1.60 s alone.
+- Clip drive 1.3 with no make-up gain (the 16-QAM rungs use 1.8-2.0), LLR
+  scale `EsNodB` 18, the 16-QAM modes' 50-iteration decoder cap.  The
+  decision-directed S/N estimate reads them raw (no map).
+
+First measurements (`utils/rung_sweep`, seed 7, 40 single-frame bursts a
+1 dB point, so each threshold is +-0.5 dB).  Carrier S/N is the equal-peak
+axis; burst S/N in brackets:
+
+| 90 % delivered at | drive | PAPR | white noise | CCIR Good |
+|---|---|---|---|---|
+| QAM16C2 | 2.0 | 6.5 dB | +14 (10.5) | +21 (16.4) |
+| QAM64C2 | 1.3 | 9.1 dB | +21 (14.9) | +29 (21.8) |
+| QAM64C2 | 1.2 | 9.7 dB | +21 (14.3) | +29 (21.2) |
+| QAM64C2 | 1.0 | 11.2 dB | +23 (14.8) | +30 (20.7) |
+| QAM16C2W | 1.8 | 6.5 dB | +15 (11.6) | +22 (17.2) |
+| QAM64C2W | 1.3 | 8.4 dB | +22 (16.6) | +30 (23.4) |
+| QAM64C2W | 1.2 | 8.9 dB | +22 (16.1) | +30 (22.8) |
+| QAM64C2W | 1.0 | 10.4 dB | +23 (15.6) | +31 (22.3) |
+
+At equal peak 64-QAM needs about 7 dB more than 16-QAM on white noise and
+8 dB more on CCIR Good, for 1.5x the goodput of a single-frame burst.
+White noise shows no error floor: every burst is delivered from 1 dB above
+the 90 % point up to +32 dB.  On CCIR
+Good QAM64C2 delivers every burst from +32 dB; QAM64C2W keeps losing about
+1 in 40 up to +37.  Lighter drives lower the burst S/N needed but raise the
+PAPR by more, so 1.2-1.3 is best on the radio axis.  The channel estimate
+is the shipped 2-pilot one.
+
+The LLR scale of 18 dB is too confident.  On QAM64C2W on white noise
+(`RS_ESNO`, drive 1.3) a scale of 12 dB brings the 90 % point from +22 to
++21 dB, and the frames that run to the cap at each one's 90 % point from
+39 of 40 to 4 (+24 dB: from 30 to 2).
+The scale is the first thing to sweep before the drive is fixed.
+
+Decoding: at the 90 % point most frames run to the 50-iteration cap and
+still deliver, as on the 16-QAM rungs.  From about 3 dB above it the median
+is 8 iterations or fewer.  An iteration costs 0.70x a QAM16C2 iteration
+(2.2 against 3.1 ms on a PC).  A capped frame is about 0.28 s on a Pi 4
+(scaled from QAM16C2's measured 0.8 s for 100), 17.5 % of a core receiving
+QAM64C2 back to back and 21 % on QAM64C2W, against 15.6 % and 19 %.  Making
+either a rung needs the owner's OK for that CPU, its own SNR map and
+threshold, and a protocol break.
+
 ## Why DATAC15/16: behavior below the DATAC4/13 floor
 
 The new modes trade peak delivery rate for graceful degradation.  Their
