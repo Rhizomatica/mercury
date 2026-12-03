@@ -91,6 +91,14 @@ station decodes a 1.9.27 broadcast, and the other way round.
   decode that is going nowhere. It saves CPU on a slow machine when frames
   fail; it doesn't make the receiver better. On the bench it lost no DATAC1
   frame.
+- **`[audio] rx_notch`** (#703, default off; `MERCURY_NOTCH=1` also turns
+  it on). It removes up to four steady carriers (a birdie, a heterodyne,
+  someone's tuning carrier) from the received audio before the decoders.
+  The busy detector and the waterfall still see them, since a carrier is
+  someone on the channel. In the simulator, a carrier as strong as the
+  signal cost every frame without it, and at most 4 frames in 40 with it.
+  A new carrier takes about a second to be caught. Off, it costs nothing.
+  It hasn't been tried on the air yet.
 
 ## Fixes
 
@@ -146,10 +154,10 @@ disconnect reason and the byte counts in each journal:
 | Field, 6985 kHz, 2 kB both ways, 3 rounds | 773 s | 493 s (0.64) | 12/12 |
 | Bench, 2 kB and 8 kB both ways, 3 rounds | 1548 s | 1210 s (0.78) | 24/24 |
 
-The build measured was trunk plus #670 (be3dd6b0). The release adds #702,
-which is off by default, and #410. On the bench, trunk with and without #410
-(encryption off) tied: 1162 s against 1170 s, 12 transfers each, all
-intact.
+The build measured was trunk plus #670 (be3dd6b0). The release adds #702
+and #703, which are off by default, and #410. On the bench, trunk with and
+without #410 (encryption off) tied: 1162 s against 1170 s, 12 transfers
+each, all intact.
 
 CPU on a Raspberry Pi 4, with the daemon listening and uucpd attached: 1.9.26
 used 30.4 % of a core, trunk before #410 28.4 %, and with #410 28.6 %
@@ -163,6 +171,8 @@ saves more than that over DATAC4.
   BW500 ladder up to QAM16N2 (#680).
 - docs/MFSK-PORT.md: the pattern connect confirm is gone (#678).
 - docs/TNC.md: `ENCRYPT`, the encryption status lines and keys (#410).
+- docs/RX-NOTCH-FINDINGS.md: how the carrier notch works and what it was
+  measured against (#703).
 - docs/CAROUSEL-SPEC.md §23: the minor 3 connect, PSK3, PSKC and every fix
   above, each with its risks.
 - README: the Mac App Store (#675).
