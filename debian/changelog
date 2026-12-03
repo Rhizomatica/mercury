@@ -1,3 +1,41 @@
+mercury (1.9.27-1) unstable; urgency=medium
+
+  * Release 1.9.27.
+  * README: the Mac App Store, and the Sailfish build at 1.9.26.
+  * tcp: turn a web page away by how its connection starts.
+  * macOS: logs go to ~/Library/Logs/Mercury; Soundcards re-lists devices (#556).
+  * modem/psk: a three-carrier differential QPSK rung (PSK3), rung 2 of BW2300 and BW2750.
+  * freedv: QAM16C2W's own clip drive, its SNR map, and a 50-iteration LDPC cap for 16-QAM.
+  * A data frame's spare room looks random; SNR maps refitted on random frames.
+  * macOS: settings go to ~/Library/Application Support/mercury; #681 doc follow-ups.
+  * docs: MFSK-PORT, the pattern connect confirm is gone since 6d8d2ccb.
+  * docs: JNOS, BW500 tops at QAM16N2 since 1.9.25.
+  * mfsk: no carrier sensed on a lost frame's tail.
+  * arq: a peer that missed our DISCONNECT is answered when it polls.
+  * carousel: the caller's lost-peer watchdog waits for the callee at the floor (#623).
+  * carousel: the callee's lost-peer watchdog waits for the caller's floor poll (#623 follow-up).
+  * carousel: the caller's watchdog waits for its silence past 240 s too (stacked on #697).
+  * carousel, modem: a short control frame (PSKC) to a peer that hears me well.
+  * arq: an ACCEPT from a minor that does not connect ends the call.
+  * arq: a CALL waits while its callee takes another caller.
+  * docs: a station calling scanning gateways sets call_mfsk500 = false.
+  * arq: name the protocol minors when a CALL of an older one is refused.
+  * fyne-ui: info flags read the config path without creating anything.
+  * docs: JNOS connection timeout for the wide/narrow MFSK fallback.
+  * mfsk: the burst behind another decodes as it does alone (#691).
+  * arq: a quiet peer's DISCONNECT still waits out its answer slot.
+  * carousel: continuation slots kept after a round, and reopened when S is heard continuing.
+  * freedv: optional early termination of LDPC decodes that are going nowhere.
+  * crypto: optional encryption of sessions and broadcast files, on 2.0.
+  * docs: 1.9.27 release notes, README compatibility and the docs index.
+  * tests: pace the idle queue fill in TestIdleDataClientOversizeWriteDroppedOnClose (flaky 1 in 3).
+  * modem: optional automatic notch for steady carriers in the received audio.
+  * docs: the 1.9.27 release notes list the carrier notch (#703).
+  * carousel: no probe near a threshold for a short message.
+  * docs: the 1.9.27 release notes list #667.
+
+ -- Rafael Diniz <rafael@riseup.net>  Thu, 03 Dec 2026 13:23:34 +0000
+
 mercury (1.9.26-1) unstable; urgency=medium
 
   * Release 1.9.26.
