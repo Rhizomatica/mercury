@@ -277,8 +277,18 @@ func TestMercuryARQTransfer(t *testing.T) {
 			transport = []string{"-x", "sock", "-i", rxPath}
 		}
 		args := append([]string{"-L", timing}, transport...)
+		// The station's ini, in layers: B's diversity ini (if any), then
+		// MERCURY_TEST_INI_BODY, then MERCURY_TEST_RUNG7's [arq] rung7.  A
+		// later layer's key wins over an earlier one's (iniparser keeps the
+		// last value of a repeated key).  With none of them, the station runs
+		// with a deliberately-missing ini.
+		//
+		// MERCURY_TEST_INI_BODY: a config to run with -- the bench hook for
+		// ini-gated features (audio:rx_early_stop, the notch) measured end
+		// to end.  Bench-only.
+		//
 		// MERCURY_TEST_RUNG7=1: both stations ask for rung 7 (64-QAM,
-		// [arq] rung7, off by default), on top of B's diversity ini if any.
+		// [arq] rung7, off by default).
 		ini := filepath.Join(t.TempDir(), "missing-mercury.ini")
 		var body []byte
 		if name == "B" && divIni != "" {
@@ -289,9 +299,23 @@ func TestMercuryARQTransfer(t *testing.T) {
 			}
 			body = b
 		}
+		layered := false
+		if bench := os.Getenv("MERCURY_TEST_INI_BODY"); bench != "" {
+			if len(body) > 0 && body[len(body)-1] != '\n' {
+				body = append(body, '\n')
+			}
+			body = append(body, []byte(bench+"\n")...)
+			layered = true
+		}
 		if os.Getenv("MERCURY_TEST_RUNG7") != "" {
+			if len(body) > 0 && body[len(body)-1] != '\n' {
+				body = append(body, '\n')
+			}
 			body = append(body, []byte("[arq]\nrung7 = true\n")...)
-			ini = filepath.Join(t.TempDir(), "mercury-"+name+"-rung7.ini")
+			layered = true
+		}
+		if layered {
+			ini = filepath.Join(t.TempDir(), "mercury-"+name+".ini")
 			if err := os.WriteFile(ini, body, 0600); err != nil {
 				t.Fatalf("write %s: %v", ini, err)
 			}
