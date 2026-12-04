@@ -2509,24 +2509,13 @@ void arq_update_link_metrics(int sync, float snr, int rx_status, bool frame_deco
      * transmitting.  Record when we last saw that so the FSM can avoid keying
      * on top of it (see ARQ_CHANNEL_SYNC_HOLD_MS).  This argument used to be
      * discarded, which is why nothing in the FSM could tell a busy channel
-     * from an idle one.
-     * The 1->0 edge is recorded too: the burst the decoder held is over (or
-     * the decoder gave up on it).  The 0 reports between bursts say nothing
-     * on their own -- a channel quiet for one report is not a channel clear
-     * of a round, and at the floor a round can run unsensed after the lock
-     * it follows was lost (#662). */
-    pthread_mutex_lock(&g_sess_lock);
+     * from an idle one. */
     if (sync)
     {
+        pthread_mutex_lock(&g_sess_lock);
         g_sess.last_rx_sync_ms = time_now_ms();
-        g_sess.rx_in_sync = true;
+        pthread_mutex_unlock(&g_sess_lock);
     }
-    else if (g_sess.rx_in_sync)
-    {
-        g_sess.rx_in_sync = false;
-        g_sess.last_rx_unsync_ms = time_now_ms();
-    }
-    pthread_mutex_unlock(&g_sess_lock);
     if (frame_decoded && snr > -100.0f && snr < 100.0f)
     {
         pthread_mutex_lock(&g_sess_lock);

@@ -1524,29 +1524,18 @@ static uint64_t channel_clear_at(const arq_session_t *sess)
  * 22 of 40 never keyed). */
 static bool channel_provably_clear(const arq_session_t *sess, uint64_t now)
 {
-    uint64_t guard = (uint64_t)ARQ_CHANNEL_GUARD_MS;
-
-    /* Nothing invited, nothing heard: the old sense of clear. */
-    if (!sess->last_tx_end_ms)
-        return now >= channel_clear_at(sess);
-
-    if (sess->car_session && sess->last_tx_end_ms &&
-        now < car_answer_due_ms(sess->car, sess->last_tx_end_ms))
+    /* The blind bound: one whole keydown of the peer's past my own, and
+     * nothing sensed or scheduled in between -- the peer's reply guard past
+     * its last sync, the round my keydown invited, the reply window.
+     * (#700 review: without the guard the out-of-turn DISCONNECT keyed
+     * 500 ms past the caller's last sync, 5 of 40 -- a single unretried
+     * frame into a radio's PTT tail and relay switch.) */
+    if (now < channel_clear_at(sess))
         return false;
-
-    uint32_t unsensed = sess->car_session ? car_unsensed_round_ms(sess->car) : 0;
-    if (unsensed && sess->last_tx_end_ms)
-    {
-        uint64_t window = (uint64_t)(ARQ_ISS_POST_ACK_GUARD_MS > ARQ_CHANNEL_GUARD_MS
-                                        ? ARQ_ISS_POST_ACK_GUARD_MS : ARQ_CHANNEL_GUARD_MS) +
-                          ARQ_REPLY_WINDOW_MARGIN_MS;
-        if (now < sess->last_tx_end_ms + window + unsensed)
-            return false;
-    }
-
-    /* The blind bound: one whole keydown of the peer's past my own. */
-    return sess->last_tx_end_ms &&
-           now >= sess->last_tx_end_ms + car_peer_keydown_max_ms(sess->car) + guard;
+    if (!sess->last_tx_end_ms)
+        return true;
+    return now >= sess->last_tx_end_ms + car_peer_keydown_max_ms(sess->car) +
+                  ARQ_CHANNEL_GUARD_MS;
 }
 
 static bool abort_teardown(arq_session_t *sess, uint64_t now)

@@ -63,6 +63,10 @@ struct sim {
     sim_pending_t    pending[SIM_PENDING_MAX];
     int              pending_count;
 
+    /* The ABORT give-up test's busy channel: a carrier endpoint idx senses
+     * from forced_from[idx] on, that no keydown can overwrite (0: off). */
+    uint64_t         forced_from[2];
+
     float            rx_snr_db;  /* SNR stamped on delivered frames */
     float            rx_snr_dir_db[2];  /* ...per direction (sim_set_snr_asym), NAN: rx_snr_db */
 
@@ -324,10 +328,7 @@ static void drain_all_outframes(sim_t *s, uint64_t now_ms)
 
 /* Before an endpoint handles anything: if the peer's frame has been on the
  * air for at least acq_ms (and we are not keyed ourselves, which deafens a
- * half-duplex station), a decoder holds sync on it now -- and when a held
- * sync ends, the 1->0 edge is stamped, as arq_update_link_metrics does for
- * the modem's reports (#662: the unsync is what says the round I heard
- * ended, against a lock gone stale). */
+ * half-duplex station), a decoder holds sync on it now. */
 static void sense(sim_t *s, sim_endpoint_t *ep, uint64_t now_ms)
 {
     if (!s->carrier_sense)
@@ -335,17 +336,14 @@ static void sense(sim_t *s, sim_endpoint_t *ep, uint64_t now_ms)
     int me = (ep == s->a) ? 0 : 1, peer = me ^ 1;
     bool keyed = s->tx_start_ms[me] <= now_ms && now_ms < s->tx_end_ms[me];
     arq_session_t *ss = sim_endpoint_session(ep);
-    bool on = !keyed && s->tx_sense_from[peer] != UINT64_MAX &&
-              s->tx_sense_from[peer] + s->acq_ms <= now_ms && now_ms < s->tx_end_ms[peer];
+    /* A carrier the ABORT give-up test forces on, in its own field: a
+     * keydown of the caller's overwrites tx_sense_from/tx_end_ms, and the
+     * forced busy channel must survive that (#700 review). */
+    bool forced = s->forced_from[me] && now_ms >= s->forced_from[me];
+    bool on = forced || (!keyed && s->tx_sense_from[peer] != UINT64_MAX &&
+              s->tx_sense_from[peer] + s->acq_ms <= now_ms && now_ms < s->tx_end_ms[peer]);
     if (on)
         ss->last_rx_sync_ms = now_ms;
-    if (ss->rx_in_sync && !on)
-    {
-        ss->rx_in_sync = false;
-        ss->last_rx_unsync_ms = now_ms;
-    }
-    else if (on)
-        ss->rx_in_sync = true;
 }
 
 /* Fire one pending event. */
@@ -510,8 +508,7 @@ void sim_set_snr(sim_t *s, double snr_db)
  * the "busy channel" arm of the ABORT give-up test. */
 void sim_force_carrier(sim_t *s, int idx, uint64_t from_ms)
 {
-    s->tx_sense_from[idx] = from_ms;
-    s->tx_end_ms[idx]     = UINT64_MAX;
+    s->forced_from[idx] = from_ms;
 }
 
 void sim_set_snr_asym(sim_t *s, double snr_dir0_db, double snr_dir1_db)
