@@ -243,7 +243,8 @@ bool cfg_read(mercury_config *cfg, const char *ini_path);
 const char *cfg_removed_key_name(int k);
 
 /* Write |cfg| to an INI file at |ini_path|.
- * Returns true on success, false if the file cannot be written. */
+ * Returns true on success, false if the file cannot be opened or a write or
+ * the final flush fails (a full disk).  On false the file may be truncated. */
 bool cfg_write(const mercury_config *cfg, const char *ini_path);
 
 /* Populate |cfg| with compile/runtime defaults. Call before cfg_read(). */

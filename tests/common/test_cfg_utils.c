@@ -493,7 +493,7 @@ void test_callsign_defaults_empty_and_roundtrips(void)
     TEST_ASSERT_EQUAL_STRING("PU2UIT-3", r.callsign);
 }
 
-/* The TNC ports (issue #722): VARA's by default, and what the GUI saves is
+/* The TNC ports (issue #722): 8300/8100 by default, and what the GUI saves is
  * what the next start reads. */
 void test_tcp_ports_default_and_roundtrip(void)
 {
@@ -528,6 +528,26 @@ void test_config_without_tcp_ports_keeps_the_defaults(void)
     TEST_ASSERT_TRUE(cfg_read(&r, TMP));
     TEST_ASSERT_EQUAL_INT(8300, r.arq_tcp_base_port);
     TEST_ASSERT_EQUAL_INT(8100, r.broadcast_tcp_port);
+}
+
+/* A write that fails after the open (a full disk) is a failure, not
+ * "saved": /dev/full opens for writing and fails every write. */
+void test_cfg_write_reports_a_failed_write(void)
+{
+    if (access("/dev/full", W_OK) != 0)
+        TEST_IGNORE_MESSAGE("no /dev/full on this system");
+    mercury_config w;
+    cfg_set_defaults(&w);
+    TEST_ASSERT_FALSE_MESSAGE(cfg_write(&w, "/dev/full"),
+        "cfg_write reported success on a full disk");
+}
+
+/* A file that cannot be opened is a failure too. */
+void test_cfg_write_reports_an_unopenable_path(void)
+{
+    mercury_config w;
+    cfg_set_defaults(&w);
+    TEST_ASSERT_FALSE(cfg_write(&w, "/nonexistent-mercury-dir/mercury.ini"));
 }
 
 /* An over-long callsign is truncated to the ARQ slot (15 chars + NUL). */
@@ -640,6 +660,8 @@ int main(void)
     RUN_TEST(test_log_max_mb_roundtrips);
     RUN_TEST(test_tcp_ports_default_and_roundtrip);
     RUN_TEST(test_config_without_tcp_ports_keeps_the_defaults);
+    RUN_TEST(test_cfg_write_reports_a_failed_write);
+    RUN_TEST(test_cfg_write_reports_an_unopenable_path);
     RUN_TEST(test_defaults_match_constants);
     RUN_TEST(test_tls_cert_paths_default_to_the_system_locations);
     RUN_TEST(test_tls_settings_roundtrip);

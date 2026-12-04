@@ -730,6 +730,13 @@ bool cfg_write(const mercury_config *cfg, const char *ini_path)
     fprintf(f, "peers_dir = %s\n", cfg->crypto_peers_dir);
     fprintf(f, "broadcast_key_file = %s\n", cfg->crypto_broadcast_key_file);
 
-    fclose(f);
+    /* fopen succeeding is not the file being written: a full disk fails the
+     * buffered writes, seen by ferror or by the flush in fclose.  Callers
+     * tell the operator "saved" on true, so report it. */
+    bool write_failed = ferror(f) != 0;
+    if (fclose(f) != 0 || write_failed) {
+        fprintf(stderr, "cfg_write: write to %s failed\n", ini_path);
+        return false;
+    }
     return true;
 }

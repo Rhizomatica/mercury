@@ -454,6 +454,19 @@ void test_set_tcp_ports_unwritable_ini_is_an_error(void)
     TEST_ASSERT_EQUAL_INT(DEFAULT_BROADCAST_PORT, r.broadcast_tcp_port);
 }
 
+/* A full disk: the open succeeds and the writes fail.  Still not "saved". */
+void test_set_tcp_ports_full_disk_is_an_error(void)
+{
+    if (access("/dev/full", W_OK) != 0)
+        TEST_IGNORE_MESSAGE("no /dev/full on this system");
+    snprintf(g_ctx.cfg_path, sizeof(g_ctx.cfg_path), "/dev/full");
+    TEST_ASSERT_NOT_EQUAL_MESSAGE(0, send_cmd("set_tcp_ports", "8400", "8200",
+                                              "", "", "", "", ""),
+        "a write that failed on a full disk was reported as saved");
+    TEST_ASSERT_EQUAL_INT(DEFAULT_ARQ_PORT, g_ctx.cfg.arq_tcp_base_port);
+    TEST_ASSERT_EQUAL_INT(DEFAULT_BROADCAST_PORT, g_ctx.cfg.broadcast_tcp_port);
+}
+
 /* With no mercury.ini path there is nowhere to save: an error, not "saved". */
 void test_set_tcp_ports_without_ini_path_is_an_error(void)
 {
@@ -541,6 +554,7 @@ int main(void)
     RUN_TEST(test_set_tcp_ports_refuses_the_ui_port);
     RUN_TEST(test_tcp_ports_problem_edges);
     RUN_TEST(test_set_tcp_ports_unwritable_ini_is_an_error);
+    RUN_TEST(test_set_tcp_ports_full_disk_is_an_error);
     RUN_TEST(test_set_tcp_ports_without_ini_path_is_an_error);
     RUN_TEST(test_tcp_port_getters_without_ui_give_the_defaults);
     /* Last: it starts the UI's publisher thread. */
