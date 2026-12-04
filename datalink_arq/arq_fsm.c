@@ -1632,6 +1632,21 @@ static void fsm_listening(arq_session_t *sess, const arq_event_t *ev)
          * seed different CRCs (docs/CAROUSEL-ARQ.md, "Wire formats"). */
         bool same_session = sess->accept_fallback && ev->session_id == sess->session_id &&
                             strcasecmp(ev->remote_call, sess->remote_call) == 0;
+        /* arq:answer_bw500 off: a new session at 500 Hz is not answered, and
+         * the CALL leaves no trace on the session -- an ACCEPT fallback for
+         * another caller goes on as before.  Silence, as for a CALL that
+         * required mode cannot encrypt: the protocol has no refusal.  A
+         * repeat of a session we answered already (the setting changed
+         * since) is answered still: its caller may hold our ACCEPT.  Here,
+         * not in arq.c: a narrow peer's redial still ends the session it
+         * left (fsm_connected, fsm_disconnecting), and reaches this. */
+        if (!same_session && ev->bw_hz == ARQ_BANDWIDTH_NARROW_HZ &&
+            !atomic_load(&arq_answer_bw500))
+        {
+            HLOGI(LOG_COMP, "CALL from %s at 500 Hz: not answered (arq:answer_bw500 is off)",
+                  ev->remote_call);
+            break;
+        }
         snprintf(sess->remote_call, CALLSIGN_MAX_SIZE, "%s", ev->remote_call);
         snprintf(sess->local_call, CALLSIGN_MAX_SIZE, "%s", ev->local_call);
         sess->session_id      = ev->session_id;

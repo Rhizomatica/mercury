@@ -87,6 +87,7 @@ void cfg_set_defaults(mercury_config *cfg)
     cfg->silence_fallback_s          = ARQ_SILENCE_FALLBACK_S_DEFAULT;
     cfg->call_max_s                  = ARQ_CALL_MAX_S_DEFAULT;
     cfg->call_mfsk500                = ARQ_CALL_MFSK500_DEFAULT;
+    cfg->answer_bw500                = ARQ_ANSWER_BW500_DEFAULT;
     cfg->removed_keys                = 0;
     cfg->mfsk_tx_only                = false;
     cfg->max_keydown_s               = 0;
@@ -485,6 +486,9 @@ bool cfg_read(mercury_config *cfg, const char *ini_path)
     cfg->call_mfsk500 = (bool) iniparser_getboolean(ini, CFG_KEY_ARQ_CALL_MFSK500,
                                                     cfg->call_mfsk500 ? 1 : 0);
 
+    cfg->answer_bw500 = (bool) iniparser_getboolean(ini, CFG_KEY_ARQ_ANSWER_BW500,
+                                                    cfg->answer_bw500 ? 1 : 0);
+
     cfg->mfsk_tx_only = (bool) iniparser_getboolean(ini, CFG_KEY_ARQ_MFSK_TX_ONLY,
                                                     cfg->mfsk_tx_only ? 1 : 0);
 
@@ -689,6 +693,7 @@ bool cfg_write(const mercury_config *cfg, const char *ini_path)
     fprintf(f, "silence_fallback_s = %d\n", cfg->silence_fallback_s);
     fprintf(f, "call_max_s = %d\n", cfg->call_max_s);
     fprintf(f, "call_mfsk500 = %s\n", cfg->call_mfsk500 ? "true" : "false");
+    fprintf(f, "answer_bw500 = %s\n", cfg->answer_bw500 ? "true" : "false");
     fprintf(f, "mfsk_tx_only = %s\n", cfg->mfsk_tx_only ? "true" : "false");
     fprintf(f, "max_keydown_s = %d\n", cfg->max_keydown_s);
 

@@ -186,6 +186,33 @@ returns the negotiated token in `ACCEPT`. If either side is `BW500`, the session
 stays at `500` on both ends. If both sides are wide, the session keeps the lower
 wide token (`2300` or `2750`) and `CONNECTED ... BW` reports that negotiated value.
 
+#### Not answering 500 Hz callers
+
+A station can refuse narrowband sessions it is called for, as VARA HF does
+with its 500 Hz connections turned off: set `answer_bw500 = false` in the
+`[arq]` section of `mercury.ini`.  It is meant for wide stations in the US
+ACDS segments, where automatically controlled wideband stations must operate
+and narrowband ones have other places to go.
+
+- A CALL that advertises `500` (a caller at `BW500`) is not answered: no
+  ACCEPT goes on the air, and the host is never told `CONNECTED` (nor the
+  `PENDING` of an answered call; see the scanner hold below).  The log says `CALL from <call> at 500 Hz: not
+  answered (arq:answer_bw500 is off)`.  The protocol has no refusal frame,
+  so silence is the answer, as when encryption is required and the caller
+  cannot encrypt: the caller keeps calling until its call ends (RETRIES,
+  `call_max_s`).
+- The CALL's bandwidth decides, not the mode it arrives on.  A `BW2300` or
+  `BW2750` caller also sends CALLs on the 500 Hz MFSK (`call_mfsk500`); they
+  advertise its own bandwidth and are answered.
+- A scanning host is held while any CALL arrives, before Mercury knows whom
+  it is for (`PENDING`), and released 2 s after a CALL it does not answer
+  (`CANCELPENDING`), as for a CALL to another station.
+- A narrowband peer of a session already up that calls again has left that
+  session: the session still ends at once, and its new CALL is not answered.
+- Only calls to this station are affected.  This station's own CONNECT to a
+  `BW500` station still connects at 500 Hz (the callee answers with the
+  lower bandwidth); keep it from calling narrow by keeping its own `BW` wide.
+
 ---
 
 ### COMPRESSION

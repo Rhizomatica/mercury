@@ -57,6 +57,7 @@ void test_defaults_match_constants(void)
     TEST_ASSERT_FALSE(c.log_utc);   /* local time unless asked */
     TEST_ASSERT_EQUAL_INT(20, c.log_max_mb);
     TEST_ASSERT_TRUE(c.call_mfsk500);   /* 1.9.25's CALLs unless asked */
+    TEST_ASSERT_TRUE(c.answer_bw500);   /* BW500 callers answered unless asked */
 }
 
 /* Set non-default values, write, read back, assert preserved. */
@@ -80,6 +81,7 @@ void test_arq_tunables_roundtrip(void)
     w.rx_notch                    = true;   /* non-default: proves it round-trips */
     w.rx_early_stop               = true;   /* non-default: proves it round-trips */
     w.call_mfsk500                = false;  /* non-default: proves it round-trips */
+    w.answer_bw500                = false;  /* non-default: proves it round-trips */
     snprintf(w.input_device, sizeof(w.input_device), "{0.0.1.00000000}.{c64a8dfa}");
     snprintf(w.input_device_name, sizeof(w.input_device_name), "Microphone (3- USB Audio CODEC )");
     snprintf(w.output_device_name, sizeof(w.output_device_name), "Speakers \"A\" (3- USB Audio CODEC )");
@@ -104,6 +106,7 @@ void test_arq_tunables_roundtrip(void)
     TEST_ASSERT_TRUE(r.rx_notch);
     TEST_ASSERT_TRUE(r.rx_early_stop);
     TEST_ASSERT_FALSE(r.call_mfsk500);
+    TEST_ASSERT_FALSE(r.answer_bw500);
     TEST_ASSERT_EQUAL_STRING("{0.0.1.00000000}.{c64a8dfa}", r.input_device);
     TEST_ASSERT_EQUAL_STRING("Microphone (3- USB Audio CODEC )", r.input_device_name);
     TEST_ASSERT_EQUAL_STRING("Speakers \"A\" (3- USB Audio CODEC )", r.output_device_name);
@@ -380,6 +383,34 @@ void test_cm108_linux_device_path_validation(void)
     TEST_ASSERT_FALSE(mercury_cm108_is_hidraw_path("/tmp/hidraw0"));
 }
 
+/* arq:answer_bw500 as a user writes it: absent keeps the default (on), and
+ * the usual ini spellings of false turn it off. */
+void test_answer_bw500_reads_from_ini(void)
+{
+    const char *offs[] = { "false", "0", "no", "False" };
+    for (size_t i = 0; i < sizeof(offs) / sizeof(offs[0]); i++)
+    {
+        FILE *f = fopen(TMP, "w");
+        TEST_ASSERT_NOT_NULL(f);
+        fprintf(f, "[arq]\nanswer_bw500 = %s\n", offs[i]);
+        fclose(f);
+        mercury_config r;
+        cfg_set_defaults(&r);
+        TEST_ASSERT_TRUE(cfg_read(&r, TMP));
+        TEST_ASSERT_FALSE_MESSAGE(r.answer_bw500, offs[i]);
+        TEST_ASSERT_TRUE(r.call_mfsk500);   /* its neighbour untouched */
+    }
+
+    FILE *f = fopen(TMP, "w");
+    TEST_ASSERT_NOT_NULL(f);
+    fputs("[arq]\ncall_mfsk500 = false\n", f);
+    fclose(f);
+    mercury_config r;
+    cfg_set_defaults(&r);
+    TEST_ASSERT_TRUE(cfg_read(&r, TMP));
+    TEST_ASSERT_TRUE(r.answer_bw500);
+}
+
 void test_arq_tunables_clamp_rejects_garbage(void)
 {
     FILE *f = fopen(TMP, "w");
@@ -611,6 +642,7 @@ int main(void)
     RUN_TEST(test_hl2_settings_roundtrip);
     RUN_TEST(test_arq_tunables_roundtrip);
     RUN_TEST(test_config_without_device_names_reads_as_before);
+    RUN_TEST(test_answer_bw500_reads_from_ini);
     RUN_TEST(test_arq_tunables_clamp_rejects_garbage);
     RUN_TEST(test_removed_arq_keys_are_flagged_not_fatal);
     RUN_TEST(test_legacy_radio_config_maps_to_hamlib_ptt);
