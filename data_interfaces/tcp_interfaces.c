@@ -60,6 +60,7 @@
 #include "radio_io.h"
 #include "modem.h"
 #include "message_store.h"
+#include "mercury_version.h"
 
 static pthread_t tid[7];
 static bool tid_started[7];
@@ -1266,8 +1267,8 @@ static void execute_control_command(char *buffer)
             reply_wrong(received);
             return;
         }
-        /* VARA compatibility: respond with modem identification, in two
-         * lines, for two hosts that want different ones.
+        /* Modem identification, in two lines, for hosts that want different
+         * ones.
          *
          * VarAC needs "VARA version 4.9.0 registered", exactly: it goes
          * first and unchanged.
@@ -1277,18 +1278,21 @@ static void execute_control_command(char *buffer)
          * with "VERSION" or equal to "WRONG"; any other line it ignores.  The
          * VarAC line alone matched neither: Pat's start-up hung with the
          * connection open, and its next attempt was refused as a second host
-         * (#627, #591).  While CWID ON was answered WRONG, that WRONG usually
-         * ended the wait, though not when Pat read it before the wait began
-         * (#627); once CWID was accepted, nothing ended it.  The second line
-         * ends it.
+         * (#627, #591).  The second line ends that wait.
          *
-         * It has VARA's own form, "VERSION VARA HF v<n>" (VarAC logs real
-         * VARA's as "VARA version: VARA HF v4.8.0"): VarAC parses a VERSION
-         * line too, and a shorter "VERSION 4.9.0" made it log "Failed to read
-         * VARA version: Index was outside the bounds of the array" (VarAC
-         * 13.2.7 under Wine). */
+         * The second line names Mercury, not VARA (#721): RFMail tells modems
+         * apart only by this line, since they all speak VARA's protocol, and
+         * read "VERSION VARA HF" as VARA, not Mercury.
+         *
+         * VarAC parses this line too: it takes the fourth word as VARA's
+         * version and refuses anything below 4.8.8 ("VarAC requires VARA
+         * 4.8.8 or higher"), so that word stays "v4.9.0"; a shorter
+         * "VERSION 4.9.0" made it log "Failed to read VARA version: Index was
+         * outside the bounds of the array".  It ignores what follows, which
+         * carries Mercury's own version (VarAC 13.2.7 under Wine). */
         static const char reply[] = "VARA version 4.9.0 registered\r"
-                                    "VERSION VARA HF v4.9.0\r";
+                                    "VERSION MERCURY HF v4.9.0 (Mercury v"
+                                    MERCURY_VERSION ")\r";
         tcp_write(CTL_TCP_PORT, (uint8_t *)reply, sizeof(reply) - 1);
         return;
     }

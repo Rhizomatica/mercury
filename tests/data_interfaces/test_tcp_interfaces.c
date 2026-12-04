@@ -1795,9 +1795,12 @@ void test_cmd_version(void)
     TEST_ASSERT_EQUAL(1, tcp_write_call_count);
     /* VarAC's line first and unchanged; then the one Pat waits for: a line
      * starting with "VERSION" (or WRONG), without which its start-up hangs
-     * (#627, #591). */
+     * (#627, #591).  That second line names Mercury, so a host such as
+     * RFMail can tell it from VARA (#721), and keeps "v4.9.0" as its fourth
+     * word: VarAC reads that as VARA's version and refuses below 4.8.8. */
     TEST_ASSERT_EQUAL_STRING("VARA version 4.9.0 registered\r"
-                             "VERSION VARA HF v4.9.0\r",
+                             "VERSION MERCURY HF v4.9.0 (Mercury v"
+                             MERCURY_VERSION ")\r",
                              (char *)last_tcp_write_buf);
     TEST_ASSERT_EQUAL_INT(0, strncmp((char *)last_tcp_write_buf,
                                      "VARA version 4.9.0 registered\r", 30));

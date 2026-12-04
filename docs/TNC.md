@@ -531,7 +531,7 @@ VERSION\r
 
 ```
 VARA version 4.9.0 registered\r
-VERSION VARA HF v4.9.0\r
+VERSION MERCURY HF v4.9.0 (Mercury v<mercury version>)\r
 ```
 
 This command exists for VARA-compatible clients that check the modem version
@@ -543,9 +543,15 @@ at startup, and two of them want different lines:
   `WRONG`), and ignores any other. Before the second line was added, Pat's
   VARA HF start-up got past the wait only while `CWID ON` was answered
   `WRONG`.
-- The second line has real VARA's form, `VERSION VARA HF v<n>`. VarAC
-  parses it as well, and a shorter `VERSION 4.9.0` made it log "Failed to
-  read VARA version".
+- The second line names Mercury, so a host can tell Mercury from VARA
+  (#721): RFMail checks this line against the modem type the user chose.
+  The version in the parentheses is the running build's own,
+  `MERCURY_VERSION` in `common/mercury_version.h`, which the release
+  workflow sets for each release.
+- VarAC parses the second line too. It reads the fourth word as VARA's
+  version and refuses anything below 4.8.8, so that word stays `v4.9.0`;
+  Mercury's own version follows it, and VarAC ignores it. A shorter
+  `VERSION 4.9.0` made VarAC log "Failed to read VARA version".
 
 ---
 
