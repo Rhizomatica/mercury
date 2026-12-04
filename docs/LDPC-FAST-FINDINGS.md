@@ -35,6 +35,13 @@ decoder.
   rows indexed by the float's exponent and top six mantissa bits, each row
   holding at most one step. In the plain C loop phi0 is more than half of
   the time, so the table is a bigger part of the gain than the lanes.
+- Both stops of the stock loop are followed: the one on the messages and,
+  since `mercuryv2` gained it, the one that leaves when the hard decisions
+  are a codeword (`decisions_are_codeword()`). Every kernel makes that test
+  through one helper (`struct ldpc_cw`): the checks in the stock order, the
+  decision taken as `posterior < 0.0f` as the stock code does, leaving at
+  the first check that fails. The timings below were taken before that stop
+  existed, in either decoder, and have not been taken again.
 - The kernel is the first of AVX-512, AVX2, SSE2, NEON that the build has
   and the CPU runs (`__builtin_cpu_supports`, `getauxval` on 32-bit ARM),
   else the plain C loop. `ldpc_flat_new_variant()` takes a kernel by name:
@@ -119,21 +126,32 @@ under ASan/UBSan and TSan (`test_ldpc_flat` takes about 200 s and 110 s
 there). The integration suite passes with `MERCURY_RX_LDPC_FAST=1` in its
 environment as it does without.
 
+With the second stop in (2026-12-04) these were run again: `make -C tests
+test` (66 suites, 966 tests, 0 failures), both tests on x86-64 with the four
+paths, under ASan/UBSan and under TSan, and `test_ldpc_flat` with the NEON
+kernel under `qemu-aarch64` (user mode). The integration suite was not run
+again.
+
 ## Caveats
 
-- **NEON was run on one machine**, the Pi 3B+ above (aarch64), where an
+- **NEON was timed on one machine**, the Pi 3B+ above (aarch64), where an
   earlier version of the identity test (noise, cliff and clean frames on the
-  OFDM modes' codes, and phi0) passed. The every-code cliff test has not been
-  run on ARM hardware. The macOS arm64 unit-test job builds and runs the NEON
-  kernel. 32-bit ARM gets NEON only if the build passes `-mfpu=neon`, and
-  then checks `getauxval`: not run.
+  OFDM modes' codes, and phi0) passed. The tests as they are now, the
+  every-code cliff test included, passed with the NEON kernel on Apple
+  Silicon in the macOS arm64 unit-test job of this branch (`# kernels here:
+  scalar neon; auto takes neon`); they have not been run on a Cortex-A.
+  32-bit ARM gets NEON only if the build passes `-mfpu=neon`, and then checks
+  `getauxval`: not run.
 - **i386 with x87 floating point is not bit-identical**, and cannot be: with
   `FLT_EVAL_METHOD` 2 the stock decoder's own results depend on which
   intermediates the compiler spills. Measured with `gcc -m32`: every decode
   that converged decided the same bits with the same parity count, one
   converged an iteration apart; every other difference was on pure noise, a
-  frame that fails either way. Under x87 the tests ask exactly that
-  (`tests/modem/fp_exact.h`); they stay bit-exact everywhere else.
+  frame that fails either way. With the codeword stop in, measured again:
+  of 4088 converged comparisons 9 differed in the iteration count, by one
+  (3) or two (6), none in bits or parity count. Under x87 the tests ask
+  exactly that (`tests/modem/fp_exact.h`); they stay bit-exact everywhere
+  else.
 - AVX-512 is taken first wherever it exists; it was measured on one Intel
   VM. Its kernel uses hardware gathers and has not been timed on an AMD CPU
   with AVX-512.
