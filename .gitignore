@@ -84,6 +84,8 @@ utils/mercury_keygen
 utils/acquire_vs_decode
 utils/resampler_bench
 utils/rxcost_bench
+utils/ldpc_speed
+utils/gen_phi0_lut
 
 # Compiler-generated header dependency files (-MMD)
 *.d
