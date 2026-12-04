@@ -88,6 +88,7 @@ void cfg_set_defaults(mercury_config *cfg)
     cfg->rx_notch              = false;
     cfg->rx_blanker            = false;
     cfg->rx_early_stop         = false;
+    cfg->rx_ldpc_fast          = false;
     cfg->retry_stagger_ms            = ARQ_RETRY_STAGGER_MS_DEFAULT;
     cfg->silence_fallback_s          = ARQ_SILENCE_FALLBACK_S_DEFAULT;
     cfg->call_max_s                  = ARQ_CALL_MAX_S_DEFAULT;
@@ -559,6 +560,8 @@ static bool cfg_read_dict(mercury_config *cfg, dictionary *ini, const char *ini_
                                                   cfg->rx_blanker ? 1 : 0);
     cfg->rx_early_stop = (bool) iniparser_getboolean(ini, CFG_KEY_RX_EARLY_STOP,
                                                      cfg->rx_early_stop ? 1 : 0);
+    cfg->rx_ldpc_fast = (bool) iniparser_getboolean(ini, CFG_KEY_RX_LDPC_FAST,
+                                                    cfg->rx_ldpc_fast ? 1 : 0);
 
     cfg->store_enabled = (bool) iniparser_getboolean(ini, CFG_KEY_STORE_ENABLED,
                                                      cfg->store_enabled ? 1 : 0);
@@ -821,6 +824,7 @@ bool cfg_write(const mercury_config *cfg, const char *ini_path)
     fprintf(f, "rx_notch = %s\n", cfg->rx_notch ? "true" : "false");
     fprintf(f, "rx_blanker = %s\n", cfg->rx_blanker ? "true" : "false");
     fprintf(f, "rx_early_stop = %s\n", cfg->rx_early_stop ? "true" : "false");
+    fprintf(f, "rx_ldpc_fast = %s\n", cfg->rx_ldpc_fast ? "true" : "false");
 
     fprintf(f, "\n[tnc]\n");
     fprintf(f, "keepalive_s = %d\n", cfg->tnc_keepalive_s);

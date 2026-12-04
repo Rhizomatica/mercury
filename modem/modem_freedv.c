@@ -38,6 +38,30 @@ static int early_stop_setting(void)
     return e[0] == '1';
 }
 
+/* The flat-array LDPC decoder with its SIMD kernels
+ * (docs/LDPC-FAST-FINDINGS.md): the same decoded bits, iteration counts and
+ * parity counts as the stock decoder (tests/modem/test_ldpc_flat.c compares
+ * every kernel with it on every code), less CPU.  Nothing decoded changes.
+ * OFF unless asked for: audio:rx_ldpc_fast in the ini
+ * (modem_freedv_set_ldpc_fast(), before the instances are opened) or
+ * MERCURY_RX_LDPC_FAST, which wins when set ("1" switches it on, any other
+ * value off).  Both are read here, when an instance is opened, never while
+ * decoding; the decoder itself is built then too. */
+static atomic_int g_ldpc_fast = 0;
+
+void modem_freedv_set_ldpc_fast(int on)
+{
+    atomic_store(&g_ldpc_fast, on ? 1 : 0);
+}
+
+static int ldpc_fast_setting(void)
+{
+    const char *e = getenv("MERCURY_RX_LDPC_FAST");
+    if (!e || !*e)
+        return atomic_load(&g_ldpc_fast);
+    return e[0] == '1';
+}
+
 static void *fdv_open(int mode)
 {
     /* FSK_LDPC needs an advanced open (was open_freedv_mode_locked in modem.c).
@@ -51,7 +75,10 @@ static void *fdv_open(int mode)
     }
     struct freedv *f = freedv_open(mode);
     if (f)
+    {
         freedv_set_ldpc_early_stop(f, early_stop_setting());
+        freedv_set_ldpc_fast(f, ldpc_fast_setting());
+    }
     return f;
 }
 
