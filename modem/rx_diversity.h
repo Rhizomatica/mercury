@@ -1,0 +1,79 @@
+/* Receive diversity: one frame heard by more than one receiver (#532).
+ *
+ * With an extra receiver (a second radio, an SDR on the LAN) every decoder
+ * set hands its CRC-valid frames to the same funnel, process_received_frame.
+ * A frame both receivers decoded would then reach the ARQ layer twice: a
+ * repeated data piece is harmless, a repeated poll is answered twice.  This
+ * module decides, per frame, whether it is the first copy (deliver) or the
+ * other receiver's copy of one already delivered (drop).  That is selection
+ * diversity: whichever receiver decodes a frame first delivers it.
+ *
+ * Branch 0 is the main radio, branches 1..RXDIV_MAX_BRANCHES-1 the extra
+ * receivers.  Frames from the SAME branch are never compared: the main
+ * path's behaviour, repeats included, is exactly what it was.  A frame is a
+ * duplicate only when an earlier, still unmatched frame with the same bytes
+ * and mode came from ANOTHER branch, at the time the other branch's copy is
+ * expected.  The match consumes that earlier frame, so a genuine repeat of
+ * the frame later on is delivered as usual.
+ *
+ * The time compared is the frame's END as each branch saw it (now minus the
+ * decoder's own backlog).  An extra receiver hears it later than the main
+ * radio by its transport delay (SDR buffering, the network): each matched
+ * pair is a measurement of that delay, and the median of the latest ones is
+ * the branch's delay.  Until a branch has one, the configured default stands
+ * with a wider tolerance.  rxdiv_branch_delay_ms() gives it to the caller,
+ * which adds it to the frame's age so the ARQ layer times its answers from
+ * when the frame was really on the air.
+ *
+ * Pure logic with its own lock: no audio, no ARQ.  Pinned by
+ * tests/modem/test_rx_diversity.c.
+ *
+ * Copyright (C) 2026 Rhizomatica
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+#ifndef MERCURY_RX_DIVERSITY_H
+#define MERCURY_RX_DIVERSITY_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#define RXDIV_MAX_BRANCHES   4
+#define RXDIV_HISTORY        32   /* frames remembered across all branches     */
+#define RXDIV_DELAY_SAMPLES  9    /* matched pairs the delay median runs over  */
+
+/* How far a copy may land from where the branch's delay puts it.  Measured:
+ * the two decoders see the frame end at chunk granularity (tens of ms) plus
+ * the transport's jitter.  Unmeasured, the default delay is only a guess. */
+#define RXDIV_TOL_MEASURED_MS   600
+#define RXDIV_TOL_DEFAULT_MS    2000
+
+/* Older than this a frame can no longer match: past every tolerance. */
+#define RXDIV_FORGET_MS         10000
+
+/* Reset everything, and set the delay an extra branch is assumed to have
+ * before any pair has been measured (ms; negative is taken as 0). */
+void rxdiv_reset(uint32_t default_delay_ms);
+
+/* A CRC-valid frame from `branch`, whose end the branch's decoder placed at
+ * end_ms (a monotonic clock: now minus the decode's age).  Returns true when
+ * it is the first copy and must be delivered, false when it is another
+ * branch's copy of a frame already delivered.  Branches out of range are
+ * delivered and not remembered. */
+bool rxdiv_admit(int branch, const uint8_t *bytes, size_t len, int mode, uint64_t end_ms);
+
+/* The delay of `branch` behind the main radio, in ms: measured if any pair
+ * has been, else the default.  0 for branch 0. */
+uint32_t rxdiv_branch_delay_ms(int branch);
+/* Whether that delay is a measurement. */
+bool rxdiv_branch_delay_measured(int branch);
+
+/* Counters, for the log and the tests. */
+typedef struct {
+    uint32_t delivered[RXDIV_MAX_BRANCHES];  /* first copies, per branch       */
+    uint32_t dropped[RXDIV_MAX_BRANCHES];    /* duplicates, per branch         */
+} rxdiv_stats_t;
+void rxdiv_get_stats(rxdiv_stats_t *out);
+
+#endif /* MERCURY_RX_DIVERSITY_H */

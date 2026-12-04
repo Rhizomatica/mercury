@@ -74,7 +74,7 @@ TEST_BINS = test_ring_buffer test_arq_protocol test_arq_timing test_arq_fsm test
             test_radio_io_frequency test_mfsk test_rs_erasure test_carousel test_carousel_sim test_car_explore test_car_poll_size test_car_pattern_late test_car_probe_up \
             test_mfsk_harq test_mfsk_modem test_psk_modem test_ctl_modem test_rx_inflight test_pattern_ack_detection \
             test_message_store test_ui_history test_ws_protocol \
-            test_monitor_frame test_hermes_log test_host test_api_host test_bcast_carousel test_bcast_rx_host
+            test_monitor_frame test_rx_diversity test_hermes_log test_host test_api_host test_bcast_carousel test_bcast_rx_host
 ifneq ($(strip $(CRYPTO_CFLAGS)),)
 TEST_BINS += test_noise_kk test_arq_crypto test_bcast_aead
 endif
@@ -414,6 +414,10 @@ test_crc_seed: modem/test_crc_seed.c $(UNITY_SRC) $(FREEDV_LIB)
 	$(CC) $(CFLAGS) -I../modem/freedv -o $@ modem/test_crc_seed.c $(UNITY_SRC) $(FREEDV_LIB) $(LDFLAGS) -lm
 
 # TX burst pacing (pure header; simulated coarse timer, no sleeping).
+# Receive diversity's duplicate filter (#532): pure logic, no audio or ARQ.
+test_rx_diversity: modem/test_rx_diversity.c $(UNITY_SRC) ../modem/rx_diversity.c ../modem/rx_diversity.h
+	$(CC) $(CFLAGS) -I../modem -o $@ modem/test_rx_diversity.c ../modem/rx_diversity.c $(UNITY_SRC) $(LDFLAGS)
+
 # tx_pacing.h is a PREREQUISITE: the logic under test lives entirely in the
 # header, so without it make will not relink and the mutation check silently
 # re-runs the previous binary.
