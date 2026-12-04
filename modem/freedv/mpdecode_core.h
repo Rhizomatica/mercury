@@ -15,6 +15,8 @@
 
 #include "comp.h"
 
+struct ldpc_flat;
+
 struct LDPC {
   char name[32];
   int max_iter;
@@ -48,7 +50,21 @@ struct LDPC {
    * once by ldpc_codes_setup() so the decode path compares no names.  A
    * struct filled any other way leaves it 0: the rule never runs there. */
   int early_stop_code;
+
+  /* The flat-array decoder of ldpc_flat.c, which gives the same results bit
+   * for bit (docs/LDPC-FAST-FINDINGS.md).  NULL = the stock decoder (the
+   * default; the code table leaves it NULL).  Built by ldpc_flat_attach()
+   * and owned by this instance; a struct LDPC that holds one must not be
+   * copied and then both copies released.  A struct LDPC filled by hand
+   * rather than by ldpc_codes_setup() must set it to NULL. */
+  struct ldpc_flat *flat;
 };
+
+/* Switch the flat decoder of an instance on (it is built here, so that no
+ * decode allocates) or off (it is freed).  Returns 1 when the instance now
+ * decodes with it; 0 with on set means the flat decoder declined the graph
+ * or memory ran out, and the stock decoder stays. */
+int ldpc_flat_attach(struct LDPC *ldpc, int on);
 
 int ldpc_early_stop_applies(const char *code_name);
 

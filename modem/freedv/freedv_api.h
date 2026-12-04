@@ -453,6 +453,15 @@ float freedv_get_modem_bandwidth_hz(struct freedv *freedv);
  * docs/LDPC-EARLY-STOP-FINDINGS.md. */
 void freedv_set_ldpc_early_stop(struct freedv *freedv, int on);
 int freedv_get_ldpc_early_stop(struct freedv *freedv);
+/* The flat-array LDPC decoder with its SIMD kernels: the same decoded bits,
+ * iteration counts and parity counts as the stock decoder, less CPU
+ * (docs/LDPC-FAST-FINDINGS.md).  0 = off (default).  Set it before the
+ * instance receives: on builds the decoder, off frees it.  The get returns
+ * 1 only when the instance really decodes with it. */
+void freedv_set_ldpc_fast(struct freedv *freedv, int on);
+int freedv_get_ldpc_fast(struct freedv *freedv);
+/* Decodes that decoder has run for this instance since it was built. */
+long freedv_get_ldpc_fast_decodes(struct freedv *freedv);
 
 #ifdef __cplusplus
 }
