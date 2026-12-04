@@ -4161,7 +4161,10 @@ void test_answer_bw500_off_leaves_an_accept_fallback_alone(void)
 
 /* A narrow session answered while the setting was on, turned off since: the
  * caller's repeat after our ACCEPTs ran out may hold one of them, so it is
- * answered still (the same ACCEPT). */
+ * answered still (the same ACCEPT).  The setting is ini-only, and a restart
+ * drops the fallback, so production cannot reach this today: the test pins
+ * the rule the model checks (~(EHolds /\ eSid = cSid) in ConnectHandshake.tla)
+ * for a setting that may one day change at run time. */
 void test_answer_bw500_off_still_answers_a_repeat_of_an_answered_session(void)
 {
     listen_on();
@@ -4187,6 +4190,85 @@ void test_answer_bw500_off_still_answers_a_repeat_of_an_answered_session(void)
     arq_fsm_dispatch(&sess, &redial);
     TEST_ASSERT_EQUAL_INT(ARQ_CONN_LISTENING, sess.conn_state);
     TEST_ASSERT_EQUAL_UINT8(0x42, sess.session_id);
+}
+
+/* Answering a wide caller whose ACCEPT window has closed, it redials at
+ * 500 Hz (its host set BW500 and CONNECTed again): it has left the call we
+ * answer.  That answer ends without a session -- seed dropped, the host's
+ * PENDING cancelled, the session bandwidth cleared -- and the redial is not
+ * answered: no ACCEPT, no new PENDING.  (fsm_accepting's switch handed it to
+ * LISTENING, which refused it, and the host's PENDING was never cancelled.) */
+void test_answer_bw500_off_narrow_redial_ends_the_answer(void)
+{
+    arq_protocol_set_answer_bw500(false);
+    listen_on();
+    arq_event_t ev = bw_call(ARQ_BANDWIDTH_FULL_HZ, FREEDV_MODE_DATAC16, 0x42, "REMOTE1");
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(1, accepts_after_guard());      /* our ACCEPT */
+    TEST_ASSERT_NOT_EQUAL(0, sess.crc_seed);
+    arq_event_t window = make_event(ARQ_EV_TIMER_RETRY);  /* its answer window closes */
+    arq_fsm_dispatch(&sess, &window);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_ACCEPTING, sess.conn_state);
+    int pendings = fake_notify_pending_fake.call_count;
+    int clears = arq_test_session_bw_clears;
+    RESET_FAKE(fake_notify_cancelpending);
+    RESET_FAKE(fake_send_tx_frame);
+
+    arq_event_t redial = bw_call(ARQ_BANDWIDTH_NARROW_HZ, FREEDV_MODE_DATAC16, 0x44, "REMOTE1");
+    arq_fsm_dispatch(&sess, &redial);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_LISTENING, sess.conn_state);
+    TEST_ASSERT_EQUAL_INT(0, sess.crc_seed);
+    TEST_ASSERT_FALSE(sess.accept_fallback);
+    TEST_ASSERT_EQUAL_INT(1, fake_notify_cancelpending_fake.call_count);
+    TEST_ASSERT_EQUAL_INT(clears + 1, arq_test_session_bw_clears);
+    TEST_ASSERT_EQUAL_INT(pendings, fake_notify_pending_fake.call_count);
+
+    /* Nothing keyed, now or on a later timer. */
+    arq_event_t t = make_event(ARQ_EV_TIMER_RETRY);
+    mock_set_uptime_ms(120000);
+    arq_fsm_dispatch(&sess, &t);
+    TEST_ASSERT_EQUAL_INT(0, fake_send_tx_frame_fake.call_count);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_LISTENING, sess.conn_state);
+}
+
+/* ...but inside that window it is a stale frame, as any other session's
+ * CALL is there: ignored, the answer kept (the caller may have taken it). */
+void test_answer_bw500_off_narrow_redial_in_the_accept_window_is_ignored(void)
+{
+    arq_protocol_set_answer_bw500(false);
+    listen_on();
+    arq_event_t ev = bw_call(ARQ_BANDWIDTH_FULL_HZ, FREEDV_MODE_DATAC16, 0x42, "REMOTE1");
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(1, accepts_after_guard());
+    uint16_t seed = sess.crc_seed;
+    RESET_FAKE(fake_notify_cancelpending);
+
+    arq_event_t redial = bw_call(ARQ_BANDWIDTH_NARROW_HZ, FREEDV_MODE_DATAC16, 0x44, "REMOTE1");
+    arq_fsm_dispatch(&sess, &redial);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_ACCEPTING, sess.conn_state);
+    TEST_ASSERT_EQUAL_UINT8(0x42, sess.session_id);
+    TEST_ASSERT_EQUAL_UINT16(seed, sess.crc_seed);
+    TEST_ASSERT_EQUAL_INT(0, fake_notify_cancelpending_fake.call_count);
+}
+
+/* With the setting on, the same redial is answered as before: fresh. */
+void test_answer_bw500_on_narrow_redial_is_answered(void)
+{
+    listen_on();
+    arq_event_t ev = bw_call(ARQ_BANDWIDTH_FULL_HZ, FREEDV_MODE_DATAC16, 0x42, "REMOTE1");
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(1, accepts_after_guard());
+    arq_event_t window = make_event(ARQ_EV_TIMER_RETRY);
+    arq_fsm_dispatch(&sess, &window);
+    int pendings = fake_notify_pending_fake.call_count;
+    RESET_FAKE(fake_notify_cancelpending);
+
+    arq_event_t redial = bw_call(ARQ_BANDWIDTH_NARROW_HZ, FREEDV_MODE_DATAC16, 0x44, "REMOTE1");
+    arq_fsm_dispatch(&sess, &redial);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_ACCEPTING, sess.conn_state);
+    TEST_ASSERT_EQUAL_UINT8(0x44, sess.session_id);
+    TEST_ASSERT_EQUAL_INT(pendings + 1, fake_notify_pending_fake.call_count);
+    TEST_ASSERT_EQUAL_INT(0, fake_notify_cancelpending_fake.call_count);
 }
 
 /* A narrow peer of a live session calling again has left it: the session
@@ -4401,6 +4483,9 @@ int main(void)
     RUN_TEST(test_answer_bw500_off_answers_wide_calls_on_any_carrier);
     RUN_TEST(test_answer_bw500_off_leaves_an_accept_fallback_alone);
     RUN_TEST(test_answer_bw500_off_still_answers_a_repeat_of_an_answered_session);
+    RUN_TEST(test_answer_bw500_off_narrow_redial_ends_the_answer);
+    RUN_TEST(test_answer_bw500_off_narrow_redial_in_the_accept_window_is_ignored);
+    RUN_TEST(test_answer_bw500_on_narrow_redial_is_answered);
     RUN_TEST(test_answer_bw500_off_narrow_redial_still_ends_the_session);
     RUN_TEST(test_answer_bw500_off_narrow_redial_still_ends_a_teardown);
     RUN_TEST(test_answer_bw500_off_does_not_refuse_a_narrow_accept);

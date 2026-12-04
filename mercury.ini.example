@@ -287,9 +287,9 @@ call_max_s = 300
 call_mfsk500 = true
 
 ; Answer CALLs from 500 Hz (BW500) stations (default: true).  Set false to
-; refuse narrowband sessions you are called for, as VARA HF does with its
-; 500 Hz connections off: for wide stations in the US ACDS segments, where
-; wideband stations must operate and narrowband ones can go elsewhere.  A
+; refuse narrowband sessions you are called for: for wide stations in the US
+; ACDS segments, where wideband stations must operate and narrowband ones can
+; go elsewhere.  A
 ; BW500 caller then gets no ACCEPT and your host no CONNECTED for it (a
 ; scanner held while the CALL arrives is released after it); the caller keeps
 ; calling until its call ends.  The CALL's bandwidth decides, not
