@@ -6,6 +6,15 @@ antennas a fraction of a wavelength apart, or with different patterns or
 polarisations, do not fade at the same moment, so a frame lost in a fade at
 one is often whole at the other.
 
+The same setup serves a **separate receive antenna**: HF transmit antennas
+go where they fit, not where the noise is lowest, while a small receive
+antenna (and the SDR on it) can sit somewhere quiet, away from the house and
+the transmitter.  Even without any diversity gain, frames the quieter
+antenna decodes are delivered.  Two things in this version matter there (see
+"What it does not do yet"): tone ACK/NAV patterns are heard on the main
+radio only, and when the main radio decodes little the extra receiver's
+delay is never measured, so set `delay_ms` close to the real figure.
+
 Mercury does **selection diversity**: every receiver has its own decoders, and
 whichever decodes a frame first delivers it.  The copies are not soft-combined
 (that needs the decoders to expose their LLRs, weighted by each receiver's
