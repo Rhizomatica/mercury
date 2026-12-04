@@ -17,6 +17,7 @@
 #include <string.h>
 #ifndef USE_ORIGINAL_PHI0
 #include "phi0.h"
+#include "ldpc_flat.h"
 #endif
 
 #include "debug_alloc.h"
@@ -554,6 +555,17 @@ static int SumProductStall(int *parityCheckCount, char DecodedBits[],
   return (result);
 }
 
+int ldpc_flat_attach(struct LDPC *ldpc, int on) {
+  if (ldpc == NULL) return 0;
+  if (!on) {
+    ldpc_flat_free(ldpc->flat);
+    ldpc->flat = NULL;
+    return 0;
+  }
+  if (ldpc->flat == NULL) ldpc->flat = ldpc_flat_new(ldpc);
+  return ldpc->flat != NULL;
+}
+
 /* Convenience function to call LDPC decoder from C programs */
 
 int run_ldpc_decoder(struct LDPC *ldpc, uint8_t out_char[], float input[],
@@ -565,6 +577,11 @@ int run_ldpc_decoder(struct LDPC *ldpc, uint8_t out_char[], float input[],
   int i;
   struct c_node *c_nodes;
   struct v_node *v_nodes;
+
+  /* the flat-array decoder, when this instance has one: the same results */
+  if (ldpc->flat != NULL)
+    return ldpc_flat_decode(ldpc->flat, ldpc, out_char, input,
+                            parityCheckCount, NULL);
 
   /* default values */
 

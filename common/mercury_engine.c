@@ -202,6 +202,7 @@ int mercury_engine_init(const mercury_config *cfg,
     modem_set_tx_delay_ms(cfg->tx_delay_ms);
     modem_set_rx_notch(cfg->rx_notch);
     modem_freedv_set_early_stop(cfg->rx_early_stop ? 1 : 0);
+    modem_freedv_set_ldpc_fast(cfg->rx_ldpc_fast ? 1 : 0);
     modem_set_busy_cfg((float)cfg->busy_threshold_db,
                        (float)cfg->busy_hysteresis_db,
                        (uint32_t)cfg->busy_on_debounce_ms,

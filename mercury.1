@@ -409,6 +409,7 @@ audio:tx_delay_ms	10	Delay from PTT on to audio
 audio:pulse_keepalive	false	PulseAudio: feed playback with silence between transmissions, for cards whose output does not restart after a long idle spell (costs idle CPU)
 audio:rx_notch	false	Find steady carriers in the received audio and cancel each (a canceller that follows the carrier, 6 Hz wide), before every decoder; the busy detector and the waterfall keep the raw audio; MERCURY_NOTCH=1 in the environment overrides it, and any other value, "true" included, turns it off
 audio:rx_early_stop	false	Abandon LDPC decodes that are going nowhere, DATAC1 only (not DATAC17, DATAC17W, QAM16C2 or QAM16C2W): less CPU on a failed frame; on the bench no DATAC1 frame lost of about 5800 at the edge of the mode
+audio:rx_ldpc_fast	false	Decode LDPC with the flat-array decoder and its SIMD kernels (SSE2, AVX2, AVX-512, NEON, or plain C): the same decoded bits, iteration counts and parity counts as the stock decoder, less CPU; MERCURY_RX_LDPC_FAST=1 in the environment overrides it
 channel:busy_detect	false	Channel-busy (BUSY ON/OFF) detector
 channel:busy_reseed_on_hop	false	Busy detector takes a new noise floor at each scan hop (LISTEN OFF)
 crypto:mode	off	off, optional or required (ARQ encryption)
