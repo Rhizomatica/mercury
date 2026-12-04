@@ -499,7 +499,6 @@ uint32_t car_unsensed_round_ms(const car_t *c);
  * (#662) -- so only that keydown's worth of silence proves the channel
  * clear. */
 uint32_t car_peer_keydown_max_ms(const car_t *c);
-uint32_t car_round_cap_ms(const car_t *c, int lv);
 /* The caller: the time by which my silence has moved my control to the
  * floor and a floor poll of mine has had a chance to reach a callee that
  * heard my last frame before the move, and falls back to the floor only

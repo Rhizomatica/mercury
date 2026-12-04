@@ -2629,7 +2629,7 @@ static void fsm_disconnecting(arq_session_t *sess, const arq_event_t *ev)
                  * twice it plus the guard and the margin stays far under
                  * 255 steps of ARQ_CHANNEL_DEFER_MS. */
                 if (!sess->tx_active &&
-                    sess->defer_count >= (2 * (uint64_t)car_peer_keydown_max_ms(sess->car) +
+                    sess->defer_count++ >= (2 * (uint64_t)car_peer_keydown_max_ms(sess->car) +
                                           ARQ_CHANNEL_GUARD_MS + ARQ_ABORT_MARGIN_MS) /
                                              ARQ_CHANNEL_DEFER_MS + 1)
                 {
