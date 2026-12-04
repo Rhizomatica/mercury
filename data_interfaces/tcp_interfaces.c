@@ -570,6 +570,156 @@ static bool callsign_encodable(const char *call, size_t max_len)
     return true;
 }
 
+/* ---- CRYPTO: encryption keys from the host program (#732) ----------------
+ *
+ * Read-only lines (CRYPTO PUBKEY, CRYPTO PEER LIST) show public keys only and
+ * are answered to any client.  The lines that change which stations are
+ * trusted (CRYPTO PEER ADD|DEL) are a security decision on a port with no
+ * password: they are taken only from this machine -- a client on loopback, or
+ * the host program in this process (tnc_host_command). */
+
+/* The control client connected over loopback.  Set at its accept, cleared
+ * when it leaves. */
+static atomic_bool ctl_client_local = false;
+/* Defined with the host program's slot, below. */
+static atomic_bool host_holds_tnc;
+
+static bool fd_is_loopback(int fd)
+{
+    struct sockaddr_storage ss;
+    socklen_t sl = sizeof(ss);
+
+    if (getpeername(fd, (struct sockaddr *)&ss, &sl) != 0)
+        return false;
+    if (ss.ss_family == AF_INET)
+    {
+        const uint8_t *a = (const uint8_t *)&((struct sockaddr_in *)&ss)->sin_addr;
+        return a[0] == 127;
+    }
+    if (ss.ss_family == AF_INET6)
+    {
+        /* ::1, or ::ffff:127.x.y.z */
+        static const uint8_t lo[16] = { [15] = 1 };
+        static const uint8_t v4map[12] = { [10] = 0xff, [11] = 0xff };
+        const uint8_t *a = (const uint8_t *)&((struct sockaddr_in6 *)&ss)->sin6_addr;
+        return memcmp(a, lo, 16) == 0 ||
+               (memcmp(a, v4map, 12) == 0 && a[12] == 127);
+    }
+    return false;
+}
+
+static bool control_client_is_local(void)
+{
+    return atomic_load(&host_holds_tnc) || atomic_load(&ctl_client_local);
+}
+
+static int hex_key(const char *hex, uint8_t out[ARQ_CRYPTO_KEYLEN])
+{
+    if (strlen(hex) != 2 * ARQ_CRYPTO_KEYLEN)
+        return -1;
+    for (int i = 0; i < ARQ_CRYPTO_KEYLEN; i++)
+    {
+        unsigned v = 0;
+        for (int k = 0; k < 2; k++)
+        {
+            char c = hex[2 * i + k];
+            v <<= 4;
+            if (c >= '0' && c <= '9')      v |= (unsigned)(c - '0');
+            else if (c >= 'a' && c <= 'f') v |= (unsigned)(c - 'a' + 10);
+            else if (c >= 'A' && c <= 'F') v |= (unsigned)(c - 'A' + 10);
+            else return -1;
+        }
+        out[i] = (uint8_t)v;
+    }
+    return 0;
+}
+
+static int send_peer_line(const char *callsign, const uint8_t pub[ARQ_CRYPTO_KEYLEN], void *ctx)
+{
+    char fp[ARQ_CRYPTO_FP_HEXLEN + 1];
+    char line[64];
+    int n;
+
+    (void)ctx;
+    arq_crypto_fingerprint(pub, fp);
+    n = snprintf(line, sizeof(line), "CRYPTO PEER %s %s\r", callsign, fp);
+    if (n > 0 && (size_t)n < sizeof(line))
+        tcp_write(CTL_TCP_PORT, (uint8_t *)line, (size_t)n);
+    return 0;
+}
+
+/* CRYPTO PUBKEY | CRYPTO PEER LIST | CRYPTO PEER ADD <CALL> <hex> |
+ * CRYPTO PEER DEL <CALL>.  True when answered OK (or with its reply line). */
+static bool crypto_command(const char *args, const char *received)
+{
+    char sub[8] = "", op[8] = "", call[24] = "", hex[72] = "", extra[2] = "";
+    int n = sscanf(args, " %7s %7s %23s %71s %1s", sub, op, call, hex, extra);
+
+    /* Without libsodium there is no encryption to set up: every line is
+     * WRONG, as before these commands existed. */
+    if (!arq_crypto_available())
+        return false;
+
+    if (n == 1 && !strcmp(sub, "PUBKEY"))
+    {
+        uint8_t pub[ARQ_CRYPTO_KEYLEN];
+        char line[16 + 2 * ARQ_CRYPTO_KEYLEN + 2];
+
+        if (arq_crypto_station_pubkey(pub) != 0)
+        {
+            tcp_write(CTL_TCP_PORT, (uint8_t *)"CRYPTO NOKEY\r", 13);
+            return true;
+        }
+        int len = snprintf(line, sizeof(line), "CRYPTO PUBKEY ");
+        for (int i = 0; i < ARQ_CRYPTO_KEYLEN; i++)
+            len += snprintf(line + len, sizeof(line) - (size_t)len, "%02x", pub[i]);
+        len += snprintf(line + len, sizeof(line) - (size_t)len, "\r");
+        tcp_write(CTL_TCP_PORT, (uint8_t *)line, (size_t)len);
+        return true;
+    }
+
+    if (strcmp(sub, "PEER") != 0)
+        return false;
+
+    if (n == 2 && !strcmp(op, "LIST"))
+    {
+        if (arq_crypto_peer_list(send_peer_line, NULL) < 0)
+            return false;
+        tcp_write(CTL_TCP_PORT, (uint8_t *)"OK\r", 3);
+        return true;
+    }
+
+    bool add = (n == 4 && !strcmp(op, "ADD"));
+    bool del = (n == 3 && !strcmp(op, "DEL"));
+    if (!add && !del)
+        return false;
+
+    if (!control_client_is_local())
+    {
+        HLOGW("tcp-ctl", "%s: refused, trusted keys change only from this machine", received);
+        return false;
+    }
+
+    int rc;
+    if (add)
+    {
+        uint8_t pub[ARQ_CRYPTO_KEYLEN];
+        if (hex_key(hex, pub) != 0)
+            return false;
+        rc = arq_crypto_peer_add(call, pub);
+        if (rc == -2)
+            HLOGW("tcp-ctl", "%s: refused, %s already has another key (CRYPTO PEER DEL it first)",
+                  received, call);
+    }
+    else
+        rc = arq_crypto_peer_del(call);
+
+    if (rc != 0)
+        return false;
+    tcp_write(CTL_TCP_PORT, (uint8_t *)"OK\r", 3);
+    return true;
+}
+
 static void execute_control_command(char *buffer)
 {
     arq_cmd_msg_t cmd;
@@ -836,6 +986,14 @@ static void execute_control_command(char *buffer)
         }
         else
             tcp_write(CTL_TCP_PORT, (uint8_t *)"WRONG\r", 6);
+        return;
+    }
+
+    const char *crypto = command_args(buffer, "CRYPTO");
+    if (crypto)
+    {
+        if (!crypto_command(crypto, received))
+            reply_wrong(received);
         return;
     }
 
@@ -1678,6 +1836,7 @@ static void close_ctl_client(int *ctl_client_fd, int *data_client_fd, bool notif
     /* ENCRYPT OFF is the leaving client's: the next one, or the host program,
      * starts with encryption as the station's [crypto] says (#410 review). */
     (void)arq_crypto_set_client_off(false);
+    atomic_store(&ctl_client_local, false);
     /* The monitor runs nine extra decoders; a host that crashed or exited
      * must not leave them spinning until the modem restarts.  Clear it on the
      * same disconnect that tears down the rest of the host's state. */
@@ -1953,6 +2112,7 @@ void *arq_reactor_thread(void *port)
                      * queued to the command thread could run after its
                      * ENCRYPT OFF, and undo it (#410 review). */
                     (void)arq_crypto_set_client_off(false);
+                    atomic_store(&ctl_client_local, fd_is_loopback(fd));
                     ctl_client = fd;
                     cli_ctl_sockfd = fd;
                     net_set_status(CTL_TCP_PORT, NET_CONNECTED);

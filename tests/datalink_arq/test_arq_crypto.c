@@ -561,6 +561,126 @@ static void test_missing_station_key_refuses_to_start(void)
                                                   "/nonexistent/station.key", s_dir));
 }
 
+/* ---- key management from the control port (#732) ---------------------- */
+
+static void test_station_pubkey_is_the_public_half_only(void)
+{
+    uint8_t pub[32];
+
+    make_keys_dir();
+    configure(ARQ_CRYPTO_OPTIONAL);
+    TEST_ASSERT_EQUAL_INT(0, arq_crypto_station_pubkey(pub));
+    TEST_ASSERT_EQUAL_MEMORY(I_PUB, pub, 32);
+
+    /* [crypto] off loads nothing, but the key on disk is still reported. */
+    configure(ARQ_CRYPTO_OFF);
+    memset(pub, 0, sizeof(pub));
+    TEST_ASSERT_EQUAL_INT(0, arq_crypto_station_pubkey(pub));
+    TEST_ASSERT_EQUAL_MEMORY(I_PUB, pub, 32);
+
+    TEST_ASSERT_EQUAL_INT(0, arq_crypto_configure(ARQ_CRYPTO_OFF,
+                                                  "/nonexistent/station.key", s_dir));
+    TEST_ASSERT_EQUAL_INT(-1, arq_crypto_station_pubkey(pub));
+}
+
+static void test_peer_add_writes_a_key_the_lookup_finds(void)
+{
+    uint8_t pub[32];
+
+    make_keys_dir();
+    configure(ARQ_CRYPTO_OPTIONAL);
+    TEST_ASSERT_FALSE(arq_crypto_should_offer("PY2NEW"));
+
+    TEST_ASSERT_EQUAL_INT(0, arq_crypto_peer_add("py2new", R_PUB));   /* uppercased */
+    TEST_ASSERT_EQUAL_INT(0, arq_crypto_peer_key("PY2NEW", pub));
+    TEST_ASSERT_EQUAL_MEMORY(R_PUB, pub, 32);
+    TEST_ASSERT_TRUE(arq_crypto_should_offer("PY2NEW"));             /* at once */
+
+    /* the same key again is fine; another key is never written over */
+    TEST_ASSERT_EQUAL_INT(0,  arq_crypto_peer_add("PY2NEW", R_PUB));
+    TEST_ASSERT_EQUAL_INT(-2, arq_crypto_peer_add("PY2NEW", I_PUB));
+    TEST_ASSERT_EQUAL_INT(0,  arq_crypto_peer_key("PY2NEW", pub));
+    TEST_ASSERT_EQUAL_MEMORY(R_PUB, pub, 32);
+}
+
+static void test_peer_add_refuses_bad_names_and_keys(void)
+{
+    static const uint8_t zero[32];
+    uint8_t pub[32];
+
+    make_keys_dir();
+    configure(ARQ_CRYPTO_OFF);
+    TEST_ASSERT_EQUAL_INT(-1, arq_crypto_peer_add("../station", R_PUB));
+    TEST_ASSERT_EQUAL_INT(-1, arq_crypto_peer_add("A/B", R_PUB));
+    TEST_ASSERT_EQUAL_INT(-1, arq_crypto_peer_add("", R_PUB));
+    TEST_ASSERT_EQUAL_INT(-1, arq_crypto_peer_add("PY2ZERO", zero));
+    TEST_ASSERT_EQUAL_INT(-1, arq_crypto_peer_key("PY2ZERO", pub));
+
+    /* the station key is never touched */
+    TEST_ASSERT_EQUAL_INT(0, arq_crypto_station_pubkey(pub));
+    TEST_ASSERT_EQUAL_MEMORY(I_PUB, pub, 32);
+}
+
+static void test_peer_del_removes_only_that_key(void)
+{
+    uint8_t pub[32];
+
+    make_keys_dir();
+    configure(ARQ_CRYPTO_OPTIONAL);
+    TEST_ASSERT_EQUAL_INT(0, arq_crypto_peer_add("PY2NEW", R_PUB));
+    TEST_ASSERT_EQUAL_INT(0, arq_crypto_peer_del("py2new"));
+    TEST_ASSERT_EQUAL_INT(-1, arq_crypto_peer_key("PY2NEW", pub));
+    TEST_ASSERT_FALSE(arq_crypto_should_offer("PY2NEW"));
+    TEST_ASSERT_EQUAL_INT(-1, arq_crypto_peer_del("PY2NEW"));         /* gone */
+    TEST_ASSERT_EQUAL_INT(-1, arq_crypto_peer_del("../station"));
+    TEST_ASSERT_EQUAL_INT(0, arq_crypto_peer_key("PU2UIT-3", pub));   /* kept */
+}
+
+typedef struct {
+    int  n;
+    char calls[8][20];
+} listed_t;
+
+static int collect(const char *call, const uint8_t pub[32], void *ctx)
+{
+    listed_t *l = (listed_t *) ctx;
+
+    (void) pub;
+    if (l->n < 8)
+        snprintf(l->calls[l->n++], 20, "%s", call);
+    return 0;
+}
+
+static void test_peer_list_shows_what_the_lookup_would_find(void)
+{
+    char path[400];
+    listed_t l;
+    int i, saw_old = 0, saw_new = 0;
+
+    make_keys_dir();
+    configure(ARQ_CRYPTO_OFF);
+    /* leftovers from earlier runs of this test */
+    (void) arq_crypto_peer_del("PY2NEW");
+    TEST_ASSERT_EQUAL_INT(0, arq_crypto_peer_add("PY2NEW", R_PUB));
+    /* never looked up, so never listed: a lowercase name, a short key */
+    snprintf(path, sizeof(path), "%s/peers/py2low.pub", s_dir);
+    write_file(path, R_PUB, 32, 0644);
+    snprintf(path, sizeof(path), "%s/peers/PY2SHORT.pub", s_dir);
+    write_file(path, R_PUB, 31, 0644);
+
+    memset(&l, 0, sizeof(l));
+    TEST_ASSERT_EQUAL_INT(2, arq_crypto_peer_list(collect, &l));
+    for (i = 0; i < l.n; i++)
+    {
+        saw_old |= strcmp(l.calls[i], "PU2UIT-3") == 0;
+        saw_new |= strcmp(l.calls[i], "PY2NEW") == 0;
+    }
+    TEST_ASSERT_TRUE(saw_old && saw_new);
+
+    TEST_ASSERT_EQUAL_INT(0, arq_crypto_configure(ARQ_CRYPTO_OFF, NULL, "/nonexistent"));
+    TEST_ASSERT_EQUAL_INT(-1, arq_crypto_peer_list(collect, &l));
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -580,5 +700,10 @@ int main(void)
     RUN_TEST(test_negotiation_follows_the_mode);
     RUN_TEST(test_callsign_cannot_escape_the_peers_dir);
     RUN_TEST(test_missing_station_key_refuses_to_start);
+    RUN_TEST(test_station_pubkey_is_the_public_half_only);
+    RUN_TEST(test_peer_add_writes_a_key_the_lookup_finds);
+    RUN_TEST(test_peer_add_refuses_bad_names_and_keys);
+    RUN_TEST(test_peer_del_removes_only_that_key);
+    RUN_TEST(test_peer_list_shows_what_the_lookup_would_find);
     return UNITY_END();
 }

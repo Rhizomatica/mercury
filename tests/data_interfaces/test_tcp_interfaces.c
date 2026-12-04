@@ -22,6 +22,7 @@
 #include <sys/socket.h>
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <sys/stat.h>
 
 /* Project headers for type declarations */
 #include "os_interop.h"
@@ -143,10 +144,17 @@ atomic_int status_data = 0;
 static uint8_t last_tcp_write_buf[256];
 static size_t last_tcp_write_len = 0;
 static int tcp_write_call_count = 0;
+/* Every control-port write since setUp, for multi-line replies. */
+static char tcp_transcript[2048];
 
 ssize_t tcp_write(int port_type, uint8_t *buffer, size_t tx_size)
 {
     (void)port_type;
+    size_t used = strlen(tcp_transcript);
+    if (used + tx_size < sizeof(tcp_transcript)) {
+        memcpy(tcp_transcript + used, buffer, tx_size);
+        tcp_transcript[used + tx_size] = '\0';
+    }
     if (tx_size < sizeof(last_tcp_write_buf)) {
         memcpy(last_tcp_write_buf, buffer, tx_size);
         last_tcp_write_buf[tx_size] = '\0';
@@ -401,6 +409,8 @@ void setUp(void)
         mock_net_status[i] = NET_CONNECTED;
     atomic_store(&host_holds_tnc, false);
     memset(last_tcp_write_buf, 0, sizeof(last_tcp_write_buf));
+    tcp_transcript[0] = '\0';
+    atomic_store(&ctl_client_local, false);
     last_tcp_write_len = 0;
     tcp_write_call_count = 0;
     memset(&captured_cmd, 0, sizeof(captured_cmd));
@@ -2893,6 +2903,218 @@ void test_host_tnc_release_is_a_client_leaving_once(void)
     TEST_ASSERT_EQUAL_INT(2, captured_cmd_count);
 }
 
+/* ---- CRYPTO: keys from the host program (#732) ---- */
+
+static char crypto_dir[128];
+static uint8_t crypto_station_pub[32];
+
+/* A station key and an empty peers_dir, with [crypto] off. */
+static void crypto_station(void)
+{
+    char path[256];
+    uint8_t priv[32];
+    FILE *f;
+
+    snprintf(crypto_dir, sizeof(crypto_dir), "/tmp/mercury-tnc-crypto-%d", (int)getpid());
+    mkdir(crypto_dir, 0700);
+    snprintf(path, sizeof(path), "%s/peers", crypto_dir);
+    mkdir(path, 0700);
+    snprintf(path, sizeof(path), "%s/peers/PY2NEW.pub", crypto_dir);
+    remove(path);
+    memset(priv, 0x41, sizeof(priv));
+    snprintf(path, sizeof(path), "%s/station.key", crypto_dir);
+    f = fopen(path, "wb");
+    TEST_ASSERT_NOT_NULL(f);
+    fwrite(priv, 1, sizeof(priv), f);
+    fclose(f);
+#if defined(ARQ_HAVE_CRYPTO)   /* noise_kk.c is empty without libsodium */
+    TEST_ASSERT_EQUAL_INT(0, noise_init());
+    TEST_ASSERT_EQUAL_INT(0, noise_pubkey(priv, crypto_station_pub));
+#endif
+
+    char peers[256];
+    snprintf(peers, sizeof(peers), "%s/peers", crypto_dir);
+    TEST_ASSERT_EQUAL_INT(0, arq_crypto_configure(ARQ_CRYPTO_OFF, path, peers));
+}
+
+static void crypto_hex(const uint8_t key[32], char out[65])
+{
+    for (int i = 0; i < 32; i++)
+        snprintf(out + 2 * i, 3, "%02x", key[i]);
+}
+
+static void crypto_line(const char *line)
+{
+    char buf[200];
+    snprintf(buf, sizeof(buf), "%s", line);
+    tcp_transcript[0] = '\0';
+    tcp_write_call_count = 0;
+    execute_control_command(buf);
+}
+
+/* Without libsodium there is nothing to set up: every CRYPTO line is WRONG,
+ * as before the commands existed. */
+void test_crypto_commands_are_wrong_without_a_backend(void)
+{
+    if (arq_crypto_available())
+        TEST_IGNORE_MESSAGE("this build has libsodium");
+    crypto_line("CRYPTO PUBKEY");
+    TEST_ASSERT_EQUAL_STRING("WRONG\r", tcp_transcript);
+    crypto_line("CRYPTO PEER LIST");
+    TEST_ASSERT_EQUAL_STRING("WRONG\r", tcp_transcript);
+}
+
+void test_crypto_pubkey_reports_the_public_key_only(void)
+{
+    char hex[65], want[100];
+
+    if (!arq_crypto_available())
+        TEST_IGNORE_MESSAGE("no libsodium in this build");
+    crypto_station();
+    crypto_hex(crypto_station_pub, hex);
+    snprintf(want, sizeof(want), "CRYPTO PUBKEY %s\r", hex);
+    crypto_line("CRYPTO PUBKEY");                   /* from anywhere */
+    TEST_ASSERT_EQUAL_STRING(want, tcp_transcript);
+
+    TEST_ASSERT_EQUAL_INT(0, arq_crypto_configure(ARQ_CRYPTO_OFF, "/nonexistent/station.key",
+                                                  crypto_dir));
+    crypto_line("CRYPTO PUBKEY");
+    TEST_ASSERT_EQUAL_STRING("CRYPTO NOKEY\r", tcp_transcript);
+
+    crypto_line("CRYPTO PUBKEY X");
+    TEST_ASSERT_EQUAL_STRING("WRONG\r", tcp_transcript);
+    crypto_line("CRYPTO");
+    TEST_ASSERT_EQUAL_STRING("WRONG\r", tcp_transcript);
+}
+
+void test_crypto_peer_add_list_del_from_this_machine(void)
+{
+    char hex[65], line[160], fp[17], want[100];
+    uint8_t pub[32];
+
+    if (!arq_crypto_available())
+        TEST_IGNORE_MESSAGE("no libsodium in this build");
+    crypto_station();
+    atomic_store(&ctl_client_local, true);
+
+    crypto_line("CRYPTO PEER LIST");
+    TEST_ASSERT_EQUAL_STRING("OK\r", tcp_transcript);
+
+    memset(pub, 0x52, sizeof(pub));
+    crypto_hex(pub, hex);
+    snprintf(line, sizeof(line), "CRYPTO PEER ADD py2new %s", hex);
+    crypto_line(line);
+    TEST_ASSERT_EQUAL_STRING("OK\r", tcp_transcript);
+    TEST_ASSERT_TRUE(arq_crypto_peer_key("PY2NEW", pub) == 0);
+
+    arq_crypto_fingerprint(pub, fp);
+    snprintf(want, sizeof(want), "CRYPTO PEER PY2NEW %s\rOK\r", fp);
+    crypto_line("CRYPTO PEER LIST");
+    TEST_ASSERT_EQUAL_STRING(want, tcp_transcript);
+
+    /* another key for the same station is refused, never written over */
+    hex[0] = hex[0] == 'a' ? 'b' : 'a';
+    snprintf(line, sizeof(line), "CRYPTO PEER ADD PY2NEW %s", hex);
+    crypto_line(line);
+    TEST_ASSERT_EQUAL_STRING("WRONG\r", tcp_transcript);
+
+    crypto_line("CRYPTO PEER DEL PY2NEW");
+    TEST_ASSERT_EQUAL_STRING("OK\r", tcp_transcript);
+    TEST_ASSERT_EQUAL_INT(-1, arq_crypto_peer_key("PY2NEW", pub));
+    crypto_line("CRYPTO PEER DEL PY2NEW");
+    TEST_ASSERT_EQUAL_STRING("WRONG\r", tcp_transcript);
+}
+
+void test_crypto_peer_add_refuses_bad_lines(void)
+{
+    char line[200], hex[65];
+    uint8_t pub[32];
+
+    if (!arq_crypto_available())
+        TEST_IGNORE_MESSAGE("no libsodium in this build");
+    crypto_station();
+    atomic_store(&ctl_client_local, true);
+    memset(pub, 0x52, sizeof(pub));
+    crypto_hex(pub, hex);
+
+    const char *bad[] = {
+        "CRYPTO PEER ADD PY2NEW",                                   /* no key */
+        "CRYPTO PEER ADD PY2NEW 0011",                              /* short */
+        "CRYPTO PEER ADD ../station %s",                            /* path */
+        "CRYPTO PEER ADD PY2NEW %s EXTRA",                          /* extra word */
+        "CRYPTO PEER ADD PY2NEW 0000000000000000000000000000000000000000000000000000000000000000",
+        "CRYPTO PEER ADD PY2NEW zz52525252525252525252525252525252525252525252525252525252525252",
+        "CRYPTO PEER DEL",
+        "CRYPTO PEER",
+        "CRYPTO PEERS LIST",
+    };
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++)
+    {
+        snprintf(line, sizeof(line), bad[i], hex);
+        crypto_line(line);
+        TEST_ASSERT_EQUAL_STRING_MESSAGE("WRONG\r", tcp_transcript, bad[i]);
+    }
+    TEST_ASSERT_EQUAL_INT(-1, arq_crypto_peer_key("PY2NEW", pub));
+}
+
+/* Trusting a key is a security decision on a port with no password: only a
+ * client on this machine, or the host program in this process, may change
+ * the trust list.  Reading it is open to any client. */
+void test_crypto_peer_changes_only_from_this_machine(void)
+{
+    char line[160], hex[65];
+    uint8_t pub[32];
+
+    if (!arq_crypto_available())
+        TEST_IGNORE_MESSAGE("no libsodium in this build");
+    crypto_station();
+    memset(pub, 0x52, sizeof(pub));
+    crypto_hex(pub, hex);
+    snprintf(line, sizeof(line), "CRYPTO PEER ADD PY2NEW %s", hex);
+
+    atomic_store(&ctl_client_local, false);          /* a client on the LAN */
+    crypto_line(line);
+    TEST_ASSERT_EQUAL_STRING("WRONG\r", tcp_transcript);
+    TEST_ASSERT_EQUAL_INT(-1, arq_crypto_peer_key("PY2NEW", pub));
+    crypto_line("CRYPTO PEER LIST");
+    TEST_ASSERT_EQUAL_STRING("OK\r", tcp_transcript);
+
+    /* the host program in this process */
+    mock_net_status[CTL_TCP_PORT] = NET_LISTENING;
+    TEST_ASSERT_EQUAL_INT(0, tnc_host_command(line));
+    TEST_ASSERT_EQUAL_INT(0, arq_crypto_peer_key("PY2NEW", pub));
+    tnc_host_release();
+
+    /* and back on the LAN: no removing it either */
+    mock_net_status[CTL_TCP_PORT] = NET_CONNECTED;
+    crypto_line("CRYPTO PEER DEL PY2NEW");
+    TEST_ASSERT_EQUAL_STRING("WRONG\r", tcp_transcript);
+    TEST_ASSERT_EQUAL_INT(0, arq_crypto_peer_key("PY2NEW", pub));
+    TEST_ASSERT_EQUAL_INT(0, arq_crypto_peer_del("PY2NEW"));
+}
+
+/* The same-machine check reads the address the client came from. */
+void test_crypto_loopback_is_this_machine(void)
+{
+    int lst = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in a;
+    socklen_t al = sizeof(a);
+
+    memset(&a, 0, sizeof(a));
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    TEST_ASSERT_EQUAL_INT(0, bind(lst, (struct sockaddr *)&a, sizeof(a)));
+    TEST_ASSERT_EQUAL_INT(0, listen(lst, 1));
+    TEST_ASSERT_EQUAL_INT(0, getsockname(lst, (struct sockaddr *)&a, &al));
+    int c = socket(AF_INET, SOCK_STREAM, 0);
+    TEST_ASSERT_EQUAL_INT(0, connect(c, (struct sockaddr *)&a, sizeof(a)));
+    int s = accept(lst, NULL, NULL);
+    TEST_ASSERT_TRUE(s >= 0);
+    TEST_ASSERT_TRUE(fd_is_loopback(s));
+    TEST_ASSERT_FALSE(fd_is_loopback(lst));         /* not connected: no peer */
+    close(s); close(c); close(lst);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -3045,5 +3267,11 @@ int main(void)
     RUN_TEST(test_tnc_absorb_disconnect_due);
     RUN_TEST(test_cmd_disconnect_not_absorbed_right_after_connected);
     RUN_TEST(test_cmd_disconnect_not_absorbed_without_session);
+    RUN_TEST(test_crypto_commands_are_wrong_without_a_backend);
+    RUN_TEST(test_crypto_pubkey_reports_the_public_key_only);
+    RUN_TEST(test_crypto_peer_add_list_del_from_this_machine);
+    RUN_TEST(test_crypto_peer_add_refuses_bad_lines);
+    RUN_TEST(test_crypto_peer_changes_only_from_this_machine);
+    RUN_TEST(test_crypto_loopback_is_this_machine);
     return UNITY_END();
 }
