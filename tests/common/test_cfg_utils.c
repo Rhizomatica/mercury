@@ -493,6 +493,43 @@ void test_callsign_defaults_empty_and_roundtrips(void)
     TEST_ASSERT_EQUAL_STRING("PU2UIT-3", r.callsign);
 }
 
+/* The TNC ports (issue #722): VARA's by default, and what the GUI saves is
+ * what the next start reads. */
+void test_tcp_ports_default_and_roundtrip(void)
+{
+    mercury_config c;
+    cfg_set_defaults(&c);
+    TEST_ASSERT_EQUAL_INT(8300, c.arq_tcp_base_port);
+    TEST_ASSERT_EQUAL_INT(8100, c.broadcast_tcp_port);
+
+    mercury_config w, r;
+    cfg_set_defaults(&w);
+    w.arq_tcp_base_port  = 8400;
+    w.broadcast_tcp_port = 8200;
+    TEST_ASSERT_TRUE(cfg_write(&w, TMP));
+
+    cfg_set_defaults(&r);
+    TEST_ASSERT_TRUE(cfg_read(&r, TMP));
+    TEST_ASSERT_EQUAL_INT(8400, r.arq_tcp_base_port);
+    TEST_ASSERT_EQUAL_INT(8200, r.broadcast_tcp_port);
+}
+
+/* A mercury.ini without the port keys, as an older one may be, keeps the
+ * defaults. */
+void test_config_without_tcp_ports_keeps_the_defaults(void)
+{
+    FILE *f = fopen(TMP, "w");
+    TEST_ASSERT_NOT_NULL(f);
+    fprintf(f, "[main]\nui_enabled = true\n");
+    fclose(f);
+
+    mercury_config r;
+    cfg_set_defaults(&r);
+    TEST_ASSERT_TRUE(cfg_read(&r, TMP));
+    TEST_ASSERT_EQUAL_INT(8300, r.arq_tcp_base_port);
+    TEST_ASSERT_EQUAL_INT(8100, r.broadcast_tcp_port);
+}
+
 /* An over-long callsign is truncated to the ARQ slot (15 chars + NUL). */
 void test_callsign_truncates_to_slot_size(void)
 {
@@ -601,6 +638,8 @@ int main(void)
     UNITY_BEGIN();
     RUN_TEST(test_log_utc_roundtrips);
     RUN_TEST(test_log_max_mb_roundtrips);
+    RUN_TEST(test_tcp_ports_default_and_roundtrip);
+    RUN_TEST(test_config_without_tcp_ports_keeps_the_defaults);
     RUN_TEST(test_defaults_match_constants);
     RUN_TEST(test_tls_cert_paths_default_to_the_system_locations);
     RUN_TEST(test_tls_settings_roundtrip);

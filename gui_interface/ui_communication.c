@@ -431,14 +431,29 @@ int ui_comm_handle_command(ui_ctx_t *ctx, const ws_command_t *cmd)
             HLOGE(UI_LOG_TAG, "set_tcp_ports: %s", why);
             return -1;
         }
+        /* Unlike the live settings, this one does nothing until it is on
+         * disk: an unsaved change must be an error the UI can show, not a
+         * "saved" that the next start contradicts. */
         pthread_mutex_lock(&ctx->cfg_mutex);
+        int old_arq = ctx->cfg.arq_tcp_base_port;
+        int old_bc  = ctx->cfg.broadcast_tcp_port;
         ctx->cfg.arq_tcp_base_port  = (int)arq;
         ctx->cfg.broadcast_tcp_port = (int)bc;
-        if (ctx->cfg_path[0] && cfg_write(&ctx->cfg, ctx->cfg_path))
-            HLOGI(UI_LOG_TAG, "Config saved to %s", ctx->cfg_path);
+        bool saved = ctx->cfg_path[0] && cfg_write(&ctx->cfg, ctx->cfg_path);
+        if (!saved) {
+            /* Put them back, so a later save of another setting does not
+             * write ports the operator was told were not saved. */
+            ctx->cfg.arq_tcp_base_port  = old_arq;
+            ctx->cfg.broadcast_tcp_port = old_bc;
+        }
         pthread_mutex_unlock(&ctx->cfg_mutex);
-        HLOGI(UI_LOG_TAG, "TCP ports set to ARQ %ld/%ld, broadcast %ld: used from the next start",
-              arq, arq + 1, bc);
+        if (!saved) {
+            HLOGE(UI_LOG_TAG, "set_tcp_ports: cannot save to \"%s\"; ports unchanged",
+                  ctx->cfg_path);
+            return -1;
+        }
+        HLOGI(UI_LOG_TAG, "TCP ports saved to %s: ARQ %ld/%ld, broadcast %ld, used from the next start",
+              ctx->cfg_path, arq, arq + 1, bc);
 
     } else if (strcmp(cmd->command, "set_tx_gain") == 0) {
         /* value carries the dB string; clamp to plan range and convert to

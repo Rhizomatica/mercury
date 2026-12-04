@@ -383,6 +383,12 @@ void test_set_tcp_ports_bad_values_are_refused(void)
         { "8300",  "70000" },
         { "8300",  "8300" },   /* broadcast on the control port */
         { "8300",  "8301" },   /* broadcast on the data port */
+        { "-8300", "8100" },   /* negative */
+        { "8300",  "-1" },
+        { "99999999999999999999", "8100" },   /* overflows long */
+        { "4294975596", "8100" },             /* 8300 + 2^32: no wrap to 8300 */
+        { "8300 ", "8100" },   /* trailing junk */
+        { "83.0",  "8100" },
     };
     for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
         TEST_ASSERT_NOT_EQUAL_MESSAGE(0, send_cmd("set_tcp_ports", bad[i][0], bad[i][1],
@@ -405,6 +411,116 @@ void test_set_tcp_ports_refuses_the_ui_port(void)
                                       "", "", "", "", ""));
 }
 
+/* The check itself, at its edges. */
+void test_tcp_ports_problem_edges(void)
+{
+    TEST_ASSERT_NULL(ui_comm_tcp_ports_problem(1, 3, 0));
+    TEST_ASSERT_NULL(ui_comm_tcp_ports_problem(65534, 1, 0));    /* data on 65535 */
+    TEST_ASSERT_NULL(ui_comm_tcp_ports_problem(8300, 65535, 0));
+    TEST_ASSERT_NULL(ui_comm_tcp_ports_problem(8300, 8302, 0));
+    TEST_ASSERT_NULL(ui_comm_tcp_ports_problem(8300, 8299, 0));
+    TEST_ASSERT_NULL_MESSAGE(ui_comm_tcp_ports_problem(8300, 8100, 0),
+        "ui_port 0 means no UI port and must clash with nothing");
+
+    TEST_ASSERT_NOT_NULL(ui_comm_tcp_ports_problem(0, 8100, 0));
+    TEST_ASSERT_NOT_NULL(ui_comm_tcp_ports_problem(65535, 8100, 0));
+    TEST_ASSERT_NOT_NULL(ui_comm_tcp_ports_problem(8300, 0, 0));
+    TEST_ASSERT_NOT_NULL(ui_comm_tcp_ports_problem(8300, 65536, 0));
+    TEST_ASSERT_NOT_NULL(ui_comm_tcp_ports_problem(8300, 8300, 0));
+    TEST_ASSERT_NOT_NULL(ui_comm_tcp_ports_problem(8300, 8301, 0));
+    TEST_ASSERT_NOT_NULL(ui_comm_tcp_ports_problem(10000, 8100, 10000));  /* control */
+    TEST_ASSERT_NOT_NULL(ui_comm_tcp_ports_problem(9999, 8100, 10000));   /* data */
+    TEST_ASSERT_NOT_NULL(ui_comm_tcp_ports_problem(8300, 10000, 10000));  /* broadcast */
+}
+
+/* A mercury.ini that cannot be written (a read-only install folder on
+ * Windows) must not be reported as saved, and the refused ports must not
+ * ride along with the next setting that does save. */
+void test_set_tcp_ports_unwritable_ini_is_an_error(void)
+{
+    snprintf(g_ctx.cfg_path, sizeof(g_ctx.cfg_path),
+             "/nonexistent-mercury-dir/mercury.ini");
+    TEST_ASSERT_NOT_EQUAL_MESSAGE(0, send_cmd("set_tcp_ports", "8400", "8200",
+                                              "", "", "", "", ""),
+        "ports that could not be written were reported as saved");
+    TEST_ASSERT_EQUAL_INT(DEFAULT_ARQ_PORT, g_ctx.cfg.arq_tcp_base_port);
+    TEST_ASSERT_EQUAL_INT(DEFAULT_BROADCAST_PORT, g_ctx.cfg.broadcast_tcp_port);
+
+    snprintf(g_ctx.cfg_path, sizeof(g_ctx.cfg_path), "%s", g_ini);
+    TEST_ASSERT_EQUAL_INT(0, send_cmd("set_callsign", "PU2UIT",
+                                      "", "", "", "", "", ""));
+    mercury_config r = reload();
+    TEST_ASSERT_EQUAL_INT(DEFAULT_ARQ_PORT, r.arq_tcp_base_port);
+    TEST_ASSERT_EQUAL_INT(DEFAULT_BROADCAST_PORT, r.broadcast_tcp_port);
+}
+
+/* With no mercury.ini path there is nowhere to save: an error, not "saved". */
+void test_set_tcp_ports_without_ini_path_is_an_error(void)
+{
+    g_ctx.cfg_path[0] = '\0';
+    TEST_ASSERT_NOT_EQUAL(0, send_cmd("set_tcp_ports", "8400", "8200",
+                                      "", "", "", "", ""));
+    TEST_ASSERT_EQUAL_INT(DEFAULT_ARQ_PORT, g_ctx.cfg.arq_tcp_base_port);
+}
+
+/* Without a running UI context both getters give the defaults. */
+void test_tcp_port_getters_without_ui_give_the_defaults(void)
+{
+    int a = -1, b = -1;
+    ui_comm_get_tcp_ports(&a, &b);
+    TEST_ASSERT_EQUAL_INT(DEFAULT_ARQ_PORT, a);
+    TEST_ASSERT_EQUAL_INT(DEFAULT_BROADCAST_PORT, b);
+    a = b = -1;
+    ui_comm_get_saved_tcp_ports(&a, &b);
+    TEST_ASSERT_EQUAL_INT(DEFAULT_ARQ_PORT, a);
+    TEST_ASSERT_EQUAL_INT(DEFAULT_BROADCAST_PORT, b);
+    /* NULL outputs are allowed. */
+    ui_comm_get_tcp_ports(NULL, NULL);
+    ui_comm_get_saved_tcp_ports(NULL, NULL);
+}
+
+/* Through the running engine's UI, as the Fyne app reaches it
+ * (ui_comm_command): after set_tcp_ports the saved ports change but the
+ * reported live ports stay where the listeners are until a restart -- the
+ * Mercury Client must not be pointed at ports nothing listens on yet. */
+void test_set_tcp_ports_keeps_reporting_the_live_ports(void)
+{
+    static ui_ctx_t live;   /* the publisher thread keeps a pointer to it */
+    mercury_config start;
+    cfg_set_defaults(&start);
+    start.arq_tcp_base_port  = 8300;
+    start.broadcast_tcp_port = 8100;
+
+    TEST_ASSERT_EQUAL_INT(0, ui_comm_init(&live, 10000, false, 0, 0, "", "", 0,
+                                          &start, g_ini));
+
+    int a, b;
+    ui_comm_get_tcp_ports(&a, &b);
+    TEST_ASSERT_EQUAL_INT(8300, a);
+    TEST_ASSERT_EQUAL_INT(8100, b);
+
+    TEST_ASSERT_EQUAL_INT(0, ui_comm_command("set_tcp_ports", "8400", "8200",
+                                             "", "", "", "", ""));
+
+    ui_comm_get_tcp_ports(&a, &b);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(8300, a, "live ARQ port moved before a restart");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(8100, b, "live broadcast port moved before a restart");
+    ui_comm_get_saved_tcp_ports(&a, &b);
+    TEST_ASSERT_EQUAL_INT(8400, a);
+    TEST_ASSERT_EQUAL_INT(8200, b);
+
+    mercury_config r = reload();
+    TEST_ASSERT_EQUAL_INT(8400, r.arq_tcp_base_port);
+    TEST_ASSERT_EQUAL_INT(8200, r.broadcast_tcp_port);
+
+    /* The UI port the engine was started with is refused here too. */
+    TEST_ASSERT_NOT_EQUAL(0, ui_comm_command("set_tcp_ports", "8300", "10000",
+                                             "", "", "", "", ""));
+
+    mercury_stop = true;
+    ui_comm_shutdown(&live);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -423,5 +539,11 @@ int main(void)
     RUN_TEST(test_set_tcp_ports_survives_a_later_save);
     RUN_TEST(test_set_tcp_ports_bad_values_are_refused);
     RUN_TEST(test_set_tcp_ports_refuses_the_ui_port);
+    RUN_TEST(test_tcp_ports_problem_edges);
+    RUN_TEST(test_set_tcp_ports_unwritable_ini_is_an_error);
+    RUN_TEST(test_set_tcp_ports_without_ini_path_is_an_error);
+    RUN_TEST(test_tcp_port_getters_without_ui_give_the_defaults);
+    /* Last: it starts the UI's publisher thread. */
+    RUN_TEST(test_set_tcp_ports_keeps_reporting_the_live_ports);
     return UNITY_END();
 }

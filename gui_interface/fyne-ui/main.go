@@ -1802,19 +1802,18 @@ func main() {
 		}
 
 		applyBtn := widget.NewButton("Save", func() {
-			arq, err1 := strconv.Atoi(strings.TrimSpace(arqEntry.Text))
-			bcast, err2 := strconv.Atoi(strings.TrimSpace(bcastEntry.Text))
-			if err1 != nil || err2 != nil || arq < 1 || arq > 65534 || bcast < 1 || bcast > 65535 {
-				appendLog("Enter an ARQ base port (1-65534) and a broadcast port (1-65535).\n")
-				return
-			}
-			if bcast == arq || bcast == arq+1 {
-				appendLog(fmt.Sprintf("The broadcast port must not be %d or %d (ARQ control and data).\n", arq, arq+1))
+			arq, bcast, err := parseTCPPorts(arqEntry.Text, bcastEntry.Text)
+			if err != nil {
+				dialog.ShowError(err, myWindow)
 				return
 			}
 			if err := sendWSCommand("set_tcp_ports", strconv.Itoa(arq), strconv.Itoa(bcast),
 				"", "", "", "", ""); err != nil {
+				// The engine refuses a port that is its UI port, and a
+				// mercury.ini it cannot write; the log says which.
 				appendLog(fmt.Sprintf("Failed to save TCP ports: %v\n", err))
+				dialog.ShowError(fmt.Errorf("the ports were not saved: they clash with the UI port, "+
+					"or mercury.ini cannot be written. See the log for details"), myWindow)
 				return
 			}
 			appendLog(fmt.Sprintf("TCP ports saved: ARQ %d (data %d), broadcast %d. Restart Mercury to use them.\n",
