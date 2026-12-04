@@ -71,7 +71,8 @@ capture_channel = left
 sound_system = auto
 
 ; ARQ TCP base port (control = base_port, data = base_port + 1)
-; (default: 8300)
+; (default: 8300).  This and broadcast_tcp_port can also be set in the GUI,
+; under Settings > TCP Ports; either way, they are used from the next start.
 arq_tcp_base_port = 8300
 
 ; Broadcast TCP port (default: 8100)

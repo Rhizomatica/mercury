@@ -366,7 +366,7 @@ For now just Debian 13 (Trixie) packages are built, for both arm64 (works on bot
 
 **Where the configuration is.** On Windows, `mercury.ini` is kept next to the programs, not in your user profile:
 
-- Installer: `C:\Program Files\MercuryHF\mercury.ini` (or `mercury.ini` in the folder you chose during Setup). The Start Menu shortcut **Configure Hardware (mercury.ini)** opens it in Notepad. Upgrading keeps your file.
+- Installer: `C:\Program Files\MercuryHF\mercury.ini` (or `mercury.ini` in the folder you chose during Setup). The Start Menu shortcut **Edit configuration (mercury.ini)** opens it in Notepad. Upgrading keeps your file.
 - ZIP: the package carries `mercury.ini.example`; copy it to `mercury.ini` in the same folder and edit it.
 
 `mercury-ui.exe` reads the `mercury.ini` in its own folder. `mercury.exe` reads the one in the current directory (the **Mercury Console** shortcut starts there), or the file given with `-C`. Logs go to the `logs` folder beside the programs. The `mercury` folder under `%LOCALAPPDATA%` holds only the message history (`messages.jsonl`), not settings.
@@ -640,8 +640,10 @@ transmitter, so on a network you don't trust, limit who can reach them with a
 host firewall rather than in Mercury's configuration.
 
 The ports, with their defaults: ARQ control 8300 and data 8301 (`-p`,
-`arq_tcp_base_port`), broadcast 8100 (`-b`) and the UI WebSocket 10000 (`-U`,
-`ui_port`).  This nftables table lets them be reached only from this machine
+`arq_tcp_base_port`), broadcast 8100 (`-b`, `broadcast_tcp_port`) and the UI
+WebSocket 10000 (`-U`, `ui_port`).  The ARQ and broadcast ports can also be set
+in the GUI, under Settings > TCP Ports; they take effect at the next start.
+This nftables table lets them be reached only from this machine
 and one LAN; change `192.168.1.0/24` to yours:
 
 ```

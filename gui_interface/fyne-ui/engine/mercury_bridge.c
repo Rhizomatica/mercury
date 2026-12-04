@@ -288,6 +288,11 @@ void mercury_ui_get_tcp_ports(int *arq_base_port, int *broadcast_port)
     ui_comm_get_tcp_ports(arq_base_port, broadcast_port);
 }
 
+void mercury_ui_get_saved_tcp_ports(int *arq_base_port, int *broadcast_port)
+{
+    ui_comm_get_saved_tcp_ports(arq_base_port, broadcast_port);
+}
+
 int mercury_ui_get_history(char *out, int out_len)
 {
     size_t count = 0, len = 0;
