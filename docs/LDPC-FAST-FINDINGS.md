@@ -1,0 +1,144 @@
+# A faster LDPC decoder with the same results
+
+The OFDM modes' LDPC decoder (`run_ldpc_decoder()`, sum-product) is most of
+the receiver's CPU on a slow machine, and a frame that fails costs its whole
+iteration limit. This switch runs the same arithmetic in the same order over
+flat arrays, several nodes at a time where the CPU has a vector unit. It
+makes the receiver cheaper. It decodes nothing the stock decoder does not.
+
+## The switch
+
+`[audio] rx_ldpc_fast = true`, or `MERCURY_RX_LDPC_FAST=1`, which wins when
+set. Off by default; with it off `run_ldpc_decoder()` runs as it always has.
+Receiver only, nothing on the air changes. The flat tables are built when the
+modem instance is opened, so a decode allocates nothing and takes no lock;
+the decoder reads no environment variable and keeps no process-wide state.
+If the tables cannot be built for a code, that instance keeps the stock
+decoder.
+
+## What it is
+
+- `ldpc_flat.c`: the graph as contiguous arrays in check order, with an
+  index table for the variable side, and a plain C loop over them that adds
+  each node's messages in the stock order. It is the fallback on any CPU and
+  the reference the kernels are tested against.
+- `ldpc_simd_kernel.h`: one decoder body over a few vector primitives, and
+  one file per instruction set giving those primitives: `ldpc_simd_sse2.c`
+  (4 lanes), `_avx2.c` (8), `_avx512.c` (16, AVX512F only), `_neon.c` (4).
+  Each is built with only its own `-m` flag and with `-ffp-contract=off`.
+  Nodes are grouped by degree and processed one node per lane; a node's
+  edges are added in the scalar order, no FMA, no reassociation. The last
+  vector of a group is padded with nodes that are never counted nor written
+  back.
+- phi0 is exact. `phi0.c` is a step function of `(int32)(x * 65536)`;
+  `ldpc_phi0_lut.c` (written by `utils/gen_phi0_lut.c`) is a table of 1280
+  rows indexed by the float's exponent and top six mantissa bits, each row
+  holding at most one step. In the plain C loop phi0 is more than half of
+  the time, so the table is a bigger part of the gain than the lanes.
+- The kernel is the first of AVX-512, AVX2, SSE2, NEON that the build has
+  and the CPU runs (`__builtin_cpu_supports`, `getauxval` on 32-bit ARM),
+  else the plain C loop. `ldpc_flat_new_variant()` takes a kernel by name:
+  that is how the tests force each path.
+- The AVX2 and SSE2 kernels use no hardware gathers. A version with
+  `vgatherdps` was measured and left out: on a Ryzen 5 5600X it was 1.7x
+  slower than the one here (and slower than SSE2), on the Intel machine
+  below the two were within 4 %.
+
+## Timings
+
+`utils/ldpc_speed 2.5 1 all`: CPU ms per decode of pure noise (a frame that
+fails: every iteration runs), the same inputs for every column, fastest of
+three rounds, one core. "plain C" is the flat decoder without a kernel.
+
+x86-64, a shared VM with AVX-512, this branch:
+
+| code | stock | plain C | sse2 | avx2 | avx512 |
+|---|---|---|---|---|---|
+| H_128_256_5 (DATAC0) | 0.62 | 0.54 | 0.30 | 0.22 | 0.17 |
+| H_256_512_4 (DATAC13) | 1.19 | 1.01 | 0.52 | 0.36 | 0.29 |
+| H_256_768_22 (DATAC15, DATAC16) | 3.59 | 2.82 | 0.70 | 0.48 | 0.40 |
+| H_1024_2048_4f (DATAC3, DATAC4) | 18.18 | 12.49 | 3.12 | 2.11 | 1.86 |
+| H_IRA_3072_1536 (QAM16N1) | 17.54 | 11.55 | 2.73 | 1.84 | 1.50 |
+| H_4096_8192_3d (DATAC1) | 63.46 | 45.56 | 9.17 | 6.26 | 5.30 |
+| H_16200_9720 (DATAC17, QAM16C2) | 177.91 | 102.25 | 25.44 | 17.46 | 15.54 |
+
+A decode that converges (Eb/N0 2.5 dB) gains by about the same factor:
+DATAC1 17.08 → 1.62 ms, DATAC17 26.62 → 2.39 ms.
+
+The two machines below ran the same kernel sources on the development
+branch this one was cut from, two days earlier (2026-12-02), not this
+branch:
+
+| code | Ryzen 5 5600X: stock | sse2 | avx2 | Raspberry Pi 3B+ (Cortex-A53, aarch64): stock | plain C | neon |
+|---|---|---|---|---|---|---|
+| H_128_256_5 | 0.68 | 0.25 | 0.19 | 9.53 | 6.22 | 2.75 |
+| H_256_768_22 | 2.51 | 0.61 | 0.44 | 26.23 | 16.92 | 7.89 |
+| H_1024_2048_4f | 12.30 | 2.70 | 1.92 | 123.63 | 73.93 | 36.60 |
+| H_4096_8192_3d (DATAC1) | 60.13 | 7.93 | 5.72 | 654.35 | 230.28 | 116.87 |
+| H_16200_9720 (DATAC17) | 148.09 | 22.67 | 16.12 | 2543.38 | 987.34 | 466.00 |
+
+On the Pi a DATAC1 frame that fails costs 0.65 s of one core with the stock
+decoder and 0.12 s with this one; a DATAC17 frame 2.5 s and 0.47 s. The Pi
+had been under-voltage or throttled at some time before the run
+(`throttled=0xd0000`), so its absolute figures may be low; the ratios are
+between columns of one run.
+
+## Tests
+
+`tests/modem/test_ldpc_flat.c`, every kernel the CPU has against the stock
+decoder, `memcmp` on the decoded bits and on the input, equality of the
+iteration count and of `parityCheckCount`:
+
+- every code the OFDM modes use: noise, a codeword at the cliff and a clean
+  one, early stop on and off, and three classes of absurd input (LLRs of
+  1e3..1e6, zeros and 1e-6, infinities and NaN);
+- every code of `ldpc_codes[]` (25) at its own cliff: the Eb/N0 where half
+  the decodes fail is found by bisection, then 18 to 60 random codewords are
+  decoded there, so that decodes converging late (up to iteration 98 of 100)
+  and decodes failing are both compared;
+- each kernel's phi0 against `phi0()` on 3,002,368 inputs: every x from
+  -100000 to 800000 in units of 2^-16, the float either side of each, and
+  random bit patterns. 0 differ;
+- the kernel that is taken without a name is the first available of the
+  order above, a kernel asked for by name that the CPU lacks gives NULL, and
+  `ldpc_flat_attach()` on and off.
+
+`tests/modem/test_ldpc_fast_switch.c`: DATAC1 and DATAC16 bursts near their
+cliffs through `freedv_rawdatarx`, switch off and on: the same frames, bytes
+and statuses (DATAC1: 9 frames, 6 delivered, both ways; DATAC16: 16 and 15),
+off by default, and `MERCURY_RX_LDPC_FAST` read at open. Identical results
+cannot show which decoder ran, so each instance counts its fast decodes and
+both tests check the count.
+
+Each test was seen to fail on a broken build: `run_ldpc_decoder()` ignoring
+the fast decoder, one value of the phi table changed in its last bit, and
+one multiply by 1.000001 in the plain C loop.
+
+Both pass on x86-64 (all four paths: plain C, SSE2, AVX2, AVX-512) and
+under ASan/UBSan and TSan (`test_ldpc_flat` takes about 200 s and 110 s
+there). The integration suite passes with `MERCURY_RX_LDPC_FAST=1` in its
+environment as it does without.
+
+## Caveats
+
+- **NEON was run on one machine**, the Pi 3B+ above (aarch64), where an
+  earlier version of the identity test (noise, cliff and clean frames on the
+  OFDM modes' codes, and phi0) passed. The every-code cliff test has not been
+  run on ARM hardware. The macOS arm64 unit-test job builds and runs the NEON
+  kernel. 32-bit ARM gets NEON only if the build passes `-mfpu=neon`, and
+  then checks `getauxval`: not run.
+- **i386 with x87 floating point is not bit-identical**, and cannot be: with
+  `FLT_EVAL_METHOD` 2 the stock decoder's own results depend on which
+  intermediates the compiler spills. Measured with `gcc -m32`: every decode
+  that converged decided the same bits with the same parity count, one
+  converged an iteration apart; every other difference was on pure noise, a
+  frame that fails either way. Under x87 the tests ask exactly that
+  (`tests/modem/fp_exact.h`); they stay bit-exact everywhere else.
+- AVX-512 is taken first wherever it exists; it was measured on one Intel
+  VM. Its kernel uses hardware gathers and has not been timed on an AMD CPU
+  with AVX-512.
+- The x86 kernels are built for a non-Apple x86 target only (universal
+  builds); an Apple x86-64 build runs the plain C loop.
+- A CPU with no vector unit gets the plain C loop: 1.2-1.7x over stock on
+  x86-64, 1.5-2.8x on the Cortex-A53.
+- The MFSK modes' decoder and the FSK_LDPC mode are not touched.
