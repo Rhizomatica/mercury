@@ -417,6 +417,20 @@ int SumProduct(int *parityCheckCount, char DecodedBits[],
                          r_scale_factor, q_scale_factor, data, 0);
 }
 
+/* Do the hard decisions satisfy every parity check?  Stops at the first
+ * that fails, so a decode that is far from a codeword pays a few checks. */
+static int decisions_are_codeword(const struct c_node c_nodes[],
+                                  int NumberParityBits,
+                                  const char DecodedBits[]) {
+  for (int j = 0; j < NumberParityBits; j++) {
+    int par = 0;
+    for (int i = 0; i < c_nodes[j].degree; i++)
+      par ^= DecodedBits[c_nodes[j].subs[i].index];
+    if (par) return 0;
+  }
+  return 1;
+}
+
 static int SumProductStall(int *parityCheckCount, char DecodedBits[],
                            struct c_node c_nodes[], struct v_node v_nodes[],
                            int CodeLength, int NumberParityBits, int max_iter,
@@ -508,6 +522,18 @@ static int SumProductStall(int *parityCheckCount, char DecodedBits[],
     // count the number of PC satisfied and exit if all OK
     *parityCheckCount = ssum;
     if (ssum == NumberParityBits) {
+      result = iter + 1;
+      break;
+    }
+
+    /* ssum is counted from the signs of the messages into the checks, not
+     * from the decisions just made: it trails them by an iteration or more
+     * and can stay a check or two short for good while every decision is
+     * right, running the decode to max_iter and reporting a codeword as
+     * short of one (modem/psk drops a frame on that count).  So the
+     * decisions themselves stop the decode too. */
+    if (decisions_are_codeword(c_nodes, NumberParityBits, DecodedBits)) {
+      *parityCheckCount = NumberParityBits;
       result = iter + 1;
       break;
     }

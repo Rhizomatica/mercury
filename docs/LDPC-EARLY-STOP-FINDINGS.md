@@ -78,6 +78,6 @@ CPU per 100 DATAC1 frames where every frame fails, off → on, 3 files: 0 dB
 `tests/modem/test_ldpc_early_stop.c`: off by default everywhere; the ini key
 and the environment reach the instances; on, noise stops early on DATAC1's
 code and runs to the limit on the others; a frame at the cliff of DATAC17's
-code that converges at iteration 53 after a stall gives the same bits (the
+code that converges at iteration 47 after a stall gives the same bits (the
 first version abandoned it at 18), and so does a DATAC1 frame converging at
-67.
+60.
