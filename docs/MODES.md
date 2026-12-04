@@ -286,46 +286,71 @@ and they open only through codec2's custom slot (`utils/rung_sweep qam64c2`,
 - QAM64C2: np 10, 1192-byte payloads, 1.60 s a frame in a keydown (5970
   bit/s in-burst, 1.6x QAM16C2), 1.92 s alone.  QAM64C2W: np 8, 1150 bytes,
   1.28 s (7200 bit/s, 1.6x QAM16C2W), 1.60 s alone.
-- Clip drive 1.3 with no make-up gain (the 16-QAM rungs use 1.8-2.0), LLR
-  scale `EsNodB` 18, the 16-QAM modes' 50-iteration decoder cap.  The
-  decision-directed S/N estimate reads them raw (no map).
+- Clip drive 1.35 on QAM64C2 and 1.25 on QAM64C2W, no make-up gain (the
+  16-QAM rungs use 2.0 and 1.8); LLR scale `EsNodB` 14; the 16-QAM modes'
+  50-iteration decoder cap.  The decision-directed S/N estimate reads them
+  raw (no map).
 
-First measurements (`utils/rung_sweep`, seed 7, 40 single-frame bursts a
-1 dB point, so each threshold is +-0.5 dB).  Carrier S/N is the equal-peak
-axis; burst S/N in brackets:
+Measured with `utils/rung_sweep`, seed 7, 1 dB points.  Carrier S/N is the
+equal-peak axis (a steady tone at the transmitter's peak), burst S/N in
+brackets.  "Capped" counts frames whose decode ran to the 50-iteration cap,
+delivered or not: they set the worst-case CPU.
 
-| 90 % delivered at | drive | PAPR | white noise | CCIR Good |
+**The LLR scale** (drive 1.25, 80 bursts a point; `RS_ESNO`).  Lower scales
+help white noise and stall the decoder under fading; 18 converges under
+fading but runs almost every frame on white noise to the cap.  14 is the
+only measured scale with the best 90 % point on both channels of both
+configs, and it has the fewest capped frames of 14-18:
+
+| 90 % at | 10 | 11-13 | 14 | 16 | 18 |
+|---|---|---|---|---|---|
+| QAM64C2, white noise | +22 | +21 | +21, 19/80 capped | +21, 51/80 | +21, 80/80 |
+| QAM64C2, CCIR Good | never (62 % at +33) | never (11, 12), +31 (13) | +30 | +30 | +30 |
+| QAM64C2W, white noise | +22 | +21 | +21, 19/80 capped | +21, 66/80 | +22, 79/80 |
+| QAM64C2W, CCIR Good | never (64 % at +33) | never (11, 12), +31 (13) | +30, 13/80 capped | -- | +30, 43/80 |
+
+**The drive** (LLR scale 14, 100 bursts a point; `RS_DRIVE`):
+
+| 90 % at | 1.15 | 1.25 | 1.35 | 1.45 |
 |---|---|---|---|---|
-| QAM16C2 | 2.0 | 6.5 dB | +14 (10.5) | +21 (16.4) |
-| QAM64C2 | 1.3 | 9.1 dB | +21 (14.9) | +29 (21.8) |
-| QAM64C2 | 1.2 | 9.7 dB | +21 (14.3) | +29 (21.2) |
-| QAM64C2 | 1.0 | 11.2 dB | +23 (14.8) | +30 (20.7) |
-| QAM16C2W | 1.8 | 6.5 dB | +15 (11.6) | +22 (17.2) |
-| QAM64C2W | 1.3 | 8.4 dB | +22 (16.6) | +30 (23.4) |
-| QAM64C2W | 1.2 | 8.9 dB | +22 (16.1) | +30 (22.8) |
-| QAM64C2W | 1.0 | 10.4 dB | +23 (15.6) | +31 (22.3) |
+| QAM64C2, PAPR | 10.1 dB | 9.4 | 8.8 | 8.3 |
+| QAM64C2, white noise | +21 | +21 | **+20** | +20 |
+| QAM64C2, CCIR Good | +30 | +30 | +30 | +30 |
+| QAM64C2W, PAPR | 9.3 dB | 8.6 | 8.1 | 7.6 |
+| QAM64C2W, white noise | +21 | **+21** | +21 | +21 |
+| QAM64C2W, CCIR Good | +31 | **+31** | +31 | never (86 %) |
 
-At equal peak 64-QAM needs about 7 dB more than 16-QAM on white noise and
-8 dB more on CCIR Good, for 1.5x the goodput of a single-frame burst.
-White noise shows no error floor: every burst is delivered from 1 dB above
-the 90 % point up to +32 dB.  On CCIR
-Good QAM64C2 delivers every burst from +32 dB; QAM64C2W keeps losing about
-1 in 40 up to +37.  Lighter drives lower the burst S/N needed but raise the
-PAPR by more, so 1.2-1.3 is best on the radio axis.  The channel estimate
-is the shipped 2-pilot one.
+QAM64C2 at 1.35 and 1.45 tie, and the gentler clip is kept.  On QAM64C2W
+the drives tie but 1.45; 1.25 has the fewest capped frames under fading (24
+of 100 at +28, against 32 at 1.35).
 
-The LLR scale of 18 dB is too confident.  On QAM64C2W on white noise
-(`RS_ESNO`, drive 1.3) a scale of 12 dB brings the 90 % point from +22 to
-+21 dB, and the frames that run to the cap at each one's 90 % point from
-39 of 40 to 4 (+24 dB: from 30 to 2).
-The scale is the first thing to sweep before the drive is fixed.
+**Before and after** (the step-1 defaults, drive 1.3 and scale 18, against
+these; 100 bursts a point):
 
-Decoding: at the 90 % point most frames run to the 50-iteration cap and
-still deliver, as on the 16-QAM rungs.  From about 3 dB above it the median
-is 8 iterations or fewer.  An iteration costs 0.70x a QAM16C2 iteration
-(2.2 against 3.1 ms on a PC).  A capped frame is about 0.28 s on a Pi 4
-(scaled from QAM16C2's measured 0.8 s for 100), 17.5 % of a core receiving
-QAM64C2 back to back and 21 % on QAM64C2W, against 15.6 % and 19 %.  Making
+| 90 % at | white noise | capped there | CCIR Good | capped there |
+|---|---|---|---|---|
+| QAM16C2 (40 bursts) | +14 (10.5) | | +21 (16.4) | |
+| QAM64C2 before | +21 (14.9) | 100/100 | +30 (22.2) | 28/100 |
+| QAM64C2 after | **+20 (14.2)** | 35/100 | +30 (22.5) | 18/100 |
+| QAM16C2W (40 bursts) | +15 (11.6) | | +22 (17.2) | |
+| QAM64C2W before | +22 (16.7) | 99/100 | +31 (23.4) | 56/100 |
+| QAM64C2W after | **+21 (15.4)** | 20/100 | +31 (23.2) | 14/100 |
+
+At equal peak 64-QAM needs about 6 dB more than 16-QAM on white noise and
+9 dB more on CCIR Good, for 1.5x the goodput of a single-frame burst.  White
+noise shows no error floor: every burst is delivered from 1 dB above the
+90 % point.  On CCIR Good 3-6 bursts in 100 are still lost at +33 dB.
+**On CCIR Poor neither reaches 90 %**: QAM64C2 delivers 46 % at +40 dB
+(QAM16C2 90 % at +26), QAM64C2W 54 % (QAM16C2W 90 % at +24), 80 bursts a
+point.  These are white-noise and CCIR Good rungs, with the shipped 2-pilot
+channel estimate.
+
+Decoding: an iteration costs 0.70x a QAM16C2 iteration (2.2 against 3.1 ms
+on a PC).  A capped frame is about 0.28 s on a Pi 4 (scaled from QAM16C2's
+measured 0.8 s for 100), 17.5 % of a core receiving QAM64C2 back to back and
+21 % on QAM64C2W, against 15.6 % and 19 % on the 16-QAM rungs.  That worst
+case is unchanged by the new defaults; what changed is how often it
+happens.  3 dB above the 90 % point the median is 9 iterations.  Making
 either a rung needs the owner's OK for that CPU, its own SNR map and
 threshold, and a protocol break.
 
