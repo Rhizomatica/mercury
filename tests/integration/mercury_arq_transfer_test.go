@@ -182,6 +182,20 @@ func TestMercuryARQTransfer(t *testing.T) {
 	if err != nil {
 		t.Skipf("channel simulator unavailable: %v", err)
 	}
+	// MERCURY_CH_SSBFILT=0: the engine's SSB passband filter (300-2700 Hz)
+	// off -- the wide-TX-radio arm of the BW2750 check.  Pairing: with the
+	// filter off, real output carries the full complex noise, 3.01 dB more
+	// in-band at the same No -- run the filter-off side at No-3.01, or the
+	// arms are not comparable.  pathsim has no such flag: refuse the mix
+	// rather than silently measure the default passband.
+	if v := os.Getenv("MERCURY_CH_SSBFILT"); v != "" {
+		if params.Engine == "pathsim" {
+			t.Fatalf("MERCURY_CH_SSBFILT with MERCURY_CH_ENGINE=pathsim: pathsim takes no --ssbfilt")
+		}
+		if v == "0" {
+			params.SSBFiltOff = true
+		}
+	}
 
 	if v := os.Getenv("MERCURY_CH_NO"); v != "" {
 		no, err := strconv.ParseFloat(v, 64)
@@ -277,15 +291,22 @@ func TestMercuryARQTransfer(t *testing.T) {
 			transport = []string{"-x", "sock", "-i", rxPath}
 		}
 		args := append([]string{"-L", timing}, transport...)
-		// The station's ini, in layers: B's diversity ini (if any), then
-		// MERCURY_TEST_INI_BODY, then MERCURY_TEST_RUNG7's [arq] rung7.  A
-		// later layer's key wins over an earlier one's (iniparser keeps the
-		// last value of a repeated key).  With none of them, the station runs
-		// with a deliberately-missing ini.
+		// The station's ini, in layers: B's diversity ini (if any), then the
+		// bench body, then MERCURY_TEST_RUNG7's [arq] rung7.  A later layer's
+		// key wins over an earlier one's (iniparser keeps the last value of a
+		// repeated key).  With none of them, the station runs with a
+		// deliberately-missing ini.
 		//
-		// MERCURY_TEST_INI_BODY: a config to run with -- the bench hook for
+		// MERCURY_TEST_INI_BODY[_A|_B]: the bench body -- the hook for
 		// ini-gated features (audio:rx_early_stop, the notch) measured end
-		// to end.  Bench-only.
+		// to end.  Per-station variants win over the shared one (only B with
+		// the notch, only A with early stop).  Precedence: mercury reads the
+		// ini once at startup, and what this bench passes another way -- the
+		// ports, -m, and the bandwidth command on the control port -- wins
+		// over it; a body setting those measures nothing.  The hook cannot
+		// show whether its keys took effect (iniparser drops unknown keys
+		// without a word): pair it with MERCURY_TEST_EXPECT_LOG[_B] and a
+		// line the key makes mercury log.
 		//
 		// MERCURY_TEST_RUNG7=1: both stations ask for rung 7 (64-QAM,
 		// [arq] rung7, off by default).
@@ -299,19 +320,26 @@ func TestMercuryARQTransfer(t *testing.T) {
 			}
 			body = b
 		}
-		layered := false
-		if bench := os.Getenv("MERCURY_TEST_INI_BODY"); bench != "" {
+		layer := func(text string) {
 			if len(body) > 0 && body[len(body)-1] != '\n' {
 				body = append(body, '\n')
 			}
-			body = append(body, []byte(bench+"\n")...)
+			body = append(body, text...)
+			if text[len(text)-1] != '\n' {
+				body = append(body, '\n')
+			}
+		}
+		layered := false
+		bench := os.Getenv("MERCURY_TEST_INI_BODY_" + name)
+		if bench == "" {
+			bench = os.Getenv("MERCURY_TEST_INI_BODY")
+		}
+		if bench != "" {
+			layer(bench)
 			layered = true
 		}
 		if os.Getenv("MERCURY_TEST_RUNG7") != "" {
-			if len(body) > 0 && body[len(body)-1] != '\n' {
-				body = append(body, '\n')
-			}
-			body = append(body, []byte("[arq]\nrung7 = true\n")...)
+			layer("[arq]\nrung7 = true\n")
 			layered = true
 		}
 		if layered {
@@ -552,6 +580,19 @@ func TestMercuryARQTransfer(t *testing.T) {
 		}
 		if !found {
 			failWithLogs("B's log never said %q", want)
+		}
+	}
+	// MERCURY_TEST_EXPECT_LOG=<text>: A's log must say it -- the check that
+	// an MERCURY_TEST_INI_BODY key took effect (the keys' lines land in the
+	// TIMING log; iniparser drops unknown keys silently).
+	if want := os.Getenv("MERCURY_TEST_EXPECT_LOG"); want != "" {
+		found := false
+		for end := time.Now().Add(2 * time.Second); time.Now().Before(end) && !found; time.Sleep(100 * time.Millisecond) {
+			b, _ := os.ReadFile(timingLogs["A"])
+			found = strings.Contains(string(b), want)
+		}
+		if !found {
+			failWithLogs("A's log never said %q", want)
 		}
 	}
 	_ = connA.SetReadDeadline(time.Time{})

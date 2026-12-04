@@ -49,6 +49,19 @@ type ChannelParams struct {
 	// independent.
 	SeedSalt uint32
 
+	// SSBFiltOff runs the watterson engine with --ssbfilt 0 (its passband
+	// is a 2400 Hz LPF centred 1500, i.e. 300-2700 Hz on the audio axis).
+	// Pairing caveat: both channel tools add the noise BEFORE the filter and
+	// write the real part, so with the filter off the real output carries
+	// the full complex noise -- 3.01 dB more in-band noise at the same No
+	// (watterson_test's own help: its printed SNR3k "reads 3.01 dB high"
+	// that way).  Pair A/B arms by running the filter-off side at No-3.01,
+	// or add --complexout; never compare at the same No.
+	//
+	// ch and watterson_test take the flag; pathsim does not (it speaks
+	// --snr), so args() only emits it for those.
+	SSBFiltOff bool
+
 	// The run's channel seed and how it was chosen (seed_test.go): fixed,
 	// random or pinned.  "" for params not built by channelParamsFor.
 	SeedMode string
@@ -78,6 +91,9 @@ func (p ChannelParams) args() []string {
 	}
 	if p.Fading != "" {
 		a = append(a, "--"+p.Fading)
+	}
+	if p.SSBFiltOff {
+		a = append(a, "--ssbfilt", "0")
 	}
 	return a
 }
@@ -425,14 +441,6 @@ func runChannelDirOnce(ctx context.Context, chBin, txPath, rxPath string, params
 	inArg, outArg := "-", "-"
 	chCmd := exec.CommandContext(ctx, chBin, inArg, outArg)
 	chCmd.Args = append(chCmd.Args, params.args()...)
-	// MERCURY_CH_SSBFILT=0|1: the engine's SSB passband filter (300-2700 Hz,
-	// a 2400 Hz LPF centred 1500) models a standard-passband radio.  The W
-	// rungs occupy 125-2812.5 Hz and are designed for wide-TX radios
-	// (FT-710 class, 50-3050) -- this knob is the BW2750 divergence check's
-	// other arm.  Bench-only.
-	if v := os.Getenv("MERCURY_CH_SSBFILT"); v != "" {
-		chCmd.Args = append(chCmd.Args, "--ssbfilt", v)
-	}
 	chCmd.Dir = filepath.Dir(chBin) // so --fading_dir 'unittest' resolves
 	// Keep the child's stderr: its banner (the fading seed, which is how an
 	// unpinned run is replayed), its path report and exit summary, and the
@@ -685,7 +693,7 @@ func runChannelDirOnce(ctx context.Context, chBin, txPath, rxPath string, params
 	syscall.Close(txFD)
 	syscall.Close(rxFD)
 	if s := chStderr.String(); s != "" {
-		fmt.Printf("channel process %s %v stderr:\n%s", filepath.Base(chBin), params.args(), s)
+		fmt.Printf("channel process %s %v stderr:\n%s", filepath.Base(chBin), chCmd.Args, s)
 	}
 
 	select {
