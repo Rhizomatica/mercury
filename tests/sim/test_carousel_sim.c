@@ -1038,11 +1038,13 @@ void test_car_abort_gives_up_on_a_busy_channel_with_the_caller_gone(void)
 {
     static uint8_t blob[6000];
     fill(blob, sizeof(blob), 5);
-    sim_t *s = idle_session(31, 6.0);
-    sim_endpoint_t *me = sim_b(s), *peer = sim_a(s);
+    /* Rafael's case 3 (abort_sweep's setup): the ABORT lands with the
+     * DISCONNECT still held, on a callee that has keyed. */
+    sim_t *s = idle_session(34, 6.0);
+    sim_endpoint_t *me = sim_b(s);
     sim_endpoint_queue_tx(sim_a(s), blob, sizeof(blob));
     sim_endpoint_queue_tx(sim_b(s), blob, sizeof(blob));
-    sim_run_until_idle(s, 8000);
+    sim_run_until_idle(s, 8000 + 1700 * 3);
     TEST_ASSERT_EQUAL_INT(ARQ_CONN_CONNECTED, state(me));
     arq_event_t disc = { .id = ARQ_EV_APP_DISCONNECT };
     sim_inject(s, me, &disc);
@@ -1050,32 +1052,49 @@ void test_car_abort_gives_up_on_a_busy_channel_with_the_caller_gone(void)
     TEST_ASSERT_TRUE_MESSAGE(state(me) == ARQ_CONN_CONNECTED ||
                              state(me) == ARQ_CONN_DISCONNECTING,
                              "the callee left before the ABORT");
+    const arq_session_t *ss = sim_endpoint_session(me);
+    TEST_ASSERT_FALSE_MESSAGE(ss->teardown == ARQ_TD_SENT,
+                              "the DISCONNECT already went out: no hold to give up");
     arq_event_t ab = { .id = ARQ_EV_APP_DISCONNECT, .abort = true };
     sim_inject(s, me, &ab);
 
-    /* The caller is gone: nothing of its is decodable any more. */
+    /* The caller is gone (SNR -40: nothing of its is decodable any more)
+     * and the channel never comes clear: a carrier the callee senses, from
+     * the ABORT on, in the test's own field -- a keydown of the caller's
+     * cannot overwrite it (#700 review: tx_sense_from/tx_end_ms could). */
     sim_set_snr(s, -40.0);
-    /* ...and the channel never comes clear: a carrier the callee senses,
-     * from now on.  From the callee's side the peer is index 0. */
-    sim_force_carrier(s, 0, sim_clock_now());   /* the peer is index 0 from the callee's side */
+    sim_force_carrier(s, 1, sim_clock_now());    /* the callee is index 1 */
 
     uint64_t t0 = sim_clock_now();
-    int left = 0;
+    int left = 0, keyed = 0;
     uint64_t left_at = 0;
     for (uint64_t t = 0; t < 300000 && !left; t += 50) {
         sim_run_until_idle(s, 50);
+        /* Keyed = the held DISCONNECT itself went on the air (abort_fate's
+         * sense): the callee's own keydown may still be up at the ABORT,
+         * and that is not the DISCONNECT. */
+        bool sent = ss->teardown == ARQ_TD_SENT;
+        if (sent && sim_keyed(s, me)) {
+            if (!keyed)
+                printf("  keyed at %llu ms: teardown=%d defer=%d tx_active=%d state=%d\n",
+                       (unsigned long long)(sim_clock_now() - t0), (int)ss->teardown,
+                       (int)ss->defer_count, (int)ss->tx_active, (int)ss->conn_state);
+            keyed = 1;
+        }
         if (state(me) != ARQ_CONN_DISCONNECTING) { left = 1; left_at = sim_clock_now() - t0; }
     }
-    char msg[128];
-    snprintf(msg, sizeof msg, "the callee %s within %llu ms of the ABORT on a busy channel",
+    char msg[160];
+    snprintf(msg, sizeof msg, "the callee %s within %llu ms of the ABORT on a busy channel%s",
              left ? "left DISCONNECTING" : "never left DISCONNECTING",
-             (unsigned long long)left_at);
+             (unsigned long long)left_at, keyed ? ", and keyed" : "");
     TEST_ASSERT_TRUE_MESSAGE(left, msg);
     /* The give-up bound: 132 steps of 500 ms is 66 s of defers; the steps
-     * are scheduled events, so the sweep's worst case keyed at 93 s.  A
-     * bound at 150 s fails the missing step (600 s and starved) and does
-     * not flake. */
+     * are scheduled events, and the measured leave is ~89-93 s.  A bound at
+     * 150 s fails the missing step (600 s and starved) and does not flake. */
     TEST_ASSERT_LESS_OR_EQUAL_UINT64_MESSAGE(150000, left_at, msg);
+    /* The give-up, not a late key: the callee left without its DISCONNECT
+     * ever going out -- the caller is gone, so nobody could be told. */
+    TEST_ASSERT_FALSE_MESSAGE(keyed, msg);
     sim_destroy(s);
 }
 
@@ -1094,8 +1113,9 @@ void test_car_caller_abort_keeps_off_a_psk_round(void)
  * nothing senses it: the callee's decoder locked the caller's round before
  * the ABORT, the lock went stale (ARQ_CHANNEL_SYNC_HOLD_MS), and the
  * DISCONNECT keyed 3.55 s into the caller's next round (case 31 of 60,
- * #662).  The out-of-turn key now waits out one keydown of the peer's
- * past the last activity -- mine, or the round I heard's unsync. */
+ * #662).  The out-of-turn key now waits the blind bound out: one keydown
+ * of the peer's past the last activity, and nothing sensed or scheduled
+ * in between. */
 void test_car_callee_abort_keeps_off_an_unsensed_round(void)
 {
     int untold, cases;
@@ -1104,7 +1124,7 @@ void test_car_callee_abort_keeps_off_an_unsensed_round(void)
     TEST_ASSERT_EQUAL_INT(0, untold);
 }
 
-/* The review's 16 cells: -2 to +10 dB, BPQ32 timing, an ABORT sent alone.
+/* 11 SNRs, -2 to +15 dB, BPQ32 timing, an ABORT sent alone.
  * Not a pin on a single worst tell-time (the caller's polls at some of
  * these SNRs ride PSK3 and raise no sync, so the blind bound decides and
  * the worst moves with the seed): a pin that every caller is told and none
@@ -1143,10 +1163,11 @@ void test_car_callee_abort_keeps_off_a_short_control_frame(void)
  * (one keydown of the peer's past its end) clears from that keydown's
  * end.  From the ABORT on the caller is gone: -40 dB, and with carrier
  * sense off no slot of its ever comes to carry the DISCONNECT.  The
- * DISCONNECT is keyed in every case: the hold's give-up is the bound's
- * own deadline, and the fixed count of defers it replaced ran out 0.6 s
- * short of the bound -- base keyed 40 of 40, the starved build 34
- * (#662 review, case 14: bound +62.0 s, budget +61.8 s). */
+ * DISCONNECT is keyed in every case: the channel comes clear inside the
+ * bound, so the hold's give-up is not exercised here (the review's case
+ * 14: bound +62.0 s, the defers +61.8 s, base keyed 40 of 40).  The
+ * give-up itself is pinned by
+ * test_car_abort_gives_up_on_a_busy_channel_with_the_caller_gone. */
 static void abort_at_my_keydown(int n, bool sense, int *keyed, int *cases, int *both)
 {
     static uint8_t blob[6000];
@@ -1204,8 +1225,10 @@ void test_car_callee_abort_keys_after_its_own_keydown(void)
  * the caller's polling cycle, and 22 of 40 were never keyed.  The window
  * the turn rules give -- right after a heard keydown ends, where its
  * frame fits -- keys the DISCONNECT in every case, and never over a
- * keydown of the caller's that a decoder can hold.  The caller's polls at
- * this SNR ride the PSK3 rung (#628): those raise no sync at either end,
+ * keydown of the caller's that a decoder can hold -- the clear-time rule
+ * keys inside the reply window past a heard keydown's end, not inside it.
+ * The caller's polls at this SNR ride the PSK3 rung (#628): those raise no
+ * sync at either end,
  * so no clear-time rule keeps the DISCONNECT off them -- a caller that
  * keeps polling blind is the residual the blind bound shares with the
  * rule it replaced, not a regression of this one. */

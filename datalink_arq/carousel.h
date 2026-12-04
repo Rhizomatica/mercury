@@ -493,8 +493,8 @@ uint64_t car_answer_due_ms(const car_t *c, uint64_t keyed_by);
  * review). */
 uint32_t car_unsensed_round_ms(const car_t *c);
 /* The longest keydown the peer can make, at any rung of this session's
- * bandwidth (lead, round and tail included); and the same for one rung.
- * The blind bound of the ABORT's out-of-turn key: at the floor nothing
+ * bandwidth (lead, round and tail included).  The blind bound of the
+ * ABORT's out-of-turn key: at the floor nothing
  * senses the peer's next round -- it keys on its own timer, unasked
  * (#662) -- so only that keydown's worth of silence proves the channel
  * clear. */
