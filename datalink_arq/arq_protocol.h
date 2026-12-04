@@ -525,7 +525,10 @@ float arq_protocol_call_interval_s(void);
  *  session's control on MFSK: ARQ_SNR_CTL_DEAF_ON_DB on the control mode,
  *  ARQ_SNR_MIN_DATAC15_DB on any other.  MERCURY_CONNECT_DEAF_DB sets the
  *  control mode's line for an A/B on air, within [-10, ARQ_SNR_CTL_DEAF_OFF_DB);
- *  any other value is ignored.  *overridden (may be NULL): the variable set it. */
+ *  any other value is ignored.  Set below ARQ_SNR_CTL_DEAF_ON_DB, a session
+ *  that connects between the two starts on the control mode and the
+ *  carousel's first reading there may still put it on MFSK (#711).
+ *  *overridden (may be NULL): the variable set it. */
 float arq_protocol_connect_deaf_db(int mode, bool *overridden);
 /* The wait after a CALL on this carrier.  After an MFSK CALL: the callee
  * decodes it ~4 s after it ends, answers one guard later with a 13.5 s MFSK
