@@ -99,9 +99,29 @@ session's own timing still drifts between runs).
   the extra receiver alone and ARQ took it -- once the transfer's last
   DATAC17 frame, which would otherwise have been sent again.
 
-So on the simulator diversity costs nothing where it is not needed, and the
-frames it rescues are delivered and accepted.  Where it pays is a channel
-at the edge of the modes in use, and on air, with real antennas.
+- The same 3 dB harder (No = -13.8 dBHz), where the main radio loses frames
+  often:
+
+  | Seed | One receiver | Two | Frames only the extra receiver decoded |
+  |---|---|---|---|
+  | 11 | 92.6 s | 76.6 s | 1 |
+  | 12 | 90.2 s | 82.9 s | 2 |
+  | 13 | 59.8 s | 73.8 s | 1 |
+  | 14 | 107.6 s | 73.2 s | 3 |
+  | 15 | 126.1 s | 185.4 s | 2 |
+  | 16 | 145.2 s | 58.9 s | 1 |
+  | 17 | 97.1 s | 42.0 s | 2 |
+  | 18 | 121.6 s | 80.4 s | 2 |
+  | mean / median | 105.0 / 102.4 s | 84.2 / 75.2 s | 14 |
+
+  Every session had at least one frame rescued; six of eight finished
+  sooner, the median about 25 % sooner.  The two that were slower (13, 15)
+  rescued frames too: a session's timing drifts between runs, so the fading
+  does not meet the same frames twice, and eight seeds are a small sample.
+
+So on the simulator diversity costs nothing where it is not needed, and at
+the edge of the modes in use the frames it rescues shorten the session.
+The real test is on air, with real antennas.
 
 ## How much it buys: the bench
 
