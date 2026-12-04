@@ -20,4 +20,10 @@ extern const modem_backend_t modem_backend_freedv;
  * MERCURY_RX_EARLY_STOP when that is set. */
 void modem_freedv_set_early_stop(int on);
 
+/* The flat-array LDPC decoder with its SIMD kernels for instances opened
+ * from now on: the same decoded bits and iteration counts, less CPU.
+ * 0 = off (default), 1 = on.  Overridden by MERCURY_RX_LDPC_FAST when that
+ * is set. */
+void modem_freedv_set_ldpc_fast(int on);
+
 #endif /* MERCURY_MODEM_FREEDV_H */
