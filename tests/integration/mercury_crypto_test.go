@@ -63,6 +63,17 @@ func (s *cryptoStation) trust(t *testing.T, peer *cryptoStation) {
 	}
 }
 
+// plainIni writes an empty config: the station runs with nothing
+// crypto-shaped in it, on any build.
+func (s *cryptoStation) plainIni(t *testing.T) string {
+	t.Helper()
+	p := filepath.Join(s.dir, "mercury.ini")
+	if err := os.WriteFile(p, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
 // ini writes a config with the given [crypto] mode and returns its path.
 func (s *cryptoStation) ini(t *testing.T, mode string) string {
 	t.Helper()
@@ -341,6 +352,11 @@ func TestMercuryARQEncrypted(t *testing.T) {
 	if mode == "" {
 		mode = "required"
 	}
+	switch mode {
+	case "off", "optional", "required":
+	default:
+		t.Fatalf("bad MERCURY_TEST_CRYPTO %q: off, optional or required", mode)
+	}
 	payloadN := 0
 	if v := os.Getenv("MERCURY_TEST_PAYLOAD_B"); v != "" {
 		n, err := strconv.Atoi(v)
@@ -351,10 +367,22 @@ func TestMercuryARQEncrypted(t *testing.T) {
 	}
 	a := newCryptoStation(t, "TESTA")
 	b := newCryptoStation(t, "TESTB")
-	a.trust(t, b)
-	b.trust(t, a)
+	if mode != "off" {
+		a.trust(t, b)
+		b.trust(t, a)
+	}
 
-	l := startCryptoLink(t, a.ini(t, mode), b.ini(t, mode))
+	// Off runs plain: no [crypto] section at all, so the baseline arm runs
+	// on any build -- a no-sodium build refuses the section's modes but
+	// starts without one, and skipping the baseline would leave the pairing
+	// one-armed.
+	var iniA, iniB string
+	if mode == "off" {
+		iniA, iniB = a.plainIni(t), b.plainIni(t)
+	} else {
+		iniA, iniB = a.ini(t, mode), b.ini(t, mode)
+	}
+	l := startCryptoLink(t, iniA, iniB)
 	defer l.close()
 
 	// Required mode refuses to be turned off, and says encryption is ready.
@@ -381,8 +409,14 @@ func TestMercuryARQEncrypted(t *testing.T) {
 	if mode != "off" {
 		wants = append(wants, "ENCRYPTED LINK")
 	}
+	// MERCURY_TEST_BW=500 is the floor regime that asked for the longer
+	// connect wait; everywhere else keeps the suite's 4 minutes.
+	connTO := 4 * time.Minute
+	if os.Getenv("MERCURY_TEST_BW") == "500" {
+		connTO = 6 * time.Minute
+	}
 	seen, ok := awaitLines(t, l.connA, l.rwA,
-		wants, fails, 6*time.Minute)
+		wants, fails, connTO)
 	if !ok {
 		l.failWithLogs("A: no CONNECTED; saw %q", seen)
 	}
@@ -392,6 +426,22 @@ func TestMercuryARQEncrypted(t *testing.T) {
 		l.failWithLogs("B: no CONNECTED; saw %q", seen)
 	}
 	connectS := time.Since(t0).Seconds()
+	if mode == "off" {
+		// The claim, made a check: after a plain CONNECTED neither link
+		// line follows.  A short bounded read -- nothing is expected.
+		_ = l.connA.SetReadDeadline(time.Now().Add(2 * time.Second))
+		for {
+			line, err := l.rwA.Reader.ReadString('\n')
+			if err != nil {
+				break
+			}
+			line = strings.TrimRight(line, "\r\n")
+			if strings.Contains(line, "ENCRYPTED") {
+				l.failWithLogs("mode=off saw %q after CONNECTED", line)
+			}
+		}
+		_ = l.connA.SetReadDeadline(time.Time{})
+	}
 	// Each side authenticated the other's key.  Off mode: no handshake, no
 	// fingerprint lines.
 	if mode != "off" {
@@ -415,16 +465,26 @@ func TestMercuryARQEncrypted(t *testing.T) {
 	}
 	ba := []byte(strings.Repeat("B->A reply, also encrypted. ", 20))
 	t1 := time.Now()
-	if _, err := l.dataA.Write(ab); err != nil {
-		l.failWithLogs("write A: %v", err)
-	}
+	// The read timeout is capped: go test's own timer (40 m in the Makefile)
+	// panics past it -- no station logs, no failWithLogs -- so the cap keeps
+	// connect + transfer inside it, and the write gets a deadline too: a
+	// station that stops reading its data socket must fail the test, not
+	 // block it.
 	to := 6 * time.Minute
 	if payloadN > 1024 {
-		to = time.Duration(payloadN)*8*time.Second/40 + to // room for a slow rung
+		to = time.Duration(payloadN)*8*time.Second/40 + to
+	}
+	if to > 20*time.Minute {
+		to = 20 * time.Minute
+	}
+	_ = l.dataA.SetWriteDeadline(time.Now().Add(to + 2*time.Minute))
+	if _, err := l.dataA.Write(ab); err != nil {
+		l.failWithLogs("write A: %v", err)
 	}
 	if got := readExactly(t, l.dataB, len(ab), to); string(got) != string(ab) {
 		l.failWithLogs("A->B: got %d bytes, want %d", len(got), len(ab))
 	}
+	_ = l.dataA.SetWriteDeadline(time.Time{})
 	transferS := time.Since(t1).Seconds()
 	bps := float64(len(ab)) * 8 / transferS
 	t.Logf("CRYPTO-TIMING: mode=%s payload=%d connect=%.1fs transfer=%.1fs bps=%.0f",

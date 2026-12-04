@@ -182,6 +182,20 @@ func TestMercuryARQTransfer(t *testing.T) {
 	if err != nil {
 		t.Skipf("channel simulator unavailable: %v", err)
 	}
+	// MERCURY_CH_SSBFILT=0: the engine's SSB passband filter (300-2700 Hz)
+	// off -- the wide-TX-radio arm of the BW2750 check.  Pairing: with the
+	// filter off, real output carries the full complex noise, 3.01 dB more
+	// in-band at the same No -- run the filter-off side at No-3.01, or the
+	// arms are not comparable.  pathsim has no such flag: refuse the mix
+	// rather than silently measure the default passband.
+	if v := os.Getenv("MERCURY_CH_SSBFILT"); v != "" {
+		if params.Engine == "pathsim" {
+			t.Fatalf("MERCURY_CH_SSBFILT with MERCURY_CH_ENGINE=pathsim: pathsim takes no --ssbfilt")
+		}
+		if v == "0" {
+			params.SSBFiltOff = true
+		}
+	}
 
 	if v := os.Getenv("MERCURY_CH_NO"); v != "" {
 		no, err := strconv.ParseFloat(v, 64)
@@ -266,12 +280,23 @@ func TestMercuryARQTransfer(t *testing.T) {
 			transport = []string{"-x", "sock", "-i", rxPath}
 		}
 		args := append([]string{"-L", timing}, transport...)
-		// MERCURY_TEST_INI_BODY: a config to run with, instead of the
+		// MERCURY_TEST_INI_BODY[_A|_B]: a config to run with, instead of the
 		// deliberately-missing one -- the bench hook for ini-gated features
-		// (audio:rx_early_stop, [compression], the notch) measured end to
-		// end.  Bench-only.
+		// (audio:rx_early_stop, the notch) measured end to end.  Per-station
+		// variants win over the shared one (only B with the notch, only A
+		// with early stop).  Precedence: mercury reads the ini once at
+		// startup, and what this bench passes another way -- the ports,
+		// -m, and the bandwidth command on the control port -- wins over it;
+		// a body setting those measures nothing.  The hook cannot show
+		// whether its keys took effect (iniparser drops unknown keys
+		// without a word): pair it with MERCURY_TEST_EXPECT_LOG[_B] and a
+		// line the key makes mercury log.
+		body := os.Getenv("MERCURY_TEST_INI_BODY_" + name)
+		if body == "" {
+			body = os.Getenv("MERCURY_TEST_INI_BODY")
+		}
 		iniPath := filepath.Join(t.TempDir(), "missing-mercury.ini")
-		if body := os.Getenv("MERCURY_TEST_INI_BODY"); body != "" {
+		if body != "" {
 			p := filepath.Join(t.TempDir(), name+".mercury.ini")
 			if err := os.WriteFile(p, []byte(body), 0600); err != nil {
 				t.Fatalf("write %s: %v", p, err)
@@ -498,6 +523,19 @@ func TestMercuryARQTransfer(t *testing.T) {
 		}
 		if !found {
 			failWithLogs("B's log never said %q", want)
+		}
+	}
+	// MERCURY_TEST_EXPECT_LOG=<text>: A's log must say it -- the check that
+	// an MERCURY_TEST_INI_BODY key took effect (the keys' lines land in the
+	// TIMING log; iniparser drops unknown keys silently).
+	if want := os.Getenv("MERCURY_TEST_EXPECT_LOG"); want != "" {
+		found := false
+		for end := time.Now().Add(2 * time.Second); time.Now().Before(end) && !found; time.Sleep(100 * time.Millisecond) {
+			b, _ := os.ReadFile(timingLogs["A"])
+			found = strings.Contains(string(b), want)
+		}
+		if !found {
+			failWithLogs("A's log never said %q", want)
 		}
 	}
 	_ = connA.SetReadDeadline(time.Time{})
