@@ -52,6 +52,7 @@ void ofdm_init_mode(char mode[], struct OFDM_CONFIG *config) {
   config->amp_scale = 245E3;
   config->foff_limiter = false;
   config->EsNodB = 3.0;
+  config->cell_est = 0;
   memset(config->tx_uw, 0, MAX_UW_BITS);
 
   if (strcmp(mode, "700D") == 0) {
@@ -125,6 +126,14 @@ void ofdm_init_mode(char mode[], struct OFDM_CONFIG *config) {
     config->ftwindowwidth = 80;
     config->state_machine = "data";
     config->amp_est_mode = 1;
+    /* A channel estimate per data cell (ofdm.c, cell_pilot_rows) in place
+       of one per carrier held over the frame: receive only, the frames sent
+       are the same.  utils/rung_sweep, 40 bursts a point: the 90 % point
+       0.9 dB lower on white noise, 1.4 on CCIR Good, and 8 on CCIR Poor,
+       where the channel turning between two pilots had left a 92 % floor
+       at any S/N (QAM16C2W 1.1, 1.7 and 6.7).  Over 3 carriers: over 5 it
+       gained 0.7 dB more on white noise and lost 1 on CCIR Poor. */
+    config->cell_est = 1;
     config->tx_bpf_en = true;
     /* The preamble detector's threshold, as DATAC1, DATAC3 and DATAC17: at
        the default 0.30 a fade on the preamble and the postamble lost the
@@ -179,6 +188,10 @@ void ofdm_init_mode(char mode[], struct OFDM_CONFIG *config) {
     config->timing_mx_thresh = 0.10;
     config->codename = "H_16200_9720";
     config->amp_est_mode = 1;
+    /* The per-cell channel estimate, as QAM16C2, over 5 carriers: 2.0 dB
+       lower on white noise, 1.5 on CCIR Good and 2.4 on CCIR Poor (over 3:
+       1.0, 1.0 and 2.0; utils/rung_sweep, 40 bursts a point). */
+    config->cell_est = 2;
     config->nuwbits = 160;
     assert(config->nuwbits <= MAX_UW_BITS);
     config->bad_uw_errors = 57;
@@ -484,6 +497,7 @@ void ofdm_init_mode(char mode[], struct OFDM_CONFIG *config) {
     bool qam = strcmp(mode, "datan1") != 0;
     ofdm_init_mode(qam ? "qam16c2" : "datac1", config);
     strcpy(config->mode, mode);
+    config->cell_est = 0; /* QAM16C2's per-cell estimate is not measured on 9 carriers */
     config->nc = 9;
     config->np = qam ? 12 : 24;
     config->ns = 8;
