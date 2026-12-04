@@ -1282,13 +1282,17 @@ static void execute_control_command(char *buffer)
          *
          * The second line names Mercury, not VARA (#721): RFMail tells modems
          * apart only by this line, since they all speak VARA's protocol, and
-         * read "VERSION VARA HF" as VARA, not Mercury.  It keeps the shape of
-         * real VARA's, "VERSION <name> HF v<n>": VarAC parses a VERSION line
-         * too, and a shorter "VERSION 4.9.0" made it log "Failed to read VARA
-         * version: Index was outside the bounds of the array" (VarAC 13.2.7
-         * under Wine). */
+         * read "VERSION VARA HF" as VARA, not Mercury.
+         *
+         * VarAC parses this line too: it takes the fourth word as VARA's
+         * version and refuses anything below 4.8.8 ("VarAC requires VARA
+         * 4.8.8 or higher"), so that word stays "v4.9.0"; a shorter
+         * "VERSION 4.9.0" made it log "Failed to read VARA version: Index was
+         * outside the bounds of the array".  It ignores what follows, which
+         * carries Mercury's own version (VarAC 13.2.7 under Wine). */
         static const char reply[] = "VARA version 4.9.0 registered\r"
-                                    "VERSION MERCURY HF v" MERCURY_VERSION "\r";
+                                    "VERSION MERCURY HF v4.9.0 (Mercury v"
+                                    MERCURY_VERSION ")\r";
         tcp_write(CTL_TCP_PORT, (uint8_t *)reply, sizeof(reply) - 1);
         return;
     }
