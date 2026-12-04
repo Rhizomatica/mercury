@@ -1824,8 +1824,11 @@ func main() {
 	}
 
 	versionItem := fyne.NewMenuItem("Version", showVersionDialog)
-	supportItem := fyne.NewMenuItem("Support Us", func() {
+	supportItem := fyne.NewMenuItem("Support Us (PayPal)", func() {
 		openExternalURL("https://www.paypal.com/donate/?hosted_button_id=EKY4LRAH64Z9S")
+	})
+	sponsorItem := fyne.NewMenuItem("Support Us (GitHub Sponsors)", func() {
+		openExternalURL("https://github.com/sponsors/Rhizomatica")
 	})
 	mailingItem := fyne.NewMenuItem("Join our mailing list", func() {
 		openExternalURL("https://lists.riseup.net/www/info/hermes-general")
@@ -1833,7 +1836,7 @@ func main() {
 	submitIssueItem := fyne.NewMenuItem("Submit issue", func() {
 		openExternalURL("https://github.com/Rhizomatica/mercury/issues")
 	})
-	helpMenu := fyne.NewMenu("Help", versionItem, supportItem, mailingItem, submitIssueItem)
+	helpMenu := fyne.NewMenu("Help", versionItem, supportItem, sponsorItem, mailingItem, submitIssueItem)
 
 	logsItem := fyne.NewMenuItem("Open logs directory", openLogsDir)
 	logsMenu := fyne.NewMenu("Logs", logsItem)
