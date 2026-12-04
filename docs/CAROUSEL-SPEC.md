@@ -329,7 +329,11 @@ docs/CAROUSEL-ARQ.md, "Wire formats".
   since minor 2 maps the ladder's levels to other modes (§ the per-bandwidth
   ladders); specs/connect `SameLadder`.  Minor 3 (PSK3 at rung 2, the short
   control frame): a CALL or ACCEPT of minor 0-2 is ignored the same way;
-  3 is the last value the two bits hold.
+  3 is the last value the two bits hold.  **[2.0]** The minor wraps to 0 and
+  a station takes the minors from its lowest to its own counted round the
+  wrap: minor 0 only, so 1.9.21-1.9.27 are refused both ways; 1.9.20, also
+  minor 0, is the accepted exception (docs/CAROUSEL-ARQ.md, "Wire formats";
+  specs/connect `ConnectHandshake_old20`, `Mut_nowindow`).
 - CALL: session id, CRC16 of the called callsign, the caller's callsign
   (arithmetic-coded). No marker.
 - ACCEPT (callee → caller) **is the first POLL**: session id, CRC16 of the
@@ -1013,7 +1017,9 @@ silence row of the rules table); they are listed here too.
 Since 1.9.25.  Up to #673 (1.9.26) no connect, poll or data frame changed: 1.9.25 and
 1.9.26 connect both ways (Go harness, each as station A and B).  1.9.27 is connect
 minor 3 (#628: PSK3 at rung 2, and #629's short control frame), so it refuses
-1.9.26 and older both ways and logs both minors (#693, #696).  With `[crypto] mode =
+1.9.26 and older both ways and logs both minors (#693, #696).  2.0 wraps the connect
+minor to 0 (the two bits ran out at 3), so it refuses 1.9.21-1.9.27 both ways; 1.9.20,
+also minor 0, is the one release it cannot tell apart.  With `[crypto] mode =
 off` (#410, the default) it sends what a build without encryption sends, on the air
 and to the host.  The teardown and
 connect changes of the same release are in the TLA+ READMEs: #648 and #665 in

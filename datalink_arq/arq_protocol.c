@@ -597,7 +597,10 @@ int arq_protocol_connect_minor(const uint8_t *buf)
 
 bool arq_protocol_connect_compatible(const uint8_t *buf)
 {
-    return arq_protocol_connect_minor(buf) >= ARQ_CONNECT_MINOR_MIN;
+    /* From the lowest minor up to ours, counted round the wrap (the two
+     * bits ran out at 3): minor 0 after 3 is newer, not older. */
+    unsigned span = (unsigned)(ARQ_CONNECT_MINOR - ARQ_CONNECT_MINOR_MIN) & 3u;
+    return ((unsigned)(arq_protocol_connect_minor(buf) - ARQ_CONNECT_MINOR_MIN) & 3u) <= span;
 }
 
 static bool connect_tx_mfsk(const uint8_t *buf)
