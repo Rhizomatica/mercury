@@ -23,6 +23,7 @@
 #include "arq.h"           /* ARQ_BANDWIDTH_* */
 #include "arq_protocol.h"  /* arq_protocol_build_call / build_cq */
 #include "monitor_frame.h" /* process_monitor_frame, mode_name_from_enum */
+#include "gw_beacon.h"     /* gw_beacon_build */
 
 /* ---- tnc_send_monitor capture stub ---- */
 
@@ -128,6 +129,28 @@ void test_monitor_disconnect_and_other_version(void)
     TEST_ASSERT_EQUAL_INT(2, cap_count);
 }
 
+/* A gateway beacon names what it says; any other station message only its
+ * layout, as before. */
+void test_monitor_station_frames(void)
+{
+    gw_beacon_t b;
+    memset(&b, 0, sizeof(b));
+    strcpy(b.call, "K6ORJ");
+    b.frequency_hz = 7102500;
+    strcpy(b.grid, "CM87");
+    b.bw_hz = 2300;
+    uint8_t frame[GW_BEACON_LEN];
+    TEST_ASSERT_EQUAL_INT(GW_BEACON_LEN, gw_beacon_build(frame, &b));
+    run_frame(frame, sizeof(frame), FREEDV_MODE_DATAC16, -4.5f);
+    TEST_ASSERT_EQUAL_STRING("STATION", cap_kind);
+    TEST_ASSERT_EQUAL_STRING("LAYOUT=2 CALL=K6ORJ FREQ=7102500 GRID=CM87 BW=2300", cap_detail);
+
+    frame[0] = 0xE0;                    /* the HERMES compact position beacon */
+    run_frame(frame, sizeof(frame), FREEDV_MODE_DATAC16, -4.5f);
+    TEST_ASSERT_EQUAL_STRING("LAYOUT=0", cap_detail);
+    TEST_ASSERT_EQUAL_INT(2, cap_count);
+}
+
 void test_mode_name_from_enum(void)
 {
     TEST_ASSERT_EQUAL_STRING("DATAC16", mode_name_from_enum(FREEDV_MODE_DATAC16));
@@ -143,6 +166,7 @@ int main(void)
     RUN_TEST(test_monitor_cq_frame);
     RUN_TEST(test_monitor_broadcast_frame);
     RUN_TEST(test_monitor_disconnect_and_other_version);
+    RUN_TEST(test_monitor_station_frames);
     RUN_TEST(test_mode_name_from_enum);
     return UNITY_END();
 }

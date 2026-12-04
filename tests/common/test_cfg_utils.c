@@ -602,6 +602,40 @@ void test_hl2_settings_roundtrip(void)
     TEST_ASSERT_EQUAL_INT(128, r.hl2_tx_drive);
 }
 
+/* [beacon] is off by default, round-trips, and a bad value keeps the default. */
+void test_beacon_settings_roundtrip(void)
+{
+    mercury_config w, r;
+    cfg_set_defaults(&w);
+    TEST_ASSERT_FALSE(w.beacon_enabled);
+    TEST_ASSERT_EQUAL_INT(900, w.beacon_interval_s);
+    TEST_ASSERT_EQUAL_STRING("", w.beacon_grid);
+    TEST_ASSERT_EQUAL_UINT32(0, w.beacon_frequency_hz);
+
+    w.beacon_enabled = true;
+    w.beacon_interval_s = 600;
+    snprintf(w.beacon_grid, sizeof(w.beacon_grid), "CM87wj");
+    w.beacon_frequency_hz = 7102500;
+    TEST_ASSERT_TRUE(cfg_write(&w, TMP));
+    cfg_set_defaults(&r);
+    TEST_ASSERT_TRUE(cfg_read(&r, TMP));
+    TEST_ASSERT_TRUE(r.beacon_enabled);
+    TEST_ASSERT_EQUAL_INT(600, r.beacon_interval_s);
+    TEST_ASSERT_EQUAL_STRING("CM87wj", r.beacon_grid);
+    TEST_ASSERT_EQUAL_UINT32(7102500, r.beacon_frequency_hz);
+
+    FILE *f = fopen(TMP, "w");
+    TEST_ASSERT_NOT_NULL(f);
+    fputs("[beacon]\ninterval_s = 30\ngrid = CM8\nfrequency_hz = -1\n", f);
+    fclose(f);
+    cfg_set_defaults(&r);
+    TEST_ASSERT_TRUE(cfg_read(&r, TMP));
+    TEST_ASSERT_FALSE(r.beacon_enabled);
+    TEST_ASSERT_EQUAL_INT(900, r.beacon_interval_s);
+    TEST_ASSERT_EQUAL_STRING("", r.beacon_grid);
+    TEST_ASSERT_EQUAL_UINT32(0, r.beacon_frequency_hz);
+}
+
 /* The TRACE log level is opt-in and round-trips through the INI like verbose;
  * trace implies verbose, so a trace-only INI yields verbose=true too. */
 void test_trace_roundtrips(void)
@@ -670,6 +704,7 @@ int main(void)
     RUN_TEST(test_callsign_truncates_to_slot_size);
     RUN_TEST(test_trace_roundtrips);
     RUN_TEST(test_hl2_settings_roundtrip);
+    RUN_TEST(test_beacon_settings_roundtrip);
     RUN_TEST(test_arq_tunables_roundtrip);
     RUN_TEST(test_config_without_device_names_reads_as_before);
     RUN_TEST(test_arq_tunables_clamp_rejects_garbage);

@@ -1151,6 +1151,9 @@ for broadcast frames, `STATION` for a station message (the beacon, detail
 - `DISCONNECT`: `SID=<n>`
 - `CONTROL` / `DATA`: `another protocol version (Mercury 1.9.x?)`
 - broadcast: `LEN=<n>`
+- `STATION`: `LAYOUT=<n>`; a gateway beacon (layout 2) adds what it says,
+  `CALL=<call> FREQ=<dial Hz> GRID=<grid> BW=<bw>` (each but `CALL` only when
+  known); see [GATEWAY-BEACON.md](GATEWAY-BEACON.md)
 
 `SNR=` is the decoder's signal-to-noise estimate in dB at the moment the frame
 was read (may be `0.0` when unknown).  These lines are display-only telemetry:

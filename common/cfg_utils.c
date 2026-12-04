@@ -99,6 +99,10 @@ void cfg_set_defaults(mercury_config *cfg)
     cfg->store_enabled               = true;
     cfg->store_path[0]               = '\0';
     cfg->store_max_messages          = MSG_STORE_DEFAULT_MAX_LINES;
+    cfg->beacon_enabled              = false;
+    cfg->beacon_interval_s           = CFG_BEACON_INTERVAL_DEFAULT_S;
+    cfg->beacon_grid[0]              = '\0';
+    cfg->beacon_frequency_hz         = 0;
     cfg->hl2_frequency_hz            = 0;
     cfg->hl2_rx_gain_db              = 20;
     cfg->hl2_tx_drive                = 128;
@@ -536,6 +540,21 @@ bool cfg_read(mercury_config *cfg, const char *ini_path)
     i = iniparser_getint(ini, CFG_KEY_STORE_MAX_MESSAGES, cfg->store_max_messages);
     if (i >= 1 && i <= 10000) cfg->store_max_messages = i;
 
+    cfg->beacon_enabled = (bool) iniparser_getboolean(ini, CFG_KEY_BEACON_ENABLE,
+                                                      cfg->beacon_enabled ? 1 : 0);
+    i = iniparser_getint(ini, CFG_KEY_BEACON_INTERVAL_S, cfg->beacon_interval_s);
+    if (i >= CFG_BEACON_INTERVAL_MIN_S && i <= CFG_BEACON_INTERVAL_MAX_S)
+        cfg->beacon_interval_s = i;
+    s = iniparser_getstring(ini, CFG_KEY_BEACON_GRID, NULL);
+    if (s) {
+        if (strlen(s) == 4 || strlen(s) == 6 || s[0] == '\0')
+            snprintf(cfg->beacon_grid, sizeof(cfg->beacon_grid), "%s", s);
+        else
+            fprintf(stderr, "cfg_read: [beacon] grid '%s' ignored (4 or 6 characters)\n", s);
+    }
+    i = iniparser_getint(ini, CFG_KEY_BEACON_FREQUENCY_HZ, (int) cfg->beacon_frequency_hz);
+    if (i >= 0 && i <= 2000000000) cfg->beacon_frequency_hz = (uint32_t) i;
+
     i = iniparser_getint(ini, CFG_KEY_HL2_FREQUENCY_HZ, (int) cfg->hl2_frequency_hz);
     if (i >= 0 && i <= 60000000) cfg->hl2_frequency_hz = (uint32_t) i;
 
@@ -717,6 +736,12 @@ bool cfg_write(const mercury_config *cfg, const char *ini_path)
     cfg_escape_str(escaped, sizeof(escaped), cfg->store_path);
     fprintf(f, "path = \"%s\"\n", escaped);
     fprintf(f, "max_messages = %d\n", cfg->store_max_messages);
+
+    fprintf(f, "\n[beacon]\n");
+    fprintf(f, "enable = %s\n", cfg->beacon_enabled ? "true" : "false");
+    fprintf(f, "interval_s = %d\n", cfg->beacon_interval_s);
+    fprintf(f, "grid = %s\n", cfg->beacon_grid);
+    fprintf(f, "frequency_hz = %u\n", (unsigned) cfg->beacon_frequency_hz);
 
     fprintf(f, "\n[hl2]\n");
     fprintf(f, "frequency_hz = %u\n", (unsigned) cfg->hl2_frequency_hz);
