@@ -122,6 +122,9 @@ void mercury_ui_set_waterfall(bool enabled);
 /* Read the TNC TCP ports the engine listens on. */
 void mercury_ui_get_tcp_ports(int *arq_base_port, int *broadcast_port);
 
+/* Read the TNC TCP ports saved in mercury.ini (used from the next start). */
+void mercury_ui_get_saved_tcp_ports(int *arq_base_port, int *broadcast_port);
+
 /* Copy the persisted ARQ/broadcast chat history (newline-delimited JSONL,
  * oldest first) into the provided buffer.  Returns the number of bytes written
  * (excluding the NUL), or 0 if the store is empty or unavailable. */

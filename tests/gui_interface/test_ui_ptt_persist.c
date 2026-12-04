@@ -347,6 +347,64 @@ void test_set_audio_config_unknown_device_saves_no_name(void)
     TEST_ASSERT_EQUAL_STRING("", r.output_device_name);
 }
 
+/* Issue #722: the TNC ports are set from the GUI, so two modems can share a
+ * PC.  They are saved for the next start. */
+void test_set_tcp_ports_is_saved(void)
+{
+    TEST_ASSERT_EQUAL_INT(0, send_cmd("set_tcp_ports", "8400", "8200",
+                                      "", "", "", "", ""));
+    mercury_config r = reload();
+    TEST_ASSERT_EQUAL_INT(8400, r.arq_tcp_base_port);
+    TEST_ASSERT_EQUAL_INT(8200, r.broadcast_tcp_port);
+}
+
+/* A later, unrelated save keeps the new ports: the handler changed the
+ * config every save writes from. */
+void test_set_tcp_ports_survives_a_later_save(void)
+{
+    TEST_ASSERT_EQUAL_INT(0, send_cmd("set_tcp_ports", "8400", "8200",
+                                      "", "", "", "", ""));
+    TEST_ASSERT_EQUAL_INT(0, send_cmd("set_callsign", "PU2UIT",
+                                      "", "", "", "", "", ""));
+    mercury_config r = reload();
+    TEST_ASSERT_EQUAL_INT(8400, r.arq_tcp_base_port);
+    TEST_ASSERT_EQUAL_INT(8200, r.broadcast_tcp_port);
+}
+
+/* Ports that cannot work are refused and the INI keeps the old ones. */
+void test_set_tcp_ports_bad_values_are_refused(void)
+{
+    const char *bad[][2] = {
+        { "",      "8100" },   /* missing */
+        { "abc",   "8100" },   /* not a number */
+        { "8300x", "8100" },
+        { "0",     "8100" },   /* out of range */
+        { "65535", "8100" },   /* no room for the data port */
+        { "8300",  "70000" },
+        { "8300",  "8300" },   /* broadcast on the control port */
+        { "8300",  "8301" },   /* broadcast on the data port */
+    };
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        TEST_ASSERT_NOT_EQUAL_MESSAGE(0, send_cmd("set_tcp_ports", bad[i][0], bad[i][1],
+                                                  "", "", "", "", ""), bad[i][0]);
+    }
+    mercury_config r = reload();
+    TEST_ASSERT_EQUAL_INT(DEFAULT_ARQ_PORT, r.arq_tcp_base_port);
+    TEST_ASSERT_EQUAL_INT(DEFAULT_BROADCAST_PORT, r.broadcast_tcp_port);
+}
+
+/* The UI's own websocket port cannot be taken by a TNC port. */
+void test_set_tcp_ports_refuses_the_ui_port(void)
+{
+    g_ctx.ws_port = 10000;
+    TEST_ASSERT_NOT_EQUAL(0, send_cmd("set_tcp_ports", "9999", "8100",
+                                      "", "", "", "", ""));
+    TEST_ASSERT_NOT_EQUAL(0, send_cmd("set_tcp_ports", "8300", "10000",
+                                      "", "", "", "", ""));
+    TEST_ASSERT_EQUAL_INT(0, send_cmd("set_tcp_ports", "10001", "8100",
+                                      "", "", "", "", ""));
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -361,5 +419,9 @@ int main(void)
     RUN_TEST(test_set_callsign_clear_is_saved);
     RUN_TEST(test_set_audio_config_saves_the_device_names);
     RUN_TEST(test_set_audio_config_unknown_device_saves_no_name);
+    RUN_TEST(test_set_tcp_ports_is_saved);
+    RUN_TEST(test_set_tcp_ports_survives_a_later_save);
+    RUN_TEST(test_set_tcp_ports_bad_values_are_refused);
+    RUN_TEST(test_set_tcp_ports_refuses_the_ui_port);
     return UNITY_END();
 }

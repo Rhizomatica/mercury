@@ -1768,6 +1768,77 @@ func main() {
 		dialog.ShowCustom("Waterfall", "Close", padded, myWindow)
 	}
 
+	// The TNC ports (issue #722): where VARA-style clients (Pat, BPQ32, ...)
+	// reach the modem.  Saved to mercury.ini and used from the next start,
+	// so two modems on one PC can each have their own.
+	showTCPPortsDialog := func() {
+		state.mu.RLock()
+		link, remote := state.link, state.useRemote
+		state.mu.RUnlock()
+
+		arqEntry := widget.NewEntry()
+		bcastEntry := widget.NewEntry()
+		note := widget.NewLabel("")
+		note.Wrapping = fyne.TextWrapWord
+
+		eng, isEngine := link.(*engineLink)
+		if isEngine && !remote {
+			liveARQ, liveBcast := eng.TCPPorts()
+			savedARQ, savedBcast := eng.SavedTCPPorts()
+			arqEntry.SetText(strconv.Itoa(savedARQ))
+			bcastEntry.SetText(strconv.Itoa(savedBcast))
+			msg := fmt.Sprintf("Listening now on ARQ %d (data %d), broadcast %d.",
+				liveARQ, liveARQ+1, liveBcast)
+			if savedARQ != liveARQ || savedBcast != liveBcast {
+				msg += " The saved ports take effect when Mercury restarts."
+			}
+			note.SetText(msg + "\nSaved in " + defaultConfigPath())
+		} else {
+			// A remote engine does not report its ports: start from the
+			// defaults, as the client window does.
+			arqEntry.SetText("8300")
+			bcastEntry.SetText("8100")
+			note.SetText("Saved in the remote engine's mercury.ini; it uses them when it restarts.")
+		}
+
+		applyBtn := widget.NewButton("Save", func() {
+			arq, err1 := strconv.Atoi(strings.TrimSpace(arqEntry.Text))
+			bcast, err2 := strconv.Atoi(strings.TrimSpace(bcastEntry.Text))
+			if err1 != nil || err2 != nil || arq < 1 || arq > 65534 || bcast < 1 || bcast > 65535 {
+				appendLog("Enter an ARQ base port (1-65534) and a broadcast port (1-65535).\n")
+				return
+			}
+			if bcast == arq || bcast == arq+1 {
+				appendLog(fmt.Sprintf("The broadcast port must not be %d or %d (ARQ control and data).\n", arq, arq+1))
+				return
+			}
+			if err := sendWSCommand("set_tcp_ports", strconv.Itoa(arq), strconv.Itoa(bcast),
+				"", "", "", "", ""); err != nil {
+				appendLog(fmt.Sprintf("Failed to save TCP ports: %v\n", err))
+				return
+			}
+			appendLog(fmt.Sprintf("TCP ports saved: ARQ %d (data %d), broadcast %d. Restart Mercury to use them.\n",
+				arq, arq+1, bcast))
+			dialog.ShowInformation("TCP Ports",
+				fmt.Sprintf("Saved: ARQ %d (data %d), broadcast %d.\nRestart Mercury to use them.", arq, arq+1, bcast),
+				myWindow)
+		})
+
+		content := container.NewVBox(
+			container.NewGridWithColumns(2,
+				widget.NewLabel("ARQ base port (data = base + 1)"), arqEntry,
+				widget.NewLabel("Broadcast port"), bcastEntry,
+			),
+			note,
+			container.NewHBox(layout.NewSpacer(), applyBtn, layout.NewSpacer()),
+		)
+
+		bg := canvas.NewRectangle(color.Transparent)
+		bg.SetMinSize(fyne.NewSize(460, 0))
+		padded := container.NewStack(bg, container.NewPadded(content))
+		dialog.ShowCustom("TCP Ports", "Close", padded, myWindow)
+	}
+
 	showRemoteControlDialog := func() {
 		content := container.NewVBox(
 			engineSelect,
@@ -1787,7 +1858,8 @@ func main() {
 	soundcardsItem := fyne.NewMenuItem("Soundcards", showSoundcardDialog)
 	radioConfigItem := fyne.NewMenuItem("Radio Config", showRadioDialog)
 	waterfallItem := fyne.NewMenuItem("Waterfall", showWaterfallDialog)
-	configMenu := fyne.NewMenu("Settings", soundcardsItem, radioConfigItem, waterfallItem)
+	tcpPortsItem := fyne.NewMenuItem("TCP Ports", showTCPPortsDialog)
+	configMenu := fyne.NewMenu("Settings", soundcardsItem, radioConfigItem, waterfallItem, tcpPortsItem)
 
 	openExternalURL := func(raw string) {
 		u, err := url.Parse(raw)

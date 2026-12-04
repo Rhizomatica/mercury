@@ -413,6 +413,33 @@ int ui_comm_handle_command(ui_ctx_t *ctx, const ws_command_t *cmd)
         ui_comm_set_waterfall(enable);
         HLOGI(UI_LOG_TAG, "Waterfall %s by UI command", enable ? "enabled" : "disabled");
 
+    } else if (strcmp(cmd->command, "set_tcp_ports") == 0) {
+        /* The TNC ports (issue #722): value = ARQ base port (control; data is
+         * base + 1), value2 = broadcast port.  Saved to mercury.ini and used
+         * from the next start: the listeners are not moved under a client
+         * that may be connected to them. */
+        char *end1 = NULL, *end2 = NULL;
+        long arq = strtol(cmd->value, &end1, 10);
+        long bc  = strtol(cmd->value2, &end2, 10);
+        if (!cmd->value[0] || *end1 || !cmd->value2[0] || *end2) {
+            HLOGE(UI_LOG_TAG, "set_tcp_ports: ports must be numbers (got \"%s\", \"%s\")",
+                  cmd->value, cmd->value2);
+            return -1;
+        }
+        const char *why = ui_comm_tcp_ports_problem(arq, bc, ctx->ws_port);
+        if (why) {
+            HLOGE(UI_LOG_TAG, "set_tcp_ports: %s", why);
+            return -1;
+        }
+        pthread_mutex_lock(&ctx->cfg_mutex);
+        ctx->cfg.arq_tcp_base_port  = (int)arq;
+        ctx->cfg.broadcast_tcp_port = (int)bc;
+        if (ctx->cfg_path[0] && cfg_write(&ctx->cfg, ctx->cfg_path))
+            HLOGI(UI_LOG_TAG, "Config saved to %s", ctx->cfg_path);
+        pthread_mutex_unlock(&ctx->cfg_mutex);
+        HLOGI(UI_LOG_TAG, "TCP ports set to ARQ %ld/%ld, broadcast %ld: used from the next start",
+              arq, arq + 1, bc);
+
     } else if (strcmp(cmd->command, "set_tx_gain") == 0) {
         /* value carries the dB string; clamp to plan range and convert to
          * linear before pushing to the modulator.  Persist to INI so the
@@ -526,14 +553,41 @@ void ui_comm_get_tcp_ports(int *arq_base_port, int *broadcast_port)
 {
     ui_ctx_t *ctx = g_ui_ctx;
     if (!ctx) {
-        if (arq_base_port) *arq_base_port = 8300;
-        if (broadcast_port) *broadcast_port = 8100;
+        if (arq_base_port) *arq_base_port = DEFAULT_ARQ_PORT;
+        if (broadcast_port) *broadcast_port = DEFAULT_BROADCAST_PORT;
+        return;
+    }
+    if (arq_base_port) *arq_base_port = ctx->live_arq_tcp_base_port;
+    if (broadcast_port) *broadcast_port = ctx->live_broadcast_tcp_port;
+}
+
+void ui_comm_get_saved_tcp_ports(int *arq_base_port, int *broadcast_port)
+{
+    ui_ctx_t *ctx = g_ui_ctx;
+    if (!ctx) {
+        if (arq_base_port) *arq_base_port = DEFAULT_ARQ_PORT;
+        if (broadcast_port) *broadcast_port = DEFAULT_BROADCAST_PORT;
         return;
     }
     pthread_mutex_lock(&ctx->cfg_mutex);
     if (arq_base_port) *arq_base_port = ctx->cfg.arq_tcp_base_port;
     if (broadcast_port) *broadcast_port = ctx->cfg.broadcast_tcp_port;
     pthread_mutex_unlock(&ctx->cfg_mutex);
+}
+
+const char *ui_comm_tcp_ports_problem(long arq_base_port, long broadcast_port,
+                                      int ui_port)
+{
+    if (arq_base_port < 1 || arq_base_port > 65534)
+        return "the ARQ base port must be 1-65534 (its data port is base + 1)";
+    if (broadcast_port < 1 || broadcast_port > 65535)
+        return "the broadcast port must be 1-65535";
+    if (broadcast_port == arq_base_port || broadcast_port == arq_base_port + 1)
+        return "the broadcast port must not be the ARQ control or data port";
+    if (ui_port > 0 && (ui_port == arq_base_port || ui_port == arq_base_port + 1 ||
+                        ui_port == broadcast_port))
+        return "the port is already the UI port";
+    return NULL;
 }
 
 // ---------------- UI PUBLISHER THREAD ----------------
@@ -1198,6 +1252,8 @@ int ui_comm_init(ui_ctx_t *ctx, uint16_t ws_port, bool tls_enabled,
         ctx->cfg = *initial_cfg;
     else
         cfg_set_defaults(&ctx->cfg);
+    ctx->live_arq_tcp_base_port  = ctx->cfg.arq_tcp_base_port;
+    ctx->live_broadcast_tcp_port = ctx->cfg.broadcast_tcp_port;
     if (cfg_path) {
         strncpy(ctx->cfg_path, cfg_path, sizeof(ctx->cfg_path) - 1);
         ctx->cfg_path[sizeof(ctx->cfg_path) - 1] = '\0';

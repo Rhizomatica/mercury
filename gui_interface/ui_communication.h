@@ -94,6 +94,12 @@ struct ui_ctx {
     mercury_config cfg;
     char cfg_path[1024];
 
+    // The TNC ports the TCP interfaces were started on.  cfg holds what is
+    // saved, which set_tcp_ports can change; the listeners only move on the
+    // next start, so the UI must still be told where they are now.
+    int live_arq_tcp_base_port;
+    int live_broadcast_tcp_port;
+
     // For logging rate limiting
     modem_status_t last_sent_status;
 };
@@ -141,8 +147,19 @@ int  ui_comm_command(const char *command, const char *value,
 void ui_comm_set_waterfall(bool enabled);
 
 /* Read the TNC TCP ports the engine actually listens on (arq_tcp_base_port
- * and broadcast_tcp_port from the config). */
+ * and broadcast_tcp_port as they were at start). */
 void ui_comm_get_tcp_ports(int *arq_base_port, int *broadcast_port);
+
+/* Read the TNC TCP ports saved in mercury.ini, which the engine uses from its
+ * next start.  They differ from ui_comm_get_tcp_ports() after set_tcp_ports
+ * until the restart. */
+void ui_comm_get_saved_tcp_ports(int *arq_base_port, int *broadcast_port);
+
+/* Check a pair of TNC ports: the ARQ base needs base and base+1, and the
+ * broadcast port must be neither of them nor ui_port (0 = no UI port).
+ * Returns NULL when fine, else why not. */
+const char *ui_comm_tcp_ports_problem(long arq_base_port, long broadcast_port,
+                                      int ui_port);
 
 /* Copy the most recent status snapshot.  False until the first publish. */
 bool ui_comm_get_status(ui_status_t *out);
