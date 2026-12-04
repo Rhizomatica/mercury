@@ -1909,13 +1909,12 @@ bool arq_handle_incoming_connect_frame(uint8_t *data, size_t frame_size, float r
     }
     if (rc == -3)
     {
-        /* Minors 0-2 (1.9.20-1.9.26) map the ladder's levels to other
-         * modes and cannot decode the short control frame
-         * (ARQ_CONNECT_MINOR_MIN): a session would lose its rounds.  The
-         * 1.9.26 release is minor 2 too, and a mercuryv2 build that says
-         * "1.9.26" is minor 3: the log must name the minors. */
-        HLOGW(LOG_COMP, "%s for %s from a station of protocol minor %d (Mercury 1.9.26 or older; "
-              "this build is minor %d): the versions do not connect, %s",
+        /* Minors 1-3 (1.9.21-1.9.27) map the ladder's levels to other
+         * modes (arq_protocol_connect_compatible): a session would lose
+         * its rounds.  A build's version string does not say its minor:
+         * the log names them. */
+        HLOGW(LOG_COMP, "%s for %s from a station of protocol minor %d (Mercury 1.9.27 or older; "
+              "this build is minor %d, wrapped): the versions do not connect, %s",
               is_accept ? "ACCEPT" : "CALL", dialed_call, arq_protocol_connect_minor(data),
               ARQ_CONNECT_MINOR, is_accept ? "ignored" : "not answered");
         /* An ACCEPT has the wire format of every 2.x minor: the FSM checks it

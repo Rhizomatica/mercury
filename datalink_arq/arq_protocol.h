@@ -568,10 +568,8 @@ int arq_protocol_build_disconnect(uint8_t *buf, size_t buf_len,
  *
  * Minor 1 added the TX-MFSK-only bit, a station capability: "I can only
  * transmit MFSK" (arq:mfsk_tx_only; an FSK-only radio).  1.9.20 sent minor
- * 0 in 3 bits and reads any minor, so it reads a minor-1 frame as before,
- * the bit as part of the minor; a station of minor 1 or later reads 1.9.20's
- * frames as before too.  Only a station that sets the bit needs a peer that
- * reads it, so it ignores frames of minor 0 (arq_protocol_connect_minor).
+ * 0 in 3 bits and read the bit as part of the minor.  Every 2.0 station,
+ * minor 0 after the wrap, reads the bit.
  *
  *   CALL    1: 0 | session id (its low bit: the encryption offer)
  *           2-3: CRC16 of the called callsign
@@ -589,19 +587,26 @@ int arq_protocol_build_disconnect(uint8_t *buf, size_t buf_len,
  * and the offer is part of that id, which the ACCEPT and every frame of the
  * session carry; an ACCEPT of the id answers that id's offer.  A station
  * with [crypto] off sends both 0 and ignores them. */
-#define ARQ_CONNECT_MINOR             3
-/* The lowest minor this station connects to.  Minor 2 (1.9.25) gave each
- * bandwidth its own ladder (BW2300 rung 1 the 2 kHz MFSK, the BW500 and
- * BW2750 ladders, the 500 Hz deep floor) and changed the QAM16C2 and DATAC17
- * frames.  Minor 3 put the three-carrier PSK (PSK3) at rung 2 of BW2300 and
- * BW2750, where DATAC4 was, and added the short control frame (PSKC), which
- * a minor-2 station cannot decode.  The wire carries a rung's level, not its
- * mode, so a pair that maps a level to different modes would lose every
- * round there: the versions do not connect.  An older station still ACCEPTs
- * our CALL (1.9.20-1.9.24 read any minor, 1.9.25 any from 2); we ignore its
- * ACCEPT and do not answer its CALL.  3 is the last value the two bits
- * hold. */
-#define ARQ_CONNECT_MINOR_MIN         3
+/* This station's minor.  The two bits ran out at 3 (1.9.27): 2.0 wraps to 0.
+ * A station takes the minors from ARQ_CONNECT_MINOR_MIN up to its own,
+ * counted round the wrap (arq_protocol_connect_compatible): with both 0,
+ * minor 0 only, so 1.9.21-1.9.27 (minors 1-3) are refused both ways --
+ * 1.9.25-1.9.27 refuse minor 0 themselves, 1.9.21-1.9.24 read any minor
+ * and answer, and the 2.0 caller ends the call on that ACCEPT
+ * (RX_ACCEPT_OLD).  1.9.20 sent minor 0 too and reads any minor: it is the
+ * one release the wrap cannot keep apart, and would connect on another
+ * ladder (specs/connect, ConnectHandshake_old20.cfg).  It was current two
+ * days (1.9.21 followed on 2026-10-24); that risk is taken. */
+#define ARQ_CONNECT_MINOR             0
+/* The lowest minor this station connects to.  Of 1.9.x: minor 2 (1.9.25)
+ * gave each bandwidth its own ladder (BW2300 rung 1 the 2 kHz MFSK, the BW500
+ * and BW2750 ladders, the 500 Hz deep floor) and changed the QAM16C2 and
+ * DATAC17 frames; minor 3 put the three-carrier PSK (PSK3) at rung 2 of
+ * BW2300 and BW2750, where DATAC4 was, and added the short control frame
+ * (PSKC), which a minor-2 station cannot decode.  The wire carries a rung's
+ * level, not its mode, so a pair that maps a level to different modes would
+ * lose every round there: the versions do not connect. */
+#define ARQ_CONNECT_MINOR_MIN         0
 #define ARQ_CONNECT_EXT_BW_MASK       0x03
 #define ARQ_CONNECT_EXT_MINOR_SHIFT   2
 #define ARQ_CONNECT_EXT_MINOR_MASK    0x0C
@@ -644,7 +649,8 @@ bool arq_protocol_connect_version_ok(const uint8_t *buf, size_t buf_len);
 
 /** The 2.x minor revision of a CALL or ACCEPT (version_ok already checked). */
 int arq_protocol_connect_minor(const uint8_t *buf);
-/** Does this station connect to the sender of buf (minor >= ARQ_CONNECT_MINOR_MIN)? */
+/** Does this station connect to the sender of buf?  Its minor lies from
+ *  ARQ_CONNECT_MINOR_MIN up to ARQ_CONNECT_MINOR, counted round the wrap. */
 bool arq_protocol_connect_compatible(const uint8_t *buf);
 
 /** A CALL's encryption offer (its session id's low bit) or an ACCEPT's
