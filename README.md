@@ -364,6 +364,13 @@ For now just Debian 13 (Trixie) packages are built, for both arm64 (works on bot
 
 **Via ZIP:** Download the ZIP package from the releases page, extract it, and run `mercury-ui.exe` for the GUI or `mercury.exe` for the headless CLI.
 
+**Where the configuration is.** On Windows, `mercury.ini` is kept next to the programs, not in your user profile:
+
+- Installer: `C:\Program Files\MercuryHF\mercury.ini` (or `mercury.ini` in the folder you chose during Setup). The Start Menu shortcut **Configure Hardware (mercury.ini)** opens it in Notepad. Upgrading keeps your file.
+- ZIP: the package carries `mercury.ini.example`; copy it to `mercury.ini` in the same folder and edit it.
+
+`mercury-ui.exe` reads the `mercury.ini` in its own folder. `mercury.exe` reads the one in the current directory (the **Mercury Console** shortcut starts there), or the file given with `-C`. Logs go to the `logs` folder beside the programs. The `mercury` folder under `%LOCALAPPDATA%` holds only the message history (`messages.jsonl`), not settings.
+
 ### Install on macOS
 
 Download `Mercury-<version>-universal.dmg` from the
@@ -563,7 +570,7 @@ built from `packaging/sailfish` in
 
 Mercury reads an INI-format configuration file at startup. Command-line arguments take priority over values from the file.
 
-With `-C <path>` that file is used. Otherwise Mercury takes the first of these that exists (on Windows, only the first):
+With `-C <path>` that file is used. Otherwise Mercury takes the first of these that exists (on Windows, only the first; the GUI, `mercury-ui.exe`, reads `mercury.ini` in its own folder instead, see [Install on Windows](#install-on-windows)):
 
 1. `mercury.ini` in the current working directory
 2. `$XDG_CONFIG_HOME/mercury/mercury.ini`, or `~/.config/mercury/mercury.ini` when `XDG_CONFIG_HOME` is not set
