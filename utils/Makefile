@@ -34,7 +34,7 @@ endif
 # for profiling the RX path, so there is nothing to gain from porting them to
 # the Windows build -- just exclude them and keep the cross-compile green.
 ifneq ($(OS),Windows_NT)
-OUT += resampler_bench rxcost_bench idle_cpu_probe modem_cpu_probe
+OUT += resampler_bench rxcost_bench idle_cpu_probe modem_cpu_probe ldpc_speed
 
 # bcast_file_tool talks to Mercury's broadcast port with BSD sockets
 # (<arpa/inet.h>, <netinet/tcp.h>, unistd read/write), which mingw-w64 does not
@@ -160,6 +160,16 @@ idle_cpu_probe: idle_cpu_probe.c bench_common.c ../modem/freedv/libfreedvdata.a
 
 modem_cpu_probe: modem_cpu_probe.c bench_common.c ../modem/freedv/libfreedvdata.a
 	$(CC) $(CFLAGS) -o $@ $(filter %.c %.a %.o,$^) ../modem/freedv/libfreedvdata.a $(LDFLAGS) -lm
+
+# CPU per decode of each OFDM LDPC code, failing and converging: the stock
+# decoder against the fast one and each of its kernels (docs/LDPC-FAST-FINDINGS.md)
+ldpc_speed: ldpc_speed.c ../modem/freedv/libfreedvdata.a
+	$(CC) $(CFLAGS) -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS) -lm
+
+# Regenerates modem/freedv/ldpc_phi0_lut.c from phi0.c (not part of the build):
+#   make -C utils gen_phi0_lut && utils/gen_phi0_lut > modem/freedv/ldpc_phi0_lut.c
+gen_phi0_lut: gen_phi0_lut.c ../modem/freedv/phi0.c
+	$(CC) $(CFLAGS) -I../modem/freedv -o $@ $^
 
 .PHONY: all clean run
 
