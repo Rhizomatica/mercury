@@ -520,8 +520,12 @@ static const snr_knot_t SNR_MAP_DATAC17[] = {{4.08f, 4.00f},   {5.09f, 6.00f},  
  * (ofdm.c, cell_pilot_rows): their raw estimates read 0.5-1.2 dB higher than
  * with one estimate per carrier, so their maps were moved, knot by knot, to
  * the new raw reading at the S/N where the old one read the old knot
- * (utils/rung_sweep awgn, 20 bursts a point, 2026-12-04).  The raw values
- * quoted in the notes around these four maps are the old estimate's.
+ * (utils/rung_sweep awgn, 20 bursts a point, 2026-12-04).  The new estimate
+ * decodes below the old first knots, where the raw reading flattens, so
+ * QAM16C2, QAM16C2W and DATAC17W got knots down to their new thresholds
+ * (40 bursts, 0.5 dB a point): without them QAM16C2W read 1.3-1.7 dB high
+ * there.  The raw values quoted in the notes around these four maps are the
+ * old estimate's.
  *
  * QAM16C2: the decision-directed estimate (raw) against the truth, on the
  * clipped frames it sends (ofdm_mode.c, drive 2.0) and the 2.0 geometry.
@@ -532,18 +536,18 @@ static const snr_knot_t SNR_MAP_DATAC17[] = {{4.08f, 4.00f},   {5.09f, 6.00f},  
  * last knot SNR_MAP_MAX_SLOPE holds it.  Fitted with 40 frames a point on
  * white noise, SNR3k from the modem frames' power.  An unclipped sender
  * (1.9.24 and before) reads high through it. */
-static const snr_knot_t SNR_MAP_QAM16C2[] = {{10.38f, 10.00f}, {10.92f, 12.00f}, {11.49f, 14.00f}, {12.04f, 16.00f},
+static const snr_knot_t SNR_MAP_QAM16C2[] = {{10.08f, 9.00f},  {10.38f, 10.00f}, {10.92f, 12.00f}, {11.49f, 14.00f}, {12.04f, 16.00f},
                                              {12.40f, 18.00f}, {12.78f, 20.00f}, {13.00f, 22.00f}, {13.12f, 24.00f}};
 /* The 2.0 bandwidth ladders' rungs: BW2750's 44-carrier DATAC17W and
  * QAM16C2W, BW500's 9-carrier DATAN1, QAM16N1 and QAM16N2.  Raw estimate
  * against the truth, 30 frames a point on white noise, SNR3k from the modem
  * frames' power.  The narrow 16-QAM ones flatten from ~16 dB (7.4 raw at
  * 20 true): their maps are steep there, as QAM16C2's is past 20. */
-static const snr_knot_t SNR_MAP_DATAC17W[] = {{4.65f, 5.00f}, {5.91f, 7.00f}, {7.27f, 9.00f}, {8.36f, 11.00f}, {9.42f, 13.00f}, {10.31f, 15.00f}, {10.91f, 17.00f}, {11.34f, 19.00f}, {11.66f, 21.00f}, {11.90f, 23.00f}};
+static const snr_knot_t SNR_MAP_DATAC17W[] = {{3.75f, 3.00f}, {4.65f, 5.00f}, {5.91f, 7.00f}, {7.27f, 9.00f}, {8.36f, 11.00f}, {9.42f, 13.00f}, {10.31f, 15.00f}, {10.91f, 17.00f}, {11.34f, 19.00f}, {11.66f, 21.00f}, {11.90f, 23.00f}};
 /* QAM16C2W refitted for its own clip drive, 1.8 (ofdm_mode.c; 2026-11-28):
  * on random frames, 30 a point, the raw estimate rises to 13.9 at 28 dB true,
  * +-0.08 a frame, where at QAM16C2's 2.0 it flattened at 12.5. */
-static const snr_knot_t SNR_MAP_QAM16C2W[] = {{11.99f, 12.00f}, {12.52f, 14.00f}, {13.11f, 16.00f}, {13.66f, 18.00f}, {14.06f, 20.00f}, {14.30f, 22.00f}, {14.60f, 24.00f}};
+static const snr_knot_t SNR_MAP_QAM16C2W[] = {{11.30f, 9.60f}, {11.49f, 10.60f}, {11.79f, 11.60f}, {11.99f, 12.00f}, {12.52f, 14.00f}, {13.11f, 16.00f}, {13.66f, 18.00f}, {14.06f, 20.00f}, {14.30f, 22.00f}, {14.60f, 24.00f}};
 static const snr_knot_t SNR_MAP_DATAN1[] = {{-2.69f, -2.00f}, {-1.38f, 0.00f}, {0.17f, 2.00f}, {1.73f, 4.00f}, {3.27f, 6.00f}, {4.57f, 8.00f}, {5.67f, 10.00f}, {6.65f, 12.00f}, {7.23f, 14.00f}, {7.69f, 16.00f}, {7.89f, 18.00f}, {8.28f, 20.00f}, {8.41f, 22.00f}};
 static const snr_knot_t SNR_MAP_QAM16N1[] = {{4.50f, 4.00f}, {5.02f, 6.00f}, {5.50f, 8.00f}, {6.07f, 10.00f}, {6.47f, 12.00f}, {6.84f, 14.00f}, {7.02f, 16.00f}, {7.26f, 18.00f}, {7.36f, 20.00f}, {7.40f, 22.00f}, {7.51f, 24.00f}};
 static const snr_knot_t SNR_MAP_QAM16N2[] = {{5.08f, 6.00f}, {5.60f, 8.00f}, {6.09f, 10.00f}, {6.54f, 12.00f}, {6.82f, 14.00f}, {7.08f, 16.00f}, {7.35f, 18.00f}, {7.41f, 20.00f}, {7.46f, 22.00f}};
