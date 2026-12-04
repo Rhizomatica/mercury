@@ -339,6 +339,13 @@ static void sense(sim_t *s, sim_endpoint_t *ep, uint64_t now_ms)
               s->tx_sense_from[peer] + s->acq_ms <= now_ms && now_ms < s->tx_end_ms[peer];
     if (on)
         ss->last_rx_sync_ms = now_ms;
+    if (ss->rx_in_sync && !on)
+    {
+        ss->rx_in_sync = false;
+        ss->last_rx_unsync_ms = now_ms;
+    }
+    else if (on)
+        ss->rx_in_sync = true;
 }
 
 /* Fire one pending event. */
@@ -493,10 +500,20 @@ void sim_set_snr(sim_t *s, double snr_db)
     sim_channel_set_snr(s->ch, snr_db);
     s->rx_snr_db = (float)snr_db;
     s->rx_snr_dir_db[0] = s->rx_snr_dir_db[1] = NAN;
+
 }
 
 /* The same with its own SNR each way: dir 0 is A sending (A's CALLs, the
  * forward path), dir 1 B sending. */
+
+/* A carrier the endpoint's decoder senses from from_ms and that never ends:
+ * the "busy channel" arm of the ABORT give-up test. */
+void sim_force_carrier(sim_t *s, int idx, uint64_t from_ms)
+{
+    s->tx_sense_from[idx] = from_ms;
+    s->tx_end_ms[idx]     = UINT64_MAX;
+}
+
 void sim_set_snr_asym(sim_t *s, double snr_dir0_db, double snr_dir1_db)
 {
     sim_channel_set_snr_asym(s->ch, snr_dir0_db, snr_dir1_db);

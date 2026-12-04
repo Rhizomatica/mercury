@@ -244,6 +244,12 @@ typedef struct
      * arq_update_link_metrics() under g_sess_lock, read by the FSM; used to
      * avoid keying into the peer's frame. */
     uint64_t last_rx_sync_ms;
+    /* The modem's last report without sync, and whether it holds one now:
+     * the 1->0 edge of the sync reports, so "the burst I heard ended" is
+     * separable from "the lock I held is stale".  Written by
+     * arq_update_link_metrics() under g_sess_lock. */
+    uint64_t last_rx_unsync_ms;
+    bool     rx_in_sync;             /* the modem's last sync report        */
     /* A decoder caught a frame's preamble: the frame is on the air until
      * this, whatever its sync does meanwhile (arq_note_rx_preamble). */
     uint64_t rx_frame_busy_until_ms;

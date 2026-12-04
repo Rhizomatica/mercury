@@ -1198,6 +1198,62 @@ void test_car_callee_abort_keeps_off_a_psk_round(void)
     TEST_ASSERT_EQUAL_INT(0, untold);
 }
 
+/* The give-up, pinned: after the callee's ABORT, the channel never comes
+ * clear and the caller is gone -- the callee senses a carrier from the ABORT
+ * on (a third station, or the busy detector's verdict) and no poll of the
+ * caller's ever comes.  The out-of-turn DISCONNECT then waits for a clear
+ * channel that never arrives, and the hold's give-up must bound the wait:
+ * two keydowns of the peer's counted in defers (132 steps of
+ * ARQ_CHANNEL_DEFER_MS), then it keys anyway and ends.  The step was once
+ * lost (`defer_count >=` without the `++`), and a caller that still polls
+ * hides it -- the slot after the poll carries the DISCONNECT -- so this test
+ * runs with the caller gone.  Without the step the callee sat in
+ * DISCONNECTING past 600 s; with it, the sweep's worst case left at 93 s. */
+void test_car_abort_gives_up_on_a_busy_channel_with_the_caller_gone(void)
+{
+    static uint8_t blob[6000];
+    fill(blob, sizeof(blob), 5);
+    sim_t *s = idle_session(31, 6.0);
+    sim_endpoint_t *me = sim_b(s), *peer = sim_a(s);
+    sim_endpoint_queue_tx(sim_a(s), blob, sizeof(blob));
+    sim_endpoint_queue_tx(sim_b(s), blob, sizeof(blob));
+    sim_run_until_idle(s, 8000);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_CONNECTED, state(me));
+    arq_event_t disc = { .id = ARQ_EV_APP_DISCONNECT };
+    sim_inject(s, me, &disc);
+    sim_run_until_idle(s, 30000);        /* BPQ32: 30 s with no DISCONNECTED */
+    TEST_ASSERT_TRUE_MESSAGE(state(me) == ARQ_CONN_CONNECTED ||
+                             state(me) == ARQ_CONN_DISCONNECTING,
+                             "the callee left before the ABORT");
+    arq_event_t ab = { .id = ARQ_EV_APP_DISCONNECT, .abort = true };
+    sim_inject(s, me, &ab);
+
+    /* The caller is gone: nothing of its is decodable any more. */
+    sim_set_snr(s, -40.0);
+    /* ...and the channel never comes clear: a carrier the callee senses,
+     * from now on.  From the callee's side the peer is index 0. */
+    sim_force_carrier(s, 0, sim_clock_now());   /* the peer is index 0 from the callee's side */
+
+    uint64_t t0 = sim_clock_now();
+    int left = 0;
+    uint64_t left_at = 0;
+    for (uint64_t t = 0; t < 300000 && !left; t += 50) {
+        sim_run_until_idle(s, 50);
+        if (state(me) != ARQ_CONN_DISCONNECTING) { left = 1; left_at = sim_clock_now() - t0; }
+    }
+    char msg[128];
+    snprintf(msg, sizeof msg, "the callee %s within %llu ms of the ABORT on a busy channel",
+             left ? "left DISCONNECTING" : "never left DISCONNECTING",
+             (unsigned long long)left_at);
+    TEST_ASSERT_TRUE_MESSAGE(left, msg);
+    /* The give-up bound: 132 steps of 500 ms is 66 s of defers; the steps
+     * are scheduled events, so the sweep's worst case keyed at 93 s.  A
+     * bound at 150 s fails the missing step (600 s and starved) and does
+     * not flake. */
+    TEST_ASSERT_LESS_OR_EQUAL_UINT64_MESSAGE(150000, left_at, msg);
+    sim_destroy(s);
+}
+
 /* ...and the caller the same: its poll asked the callee for a PSK3 round,
  * which nothing senses, and its DISCONNECT keyed 2350 and 650 ms into it
  * (cases 12 and 13, -1 dB, #628 review). */
@@ -1332,6 +1388,7 @@ void test_car_callee_abort_keys_off_a_sensed_poller(void)
 {
     int keyed, cases, both;
     abort_at_my_keydown(40, true, &keyed, &cases, &both);
+    printf("  sensed-poller sweep, the give-up live: DISCONNECT keyed in %d of %d\n", keyed, cases);
     TEST_ASSERT_TRUE_MESSAGE(cases > 20, "too few cases reached the ABORT on a keydown of the callee's");
     char msg[96];
     snprintf(msg, sizeof msg, "DISCONNECT keyed in %d of %d", keyed, cases);
@@ -1930,6 +1987,7 @@ int main(void)
     RUN_TEST(test_car_callee_abort_tells_the_caller_whole_sweep);
     RUN_TEST(test_car_callee_abort_keeps_off_a_psk_round);
     RUN_TEST(test_car_caller_abort_keeps_off_a_psk_round);
+    RUN_TEST(test_car_abort_gives_up_on_a_busy_channel_with_the_caller_gone);
     RUN_TEST(test_car_callee_abort_keeps_off_a_short_control_frame);
     RUN_TEST(test_car_callee_abort_keeps_off_an_unsensed_round);
     RUN_TEST(test_car_callee_abort_keys_after_its_own_keydown);
