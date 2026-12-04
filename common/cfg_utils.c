@@ -103,6 +103,12 @@ void cfg_set_defaults(mercury_config *cfg)
     cfg->hl2_rx_gain_db              = 20;
     cfg->hl2_tx_drive                = 128;
     cfg->hl2_pa                      = true;
+    cfg->div_enabled                 = false;
+    cfg->div_udp_port                = 7355;
+    cfg->div_udp_bind[0]             = '\0';
+    cfg->div_rate                    = 48000;
+    cfg->div_channels                = 1;
+    cfg->div_delay_ms                = 300;
 }
 
 /* Map a sound-system name to the AUDIO_SUBSYSTEM_* constant.
@@ -547,6 +553,22 @@ bool cfg_read(mercury_config *cfg, const char *ini_path)
 
     cfg->hl2_pa = (bool) iniparser_getboolean(ini, CFG_KEY_HL2_PA, cfg->hl2_pa ? 1 : 0);
 
+    cfg->div_enabled = (bool) iniparser_getboolean(ini, CFG_KEY_DIV_ENABLED,
+                                                   cfg->div_enabled ? 1 : 0);
+    i = iniparser_getint(ini, CFG_KEY_DIV_UDP_PORT, cfg->div_udp_port);
+    if (i >= 1 && i <= 65535) cfg->div_udp_port = i;
+    s = iniparser_getstring(ini, CFG_KEY_DIV_UDP_BIND, NULL);
+    if (s) {
+        strncpy(cfg->div_udp_bind, s, sizeof(cfg->div_udp_bind) - 1);
+        cfg->div_udp_bind[sizeof(cfg->div_udp_bind) - 1] = '\0';
+    }
+    i = iniparser_getint(ini, CFG_KEY_DIV_RATE, cfg->div_rate);
+    if (i >= 8000 && i <= 384000) cfg->div_rate = i;
+    i = iniparser_getint(ini, CFG_KEY_DIV_CHANNELS, cfg->div_channels);
+    if (i == 1 || i == 2) cfg->div_channels = i;
+    i = iniparser_getint(ini, CFG_KEY_DIV_DELAY_MS, cfg->div_delay_ms);
+    if (i >= 0 && i <= 5000) cfg->div_delay_ms = i;
+
     /* An unknown crypto mode is refused, never read as "off": a typo such as
      * "requierd" from an operator who meant to encrypt must not quietly give
      * them cleartext. */
@@ -723,6 +745,15 @@ bool cfg_write(const mercury_config *cfg, const char *ini_path)
     fprintf(f, "rx_gain_db = %d\n", cfg->hl2_rx_gain_db);
     fprintf(f, "tx_drive = %d\n", cfg->hl2_tx_drive);
     fprintf(f, "pa = %s\n", cfg->hl2_pa ? "true" : "false");
+
+    fprintf(f, "\n[diversity]\n");
+    fprintf(f, "enabled = %s\n", cfg->div_enabled ? "true" : "false");
+    fprintf(f, "udp_port = %d\n", cfg->div_udp_port);
+    cfg_escape_str(escaped, sizeof(escaped), cfg->div_udp_bind);
+    fprintf(f, "udp_bind = \"%s\"\n", escaped);
+    fprintf(f, "sample_rate = %d\n", cfg->div_rate);
+    fprintf(f, "channels = %d\n", cfg->div_channels);
+    fprintf(f, "delay_ms = %d\n", cfg->div_delay_ms);
 
     fprintf(f, "\n[crypto]\n");
     fprintf(f, "mode = %s\n", cfg->crypto_mode);

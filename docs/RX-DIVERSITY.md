@@ -11,6 +11,74 @@ whichever decodes a frame first delivers it.  The copies are not soft-combined
 (that needs the decoders to expose their LLRs, weighted by each receiver's
 SNR; a later step, if the gain below proves itself on air).
 
+## Setting it up
+
+The extra receiver sends its demodulated audio to Mercury as raw PCM over
+UDP: signed 16-bit little-endian, mono or interleaved stereo, at any common
+rate.  That is what GQRX's UDP audio output sends, so an RTL-SDR on a
+Raspberry Pi works as it is:
+
+1. Tune GQRX to the same dial frequency and sideband (USB) as the main radio,
+   with a filter at least as wide as the modes in use (2.8 kHz covers all).
+   Mercury does not retune it yet: when the main radio moves, move GQRX too.
+2. In GQRX's audio panel, open the network settings, set the host to the
+   computer running Mercury and the port (default 7355), and switch UDP on.
+3. In `mercury.ini`:
+
+       [diversity]
+       enabled = true
+       udp_port = 7355
+       sample_rate = 48000
+       channels = 1
+
+   `delay_ms` (default 300) is the receiver's lag behind the main radio that
+   Mercury assumes until it has measured it.
+
+At start-up the log says `receive diversity ON`, then `extra receiver: audio
+arriving` once packets come in, and `extra receiver: N ms behind the main
+radio` once a frame was decoded by both.  A frame only the extra receiver
+decoded is logged as `... frame from the extra receiver (main radio missed
+it)`; every ten minutes, and when Mercury stops, a line counts them.
+
+**Protect the SDR from your own transmitter.**  It sits near an antenna
+radiating your power.  Mercury ignores the audio it hears while you transmit,
+but its front end may not survive without protection (a limiter, a relay
+that grounds its input during TX, or enough distance).
+
+Linux and macOS only for now (the input is POSIX sockets); a Windows build
+says so at start-up and receives on the main radio alone.  Neither does a
+build whose audio belongs to a host program (`MERCURY_HOST=daemon`).
+
+## How it works
+
+- **The input** (`audioio/rx_extra.c`) reads the UDP stream on its own thread,
+  takes the first channel, resamples it to 8 kHz with the project's rational
+  resampler and buffers it.  It is not a capture device: the main audio path
+  is untouched.
+- **The decoders.**  The extra receiver gets one worker per main plane --
+  control, payload, and the two MFSK call listeners -- each set to whatever
+  mode its main counterpart is on and fed when that one is.  It hears exactly
+  what the main radio is listening for, at twice the main path's decode cost.
+  Each worker has instances of its own, opened as the pool's are and given the
+  session's CRC seed and HARQ rules as the pool's get them, under a lock of its
+  own.
+- **The duplicate filter** (below) sees every decoded frame of both receivers.
+- **Its frames' age.**  An extra receiver's frame is older than its decoder
+  says by that receiver's delay; Mercury adds the delay, so ARQ times its
+  answers from when the frame was on the air.  A frame too late to answer
+  (the carousel's decode bound: 1 s on OFDM, 4.5 s on MFSK) still delivers its
+  data.
+- **Our own transmissions.**  The extra receiver hears them at full strength,
+  and a frame of ours decoded there would reach our ARQ as the peer's.  Its
+  audio is dropped while we transmit and for its delay plus 0.5 s after,
+  and its decoders are flushed, as the main path's are at the turnaround.
+- **Not a link-quality source.**  Its decoders' sync and SNR do not feed ARQ's
+  timing or the busy detector; each frame it delivers carries its own SNR.
+
+What it does not do yet: soft-combine the copies, retune the extra receiver,
+use it for tone patterns (ACK/NAV) or channel-busy detection, or take more
+than one extra receiver.
+
 ## How much it buys: the bench
 
 `utils/diversity_sweep` sends every burst through two Watterson channels

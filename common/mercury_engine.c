@@ -201,6 +201,8 @@ int mercury_engine_init(const mercury_config *cfg,
     modem_set_tx_gain(powf(10.0f, cfg->tx_gain_db / 20.0f));
     modem_set_tx_delay_ms(cfg->tx_delay_ms);
     modem_set_rx_notch(cfg->rx_notch);
+    modem_set_diversity(cfg->div_enabled, cfg->div_udp_bind, cfg->div_udp_port,
+                        cfg->div_rate, cfg->div_channels, cfg->div_delay_ms);
     modem_freedv_set_early_stop(cfg->rx_early_stop ? 1 : 0);
     modem_set_busy_cfg((float)cfg->busy_threshold_db,
                        (float)cfg->busy_hysteresis_db,

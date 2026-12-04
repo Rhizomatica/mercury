@@ -95,6 +95,12 @@
 #define CFG_KEY_STORE_ENABLED                 "store:enabled"
 #define CFG_KEY_STORE_PATH                    "store:path"
 #define CFG_KEY_STORE_MAX_MESSAGES            "store:max_messages"
+#define CFG_KEY_DIV_ENABLED         "diversity:enabled"
+#define CFG_KEY_DIV_UDP_PORT        "diversity:udp_port"
+#define CFG_KEY_DIV_UDP_BIND        "diversity:udp_bind"
+#define CFG_KEY_DIV_RATE            "diversity:sample_rate"
+#define CFG_KEY_DIV_CHANNELS        "diversity:channels"
+#define CFG_KEY_DIV_DELAY_MS        "diversity:delay_ms"
 #define CFG_KEY_HL2_FREQUENCY_HZ    "hl2:frequency_hz"
 #define CFG_KEY_HL2_RX_GAIN_DB      "hl2:rx_gain_db"
 #define CFG_KEY_HL2_TX_DRIVE        "hl2:tx_drive"
@@ -230,6 +236,16 @@ typedef struct {
                                      * 0.5 dB). Default 128.                 */
     bool     hl2_pa;                /* the 5 W PA; off = the low-power
                                      * output. Default true.                 */
+    /* Receive diversity (#532, docs/RX-DIVERSITY.md): an extra receiver's
+     * audio as raw S16LE over UDP, decoded alongside the main radio. */
+    bool     div_enabled;           /* Default false: nothing changes.      */
+    int      div_udp_port;          /* Default 7355 (GQRX's).               */
+    char     div_udp_bind[64];      /* Default "" = every interface.        */
+    int      div_rate;              /* Stream rate, Hz. Default 48000.      */
+    int      div_channels;          /* 1 (default) or 2 (left used).        */
+    int      div_delay_ms;          /* Assumed delay behind the main radio
+                                     * until one is measured. Default 300,
+                                     * clamped 0..5000.                      */
 } mercury_config;
 
 /* Load configuration from an INI file into |cfg|.
