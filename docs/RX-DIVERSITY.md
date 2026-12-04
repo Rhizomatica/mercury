@@ -79,6 +79,30 @@ What it does not do yet: soft-combine the copies, retune the extra receiver,
 use it for tone patterns (ACK/NAV) or channel-busy detection, or take more
 than one extra receiver.
 
+## Whole sessions in the simulator
+
+`MERCURY_TEST_DIVERSITY=1` on the Go harness (`tests/integration/README.md`)
+gives station B an extra receiver: A's signal reaches it through its own
+channel process (same settings, another fading seed), B's own transmissions
+at full strength, sent over UDP as GQRX would, 250 ms late.  The main path
+is untouched, so a seed with and without it compares like with like (the
+session's own timing still drifts between runs).
+
+- Clean channel: every frame is decoded by both receivers, the filter drops
+  the extra copies and measures the delay (244 ms for the 250 ms added).
+  The test fails if a frame of B's own gets in: it does with the TX guard
+  removed, and does not with it.
+- CCIR Poor, No = -16.8 dBHz, 1 KB random payload, 8 seeds, one run at a
+  time: every transfer completed both ways, in 36.2 s on average with one
+  receiver and 36.5 s with two.  At this level the main radio seldom loses
+  a frame; in two sessions (seeds 12 and 18) a frame it lost arrived through
+  the extra receiver alone and ARQ took it -- once the transfer's last
+  DATAC17 frame, which would otherwise have been sent again.
+
+So on the simulator diversity costs nothing where it is not needed, and the
+frames it rescues are delivered and accepted.  Where it pays is a channel
+at the edge of the modes in use, and on air, with real antennas.
+
 ## How much it buys: the bench
 
 `utils/diversity_sweep` sends every burst through two Watterson channels
