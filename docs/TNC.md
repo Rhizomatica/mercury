@@ -543,10 +543,11 @@ at startup, and two of them want different lines:
   `WRONG`), and ignores any other. Before the second line was added, Pat's
   VARA HF start-up got past the wait only while `CWID ON` was answered
   `WRONG`.
-- The second line names Mercury, e.g.
-  `VERSION MERCURY HF v4.9.0 (Mercury v1.9.27)`, so a host can tell
-  Mercury from VARA (#721): RFMail checks this line against the modem type
-  the user chose.
+- The second line names Mercury, so a host can tell Mercury from VARA
+  (#721): RFMail checks this line against the modem type the user chose.
+  The version in the parentheses is the running build's own,
+  `MERCURY_VERSION` in `common/mercury_version.h`, which the release
+  workflow sets for each release.
 - VarAC parses the second line too. It reads the fourth word as VARA's
   version and refuses anything below 4.8.8, so that word stays `v4.9.0`;
   Mercury's own version follows it, and VarAC ignores it. A shorter
