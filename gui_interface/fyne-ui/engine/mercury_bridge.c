@@ -125,15 +125,16 @@ int mercury_init(int argc, char **argv, const char *default_config, const char *
     int rc = mercury_cli_parse(argc, argv,
                                (default_config && default_config[0]) ? default_config : "mercury.ini",
                                &cli);
+    /* Before the error return: a file that is there but cannot be read is
+     * the case where the UI most needs to name it. */
+    config_path_absolute(cli.cfg_path, g_config_path, sizeof(g_config_path));
+    g_config_loaded = cli.cfg_loaded;
     if (rc != 0)
         return rc == MERCURY_CLI_CONFIG_ERROR ? MERCURY_INIT_CONFIG_ERROR : -1;
 
     /* The single-binary UI always runs the engine (the list/help actions are
      * daemon-only) and always enables the UI websocket. */
     cli.cfg.ui_enabled = true;
-
-    config_path_absolute(cli.cfg_path, g_config_path, sizeof(g_config_path));
-    g_config_loaded = cli.cfg_loaded;
 
     /* Broadcast files carry the same sealed format as hermes-broadcast
      * (bcast_aead.h).  Only with [crypto] on: a station without the broadcast

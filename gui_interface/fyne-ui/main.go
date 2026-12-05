@@ -2061,14 +2061,15 @@ func main() {
 		//
 		// The dialog shows once per save path, not at every start: no file is
 		// the normal state of a fresh install, and the log and Help -> Version
-		// keep saying it.  Not on macOS: started from Finder the working
-		// folder is /, where the file can never be created and the advice
-		// does not apply (the phones keep their own file).
+		// keep saying it.  Not on the phones, which keep their own file.
+		// macOS has a writable file now (defaultConfigPath: Application
+		// Support, or a shared ~/.config/mercury/mercury.ini), so it gets
+		// the notice like Linux and Windows.
 		if path, loaded := mercuryConfigStatus(); path != "" {
 			appendLog(configStatusText(path, loaded) + "\n")
 			prefs := myApp.Preferences()
 			if !loaded && prefs.String(configNoticePref) != path &&
-				runtime.GOOS != "android" && runtime.GOOS != "ios" && runtime.GOOS != "darwin" {
+				runtime.GOOS != "android" && runtime.GOOS != "ios" {
 				prefs.SetString(configNoticePref, path)
 				runOnUI(func() {
 					dialog.ShowInformation("No configuration file",
@@ -2466,11 +2467,19 @@ func configStatusText(path string, loaded bool) string {
 
 // configSearchHint tells the user how to point the engine at an existing
 // mercury.ini (common/mercury_cli.c: the working directory, then
-// cli_find_config; on Windows the UI passes the file next to the .exe).
+// cli_find_config; on Windows the UI passes the file next to the .exe; on
+// macOS, configPathLookup).
 func configSearchHint() string {
 	if runtime.GOOS == "windows" {
 		return "To use an existing file, put it next to mercury-ui.exe,\n" +
 			"or start Mercury with:  mercury-ui.exe -C C:\\path\\to\\mercury.ini"
+	}
+	if runtime.GOOS == "darwin" {
+		// The path above is the one the app reads; in the App Store build
+		// ~ is the app's container, so ~/.config/mercury/ is not the
+		// user's own and only that path is advice that holds for both.
+		return "To use an existing file, copy it to the path above\n" +
+			"and start Mercury again."
 	}
 	// ~/.config/mercury/ first: a menu launch starts in the home folder,
 	// so "the folder you start it from" rarely helps there.

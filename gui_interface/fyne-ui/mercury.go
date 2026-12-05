@@ -76,6 +76,9 @@ func mercuryStart(defaultConfig, logPath string, args []string) error {
 
 	switch rc := C.mercury_init(C.int(len(args)), argv, cDefault, cLog); {
 	case rc == C.MERCURY_INIT_CONFIG_ERROR:
+		if path, _ := mercuryConfigStatus(); path != "" {
+			return fmt.Errorf("the configuration file %s could not be read; run mercury-ui from a terminal to see why", path)
+		}
 		return fmt.Errorf("the configuration file could not be read; run mercury-ui from a terminal to see why")
 	case rc != 0:
 		return fmt.Errorf("mercury engine init failed")
