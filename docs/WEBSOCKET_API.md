@@ -197,6 +197,35 @@ Persist the operator callsign so it survives a restart.
 
 Source: `ui_communication.c:350-359`.
 
+### 3.6 `set_tcp_ports`
+
+Set the TNC TCP ports: the ARQ control and data ports and the broadcast port
+(issue #722). The Fyne UI sends it from **Settings > TCP Ports**.
+
+| Field | Meaning |
+|---|---|
+| `value` | ARQ base port, decimal. Control is this port, data is this port + 1 |
+| `value2` | Broadcast port, decimal |
+
+The ports are **saved to mercury.ini and used from the next start**. The
+running listeners are not moved, so a connected host client is not cut off.
+Until the restart the engine still listens on, and reports to the embedded UI,
+the ports it started with.
+
+Refused with `{"status":"error",...}`, and nothing changed, when:
+
+- either value is empty or not a plain decimal number;
+- the ARQ base port is outside **1-65534** (base + 1 must also be a port);
+- the broadcast port is outside **1-65535**;
+- the broadcast port is the ARQ control or data port;
+- any of the three ports is the engine's UI (WebSocket) port;
+- mercury.ini cannot be written, or the engine was started without one. The
+  ports in memory are then put back, so a later save of another setting does
+  not write them either.
+
+The engine's log says which rule refused it. Source: `ui_communication.c`
+(`set_tcp_ports`, `ui_comm_tcp_ports_problem`).
+
 ---
 
 ## 4. Command replies (server → same connection)
@@ -205,11 +234,17 @@ Sent on the connection that sent the command (`mercury_websocket.c:45-102`).
 
 | Condition | Response |
 |---|---|
-| Handler returned 0 | `{"status":"ok"}` |
-| Handler returned non-zero `rc` | `{"status":"error","code":<rc>}` |
+| Handler returned 0 | `{"status":"ok","command":"<command>"}` |
+| Handler returned non-zero `rc` | `{"status":"error","code":<rc>,"command":"<command>"}` |
 | No command handler registered | `{"error":"no handler"}` |
 | Empty message or > 8192 bytes | `{"error":"invalid message size"}` |
 | JSON parse failure / missing `command` | `{"error":"malformed command JSON"}` |
+
+`command` names the command answered, so a client can tell which change was
+refused. It is left out when the name is not plain (`[A-Za-z0-9_]`), since it
+comes from the client and is echoed only when it needs no escaping. Older
+engines (1.9.27 and before) reply without `command`. Formatted by
+`ws_json_command_reply` (`ws_json.c`).
 
 ---
 
@@ -447,7 +482,7 @@ WSS/TLS, `-W` disable the waterfall (see `mercury.1`).
 | `gui_interface/websocket/ws_server.c` | Poll loop, handshake, framing, HTTP, broadcast queue |
 | `gui_interface/websocket/ws_server.h` | Server options and callbacks |
 | `gui_interface/websocket/ws_frame.c` / `.h` | RFC 6455 frame codec |
-| `gui_interface/websocket/ws_json.c` / `.h` | Flat-JSON parser, `ws_command_t`, UTF-8 sanitiser |
+| `gui_interface/websocket/ws_json.c` / `.h` | Flat-JSON parser, `ws_command_t`, UTF-8 sanitiser, command replies |
 | `gui_interface/websocket/ws_crypto.c` / `.h` | SHA-1 + base64 for `Sec-WebSocket-Accept` |
 | `gui_interface/websocket/ws_tls.c` / `.h` | Optional WSS via OpenSSL |
 | `gui_interface/ui_status.c` | `status` and device-list JSON rendering |

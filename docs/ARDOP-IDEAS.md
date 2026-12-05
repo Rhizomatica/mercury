@@ -50,6 +50,10 @@ purely informational. A grep of `datalink_arq/` finds zero consumers — the ARQ
 FSM transmits CALLs unconditionally. So Mercury has ARDOP's *sensor* but not its
 *reflex*.
 
+**Since then:** the opt-in gateway beacon ([GATEWAY-BEACON.md](GATEWAY-BEACON.md))
+covers this: a free-running timer, idle-only, carrying the callsign and a
+grid, sent as a station message rather than an extended CQ.
+
 **Recommended design (to implement in a later pass):**
 
 - **Gate only connection initiation** — the outgoing CALL and the manual CQ.

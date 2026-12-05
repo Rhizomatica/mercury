@@ -1,10 +1,10 @@
 include ../config.mk
 
-CFLAGS = $(COMMON_CFLAGS) -Wno-strict-overflow -fPIC -I. -I../common -I../modem -I../modem/freedv -I../datalink_arq -I../data_interfaces
+CFLAGS = $(COMMON_CFLAGS) -Wno-strict-overflow -fPIC -I. -I../common -I../modem -I../modem/freedv -I../datalink_arq -I../data_interfaces -I../radio_io
 
 .PHONY: all freedv 
 
-all: freedv modem.o framer.o channel_busy.o monitor_frame.o rx_notch.o rx_diversity.o
+all: freedv modem.o framer.o channel_busy.o monitor_frame.o rx_notch.o rx_diversity.o gw_beacon.o
 
 freedv:
 	$(MAKE) -C freedv
@@ -26,6 +26,9 @@ framer.o: framer.c framer.h
 
 rx_notch.o: rx_notch.c rx_notch.h
 	$(CC) $(CFLAGS) -c rx_notch.c
+
+gw_beacon.o: gw_beacon.c gw_beacon.h
+	$(CC) $(CFLAGS) -c gw_beacon.c
 
 clean:
 	$(MAKE) -C freedv clean

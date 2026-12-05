@@ -352,6 +352,14 @@ func (l *engineLink) TCPPorts() (arqBase, broadcast int) {
 	return int(a), int(b)
 }
 
+// SavedTCPPorts returns the ARQ base and broadcast TCP ports saved in
+// mercury.ini, which the engine listens on from its next start.
+func (l *engineLink) SavedTCPPorts() (arqBase, broadcast int) {
+	var a, b C.int
+	C.mercury_ui_get_saved_tcp_ports(&a, &b)
+	return int(a), int(b)
+}
+
 // Version returns the engine's release version and git hash.
 func (l *engineLink) Version() (version, gitHash string) {
 	cv := make([]byte, 64)

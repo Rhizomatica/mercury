@@ -45,6 +45,8 @@
 #include "channel_busy.h"
 #include "rx_notch.h"
 #include "tx_pacing.h"
+#include "gw_beacon.h"
+#include "radio_io.h"
 #include "freedv_api.h"
 #include "modem_freedv.h"
 #include "modem_mfsk.h"
@@ -1122,6 +1124,16 @@ static int beacon_next_mode(void)
     return mode;
 }
 
+/* The next one is Mercury's own gateway beacon (layout 2), not a host's. */
+static bool beacon_next_is_gateway(void)
+{
+    pthread_mutex_lock(&beacon_lock);
+    bool gw = beacon_n > 0 &&
+              frame_header_extension(beacon_q[beacon_head].frame[0]) == GW_BEACON_LAYOUT;
+    pthread_mutex_unlock(&beacon_lock);
+    return gw;
+}
+
 static bool beacon_take(beacon_t *out)
 {
     pthread_mutex_lock(&beacon_lock);
@@ -1134,6 +1146,78 @@ static bool beacon_take(beacon_t *out)
     }
     pthread_mutex_unlock(&beacon_lock);
     return have;
+}
+
+/* --- Gateway beacon ([beacon], discussion #553) ---------------------------
+ * When it is due and Mercury listens for calls with nothing else under way,
+ * queue one layout-2 station message on DATAC16; the station-message path
+ * below then sends it when the channel is clear, as it does a host's. */
+static void gw_beacon_tick(const arq_runtime_snapshot_t *snap, bool arq_tx_queued)
+{
+    static bool warned_call = false;
+
+    if (!gw_beacon_enabled())
+        return;
+    uint64_t now = virtual_clock_enabled() ? time_now_ms() : monotonic_ms();
+    /* An unattended beacon never keys over a heard channel: a Mercury frame
+     * being decoded, or, with [channel] busy_detect on, any signal.  It is
+     * tried again 30-90 s later (gw_beacon_due). */
+    bool idle = snap && snap->listening_for_calls && !arq_tx_queued &&
+                !arq_session_active() && !bcast_carousel_sending() &&
+                beacon_next_mode() < 0 && !arq_channel_heard();
+    if (!gw_beacon_due(now, idle))
+        return;
+
+    gw_beacon_t b;
+    memset(&b, 0, sizeof(b));
+    char call[CALLSIGN_MAX_SIZE];
+    arq_conn_get_calls(call, NULL, NULL, sizeof(call));
+    size_t call_len = strlen(call);
+    if (call_len == 0 || call_len >= sizeof(b.call))
+    {
+        if (!warned_call)
+            HLOGW("modem", "Gateway beacon not sent: callsign '%s' does not fit it "
+                           "(1 to %d characters, A-Z 0-9 - / .)",
+                  call, GW_BEACON_CALL_MAX);
+        warned_call = true;
+        return;
+    }
+    memcpy(b.call, call, call_len + 1);
+
+    uint32_t frequency_hz = 0;
+    gw_beacon_get_config(NULL, b.grid, &frequency_hz);
+    if (frequency_hz == 0)
+    {
+        /* No [beacon] frequency_hz: the radio's dial, if Mercury reads it
+         * (CAT through Hamlib, or a radio it tunes itself) and the reading
+         * is recent.  Otherwise the beacon says the frequency is unknown. */
+        uint64_t hz = 0, age_ms = 0;
+        if (radio_io_get_frequency(true, &hz, &age_ms) && hz > 0 &&
+            hz <= UINT32_MAX && age_ms < 300000)
+            frequency_hz = (uint32_t)hz;
+    }
+    b.frequency_hz = frequency_hz;
+    b.bw_hz = arq_get_bw();
+
+    uint8_t frame[GW_BEACON_LEN];
+    if (gw_beacon_build(frame, &b) < 0)
+    {
+        if (!warned_call)
+            HLOGW("modem", "Gateway beacon not sent: callsign '%s' does not fit it "
+                           "(1 to %d characters, A-Z 0-9 - / .)",
+                  call, GW_BEACON_CALL_MAX);
+        warned_call = true;
+        return;
+    }
+    warned_call = false;
+
+    char desc[96];
+    gw_beacon_format(&b, desc, sizeof(desc));
+    int rc = modem_beacon_send(frame, sizeof(frame), FREEDV_MODE_DATAC16);
+    if (rc == 0)
+        HLOGI("modem", "Gateway beacon queued: %s", desc);
+    else
+        HLOGW("modem", "Gateway beacon not queued (%d): %s", rc, desc);
 }
 
 void modem_set_monitor_enabled(bool enabled)
@@ -3315,6 +3399,7 @@ void *tx_thread(void *g_modem)
         /* A station message waits out a session or a carousel, without
          * counting as traffic meanwhile: the session's actions are waited for
          * as usual. */
+        gw_beacon_tick(have_arq_snapshot ? &arq_snapshot : NULL, arq_tx_queued);
         int beacon_mode = beacon_next_mode();
         bool beacon_ready = beacon_mode >= 0 && !arq_tx_queued &&
                             !arq_session_active() && !bcast_carousel_sending();
@@ -3463,7 +3548,15 @@ void *tx_thread(void *g_modem)
             {
                 beacon_t b;
                 beacon_wait_since = 0;
-                if (beacon_take(&b) && b.len == payload_bytes_per_modem_frame && b.len <= data_size)
+                /* A host's message goes after ~10 s of a busy channel; the
+                 * gateway beacon is unattended, so it is dropped instead and
+                 * waits for its next turn. */
+                if (heard && beacon_next_is_gateway())
+                {
+                    if (beacon_take(&b))
+                        HLOGI("modem-tx", "Gateway beacon dropped: the channel stayed busy");
+                }
+                else if (beacon_take(&b) && b.len == payload_bytes_per_modem_frame && b.len <= data_size)
                 {
                     memcpy(data, b.frame, b.len);
                     HLOGI("modem-tx", "Sending station message on %s%s",

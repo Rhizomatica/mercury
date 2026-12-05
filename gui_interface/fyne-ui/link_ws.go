@@ -226,10 +226,29 @@ func decodeWSMessage(msgType int, payload []byte) []Event {
 
 		case "history":
 			return []Event{parseHistoryMessage(payload)}
+
+		case nil:
+			if status, ok := raw["status"].(string); ok {
+				return []Event{parseCommandReply(raw, status)}
+			}
 		}
 		return []Event{LogEvent{Text: fmt.Sprintf("[Raw WS Msg]: %s\n", string(payload))}}
 	}
 	return nil
+}
+
+// parseCommandReply decodes the engine's reply to a command (see
+// ws_json_command_reply): no "type", a "status", and from newer engines the
+// "command" it answers.
+func parseCommandReply(raw map[string]any, status string) CommandReplyEvent {
+	ev := CommandReplyEvent{OK: status == "ok"}
+	if name, ok := raw["command"].(string); ok {
+		ev.Command = name
+	}
+	if code, ok := raw["code"].(float64); ok {
+		ev.Code = int(code)
+	}
+	return ev
 }
 
 // parseHistoryMessage decodes a {"type":"history","messages":[...]} frame.

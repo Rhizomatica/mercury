@@ -47,6 +47,16 @@ void mercury_say_goodbye(void);
  * engine; copy (Go: C.GoString) before it is next set. */
 const char *mercury_log_status(void);
 
+/* The configuration file the engine was started with, as a full path (NULL
+ * before mercury_init), and 1 when it was read, 0 when it was not found and
+ * the engine runs on built-in defaults.  Settings changed in the UI are
+ * written to this path either way.  Owned by the bridge; copy before use. */
+const char *mercury_config_path(void);
+int         mercury_config_loaded(void);
+/* 1 when no file was found and mercury_init created the path as a template
+ * (cfg_write_template: every setting commented out, at its default). */
+int         mercury_config_created(void);
+
 /* ---- In-process UI link ----------------------------------------------------
  * The embedded UI pulls state and pushes commands through these calls instead
  * of opening a websocket back to its own process.  The websocket server keeps
@@ -121,6 +131,9 @@ void mercury_ui_set_waterfall(bool enabled);
 
 /* Read the TNC TCP ports the engine listens on. */
 void mercury_ui_get_tcp_ports(int *arq_base_port, int *broadcast_port);
+
+/* Read the TNC TCP ports saved in mercury.ini (used from the next start). */
+void mercury_ui_get_saved_tcp_ports(int *arq_base_port, int *broadcast_port);
 
 /* Copy the persisted ARQ/broadcast chat history (newline-delimited JSONL,
  * oldest first) into the provided buffer.  Returns the number of bytes written

@@ -60,6 +60,7 @@
 #include "radio_io.h"
 #include "modem.h"
 #include "message_store.h"
+#include "mercury_version.h"
 
 static pthread_t tid[7];
 static bool tid_started[7];
@@ -570,6 +571,134 @@ static bool callsign_encodable(const char *call, size_t max_len)
     return true;
 }
 
+/* ---- CRYPTO: encryption keys from the host program (#732) ----------------
+ *
+ * Read-only lines (CRYPTO PUBKEY, CRYPTO PEER LIST) show public keys only and
+ * are answered to any client.  The lines that change which stations are
+ * trusted (CRYPTO PEER ADD|DEL) are a security decision on a port with no
+ * password: they are taken only from this machine -- a client on loopback, or
+ * the host program in this process (tnc_host_command). */
+
+/* The control client connected over loopback.  Set at its accept, cleared
+ * when it leaves. */
+static atomic_bool ctl_client_local = false;
+/* Defined with the host program's slot, below. */
+static atomic_bool host_holds_tnc;
+
+static bool fd_is_loopback(int fd)
+{
+    struct sockaddr_storage ss;
+    socklen_t sl = sizeof(ss);
+
+    if (getpeername(fd, (struct sockaddr *)&ss, &sl) != 0)
+        return false;
+    if (ss.ss_family == AF_INET)
+    {
+        const uint8_t *a = (const uint8_t *)&((struct sockaddr_in *)&ss)->sin_addr;
+        return a[0] == 127;
+    }
+    if (ss.ss_family == AF_INET6)
+    {
+        /* ::1, or ::ffff:127.x.y.z */
+        static const uint8_t lo[16] = { [15] = 1 };
+        static const uint8_t v4map[12] = { [10] = 0xff, [11] = 0xff };
+        const uint8_t *a = (const uint8_t *)&((struct sockaddr_in6 *)&ss)->sin6_addr;
+        return memcmp(a, lo, 16) == 0 ||
+               (memcmp(a, v4map, 12) == 0 && a[12] == 127);
+    }
+    return false;
+}
+
+static bool control_client_is_local(void)
+{
+    return atomic_load(&host_holds_tnc) || atomic_load(&ctl_client_local);
+}
+
+static int send_peer_line(const char *callsign, const char *fingerprint, void *ctx)
+{
+    char line[64];
+    int n;
+
+    (void)ctx;
+    n = snprintf(line, sizeof(line), "CRYPTO PEER %s %s\r", callsign, fingerprint);
+    if (n > 0 && (size_t)n < sizeof(line))
+        tcp_write(CTL_TCP_PORT, (uint8_t *)line, (size_t)n);
+    return 0;
+}
+
+/* The width of a %s that reads WORD[] whole: one byte short of its size. */
+#define CRYPTO_STR(x) #x
+#define CRYPTO_WIDTH(n) CRYPTO_STR(n)
+/* A literal, as a scanf width must be; it has to follow the key's length. */
+#define CRYPTO_HEX_WORD 65
+_Static_assert(CRYPTO_HEX_WORD == ARQ_CRYPTO_KEY_HEXLEN + 1,
+               "CRYPTO_HEX_WORD reads one hex digit more than a key has");
+
+/* CRYPTO PUBKEY | CRYPTO PEER LIST | CRYPTO PEER ADD <CALL> <hex> |
+ * CRYPTO PEER DEL <CALL>.  True when answered OK (or with its reply line).
+ * What a key looks like is arq_crypto's business: this only routes. */
+static bool crypto_command(const char *args, const char *received)
+{
+    /* One byte more than arq_crypto takes for each word, so a longer one is
+     * read long enough to be refused there, never cut down to fit. */
+    char sub[8] = "", op[8] = "", extra[2] = "";
+    char call[ARQ_CRYPTO_CALL_BUF + 1] = "";
+    char hex[CRYPTO_HEX_WORD + 1] = "";
+    int n = sscanf(args, " %7s %7s %" CRYPTO_WIDTH(ARQ_CRYPTO_CALL_BUF) "s %"
+                   CRYPTO_WIDTH(CRYPTO_HEX_WORD) "s %1s", sub, op, call, hex, extra);
+
+    /* Without libsodium there is no encryption to set up: every line is
+     * WRONG, as before these commands existed. */
+    if (!arq_crypto_available())
+        return false;
+
+    if (n == 1 && !strcmp(sub, "PUBKEY"))
+    {
+        char key[ARQ_CRYPTO_KEY_HEXLEN + 1];
+        char line[sizeof("CRYPTO PUBKEY \r") + ARQ_CRYPTO_KEY_HEXLEN];
+
+        if (arq_crypto_station_pubkey_hex(key) != 0)
+        {
+            tcp_write(CTL_TCP_PORT, (uint8_t *)"CRYPTO NOKEY\r", 13);
+            return true;
+        }
+        int len = snprintf(line, sizeof(line), "CRYPTO PUBKEY %s\r", key);
+        tcp_write(CTL_TCP_PORT, (uint8_t *)line, (size_t)len);
+        return true;
+    }
+
+    if (strcmp(sub, "PEER") != 0)
+        return false;
+
+    if (n == 2 && !strcmp(op, "LIST"))
+    {
+        if (arq_crypto_peer_list(send_peer_line, NULL) < 0)
+            return false;
+        tcp_write(CTL_TCP_PORT, (uint8_t *)"OK\r", 3);
+        return true;
+    }
+
+    bool add = (n == 4 && !strcmp(op, "ADD"));
+    bool del = (n == 3 && !strcmp(op, "DEL"));
+    if (!add && !del)
+        return false;
+
+    if (!control_client_is_local())
+    {
+        HLOGW("tcp-ctl", "%s: refused, trusted keys change only from this machine", received);
+        return false;
+    }
+
+    int rc = add ? arq_crypto_peer_add_hex(call, hex) : arq_crypto_peer_del(call);
+    if (rc == -2)
+        HLOGW("tcp-ctl", "%s: refused, %s already has a key file (CRYPTO PEER DEL it first)",
+              received, call);
+    if (rc != 0)
+        return false;
+    tcp_write(CTL_TCP_PORT, (uint8_t *)"OK\r", 3);
+    return true;
+}
+
 static void execute_control_command(char *buffer)
 {
     arq_cmd_msg_t cmd;
@@ -836,6 +965,14 @@ static void execute_control_command(char *buffer)
         }
         else
             tcp_write(CTL_TCP_PORT, (uint8_t *)"WRONG\r", 6);
+        return;
+    }
+
+    const char *crypto = command_args(buffer, "CRYPTO");
+    if (crypto)
+    {
+        if (!crypto_command(crypto, received))
+            reply_wrong(received);
         return;
     }
 
@@ -1266,8 +1403,8 @@ static void execute_control_command(char *buffer)
             reply_wrong(received);
             return;
         }
-        /* VARA compatibility: respond with modem identification, in two
-         * lines, for two hosts that want different ones.
+        /* Modem identification, in two lines, for hosts that want different
+         * ones.
          *
          * VarAC needs "VARA version 4.9.0 registered", exactly: it goes
          * first and unchanged.
@@ -1277,18 +1414,21 @@ static void execute_control_command(char *buffer)
          * with "VERSION" or equal to "WRONG"; any other line it ignores.  The
          * VarAC line alone matched neither: Pat's start-up hung with the
          * connection open, and its next attempt was refused as a second host
-         * (#627, #591).  While CWID ON was answered WRONG, that WRONG usually
-         * ended the wait, though not when Pat read it before the wait began
-         * (#627); once CWID was accepted, nothing ended it.  The second line
-         * ends it.
+         * (#627, #591).  The second line ends that wait.
          *
-         * It has VARA's own form, "VERSION VARA HF v<n>" (VarAC logs real
-         * VARA's as "VARA version: VARA HF v4.8.0"): VarAC parses a VERSION
-         * line too, and a shorter "VERSION 4.9.0" made it log "Failed to read
-         * VARA version: Index was outside the bounds of the array" (VarAC
-         * 13.2.7 under Wine). */
+         * The second line names Mercury, not VARA (#721): RFMail tells modems
+         * apart only by this line, since they all speak VARA's protocol, and
+         * read "VERSION VARA HF" as VARA, not Mercury.
+         *
+         * VarAC parses this line too: it takes the fourth word as VARA's
+         * version and refuses anything below 4.8.8 ("VarAC requires VARA
+         * 4.8.8 or higher"), so that word stays "v4.9.0"; a shorter
+         * "VERSION 4.9.0" made it log "Failed to read VARA version: Index was
+         * outside the bounds of the array".  It ignores what follows, which
+         * carries Mercury's own version (VarAC 13.2.7 under Wine). */
         static const char reply[] = "VARA version 4.9.0 registered\r"
-                                    "VERSION VARA HF v4.9.0\r";
+                                    "VERSION MERCURY HF v4.9.0 (Mercury v"
+                                    MERCURY_VERSION ")\r";
         tcp_write(CTL_TCP_PORT, (uint8_t *)reply, sizeof(reply) - 1);
         return;
     }
@@ -1678,6 +1818,7 @@ static void close_ctl_client(int *ctl_client_fd, int *data_client_fd, bool notif
     /* ENCRYPT OFF is the leaving client's: the next one, or the host program,
      * starts with encryption as the station's [crypto] says (#410 review). */
     (void)arq_crypto_set_client_off(false);
+    atomic_store(&ctl_client_local, false);
     /* The monitor runs nine extra decoders; a host that crashed or exited
      * must not leave them spinning until the modem restarts.  Clear it on the
      * same disconnect that tears down the rest of the host's state. */
@@ -1953,6 +2094,7 @@ void *arq_reactor_thread(void *port)
                      * queued to the command thread could run after its
                      * ENCRYPT OFF, and undo it (#410 review). */
                     (void)arq_crypto_set_client_off(false);
+                    atomic_store(&ctl_client_local, fd_is_loopback(fd));
                     ctl_client = fd;
                     cli_ctl_sockfd = fd;
                     net_set_status(CTL_TCP_PORT, NET_CONNECTED);
