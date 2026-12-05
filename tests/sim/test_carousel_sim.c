@@ -1343,11 +1343,20 @@ void test_car_callee_abort_keeps_off_a_short_control_frame(void)
  * 14: bound +62.0 s, the defers +61.8 s, base keyed 40 of 40).  The
  * give-up itself is pinned by
  * test_car_abort_gives_up_on_a_busy_channel_with_the_caller_gone. */
+/* The shortest gap between the caller's last sync and our out-of-turn
+ * DISCONNECT, over the sweep.  The reply guard (ARQ_CHANNEL_GUARD_MS) is
+ * what keeps a single unretried frame out of the caller's PTT tail and
+ * relay switch, and the sim does not model the peer's TX->RX turnaround,
+ * so a DISCONNECT 500 ms past that sync counts as clean here -- nothing
+ * but this pins the guard (#700 review). */
+static uint64_t g_min_sync_gap;
+
 static void abort_at_my_keydown(int n, bool sense, int *keyed, int *cases, int *both)
 {
     static uint8_t blob[6000];
     fill(blob, sizeof(blob), 5);
     *keyed = *cases = *both = 0;
+    g_min_sync_gap = UINT64_MAX;
     for (int k = 0; k < n; k++) {
         sim_t *s = idle_session(31 + k, 6.0);
         sim_endpoint_t *me = sim_b(s), *peer = sim_a(s);
@@ -1367,7 +1376,11 @@ static void abort_at_my_keydown(int n, bool sense, int *keyed, int *cases, int *
         bool was_keyed = false;
         int over_ms = 0;
         for (uint64_t t = 0; t < 90000; t += 50) {
-            if (!was_keyed && arq_td_sent(ss)) was_keyed = true;
+            if (!was_keyed && arq_td_sent(ss)) {
+                was_keyed = true;
+                if (ss->last_rx_sync_ms && sim_clock_now() - ss->last_rx_sync_ms < g_min_sync_gap)
+                    g_min_sync_gap = sim_clock_now() - ss->last_rx_sync_ms;
+            }
             /* Overlap only while our DISCONNECT is on the air: our own
              * keydown runs past the ABORT and is not the thing to bound. */
             if (was_keyed && sim_keyed(s, me) && sim_keyed(s, peer)) over_ms += 50;
@@ -1422,6 +1435,12 @@ void test_car_callee_abort_keys_off_a_sensed_poller(void)
      * on 205f04c5).  A regression past it fails here. */
     snprintf(msg, sizeof msg, "keyed over a sensed keydown of the caller's for %d ms", both);
     TEST_ASSERT_LESS_OR_EQUAL_INT_MESSAGE(2500, both, msg);
+    /* The reply guard: the out-of-turn DISCONNECT keys no earlier than
+     * ARQ_CHANNEL_GUARD_MS past the caller's last sync.  1040 ms with the
+     * guard in channel_provably_clear, 540 ms without it (#700 review). */
+    snprintf(msg, sizeof msg, "shortest gap past the caller's last sync: %llu ms",
+             (unsigned long long)g_min_sync_gap);
+    TEST_ASSERT_GREATER_OR_EQUAL_UINT64_MESSAGE(ARQ_CHANNEL_GUARD_MS, g_min_sync_gap, msg);
 }
 
 /* Request and reply, as UUCP talks: A's request arrives, B's application

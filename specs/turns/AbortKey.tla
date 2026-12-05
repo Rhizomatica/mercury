@@ -16,8 +16,8 @@
 (* for nothing.  M answers it, if it heard it, within the reply window,   *)
 (* Tg..Tg+W (the turn rules: specs/turns/CarouselTurns.tla), with that    *)
 (* round or with control (sensed); or keys nothing.  A sensed keydown is  *)
-(* seen Acq after it starts, and S's decoder drops it at its end: the     *)
-(* unsync (arq.c).  A round lasts at most R (s_round_ms of the rung and   *)
+(* seen Acq after it starts, and S's decoder drops it at its end.  A      *)
+(* round lasts at most R (s_round_ms of the rung and                      *)
 (* size asked for).  S hears nothing of M's further keydowns: this is the *)
 (* floor, where M keys on its own timer, unasked, and nothing senses it   *)
 (* -- #662's case, MFSK2K included.                                       *)
@@ -48,10 +48,11 @@
 (* with an unsync.  M's keydowns then wait out the exchange, and the      *)
 (* exchange is at least the release bound past the same activity -- what  *)
 (* the model checks, and what makes the release clear M's idle-timer      *)
-(* keydown too.  The rule reads no unsync: a release on the unsync of the *)
-(* round S heard -- M listening for S's reply before it may key again --  *)
-(* never fired, because the DISCONNECT does not fit the reply window, so  *)
-(* the code dropped it.                                                   *)
+(* keydown too.  The rule reads no unsync, and the model carries none: an *)
+(* earlier draft released one guard past the unsync of the round S heard  *)
+(* -- M listening for S's reply before it may key again -- which never    *)
+(* fired, because the DISCONNECT does not fit the reply window, so the    *)
+(* code dropped it (#662 review).                                         *)
 (*                                                                        *)
 (* Safety: S's DISCONNECT never meets a keydown of M's (NoOverlap).       *)
 (* Mutant "pskblind": no PSK term (#628 before review; the sim keyed 2.8 s *)
@@ -73,8 +74,8 @@ CONSTANTS Tg, W, Acq, R, C, Ld, H, Mutant
 
 Asks  == {"ofdm", "psk", "nothing"}
 
-VARIABLES t, asked, idle, hears, front, mKind, mLen, mStart, m2Kind, m2Len, m2Start, unsync, sKey
-vars == <<t, asked, idle, hears, front, mKind, mLen, mStart, m2Kind, m2Len, m2Start, unsync, sKey>>
+VARIABLES t, asked, idle, hears, front, mKind, mLen, mStart, m2Kind, m2Len, m2Start, sKey
+vars == <<t, asked, idle, hears, front, mKind, mLen, mStart, m2Kind, m2Len, m2Start, sKey>>
 
 None == H + 1                       \* not keyed (yet)
 
@@ -94,7 +95,6 @@ TypeOK == /\ t \in 0..H
           /\ m2Kind \in {"ofdm", "psk", "ctl", "none"}
           /\ m2Len \in 1..R
           /\ m2Start \in 0..H \cup {None}
-          /\ unsync \in 0..H \cup {None}
           /\ sKey \in 0..H \cup {None}
 
 \* What M answers with: the round asked for, control, or nothing (it lost
@@ -114,17 +114,11 @@ Init == /\ t = 0
         /\ m2Kind \in {"ofdm", "psk", "ctl", "none"}
         /\ m2Len \in 1..R
         /\ m2Start = None
-        /\ unsync = None
         /\ sKey = None
 
 \* M's keydown ends at MEnd: the short frame, then the round.
 MEnd == mStart + front + (IF mKind = "ctl" THEN 0 ELSE mLen)
 M2End == m2Start + front + (IF m2Kind = "ctl" THEN 0 ELSE m2Len)
-
-\* The unsync S's decoder stamps for a keydown it held: at the keydown's
-\* end.  A keydown M opens unsensed ("psk", "ctl", or the plain control
-\* frame) raises nothing -- at the floor nothing is sensed at all.
-M1Unsync == IF mStart # None /\ mKind = "ofdm" THEN MEnd ELSE None
 
 ClearAt == Tg + W + Acq + (IF asked = "psk" /\ Mutant # "pskblind" THEN R ELSE 0)
                         + (IF hears /\ ~idle /\ Mutant # "pskcblind"
@@ -134,14 +128,6 @@ ClearAt == Tg + W + Acq + (IF asked = "psk" /\ Mutant # "pskblind" THEN R ELSE 0
 \* the guard, past S's own keydown's end (time 0).  Mutant "stalesync" is
 \* the rule this replaces: S keys on ClearAt alone, whose lock was the
 \* previous round's.
-\* The model keeps `unsync`, the 1->0 edge of the modem's sync reports
-\* (arq.c), because the channel really stamps it -- but this rule does not
-\* read it.  An earlier draft released on it: one guard past the unsync of
-\* the round S heard, when the DISCONNECT fits M's reply window.  The code
-\* could not make that release -- the shortest frame is 2.70 s, the session's
-\* control frame 3.74 s, against a window of 1.9 s -- so it was evaluated
-\* 607 times and fired 0 (#662 review), and the release is gone from the
-\* code and not modelled here.
 Silence == Rm + Tg
 Bound  == IF ClearAt > Silence THEN ClearAt ELSE Silence
 
@@ -162,11 +148,11 @@ SKey == /\ sKey = None
                     /\ t - 1 >= Bound
                     /\ SensedAt(t - 1))
         /\ sKey' = t
-        /\ UNCHANGED <<t, asked, idle, hears, front, mKind, mLen, mStart, m2Kind, m2Len, m2Start, unsync>>
+        /\ UNCHANGED <<t, asked, idle, hears, front, mKind, mLen, mStart, m2Kind, m2Len, m2Start>>
 
 MKey == /\ mStart = None /\ mKind # "none" /\ t >= Tg /\ t <= Tg + W
         /\ mStart' = t
-        /\ UNCHANGED <<t, asked, idle, hears, front, mKind, mLen, m2Kind, m2Len, m2Start, unsync, sKey>>
+        /\ UNCHANGED <<t, asked, idle, hears, front, mKind, mLen, m2Kind, m2Len, m2Start, sKey>>
 
 \* M's idle-timer keydown: one exchange past its last activity -- the end
 \* of the keydown its answer window owed, or that window's end if it keyed
@@ -175,13 +161,12 @@ M2Anchor == IF mKind # "none" THEN MEnd ELSE Tg + W
 M2Key == /\ m2Start = None /\ m2Kind # "none"
          /\ t >= M2Anchor + Exch
          /\ m2Start' = t
-         /\ UNCHANGED <<t, asked, idle, hears, front, mKind, mLen, mStart, m2Kind, m2Len, unsync, sKey>>
+         /\ UNCHANGED <<t, asked, idle, hears, front, mKind, mLen, mStart, m2Kind, m2Len, sKey>>
 
-\* Time passes; the unsync of M's keydown is stamped at its end.
+\* Time passes.
 Tick == /\ t < H
         /\ ~(mStart = None /\ mKind # "none" /\ t = Tg + W)
         /\ t' = t + 1
-        /\ unsync' = IF M1Unsync # None /\ t = M1Unsync THEN M1Unsync ELSE unsync
         /\ UNCHANGED <<asked, idle, hears, front, mKind, mLen, mStart, m2Kind, m2Len, m2Start, sKey>>
 
 Next == MKey \/ SKey \/ M2Key \/ Tick
