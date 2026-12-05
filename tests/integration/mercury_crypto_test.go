@@ -322,6 +322,26 @@ func encryptCommand(t *testing.T, conn net.Conn, rw *bufio.ReadWriter, arg strin
 	return got, status
 }
 
+// clampToDeadline keeps a wait inside go test's own timer: past it the test
+// panics with no station logs and no failWithLogs, so a wait that would
+// outrun it fails here with the logs instead.  -timeout 0 (no deadline)
+// leaves the wait alone.  The 90 s margin is the teardown and the log dump.
+func (l *cryptoLink) clampToDeadline(t *testing.T, want time.Duration) time.Duration {
+	dl, ok := t.Deadline()
+	if !ok {
+		return want
+	}
+	left := time.Until(dl) - 90*time.Second
+	if left >= want {
+		return want
+	}
+	if left < 30*time.Second {
+		l.failWithLogs("only %s left before go test's own deadline; raise -timeout",
+			time.Until(dl).Round(time.Second))
+	}
+	return left
+}
+
 func readExactly(t *testing.T, conn net.Conn, n int, within time.Duration) []byte {
 	got := make([]byte, 0, n)
 	buf := make([]byte, 4096)
@@ -483,9 +503,10 @@ func TestMercuryARQEncrypted(t *testing.T) {
 	t1 := time.Now()
 	// The read timeout is capped: go test's own timer (40 m in the Makefile)
 	// panics past it -- no station logs, no failWithLogs -- so the cap keeps
-	// connect + transfer inside it, and the write gets a deadline too: a
-	// station that stops reading its data socket must fail the test, not
-	 // block it.
+	// connect + transfer inside it, and clampToDeadline keeps it inside
+	// whatever -timeout this run was given.  The write gets the same budget:
+	// a station that stops reading its data socket must fail the test, not
+	// block it.
 	to := 6 * time.Minute
 	if payloadN > 1024 {
 		to = time.Duration(payloadN)*8*time.Second/40 + to
@@ -493,7 +514,8 @@ func TestMercuryARQEncrypted(t *testing.T) {
 	if to > 20*time.Minute {
 		to = 20 * time.Minute
 	}
-	_ = l.dataA.SetWriteDeadline(time.Now().Add(to + 2*time.Minute))
+	to = l.clampToDeadline(t, to)
+	_ = l.dataA.SetWriteDeadline(time.Now().Add(to))
 	if _, err := l.dataA.Write(ab); err != nil {
 		l.failWithLogs("write A: %v", err)
 	}
@@ -508,7 +530,7 @@ func TestMercuryARQEncrypted(t *testing.T) {
 	if _, err := l.dataB.Write(ba); err != nil {
 		l.failWithLogs("write B: %v", err)
 	}
-	if got := readExactly(t, l.dataA, len(ba), 6*time.Minute); string(got) != string(ba) {
+	if got := readExactly(t, l.dataA, len(ba), l.clampToDeadline(t, 6*time.Minute)); string(got) != string(ba) {
 		l.failWithLogs("B->A: got %d bytes, want %d", len(got), len(ba))
 	}
 }
