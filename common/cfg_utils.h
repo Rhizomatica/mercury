@@ -256,6 +256,15 @@ typedef struct {
  * Returns true on success, false if the file cannot be parsed. */
 bool cfg_read(mercury_config *cfg, const char *ini_path);
 
+/* Log, one line a key, what the file at |ini_path| sets, and how that differs
+ * from what the daemon runs with (|cfg|: the defaults, the file, then the
+ * command line).  A key at its built-in default logs at DEBUG, the others at
+ * INFO; a key a flag replaced, and one cfg_read did not take as written, says
+ * what is in use; a key this version no longer reads, and one it never read (a
+ * typo, or one with no [section] header), is named at WARN.  Call it once the
+ * logger is up (mercury_engine_init does). */
+void cfg_log_settings(const char *ini_path, const mercury_config *cfg);
+
 /* The name of the k-th [arq] key this version no longer reads (bit k of
  * mercury_config.removed_keys), or NULL past the last one. */
 const char *cfg_removed_key_name(int k);

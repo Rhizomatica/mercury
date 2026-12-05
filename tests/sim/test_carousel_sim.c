@@ -412,6 +412,88 @@ void test_car_caller_hangup_at_floor_survives_second_disconnect(void)
     }
 }
 
+/* #736: a receiver deaf to the sender's control, after its "done" ack.  A
+ * sends 321 bytes at -5 dB (B polls MFSK2K), then A-to-B drops to -8 dB, so
+ * B decodes A's last MFSK2K round below the control mode and acks naming
+ * nothing (s_idle_rung).  On air (K7EK to VE4KLM, 2026-12-04 23:09Z) B's
+ * decoder stayed on MFSK2K and heard none of A's MFSK polls until its 90 s
+ * fallback.  Now B listens at the floor, and A, on that ack, sends its next
+ * round there.  reply: B answers 1 s after the ack (A's poll for it comes on
+ * the floor); else A writes another message 28 s after it (its next round,
+ * unasked).  *floor: both ends at the floor after the ack.  Returns the ms
+ * from the write to delivery (UINT64_MAX: not in 300 s), 0 if the path was
+ * not reached (B's ack not from deaf, or its decoder already at the floor). */
+static uint64_t deaf_ack_case(uint64_t seed, bool reply, bool *floor)
+{
+    static uint8_t first[321], second[47], rx[512];
+    fill(first, sizeof(first), 5);
+    fill(second, sizeof(second), 11);
+    sim_t *s = make_sim(seed, 0.03);
+    sim_set_snr_asym(s, -5.0, 10.0);
+    connect_ab(s);
+    for (int i = 0; i < 1200 && !(state(sim_a(s)) == ARQ_CONN_CONNECTED &&
+                                  state(sim_b(s)) == ARQ_CONN_CONNECTED); i++)
+        sim_run_until_idle(s, 100);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_CONNECTED, state(sim_b(s)));
+    const car_t *ca = sim_endpoint_session(sim_a(s))->car, *cb = sim_endpoint_session(sim_b(s))->car;
+    queue(s, sim_a(s), first, sizeof(first));
+    for (int i = 0; i < 6000 && sim_endpoint_delivered(sim_b(s), rx, sizeof(rx)) < sizeof(first); i++)
+        sim_run_until_idle(s, 100);
+    TEST_ASSERT_EQUAL_size_t(sizeof(first), sim_endpoint_delivered(sim_b(s), rx, sizeof(rx)));
+    sim_set_snr_asym(s, -8.0, 7.0);
+    /* B's ack: a keydown asking for nothing, from deaf, bound above the floor */
+    bool acked = false, keyed = false, above = false;
+    for (int i = 0; i < 12000 && !acked; i++) {
+        int rx_before = cb->rx_level;
+        sim_run_until_idle(s, 10);
+        bool k = sim_keyed(s, sim_b(s));
+        if (k && !keyed && !cb->master && cb->ctl_deaf && cb->poll_n <= 0) { acked = true; above = rx_before > 0; }
+        keyed = k;
+    }
+    if (!acked || !above) { sim_destroy(s); return 0; }
+    for (int i = 0; i < 300 && sim_keyed(s, sim_b(s)); i++) sim_run_until_idle(s, 10);   /* the ack ends */
+    sim_run_until_idle(s, 1000);                                                          /* A has it */
+    *floor = cb->rx_level == 0 && ca->tx_level == 0;
+    sim_endpoint_t *from = reply ? sim_b(s) : sim_a(s), *to = reply ? sim_a(s) : sim_b(s);
+    if (!reply) sim_run_until_idle(s, 27000);
+    size_t base = sim_endpoint_delivered(to, rx, sizeof(rx));
+    uint64_t t0 = sim_clock_now();
+    queue(s, from, second, sizeof(second));
+    for (int i = 0; i < 3000 && sim_endpoint_delivered(to, rx, sizeof(rx)) < base + sizeof(second); i++)
+        sim_run_until_idle(s, 100);
+    uint64_t took = sim_endpoint_delivered(to, rx, sizeof(rx)) >= base + sizeof(second) ? sim_clock_now() - t0 : UINT64_MAX;
+    if (took != UINT64_MAX)
+        TEST_ASSERT_EQUAL_MEMORY(second, rx + base, sizeof(second));   /* rx: the last read */
+    TEST_ASSERT_EQUAL_INT(0, sim_collisions(s));
+    sim_destroy(s);
+    return took;
+}
+
+/* Both ends at the floor after the ack, and the next message there within
+ * half the 90 s fallback: B's reply (before #736: its fallback, 107 s in the
+ * sim, and on air BPQ32 aborted first), or A's next message (S's half
+ * alone: 49-65 s, A's round going on MFSK2K, where B no longer listened,
+ * then its REQ and a floor round). */
+static void deaf_ack_bounded(bool reply)
+{
+    int reached = 0;
+    for (uint64_t seed = 1; seed <= 8; seed++) {
+        bool floor = false;
+        uint64_t took = deaf_ack_case(seed, reply, &floor);
+        if (!took) continue;
+        reached++;
+        char msg[96];
+        snprintf(msg, sizeof msg, "seed %llu: %s took %llu ms", (unsigned long long)seed,
+                 reply ? "the reply" : "the next message", (unsigned long long)took);
+        TEST_ASSERT_TRUE_MESSAGE(floor, "after a deaf receiver's ack, both ends at the floor");
+        TEST_ASSERT_TRUE_MESSAGE(took <= 45000, msg);
+    }
+    TEST_ASSERT_TRUE_MESSAGE(reached >= 4, "the deaf ack path reached in under half the seeds");
+}
+
+void test_car_deaf_ack_then_reply_at_the_floor(void)        { deaf_ack_bounded(true); }
+void test_car_deaf_ack_then_next_message_at_the_floor(void) { deaf_ack_bounded(false); }
+
 /* #392: the Winlink tail.  The RMS (callee) hangs up as its FQ is on the
  * air, and the client's slow app answers the FQ only after its own ack has
  * gone.  Both ends leave the session cleanly, and the RMS's application gets
@@ -1580,6 +1662,8 @@ int main(void)
     RUN_TEST(test_car_callee_hangup_acks_last_bytes);
     RUN_TEST(test_car_caller_hangup_acks_last_bytes);
     RUN_TEST(test_car_caller_hangup_at_floor_survives_second_disconnect);
+    RUN_TEST(test_car_deaf_ack_then_reply_at_the_floor);
+    RUN_TEST(test_car_deaf_ack_then_next_message_at_the_floor);
     RUN_TEST(test_car_callee_hangup_is_ended_by_the_caller);
     RUN_TEST(test_car_callee_last_word_then_hangup);
     RUN_TEST(test_car_callee_hangup_then_silence_ends_early);
