@@ -316,11 +316,6 @@ test_arq_tnc: datalink_arq/test_arq_tnc.c $(UNITY_SRC) ../datalink_arq/arq_tnc.c
 test_channel_busy: modem/test_channel_busy.c $(UNITY_SRC) ../modem/channel_busy.c
 	$(CC) $(CFLAGS) -I../modem -I../modem/mfsk -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS) -lm
 
-# HARQ combined-decode acceptance gate (drives the real DATAC15 LDPC decoder)
-test_freedv_harq: modem/test_freedv_harq.c $(UNITY_SRC) \
-                  ../modem/freedv/mpdecode_core.c ../modem/freedv/phi0.c \
-                  ../modem/freedv/H_256_768_22.c ../modem/freedv/libfreedvdata.a
-	$(CC) $(CFLAGS) -I../modem/freedv -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS) -lm
 # -x sock wire codec: byte-exact pin of the lockstep frame layout
 test_sock_wire: audioio/test_sock_wire.c $(UNITY_SRC)
 	$(CC) $(CFLAGS) -I../audioio -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS)
@@ -396,6 +391,15 @@ FREEDV_LIB = ../modem/freedv/libfreedvdata.a
 .PHONY: $(FREEDV_LIB)
 $(FREEDV_LIB):
 	$(MAKE) -C ../modem/freedv
+
+# HARQ combined-decode acceptance gate (drives the real DATAC15 LDPC decoder)
+# Linked as the other freedv tests are: the test, Unity and the library, which
+# holds mpdecode_core, phi0 and the code tables.  (The rule used to compile
+# mpdecode_core.c, phi0.c and a code table next to the library, which links
+# only while no library member needing a symbol that only the archive's own
+# copy defines is pulled in: it now has ldpc_flat.o behind mpdecode_core.o.)
+test_freedv_harq: modem/test_freedv_harq.c $(UNITY_SRC) $(FREEDV_LIB)
+	$(CC) $(CFLAGS) -I../modem/freedv -o $@ modem/test_freedv_harq.c $(UNITY_SRC) $(FREEDV_LIB) $(LDFLAGS) -lm
 
 test_ofdm_acq: modem/test_ofdm_acq.c $(UNITY_SRC) $(FREEDV_LIB)
 	$(CC) $(CFLAGS) -I../modem/freedv -o $@ modem/test_ofdm_acq.c $(UNITY_SRC) $(FREEDV_LIB) $(LDFLAGS) -lm
