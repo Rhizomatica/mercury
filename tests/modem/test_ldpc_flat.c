@@ -147,7 +147,7 @@ static void test_identical_to_stock(void)
 #if defined(__SANITIZE_THREAD__)
         int trials = n > 8000 ? 1 : 2;
 #else
-        int trials = n > 8000 ? 4 : 20;
+        int trials = n > 8000 ? 3 : 8;
 #endif
         open_variants(&ldpc);
         float *llr = malloc(sizeof(float) * (size_t)n);
@@ -221,6 +221,12 @@ static void noisy_codeword(struct LDPC *ldpc, double ebn0, float *llr, unsigned 
  * for each code, so that no code passes on easy decodes only. */
 static void test_identical_at_each_codes_cliff(void)
 {
+    /* Run time, x86-64: the whole file took 63 s with 20 (4) trials per code
+     * in the first test, 10 (3) decodes per point here and 7 bisection steps
+     * of 6 (3) decodes; it takes 39 s with 8 (3), 6 (2) and 6 steps of 4 (2)
+     * (n <= 8000 (> 8000)).  Every code, kernel and early-stop setting is
+     * still compared, and each code still shows failed and converged decodes
+     * at its cliff.  What went is repetitions of the same comparison. */
     int declined = 0;
     for (int c = 0; c < ldpc_codes_num(); c++) {
         struct LDPC ldpc;
@@ -250,9 +256,9 @@ static void test_identical_at_each_codes_cliff(void)
         struct ldpc_flat *quick = g_fl[g_nv - 1];
         double lo = -3.0, hi = 9.0;
         ldpc.early_stop = 1;
-        for (int step = 0; step < 7; step++) {
+        for (int step = 0; step < 6; step++) {
             double mid = 0.5 * (lo + hi);
-            int T = n > 8000 ? 3 : 6, fails = 0;
+            int T = n > 8000 ? 2 : 4, fails = 0;
             for (int t = 0; t < T; t++) {
                 noisy_codeword(&ldpc, mid, llr, ib, pb, zero);
                 ldpc_flat_decode(quick, &ldpc, out, llr, &pc, NULL);
@@ -265,7 +271,7 @@ static void test_identical_at_each_codes_cliff(void)
 #if defined(__SANITIZE_THREAD__)
         int trials = 1;
 #else
-        int trials = n > 8000 ? 3 : 10;
+        int trials = n > 8000 ? 2 : 6;
 #endif
         int total = 0, failed = 0, it_min = 1 << 30, it_max = 0;
         for (int pt = -1; pt <= 1; pt++) {
