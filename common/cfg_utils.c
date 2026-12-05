@@ -264,8 +264,16 @@ static bool cfg_read_dict(mercury_config *cfg, dictionary *ini, const char *ini_
     b = iniparser_getboolean(ini, CFG_KEY_UI_ENABLED, cfg->ui_enabled ? 1 : 0);
     cfg->ui_enabled = (bool) b;
 
+    /* 0 is "the default" (mercury_engine_init); anything past 65535 used
+     * to wrap through the uint16_t, so 99999 listened on 34463.  Out of
+     * range keeps the value before, said here and by the startup dump
+     * ("reads as"), as -U refuses it on the command line. */
     i = iniparser_getint(ini, CFG_KEY_UI_PORT, cfg->ui_port);
-    cfg->ui_port = (uint16_t) i;
+    if (i >= 0 && i <= 65535)
+        cfg->ui_port = (uint16_t) i;
+    else
+        fprintf(stderr, "cfg_read: ui_port %d in %s is out of range (1..65535, "
+                "0 for the default); keeping %u\n", i, ini_path, (unsigned)cfg->ui_port);
 
     s = iniparser_getstring(ini, CFG_KEY_UI_PROTOCOL, cfg->tls_enabled ? "wss" : "ws");
     cfg->tls_enabled = (s && !strcmp(s, "wss"));
