@@ -24,7 +24,7 @@ decoder.
   the reference the kernels are tested against.
 - `ldpc_simd_kernel.h`: one decoder body over a few vector primitives, and
   one file per instruction set giving those primitives: `ldpc_simd_sse2.c`
-  (4 lanes), `_avx2.c` (8), `_avx512.c` (16, AVX512F only), `_neon.c` (4).
+  (4 lanes), `_avx2.c` (8), `_avx512.c` (16, AVX512F only), `_neon.c` (4, aarch64 only).
   Each is built with only its own `-m` flag and with `-ffp-contract=off`.
   Nodes are grouped by degree and processed one node per lane; a node's
   edges are added in the scalar order, no FMA, no reassociation. The last
@@ -43,8 +43,8 @@ decoder.
   the first check that fails. The timings below were taken before that stop
   existed, in either decoder, and have not been taken again.
 - The kernel is the first of AVX2, AVX-512, SSE2, NEON that the build has
-  and the CPU runs (`__builtin_cpu_supports`, `getauxval` on 32-bit ARM),
-  else the plain C loop. `ldpc_flat_new_variant()` takes a kernel by name:
+  and the CPU runs (`__builtin_cpu_supports` on x86; NEON is always there on
+  aarch64), else the plain C loop. `ldpc_flat_new_variant()` takes a kernel by name:
   that is how the tests force each path.
 - The AVX2 and SSE2 kernels use no hardware gathers. A version with
   `vgatherdps` was measured and left out: on a Ryzen 5 5600X it was 1.7x
@@ -140,8 +140,10 @@ again.
   every-code cliff test included, passed with the NEON kernel on Apple
   Silicon in the macOS arm64 unit-test job of this branch (`# kernels here:
   scalar neon; auto takes neon`); they have not been run on a Cortex-A.
-  32-bit ARM gets NEON only if the build passes `-mfpu=neon`, and then checks
-  `getauxval`: not run.
+  32-bit ARM does not get the NEON kernel and runs the plain C loop: ARMv7
+  Advanced SIMD always flushes denormals to zero, while the scalar VFP code
+  on Linux does not, so bit identity is not guaranteed there, and the
+  identity tests have only run on aarch64.
 - **i386 with x87 floating point is not bit-identical**, and cannot be: with
   `FLT_EVAL_METHOD` 2 the stock decoder's own results depend on which
   intermediates the compiler spills. Measured with `gcc -m32`: every decode
