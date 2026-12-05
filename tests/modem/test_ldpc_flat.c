@@ -97,7 +97,7 @@ static void compare(struct LDPC *ldpc, float *llr, int use_post, const char *wha
             TEST_ASSERT_TRUE_MESSAGE(bits_equal(in1, in2, sizeof(float) * (size_t)n), msg);
             if (pc1 != ldpc->NumberParityBits) continue;
             snprintf(msg, sizeof(msg), "%s %s %s early_stop=%d (x87): iterations %d vs %d", code, g_name[v], what, es, it1, it2);
-            TEST_ASSERT_TRUE_MESSAGE(abs(it1 - it2) <= 2, msg);   /* fp_exact.h: 2 since the codeword stop */
+            TEST_ASSERT_TRUE_MESSAGE(abs(it1 - it2) <= FP_X87_ITER_SLACK, msg);   /* fp_exact.h */
             TEST_ASSERT_EQUAL_INT_MESSAGE(pc1, pc2, msg);
             TEST_ASSERT_TRUE_MESSAGE(bits_equal(o1, o2, (size_t)n), msg);
             continue;
