@@ -16,6 +16,7 @@
 #ifndef LDPC_FLAT_H
 #define LDPC_FLAT_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #include "mpdecode_core.h"
@@ -57,6 +58,10 @@ int ldpc_flat_decode(struct ldpc_flat *f, struct LDPC *ldpc, uint8_t out_char[],
  * the scalar loop): test hooks. */
 int ldpc_flat_n(const struct ldpc_flat *f);
 int ldpc_flat_simd_p(const struct ldpc_flat *f);
+/* Heap bytes this instance holds (its own allocations, the allocator's
+ * overhead not counted): a test hook, and how docs/LDPC-FAST-FINDINGS.md
+ * (Memory) gets its figures. */
+size_t ldpc_flat_bytes(const struct ldpc_flat *f);
 /* How many decodes this instance has run (the tests use it to see that the
  * switch reaches the decoder: the results alone cannot tell). */
 long ldpc_flat_decodes(const struct ldpc_flat *f);

@@ -69,6 +69,7 @@ struct ldpc_simd_group {
  * order; the test walks the checks in the stock order and stops at the
  * first that fails, so a decode far from a codeword pays a few checks. */
 struct ldpc_cw {
+  size_t bytes; /* heap held, this structure included */
   int M;
   int *cstart; /* M+1 */
   int *eq;     /* E */
@@ -105,9 +106,6 @@ struct ldpc_simd {
   int Ecp;          /* message positions, padding included; the dummy slot is Ecp */
   int P;            /* permuted variable count, padding included */
   int maxdv;
-  int *cpos;        /* E: message position of every scalar-flat edge */
-  int *vstart;      /* N+1: as the graph's, and vcp[vstart[i] + k] is the */
-  int *vcp;         /* E: message position of variable i's k-th edge */
   int *vperm;       /* P: variable of each permuted index, -1 for padding */
   int *gidx;        /* gather/scatter positions */
   unsigned *databits; /* per variable vector: lanes that are data bits (< K) */
@@ -119,6 +117,8 @@ struct ldpc_simd {
   float *cbuf;      /* maxdv * W */
   void *mem;        /* the aligned block holding the arrays above */
   struct ldpc_cw *cw; /* the codeword test on q[] */
+  size_t gidx_bytes;  /* the gidx block, padded to ALIGN */
+  size_t bytes;       /* heap this layout and workspace hold, in all */
 };
 
 struct ldpc_simd_ops {

@@ -44,6 +44,7 @@ struct ldpc_cw *ldpc_cw_create(const struct ldpc_graph *g, const int *vperm, int
     return NULL;
   }
   c->M = g->M;
+  c->bytes = sizeof(*c) + sizeof(int) * ((size_t)g->M + 1 + (size_t)(g->E > 0 ? g->E : 1));
   memcpy(c->cstart, g->cstart, sizeof(int) * (size_t)(g->M + 1));
   for (int i = 0; i < g->N; i++) pos[i] = i;
   if (vperm)
@@ -67,9 +68,6 @@ void ldpc_simd_destroy(struct ldpc_simd *s) {
   ldpc_cw_destroy(s->cw);
   free(s->cg);
   free(s->vg);
-  free(s->cpos);
-  free(s->vstart);
-  free(s->vcp);
   free(s->vperm);
   al_free(s->gidx);
   free(s->databits);
@@ -86,6 +84,8 @@ static int ngroups(const int *cnt, int maxd) {
 struct ldpc_simd *ldpc_simd_create(const struct ldpc_graph *g, int W) {
   struct ldpc_simd *s = calloc(1, sizeof(*s));
   int *ccnt = NULL, *vcnt = NULL, *cnext = NULL, *vnext = NULL;
+  /* build-time only: the message position of every scalar-flat edge */
+  int *cpos = NULL;
   if (!s) return NULL;
   s->W = W;
   s->N = g->N;
@@ -116,11 +116,8 @@ struct ldpc_simd *ldpc_simd_create(const struct ldpc_graph *g, int W) {
   s->nvg = ngroups(vcnt, maxv);
   s->cg = calloc((size_t)s->ncg, sizeof(*s->cg));
   s->vg = calloc((size_t)s->nvg, sizeof(*s->vg));
-  s->cpos = calloc((size_t)g->E, sizeof(int));
-  s->vstart = calloc((size_t)g->N + 1, sizeof(int));
-  s->vcp = calloc((size_t)g->E + 1, sizeof(int));
-  if (!s->cg || !s->vg || !s->cpos || !s->vstart || !s->vcp) goto fail;
-  memcpy(s->vstart, g->vstart, sizeof(int) * ((size_t)g->N + 1));
+  cpos = calloc((size_t)g->E + 1, sizeof(int));
+  if (!s->cg || !s->vg || !cpos) goto fail;
 
   /* check groups: positions, cumulative */
   int ng = 0, pos = 0;
@@ -144,7 +141,7 @@ struct ldpc_simd *ldpc_simd_create(const struct ldpc_graph *g, int W) {
     struct ldpc_simd_group *gr = &s->cg[gofd[d]];
     int n = cnext[d]++, v = n / W, l = n % W;
     for (int t = 0; t < d; t++)
-      s->cpos[g->cstart[j] + t] = gr->pos + (v * d + t) * W + l;
+      cpos[g->cstart[j] + t] = gr->pos + (v * d + t) * W + l;
   }
   free(gofd);
 
@@ -167,6 +164,7 @@ struct ldpc_simd *ldpc_simd_create(const struct ldpc_graph *g, int W) {
   s->gidx = al_alloc(ALIGN, up(sizeof(int) * (size_t)(ib > 0 ? ib : 1)));
   if (!s->gidx) goto fail;
   s->databits = calloc((size_t)(qb / W + 1), sizeof(unsigned));
+  s->gidx_bytes = up(sizeof(int) * (size_t)(ib > 0 ? ib : 1));
   if (!s->vperm || !s->gidx || !s->databits) goto fail;
   for (int q = 0; q < qb; q++) s->vperm[q] = -1;
   for (int k = 0; k < ib; k++) s->gidx[k] = s->Ecp; /* the dummy slot */
@@ -181,11 +179,9 @@ struct ldpc_simd *ldpc_simd_create(const struct ldpc_graph *g, int W) {
     s->vperm[q] = i;
     if (i < s->K) s->databits[q / W] |= 1u << l;
     for (int k = 0; k < d; k++)
-      s->gidx[gr->ibase + (v * d + k) * W + l] = s->cpos[g->vedge[g->vstart[i] + k]];
+      s->gidx[gr->ibase + (v * d + k) * W + l] = cpos[g->vedge[g->vstart[i] + k]];
   }
   free(vgofd);
-  for (int i = 0; i < g->N; i++)
-    for (int k = g->vstart[i]; k < g->vstart[i + 1]; k++) s->vcp[k] = s->cpos[g->vedge[k]];
 
   /* workspace: one aligned block, zeroed (the padded messages stay 0) */
   size_t sz_vm = up(sizeof(float) * (size_t)(s->Ecp + 1));
@@ -205,11 +201,14 @@ struct ldpc_simd *ldpc_simd_create(const struct ldpc_graph *g, int W) {
   s->cbuf = (float *)p;
   s->cw = ldpc_cw_create(g, s->vperm, s->P);
   if (!s->cw) goto fail;
-  free(ccnt); free(vcnt); free(cnext); free(vnext);
+  s->bytes = sizeof(*s) + (size_t)(s->ncg + s->nvg) * sizeof(struct ldpc_simd_group) +
+             sizeof(int) * (size_t)s->P + s->gidx_bytes +
+             sizeof(unsigned) * (size_t)(s->P / W + 1) + total + s->cw->bytes;
+  free(ccnt); free(vcnt); free(cnext); free(vnext); free(cpos);
   return s;
 
 fail:
-  free(ccnt); free(vcnt); free(cnext); free(vnext);
+  free(ccnt); free(vcnt); free(cnext); free(vnext); free(cpos);
   ldpc_simd_destroy(s);
   return NULL;
 }

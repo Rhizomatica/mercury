@@ -296,6 +296,35 @@ static void test_identical_at_each_codes_cliff(void)
     printf("# %d of %d codes of the table built by the flat decoder\n", ldpc_codes_num() - declined, ldpc_codes_num());
 }
 
+/* What an instance holds: with a kernel it keeps the kernel's own layout and
+ * workspace and none of the scalar loop's graph and buffers, so it is about
+ * as large as a scalar instance (the layout and the scalar tables are the
+ * same size within padding), not the sum of both, which is what it was
+ * (2.5 times a scalar instance on H_16200_9720: 3.3 MB, now 1.4 MB). */
+static void test_instance_holds_one_decoder(void)
+{
+    const char *names[MAXV];
+    int nn = ldpc_flat_variants(names, MAXV);
+    for (int c = 0; c < ldpc_codes_num(); c++) {
+        struct LDPC ldpc;
+        ldpc_codes_setup(&ldpc, ldpc_codes[c].name);
+        struct ldpc_flat *sc = ldpc_flat_new_variant(&ldpc, "scalar");
+        if (!sc) continue;   /* declined: the stock decoder serves it */
+        size_t base = ldpc_flat_bytes(sc);
+        ldpc_flat_free(sc);
+        TEST_ASSERT_TRUE(base > 0);
+        for (int i = 1; i < nn; i++) {
+            struct ldpc_flat *f = ldpc_flat_new_variant(&ldpc, names[i]);
+            TEST_ASSERT_NOT_NULL(f);
+            size_t b = ldpc_flat_bytes(f);
+            char msg[160];
+            snprintf(msg, sizeof(msg), "%s %s: %zu bytes against %zu for the scalar loop", ldpc_codes[c].name, names[i], b, base);
+            TEST_ASSERT_TRUE_MESSAGE(b <= base + base / 5 + 16384, msg);
+            ldpc_flat_free(f);
+        }
+    }
+}
+
 static void check_phi0(const char *name)
 {
     float *in = aligned_alloc(64, sizeof(float) * NB), *out = aligned_alloc(64, sizeof(float) * NB);
@@ -424,6 +453,7 @@ int main(void)
 {
     UNITY_BEGIN();
     RUN_TEST(test_variant_selection);
+    RUN_TEST(test_instance_holds_one_decoder);
     RUN_TEST(test_phi0_exhaustive);
     RUN_TEST(test_identical_to_stock);
     RUN_TEST(test_identical_at_each_codes_cliff);
