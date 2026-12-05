@@ -941,6 +941,51 @@ with `[crypto] mode = off`, where `ENCRYPT ON` changes nothing).  `WRONG\r` for
 anything else, including `ENCRYPT OFF` in `required` mode, where a clear session
 is never allowed.
 
+### CRYPTO
+
+```
+CRYPTO PUBKEY\r
+CRYPTO PEER LIST\r
+CRYPTO PEER ADD <CALLSIGN> <hex>\r
+CRYPTO PEER DEL <CALLSIGN>\r
+```
+
+Lets a host program exchange keys for encrypted sessions without anyone copying
+key files by hand (#732).  Only **public** keys travel: the station's private
+key is never sent by any command.  They work whatever `[crypto] mode` says, so the trust list
+can be prepared before encryption is switched on.  Making the station key and
+choosing the mode remain the operator's job (`mercury-keygen`, `mercury.ini`).
+
+| Command | Effect | Response |
+|---|---|---|
+| `CRYPTO PUBKEY` | Report this station's public key (from `key_file`) | `CRYPTO PUBKEY <64 hex>\r`, or `CRYPTO NOKEY\r` when there is no readable key |
+| `CRYPTO PEER LIST` | One line per trusted station, with its key's fingerprint (as `mercury-keygen` prints it) | `CRYPTO PEER <CALLSIGN> <16 hex>\r` per station, then `OK\r` |
+| `CRYPTO PEER ADD <CALLSIGN> <hex>` | Trust the 32-byte key (64 hex digits, either case) for that station: writes `<CALLSIGN>.pub` in `peers_dir` | `OK\r` (also when it is already there with the same key) |
+| `CRYPTO PEER DEL <CALLSIGN>` | Stop trusting that station: removes its `.pub` | `OK\r` |
+
+A callsign is stored uppercased and may hold only letters, digits and `-`.  A
+change applies from the next session; one in progress keeps its keys.
+
+`PEER ADD` and `PEER DEL` change which stations this one trusts, and the control
+port has no password, so they are taken **only from this machine**: a client
+connected over loopback, or the host program inside Mercury's own process.
+"This machine" means the connection arrives over loopback: a forwarder on the
+same machine (an SSH tunnel, or `socat` exposing the port to the LAN) makes its
+clients look local, so do not expose the control port that way if other people
+can reach it.  `PUBKEY` and `PEER LIST` show only public data and are answered
+to any client.
+
+The host program inside Mercury's process (the UI's chat window) gets no reply
+lines: for it a `CRYPTO` line only succeeds or fails, so `PUBKEY` and
+`PEER LIST` are of use only to a TCP client.
+
+**Response:** as above; `WRONG\r` for anything else: a malformed line, a
+callsign or key that is not valid (an all-zero key included), `PEER ADD` for a
+station whose `.pub` file holds *another* key, or is not a valid key file at all
+(a file already there is never replaced: `PEER DEL` it first), `PEER DEL` for a station that has none, `PEER ADD`/`DEL` from another
+machine, a `peers_dir` that cannot be read or written, and every `CRYPTO` line
+on a build without libsodium.
+
 ---
 
 

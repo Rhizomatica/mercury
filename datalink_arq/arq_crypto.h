@@ -86,6 +86,11 @@
 #define ARQ_CRYPTO_REC_OVERHEAD   (ARQ_CRYPTO_REC_HDR_MAX + ARQ_CRYPTO_TAGLEN)
 
 #define ARQ_CRYPTO_FP_HEXLEN      16    /* first 8 bytes of SHA-256, in hex */
+#define ARQ_CRYPTO_KEY_HEXLEN     (2 * ARQ_CRYPTO_KEYLEN)
+
+/* A callsign as a peer file names it, with its NUL: at most
+ * ARQ_CRYPTO_CALL_BUF - 2 characters (the lookup's limit since #410). */
+#define ARQ_CRYPTO_CALL_BUF       20
 
 typedef enum {
     ARQ_CRYPTO_OFF      = 0,
@@ -119,6 +124,41 @@ bool arq_crypto_client_off(void);
 /* Look up peers/<CALLSIGN>.pub.  The callsign comes from the air, unverified,
  * so only [A-Z0-9-] is ever turned into a path.  0 when found. */
 int arq_crypto_peer_key(const char *callsign, uint8_t pub_out[ARQ_CRYPTO_KEYLEN]);
+
+/* ---- key management from the control port (TNC "CRYPTO ...", #732) ----
+ *
+ * Only public keys ever pass through here: the station's private key is read
+ * to derive its public half and is never returned.  All of these need the
+ * crypto backend and answer -1 without it.  They work whatever [crypto] mode
+ * says, so a host can prepare the trust list before encryption is switched
+ * on; peers_dir and key_file are the ones arq_crypto_configure() was given. */
+
+/* This station's public key: from the loaded key, or with [crypto] off from
+ * key_file read now.  0, or -1 with no readable key. */
+int arq_crypto_station_pubkey(uint8_t pub_out[ARQ_CRYPTO_KEYLEN]);
+/* The same in lowercase hex, as the control port sends it. */
+int arq_crypto_station_pubkey_hex(char hex_out[ARQ_CRYPTO_KEY_HEXLEN + 1]);
+
+/* Trust PUB for CALLSIGN: writes peers_dir/<CALLSIGN>.pub (callsign
+ * uppercased, [A-Za-z0-9-] only).  0 when written or already there with the
+ * same key; -2 when a file is already there with anything else -- another
+ * key, or one that is not a valid key file -- which is never replaced (remove
+ * it first); -1 on a bad callsign or key, or a write error.  An all-zero key
+ * is refused.  Applies from the next session: peer keys are read per call. */
+int arq_crypto_peer_add(const char *callsign, const uint8_t pub[ARQ_CRYPTO_KEYLEN]);
+/* The same with the key as exactly ARQ_CRYPTO_KEY_HEXLEN hex digits, either
+ * case; -1 on anything else. */
+int arq_crypto_peer_add_hex(const char *callsign, const char *hex);
+
+/* Stop trusting CALLSIGN: removes its .pub.  0, or -1 when there is none. */
+int arq_crypto_peer_del(const char *callsign);
+
+/* Each trusted station, as its file names it, with its key's fingerprint
+ * (arq_crypto_fingerprint).  The callback returns nonzero to stop.  Returns
+ * the number listed, or -1 when peers_dir cannot be read. */
+typedef int (*arq_crypto_peer_cb)(const char *callsign, const char *fingerprint,
+                                  void *ctx);
+int arq_crypto_peer_list(arq_crypto_peer_cb cb, void *ctx);
 
 /* ---- negotiation ------------------------------------------------------ */
 
