@@ -2,7 +2,11 @@
   FILE...: ldpc_simd_neon.c
 
   NEON, 4 lanes (float32x4_t), of the decoder in ldpc_simd_kernel.h, for
-  aarch64 and for 32-bit ARM built with NEON.  Compiled with
+  aarch64 only.  32-bit ARM does not get this kernel: ARMv7 Advanced SIMD
+  always flushes denormals to zero while the scalar VFP code on Linux does
+  not, so the results of a lane and of the plain C loop could differ, and the
+  identity tests have only been run on aarch64.  There the plain C loop runs.
+  Compiled with
   -ffp-contract=off.  The vector adds and subtracts are separate
   instructions (vaddq_f32, vsubq_f32), never vmlaq/vfmaq, so each lane does
   the scalar's operations.  Lookups of the phi0 table and gather/scatter are
@@ -14,7 +18,7 @@
 */
 #include "ldpc_simd.h"
 
-#if defined(__ARM_NEON) || defined(__aarch64__)
+#if defined(__aarch64__)
 #include <arm_neon.h>
 
 #define W 4
