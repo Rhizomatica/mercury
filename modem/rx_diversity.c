@@ -31,6 +31,9 @@ static int32_t         g_delay[RXDIV_MAX_BRANCHES][RXDIV_DELAY_SAMPLES];
 static int             g_ndelay[RXDIV_MAX_BRANCHES];
 static int             g_delay_pos[RXDIV_MAX_BRANCHES];
 static rxdiv_stats_t   g_stats;
+/* Our transmitted payloads (rxdiv_note_tx): a ring. */
+static struct { bool used; size_t len; uint64_t hash, at_ms; } g_tx[RXDIV_TX_HISTORY];
+static int             g_tx_next;
 
 static uint64_t frame_hash(const uint8_t *b, size_t n, int mode)
 {
@@ -38,6 +41,13 @@ static uint64_t frame_hash(const uint8_t *b, size_t n, int mode)
     for (size_t i = 0; i < n; i++) { h ^= b[i]; h *= 1099511628211ULL; }
     h ^= (uint64_t)(uint32_t)mode; h *= 1099511628211ULL;
     h ^= (uint64_t)n;              h *= 1099511628211ULL;
+    return h;
+}
+
+static uint64_t bytes_hash(const uint8_t *b, size_t n)
+{
+    uint64_t h = 1469598103934665603ULL;               /* FNV-1a 64 */
+    for (size_t i = 0; i < n; i++) { h ^= b[i]; h *= 1099511628211ULL; }
     return h;
 }
 
@@ -75,6 +85,8 @@ void rxdiv_reset(uint32_t default_delay_ms)
     memset(g_ndelay, 0, sizeof(g_ndelay));
     memset(g_delay_pos, 0, sizeof(g_delay_pos));
     memset(&g_stats, 0, sizeof(g_stats));
+    memset(g_tx, 0, sizeof(g_tx));
+    g_tx_next = 0;
     g_next = 0;
     g_default_delay_ms = default_delay_ms;
     pthread_mutex_unlock(&g_lock);
@@ -82,11 +94,34 @@ void rxdiv_reset(uint32_t default_delay_ms)
 
 bool rxdiv_admit(int branch, const uint8_t *bytes, size_t len, int mode, uint64_t end_ms)
 {
+    return rxdiv_admit_ex(branch, bytes, len, mode, end_ms, NULL);
+}
+
+bool rxdiv_admit_ex(int branch, const uint8_t *bytes, size_t len, int mode, uint64_t end_ms,
+                    bool *own)
+{
+    if (own) *own = false;
     if (branch < 0 || branch >= RXDIV_MAX_BRANCHES || !bytes)
         return true;
 
     uint64_t h = frame_hash(bytes, len, mode);
     pthread_mutex_lock(&g_lock);
+
+    /* An extra receiver hearing our own transmission: never the peer's. */
+    if (branch > 0 && len > 2)
+    {
+        uint64_t ph = bytes_hash(bytes, len - 2);
+        for (int i = 0; i < RXDIV_TX_HISTORY; i++)
+            if (g_tx[i].used && g_tx[i].len == len - 2 && g_tx[i].hash == ph &&
+                end_ms + RXDIV_TX_MEMORY_MS >= g_tx[i].at_ms &&
+                end_ms <= g_tx[i].at_ms + RXDIV_TX_MEMORY_MS)
+            {
+                g_stats.own[branch]++;
+                if (own) *own = true;
+                pthread_mutex_unlock(&g_lock);
+                return false;
+            }
+    }
 
     /* Where this copy would be expected for each earlier one: the difference
      * of the two branches' delays.  Best match: the closest to it. */
@@ -143,6 +178,41 @@ uint32_t rxdiv_branch_delay_ms(int branch)
     int32_t d = delay_locked(branch);
     pthread_mutex_unlock(&g_lock);
     return d > 0 ? (uint32_t)d : 0;
+}
+
+int rxdiv_branch_delay_range(int branch, uint32_t *lo, uint32_t *hi)
+{
+    uint32_t l = 0, h = 0;
+    int n = 0;
+    if (branch > 0 && branch < RXDIV_MAX_BRANCHES)
+    {
+        pthread_mutex_lock(&g_lock);
+        n = g_ndelay[branch];
+        for (int i = 0; i < n; i++)
+        {
+            int32_t d = g_delay[branch][i];
+            uint32_t v = d > 0 ? (uint32_t)d : 0;
+            if (i == 0 || v < l) l = v;
+            if (i == 0 || v > h) h = v;
+        }
+        pthread_mutex_unlock(&g_lock);
+    }
+    if (lo) *lo = l;
+    if (hi) *hi = h;
+    return n;
+}
+
+void rxdiv_note_tx(const uint8_t *payload, size_t len, uint64_t now_ms)
+{
+    if (!payload || !len) return;
+    uint64_t h = bytes_hash(payload, len);
+    pthread_mutex_lock(&g_lock);
+    g_tx[g_tx_next].used = true;
+    g_tx[g_tx_next].len = len;
+    g_tx[g_tx_next].hash = h;
+    g_tx[g_tx_next].at_ms = now_ms;
+    g_tx_next = (g_tx_next + 1) % RXDIV_TX_HISTORY;
+    pthread_mutex_unlock(&g_lock);
 }
 
 bool rxdiv_branch_delay_measured(int branch)

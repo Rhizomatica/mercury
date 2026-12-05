@@ -58,6 +58,7 @@
 #include "virtual_clock.h"
 #include "rx_diversity.h"
 #include "../audioio/rx_extra.h"
+#include "../datalink_arq/carousel.h"   /* car_decode_bound_ms: when a frame is answered */
 
 #include "defines_modem.h"
 
@@ -1562,6 +1563,10 @@ static void append_burst_audio(const modem_codec_t *codec, const uint8_t *bytes_
     for (int i = 0; i < frames; i++)
     {
         memcpy(frame_with_crc, &bytes_in[payload_bytes * i], payload_bytes);
+        /* Receive diversity: the extra receiver will hear this frame at full
+         * strength; the filter must know it is ours (rx_diversity.h). */
+        if (atomic_load(&g_div_active))
+            rxdiv_note_tx(frame_with_crc, payload_bytes, monotonic_ms());
         uint16_t crc16 = freedv_gen_crc16(frame_with_crc, payload_bytes) ^ crc_seed;
         frame_with_crc[bytes_per_modem_frame - 2] = crc16 >> 8;
         frame_with_crc[bytes_per_modem_frame - 1] = crc16 & 0xff;
@@ -2573,6 +2578,57 @@ static void rx_decoder_consume_chunk(rx_decoder_state_t *state,
  *
  * Rings are cbuf_handle_t like every other audio path in the tree. */
 
+/* --- Receive diversity: an extra receiver's frame's age ------------------
+ *
+ * An extra receiver's frame is older than its decoder says by that
+ * receiver's delay behind the main radio, and the age is what ARQ times its
+ * answer from: the carousel anchors S's slots on now - age (car_on_frame),
+ * a lingering S its DISCONNECT (car_linger_slot), the callee its ACCEPT's
+ * go-ahead (call_too_late).  A delay estimated wrong moves that answer by
+ * the error.  specs/turns (CarouselTurns, EE/EL) shows the turn rules hold
+ * for an error up to M's guard either way and break at twice it, and the
+ * explorer on carousel.c (tests/sim, CAR_DIV) that any early error keys S
+ * before the slot M keeps for it, while late ones up to 1.3 s (OFDM) stay
+ * inside it.  docs/RX-DIVERSITY.md has the runs.
+ *
+ * So the estimate is the LOWEST of the recent measurements less a margin:
+ * while the delay stays within its recent range the error is never early,
+ * and at most (highest - lowest) + margin late.  A frame is answered on
+ * that estimate only when the bound is within DIV_ANCHOR_EPS_MS, well
+ * inside M's 700 ms guard, and the frame's true age (reported age plus the
+ * bound) is within its mode's decode bound.  Otherwise it goes up as decoded
+ * just too late: its data is taken, it is not answered (the carousel's
+ * rx_late, a late CALL), which every consumer already handles.  It costs
+ * the gain where the delay is unknown -- an extra receiver the main radio
+ * never matches -- and keeps the turn timing what the main radio's is. */
+#define DIV_ANCHOR_MIN_PAIRS 3      /* measurements before its frames are timed */
+#define DIV_ANCHOR_MARGIN_MS 100    /* the estimate this far under the lowest    */
+#define DIV_ANCHOR_EPS_MS    300    /* the most the estimate may be off (late)   */
+
+static uint32_t div_frame_age(int branch, int fmode, uint32_t age_ms, float snr_est)
+{
+    uint32_t lo, hi;
+    int n = rxdiv_branch_delay_range(branch, &lo, &hi);
+    uint32_t est = lo > DIV_ANCHOR_MARGIN_MS ? lo - DIV_ANCHOR_MARGIN_MS : 0;
+    uint32_t err_max = hi - est;                 /* spread + margin */
+    uint32_t bound = car_decode_bound_ms(fmode);
+    bool timed = n >= DIV_ANCHOR_MIN_PAIRS && err_max <= DIV_ANCHOR_EPS_MS &&
+                 age_ms + hi <= bound;
+    if (timed)
+    {
+        HLOGI("modem-rx", "%s frame from the extra receiver (main radio missed it), snr=%.1f, "
+              "delay %u-%u ms: answered", mode_name_from_enum(fmode), snr_est, lo, hi);
+        return age_ms + est;
+    }
+    const char *why = n < DIV_ANCHOR_MIN_PAIRS ? "delay not measured yet"
+                    : err_max > DIV_ANCHOR_EPS_MS ? "delay too uncertain"
+                    : "too late";
+    HLOGI("modem-rx", "%s frame from the extra receiver (main radio missed it), snr=%.1f: "
+          "data only, not answered (%s)", mode_name_from_enum(fmode), snr_est, why);
+    uint32_t late = age_ms + est;
+    return late > bound ? late : bound + 1;
+}
+
 /* --- Receive diversity: the extra receiver's own decoder instances -------
  *
  * The extra receiver's workers mirror the main radio's planes (control,
@@ -3151,8 +3207,15 @@ static void rx_decoder_consume_chunk(rx_decoder_state_t *state,
             if (!monitor && atomic_load(&g_div_active))
             {
                 uint64_t end_ms = monotonic_ms() - age_ms;
-                if (!rxdiv_admit(state->branch, state->bytes_out, nbytes_out, fmode, end_ms))
+                bool own = false;
+                if (!rxdiv_admit_ex(state->branch, state->bytes_out, nbytes_out, fmode, end_ms, &own))
                 {
+                    if (own)
+                    {
+                        HLOGI("modem-rx", "%s: our own frame, heard back by the extra receiver: dropped",
+                              mode_name_from_enum(fmode));
+                        goto next_step;
+                    }
                     HLOGD("modem-rx", "%s: duplicate of a frame the %s receiver delivered",
                           mode_name_from_enum(fmode), state->branch ? "main" : "extra");
                     /* A frame both decoded measured the extra receiver's
@@ -3167,13 +3230,7 @@ static void rx_decoder_consume_chunk(rx_decoder_state_t *state,
                     goto next_step;
                 }
                 if (state->branch)
-                {
-                    uint32_t delay = rxdiv_branch_delay_ms(state->branch);
-                    age_ms += delay;
-                    HLOGI("modem-rx", "%s frame from the extra receiver (main radio missed it), "
-                          "snr=%.1f, delay %u ms%s", mode_name_from_enum(fmode), snr_est, delay,
-                          rxdiv_branch_delay_measured(state->branch) ? "" : " (assumed)");
-                }
+                    age_ms = div_frame_age(state->branch, fmode, age_ms, snr_est);
             }
             if (monitor)
                 process_monitor_frame(state->bytes_out, nbytes_out,
@@ -4548,9 +4605,9 @@ void *rx_thread(void *g_modem)
         rxdiv_stats_t st;
         rxdiv_get_stats(&st);
         HLOGI("modem-rx", "receive diversity: %u frames only the extra receiver decoded, "
-              "%u heard by both, %u by the main radio alone",
+              "%u heard by both, %u by the main radio alone, %u of our own heard back",
               st.delivered[1], st.dropped[0] + st.dropped[1],
-              st.delivered[0] - st.dropped[1]);
+              st.delivered[0] - st.dropped[1], st.own[1]);
     }
     free(div_buf);
     if (w_ctrl.ring) { free(w_ctrl.ring->buffer); circular_buf_free(w_ctrl.ring); }

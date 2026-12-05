@@ -146,6 +146,48 @@ static void test_history_forgets_the_oldest(void)
     TEST_ASSERT_TRUE(admit(EXTRA, P, 1300));
 }
 
+/* Our own frame heard back by an extra receiver is dropped whatever its
+ * timing; the main radio is never filtered on it; the CRC bytes (the last
+ * two) and the mode do not matter; the memory runs out. */
+static void test_own_frame_from_extra_is_dropped(void)
+{
+    const uint8_t pay[3] = { 0x10, 0x22, 0x33 };
+    const uint8_t heard[5] = { 0x10, 0x22, 0x33, 0xAB, 0xCD };   /* + CRC */
+    rxdiv_note_tx(pay, 3, 1000);
+    TEST_ASSERT_FALSE(rxdiv_admit(EXTRA, heard, 5, MODE, 1000 + 9000));
+    TEST_ASSERT_FALSE(rxdiv_admit(EXTRA, heard, 5, MODE + 7, 1000 + 20000));
+    TEST_ASSERT_TRUE(rxdiv_admit(MAIN, heard, 5, MODE, 1500));
+    TEST_ASSERT_TRUE(rxdiv_admit(EXTRA, heard, 5, MODE, 1000 + RXDIV_TX_MEMORY_MS + 1));
+    rxdiv_stats_t s;
+    rxdiv_get_stats(&s);
+    TEST_ASSERT_EQUAL_UINT32(2, s.own[EXTRA]);
+}
+
+/* A peer frame that merely shares a prefix with ours is not ours. */
+static void test_own_frame_match_is_exact(void)
+{
+    const uint8_t pay[3] = { 0x10, 0x22, 0x33 };
+    rxdiv_note_tx(pay, 3, 1000);
+    const uint8_t other[5] = { 0x10, 0x22, 0x34, 0xAB, 0xCD };    /* last payload byte differs */
+    TEST_ASSERT_TRUE(rxdiv_admit(EXTRA, other, 5, MODE, 2000));
+    const uint8_t longer[6] = { 0x10, 0x22, 0x33, 0x44, 0xAB, 0xCD };
+    TEST_ASSERT_TRUE(rxdiv_admit(EXTRA, longer, 6, MODE, 2000));
+}
+
+static void test_delay_range(void)
+{
+    uint32_t lo = 1, hi = 1;
+    TEST_ASSERT_EQUAL_INT(0, rxdiv_branch_delay_range(EXTRA, &lo, &hi));
+    TEST_ASSERT_EQUAL_UINT32(0, lo);
+    calibrate(300, 100);
+    calibrate(340, 20000);
+    calibrate(280, 40000);
+    TEST_ASSERT_EQUAL_INT(3, rxdiv_branch_delay_range(EXTRA, &lo, &hi));
+    TEST_ASSERT_EQUAL_UINT32(280, lo);
+    TEST_ASSERT_EQUAL_UINT32(340, hi);
+    TEST_ASSERT_EQUAL_INT(0, rxdiv_branch_delay_range(MAIN, &lo, &hi));
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -161,5 +203,8 @@ int main(void)
     RUN_TEST(test_negative_delay_reports_zero);
     RUN_TEST(test_out_of_range_branch_is_delivered);
     RUN_TEST(test_history_forgets_the_oldest);
+    RUN_TEST(test_own_frame_from_extra_is_dropped);
+    RUN_TEST(test_own_frame_match_is_exact);
+    RUN_TEST(test_delay_range);
     return UNITY_END();
 }

@@ -52,27 +52,52 @@
 /* Older than this a frame can no longer match: past every tolerance. */
 #define RXDIV_FORGET_MS         10000
 
+/* Our own transmitted frames, remembered so an extra receiver's copy of one
+ * is never delivered as the peer's (it hears our transmitter at full
+ * strength).  Long enough for the longest frame (MFSK500's 26 s) and any
+ * delay; frames are remembered by their payload alone (no CRC, no mode). */
+#define RXDIV_TX_HISTORY        64
+#define RXDIV_TX_MEMORY_MS      60000
+
 /* Reset everything, and set the delay an extra branch is assumed to have
  * before any pair has been measured (ms; negative is taken as 0). */
 void rxdiv_reset(uint32_t default_delay_ms);
 
-/* A CRC-valid frame from `branch`, whose end the branch's decoder placed at
- * end_ms (a monotonic clock: now minus the decode's age).  Returns true when
- * it is the first copy and must be delivered, false when it is another
- * branch's copy of a frame already delivered.  Branches out of range are
- * delivered and not remembered. */
+/* A CRC-valid frame from `branch` (bytes as the decoder gives them, CRC
+ * last), whose end the branch's decoder placed at end_ms (a monotonic clock:
+ * now minus the decode's age).  Returns true when it is the first copy and
+ * must be delivered, false when it is another branch's copy of a frame
+ * already delivered, or (extra branches) one of our own transmitted frames
+ * (rxdiv_note_tx).  Branches out of range are delivered and not
+ * remembered. */
 bool rxdiv_admit(int branch, const uint8_t *bytes, size_t len, int mode, uint64_t end_ms);
+/* The same, and *own (when not NULL) says whether a refusal was one of our
+ * own frames rather than a duplicate. */
+bool rxdiv_admit_ex(int branch, const uint8_t *bytes, size_t len, int mode, uint64_t end_ms,
+                    bool *own);
 
 /* The delay of `branch` behind the main radio, in ms: measured if any pair
  * has been, else the default.  0 for branch 0. */
 uint32_t rxdiv_branch_delay_ms(int branch);
 /* Whether that delay is a measurement. */
 bool rxdiv_branch_delay_measured(int branch);
+/* The spread of the measurements: the lowest and highest of the latest
+ * RXDIV_DELAY_SAMPLES (negative taken as 0), and how many there are.  0
+ * (and *lo = *hi = 0) when none: the caller decides whether a frame's age
+ * is known well enough to time an answer from (modem.c). */
+int rxdiv_branch_delay_range(int branch, uint32_t *lo, uint32_t *hi);
+
+/* A frame we transmitted: its payload, the bytes before the CRC, at now_ms.
+ * rxdiv_admit() then refuses an extra branch's frame with the same payload
+ * (bytes less its last two, the CRC) for RXDIV_TX_MEMORY_MS, whatever the
+ * delay: our own transmission heard back is never the peer's. */
+void rxdiv_note_tx(const uint8_t *payload, size_t len, uint64_t now_ms);
 
 /* Counters, for the log and the tests. */
 typedef struct {
     uint32_t delivered[RXDIV_MAX_BRANCHES];  /* first copies, per branch       */
     uint32_t dropped[RXDIV_MAX_BRANCHES];    /* duplicates, per branch         */
+    uint32_t own[RXDIV_MAX_BRANCHES];        /* our own frames heard back      */
 } rxdiv_stats_t;
 void rxdiv_get_stats(rxdiv_stats_t *out);
 

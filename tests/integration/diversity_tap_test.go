@@ -309,6 +309,8 @@ func reportDiversity(t *testing.T, logPath string, fail func(string, ...interfac
 		fail("B's extra receiver never got audio")
 	}
 	only := strings.Count(log, "frame from the extra receiver")
+	own := strings.Count(log, "our own frame, heard back")
+	t.Logf("DIVERSITY: %d of B's own frames heard back and dropped", own)
 	measured := strings.Contains(log, "behind the main radio")
 	t.Logf("DIVERSITY: %d frames only the extra receiver decoded; delay measured: %v", only, measured)
 	for _, l := range strings.Split(log, "\n") {
