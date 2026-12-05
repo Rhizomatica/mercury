@@ -17,8 +17,19 @@ The beacon is **off by default**.
 - A list of gateways heard on one calling frequency per band needs two more
   things, neither of them here: the operators have to agree on the calling
   frequencies, and the gateway program has to visit them.
-- With an interval of 10 minutes or less (`interval_s = 540`, since the
-  timing varies by 10 %), the beacon also works as an automatic station ID.
+
+## Before you enable it: local rules
+
+An automatic beacon may be regulated where you operate. Check your local rules
+before you turn it on:
+
+- **Band segments:** some administrations allow automatically controlled
+  beacons only in certain band segments. In the US, for example, §97.203
+  limits automatically controlled beacon stations to a few segments. A frame
+  that says "this gateway is here" every 15 minutes may count as one.
+- **Station ID:** the beacon carries the callsign as base-40 data. Whether that
+  meets your station-identification rules is for you to decide. Mercury does
+  not claim it does.
 
 ## Settings
 
@@ -46,16 +57,22 @@ that channel.
 
 ## When it goes out
 
-- **Only while listening:** after `LISTEN ON`, with no session, no carousel and
-  no other station message waiting.
+- **Only while listening:** after `LISTEN ON`, with no session, no carousel,
+  no other station message waiting and nothing heard on the channel.
 - **Retry when busy:** a beacon that falls due while Mercury is busy is tried
   again 30 to 90 s later. It isn't queued behind the session.
 - **Timing:** the first beacon goes out 30 to 150 s after start. Each later one
   follows interval_s ± 10 % after the one before. Gateways started at the same
   time (after a power cut, say) drift apart instead of colliding every time.
-- **Clear channel:** once queued, the beacon is sent like any station message
-  (`docs/TNC.md`, `BEACONMODE`), when no decoder is on a frame. If the channel
-  stays busy for about 10 s, it is sent anyway.
+- **Clear channel only:** a beacon is not queued while the channel is heard. It
+  is tried again 30 to 90 s later instead. Once queued, it goes when no decoder
+  is on a frame. A host's station message goes anyway after about 10 s of a
+  busy channel, but the gateway beacon doesn't: it is dropped and waits for its
+  next turn. A decoder stuck in false sync then costs a beacon, not someone's
+  QSO.
+- **What "heard" means:** with `[channel] busy_detect` off (the default), it
+  means Mercury frames only. The beacon can then key over voice or other
+  modes. Turn the busy detector on to have it wait for any signal.
 - **Airtime:** one DATAC16 frame, about 3.1 s. Every running Mercury decodes
   DATAC16, whatever its listen mode.
 

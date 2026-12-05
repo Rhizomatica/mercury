@@ -1088,6 +1088,16 @@ static int beacon_next_mode(void)
     return mode;
 }
 
+/* The next one is Mercury's own gateway beacon (layout 2), not a host's. */
+static bool beacon_next_is_gateway(void)
+{
+    pthread_mutex_lock(&beacon_lock);
+    bool gw = beacon_n > 0 &&
+              frame_header_extension(beacon_q[beacon_head].frame[0]) == GW_BEACON_LAYOUT;
+    pthread_mutex_unlock(&beacon_lock);
+    return gw;
+}
+
 static bool beacon_take(beacon_t *out)
 {
     pthread_mutex_lock(&beacon_lock);
@@ -1113,9 +1123,12 @@ static void gw_beacon_tick(const arq_runtime_snapshot_t *snap, bool arq_tx_queue
     if (!gw_beacon_enabled())
         return;
     uint64_t now = virtual_clock_enabled() ? time_now_ms() : monotonic_ms();
+    /* An unattended beacon never keys over a heard channel: a Mercury frame
+     * being decoded, or, with [channel] busy_detect on, any signal.  It is
+     * tried again 30-90 s later (gw_beacon_due). */
     bool idle = snap && snap->listening_for_calls && !arq_tx_queued &&
                 !arq_session_active() && !bcast_carousel_sending() &&
-                beacon_next_mode() < 0;
+                beacon_next_mode() < 0 && !arq_channel_heard();
     if (!gw_beacon_due(now, idle))
         return;
 
@@ -1123,7 +1136,17 @@ static void gw_beacon_tick(const arq_runtime_snapshot_t *snap, bool arq_tx_queue
     memset(&b, 0, sizeof(b));
     char call[CALLSIGN_MAX_SIZE];
     arq_conn_get_calls(call, NULL, NULL, sizeof(call));
-    snprintf(b.call, sizeof(b.call), "%s", call);
+    size_t call_len = strlen(call);
+    if (call_len == 0 || call_len >= sizeof(b.call))
+    {
+        if (!warned_call)
+            HLOGW("modem", "Gateway beacon not sent: callsign '%s' does not fit it "
+                           "(1 to %d characters, A-Z 0-9 - / .)",
+                  call, GW_BEACON_CALL_MAX);
+        warned_call = true;
+        return;
+    }
+    memcpy(b.call, call, call_len + 1);
 
     uint32_t frequency_hz = 0;
     gw_beacon_get_config(NULL, b.grid, &frequency_hz);
@@ -1141,8 +1164,7 @@ static void gw_beacon_tick(const arq_runtime_snapshot_t *snap, bool arq_tx_queue
     b.bw_hz = arq_get_bw();
 
     uint8_t frame[GW_BEACON_LEN];
-    if (call[0] == '\0' || strlen(call) >= sizeof(b.call) ||
-        gw_beacon_build(frame, &b) < 0)
+    if (gw_beacon_build(frame, &b) < 0)
     {
         if (!warned_call)
             HLOGW("modem", "Gateway beacon not sent: callsign '%s' does not fit it "
@@ -3266,7 +3288,15 @@ void *tx_thread(void *g_modem)
             {
                 beacon_t b;
                 beacon_wait_since = 0;
-                if (beacon_take(&b) && b.len == payload_bytes_per_modem_frame && b.len <= data_size)
+                /* A host's message goes after ~10 s of a busy channel; the
+                 * gateway beacon is unattended, so it is dropped instead and
+                 * waits for its next turn. */
+                if (heard && beacon_next_is_gateway())
+                {
+                    if (beacon_take(&b))
+                        HLOGI("modem-tx", "Gateway beacon dropped: the channel stayed busy");
+                }
+                else if (beacon_take(&b) && b.len == payload_bytes_per_modem_frame && b.len <= data_size)
                 {
                     memcpy(data, b.frame, b.len);
                     HLOGI("modem-tx", "Sending station message on %s%s",

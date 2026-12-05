@@ -407,7 +407,10 @@ max_messages = 500
 ; Gateway beacon (docs/GATEWAY-BEACON.md, discussion #553): while listening
 ; for calls, send a 3 s DATAC16 frame with the callsign, the dial frequency,
 ; the grid and the bandwidth, so that a station tuned here can see this
-; gateway and how well it is heard.  Never during a session.  Off by default.
+; gateway and how well it is heard.  Never during a session, never over a
+; heard channel (any signal only with [channel] busy_detect on).  Off by
+; default.  Automatic beacons may be restricted where you operate (in the US,
+; 97.203): check your local rules before enabling it.
 enable = false
 
 ; Seconds between beacons, 120..3600 (default: 900).  Each gap varies by
