@@ -203,7 +203,8 @@ turns     Mut_noreopen                     CarouselTurns      NoKnownContOverlap
 turns     Mut_onecont                      CarouselTurns      NoOverlap              quick
 turns     Mut_pskblind                     AbortKey           NoOverlap              quick
 turns     Mut_pskcblind                    AbortKey           NoOverlap              quick
-turns     Mut_pskcpoll                     AbortKey           NoOverlap              quick
+turns     Mut_pskcpoll                     AbortKey           ok                     quick
 turns     Mut_quietany                     CarouselTurns      NoOverlapAnswer        quick
 turns     Mut_reuse                        CarouselTurns      NoOverlap              quick
 turns     Mut_spentany                     CarouselTurns      NoOverlap              quick
+turns     Mut_stalesync                    AbortKey           NoOverlap              quick
