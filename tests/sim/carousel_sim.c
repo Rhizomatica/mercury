@@ -805,9 +805,16 @@ void carousel_sim_run(uint64_t seed, const char *chan, bool bidir, uint64_t limi
         const char *mt = getenv("CAR_MFSK_TX");
         bool mine = mt && (strchr(mt, 'A' + i) || strchr(mt, 'a' + i)), peers = mt && strchr(mt, 'B' - i);
         bool known = mt && strchr(mt, 'A' + i);   /* ...and the peer knows it */
-        car_init(&s->car, &io, peers ? 0 : car_start_level((float)hears), known ? 0 : car_start_level((float)heard));
-        car_seed_ctl_deaf(&s->car, peers ? CAR_DEAF_MFSK_TX : hears < ARQ_SNR_MIN_DATAC15_DB,
-                          mine ? CAR_DEAF_MFSK_TX : heard < ARQ_SNR_MIN_DATAC15_DB);
+        /* CAR_MFSK_CONNECT: both directions start on the floor (arq_fsm.c) */
+        bool mfsk_connect = getenv("CAR_MFSK_CONNECT") != NULL;
+        car_init(&s->car, &io, peers || mfsk_connect ? 0 : car_start_level((float)hears),
+                 known || mfsk_connect ? 0 : car_start_level((float)heard));
+        /* CAR_MFSK_CONNECT: the connect got through on MFSK only, whatever
+         * the SNR (a scanning callee away for the fast CALLs), so each end
+         * starts deaf to the other's control, as arq_fsm.c seeds it, and the
+         * readings make that deaf by evidence (CAR_DEAF_HARD). */
+        car_seed_ctl_deaf(&s->car, peers ? CAR_DEAF_MFSK_TX : mfsk_connect || hears < ARQ_SNR_MIN_DATAC15_DB,
+                          mine ? CAR_DEAF_MFSK_TX : mfsk_connect || heard < ARQ_SNR_MIN_DATAC15_DB);
         if (!getenv("CAR_NOHINT")) car_seed_snr(&s->car, (float)hears, (float)heard);   /* as arq_fsm.c's car_start */
         /* CAR_BW=500 or 2750: that bandwidth's ladder (car_set_bandwidth);
          * CAR_DEEP=1: a wider session connected on the 500 Hz MFSK, its floor */
