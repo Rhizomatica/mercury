@@ -290,7 +290,9 @@ test_cfg_utils: common/test_cfg_utils.c $(UNITY_SRC) \
                 ../common/cfg_utils.c ../radio_io/cm108_ptt.c \
                 ../common/hermes_log.c \
                 ../common/iniparser/iniparser.c ../common/iniparser/dictionary.c
-	$(CC) $(CFLAGS) -I../radio_io -I../audioio -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS)
+	$(CC) $(CFLAGS) -I../radio_io -I../audioio \
+	    -DCFG_UTILS_H_PATH='"$(abspath ../common/cfg_utils.h)"' \
+	    -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS)
 
 # A -L path that cannot be opened must say so, not fail silently.
 test_hermes_log: common/test_hermes_log.c $(UNITY_SRC) ../common/hermes_log.c

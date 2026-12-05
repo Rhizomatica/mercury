@@ -268,12 +268,12 @@ int mercury_engine_init(const mercury_config *cfg,
             if (cfg->removed_keys & (1u << k))
                 HLOGW("engine", "[arq] %s in the configuration file is no longer "
                                 "used and is ignored; delete it", cfg_removed_key_name(k));
-        /* What the file actually set, one line a key, now that there is
-         * somewhere for it to land.  Only a file that was there to read:
-         * a missing file already says so loudly on stderr, and runs on
-         * built-in defaults have nothing to dump. */
+        /* What the file set, one line a key, and where the daemon differs
+         * from it, now that there is somewhere for it to land.  Only a file
+         * that was there to read: a missing file already says so loudly on
+         * stderr, and runs on built-in defaults have nothing to dump. */
         if (config_path && access(config_path, R_OK) == 0)
-            cfg_log_settings(config_path);
+            cfg_log_settings(config_path, cfg);
     }
     else
     {

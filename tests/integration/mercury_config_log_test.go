@@ -14,8 +14,8 @@ import (
 // The daemon logs what its configuration file actually set, one line a
 // key, at startup: a tester's log answers "why is it on 2300" or "did my
 // [arq] key take" without the station.  This runs one with an ini that
-// sets two live keys and one key this version no longer reads, and reads
-// them back from the file log (-L).
+// sets three live keys, one of them replaced by -p, and one key this
+// version no longer reads, and reads them back from the file log (-L).
 func TestMercuryConfigLogSettings(t *testing.T) {
 	repoRoot := mustRepoRoot(t)
 	bin := locateOrBuildMercury(t, repoRoot)
@@ -28,7 +28,7 @@ func TestMercuryConfigLogSettings(t *testing.T) {
 
 	dir := t.TempDir()
 	ini := filepath.Join(dir, "mercury.ini")
-	iniBody := "[main]\ncallsign = TESTCFG\nlog_utc = true\n" +
+	iniBody := "[main]\ncallsign = TESTCFG\nlog_utc = true\narq_tcp_base_port = 2300\n" +
 		"[arq]\nkeepalive_interval_s = 30\n" + // removed: ignored, and named so
 		"[audio]\nrx_early_stp = true\n" // a typo: unknown, and named so, not left looking live
 	if err := os.WriteFile(ini, []byte(iniBody), 0o644); err != nil {
@@ -60,9 +60,11 @@ func TestMercuryConfigLogSettings(t *testing.T) {
 	want := []string{
 		"main:callsign = TESTCFG",
 		"main:log_utc = true",
+		// The file says 2300; -p is what the daemon listens on, and says so.
+		"main:arq_tcp_base_port = 2300 (overridden: " + strconv.Itoa(basePort) + ")",
 		"arq:keepalive_interval_s = 30 (removed: ignored)",
 		"audio:rx_early_stp = true (unknown: not read)",
-		"2 settings, 1 unknown key not read",
+		"3 settings, 3 not at default, 1 unknown key not read",
 	}
 	deadline := time.Now().Add(30 * time.Second)
 	var body string
@@ -70,7 +72,7 @@ poll:
 	for time.Now().Before(deadline) {
 		if b, err := os.ReadFile(logPath); err == nil {
 			body = string(b)
-			if strings.Contains(body, "2 settings") {
+			if strings.Contains(body, "3 settings") {
 				break poll
 			}
 		}
@@ -82,7 +84,7 @@ poll:
 	}
 	cancel()
 	<-proc.done
-	if !strings.Contains(body, "2 settings") {
+	if !strings.Contains(body, "3 settings") {
 		printLogs(t, stdout.Name(), stderr.Name())
 		t.Fatalf("config dump never appeared in %s (ini %s)", logPath, ini)
 	}
