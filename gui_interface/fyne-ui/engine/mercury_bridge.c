@@ -103,7 +103,12 @@ static bool config_template_create(int argc, char **argv, const char *cfg_path)
         const char *xdg = getenv("XDG_CONFIG_HOME"), *home = getenv("HOME");
         char dir[900];
         if (xdg && xdg[0])
+        {
+            /* Set but not there yet: the engine's search looks under it
+             * all the same (cli_find_config), so make it. */
             snprintf(dir, sizeof(dir), "%s", xdg);
+            (void)mkdir(dir, 0755);
+        }
         else if (home && home[0])
         {
             snprintf(dir, sizeof(dir), "%s/.config", home);

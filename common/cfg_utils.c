@@ -23,6 +23,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <fcntl.h>
 #include <unistd.h>
 
 #include "cfg_utils.h"
@@ -759,9 +760,17 @@ bool cfg_write_template(const char *ini_path)
         return false;
     }
 
+    /* O_EXCL, not the access() above, is what keeps "never replaces a file":
+     * two UIs starting at once, or a file made since, and the later one
+     * fails here instead of truncating (and, on error, removing) it. */
     FILE *in = fopen(tmp, "r");
-    FILE *out = in ? fopen(ini_path, "w") : NULL;
+    int fd = in ? open(ini_path, O_WRONLY | O_CREAT | O_EXCL, 0644) : -1;
+    FILE *out = fd >= 0 ? fdopen(fd, "w") : NULL;
     if (!out) {
+        if (fd >= 0) {
+            close(fd);
+            remove(ini_path);
+        }
         if (in) fclose(in);
         remove(tmp);
         return false;
