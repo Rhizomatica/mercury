@@ -31,14 +31,6 @@ static void al_free(void *p) { free(p); }
 
 static size_t up(size_t n) { return (n + ALIGN - 1) & ~(size_t)(ALIGN - 1); }
 
-void ldpc_simd_stall_params(int *min_iters, int *stall_iters, float *frac) {
-  /* STALL_MIN_ITERS, STALL_ITERS and STALL_FRAC of mpdecode_core.c; keep in
-   * step with it (test_ldpc_flat compares the kernels with it on). */
-  *min_iters = 15;
-  *stall_iters = 10;
-  *frac = 0.70f;
-}
-
 struct ldpc_cw *ldpc_cw_create(const struct ldpc_graph *g, const int *vperm, int P) {
   struct ldpc_cw *c = calloc(1, sizeof(*c));
   int *pos = malloc(sizeof(int) * (size_t)(g->N > 0 ? g->N : 1));
