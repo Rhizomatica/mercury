@@ -24,6 +24,7 @@
 #include "arq_protocol.h"
 #include "modem.h"
 #include "modem_freedv.h"
+#include "gw_beacon.h"
 #include "broadcast.h"
 #include "defines_modem.h"
 #include "audioio/audioio.h"
@@ -208,6 +209,8 @@ int mercury_engine_init(const mercury_config *cfg,
                        (uint32_t)cfg->busy_hang_ms);
     modem_set_busy_detect_enabled(cfg->busy_detect);
     modem_set_busy_reseed_on_hop(cfg->busy_reseed_on_hop);
+    gw_beacon_configure(cfg->beacon_enabled, cfg->beacon_interval_s,
+                        cfg->beacon_grid, cfg->beacon_frequency_hz);
 
     /* ---- pick audio subsystem ---- */
     g_audio_system = audio_system;
@@ -430,6 +433,19 @@ int mercury_engine_init(const mercury_config *cfg,
     }
 
     g_initialized = true;
+    if (cfg->beacon_grid[0] && !gw_beacon_grid_valid(cfg->beacon_grid))
+        HLOGW("engine", "[beacon] grid '%s' is not a Maidenhead locator: "
+                        "beacons go without one", cfg->beacon_grid);
+    if (cfg->beacon_enabled)
+    {
+        int iv; char grid[5]; uint32_t hz;
+        gw_beacon_get_config(&iv, grid, &hz);
+        char freq[40];
+        if (hz) snprintf(freq, sizeof(freq), "%u Hz", (unsigned)hz);
+        else    snprintf(freq, sizeof(freq), "read from the radio");
+        HLOGI("engine", "Gateway beacon on: every %d s +/- 10 %% while listening, "
+                        "grid %s, frequency %s", iv, grid[0] ? grid : "none", freq);
+    }
     HLOGI("engine", "Mercury engine initialised");
     return 0;
 }
