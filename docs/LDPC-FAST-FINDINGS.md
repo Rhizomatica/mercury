@@ -185,8 +185,8 @@ the fast decoder, one value of the phi table changed in its last bit, and
 one multiply by 1.000001 in the plain C loop.
 
 Both pass on x86-64 (all four paths: plain C, SSE2, AVX2, AVX-512) and
-under ASan/UBSan and TSan (`test_ldpc_flat` takes about 200 s and 110 s
-there). The integration suite passes with `MERCURY_RX_LDPC_FAST=1` in its
+under ASan/UBSan and TSan (`test_ldpc_flat` took 63 s, about 200 s and
+about 110 s before the repetitions were cut, below). The integration suite passes with `MERCURY_RX_LDPC_FAST=1` in its
 environment as it does without.
 
 With the second stop in (2026-12-04) these were run again: `make -C tests
@@ -194,6 +194,17 @@ test` (66 suites, 966 tests, 0 failures), both tests on x86-64 with the four
 paths, under ASan/UBSan and under TSan, and `test_ldpc_flat` with the NEON
 kernel under `qemu-aarch64` (user mode). The integration suite was not run
 again.
+
+After the review (2026-12-05): the same suite (`make -C tests test`, 0
+failures); `test_ldpc_flat` now takes 39 s on x86-64 (63 s before: 8 (3)
+random codewords per code and class instead of 20 (4), 6 (2) decodes per cliff
+point instead of 10 (3), a bisection of 6 steps of 4 (2) decodes instead of 7
+of 6 (3), for n <= 8000 (> 8000); every code, kernel and early-stop setting is
+still compared) and 117 s under ASan/UBSan with the library built with it
+(about 200 s before); with the NEON kernel under `qemu-aarch64` it passes (all
+five tests, 3 m 28 s); built with `gcc -m32` (x87) it passes with the slack of
+the caveat below, 52 s. `test_ldpc_flat` also checks, for every code and
+kernel, that an instance holds one decoder's tables (Memory above).
 
 ## Caveats
 
