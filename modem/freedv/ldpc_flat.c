@@ -19,44 +19,13 @@
 
 #include "debug_alloc.h"
 #include "ldpc_simd.h"
+#include "mpdecode_internal.h"
 #include "phi0.h"
 
-/* The node structures of mpdecode_core.c, which keeps them private; they
- * must match it field for field, because ldpc_flat_new() hands them to the
- * stock init_c_v_nodes(). */
-struct c_sub_node {
-  uint16_t index;
-  uint16_t socket;
-  float message;
-};
-struct c_node {
-  int degree;
-  struct c_sub_node *subs;
-};
-struct v_sub_node {
-  uint16_t index;
-  uint16_t socket;
-  float message;
-  uint8_t sign;
-};
-struct v_node {
-  int degree;
-  float initial_value;
-  struct v_sub_node *subs;
-};
-
-void init_c_v_nodes(struct c_node *c_nodes, int shift, int NumberParityBits,
-                    int max_row_weight, uint16_t *H_rows, int H1,
-                    int CodeLength, struct v_node *v_nodes, int NumberRowsHcols,
-                    uint16_t *H_cols, int max_col_weight, int dec_type,
-                    float *input);
-
-/* The early-stop rule of SumProductStall(); keep in step with it (the
- * identity tests in tests/modem/test_ldpc_flat.c compare the two with it on).
- * It applies only where ldpc->early_stop_code is set: DATAC1's code. */
-#define STALL_MIN_ITERS 15
-#define STALL_ITERS 10
-#define STALL_FRAC 0.70f
+/* The early-stop rule of SumProductStall() applies only where
+ * ldpc->early_stop_code is set: DATAC1's code.  Its constants are
+ * mpdecode_internal.h's (the identity tests in tests/modem/test_ldpc_flat.c
+ * compare the two decoders with it on). */
 
 struct ldpc_flat {
   struct ldpc_cw *cw; /* the codeword test on the decisions (ldpc_simd.h) */

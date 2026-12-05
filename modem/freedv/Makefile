@@ -131,7 +131,7 @@ filter.o: filter.c filter.h
 ldpc_codes.o: ldpc_codes.c ldpc_codes.h
 	$(CC) $(CFLAGS) -c ldpc_codes.c
 
-mpdecode_core.o: mpdecode_core.c mpdecode_core.h
+mpdecode_core.o: mpdecode_core.c mpdecode_core.h mpdecode_internal.h
 	$(CC) $(CFLAGS) -c mpdecode_core.c
 
 interldpc.o: interldpc.c interldpc.h
@@ -252,7 +252,7 @@ phi0.o: phi0.c phi0.h
 # Apple's (universal builds); the other files compile to an empty kernel set
 # and ldpc_flat.c picks at run time among what exists.  NEON is built for
 # aarch64 only; 32-bit ARM runs the plain C loop (ldpc_simd_neon.c says why).
-LDPC_SIMD_DEPS = ldpc_simd.h ldpc_simd_kernel.h phi0.h
+LDPC_SIMD_DEPS = ldpc_simd.h ldpc_simd_kernel.h mpdecode_internal.h phi0.h
 LDPC_SIMD_X86 := $(and $(filter x86_64% i386% i486% i586% i686%,$(TARGET_MACHINE)),$(if $(findstring apple,$(TARGET_MACHINE)),,1))
 ifneq ($(LDPC_SIMD_X86),)
 LDPC_SSE2_FLAGS = -msse2
@@ -260,7 +260,7 @@ LDPC_AVX2_FLAGS = -mavx2
 LDPC_AVX512_FLAGS = -mavx512f
 endif
 
-ldpc_flat.o: ldpc_flat.c ldpc_flat.h ldpc_simd.h phi0.h
+ldpc_flat.o: ldpc_flat.c ldpc_flat.h ldpc_simd.h mpdecode_internal.h phi0.h
 	$(CC) $(CFLAGS) -c ldpc_flat.c
 ldpc_phi0_lut.o: ldpc_phi0_lut.c ldpc_simd.h
 	$(CC) $(CFLAGS) -c ldpc_phi0_lut.c
