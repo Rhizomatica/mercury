@@ -214,8 +214,10 @@ again.
   converged an iteration apart; every other difference was on pure noise, a
   frame that fails either way. With the codeword stop in, measured again:
   of 4088 converged comparisons 9 differed in the iteration count, by one
-  (3) or two (6), none in bits or parity count. Under x87 the tests ask
-  exactly that (`tests/modem/fp_exact.h`); they stay bit-exact everywhere
+  (3) or two (6), none in bits or parity count. With the draws of the
+  test as it is now (fewer decodes per code) one decode converging late (94 of 100 iterations) was five
+  apart, bits and parity count equal; `test_ldpc_flat` allows five under x87.
+  Under x87 the tests ask exactly that (`tests/modem/fp_exact.h`); they stay bit-exact everywhere
   else.
 - AVX2 is taken before AVX-512, which stays available by name. AVX-512 was
   faster (by 11 % on DATAC17, 15 % on DATAC1) on the one machine it was timed
