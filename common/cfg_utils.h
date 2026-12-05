@@ -241,9 +241,9 @@ bool cfg_read(mercury_config *cfg, const char *ini_path);
 /* Log, one line a key, everything the file at |ini_path| actually sets --
  * the startup dump a tester's log can be diagnosed from ("why is it on
  * 2300", "did my [crypto] section take").  Keys absent from the file keep
- * their defaults and stay silent; a key this version no longer reads is
- * named so, not left looking live.  Call it once the logger is up
- * (mercury_engine_init does); it re-reads the file rather than trusting
+ * their defaults and stay silent; a key this version no longer reads, and one
+ * it never read (a typo), is named so at WARN, not left looking live.  Call
+ * it once the logger is up (mercury_engine_init does); it re-reads the file rather than trusting
  * cfg_read's pass, so what it prints is the file, not a summary of us. */
 void cfg_log_settings(const char *ini_path);
 

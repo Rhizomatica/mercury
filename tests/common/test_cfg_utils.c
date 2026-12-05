@@ -223,7 +223,8 @@ void test_config_dump_reports_what_the_file_sets(void)
     FILE *f = fopen(INI, "w");
     TEST_ASSERT_NOT_NULL(f);
     fputs("[main]\ncallsign = TESTCFG\nlog_utc = true\n"
-          "[arq]\nkeepalive_interval_s = 30\n", f);
+          "[arq]\nkeepalive_interval_s = 30\n"
+          "[audio]\nrx_early_stp = true\n", f);   /* a typo of rx_early_stop */
     fclose(f);
 
     /* The logger the engine owns: the dump lands in its file sink. */
@@ -245,7 +246,11 @@ void test_config_dump_reports_what_the_file_sets(void)
     TEST_ASSERT_NOT_NULL(strstr(buf, "main:callsign = TESTCFG"));
     TEST_ASSERT_NOT_NULL(strstr(buf, "main:log_utc = true"));
     TEST_ASSERT_NOT_NULL(strstr(buf, "arq:keepalive_interval_s = 30 (removed: ignored)"));
-    TEST_ASSERT_NOT_NULL(strstr(buf, "2 settings"));
+    /* A key this version never read is named unknown, not left looking as
+     * live as the two that took; the count excludes it and says so. */
+    TEST_ASSERT_NOT_NULL(strstr(buf, "audio:rx_early_stp = true (unknown: not read)"));
+    TEST_ASSERT_NULL(strstr(buf, "main:callsign = TESTCFG (unknown"));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "2 settings, 1 unknown key not read"));
     TEST_ASSERT_NULL(strstr(buf, "3 settings"));
     /* And a file that is not there: the dump adds one warn line and no
      * settings -- the missing-file case is already loudly reported by the
@@ -264,6 +269,71 @@ void test_config_dump_reports_what_the_file_sets(void)
     unlink(DUMPLOG);
     TEST_ASSERT_NOT_NULL(strstr(buf, "cannot re-read test_cfg_dump-missing.ini"));
     TEST_ASSERT_NULL(strstr(buf, "callsign"));
+}
+
+/* Dump the file at |ini| through cfg_log_settings and return its log in
+ * |buf| (the dump's own file sink, as above). */
+static void dump_to_buf(const char *ini, char *buf, size_t cap)
+{
+    static const char *DUMPLOG = "test_cfg_known.log";
+    unlink(DUMPLOG);
+    TEST_ASSERT_EQUAL(0, hermes_log_init(1024));
+    TEST_ASSERT_EQUAL(0, hermes_log_set_file(DUMPLOG, HERMES_LOG_LEVEL_INFO, false));
+    cfg_log_settings(ini);
+    hermes_log_shutdown();
+    FILE *f = fopen(DUMPLOG, "r");
+    TEST_ASSERT_NOT_NULL(f);
+    size_t got = fread(buf, 1, cap - 1, f);
+    buf[got] = '\0';
+    fclose(f);
+    unlink(DUMPLOG);
+}
+
+/* The dump's list of keys this version reads is the header's: every
+ * CFG_KEY_* in cfg_utils.h, written to a file, comes back with no
+ * "unknown".  A key added to the header and not to the list would log as a
+ * typo in every tester's log -- this fails first. */
+void test_config_known_keys_cover_the_header(void)
+{
+    static const char *INI = "test_cfg_known.ini";
+    FILE *h = fopen("../common/cfg_utils.h", "r");
+    TEST_ASSERT_NOT_NULL_MESSAGE(h, "run from tests/: ../common/cfg_utils.h");
+    FILE *f = fopen(INI, "w");
+    TEST_ASSERT_NOT_NULL(f);
+    char line[512], sec[64], key[64];
+    int nkeys = 0;
+    /* One section header per key keeps this independent of ordering. */
+    while (fgets(line, sizeof line, h))
+    {
+        const char *q = strstr(line, "#define CFG_KEY_");
+        if (!q) continue;
+        q = strchr(q, '"');
+        if (!q || sscanf(q, "\"%63[a-z0-9_]:%63[a-z0-9_]\"", sec, key) != 2) continue;
+        fprintf(f, "[%s]\n%s = 1\n", sec, key);
+        nkeys++;
+    }
+    fclose(h);
+    fclose(f);
+    TEST_ASSERT_GREATER_THAN_INT_MESSAGE(60, nkeys, "header scan found too few keys");
+
+    static char buf[65536];
+    dump_to_buf(INI, buf, sizeof buf);
+    unlink(INI);
+    TEST_ASSERT_NULL_MESSAGE(strstr(buf, "(unknown: not read)"),
+                             "a CFG_KEY_* is missing from cfg_known_keys");
+    TEST_ASSERT_NULL(strstr(buf, "unknown key"));
+}
+
+/* And what cfg_write puts in a file is all known: a station that saves its
+ * settings from the UI must not get a warning for every line. */
+void test_config_written_file_has_no_unknown_keys(void)
+{
+    mercury_config c;
+    cfg_set_defaults(&c);
+    TEST_ASSERT_TRUE(cfg_write(&c, TMP));
+    static char buf[65536];
+    dump_to_buf(TMP, buf, sizeof buf);
+    TEST_ASSERT_NULL_MESSAGE(strstr(buf, "(unknown: not read)"), buf);
 }
 
 /* "serial_rts" shipped as a method name before DTR and inversion existed and
@@ -741,6 +811,8 @@ int main(void)
     RUN_TEST(test_ptt_defaults_are_rts_noninverted_gpio3);
     RUN_TEST(test_invalid_line_and_invert_are_rejected);
     RUN_TEST(test_config_dump_reports_what_the_file_sets);
+    RUN_TEST(test_config_known_keys_cover_the_header);
+    RUN_TEST(test_config_written_file_has_no_unknown_keys);
     RUN_TEST(test_gpio_ptt_config_roundtrips);
     RUN_TEST(test_cm108_report_encoding);
     RUN_TEST(test_cm108_linux_device_path_validation);

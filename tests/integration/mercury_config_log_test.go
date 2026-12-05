@@ -29,7 +29,8 @@ func TestMercuryConfigLogSettings(t *testing.T) {
 	dir := t.TempDir()
 	ini := filepath.Join(dir, "mercury.ini")
 	iniBody := "[main]\ncallsign = TESTCFG\nlog_utc = true\n" +
-		"[arq]\nkeepalive_interval_s = 30\n" // removed: ignored, and named so
+		"[arq]\nkeepalive_interval_s = 30\n" + // removed: ignored, and named so
+		"[audio]\nrx_early_stp = true\n" // a typo: unknown, and named so, not left looking live
 	if err := os.WriteFile(ini, []byte(iniBody), 0o644); err != nil {
 		t.Fatalf("write ini: %v", err)
 	}
@@ -60,7 +61,8 @@ func TestMercuryConfigLogSettings(t *testing.T) {
 		"main:callsign = TESTCFG",
 		"main:log_utc = true",
 		"arq:keepalive_interval_s = 30 (removed: ignored)",
-		"2 settings",
+		"audio:rx_early_stp = true (unknown: not read)",
+		"2 settings, 1 unknown key not read",
 	}
 	deadline := time.Now().Add(30 * time.Second)
 	var body string

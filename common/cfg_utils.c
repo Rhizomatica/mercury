@@ -742,12 +742,92 @@ bool cfg_write(const mercury_config *cfg, const char *ini_path)
     return true;
 }
 
+/* Every key cfg_read looks up -- the CFG_KEY_* of cfg_utils.h, and nothing
+ * else is read from the file.  The startup dump names a key outside this
+ * list as unknown, so a typo ([audio] rx_early_stp) or a key from another
+ * version is not left looking as live as the ones that took.  A new
+ * CFG_KEY_* is added here too; test_config_known_keys_cover_the_header
+ * fails until it is. */
+static const char *const cfg_known_keys[] = {
+    CFG_KEY_UI_ENABLED,
+    CFG_KEY_UI_PORT,
+    CFG_KEY_UI_PROTOCOL,
+    CFG_KEY_UI_TLS_CERT,
+    CFG_KEY_UI_TLS_KEY,
+    CFG_KEY_WATERFALL_ENABLED,
+    CFG_KEY_RADIO_MODEL,
+    CFG_KEY_RADIO_DEVICE,
+    CFG_KEY_INPUT_DEVICE,
+    CFG_KEY_OUTPUT_DEVICE,
+    CFG_KEY_INPUT_DEVICE_NAME,
+    CFG_KEY_OUTPUT_DEVICE_NAME,
+    CFG_KEY_CAPTURE_CHANNEL,
+    CFG_KEY_SOUND_SYSTEM,
+    CFG_KEY_ARQ_TCP_BASE_PORT,
+    CFG_KEY_BROADCAST_TCP_PORT,
+    CFG_KEY_CALLSIGN,
+    CFG_KEY_VERBOSE,
+    CFG_KEY_TRACE,
+    CFG_KEY_LOG_UTC,
+    CFG_KEY_LOG_MAX_MB,
+    CFG_KEY_FREEDV_VERBOSITY,
+    CFG_KEY_HAMLIB_LOG_LEVEL,
+    CFG_KEY_RADIO_SERIAL_SPEED,
+    CFG_KEY_PTT_METHOD,
+    CFG_KEY_PTT_DEVICE,
+    CFG_KEY_PTT_LINE,
+    CFG_KEY_PTT_INVERT,
+    CFG_KEY_PTT_CM108_GPIO,
+    CFG_KEY_PTT_GPIO_CHIP,
+    CFG_KEY_PTT_GPIO_LINE,
+    CFG_KEY_PTT_GPIO_INVERT,
+    CFG_KEY_PTT_HAMLIB_MODEL,
+    CFG_KEY_PTT_HAMLIB_SPEED,
+    CFG_KEY_PTT_HAMLIB_CONF,
+    CFG_KEY_PTT_HAMLIB_LOG,
+    CFG_KEY_DISCONNECT_DRAIN_TIMEOUT_S,
+    CFG_KEY_TX_GAIN_DB,
+    CFG_KEY_TX_DELAY_MS,
+    CFG_KEY_PULSE_KEEPALIVE,
+    CFG_KEY_RX_NOTCH,
+    CFG_KEY_RX_EARLY_STOP,
+    CFG_KEY_TNC_KEEPALIVE_S,
+    CFG_KEY_TNC_BUFFER_REPORT_MS,
+    CFG_KEY_TNC_ABSORB_IDLE_DISCONNECT_S,
+    CFG_KEY_ARQ_RETRY_STAGGER_MS,
+    CFG_KEY_ARQ_SILENCE_FALLBACK_S,
+    CFG_KEY_ARQ_CALL_MAX_S,
+    CFG_KEY_ARQ_CALL_MFSK500,
+    CFG_KEY_ARQ_MFSK_TX_ONLY,
+    CFG_KEY_ARQ_MAX_KEYDOWN_S,
+    CFG_KEY_BUSY_DETECT,
+    CFG_KEY_BUSY_THRESHOLD_DB,
+    CFG_KEY_BUSY_HYSTERESIS_DB,
+    CFG_KEY_BUSY_ON_DEBOUNCE_MS,
+    CFG_KEY_BUSY_HANG_MS,
+    CFG_KEY_BUSY_RESEED_ON_HOP,
+    CFG_KEY_STORE_ENABLED,
+    CFG_KEY_STORE_PATH,
+    CFG_KEY_STORE_MAX_MESSAGES,
+    CFG_KEY_HL2_FREQUENCY_HZ,
+    CFG_KEY_HL2_RX_GAIN_DB,
+    CFG_KEY_HL2_TX_DRIVE,
+    CFG_KEY_HL2_PA,
+    CFG_KEY_CRYPTO_MODE,
+    CFG_KEY_CRYPTO_KEY_FILE,
+    CFG_KEY_CRYPTO_PEERS_DIR,
+    CFG_KEY_CRYPTO_BROADCAST_KEY_FILE,
+};
+#define CFG_KNOWN_KEYS ((int)(sizeof(cfg_known_keys) / sizeof(cfg_known_keys[0])))
+
 /* The startup dump: one line a key, everything the file sets.  Testers'
  * logs are often all we get, and "why is it on 2300" or "did my [crypto]
  * section take" answers itself when the log says what was read.  The
  * values are the file's own text, not our parse of it, so a typo or a
  * wrong-looking number is visible as written.  A key this version no
- * longer reads is named and marked ignored, not left looking live. */
+ * longer reads is named and marked ignored, and one this version never
+ * read (a typo, another version's) is named and marked unknown -- not left
+ * looking live. */
 void cfg_log_settings(const char *ini_path)
 {
     if (!ini_path || !ini_path[0])
@@ -757,7 +837,7 @@ void cfg_log_settings(const char *ini_path)
         HLOGW("config", "settings: cannot re-read %s", ini_path);
         return;
     }
-    int n = 0;
+    int n = 0, unknown = 0;
     int nsec = iniparser_getnsec(ini);
     for (int s = 0; s < nsec; s++) {
         const char *sec = iniparser_getsecname(ini, s);
@@ -772,12 +852,17 @@ void cfg_log_settings(const char *ini_path)
         for (int k = 0; k < nk; k++) {
             const char *full = keys[k];
             const char *v = iniparser_getstring(ini, full, "");
-            bool removed = false;
+            bool removed = false, known = false;
             for (int r = 0; r < CFG_REMOVED_KEYS; r++)
                 if (!strcmp(cfg_removed_keys[r], full)) { removed = true; break; }
+            for (int r = 0; !removed && r < CFG_KNOWN_KEYS; r++)
+                if (!strcmp(cfg_known_keys[r], full)) { known = true; break; }
             if (removed)
                 HLOGW("config", "%s = %s (removed: ignored)", full, v && v[0] ? v : "");
-            else {
+            else if (!known) {
+                HLOGW("config", "%s = %s (unknown: not read)", full, v && v[0] ? v : "");
+                unknown++;
+            } else {
                 HLOGI("config", "%s = %s", full, v && v[0] ? v : "");
                 n++;
             }
@@ -785,5 +870,9 @@ void cfg_log_settings(const char *ini_path)
         free(keys);
     }
     iniparser_freedict(ini);
-    HLOGI("config", "%s: %d setting%s", ini_path, n, n == 1 ? "" : "s");
+    if (unknown)
+        HLOGI("config", "%s: %d setting%s, %d unknown key%s not read", ini_path, n,
+              n == 1 ? "" : "s", unknown, unknown == 1 ? "" : "s");
+    else
+        HLOGI("config", "%s: %d setting%s", ini_path, n, n == 1 ? "" : "s");
 }
