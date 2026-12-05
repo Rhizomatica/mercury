@@ -49,10 +49,14 @@ void test_defaults_match_constants(void)
     TEST_ASSERT_EQUAL_INT(300,  c.busy_on_debounce_ms);
     TEST_ASSERT_EQUAL_INT(1500, c.busy_hang_ms);
     TEST_ASSERT_FALSE(c.busy_reseed_on_hop);   /* opt-in: a trade-off */
+    TEST_ASSERT_FALSE(c.pulse_keepalive);      /* opt-in: costs idle CPU */
+    TEST_ASSERT_FALSE(c.rx_notch);             /* opt-in: changes the audio */
+    TEST_ASSERT_FALSE(c.rx_early_stop);        /* opt-in: can lose a frame */
     TEST_ASSERT_FALSE(c.verbose);
     TEST_ASSERT_FALSE(c.trace);
     TEST_ASSERT_FALSE(c.log_utc);   /* local time unless asked */
     TEST_ASSERT_EQUAL_INT(20, c.log_max_mb);
+    TEST_ASSERT_TRUE(c.call_mfsk500);   /* 1.9.25's CALLs unless asked */
 }
 
 /* Set non-default values, write, read back, assert preserved. */
@@ -72,6 +76,10 @@ void test_arq_tunables_roundtrip(void)
     w.busy_on_debounce_ms         = 500;
     w.busy_hang_ms                = 2000;
     w.busy_reseed_on_hop          = true;
+    w.pulse_keepalive             = true;   /* non-default: proves it round-trips */
+    w.rx_notch                    = true;   /* non-default: proves it round-trips */
+    w.rx_early_stop               = true;   /* non-default: proves it round-trips */
+    w.call_mfsk500                = false;  /* non-default: proves it round-trips */
     snprintf(w.input_device, sizeof(w.input_device), "{0.0.1.00000000}.{c64a8dfa}");
     snprintf(w.input_device_name, sizeof(w.input_device_name), "Microphone (3- USB Audio CODEC )");
     snprintf(w.output_device_name, sizeof(w.output_device_name), "Speakers \"A\" (3- USB Audio CODEC )");
@@ -92,6 +100,10 @@ void test_arq_tunables_roundtrip(void)
     TEST_ASSERT_EQUAL_INT(500,  r.busy_on_debounce_ms);
     TEST_ASSERT_EQUAL_INT(2000, r.busy_hang_ms);
     TEST_ASSERT_TRUE(r.busy_reseed_on_hop);
+    TEST_ASSERT_TRUE(r.pulse_keepalive);
+    TEST_ASSERT_TRUE(r.rx_notch);
+    TEST_ASSERT_TRUE(r.rx_early_stop);
+    TEST_ASSERT_FALSE(r.call_mfsk500);
     TEST_ASSERT_EQUAL_STRING("{0.0.1.00000000}.{c64a8dfa}", r.input_device);
     TEST_ASSERT_EQUAL_STRING("Microphone (3- USB Audio CODEC )", r.input_device_name);
     TEST_ASSERT_EQUAL_STRING("Speakers \"A\" (3- USB Audio CODEC )", r.output_device_name);
@@ -285,6 +297,46 @@ void test_invalid_line_and_invert_are_rejected(void)
     TEST_ASSERT_FALSE(cfg_ptt_invert_parse("sometimes", &ir, &id));
 }
 
+/* GPIO PTT (Raspberry Pi): the defaults, the method name, and the chip,
+ * line and polarity through the INI; a line that is not a number keeps the
+ * default. */
+void test_gpio_ptt_config_roundtrips(void)
+{
+    mercury_config w, r;
+    ptt_method_t m = PTT_METHOD_NONE;
+    TEST_ASSERT_TRUE(cfg_ptt_method_parse("gpio", &m));
+    TEST_ASSERT_EQUAL_INT(PTT_METHOD_GPIO, m);
+    TEST_ASSERT_EQUAL_STRING("gpio", cfg_ptt_method_name(PTT_METHOD_GPIO));
+
+    cfg_set_defaults(&w);
+    TEST_ASSERT_EQUAL_STRING("/dev/gpiochip0", w.ptt.gpio_chip);
+    TEST_ASSERT_EQUAL_UINT(17, w.ptt.gpio_line);
+    TEST_ASSERT_FALSE(w.ptt.gpio_invert);
+
+    w.ptt.method = PTT_METHOD_GPIO;
+    snprintf(w.ptt.gpio_chip, sizeof(w.ptt.gpio_chip), "/dev/gpiochip4");
+    w.ptt.gpio_line = 27;
+    w.ptt.gpio_invert = true;
+    TEST_ASSERT_TRUE(cfg_write(&w, TMP));
+    cfg_set_defaults(&r);
+    TEST_ASSERT_TRUE(cfg_read(&r, TMP));
+    TEST_ASSERT_EQUAL_INT(PTT_METHOD_GPIO, r.ptt.method);
+    TEST_ASSERT_EQUAL_STRING("/dev/gpiochip4", r.ptt.gpio_chip);
+    TEST_ASSERT_EQUAL_UINT(27, r.ptt.gpio_line);
+    TEST_ASSERT_TRUE(r.ptt.gpio_invert);
+
+    const char *bad[] = { "-1", "abc", "17x" };
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        FILE *f = fopen(TMP, "w");
+        TEST_ASSERT_NOT_NULL(f);
+        fprintf(f, "[ptt]\nmethod = gpio\ngpio_line = %s\n", bad[i]);
+        fclose(f);
+        cfg_set_defaults(&r);
+        TEST_ASSERT_TRUE(cfg_read(&r, TMP));
+        TEST_ASSERT_EQUAL_UINT_MESSAGE(PTT_GPIO_LINE_DEFAULT, r.ptt.gpio_line, bad[i]);
+    }
+}
+
 /* The CM108 wire bytes.  GPIO n is bit n-1: byte 2 is its output value and
  * byte 3 is the output mask, which must remain set when unkeying. */
 void test_cm108_report_encoding(void)
@@ -441,6 +493,63 @@ void test_callsign_defaults_empty_and_roundtrips(void)
     TEST_ASSERT_EQUAL_STRING("PU2UIT-3", r.callsign);
 }
 
+/* The TNC ports (issue #722): 8300/8100 by default, and what the GUI saves is
+ * what the next start reads. */
+void test_tcp_ports_default_and_roundtrip(void)
+{
+    mercury_config c;
+    cfg_set_defaults(&c);
+    TEST_ASSERT_EQUAL_INT(8300, c.arq_tcp_base_port);
+    TEST_ASSERT_EQUAL_INT(8100, c.broadcast_tcp_port);
+
+    mercury_config w, r;
+    cfg_set_defaults(&w);
+    w.arq_tcp_base_port  = 8400;
+    w.broadcast_tcp_port = 8200;
+    TEST_ASSERT_TRUE(cfg_write(&w, TMP));
+
+    cfg_set_defaults(&r);
+    TEST_ASSERT_TRUE(cfg_read(&r, TMP));
+    TEST_ASSERT_EQUAL_INT(8400, r.arq_tcp_base_port);
+    TEST_ASSERT_EQUAL_INT(8200, r.broadcast_tcp_port);
+}
+
+/* A mercury.ini without the port keys, as an older one may be, keeps the
+ * defaults. */
+void test_config_without_tcp_ports_keeps_the_defaults(void)
+{
+    FILE *f = fopen(TMP, "w");
+    TEST_ASSERT_NOT_NULL(f);
+    fprintf(f, "[main]\nui_enabled = true\n");
+    fclose(f);
+
+    mercury_config r;
+    cfg_set_defaults(&r);
+    TEST_ASSERT_TRUE(cfg_read(&r, TMP));
+    TEST_ASSERT_EQUAL_INT(8300, r.arq_tcp_base_port);
+    TEST_ASSERT_EQUAL_INT(8100, r.broadcast_tcp_port);
+}
+
+/* A write that fails after the open (a full disk) is a failure, not
+ * "saved": /dev/full opens for writing and fails every write. */
+void test_cfg_write_reports_a_failed_write(void)
+{
+    if (access("/dev/full", W_OK) != 0)
+        TEST_IGNORE_MESSAGE("no /dev/full on this system");
+    mercury_config w;
+    cfg_set_defaults(&w);
+    TEST_ASSERT_FALSE_MESSAGE(cfg_write(&w, "/dev/full"),
+        "cfg_write reported success on a full disk");
+}
+
+/* A file that cannot be opened is a failure too. */
+void test_cfg_write_reports_an_unopenable_path(void)
+{
+    mercury_config w;
+    cfg_set_defaults(&w);
+    TEST_ASSERT_FALSE(cfg_write(&w, "/nonexistent-mercury-dir/mercury.ini"));
+}
+
 /* An over-long callsign is truncated to the ARQ slot (15 chars + NUL). */
 void test_callsign_truncates_to_slot_size(void)
 {
@@ -549,6 +658,10 @@ int main(void)
     UNITY_BEGIN();
     RUN_TEST(test_log_utc_roundtrips);
     RUN_TEST(test_log_max_mb_roundtrips);
+    RUN_TEST(test_tcp_ports_default_and_roundtrip);
+    RUN_TEST(test_config_without_tcp_ports_keeps_the_defaults);
+    RUN_TEST(test_cfg_write_reports_a_failed_write);
+    RUN_TEST(test_cfg_write_reports_an_unopenable_path);
     RUN_TEST(test_defaults_match_constants);
     RUN_TEST(test_tls_cert_paths_default_to_the_system_locations);
     RUN_TEST(test_tls_settings_roundtrip);
@@ -571,6 +684,7 @@ int main(void)
     RUN_TEST(test_aioc_serial_config_roundtrips);
     RUN_TEST(test_ptt_defaults_are_rts_noninverted_gpio3);
     RUN_TEST(test_invalid_line_and_invert_are_rejected);
+    RUN_TEST(test_gpio_ptt_config_roundtrips);
     RUN_TEST(test_cm108_report_encoding);
     RUN_TEST(test_cm108_linux_device_path_validation);
     return UNITY_END();

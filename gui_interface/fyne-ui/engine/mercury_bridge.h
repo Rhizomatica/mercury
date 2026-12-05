@@ -34,6 +34,8 @@ int  mercury_precheck(int argc, char **argv, const char *default_config);
 int  mercury_init(int argc, char **argv, const char *default_config, const char *log_path);
 void mercury_shutdown(void);
 void mercury_request_shutdown(void);
+/* With a session up, end it on the air (up to 40 s); no-op otherwise. */
+void mercury_say_goodbye(void);
 
 /* One-line report of where the engine log is being written, or why the
  * requested file could not be opened ("writing log to <path>" /
@@ -100,6 +102,8 @@ int mercury_ui_get_radio_list(ui_device_t *out, int max,
                               char *ptt_line, int line_len,
                               char *ptt_invert, int invert_len,
                               int *cm108_gpio);
+/* GPIO PTT: chip path, BCM line, active-low. */
+void mercury_ui_get_gpio_ptt(char *chip, int chip_len, int *line, int *invert);
 int mercury_ui_get_input_channel(void);
 
 /* Android: the usbfs descriptor the app opened (UsbManager) for the radio's
@@ -124,6 +128,9 @@ void mercury_ui_set_waterfall(bool enabled);
 
 /* Read the TNC TCP ports the engine listens on. */
 void mercury_ui_get_tcp_ports(int *arq_base_port, int *broadcast_port);
+
+/* Read the TNC TCP ports saved in mercury.ini (used from the next start). */
+void mercury_ui_get_saved_tcp_ports(int *arq_base_port, int *broadcast_port);
 
 /* Copy the persisted ARQ/broadcast chat history (newline-delimited JSONL,
  * oldest first) into the provided buffer.  Returns the number of bytes written

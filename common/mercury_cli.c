@@ -18,6 +18,7 @@
 #include "mercury_version.h"
 #include "freedv_api.h"
 #include "modem_mfsk.h"
+#include "modem_psk.h"
 #include "ldpc_codes.h"
 #include "audioio/audioio.h"
 #include "radio_io.h"
@@ -69,7 +70,7 @@ void mercury_cli_print_usage(const char *prog)
     printf(" -d                         Trace mode. Logs the raw bytes of every decoded connect frame (implies -v).\n");
     printf(" -L <path>                  Write log to file (TIMING level and above). Windows default: logs\\mercury_engine.log beside mercury.exe.\n");
     printf(" -J                         Use JSONL format for log file (requires -L).\n");
-    printf(" -P [ptt_method]            PTT method: none, hamlib, serial, cm108, or hermes_shm.\n");
+    printf(" -P [ptt_method]            PTT method: none, hamlib, serial, cm108, hermes_shm, or gpio.\n");
     printf(" -R [radio_model]           Sets HAMLIB radio model and selects Hamlib PTT.\n");
     printf(" -A [ptt_device]            PTT serial device or HAMLIB device/ip:port endpoint.\n");
 #ifdef HAVE_HERMES_SHM
@@ -410,7 +411,7 @@ int mercury_cli_parse(int argc, char **argv,
             {
                 if (!cfg_ptt_config_set_method(&out->cfg.ptt, optarg))
                 {
-                    fprintf(stderr, "Invalid PTT method '%s'. Use none, hamlib, serial, cm108, or hermes_shm.\n",
+                    fprintf(stderr, "Invalid PTT method '%s'. Use none, hamlib, serial, cm108, hermes_shm, or gpio.\n",
                             optarg);
                     return -1;
                 }
@@ -418,6 +419,13 @@ int mercury_cli_parse(int argc, char **argv,
                 if (out->cfg.ptt.method == PTT_METHOD_HERMES_SHM)
                 {
                     fprintf(stderr, "Error: HERMES shared-memory PTT is unavailable in this build.\n");
+                    return -1;
+                }
+#endif
+#ifndef HAVE_LIBGPIOD
+                if (out->cfg.ptt.method == PTT_METHOD_GPIO)
+                {
+                    fprintf(stderr, "Error: GPIO PTT is unavailable in this build (needs libgpiod 2.x, Linux).\n");
                     return -1;
                 }
 #endif
@@ -588,10 +596,10 @@ static void list_modulation_modes(int freedv_verbosity, bool verbose)
         printf("Mode index: %d\n", i);
         printf("Opening mode %s (%d)\n", freedv_mode_names[i], freedv_modes[i]);
 
-        if (mercury_mode_is_mfsk(freedv_modes[i]))
+        if (mercury_mode_is_mfsk(freedv_modes[i]) || mercury_mode_is_psk(freedv_modes[i]))
         {
             /* Non-FreeDV backend: ask it the same questions directly. */
-            const modem_backend_t *be = &modem_backend_mfsk;
+            const modem_backend_t *be = mercury_mode_is_psk(freedv_modes[i]) ? &modem_backend_psk : &modem_backend_mfsk;
             void *ctx = be->open(freedv_modes[i]);
             if (ctx == NULL) { printf("Failed to open mode %d\n", freedv_modes[i]); continue; }
             int bits = be->bits_per_frame(ctx);
@@ -605,7 +613,7 @@ static void list_modulation_modes(int freedv_verbosity, bool verbose)
                 printf("payload bitrate: %.0f bit/s\n",
                        (bits / 8 - 2) * 8.0 / ((double)nsam / fs));
             if (be->bandwidth_hz)
-                printf("occupied bandwidth: %d Hz (tone span)\n", be->bandwidth_hz(ctx));
+                printf("occupied bandwidth: %d Hz\n", be->bandwidth_hz(ctx));
             printf("\n");
             be->close(ctx);
             continue;

@@ -169,6 +169,43 @@ the bandwidth (`BW2300` with `vara bw vara 2300`, `BW500` without it),
 `COMPRESSION ON` and `LISTEN ON`. Mercury answers with a `REGISTERED` for each
 callsign.
 
+### Connection timeout (`vara timeout connection`)
+
+JNOS gives up on an outgoing connection after `vara timeout connection`
+seconds. `vara timeout` takes `connection`, `startup`, `transmit` or `session`.
+The default for the connection timeout is 60 seconds.
+
+Since 1.9.25 Mercury does not give up after the wide MFSK attempt. It goes on
+to the 500 Hz MFSK fallback. With the 60 second default, JNOS cuts the call
+barely after the wide MFSK attempt ends, so the fallback never gets a chance.
+The value is a trade-off, and the same applies to any client software with a
+connect timeout:
+
+| `vara timeout connection` | What fits in the window |
+|---|---|
+| 60 (default) | Too short: cut off just after the wide MFSK attempt |
+| 80 | Two OFDM attempts and the wide MFSK attempt, with time for its response. Used on the 1.9.26 bench; the narrow MFSK fallback is not reached |
+| 180 | The first 500 Hz MFSK CALL and its answer (the second CALL's answer would need about 200) |
+| 210 | Both 500 Hz MFSK CALLs and their answers |
+
+```
+vara timeout connection 80
+```
+
+With the default `RETRIES` (4) and `arq:call_mfsk500` on (the default), a
+BW2300 call goes out, in seconds from the CONNECT: two DATAC16 CALLs at 0
+and 12, the 1 kHz MFSK from 40 to 53 (its answer ends at about 68), and two
+500 Hz MFSK CALLs, 77 to 104 and 141 to 168, whose answers end at about 133
+and 196.  If JNOS sends a larger `RETRIES`, more fast CALLs go first and the
+MFSK CALLs come later than this.
+
+80 is a good setting if no station you work uses the narrow mode, which is
+the usual case.  To give the 500 Hz CALLs their full chance, use 210, which
+is safer than 180: 180 cuts the second one's answer off.  The cost of a
+longer timeout is a call to a station that never answers holding the
+channel and JNOS that much longer.  (Reported by the JNOS maintainer, who
+found the parameter.)
+
 ### Linux telnetd for `tncall`
 
 ```
@@ -271,7 +308,7 @@ The same BBS session as test 1, with `vara bw vara 2300` on both stations (the
 patched JNOS). Mercury received `BW2300`, and the session came up as
 `CONNECTED PU2UIT-15 PU2UIT-2 2300`. The remote BBS's help text (`H`) came back
 on QAM16C2, and the gateway sent on DATAC1. Neither mode is allowed in a BW500
-session, which stops at DATAC3.
+session (which then stopped at DATAC3; since 1.9.25 it tops out at QAM16N2).
 
 ### 4. IP over the air (PPP over VARA) — not pursued
 
@@ -304,8 +341,8 @@ restarts it):
 - `B` leaves a remote BBS and returns you to your own. Ctrl-T is the BBS
   gateway's escape character.
 - Expect tens of seconds per turn: every line is a Mercury keydown. Without
-  `vara bw vara 2300`, JNOS asks for BW500 and the session stays at DATAC3
-  or below.
+  `vara bw vara 2300`, JNOS asks for BW500 and the session stays on the
+  500 Hz ladder, QAM16N2 at most (DATAC3 before 1.9.25).
 - The BBS passwords are in each station's `/home/pi/jnos/rte/ftpusers`.
 
 **Giving the stations back to HERMES.** While JNOS holds Mercury's TNC ports,
@@ -321,9 +358,11 @@ restarts `uucpd` (and `caller` on the gateway). It leaves `jnostun` and the
 
 - **Stock JNOS asks for BW500 and cannot be told otherwise.**
   `vara_initinterface()` hard-codes it. Mercury sets a session's bandwidth to
-  the narrower of the two ends, and since 1.9.18 BW500 also caps the rungs at
-  DATAC3. So **every session with a stock JNOS end stops at DATAC3**, even on a
-  link that carries QAM16C2. Through 1.9.17 BW500 was not enforced. **Fixed in
+  the narrower of the two ends, and BW500 narrows the ladder: from 1.9.18 to
+  1.9.24 a cap stopped it at DATAC3, and since 1.9.25 it has its own ladder
+  up to the 9-carrier QAM16N2 (868 bit/s against QAM16C2's 3286). So **every session with a stock JNOS
+  end stays narrow**, even on a link that carries QAM16C2. Through 1.9.17
+  BW500 was not enforced. **Fixed in
   our fork** with `vara bw` (above). Both ends need it: one BW500 end narrows
   the whole session.
 - **The CALL carries the primary `MYCALL`, not `CONNECT`'s source.**

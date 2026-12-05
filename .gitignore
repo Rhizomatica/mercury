@@ -66,6 +66,7 @@ tests/ab_bench
 tests/conn_bench
 tests/idle_drop
 tests/floor_idle
+tests/done_tail
 
 # Bench/scratch artifacts (never commit)
 tap-*.f64
@@ -79,6 +80,7 @@ screen.jpg
 
 # utils build outputs
 utils/watterson_test
+utils/mercury_keygen
 utils/acquire_vs_decode
 utils/resampler_bench
 utils/rxcost_bench
@@ -122,3 +124,6 @@ Mercury-*.aab
 
 # sailfish/build-mercury-ui.sh: development links and pkg-config files
 sailfish/.gl/
+
+# TLC state and output (make tla)
+specs/.tlc/

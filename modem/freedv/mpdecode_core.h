@@ -39,7 +39,18 @@ struct LDPC {
   int protection_mode;
   int data_bits_per_frame;
   int coded_bits_per_frame;
+
+  /* Mercury: stop a decode that is going nowhere.  0 = run to max_iter as
+   * always (the default; the code table leaves it zero).  See
+   * SumProductStall() in mpdecode_core.c for the rule. */
+  int early_stop;
+  /* Mercury: 1 if the rule applies to this code at all (only DATAC1's), set
+   * once by ldpc_codes_setup() so the decode path compares no names.  A
+   * struct filled any other way leaves it 0: the rule never runs there. */
+  int early_stop_code;
 };
+
+int ldpc_early_stop_applies(const char *code_name);
 
 void encode(struct LDPC *ldpc, unsigned char ibits[], unsigned char pbits[]);
 

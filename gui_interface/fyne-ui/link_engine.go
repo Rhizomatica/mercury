@@ -34,6 +34,12 @@ type engineLink struct {
 	// Signalled after a command that changes what the pickers should show, so
 	// the lists are re-read instead of going stale.
 	refresh chan struct{}
+
+	// Signalled when the operator opens the Soundcards dialog: one re-read,
+	// so a device plugged in since start is listed.  Not the retry loop of
+	// refresh, which would keep resetting the pickers to the engine's
+	// selection while the operator is choosing a new one.
+	relist chan struct{}
 }
 
 const (
@@ -58,6 +64,7 @@ func newEngineLink() *engineLink {
 		statusEvery:   engineStatusInterval,
 		spectrumEvery: engineSpectrumInterval,
 		refresh:       make(chan struct{}, 1),
+		relist:        make(chan struct{}, 1),
 	}
 }
 
@@ -131,6 +138,9 @@ func (l *engineLink) Start(ctx context.Context) (<-chan Event, error) {
 				listRetriesLeft--
 				listsOK = l.emitDeviceLists(ctx, events)
 
+			case <-l.relist:
+				_ = l.emitDeviceLists(ctx, events)
+
 			case <-l.refresh:
 				// A device or radio change was just applied; re-read so the
 				// pickers show what the engine actually ended up using, which is
@@ -184,6 +194,11 @@ func (l *engineLink) Send(cmd Command) error {
 		// so no bare time.AfterFunc here that would outlive Close().
 		select {
 		case l.refresh <- struct{}{}:
+		default:
+		}
+	case "refresh_devices":
+		select {
+		case l.relist <- struct{}{}:
 		default:
 		}
 	}
@@ -287,6 +302,10 @@ func readRadioList() (RadioListEvent, bool) {
 	// the websocket path sends before the UI sorts it.
 	sortRadioItems(items)
 
+	gpioChip := make([]C.char, 512)
+	var gpioLine, gpioInvert C.int
+	C.mercury_ui_get_gpio_ptt(&gpioChip[0], C.int(len(gpioChip)), &gpioLine, &gpioInvert)
+
 	serial := ""
 	if speed > 0 {
 		serial = fmt.Sprintf("%d", int(speed))
@@ -300,6 +319,9 @@ func readRadioList() (RadioListEvent, bool) {
 		PTTLine:     C.GoString(&line[0]),
 		PTTInvert:   C.GoString(&invert[0]),
 		CM108GPIO:   fmt.Sprintf("%d", int(gpio)),
+		GPIOChip:    C.GoString(&gpioChip[0]),
+		GPIOLine:    fmt.Sprintf("%d", int(gpioLine)),
+		GPIOInvert:  fmt.Sprintf("%t", gpioInvert != 0),
 	}, true
 }
 
@@ -327,6 +349,14 @@ func (l *engineLink) AudioSubsystems() (string, []string) {
 func (l *engineLink) TCPPorts() (arqBase, broadcast int) {
 	var a, b C.int
 	C.mercury_ui_get_tcp_ports(&a, &b)
+	return int(a), int(b)
+}
+
+// SavedTCPPorts returns the ARQ base and broadcast TCP ports saved in
+// mercury.ini, which the engine listens on from its next start.
+func (l *engineLink) SavedTCPPorts() (arqBase, broadcast int) {
+	var a, b C.int
+	C.mercury_ui_get_saved_tcp_ports(&a, &b)
 	return int(a), int(b)
 }
 

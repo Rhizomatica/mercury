@@ -3,7 +3,7 @@
 ; =====================================================================
 
 #define MyAppName "Mercury HF Modem"
-#define MyAppVersion "1.9.24"
+#define MyAppVersion "1.9.27"
 #define MyAppPublisher "© 2026 Rhizomatica Communications"
 #define MyAppURL "https://github.com/Rhizomatica/mercury"
 #define MyAppExeName "mercury-ui.exe"
@@ -66,7 +66,10 @@ Name: "{app}"; Permissions: users-modify
 Name: "{app}\logs"; Permissions: users-modify
 
 [Files]
-Source: "mercury.ini"; DestDir: "{app}"; Flags: ignoreversion; Permissions: users-modify
+; The station's settings (sound cards, ports, PTT, callsign): installed once,
+; never replaced by an upgrade, which used to reset them to the defaults (#579).
+; Keys a newer version adds and an older file lacks take their defaults.
+Source: "mercury.ini"; DestDir: "{app}"; Flags: onlyifdoesntexist; Permissions: users-modify
 Source: "../LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "../assets/mercury.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "libgcc_s_seh-1.dll"; DestDir: "{app}"; Flags: ignoreversion
@@ -81,9 +84,14 @@ Source: "mercury-ui.exe"; DestDir: "{app}"; Flags: {#ExeFlags}
 ; getting it wrong leaves them without the tool when they need help.
 Source: "mercury.exe"; DestDir: "{app}"; Flags: {#ExeFlags}
 
+[InstallDelete]
+; The shortcut was "Configure Hardware (mercury.ini)" before it also held the
+; TCP ports (issue #722): remove it so an upgrade does not leave both.
+Type: files; Name: "{group}\Configure Hardware (mercury.ini).lnk"
+
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\mercury.ico"; Comment: "Launch Mercury HF Modem (GUI)"
-Name: "{group}\Configure Hardware (mercury.ini)"; Filename: "notepad.exe"; Parameters: "{app}\mercury.ini"; Comment: "Edit Mercury Audio & PTT Configuration"
+Name: "{group}\Edit configuration (mercury.ini)"; Filename: "notepad.exe"; Parameters: "{app}\mercury.ini"; Comment: "Edit Mercury configuration: audio, PTT, TCP ports"
 ;Name: "{group}\Uninstall {#MyAppName}"; Filename: "{uninstexe}"; Comment: "Uninstall Mercury HF Modem"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\mercury.ico"; Tasks: desktopicon; Comment: "Launch Mercury HF Modem"
 ; --- Advanced ---------------------------------------------------------------

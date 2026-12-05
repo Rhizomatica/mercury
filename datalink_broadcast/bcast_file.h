@@ -23,6 +23,7 @@
 #ifndef BCAST_FILE_H_
 #define BCAST_FILE_H_
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -32,8 +33,8 @@
  * rather than discover hours in. */
 #define BCAST_FILE_MAX_BYTES (1440u * 1024u)
 
-/* Longest frame any supported mode carries (QAM16C2 = 1213). */
-#define BCAST_FILE_MAX_FRAME 1213
+/* Longest frame any supported mode carries (DATAC17 = 1184). */
+#define BCAST_FILE_MAX_FRAME 1184
 
 /* ---- The bundle ------------------------------------------------------------
  *
@@ -153,6 +154,20 @@ typedef struct bcast_file_rx bcast_file_rx_t;
  */
 bcast_file_rx_t *bcast_file_rx_open(int mode, const char *dir,
                                     char *err, size_t errlen);
+
+/**
+ * The station's broadcast key ([crypto] broadcast_key_file), or NULL for none.
+ * With a key, every file sent is sealed before RaptorQ, and every file received
+ * is opened if it was sealed with this key; anything else is received as a
+ * clear object, as before (bcast_aead.h).  `required` (with or without a key)
+ * sends nothing unsealed -- no key, no file sent -- and drops any object not
+ * sealed with this key, with the reason in the receiver's error.  Call once
+ * at startup, before any carousel.
+ */
+void bcast_file_set_key(const uint8_t *key, bool required);
+
+/** Whether the last file received arrived sealed with this station's key. */
+bool bcast_file_rx_last_encrypted(const bcast_file_rx_t *rx);
 
 /** Result of feeding one frame. */
 typedef enum {

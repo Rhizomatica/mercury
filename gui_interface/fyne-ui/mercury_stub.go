@@ -20,4 +20,6 @@ func mercuryLogStatus() string { return "" }
 // loaded == true makes the caller show nothing (no "not found" dialog).
 func mercuryConfigStatus() (string, bool) { return "", true }
 
+func mercuryGoodbye() {}
+
 func mercuryStop() {}

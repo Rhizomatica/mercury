@@ -30,6 +30,7 @@
 #include "bcast_file.h"
 #include "bcast_carousel.h"
 #include "bcast_rx_host.h"
+#include "bcast_aead.h"
 
 /* Print the startup version banner (same text the daemon prints), so the UI
  * announces its version on the terminal too.  Resolved here, in a unit the
@@ -134,6 +135,28 @@ int mercury_init(int argc, char **argv, const char *default_config, const char *
     config_path_absolute(cli.cfg_path, g_config_path, sizeof(g_config_path));
     g_config_loaded = cli.cfg_loaded;
 
+    /* Broadcast files carry the same sealed format as hermes-broadcast
+     * (bcast_aead.h).  Only with [crypto] on: a station without the broadcast
+     * key -- most ARQ-only ones -- keeps sending and receiving files clear. */
+    if (strcmp(cli.cfg.crypto_mode, "off") != 0 && bcast_aead_available())
+    {
+        uint8_t key[BCAST_AEAD_KEYLEN];
+
+        bool required = strcmp(cli.cfg.crypto_mode, "required") == 0;
+        if (bcast_aead_key_load(cli.cfg.crypto_broadcast_key_file, key) == 0)
+            bcast_file_set_key(key, required);
+        else
+        {
+            /* In required mode no file goes or is taken clear (bcast_file.c). */
+            bcast_file_set_key(NULL, required);
+            fprintf(stderr, "mercury: no 32-byte broadcast key at %s; broadcast "
+                            "files %s\n", cli.cfg.crypto_broadcast_key_file,
+                    required ? "are neither sent nor received ([crypto] mode = required)"
+                             : "stay clear");
+        }
+        memset(key, 0, sizeof(key));
+    }
+
     const char *log = cli.log_file_path ? cli.log_file_path : log_path;
     rc = mercury_engine_init(&cli.cfg, cli.cfg_path, log, cli.log_file_jsonl,
                              cli.startup_mode, cli.test_mode);
@@ -174,7 +197,15 @@ const char *mercury_log_status(void)
 /* ------------------------------------------------------------------ */
 void mercury_request_shutdown(void)
 {
+    mercury_engine_say_goodbye();   /* a session up: ended on the air first */
     mercury_stop = true;
+}
+
+/* The goodbye alone, for a caller that times the rest of its teardown
+ * (main.go's exit watchdog) and must not count the goodbye in it. */
+void mercury_say_goodbye(void)
+{
+    mercury_engine_say_goodbye();
 }
 
 /* ------------------------------------------------------------------ */
@@ -262,6 +293,18 @@ int mercury_ui_get_radio_list(ui_device_t *out, int max,
                                   ptt_invert, (size_t)invert_len, cm108_gpio);
 }
 
+void mercury_ui_get_gpio_ptt(char *chip, int chip_len, int *line, int *invert)
+{
+    ptt_config_t config;
+    radio_io_get_config(&config);
+    if (chip && chip_len > 0)
+        snprintf(chip, (size_t)chip_len, "%s", config.gpio_chip);
+    if (line)
+        *line = (int)config.gpio_line;
+    if (invert)
+        *invert = config.gpio_invert;
+}
+
 int mercury_ui_get_input_channel(void)
 {
     return ui_comm_get_input_channel();
@@ -299,6 +342,11 @@ void mercury_ui_set_waterfall(bool enabled)
 void mercury_ui_get_tcp_ports(int *arq_base_port, int *broadcast_port)
 {
     ui_comm_get_tcp_ports(arq_base_port, broadcast_port);
+}
+
+void mercury_ui_get_saved_tcp_ports(int *arq_base_port, int *broadcast_port)
+{
+    ui_comm_get_saved_tcp_ports(arq_base_port, broadcast_port);
 }
 
 int mercury_ui_get_history(char *out, int out_len)

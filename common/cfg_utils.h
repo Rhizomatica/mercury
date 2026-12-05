@@ -64,6 +64,9 @@
 #define CFG_KEY_PTT_LINE            "ptt:line"
 #define CFG_KEY_PTT_INVERT          "ptt:invert"
 #define CFG_KEY_PTT_CM108_GPIO      "ptt:cm108_gpio"
+#define CFG_KEY_PTT_GPIO_CHIP       "ptt:gpio_chip"
+#define CFG_KEY_PTT_GPIO_LINE       "ptt:gpio_line"
+#define CFG_KEY_PTT_GPIO_INVERT     "ptt:gpio_invert"
 #define CFG_KEY_PTT_HAMLIB_MODEL    "ptt:hamlib_model"
 #define CFG_KEY_PTT_HAMLIB_SPEED    "ptt:hamlib_serial_speed"
 #define CFG_KEY_PTT_HAMLIB_CONF     "ptt:hamlib_conf"
@@ -71,11 +74,16 @@
 #define CFG_KEY_DISCONNECT_DRAIN_TIMEOUT_S "arq:disconnect_drain_timeout_s"
 #define CFG_KEY_TX_GAIN_DB          "audio:tx_gain_db"
 #define CFG_KEY_TX_DELAY_MS         "audio:tx_delay_ms"
+#define CFG_KEY_PULSE_KEEPALIVE     "audio:pulse_keepalive"
+#define CFG_KEY_RX_NOTCH            "audio:rx_notch"
+#define CFG_KEY_RX_EARLY_STOP       "audio:rx_early_stop"
 #define CFG_KEY_TNC_KEEPALIVE_S     "tnc:keepalive_s"
 #define CFG_KEY_TNC_BUFFER_REPORT_MS "tnc:buffer_report_ms"
+#define CFG_KEY_TNC_ABSORB_IDLE_DISCONNECT_S "tnc:absorb_idle_disconnect_s"
 #define CFG_KEY_ARQ_RETRY_STAGGER_MS          "arq:retry_stagger_ms"
 #define CFG_KEY_ARQ_SILENCE_FALLBACK_S        "arq:silence_fallback_s"
 #define CFG_KEY_ARQ_CALL_MAX_S                "arq:call_max_s"
+#define CFG_KEY_ARQ_CALL_MFSK500              "arq:call_mfsk500"
 #define CFG_KEY_ARQ_MFSK_TX_ONLY              "arq:mfsk_tx_only"
 #define CFG_KEY_ARQ_MAX_KEYDOWN_S             "arq:max_keydown_s"
 #define CFG_KEY_BUSY_DETECT                   "channel:busy_detect"
@@ -94,6 +102,18 @@
 
 /* Max stored callsign length incl. NUL — matches CALLSIGN_MAX_SIZE (arq.h). */
 #define CFG_CALLSIGN_MAX_SIZE 16
+/* ARQ session encryption (datalink_arq/arq_crypto.h).  Off by default:
+ * amateur rules forbid encryption in many places.  The paths are the ones the
+ * HERMES installer writes; they are config keys, not constants, so a station
+ * can run as a normal user or on a system where /etc/mercury does not exist. */
+#define CFG_KEY_CRYPTO_MODE                   "crypto:mode"
+#define CFG_KEY_CRYPTO_KEY_FILE               "crypto:key_file"
+#define CFG_KEY_CRYPTO_PEERS_DIR              "crypto:peers_dir"
+#define CFG_KEY_CRYPTO_BROADCAST_KEY_FILE     "crypto:broadcast_key_file"
+
+#define CFG_CRYPTO_DEFAULT_KEY_FILE           "/etc/mercury/station.key"
+#define CFG_CRYPTO_DEFAULT_PEERS_DIR          "/etc/mercury/peers"
+#define CFG_CRYPTO_DEFAULT_BROADCAST_KEY_FILE "/etc/mercury/broadcast.key"
 
 /* Holds all values read from the init configuration file */
 typedef struct {
@@ -102,6 +122,10 @@ typedef struct {
     bool     tls_enabled;           /* false = ws, true = wss */
     char     tls_cert[512];         /* PEM certificate chain, wss only */
     char     tls_key[512];          /* PEM private key, wss only */
+    char     crypto_mode[16];       /* "off" | "optional" | "required" */
+    char     crypto_key_file[512];
+    char     crypto_peers_dir[512];
+    char     crypto_broadcast_key_file[512];
     bool     waterfall_enabled;
     ptt_config_t ptt;               /* selected PTT method and backend config */
     char     input_device[512];
@@ -137,6 +161,10 @@ typedef struct {
     int      call_max_s;                /* ARQ: the longest a station calls,
                                          * seconds, whatever RETRIES says.
                                          * Default 300, 0 = no cap, max 3600. */
+    bool     call_mfsk500;              /* ARQ: wider than 500 Hz, also CALL
+                                         * on the 500 Hz MFSK (27 s frames).
+                                         * Default true; false suits calling
+                                         * scanning gateways.                */
     bool     mfsk_tx_only;              /* ARQ: transmit MFSK only (FSK-only
                                          * radios).  Default false.          */
     int      max_keydown_s;             /* ARQ: longest carousel round asked
@@ -152,11 +180,29 @@ typedef struct {
                                     * slow external PTT more time to key up
                                     * before the signal starts. Clamped
                                     * 0..2000. */
+    bool     pulse_keepalive;       /* PulseAudio: keep playback fed with
+                                    * silence between transmissions (#591);
+                                    * costs idle CPU, so off by default. */
+    bool     rx_notch;              /* Automatic notch for steady carriers in
+                                    * the captured audio, before every
+                                    * decoder.  false (default): the audio
+                                    * reaches the decoders as always. */
+    bool     rx_early_stop;         /* Abandon LDPC decodes that are going
+                                    * nowhere (DATAC1 only).  false
+                                    * (default) runs every decode to its
+                                    * limit, as always. */
     int      tnc_keepalive_s;       /* IAMALIVE interval on the TNC control
                                     * port. Default 60, clamped 5..600.   */
     int      tnc_buffer_report_ms;  /* BUFFER report interval on the TNC
                                     * control port. Default 1000, clamped
                                     * 100..10000.                          */
+    int      tnc_absorb_idle_disconnect_s; /* Answer OK to, and ignore, a
+                                    * DISCONNECT that comes in a session with
+                                    * no host data for this long (or with it
+                                    * held back by a full TX queue), unless one came in the
+                                    * last 60 s or one went through (Winlink Express
+                                    * P2P inactivity timeout, #392).  Default
+                                    * 0 (off); else 30..3600, 240 suggested. */
     bool     busy_detect;           /* Channel-busy detector on/off. Default
                                     * false (opt-in). Emits VARA "BUSY ON/OFF". */
     int      busy_threshold_db;     /* Passband peak dB above noise floor to
@@ -197,7 +243,8 @@ bool cfg_read(mercury_config *cfg, const char *ini_path);
 const char *cfg_removed_key_name(int k);
 
 /* Write |cfg| to an INI file at |ini_path|.
- * Returns true on success, false if the file cannot be written. */
+ * Returns true on success, false if the file cannot be opened or a write or
+ * the final flush fails (a full disk).  On false the file may be truncated. */
 bool cfg_write(const mercury_config *cfg, const char *ini_path);
 
 /* Populate |cfg| with compile/runtime defaults. Call before cfg_read(). */

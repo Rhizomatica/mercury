@@ -11,12 +11,17 @@ ifeq ($(HAVE_HERMES_SHM),1)
 CLI_SHM_CFLAGS = -DHAVE_HERMES_SHM
 endif
 
+# -P gpio needs libgpiod (HAVE_LIBGPIOD, exported by the root Makefile).
+ifeq ($(HAVE_LIBGPIOD),1)
+CLI_GPIO_CFLAGS = -DHAVE_LIBGPIOD
+endif
+
 # Shared engine + CLI parser need the sibling module headers.
 ENGINE_CFLAGS = $(CFG_CFLAGS) -I.. -I../modem -I../modem/freedv -I../datalink_broadcast -I../data_interfaces -I../datalink_arq -I../audioio -I../radio_io
 
 all: os_interop.o ring_buffer_posix.o shm_posix.o crc6.o hermes_log.o chan.o queue.o \
      virtual_clock.o cfg_utils.o iniparser/iniparser.o iniparser/dictionary.o watterson.o mercury_engine.o \
-     mercury_cli.o mercury_modes.o message_store.o
+     mercury_cli.o mercury_modes.o message_store.o noise_kk.o
 
 os_interop.o: os_interop.c
 	$(CC) $(CFLAGS) -c os_interop.c
@@ -63,13 +68,16 @@ mercury_engine.o: mercury_engine.c mercury_engine.h ../.git_hash_stamp
 # be rebuilt when the hash changes -- the root Makefile refreshes .git_hash_stamp
 # before this sub-make runs (see internal_deps).
 mercury_cli.o: mercury_cli.c mercury_cli.h ../.git_hash_stamp
-	$(CC) $(ENGINE_CFLAGS) $(CLI_SHM_CFLAGS) -c mercury_cli.c
+	$(CC) $(ENGINE_CFLAGS) $(CLI_SHM_CFLAGS) $(CLI_GPIO_CFLAGS) -c mercury_cli.c
 
 mercury_modes.o: mercury_modes.c mercury_cli.h
 	$(CC) $(ENGINE_CFLAGS) -c mercury_modes.c
 
 message_store.o: message_store.c message_store.h
 	$(CC) $(CFLAGS) -c message_store.c
+
+noise_kk.o: noise_kk.c noise_kk.h
+	$(CC) $(CFLAGS) -c noise_kk.c
 
 .PHONY: all clean
 

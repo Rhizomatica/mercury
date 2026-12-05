@@ -15,6 +15,9 @@
 ui_enabled = false
 
 ; UI WebSocket port (default: 10000)
+; Mercury listens on every interface, so a remote UI, BPQ32 or Pat on another
+; host can reach it.  To limit who can, use a host firewall rule: see
+; "Restricting network access" in the README for an nftables example.
 ui_port = 10000
 
 ; WebSocket protocol: ws (plain) or wss (TLS) (default: ws)
@@ -38,6 +41,10 @@ waterfall_enabled = true
 ; device across replug and reboot and is distinct between two units of the
 ; same model.  Do NOT store the enumeration index shown by other tools: it is
 ; not an identity, and once the device is replugged it addresses nothing.
+;
+; With pulse, empty or "default" lets PulseAudio choose: its default device,
+; or the one you moved Mercury to in pavucontrol, which it remembers.  A device
+; id here always wins over pavucontrol.
 input_device =
 
 ; Audio playback (output) device id (e.g. "plughw:0,0")
@@ -64,7 +71,8 @@ capture_channel = left
 sound_system = auto
 
 ; ARQ TCP base port (control = base_port, data = base_port + 1)
-; (default: 8300)
+; (default: 8300).  This and broadcast_tcp_port can also be set in the GUI,
+; under Settings > TCP Ports; either way, they are used from the next start.
 arq_tcp_base_port = 8300
 
 ; Broadcast TCP port (default: 8100)
@@ -102,7 +110,7 @@ freedv_verbosity = 0
 
 [ptt]
 
-; PTT backend: none, hamlib, serial, cm108, or hermes_shm (default: none).
+; PTT backend: none, hamlib, serial, cm108, hermes_shm, or gpio (default: none).
 ; "serial" keys a modem-control line on a serial port -- DigiRig, the
 ; All-In-One Cable (AIOC) and most home-brew interfaces.  "cm108" keys a GPIO
 ; pin on a CM108/CM119-class USB sound chip; the AIOC does this
@@ -129,6 +137,14 @@ device =
 ; CM108 GPIO pin, 1..4.  GPIO3 is the de-facto standard.
 ;cm108_gpio = 3
 
+; Raspberry Pi GPIO via libgpiod 2.x (Linux only).
+; BCM GPIO offset, not physical header pin. BCM GPIO17 is physical pin 11.
+; Raspberry Pi 5 on a kernel older than 6.6.45: the header is /dev/gpiochip4.
+; The user running Mercury needs access to the chip (the "gpio" group).
+;gpio_chip = /dev/gpiochip0
+;gpio_line = 17
+;gpio_invert = false
+
 ; The settings below are used only by method=hamlib.
 ; Run mercury -K to list supported model IDs.
 hamlib_model = -1
@@ -149,9 +165,10 @@ hamlib_log_level = 0
 [audio]
 
 ; TX audio gain in dB applied to modulator output samples (default: 0.0).
-; 0.0 dB = no change.  Use this to set Mercury's TX level independently
-; of the host audio mixer, so other modems sharing the radio aren't
-; disturbed when you tune Mercury's drive.  Saturation is applied at the
+; At 0.0 every mode peaks at about -2 dBFS (since 1.9.25; before, at -6
+; dBFS, so -4.0 keeps an older station's drive).  Use this to set Mercury's
+; TX level independently of the host audio mixer, so other modems sharing
+; the radio aren't disturbed when you tune Mercury's drive.  Saturation is applied at the
 ; int32 PCM ceiling so any value clips cleanly.
 ; Range: -20.0 .. +20.0 (values outside are clamped).
 tx_gain_db = 0.0
@@ -164,6 +181,45 @@ tx_gain_db = 0.0
 ; start of the transmission can be clipped before the radio is keyed.
 ; Range: 0 .. 2000 (values outside are clamped).
 tx_delay_ms = 10
+
+; PulseAudio only (-x pulse): keep the playback stream fed with silence
+; between transmissions (default: false).  Turn it on if, after Mercury has
+; been idle for a while, a transmission keys the radio but sends no audio:
+; some USB sound cards on PipeWire do not start their output again after a
+; long idle spell (issue #591).  With it on, the log says "pulse_keepalive:
+; playback is fed with silence between transmissions".  It costs a little
+; CPU while idle, in Mercury and in the PulseAudio server, and keeps the
+; card from suspending.  ALSA and the other sound systems ignore it.
+pulse_keepalive = false
+
+; Automatic notch for steady carriers in the received audio, before every
+; decoder (default: false).  A carrier inside the passband (a broadcast
+; heterodyne, a birdie, someone tuning up on the frequency) takes OFDM frames
+; with it well below the signal's level, and above about that level no frame
+; is acquired at all.  With this on, any line that stays on one frequency for
+; a second (150-2900 Hz) is measured to a fraction of a hertz and cancelled
+; with a 6 Hz-wide canceller that follows a drifting carrier without a
+; transient, up to four at a time, each released two seconds after it is gone.
+; With no carrier the audio passes unchanged.  Receiver only, for every mode.
+; It also removes a peer's ATU tuning carrier (TUNE), which nothing decodes.
+; Measured with the stock modem tools (freedv_data_raw_tx/ch/_rx), DATAC17 and
+; DATAC1 at 0.9 to 5.4 dB SNR, 40 frames a cell, carrier 0 and +10 dB re the
+; burst: without it 0 of 40 frames; with it 33 to 39 of 40, steady or drifting
+; up to 1 Hz/s.  One seed, not on the air: docs/RX-NOTCH-FINDINGS.md.
+; MERCURY_NOTCH in the environment overrides it (1 = on).
+rx_notch = false
+
+; Abandon an LDPC decode that is going nowhere (default: false).  A frame
+; that fails spends the decoder's whole iteration limit finding that out.
+; With this on, a DATAC1 decode whose count of satisfied parity checks has
+; not improved for 10 iterations and sits below 70 % is stopped.  It makes the
+; receiver cheaper on a slow machine, not better.  DATAC1 only: DATAC17,
+; DATAC17W, QAM16C2, QAM16C2W and the other modes decode as always (at the
+; edge of DATAC17 and QAM16C2 the rule lost frames).  On the bench it lost no
+; DATAC1 frame of about 5800 at the edge of the mode, with and without HARQ;
+; it has not been measured on the air.  docs/LDPC-EARLY-STOP-FINDINGS.md.
+; MERCURY_RX_EARLY_STOP in the environment overrides it (1 = on).
+rx_early_stop = false
 
 [arq]
 
@@ -200,14 +256,36 @@ retry_stagger_ms = 2000
 ; out, slower on multipath, which it moves to the slow floor it did not need
 ; (in the sim, 30 seeds both ways against 150: 110 s is ~1-2 % faster when the
 ; channel steps down and 11 % slower on NVIS; 300 s the reverse).  The sim has
-; no QRM, so the gain under interference is not measured (#442).
+; no QRM, so the gain under interference is not measured (#442).  It also
+; lengthens the caller's lost-peer watchdog: the caller waits for its own
+; silence to move its control to the floor, for the receiver to listen there
+; and for one floor poll (#623), so it gives up on a vanished peer about 1.6
+; times this setting plus two floor exchanges after the last frame heard (at
+; 150: ~330 s at 2300 Hz, ~400 s at 500 Hz; at 300: ~590 s) instead of 240 s.  The receiver waits for the caller's
+; control to reach the floor and for one floor poll: this setting plus two
+; floor exchanges after its own last transmission (at 150: ~250 s at 2300 Hz,
+; ~320 s at 500 Hz).
 silence_fallback_s = 150
 
 ; The longest a station calls, in seconds, whatever the host's RETRIES asks
-; for (default 300; 0 = no cap, RETRIES alone decides; max 3600).  No new CALL
-; is keyed past it.  BPQ32's RETRIES 20 is ~8 minutes of CALLs on the
-; frequency; on air nearly every connect came within 5 minutes.
+; for (default 300; 0 = no cap, RETRIES decides; max 3600).  No new CALL is
+; keyed past it.  BPQ32's RETRIES 20 is ~8 minutes of CALLs on the
+; frequency; on air nearly every connect came within 5 minutes.  A call to a
+; station heard taking another caller waits up to 180 s past that, and 10
+; minutes into the call at most, whatever this is; at this cap such a call
+; can end with no CALL sent (docs/TNC.md, RETRIES).
 call_max_s = 300
+
+; Wider than 500 Hz (BW2300, BW2750), also CALL on the 500 Hz MFSK (default:
+; true).  After the fast DATAC16 CALLs a call goes on the 1 kHz MFSK floor and
+; then twice on the 500 Hz MFSK, a 27 s frame that connects about 3 dB deeper
+; when the station called listens on one frequency.  A gateway that scans
+; never catches those 27 s CALLs: it stays only seconds on each frequency, and
+; it does not hold its scanner for one.  Set false if you mostly call scanning
+; gateways (Winlink RMS, BPQ32 with a scan list): the CALLs after the fast ones
+; are then the 1 kHz MFSK and DATAC16 in turn, as in 1.9.24.  At BW500 nothing
+; changes: its floor is the 500 Hz MFSK.
+call_mfsk500 = true
 
 ; Transmit MFSK only (default: false).  For radios that can only transmit FSK
 ; (not PSK/QAM) — the QRP Labs QDX, QRPguys AFSK III and similar — which can
@@ -301,6 +379,14 @@ keepalive_s = 60
 ; Interval between BUFFER reports sent to the TNC control port, telling
 ; clients how many bytes are queued for TX. Valid range: 100..10000 ms. (default: 1000)
 buffer_report_ms = 1000
+; Winlink Express P2P: answer OK to, and ignore, a DISCONNECT that comes in a
+; session when the host has written nothing to the data port for this long
+; (or its data is held back by a full TX queue). Winlink Express sends one 300 s after each
+; write, while the modem is still sending it, and a long message is lost
+; (#392). A DISCONNECT within 60 s of the previous one, or after one has gone
+; through, ends the session as usual, as does ABORT. 0 = off; else 30..3600
+; seconds, 240 suggested. (default: 0)
+;absorb_idle_disconnect_s = 240
 
 [store]
 ; Persist ARQ and broadcast chat messages to a JSONL file so the conversation
@@ -329,3 +415,39 @@ rx_gain_db = 20
 tx_drive = 128
 ; The 5 W PA (default true); false = the ~10 mW low-power output.
 pa = true
+
+[crypto]
+; Encryption of ARQ sessions (Noise_KK_25519_ChaChaPoly_SHA256).
+;
+; OFF BY DEFAULT, and it must stay off where your licence forbids encryption:
+; amateur rules do in many countries.  Callsigns and ARQ headers always travel
+; in the clear for identification; only the data stream is encrypted.
+;
+;   off       never encrypt (default).  On the air and to the host program
+;             this is what a release without encryption sends, byte for
+;             byte.
+;   optional  encrypt whenever both stations hold each other's key; otherwise
+;             run the session in the clear.  An active attacker on the channel
+;             can force a clear session in this mode.
+;   required  never run a session in the clear: calls to or from a station
+;             without a key are refused.  The only mode that resists a
+;             downgrade.
+;
+; Needs a build with libsodium; without it Mercury refuses to start with any
+; mode other than off, rather than quietly sending in the clear.
+mode = off
+
+; This station's X25519 private key: 32 raw bytes, readable only by the user
+; Mercury runs as (0600).  mercury-keygen new <CALLSIGN> <dir> makes it
+; (utils/mercury_keygen in a source tree)
+; and the public key to give the other stations (docs/TNC.md, "Keys").
+;key_file = /etc/mercury/station.key
+
+; One file per trusted station: <CALLSIGN>.pub, 32 raw bytes, named by the
+; callsign as it goes on air -- uppercase, with the SSID (e.g. PU2UIT-2.pub).
+;peers_dir = /etc/mercury/peers
+
+; Group key for encrypted broadcast objects: 32 raw bytes.  With mode set to
+; optional or required, the UI's broadcast file panel seals the files it sends
+; and opens the ones it receives (docs/BROADCAST-FILE.md).
+;broadcast_key_file = /etc/mercury/broadcast.key
