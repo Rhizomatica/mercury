@@ -346,8 +346,11 @@ func readExactly(t *testing.T, conn net.Conn, n int, within time.Duration) []byt
 func TestMercuryARQEncrypted(t *testing.T) {
 	// MERCURY_TEST_CRYPTO: off runs the same link unencrypted, so the
 	// encrypted connect and transfer can be paired against it (the #410
-	// cost measurement).  MERCURY_TEST_PAYLOAD_B: A->B payload bytes
-	// (default: the 1 KiB probe below).
+	// cost measurement).  MERCURY_TEST_CRYPTO_PAYLOAD_B: A->B payload
+	// bytes (default: the 1 KiB probe below).  Its own name, not the
+	// transfer test's MERCURY_TEST_PAYLOAD_B: that one drives
+	// TestMercuryARQTransfer, and one knob silently driving both suites
+	// surprises a `go test ./...` run (the #717 review).
 	mode := os.Getenv("MERCURY_TEST_CRYPTO")
 	if mode == "" {
 		mode = "required"
@@ -358,10 +361,10 @@ func TestMercuryARQEncrypted(t *testing.T) {
 		t.Fatalf("bad MERCURY_TEST_CRYPTO %q: off, optional or required", mode)
 	}
 	payloadN := 0
-	if v := os.Getenv("MERCURY_TEST_PAYLOAD_B"); v != "" {
+	if v := os.Getenv("MERCURY_TEST_CRYPTO_PAYLOAD_B"); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil || n < 1 {
-			t.Fatalf("bad MERCURY_TEST_PAYLOAD_B %q", v)
+			t.Fatalf("bad MERCURY_TEST_CRYPTO_PAYLOAD_B %q", v)
 		}
 		payloadN = n
 	}
@@ -415,16 +418,29 @@ func TestMercuryARQEncrypted(t *testing.T) {
 	if os.Getenv("MERCURY_TEST_BW") == "500" {
 		connTO = 6 * time.Minute
 	}
+	// A bare "no CONNECTED" reads like a connect failure; with crypto on
+	// the likely cause is the handshake's encryption not completing (the
+	// link came up UNENCRYPTED, or the lines never came), so the failure
+	// names what was awaited and the mode (the #717 review).
+	link := "plain CONNECTED"
+	if mode != "off" {
+		link = fmt.Sprintf("CONNECTED + ENCRYPTED LINK (mode %s)", mode)
+	}
 	seen, ok := awaitLines(t, l.connA, l.rwA,
 		wants, fails, connTO)
 	if !ok {
-		l.failWithLogs("A: no CONNECTED; saw %q", seen)
+		l.failWithLogs("A: no %s; saw %q", link, seen)
 	}
 	seen, ok = awaitLines(t, l.connB, l.rwB,
 		wants, fails, 2*time.Minute)
 	if !ok {
-		l.failWithLogs("B: no CONNECTED; saw %q", seen)
+		l.failWithLogs("B: no %s; saw %q", link, seen)
 	}
+	// connect= spans more than the handshake: it starts at the CONNECT
+	// command and ends after B's lines land, so the CONNECT round trip and
+	// the wait for B behind A are both in it.  Fine for the delta between
+	// crypto arms -- the overhead is the same on both sides -- but do not
+	// read it as handshake time on its own (the #717 review).
 	connectS := time.Since(t0).Seconds()
 	if mode == "off" {
 		// The claim, made a check: after a plain CONNECTED neither link
