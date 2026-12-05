@@ -43,13 +43,32 @@ static int KNAME(decode)(struct ldpc_simd *s, const struct LDPC *ldpc, uint8_t o
 
   /* the inputs in permuted order; the first messages of every edge */
   for (int p = 0; p < s->P; p++) inp[p] = s->vperm[p] >= 0 ? input[s->vperm[p]] : 0.0f;
-  for (int i = 0; i < N; i++) {
-    float m = (dec_type == 1) ? (float)fabs(input[i]) : phi0(fabs(input[i]));
-    uint32_t b;
-    memcpy(&b, &m, 4);
-    if (input[i] < 0) b |= 0x80000000u;
-    memcpy(&m, &b, 4);
-    for (int k = s->vstart[i]; k < s->vstart[i + 1]; k++) vm[s->vcp[k]] = m;
+  /* walked in the permuted order, through the same position table the
+   * iterations gather with, so that no second table of edge positions is
+   * kept: one vector of variables at a time, edge by edge (contiguous in
+   * gidx) */
+  for (int gi = 0; gi < s->nvg; gi++) {
+    const struct ldpc_simd_group *g = &s->vg[gi];
+    for (int v = 0; v < g->nvec; v++) {
+      float mm[W];
+      int live[W];
+      for (int l = 0; l < W; l++) {
+        const int i = s->vperm[g->qbase + v * W + l];
+        live[l] = i >= 0; /* else padding */
+        mm[l] = 0.0f;
+        if (!live[l]) continue;
+        float m = (dec_type == 1) ? (float)fabs(input[i]) : phi0(fabs(input[i]));
+        uint32_t b;
+        memcpy(&b, &m, 4);
+        if (input[i] < 0) b |= 0x80000000u;
+        memcpy(&m, &b, 4);
+        mm[l] = m;
+      }
+      const int *ix = gidx + g->ibase + (size_t)v * g->deg * W;
+      for (int k = 0; k < g->deg; k++)
+        for (int l = 0; l < W; l++)
+          if (live[l]) vm[ix[k * W + l]] = mm[l];
+    }
   }
   memset(out_char, 0, (size_t)N);
 

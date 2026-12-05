@@ -27,12 +27,19 @@
  * mpdecode_internal.h's (the identity tests in tests/modem/test_ldpc_flat.c
  * compare the two decoders with it on). */
 
+/* One instance holds what its own decoder reads and nothing else: with a
+ * SIMD kernel that is the kernel's layout and workspace (struct ldpc_simd);
+ * the scalar graph below is only the input the layout is built from and is
+ * freed once it has been.  Without a kernel it is the scalar loop's graph and
+ * workspace.  (Keeping both cost 3.3 MB for DATAC17's code against 1.4 MB
+ * now: docs/LDPC-FAST-FINDINGS.md, Memory.) */
 struct ldpc_flat {
-  struct ldpc_cw *cw; /* the codeword test on the decisions (ldpc_simd.h) */
   int N, M, E;
   int *cstart;  /* M+1: first edge of each check; edge = cstart[j] + position */
   int *vstart;  /* N+1: first slot of each variable in vedge[] */
   int *vedge;   /* E: the edge of each variable's k-th connection */
+  /* the scalar loop only (NULL with a kernel) */
+  struct ldpc_cw *cw; /* the codeword test on the decisions (ldpc_simd.h) */
   float *vmsg;  /* E: variable-to-check message (phi domain) */
   uint8_t *vsign;
   float *cmsg;  /* E: check-to-variable message */
@@ -142,6 +149,25 @@ struct ldpc_flat *ldpc_flat_new_variant(struct LDPC *ldpc, const char *name) {
     f->simd = ldpc_simd_create(&g, ops->lanes);
     if (f->simd) f->ops = ops; /* else the scalar loop */
   }
+  if (f->simd) {
+    /* the kernel keeps its own copy of what it reads; the scalar graph was
+     * only its input (and the scalar loop's workspace was never made) */
+    FREE(f->cstart);
+    FREE(f->vstart);
+    FREE(f->vedge);
+    f->cstart = f->vstart = f->vedge = NULL;
+  } else {
+    /* the scalar loop's workspace and codeword test */
+    struct ldpc_graph g = {f->N, f->M, f->E, f->cstart, f->vstart, f->vedge};
+    f->vmsg = CALLOC(f->E, sizeof(float));
+    f->vsign = CALLOC(f->E, sizeof(uint8_t));
+    f->cmsg = CALLOC(f->E, sizeof(float));
+    f->cw = ldpc_cw_create(&g, NULL, 0);
+    if (!f->vmsg || !f->vsign || !f->cmsg || !f->cw) {
+      ldpc_flat_free(f);
+      return NULL;
+    }
+  }
   return f;
 }
 
@@ -178,11 +204,8 @@ static struct ldpc_flat *ldpc_flat_build(struct LDPC *ldpc) {
   if (f->vstart[N] != E) goto fail;
   f->E = E;
   f->vedge = CALLOC(E, sizeof(int));
-  f->vmsg = CALLOC(E, sizeof(float));
-  f->vsign = CALLOC(E, sizeof(uint8_t));
-  f->cmsg = CALLOC(E, sizeof(float));
   uint8_t *seen = CALLOC(E, 1);
-  if (!f->vedge || !f->vmsg || !f->vsign || !f->cmsg || !seen) {
+  if (!f->vedge || !seen) {
     FREE(seen);
     goto fail;
   }
@@ -212,11 +235,6 @@ static struct ldpc_flat *ldpc_flat_build(struct LDPC *ldpc) {
     }
   FREE(seen);
   if (!ok) goto fail;
-  {
-    struct ldpc_graph g = {f->N, f->M, f->E, f->cstart, f->vstart, f->vedge};
-    f->cw = ldpc_cw_create(&g, NULL, 0);
-    if (!f->cw) goto fail;
-  }
 
   for (int j = 0; j < M; j++) FREE(c_nodes[j].subs);
   for (int i = 0; i < N; i++) FREE(v_nodes[i].subs);
@@ -341,6 +359,22 @@ int ldpc_flat_decode(struct ldpc_flat *f, struct LDPC *ldpc, uint8_t out_char[],
     }
   }
   return result;
+}
+
+size_t ldpc_flat_bytes(const struct ldpc_flat *f) {
+  if (!f) return 0;
+  const size_t E = (size_t)f->E, N = (size_t)f->N, M = (size_t)f->M;
+  size_t b = sizeof(*f);
+  /* whatever is held, by pointer: a buffer that should have been freed shows */
+  if (f->cstart) b += sizeof(int) * (M + 1);
+  if (f->vstart) b += sizeof(int) * (N + 1);
+  if (f->vedge) b += sizeof(int) * E;
+  if (f->vmsg) b += sizeof(float) * E;
+  if (f->vsign) b += E;
+  if (f->cmsg) b += sizeof(float) * E;
+  if (f->cw) b += f->cw->bytes;
+  if (f->simd) b += f->simd->bytes;
+  return b;
 }
 
 long ldpc_flat_decodes(const struct ldpc_flat *f) { return f ? f->decodes : 0; }

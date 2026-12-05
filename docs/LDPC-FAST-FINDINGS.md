@@ -90,6 +90,69 @@ had been under-voltage or throttled at some time before the run
 (`throttled=0xd0000`), so its absolute figures may be low; the ratios are
 between columns of one run.
 
+## Memory
+
+With the switch on, each instance holds its decoder's tables for the life of
+the instance. Heap in use per instance, `mallinfo2()` taken around
+`freedv_set_ldpc_fast()` on a freshly opened instance (allocator overhead
+included), AVX2 kernel, x86-64, bytes:
+
+| mode (code) | first version | now |
+|---|---|---|
+| DATAC16, DATAC15 (H_256_768_22) | 108,000 | 46,300 |
+| DATAC13 (H_256_512_4) | 76,600 | 34,200 |
+| DATAC4, DATAC3 (H_1024_2048_4f) | 431,300 | 183,500 |
+| DATAC1 (H_4096_8192_3d) | 1,265,800 | 530,500 |
+| DATAC17, QAM16C2, DATAC17W, QAM16C2W (H_16200_9720) | 3,334,600 each | 1,371,000 each |
+| DATAN1, QAM16N2 (H_IRA_3072_2048) | 413,800 | 176,100 |
+| QAM16N1 (H_IRA_3072_1536) | 398,300 | 169,200 |
+| **the 13 FreeDV modes of the pool** | **16,985,000** | **7,030,000** |
+
+The first version kept the scalar loop's graph and buffers next to the
+kernel's own layout, plus tables only needed while the layout was built. For
+H_16200_9720 (E = 71,279 edges, N = 16,200, M = 6,480), bytes by buffer:
+
+| buffer | first version | now |
+|---|---|---|
+| scalar graph: check starts, variable starts, edge index | 375,844 | 0 |
+| scalar messages: variable-to-check, signs, check-to-variable | 641,511 | 0 |
+| scalar codeword test | 311,064 | 0 |
+| layout: edge positions (`cpos`), variable starts, edge positions by variable (`vcp`) | 635,040 | 0 |
+| layout: variable permutation, gather table, data-bit masks, groups, header | 358,436 | 358,412 |
+| layout: workspace (messages, posterior, input, scratch) | 701,056 | 701,056 |
+| layout: codeword test | 311,064 | 311,064 |
+| the instance's own header | 96 | 96 |
+| **total (requested bytes, no allocator overhead)** | **3,334,111** | **1,370,628** |
+
+What changed: with a kernel the scalar graph and its buffers are not kept
+(the kernel never reads them, and the scalar loop's own buffers are only
+made when no kernel runs); `cpos` is local to the build; the first messages
+are written through the gather table, so the second edge table (`vcp`) and
+its variable starts go. The codeword test, which each of the two decoders
+had, is now one. The scalar loop's instance is unchanged. The cost of
+writing the first messages through the gather table, measured with
+`utils/ldpc_speed 2.5 1 avx2`, best of two runs: a decode that converges
+0.77 ms against 0.74 ms on DATAC1's code and 1.97 against 1.92 ms on
+DATAC17's, about 3 %; one that fails, 5.95 against 6.11 ms and 17.1 against
+17.4 ms, which is within the noise of the machine.
+
+`ldpc_flat_bytes()` returns what an instance holds by its own count, and
+`test_ldpc_flat` bounds it for every code and kernel by the scalar
+instance's size, which a version that keeps both decoders breaks (seen by
+keeping the scalar buffers on purpose: it fails on the first code).
+
+What is still duplicated: instances of one code each hold their own copy of
+what is read-only (the permutation, gather table, masks and codeword test:
+669 KB of the 1.37 MB of H_16200_9720), because the four modes that use it
+are four separate instances. Sharing it would save about 2 MB of the pool's
+7 MB (three of the four H_16200_9720 copies and small parts of the pairs
+DATAC15/16, DATAC3/4, DATAN1/QAM16N2). It was not done: the tables would need
+an owner outside any instance (the code that opens the pool creates them
+once per code and kernel and hands them to each instance, with a reference
+count that is atomic because instances close on different threads), which
+changes the open path of `modem.c`, `modem_freedv.c`, `freedv_api.c` and
+`ldpc_flat_attach()`, and a static cache is out of the question here.
+
 ## Tests
 
 `tests/modem/test_ldpc_flat.c`, every kernel the CPU has against the stock
