@@ -898,6 +898,7 @@ bool cfg_write_template(const char *ini_path)
     X(ARQ_SILENCE_FALLBACK_S, silence_fallback_s,   CFG_INT,     CFG_AS_INT) \
     X(ARQ_CALL_MAX_S,      call_max_s,              CFG_INT,     CFG_AS_INT) \
     X(ARQ_CALL_MFSK500,    call_mfsk500,            CFG_BOOL,    CFG_AS_BOOL) \
+    X(ARQ_ANSWER_BW500,    answer_bw500,            CFG_BOOL,    CFG_AS_BOOL) \
     X(ARQ_MFSK_TX_ONLY,    mfsk_tx_only,            CFG_BOOL,    CFG_AS_BOOL) \
     X(ARQ_MAX_KEYDOWN_S,   max_keydown_s,           CFG_INT,     CFG_AS_INT) \
     X(BUSY_DETECT,         busy_detect,             CFG_BOOL,    CFG_AS_BOOL) \
@@ -909,6 +910,10 @@ bool cfg_write_template(const char *ini_path)
     X(STORE_ENABLED,       store_enabled,           CFG_BOOL,    CFG_AS_BOOL) \
     X(STORE_PATH,          store_path,              CFG_STR,     CFG_AS_WRITTEN) \
     X(STORE_MAX_MESSAGES,  store_max_messages,      CFG_INT,     CFG_AS_INT) \
+    X(BEACON_ENABLE,       beacon_enabled,          CFG_BOOL,    CFG_AS_BOOL) \
+    X(BEACON_INTERVAL_S,   beacon_interval_s,       CFG_INT,     CFG_AS_INT) \
+    X(BEACON_GRID,         beacon_grid,             CFG_STR,     CFG_AS_WRITTEN) \
+    X(BEACON_FREQUENCY_HZ, beacon_frequency_hz,     CFG_INT,     CFG_AS_INT) \
     X(HL2_FREQUENCY_HZ,    hl2_frequency_hz,        CFG_INT,     CFG_AS_INT) \
     X(HL2_RX_GAIN_DB,      hl2_rx_gain_db,          CFG_INT,     CFG_AS_INT) \
     X(HL2_TX_DRIVE,        hl2_tx_drive,            CFG_INT,     CFG_AS_INT) \
