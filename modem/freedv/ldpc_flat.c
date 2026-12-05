@@ -278,7 +278,7 @@ int ldpc_flat_decode(struct ldpc_flat *f, struct LDPC *ldpc, uint8_t out_char[],
   f->decodes++;
   if (f->simd)
     return f->ops->decode(f->simd, ldpc, out_char, input, parityCheckCount,
-                          posterior, NULL, NULL, ldpc->max_iter, 1, NULL);
+                          posterior);
   const int N = f->N, M = f->M, K = N - M;
   const int max_iter = ldpc->max_iter, dec_type = ldpc->dec_type;
   const int early_stop = ldpc->early_stop && ldpc->early_stop_code;
