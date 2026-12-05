@@ -174,14 +174,14 @@ bool arq_crypto_client_off(void)
 /* CALLSIGN as a peer file is named: uppercased, and only letters, digits and
  * '-'.  It may have come off the air unauthenticated, so nothing else ever
  * reaches the filesystem and it cannot name anything outside peers_dir. */
-static int normalise_call(const char *callsign, char call[20])
+static int normalise_call(const char *callsign, char call[ARQ_CRYPTO_CALL_BUF])
 {
     size_t i, n;
 
     if (callsign == NULL)
         return -1;
     n = strlen(callsign);
-    if (n == 0 || n >= 20 - 1)
+    if (n == 0 || n >= ARQ_CRYPTO_CALL_BUF - 1)
         return -1;
     for (i = 0; i < n; i++)
     {
@@ -197,7 +197,7 @@ static int normalise_call(const char *callsign, char call[20])
 
 static int peer_path(const char *callsign, char *path, size_t cap)
 {
-    char call[20];
+    char call[ARQ_CRYPTO_CALL_BUF];
 
     if (s_peers_dir[0] == '\0' || normalise_call(callsign, call) != 0)
         return -1;
@@ -243,6 +243,21 @@ int arq_crypto_station_pubkey(uint8_t pub_out[ARQ_CRYPTO_KEYLEN])
 #endif
 }
 
+int arq_crypto_station_pubkey_hex(char hex_out[ARQ_CRYPTO_KEY_HEXLEN + 1])
+{
+#if defined(ARQ_HAVE_CRYPTO)
+    uint8_t pub[ARQ_CRYPTO_KEYLEN];
+
+    if (hex_out == NULL || arq_crypto_station_pubkey(pub) != 0)
+        return -1;
+    sodium_bin2hex(hex_out, ARQ_CRYPTO_KEY_HEXLEN + 1, pub, sizeof(pub));
+    return 0;
+#else
+    (void) hex_out;
+    return -1;
+#endif
+}
+
 int arq_crypto_peer_add(const char *callsign, const uint8_t pub[ARQ_CRYPTO_KEYLEN])
 {
 #if defined(ARQ_HAVE_CRYPTO)
@@ -259,6 +274,16 @@ int arq_crypto_peer_add(const char *callsign, const uint8_t pub[ARQ_CRYPTO_KEYLE
 
     if (read_exact_file(path, have, sizeof(have)) == 0)
         return memcmp(have, pub, sizeof(have)) == 0 ? 0 : -2;
+    /* A file that is not a valid key is not ours to fix either: the operator
+     * put it there, or something went wrong worth a look. */
+    f = fopen(path, "rb");
+    if (f != NULL)
+    {
+        fclose(f);
+        HLOGW(LOG_COMP, "\"%s\" is there but is not a 32-byte key; not replacing it",
+              path);
+        return -2;
+    }
 
     /* Under another name first, then into place: the ARQ threads read peer
      * files at any moment and must never see half a key. */
@@ -281,6 +306,25 @@ int arq_crypto_peer_add(const char *callsign, const uint8_t pub[ARQ_CRYPTO_KEYLE
     return 0;
 #else
     (void) callsign; (void) pub;
+    return -1;
+#endif
+}
+
+int arq_crypto_peer_add_hex(const char *callsign, const char *hex)
+{
+#if defined(ARQ_HAVE_CRYPTO)
+    uint8_t pub[ARQ_CRYPTO_KEYLEN];
+    size_t got = 0;
+    const char *end = NULL;
+
+    if (hex == NULL || strlen(hex) != ARQ_CRYPTO_KEY_HEXLEN ||
+        sodium_hex2bin(pub, sizeof(pub), hex, ARQ_CRYPTO_KEY_HEXLEN, NULL,
+                       &got, &end) != 0 ||
+        got != sizeof(pub) || end != hex + ARQ_CRYPTO_KEY_HEXLEN)
+        return -1;
+    return arq_crypto_peer_add(callsign, pub);
+#else
+    (void) callsign; (void) hex;
     return -1;
 #endif
 }
@@ -315,7 +359,8 @@ int arq_crypto_peer_list(arq_crypto_peer_cb cb, void *ctx)
 
     while ((e = readdir(d)) != NULL)
     {
-        char name[20], call[20];
+        char name[ARQ_CRYPTO_CALL_BUF], call[ARQ_CRYPTO_CALL_BUF];
+        char fp[ARQ_CRYPTO_FP_HEXLEN + 1];
         uint8_t pub[ARQ_CRYPTO_KEYLEN];
         size_t n = strlen(e->d_name);
 
@@ -328,8 +373,9 @@ int arq_crypto_peer_list(arq_crypto_peer_cb cb, void *ctx)
         if (normalise_call(name, call) != 0 || strcmp(name, call) != 0 ||
             arq_crypto_peer_key(call, pub) != 0)
             continue;
+        arq_crypto_fingerprint(pub, fp);
         count++;
-        if (cb(call, pub, ctx) != 0)
+        if (cb(call, fp, ctx) != 0)
             break;
     }
     closedir(d);

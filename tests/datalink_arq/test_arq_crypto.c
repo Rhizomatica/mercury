@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <dirent.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -22,7 +23,39 @@
 #include "noise_kk.h"
 
 void setUp(void) { TEST_ASSERT_EQUAL_INT(0, noise_init()); }
-void tearDown(void) {}
+static char s_dir[256];
+
+/* Remove DIR and what the crypto tests put in it (files, one level of
+ * subdirectories): runs must not pile up in /tmp. */
+static void rm_tree(const char *dir)
+{
+    DIR *d = opendir(dir);
+    struct dirent *e;
+    char path[512];
+    struct stat st;
+
+    if (d == NULL)
+        return;
+    while ((e = readdir(d)) != NULL)
+    {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, ".."))
+            continue;
+        snprintf(path, sizeof(path), "%s/%s", dir, e->d_name);
+        if (stat(path, &st) == 0 && S_ISDIR(st.st_mode))
+            rm_tree(path);
+        else
+            remove(path);
+    }
+    closedir(d);
+    rmdir(dir);
+}
+
+void tearDown(void)
+{
+    if (s_dir[0])
+        rm_tree(s_dir);
+    s_dir[0] = '\0';
+}
 
 /* ---- a client TX queue for the pull callback -------------------------- */
 
@@ -470,7 +503,6 @@ static void test_prologue_is_unambiguous(void)
 
 /* ---- negotiation --------------------------------------------------------- */
 
-static char s_dir[256];
 
 static void write_file(const char *path, const uint8_t *d, size_t n, int mode)
 {
@@ -641,11 +673,11 @@ typedef struct {
     char calls[8][20];
 } listed_t;
 
-static int collect(const char *call, const uint8_t pub[32], void *ctx)
+static int collect(const char *call, const char *fp, void *ctx)
 {
     listed_t *l = (listed_t *) ctx;
 
-    (void) pub;
+    TEST_ASSERT_EQUAL_size_t(ARQ_CRYPTO_FP_HEXLEN, strlen(fp));
     if (l->n < 8)
         snprintf(l->calls[l->n++], 20, "%s", call);
     return 0;
@@ -659,8 +691,6 @@ static void test_peer_list_shows_what_the_lookup_would_find(void)
 
     make_keys_dir();
     configure(ARQ_CRYPTO_OFF);
-    /* leftovers from earlier runs of this test */
-    (void) arq_crypto_peer_del("PY2NEW");
     TEST_ASSERT_EQUAL_INT(0, arq_crypto_peer_add("PY2NEW", R_PUB));
     /* never looked up, so never listed: a lowercase name, a short key */
     snprintf(path, sizeof(path), "%s/peers/py2low.pub", s_dir);
@@ -679,6 +709,53 @@ static void test_peer_list_shows_what_the_lookup_would_find(void)
 
     TEST_ASSERT_EQUAL_INT(0, arq_crypto_configure(ARQ_CRYPTO_OFF, NULL, "/nonexistent"));
     TEST_ASSERT_EQUAL_INT(-1, arq_crypto_peer_list(collect, &l));
+}
+
+/* "Never replaced" holds for a file that is not a valid key too. */
+static void test_peer_add_never_replaces_a_malformed_file(void)
+{
+    char path[400];
+    uint8_t pub[32];
+
+    make_keys_dir();
+    configure(ARQ_CRYPTO_OFF);
+    snprintf(path, sizeof(path), "%s/peers/PY2BAD.pub", s_dir);
+    write_file(path, R_PUB, 31, 0644);
+    TEST_ASSERT_EQUAL_INT(-2, arq_crypto_peer_add("PY2BAD", R_PUB));
+    TEST_ASSERT_EQUAL_INT(-1, arq_crypto_peer_key("PY2BAD", pub));  /* untouched */
+    TEST_ASSERT_EQUAL_INT(0, arq_crypto_peer_del("PY2BAD"));
+    TEST_ASSERT_EQUAL_INT(0, arq_crypto_peer_add("PY2BAD", R_PUB));
+}
+
+static void test_keys_as_hex(void)
+{
+    char hex[65], want[65], line[80];
+    uint8_t pub[32];
+    int i;
+
+    make_keys_dir();
+    configure(ARQ_CRYPTO_OFF);
+    for (i = 0; i < 32; i++)
+        snprintf(want + 2 * i, 3, "%02x", I_PUB[i]);
+    TEST_ASSERT_EQUAL_INT(0, arq_crypto_station_pubkey_hex(hex));
+    TEST_ASSERT_EQUAL_STRING(want, hex);
+
+    for (i = 0; i < 32; i++)
+        snprintf(hex + 2 * i, 3, "%02X", R_PUB[i]);              /* either case */
+    TEST_ASSERT_EQUAL_INT(0, arq_crypto_peer_add_hex("PY2HEX", hex));
+    TEST_ASSERT_EQUAL_INT(0, arq_crypto_peer_key("PY2HEX", pub));
+    TEST_ASSERT_EQUAL_MEMORY(R_PUB, pub, 32);
+
+    TEST_ASSERT_EQUAL_INT(-1, arq_crypto_peer_add_hex("PY2H2", "0011"));
+    snprintf(line, sizeof(line), "%s00", hex);                    /* too long */
+    TEST_ASSERT_EQUAL_INT(-1, arq_crypto_peer_add_hex("PY2H2", line));
+    snprintf(line, sizeof(line), "%s", hex);
+    line[10] = 'g';
+    TEST_ASSERT_EQUAL_INT(-1, arq_crypto_peer_add_hex("PY2H2", line));
+    line[10] = ':';                     /* a separator sodium_hex2bin could skip */
+    TEST_ASSERT_EQUAL_INT(-1, arq_crypto_peer_add_hex("PY2H2", line));
+    TEST_ASSERT_EQUAL_INT(-1, arq_crypto_peer_add_hex("PY2H2", NULL));
+    TEST_ASSERT_EQUAL_INT(-1, arq_crypto_peer_key("PY2H2", pub));
 }
 
 int main(void)
@@ -705,5 +782,7 @@ int main(void)
     RUN_TEST(test_peer_add_refuses_bad_names_and_keys);
     RUN_TEST(test_peer_del_removes_only_that_key);
     RUN_TEST(test_peer_list_shows_what_the_lookup_would_find);
+    RUN_TEST(test_peer_add_never_replaces_a_malformed_file);
+    RUN_TEST(test_keys_as_hex);
     return UNITY_END();
 }

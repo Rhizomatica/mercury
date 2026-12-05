@@ -618,7 +618,8 @@ Trust that 32-byte public key (64 hex digits) for the station: writes its
 .B .pub
 file in
 .BR peers_dir .
-Another key already there for the station is never replaced.
+A file already there for the station, with another key or not a valid key
+file, is never replaced.
 .TP
 .BI "CRYPTO PEER DEL " callsign
 Stop trusting the station: removes its
@@ -627,8 +628,9 @@ file.
 .B PEER ADD
 and
 .B PEER DEL
-are taken only from this machine (a loopback client, or the host program in
-Mercury's process).  Every
+are taken only from this machine: a client connected over loopback (a forwarder
+such as an SSH tunnel or socat makes its clients look local), or the host
+program in Mercury's process, which gets no reply lines.  Every
 .B CRYPTO
 line is
 .B WRONG

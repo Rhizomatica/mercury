@@ -445,6 +445,9 @@ mode = off
 
 ; One file per trusted station: <CALLSIGN>.pub, 32 raw bytes, named by the
 ; callsign as it goes on air -- uppercase, with the SSID (e.g. PU2UIT-2.pub).
+; A host program can also add and remove them over the control port, from this
+; machine only (CRYPTO PEER ADD|DEL, docs/TNC.md): Mercury then writes here, so
+; the directory must be writable by the user Mercury runs as.
 ;peers_dir = /etc/mercury/peers
 
 ; Group key for encrypted broadcast objects: 32 raw bytes.  With mode set to

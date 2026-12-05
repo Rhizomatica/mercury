@@ -613,47 +613,38 @@ static bool control_client_is_local(void)
     return atomic_load(&host_holds_tnc) || atomic_load(&ctl_client_local);
 }
 
-static int hex_key(const char *hex, uint8_t out[ARQ_CRYPTO_KEYLEN])
+static int send_peer_line(const char *callsign, const char *fingerprint, void *ctx)
 {
-    if (strlen(hex) != 2 * ARQ_CRYPTO_KEYLEN)
-        return -1;
-    for (int i = 0; i < ARQ_CRYPTO_KEYLEN; i++)
-    {
-        unsigned v = 0;
-        for (int k = 0; k < 2; k++)
-        {
-            char c = hex[2 * i + k];
-            v <<= 4;
-            if (c >= '0' && c <= '9')      v |= (unsigned)(c - '0');
-            else if (c >= 'a' && c <= 'f') v |= (unsigned)(c - 'a' + 10);
-            else if (c >= 'A' && c <= 'F') v |= (unsigned)(c - 'A' + 10);
-            else return -1;
-        }
-        out[i] = (uint8_t)v;
-    }
-    return 0;
-}
-
-static int send_peer_line(const char *callsign, const uint8_t pub[ARQ_CRYPTO_KEYLEN], void *ctx)
-{
-    char fp[ARQ_CRYPTO_FP_HEXLEN + 1];
     char line[64];
     int n;
 
     (void)ctx;
-    arq_crypto_fingerprint(pub, fp);
-    n = snprintf(line, sizeof(line), "CRYPTO PEER %s %s\r", callsign, fp);
+    n = snprintf(line, sizeof(line), "CRYPTO PEER %s %s\r", callsign, fingerprint);
     if (n > 0 && (size_t)n < sizeof(line))
         tcp_write(CTL_TCP_PORT, (uint8_t *)line, (size_t)n);
     return 0;
 }
 
+/* The width of a %s that reads WORD[] whole: one byte short of its size. */
+#define CRYPTO_STR(x) #x
+#define CRYPTO_WIDTH(n) CRYPTO_STR(n)
+/* A literal, as a scanf width must be; it has to follow the key's length. */
+#define CRYPTO_HEX_WORD 65
+_Static_assert(CRYPTO_HEX_WORD == ARQ_CRYPTO_KEY_HEXLEN + 1,
+               "CRYPTO_HEX_WORD reads one hex digit more than a key has");
+
 /* CRYPTO PUBKEY | CRYPTO PEER LIST | CRYPTO PEER ADD <CALL> <hex> |
- * CRYPTO PEER DEL <CALL>.  True when answered OK (or with its reply line). */
+ * CRYPTO PEER DEL <CALL>.  True when answered OK (or with its reply line).
+ * What a key looks like is arq_crypto's business: this only routes. */
 static bool crypto_command(const char *args, const char *received)
 {
-    char sub[8] = "", op[8] = "", call[24] = "", hex[72] = "", extra[2] = "";
-    int n = sscanf(args, " %7s %7s %23s %71s %1s", sub, op, call, hex, extra);
+    /* One byte more than arq_crypto takes for each word, so a longer one is
+     * read long enough to be refused there, never cut down to fit. */
+    char sub[8] = "", op[8] = "", extra[2] = "";
+    char call[ARQ_CRYPTO_CALL_BUF + 1] = "";
+    char hex[CRYPTO_HEX_WORD + 1] = "";
+    int n = sscanf(args, " %7s %7s %" CRYPTO_WIDTH(ARQ_CRYPTO_CALL_BUF) "s %"
+                   CRYPTO_WIDTH(CRYPTO_HEX_WORD) "s %1s", sub, op, call, hex, extra);
 
     /* Without libsodium there is no encryption to set up: every line is
      * WRONG, as before these commands existed. */
@@ -662,18 +653,15 @@ static bool crypto_command(const char *args, const char *received)
 
     if (n == 1 && !strcmp(sub, "PUBKEY"))
     {
-        uint8_t pub[ARQ_CRYPTO_KEYLEN];
-        char line[16 + 2 * ARQ_CRYPTO_KEYLEN + 2];
+        char key[ARQ_CRYPTO_KEY_HEXLEN + 1];
+        char line[sizeof("CRYPTO PUBKEY \r") + ARQ_CRYPTO_KEY_HEXLEN];
 
-        if (arq_crypto_station_pubkey(pub) != 0)
+        if (arq_crypto_station_pubkey_hex(key) != 0)
         {
             tcp_write(CTL_TCP_PORT, (uint8_t *)"CRYPTO NOKEY\r", 13);
             return true;
         }
-        int len = snprintf(line, sizeof(line), "CRYPTO PUBKEY ");
-        for (int i = 0; i < ARQ_CRYPTO_KEYLEN; i++)
-            len += snprintf(line + len, sizeof(line) - (size_t)len, "%02x", pub[i]);
-        len += snprintf(line + len, sizeof(line) - (size_t)len, "\r");
+        int len = snprintf(line, sizeof(line), "CRYPTO PUBKEY %s\r", key);
         tcp_write(CTL_TCP_PORT, (uint8_t *)line, (size_t)len);
         return true;
     }
@@ -700,20 +688,10 @@ static bool crypto_command(const char *args, const char *received)
         return false;
     }
 
-    int rc;
-    if (add)
-    {
-        uint8_t pub[ARQ_CRYPTO_KEYLEN];
-        if (hex_key(hex, pub) != 0)
-            return false;
-        rc = arq_crypto_peer_add(call, pub);
-        if (rc == -2)
-            HLOGW("tcp-ctl", "%s: refused, %s already has another key (CRYPTO PEER DEL it first)",
-                  received, call);
-    }
-    else
-        rc = arq_crypto_peer_del(call);
-
+    int rc = add ? arq_crypto_peer_add_hex(call, hex) : arq_crypto_peer_del(call);
+    if (rc == -2)
+        HLOGW("tcp-ctl", "%s: refused, %s already has a key file (CRYPTO PEER DEL it first)",
+              received, call);
     if (rc != 0)
         return false;
     tcp_write(CTL_TCP_PORT, (uint8_t *)"OK\r", 3);

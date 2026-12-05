@@ -23,6 +23,7 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/stat.h>
+#include <dirent.h>
 
 /* Project headers for type declarations */
 #include "os_interop.h"
@@ -470,7 +471,39 @@ void setUp(void)
     mock_busy_channel_changed_calls = 0;
 }
 
-void tearDown(void) { }
+static char crypto_dir[128];
+
+/* Remove DIR and what the crypto tests put in it (files, one level of
+ * subdirectories): runs must not pile up in /tmp. */
+static void rm_tree(const char *dir)
+{
+    DIR *d = opendir(dir);
+    struct dirent *e;
+    char path[512];
+    struct stat st;
+
+    if (d == NULL)
+        return;
+    while ((e = readdir(d)) != NULL)
+    {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, ".."))
+            continue;
+        snprintf(path, sizeof(path), "%s/%s", dir, e->d_name);
+        if (stat(path, &st) == 0 && S_ISDIR(st.st_mode))
+            rm_tree(path);
+        else
+            remove(path);
+    }
+    closedir(d);
+    rmdir(dir);
+}
+
+void tearDown(void)
+{
+    if (crypto_dir[0])
+        rm_tree(crypto_dir);
+    crypto_dir[0] = '\0';
+}
 
 /* ---- Helpers ---- */
 
@@ -2905,7 +2938,6 @@ void test_host_tnc_release_is_a_client_leaving_once(void)
 
 /* ---- CRYPTO: keys from the host program (#732) ---- */
 
-static char crypto_dir[128];
 static uint8_t crypto_station_pub[32];
 
 /* A station key and an empty peers_dir, with [crypto] off. */
@@ -2919,8 +2951,6 @@ static void crypto_station(void)
     mkdir(crypto_dir, 0700);
     snprintf(path, sizeof(path), "%s/peers", crypto_dir);
     mkdir(path, 0700);
-    snprintf(path, sizeof(path), "%s/peers/PY2NEW.pub", crypto_dir);
-    remove(path);
     memset(priv, 0x41, sizeof(priv));
     snprintf(path, sizeof(path), "%s/station.key", crypto_dir);
     f = fopen(path, "wb");
@@ -3047,6 +3077,8 @@ void test_crypto_peer_add_refuses_bad_lines(void)
         "CRYPTO PEER DEL",
         "CRYPTO PEER",
         "CRYPTO PEERS LIST",
+        "CRYPTO PEER ADD PY2NEWABCDEFGHIJKLMNOPQRST %s",             /* long call */
+        "CRYPTO PEER ADD PY2NEW %s0",                               /* long key */
     };
     for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++)
     {
