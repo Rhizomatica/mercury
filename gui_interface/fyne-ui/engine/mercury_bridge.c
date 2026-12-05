@@ -13,6 +13,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#ifndef _WIN32
+#include <sys/stat.h>          /* mkdir: config_template_create */
+#endif
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
 
 #include "cfg_utils.h"
 #include "mercury_engine.h"
@@ -46,6 +52,7 @@ void mercury_print_version(void)
  * started from a desktop menu is not where the user looks. */
 static char g_config_path[1024];
 static bool g_config_loaded;
+static bool g_config_created;   /* the template, made at this start */
 
 static void config_path_absolute(const char *path, char *out, size_t n)
 {
@@ -65,11 +72,59 @@ static void config_path_absolute(const char *path, char *out, size_t n)
     if (getcwd(cwd, sizeof(cwd)) != NULL)
     {
         const char *rel = (path[0] == '.' && path[1] == '/') ? path + 2 : path;
-        snprintf(out, n, "%s/%s", cwd, rel);
-        return;
+        if (snprintf(out, n, "%s/%s", cwd, rel) < (int)n)
+            return;             /* else too long: the path as given, below */
     }
 #endif
     snprintf(out, n, "%s", path);
+}
+
+/* No configuration file anywhere the engine looks: create one, a template
+ * with every setting commented out at its default (cfg_write_template), so
+ * a UI user has a file to find and edit, and the UI's saves go to it from
+ * the first start.  Where: the file the UI asked for (macOS: Application
+ * Support; Windows: next to the .exe; the phones: their own folder) or the
+ * one -C names.  On a desktop POSIX system the UI asks for "mercury.ini" in
+ * the working folder, which for a menu launch is the home folder; there the
+ * file goes where the engine's own search finds it from any folder
+ * ($XDG_CONFIG_HOME/mercury, else ~/.config/mercury).  True when created. */
+static bool config_template_create(int argc, char **argv, const char *cfg_path)
+{
+    bool cli_config = false;
+    for (int i = 1; i < argc && argv && argv[i]; i++)
+        if (!strncmp(argv[i], "-C", 2))
+            cli_config = true;
+
+    char path[1024];
+    snprintf(path, sizeof(path), "%s", cfg_path);
+#if !defined(_WIN32) && !defined(__ANDROID__) && !(defined(__APPLE__) && TARGET_OS_IPHONE)
+    if (!cli_config && !strcmp(cfg_path, "mercury.ini"))
+    {
+        const char *xdg = getenv("XDG_CONFIG_HOME"), *home = getenv("HOME");
+        char dir[900];
+        if (xdg && xdg[0])
+            snprintf(dir, sizeof(dir), "%s", xdg);
+        else if (home && home[0])
+        {
+            snprintf(dir, sizeof(dir), "%s/.config", home);
+            (void)mkdir(dir, 0755);
+        }
+        else
+            return false;
+        size_t len = strlen(dir);
+        snprintf(dir + len, sizeof(dir) - len, "/mercury");
+        (void)mkdir(dir, 0755);
+        snprintf(path, sizeof(path), "%s/mercury.ini", dir);
+    }
+#else
+    (void)cli_config;
+#endif
+    if (!cfg_write_template(path))
+        return false;
+    printf("Created configuration file %s (every setting commented out, at its "
+           "built-in default)\n", path);
+    fflush(stdout);
+    return true;
 }
 
 /* ------------------------------------------------------------------ */
@@ -125,6 +180,17 @@ int mercury_init(int argc, char **argv, const char *default_config, const char *
     int rc = mercury_cli_parse(argc, argv,
                                (default_config && default_config[0]) ? default_config : "mercury.ini",
                                &cli);
+    /* No file found: create the template and read it as the daemon would,
+     * so its path is the one the UI saves to. */
+    g_config_created = false;
+    if (rc == 0 && !cli.cfg_loaded && access(cli.cfg_path, F_OK) != 0 &&
+        config_template_create(argc, argv, cli.cfg_path))
+    {
+        g_config_created = true;
+        rc = mercury_cli_parse(argc, argv,
+                               (default_config && default_config[0]) ? default_config : "mercury.ini",
+                               &cli);
+    }
     /* Before the error return: a file that is there but cannot be read is
      * the case where the UI most needs to name it. */
     config_path_absolute(cli.cfg_path, g_config_path, sizeof(g_config_path));
@@ -165,7 +231,11 @@ int mercury_init(int argc, char **argv, const char *default_config, const char *
     {
         /* The "Loaded configuration" line went to stdout before the log was
          * open, and a UI started from a desktop menu has no terminal. */
-        if (g_config_loaded)
+        if (g_config_loaded && g_config_created)
+            HLOGI("engine", "Created configuration file %s: every setting in it "
+                  "is commented out, at its built-in default; edit it, or change "
+                  "settings in the UI", g_config_path);
+        else if (g_config_loaded)
             HLOGI("engine", "Configuration loaded from %s", g_config_path);
         else
             HLOGW("engine", "No configuration file found: running on built-in "
@@ -183,6 +253,11 @@ const char *mercury_config_path(void)
 int mercury_config_loaded(void)
 {
     return g_config_loaded ? 1 : 0;
+}
+
+int mercury_config_created(void)
+{
+    return g_config_created ? 1 : 0;
 }
 
 const char *mercury_log_status(void)

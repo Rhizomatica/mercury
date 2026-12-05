@@ -2059,14 +2059,21 @@ func main() {
 		// working directory is the home folder, so a file kept elsewhere is
 		// silently not read: say so on screen, not only on stdout.
 		//
-		// The dialog shows once per save path, not at every start: no file is
-		// the normal state of a fresh install, and the log and Help -> Version
-		// keep saying it.  Not on the phones, which keep their own file.
+		// With no file anywhere, the engine creates one (mercury_bridge.c,
+		// config_template_create): every setting commented out at its
+		// default, so a fresh install has a file to find and edit.  The
+		// dialog is left for when that file could not be written (a
+		// read-only folder): once per save path, not at every start; the
+		// log and Help -> Version keep saying it.  Not on the phones, which keep their own file.
 		// macOS has a writable file now (defaultConfigPath: Application
 		// Support, or a shared ~/.config/mercury/mercury.ini), so it gets
 		// the notice like Linux and Windows.
 		if path, loaded := mercuryConfigStatus(); path != "" {
 			appendLog(configStatusText(path, loaded) + "\n")
+			if mercuryConfigCreated() {
+				appendLog("It was created now, with every setting commented out at its\n" +
+					"built-in default: edit it, or change settings here.\n")
+			}
 			prefs := myApp.Preferences()
 			if !loaded && prefs.String(configNoticePref) != path &&
 				runtime.GOOS != "android" && runtime.GOOS != "ios" {

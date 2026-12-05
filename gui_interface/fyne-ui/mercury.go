@@ -108,6 +108,10 @@ func mercuryConfigStatus() (path string, loaded bool) {
 	return path, C.mercury_config_loaded() != 0
 }
 
+// mercuryConfigCreated says mercuryStart found no configuration file and
+// created one: every setting in it commented out, at its built-in default.
+func mercuryConfigCreated() bool { return C.mercury_config_created() != 0 }
+
 // mercuryGoodbye ends a session that is up on the air (one DISCONNECT, up
 // to 40 s), before the engine is stopped; it returns at once with none.
 func mercuryGoodbye() {
