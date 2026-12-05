@@ -52,9 +52,9 @@ static void check(bool bidir, const int *idx, int n, const char *chan)
         if (failures <= 20) {
             printf("FAIL %s%s lost {", chan, bidir ? " bidir" : "");
             for (int i = 0; i < n; i++) printf("%s%d", i ? "," : "", idx[i]);
-            printf("}: intact=%d done=%llu a2b=%zu b2a=%zu collisions=%d bad=%d stalled=%d\n",
+            printf("}: intact=%d done=%llu a2b=%zu b2a=%zu collisions=%d bad=%d stalled=%d overruns=%d\n",
                    r.intact, (unsigned long long)r.done_ms, r.a2b, r.b2a, r.collisions,
-                   r.bad_frames, r.stalled);
+                   r.bad_frames, r.stalled, r.overruns);
         }
     }
 }
