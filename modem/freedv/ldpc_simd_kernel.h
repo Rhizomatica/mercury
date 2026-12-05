@@ -21,6 +21,7 @@
 #include <math.h>
 #include <string.h>
 
+#include "mpdecode_internal.h"
 #include "phi0.h"
 
 static void KNAME(phi0_batch)(const float *in, float *out, int n) {
@@ -38,12 +39,7 @@ static int KNAME(decode)(struct ldpc_simd *s, const struct LDPC *ldpc, uint8_t o
   int best_ssum = -1, best_iter = 0;
   int result = max_iter;
   int ran = 0;
-  /* the stall rule's constants and the sign-bit vector are the same on every
-   * iteration: fetched once (the call is into another object file) */
-  int tmin, tstall;
-  float tfrac;
-  ldpc_simd_stall_params(&tmin, &tstall, &tfrac);
-  const V SIGN = v_sign();
+  const V SIGN = v_sign(); /* the same on every iteration */
 
   /* the inputs in permuted order; the first messages of every edge */
   for (int p = 0; p < s->P; p++) inp[p] = s->vperm[p] >= 0 ? input[s->vperm[p]] : 0.0f;
@@ -132,7 +128,8 @@ static int KNAME(decode)(struct ldpc_simd *s, const struct LDPC *ldpc, uint8_t o
         best_ssum = ssum;
         best_iter = iter;
       }
-      if (iter + 1 >= tmin && iter - best_iter >= tstall && (float)best_ssum < tfrac * (float)M) {
+      if (iter + 1 >= STALL_MIN_ITERS && iter - best_iter >= STALL_ITERS &&
+          (float)best_ssum < STALL_FRAC * (float)M) {
         result = iter + 1;
         break;
       }

@@ -135,10 +135,6 @@ struct ldpc_simd_ops {
 struct ldpc_simd *ldpc_simd_create(const struct ldpc_graph *g, int W);
 void ldpc_simd_destroy(struct ldpc_simd *s);
 
-/* The early-stop rule's constants, those of mpdecode_core.c (DATAC1's code
- * only: the kernels test ldpc->early_stop_code as the stock decoder does). */
-void ldpc_simd_stall_params(int *min_iters, int *stall_iters, float *frac);
-
 /* Each returns its kernel set, or NULL when this build lacks that ISA. */
 const struct ldpc_simd_ops *ldpc_simd_get_sse2(void);
 const struct ldpc_simd_ops *ldpc_simd_get_avx2(void);
