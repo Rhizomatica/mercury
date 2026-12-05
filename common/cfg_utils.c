@@ -23,6 +23,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <fcntl.h>
+#include <unistd.h>
 
 #include "cfg_utils.h"
 #include "../audioio/audioio.h"
@@ -87,6 +89,7 @@ void cfg_set_defaults(mercury_config *cfg)
     cfg->silence_fallback_s          = ARQ_SILENCE_FALLBACK_S_DEFAULT;
     cfg->call_max_s                  = ARQ_CALL_MAX_S_DEFAULT;
     cfg->call_mfsk500                = ARQ_CALL_MFSK500_DEFAULT;
+    cfg->answer_bw500                = ARQ_ANSWER_BW500_DEFAULT;
     cfg->removed_keys                = 0;
     cfg->mfsk_tx_only                = false;
     cfg->max_keydown_s               = 0;
@@ -99,6 +102,10 @@ void cfg_set_defaults(mercury_config *cfg)
     cfg->store_enabled               = true;
     cfg->store_path[0]               = '\0';
     cfg->store_max_messages          = MSG_STORE_DEFAULT_MAX_LINES;
+    cfg->beacon_enabled              = false;
+    cfg->beacon_interval_s           = CFG_BEACON_INTERVAL_DEFAULT_S;
+    cfg->beacon_grid[0]              = '\0';
+    cfg->beacon_frequency_hz         = 0;
     cfg->hl2_frequency_hz            = 0;
     cfg->hl2_rx_gain_db              = 20;
     cfg->hl2_tx_drive                = 128;
@@ -485,6 +492,9 @@ bool cfg_read(mercury_config *cfg, const char *ini_path)
     cfg->call_mfsk500 = (bool) iniparser_getboolean(ini, CFG_KEY_ARQ_CALL_MFSK500,
                                                     cfg->call_mfsk500 ? 1 : 0);
 
+    cfg->answer_bw500 = (bool) iniparser_getboolean(ini, CFG_KEY_ARQ_ANSWER_BW500,
+                                                    cfg->answer_bw500 ? 1 : 0);
+
     cfg->mfsk_tx_only = (bool) iniparser_getboolean(ini, CFG_KEY_ARQ_MFSK_TX_ONLY,
                                                     cfg->mfsk_tx_only ? 1 : 0);
 
@@ -535,6 +545,21 @@ bool cfg_read(mercury_config *cfg, const char *ini_path)
 
     i = iniparser_getint(ini, CFG_KEY_STORE_MAX_MESSAGES, cfg->store_max_messages);
     if (i >= 1 && i <= 10000) cfg->store_max_messages = i;
+
+    cfg->beacon_enabled = (bool) iniparser_getboolean(ini, CFG_KEY_BEACON_ENABLE,
+                                                      cfg->beacon_enabled ? 1 : 0);
+    i = iniparser_getint(ini, CFG_KEY_BEACON_INTERVAL_S, cfg->beacon_interval_s);
+    if (i >= CFG_BEACON_INTERVAL_MIN_S && i <= CFG_BEACON_INTERVAL_MAX_S)
+        cfg->beacon_interval_s = i;
+    s = iniparser_getstring(ini, CFG_KEY_BEACON_GRID, NULL);
+    if (s) {
+        if (strlen(s) == 4 || strlen(s) == 6 || s[0] == '\0')
+            snprintf(cfg->beacon_grid, sizeof(cfg->beacon_grid), "%s", s);
+        else
+            fprintf(stderr, "cfg_read: [beacon] grid '%s' ignored (4 or 6 characters)\n", s);
+    }
+    i = iniparser_getint(ini, CFG_KEY_BEACON_FREQUENCY_HZ, (int) cfg->beacon_frequency_hz);
+    if (i >= 0 && i <= 2000000000) cfg->beacon_frequency_hz = (uint32_t) i;
 
     i = iniparser_getint(ini, CFG_KEY_HL2_FREQUENCY_HZ, (int) cfg->hl2_frequency_hz);
     if (i >= 0 && i <= 60000000) cfg->hl2_frequency_hz = (uint32_t) i;
@@ -689,6 +714,7 @@ bool cfg_write(const mercury_config *cfg, const char *ini_path)
     fprintf(f, "silence_fallback_s = %d\n", cfg->silence_fallback_s);
     fprintf(f, "call_max_s = %d\n", cfg->call_max_s);
     fprintf(f, "call_mfsk500 = %s\n", cfg->call_mfsk500 ? "true" : "false");
+    fprintf(f, "answer_bw500 = %s\n", cfg->answer_bw500 ? "true" : "false");
     fprintf(f, "mfsk_tx_only = %s\n", cfg->mfsk_tx_only ? "true" : "false");
     fprintf(f, "max_keydown_s = %d\n", cfg->max_keydown_s);
 
@@ -718,6 +744,12 @@ bool cfg_write(const mercury_config *cfg, const char *ini_path)
     fprintf(f, "path = \"%s\"\n", escaped);
     fprintf(f, "max_messages = %d\n", cfg->store_max_messages);
 
+    fprintf(f, "\n[beacon]\n");
+    fprintf(f, "enable = %s\n", cfg->beacon_enabled ? "true" : "false");
+    fprintf(f, "interval_s = %d\n", cfg->beacon_interval_s);
+    fprintf(f, "grid = %s\n", cfg->beacon_grid);
+    fprintf(f, "frequency_hz = %u\n", (unsigned) cfg->beacon_frequency_hz);
+
     fprintf(f, "\n[hl2]\n");
     fprintf(f, "frequency_hz = %u\n", (unsigned) cfg->hl2_frequency_hz);
     fprintf(f, "rx_gain_db = %d\n", cfg->hl2_rx_gain_db);
@@ -736,6 +768,65 @@ bool cfg_write(const mercury_config *cfg, const char *ini_path)
     bool write_failed = ferror(f) != 0;
     if (fclose(f) != 0 || write_failed) {
         fprintf(stderr, "cfg_write: write to %s failed\n", ini_path);
+        return false;
+    }
+    return true;
+}
+
+bool cfg_write_template(const char *ini_path)
+{
+    if (!ini_path || !ini_path[0] || access(ini_path, F_OK) == 0)
+        return false;
+
+    /* Every key cfg_write knows, at its default: the template lists them all
+     * and can never fall out of step with the code. */
+    char tmp[1100];
+    if (snprintf(tmp, sizeof(tmp), "%s.tmp", ini_path) >= (int)sizeof(tmp))
+        return false;
+    mercury_config def;
+    cfg_set_defaults(&def);
+    if (!cfg_write(&def, tmp)) {
+        remove(tmp);
+        return false;
+    }
+
+    /* O_EXCL, not the access() above, is what keeps "never replaces a file":
+     * two UIs starting at once, or a file made since, and the later one
+     * fails here instead of truncating (and, on error, removing) it. */
+    FILE *in = fopen(tmp, "r");
+    int fd = in ? open(ini_path, O_WRONLY | O_CREAT | O_EXCL, 0644) : -1;
+    FILE *out = fd >= 0 ? fdopen(fd, "w") : NULL;
+    if (!out) {
+        if (fd >= 0) {
+            close(fd);
+            remove(ini_path);
+        }
+        if (in) fclose(in);
+        remove(tmp);
+        return false;
+    }
+    fputs("; Mercury configuration, created by the Mercury UI on its first start.\n"
+          ";\n"
+          "; Every setting below is commented out, at its built-in default: Mercury\n"
+          "; keeps using the defaults of the version you run.  To change one, remove\n"
+          "; the ';' in front of it and edit the value.  Settings changed in the UI\n"
+          "; are saved here too; the UI then writes every setting, with its value.\n"
+          "; mercury.ini.example, in the documentation and at\n"
+          "; https://github.com/Rhizomatica/mercury, explains each one.\n", out);
+    char line[4200];
+    while (fgets(line, sizeof(line), in)) {
+        /* Sections stay as they are; a key = value line gets a ';'. */
+        bool key = line[0] != '[' && line[0] != ';' && line[0] != '#' &&
+                   line[0] != '\n' && line[0] != '\r';
+        if (key) fputs("; ", out);
+        fputs(line, out);
+    }
+    bool failed = ferror(in) != 0 || ferror(out) != 0;
+    fclose(in);
+    remove(tmp);
+    if (fclose(out) != 0 || failed) {
+        fprintf(stderr, "cfg_write_template: write to %s failed\n", ini_path);
+        remove(ini_path);
         return false;
     }
     return true;

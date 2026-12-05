@@ -1619,6 +1619,15 @@ static void release_fallback_hold(arq_session_t *sess)
         g_cbs.notify_cancelpending();
 }
 
+/* arq:answer_bw500 off: a CALL for a new session that advertises 500 Hz is
+ * not answered (fsm_listening, and fsm_accepting's switch to a redial).  The
+ * CALL's bandwidth token decides, not its carrier: a wider caller's CALLs on
+ * the 500 Hz MFSK advertise its own and are answered. */
+static bool refuses_narrow(const arq_event_t *ev)
+{
+    return ev->bw_hz == ARQ_BANDWIDTH_NARROW_HZ && !atomic_load(&arq_answer_bw500);
+}
+
 static void fsm_listening(arq_session_t *sess, const arq_event_t *ev)
 {
     switch (ev->id)
@@ -1632,6 +1641,24 @@ static void fsm_listening(arq_session_t *sess, const arq_event_t *ev)
          * seed different CRCs (docs/CAROUSEL-ARQ.md, "Wire formats"). */
         bool same_session = sess->accept_fallback && ev->session_id == sess->session_id &&
                             strcasecmp(ev->remote_call, sess->remote_call) == 0;
+        /* arq:answer_bw500 off: a new session at 500 Hz is not answered, and
+         * the CALL leaves no trace on the session -- an ACCEPT fallback for
+         * another caller goes on as before.  Silence, as for a CALL that
+         * required mode cannot encrypt: the protocol has no refusal.  Here,
+         * not in arq.c: a narrow peer's redial still ends the session it
+         * left (fsm_connected, fsm_disconnecting), and reaches this
+         * (specs/connect/ConnectHandshake.tla, ENarrowOff; Mut_narrowinarq).
+         * Not a repeat of a session we answered: with the setting ini-only
+         * that cannot happen today (a restart drops the fallback), and the
+         * guard keeps the rule the model checks, ~(EHolds /\ eSid = cSid),
+         * should the setting ever change at run time -- that caller may hold
+         * our ACCEPT. */
+        if (!same_session && refuses_narrow(ev))
+        {
+            HLOGI(LOG_COMP, "CALL from %s at 500 Hz: not answered (arq:answer_bw500 is off)",
+                  ev->remote_call);
+            break;
+        }
         snprintf(sess->remote_call, CALLSIGN_MAX_SIZE, "%s", ev->remote_call);
         snprintf(sess->local_call, CALLSIGN_MAX_SIZE, "%s", ev->local_call);
         sess->session_id      = ev->session_id;
@@ -2205,6 +2232,22 @@ static void fsm_accepting(arq_session_t *sess, const arq_event_t *ev)
             {
                 HLOGI(LOG_COMP, "CALL from %s in another session while our ACCEPT could still be answered: ignored",
                       ev->remote_call);
+                break;
+            }
+            /* ...but not at 500 Hz with arq:answer_bw500 off: the call we
+             * answer ends without a session, as when its ACCEPTs run out with
+             * no fallback -- the host's PENDING cancelled and the session
+             * bandwidth it set cleared -- and the redial is not answered. */
+            if (refuses_narrow(ev))
+            {
+                HLOGI(LOG_COMP, "CALL from %s in another session at 500 Hz: it left the one we answer, "
+                      "and this one is not answered (arq:answer_bw500 is off)", ev->remote_call);
+                car_set_seed(sess, 0);
+                sess->accept_fallback = false;
+                arq_clear_session_bw();
+                if (g_cbs.notify_cancelpending)
+                    g_cbs.notify_cancelpending();
+                sess_enter(sess, ARQ_CONN_LISTENING, UINT64_MAX, ARQ_EV_TIMER_RETRY);
                 break;
             }
             HLOGI(LOG_COMP, "CALL from %s in another session: it left the one we answer -- answering this one",

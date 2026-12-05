@@ -287,6 +287,18 @@ call_max_s = 300
 ; changes: its floor is the 500 Hz MFSK.
 call_mfsk500 = true
 
+; Answer CALLs from 500 Hz (BW500) stations (default: true).  Set false to
+; refuse narrowband sessions you are called for: for wide stations in the US
+; ACDS segments, where wideband stations must operate and narrowband ones can
+; go elsewhere.  A
+; BW500 caller then gets no ACCEPT and your host no CONNECTED for it (a
+; scanner held while the CALL arrives is released after it); the caller keeps
+; calling until its call ends.  The CALL's bandwidth decides, not
+; its mode: a wide caller's CALLs on the 500 Hz MFSK are answered.  Your own
+; CONNECTs are unaffected (keep your BW wide to stay off 500 Hz yourself).
+; docs/TNC.md, "Not answering 500 Hz callers".
+answer_bw500 = true
+
 ; Transmit MFSK only (default: false).  For radios that can only transmit FSK
 ; (not PSK/QAM) — the QRP Labs QDX, QRPguys AFSK III and similar — which can
 ; key constant-envelope MFSK but not the OFDM/QAM payload modes.  When set,
@@ -403,6 +415,27 @@ enabled = true
 ; command). Valid range: 1..10000. (default: 500)
 max_messages = 500
 
+[beacon]
+; Gateway beacon (docs/GATEWAY-BEACON.md, discussion #553): while listening
+; for calls, send a 3 s DATAC16 frame with the callsign, the dial frequency,
+; the grid and the bandwidth, so that a station tuned here can see this
+; gateway and how well it is heard.  Never during a session, never over a
+; heard channel (any signal only with [channel] busy_detect on).  Off by
+; default.  Automatic beacons may be restricted where you operate (in the US,
+; 97.203): check your local rules before enabling it.
+enable = false
+
+; Seconds between beacons, 120..3600 (default: 900).  Each gap varies by
+; +/- 10 %, so that gateways started together do not keep colliding.
+interval_s = 900
+
+; Maidenhead locator, 4 or 6 characters (the first 4 are sent).  Empty: none.
+;grid = CM87
+
+; Dial frequency to announce, in Hz.  0 (the default): read it from the
+; radio (CAT through Hamlib, or -x hl2); without CAT, set it here.
+frequency_hz = 0
+
 [hl2]
 ; Hermes-Lite 2 (sound_system = hl2).  Mercury tunes it and keys it itself.
 ; Dial frequency in Hz, upper sideband.  0 (the default) = unset: the radio
@@ -445,6 +478,9 @@ mode = off
 
 ; One file per trusted station: <CALLSIGN>.pub, 32 raw bytes, named by the
 ; callsign as it goes on air -- uppercase, with the SSID (e.g. PU2UIT-2.pub).
+; A host program can also add and remove them over the control port, from this
+; machine only (CRYPTO PEER ADD|DEL, docs/TNC.md): Mercury then writes here, so
+; the directory must be writable by the user Mercury runs as.
 ;peers_dir = /etc/mercury/peers
 
 ; Group key for encrypted broadcast objects: 32 raw bytes.  With mode set to

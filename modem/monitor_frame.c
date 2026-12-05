@@ -23,6 +23,7 @@
 #include "tcp_interfaces.h"
 
 #include "monitor_frame.h"
+#include "gw_beacon.h"
 
 const char *mode_name_from_enum(int mode)
 {
@@ -143,10 +144,21 @@ void process_monitor_frame(const uint8_t *data, size_t nbytes_out,
                          detail, snr_est);
         break;
     case PACKET_TYPE_STATION:
-        snprintf(detail, sizeof(detail), "LAYOUT=%u",
-                 (unsigned)frame_header_extension(data[0]));
+    {
+        /* A gateway beacon (layout 2) is Mercury's own: name what it says. */
+        gw_beacon_t gw;
+        int n = snprintf(detail, sizeof(detail), "LAYOUT=%u",
+                         (unsigned)frame_header_extension(data[0]));
+        if (frame_header_extension(data[0]) == GW_BEACON_LAYOUT &&
+            gw_beacon_parse(data, payload_nbytes, &gw) == 0 &&
+            n > 0 && (size_t)n + 1 < sizeof(detail))
+        {
+            detail[n] = ' ';
+            gw_beacon_format(&gw, detail + n + 1, sizeof(detail) - (size_t)n - 1);
+        }
         tnc_send_monitor(mode_name, "STATION", detail, snr_est);
         break;
+    }
     default:
         tnc_send_monitor(mode_name, "FRAME", "unknown-type", snr_est);
         break;
