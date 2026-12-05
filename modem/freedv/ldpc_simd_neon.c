@@ -6,12 +6,13 @@
   always flushes denormals to zero while the scalar VFP code on Linux does
   not, so the results of a lane and of the plain C loop could differ, and the
   identity tests have only been run on aarch64.  There the plain C loop runs.
-  Compiled with
-  -ffp-contract=off.  The vector adds and subtracts are separate
+  Compiled with -ffp-contract=off.  The vector adds and subtracts are separate
   instructions (vaddq_f32, vsubq_f32), never vmlaq/vfmaq, so each lane does
   the scalar's operations.  Lookups of the phi0 table and gather/scatter are
-  per-lane scalar code.  Not run in the development environment (no ARM
-  hardware): utils/pi_ldpc_simd.sh runs the identity test on a Pi.
+  per-lane scalar code.  Where the identity test has run with this kernel:
+  an earlier version of it on a Raspberry Pi 3B+, the present test_ldpc_flat
+  on Apple Silicon and under qemu-aarch64; not yet on a Cortex-A since the
+  codeword stop went in (docs/LDPC-FAST-FINDINGS.md, Caveats).
 
   Copyright (C) 2026 Rhizomatica
   SPDX-License-Identifier: LGPL-2.1-or-later
