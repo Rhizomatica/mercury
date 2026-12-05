@@ -49,7 +49,8 @@ static inline void v_scatter(float *base, const int *i, V v) {
 
 static inline V v_phi0(V a) {
   __m512i xi = _mm512_cvttps_epi32(_mm512_mul_ps(a, _mm512_set1_ps(65536.0f)));
-  /* x >= SI16(10.0f), as integers: see ldpc_simd_sse2.c */
+  /* x >= SI16(10.0f) = 655360 and the clamp to 1..655359: see v_phi0 in
+   * ldpc_simd_sse2.c */
   __mmask16 big = _mm512_cmp_epi32_mask(xi, _mm512_set1_epi32(655360), _MM_CMPINT_GE);
   xi = _mm512_min_epi32(_mm512_max_epi32(xi, _mm512_set1_epi32(1)), _mm512_set1_epi32(655359));
   __m512i key = _mm512_sub_epi32(
