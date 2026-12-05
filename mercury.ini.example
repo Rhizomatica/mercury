@@ -287,6 +287,18 @@ call_max_s = 300
 ; changes: its floor is the 500 Hz MFSK.
 call_mfsk500 = true
 
+; Answer CALLs from 500 Hz (BW500) stations (default: true).  Set false to
+; refuse narrowband sessions you are called for: for wide stations in the US
+; ACDS segments, where wideband stations must operate and narrowband ones can
+; go elsewhere.  A
+; BW500 caller then gets no ACCEPT and your host no CONNECTED for it (a
+; scanner held while the CALL arrives is released after it); the caller keeps
+; calling until its call ends.  The CALL's bandwidth decides, not
+; its mode: a wide caller's CALLs on the 500 Hz MFSK are answered.  Your own
+; CONNECTs are unaffected (keep your BW wide to stay off 500 Hz yourself).
+; docs/TNC.md, "Not answering 500 Hz callers".
+answer_bw500 = true
+
 ; Transmit MFSK only (default: false).  For radios that can only transmit FSK
 ; (not PSK/QAM) — the QRP Labs QDX, QRPguys AFSK III and similar — which can
 ; key constant-envelope MFSK but not the OFDM/QAM payload modes.  When set,
