@@ -124,11 +124,24 @@ from it before its delay is measured, or take more than one extra receiver.
 ## CPU
 
 The extra receiver runs a second full set of decoders (control, payload,
-both MFSK call listeners), so it costs about as much again as the main
-radio's receive side.
+both MFSK call listeners) on its own audio.
 
-**Raspberry Pi 4: not measured yet.**  To measure it, on the Pi, from a
-build of this branch:
+On a Raspberry Pi 4 (a HERMES station with an sBitx: Pi 4 Model B, 3 cores
+for user programs, core 3 kept for the radio; its own modem and radio
+services running alongside; no throttling, 58 °C; 4 interleaved 45 s runs
+each, 2026-12-05):
+
+| Listening (LISTEN ON, band noise) | min | median |
+|---|---:|---:|
+| Before this work (95e728ef, the branch's base) | 23.7 % | 24.9 % |
+| This branch, diversity off | 22.5 % | 25.6 % |
+| This branch, diversity on | 37.8 % | 38.0 % |
+
+So on a Pi 4 diversity adds about 13 % of one core while listening, half
+as much again, and leaves plenty in hand.  Off, it costs what it did.  A
+session on the Pi, with the radio, has not been measured yet.
+
+To measure it on another machine, from a build of this branch:
 
     utils/diversity_cpu.py ./mercury                 # diversity off
     utils/diversity_cpu.py ./mercury --diversity     # on
@@ -156,8 +169,9 @@ so the figures are noisy; minimum and median of 6 interleaved 30 s runs,
 So with `[diversity]` off the build costs what it did (the difference is
 inside the noise), and on, listening costs about twice as much and a
 session about 75 % more (less than twice: the extra receiver's audio is
-dropped while we transmit).  On a Pi 4 that is the figure to check before
-enabling it on a station that already runs near its limits.
+dropped while we transmit).  The laptop's figures are higher than the
+Pi's; it was busy with other programs, so compare off and on on the same
+machine, not across machines.
 
 ## Whole sessions in the simulator
 
