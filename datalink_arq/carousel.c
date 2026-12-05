@@ -394,8 +394,8 @@ static uint64_t level_air(const car_t *c, int lv) { return mode_air(lmode(c, lv)
  * answering every poll (sim, nvis bidir: 3813 s median, trunk 3451; at 150 s
  * 3347, and the floor 155 s after step:10:-12, where 90 s took 100). */
 #define SILENT_MS ((uint64_t)atomic_load(&arq_silence_fallback_s) * 1000)
-#define CTL_DEAF_ON_DB   (ARQ_SNR_MIN_DATAC15_DB - 0.5f)
-#define CTL_DEAF_OFF_DB  (ARQ_SNR_MIN_DATAC15_DB + 1.0f)
+#define CTL_DEAF_ON_DB   ARQ_SNR_CTL_DEAF_ON_DB    /* arq_protocol.h */
+#define CTL_DEAF_OFF_DB  ARQ_SNR_CTL_DEAF_OFF_DB
 /* How the peer hears me now: its last reading of me, moved by as much as my
  * reading of it has moved since.  The path's changes are the same both ways
  * even where its levels are not (power, noise at each end), so the offset
