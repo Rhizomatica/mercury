@@ -28,11 +28,9 @@ static void KNAME(phi0_batch)(const float *in, float *out, int n) {
 }
 
 static int KNAME(decode)(struct ldpc_simd *s, const struct LDPC *ldpc, uint8_t out_char[],
-                         const float input[], int *parityCheckCount, float *posterior,
-                         float *acc_perm, float *acc_out, int max_iter, int init,
-                         int *converged) {
+                         const float input[], int *parityCheckCount, float *posterior) {
   const int N = s->N, M = s->M;
-  const int dec_type = ldpc->dec_type;
+  const int dec_type = ldpc->dec_type, max_iter = ldpc->max_iter;
   const int early_stop = ldpc->early_stop && ldpc->early_stop_code;
   float *vm = s->vm, *cm = s->cm, *q = s->q, *inp = s->inp, *cbuf = s->cbuf;
   const int *gidx = s->gidx;
@@ -47,19 +45,17 @@ static int KNAME(decode)(struct ldpc_simd *s, const struct LDPC *ldpc, uint8_t o
   ldpc_simd_stall_params(&tmin, &tstall, &tfrac);
   const V SIGN = v_sign();
 
-  if (init) {
-    /* the inputs in permuted order; the first messages of every edge */
-    for (int p = 0; p < s->P; p++) inp[p] = s->vperm[p] >= 0 ? input[s->vperm[p]] : 0.0f;
-    for (int i = 0; i < N; i++) {
-      float m = (dec_type == 1) ? (float)fabs(input[i]) : phi0(fabs(input[i]));
-      uint32_t b;
-      memcpy(&b, &m, 4);
-      if (input[i] < 0) b |= 0x80000000u;
-      memcpy(&m, &b, 4);
-      for (int k = s->vstart[i]; k < s->vstart[i + 1]; k++) vm[s->vcp[k]] = m;
-    }
-    memset(out_char, 0, (size_t)N);
+  /* the inputs in permuted order; the first messages of every edge */
+  for (int p = 0; p < s->P; p++) inp[p] = s->vperm[p] >= 0 ? input[s->vperm[p]] : 0.0f;
+  for (int i = 0; i < N; i++) {
+    float m = (dec_type == 1) ? (float)fabs(input[i]) : phi0(fabs(input[i]));
+    uint32_t b;
+    memcpy(&b, &m, 4);
+    if (input[i] < 0) b |= 0x80000000u;
+    memcpy(&m, &b, 4);
+    for (int k = s->vstart[i]; k < s->vstart[i + 1]; k++) vm[s->vcp[k]] = m;
   }
+  memset(out_char, 0, (size_t)N);
 
   for (int iter = 0; iter < max_iter; iter++) {
     ran = 1;
@@ -106,7 +102,6 @@ static int KNAME(decode)(struct ldpc_simd *s, const struct LDPC *ldpc, uint8_t o
           Q = v_add(Q, c);
         }
         v_store(q + qb, Q);
-        if (acc_perm) v_store(acc_perm + qb, v_add(v_load(acc_perm + qb), Q));
         bitAny |= v_lt0bits(Q) & s->databits[qb / W];
         for (int k = 0; k < d; k++) {
           V temp = v_sub(Q, v_load(cbuf + k * W));
@@ -117,13 +112,11 @@ static int KNAME(decode)(struct ldpc_simd *s, const struct LDPC *ldpc, uint8_t o
     }
 
     if (bitAny == 0) {
-      if (converged) *converged = 1;
       result = iter + 1;
       break;
     }
     *parityCheckCount = ssum;
     if (ssum == M) {
-      if (converged) *converged = 1;
       result = iter + 1;
       break;
     }
@@ -131,7 +124,6 @@ static int KNAME(decode)(struct ldpc_simd *s, const struct LDPC *ldpc, uint8_t o
      * codeword (ldpc_simd.h, ldpc_cw) */
     if (ldpc_cw_q(s->cw, q, sizeof(float))) {
       *parityCheckCount = M;
-      if (converged) *converged = 1;
       result = iter + 1;
       break;
     }
@@ -153,7 +145,6 @@ static int KNAME(decode)(struct ldpc_simd *s, const struct LDPC *ldpc, uint8_t o
       if (i < 0) continue;
       out_char[i] = q[p] < 0;
       if (posterior) posterior[i] = q[p];
-      if (acc_out) acc_out[i] = acc_perm[p];
     }
   }
   return result;
