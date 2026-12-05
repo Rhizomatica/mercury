@@ -40,6 +40,12 @@ static int KNAME(decode)(struct ldpc_simd *s, const struct LDPC *ldpc, uint8_t o
   int best_ssum = -1, best_iter = 0;
   int result = max_iter;
   int ran = 0;
+  /* the stall rule's constants and the sign-bit vector are the same on every
+   * iteration: fetched once (the call is into another object file) */
+  int tmin, tstall;
+  float tfrac;
+  ldpc_simd_stall_params(&tmin, &tstall, &tfrac);
+  const V SIGN = v_sign();
 
   if (init) {
     /* the inputs in permuted order; the first messages of every edge */
@@ -59,7 +65,6 @@ static int KNAME(decode)(struct ldpc_simd *s, const struct LDPC *ldpc, uint8_t o
     ran = 1;
     /* update r */
     int ssum = 0;
-    const V SIGN = v_sign();
     for (int gi = 0; gi < s->ncg; gi++) {
       const struct ldpc_simd_group *g = &s->cg[gi];
       const int d = g->deg;
@@ -131,9 +136,6 @@ static int KNAME(decode)(struct ldpc_simd *s, const struct LDPC *ldpc, uint8_t o
       break;
     }
     if (early_stop) {
-      int tmin, tstall;
-      float tfrac;
-      ldpc_simd_stall_params(&tmin, &tstall, &tfrac);
       if (ssum > best_ssum) {
         best_ssum = ssum;
         best_iter = iter;
