@@ -49,14 +49,16 @@ type ChannelParams struct {
 	// independent.
 	SeedSalt uint32
 
-	// SSBFiltOff runs the watterson engine with --ssbfilt 0 (its passband
-	// is a 2400 Hz LPF centred 1500, i.e. 300-2700 Hz on the audio axis).
-	// Pairing caveat: both channel tools add the noise BEFORE the filter and
-	// write the real part, so with the filter off the real output carries
-	// the full complex noise -- 3.01 dB more in-band noise at the same No
+	// SSBFiltOff runs the channel engine with --ssbfilt 0 (its passband is
+	// a 2400 Hz LPF centred 1500, i.e. 300-2700 Hz on the audio axis).
+	// Pairing: both channel tools add the noise BEFORE the filter and write
+	// the real part, so with the filter off the real output carries the full
+	// complex noise -- 3.01 dB more in-band noise at the same --No
 	// (watterson_test's own help: its printed SNR3k "reads 3.01 dB high"
-	// that way).  Pair A/B arms by running the filter-off side at No-3.01,
-	// or add --complexout; never compare at the same No.
+	// that way).  args() takes those 3.01 dB off the --No it passes, so a
+	// filter-on and a filter-off arm at the same No_dBHz carry the same
+	// in-band SNR and can be compared directly; --complexout would pair
+	// them the other way.  No_dBHz is the in-band-equivalent No.
 	//
 	// ch and watterson_test take the flag; pathsim does not (it speaks
 	// --snr), so args() only emits it for those.
@@ -72,6 +74,12 @@ func DefaultChannelParams() ChannelParams {
 	return ChannelParams{No_dBHz: -100, FreqOffsetHz: 0, Gain: 1.0}
 }
 
+// ssbfiltRealNoiseDB: with --ssbfilt 0 and real output, the in-band noise is
+// this much higher at the same --No, because both channel tools add the noise
+// before the filter.  args() takes it off the filter-off arm's --No so two
+// arms at one No_dBHz pair in band.  See ChannelParams.SSBFiltOff.
+const ssbfiltRealNoiseDB = 3.01
+
 func (p ChannelParams) args() []string {
 	if p.Engine == "pathsim" {
 		// pathsim (AE4JY PathSim port) speaks --snr, not --No, and its SNR is
@@ -84,8 +92,12 @@ func (p ChannelParams) args() []string {
 		}
 		return a
 	}
+	no := p.No_dBHz
+	if p.SSBFiltOff {
+		no -= ssbfiltRealNoiseDB
+	}
 	a := []string{
-		"--No", fmt.Sprintf("%.2f", p.No_dBHz),
+		"--No", fmt.Sprintf("%.2f", no),
 		"--freq", fmt.Sprintf("%.2f", p.FreqOffsetHz),
 		"--gain", fmt.Sprintf("%.4f", p.Gain),
 	}
@@ -720,6 +732,46 @@ func s32toS16block(s32, s16 []byte) {
 		v := int32(binary.LittleEndian.Uint32(s32[i*4 : i*4+4]))
 		binary.LittleEndian.PutUint16(s16[i*2:i*2+2], uint16(int16(v>>16)))
 	}
+}
+
+// The filter-off arm's --No is ssbfiltRealNoiseDB lower, so a filter-on and
+// a filter-off arm at one No_dBHz carry the same in-band SNR
+// (ChannelParams.SSBFiltOff).  Pinned: a regression here silently makes every
+// SSB-filter A/B 3 dB apart, which is what the #717 review found.
+func TestChannelArgsPairTheSSBFilterArms(t *testing.T) {
+	on := ChannelParams{No_dBHz: -24, Gain: 1}.args()
+	off := ChannelParams{No_dBHz: -24, Gain: 1, SSBFiltOff: true}.args()
+	if got := chanArgValue(t, on, "--No"); got != "-24.00" {
+		t.Fatalf("filter on: --No %s, want -24.00", got)
+	}
+	if got := chanArgValue(t, off, "--No"); got != "-27.01" {
+		t.Fatalf("filter off: --No %s, want -27.01", got)
+	}
+	if got := chanArgValue(t, off, "--ssbfilt"); got != "0" {
+		t.Fatalf("filter off: --ssbfilt %s, want 0", got)
+	}
+	// pathsim speaks --snr and takes no --ssbfilt: args() must not emit the
+	// flag for it, whatever SSBFiltOff says (the transfer test refuses the mix).
+	ps := ChannelParams{No_dBHz: 10, Engine: "pathsim", SSBFiltOff: true}.args()
+	for _, a := range ps {
+		if a == "--ssbfilt" {
+			t.Fatalf("pathsim args carry --ssbfilt: %v", ps)
+		}
+	}
+	if got := chanArgValue(t, ps, "--snr"); got != "10.00" {
+		t.Fatalf("pathsim: --snr %s, want 10.00", got)
+	}
+}
+
+func chanArgValue(t *testing.T, args []string, flag string) string {
+	t.Helper()
+	for i, a := range args {
+		if a == flag && i+1 < len(args) {
+			return args[i+1]
+		}
+	}
+	t.Fatalf("%s not in %v", flag, args)
+	return ""
 }
 
 func s16toS32block(s16, s32 []byte) {

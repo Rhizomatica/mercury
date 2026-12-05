@@ -185,9 +185,10 @@ func TestMercuryARQTransfer(t *testing.T) {
 	// MERCURY_CH_SSBFILT=0: the engine's SSB passband filter (300-2700 Hz)
 	// off -- the wide-TX-radio arm of the BW2750 check.  Pairing: with the
 	// filter off, real output carries the full complex noise, 3.01 dB more
-	// in-band at the same No -- run the filter-off side at No-3.01, or the
-	// arms are not comparable.  pathsim has no such flag: refuse the mix
-	// rather than silently measure the default passband.
+	// in-band at the same No; args() takes that off the --No it passes, so
+	// this arm and a filter-on arm at the same MERCURY_CH_NO carry the same
+	// in-band SNR.  pathsim has no such flag: refuse the mix rather than
+	// silently measure the default passband.
 	if v := os.Getenv("MERCURY_CH_SSBFILT"); v != "" {
 		if params.Engine == "pathsim" {
 			t.Fatalf("MERCURY_CH_SSBFILT with MERCURY_CH_ENGINE=pathsim: pathsim takes no --ssbfilt")
