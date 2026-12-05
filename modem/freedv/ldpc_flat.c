@@ -126,9 +126,13 @@ static const struct ldpc_simd_ops *simd_variant(const char *name) {
 }
 
 /* The kernel "auto" takes: the first of these that this build has and this
- * CPU runs (the order of the timings in docs/LDPC-FAST-FINDINGS.md).  No
- * process-wide state: the choice is the same on every call. */
-static const char *const AUTO_ORDER[] = {"avx512", "avx2", "sse2", "neon"};
+ * CPU runs.  AVX2 comes before AVX-512 on purpose: AVX-512 was faster in the
+ * one place it was timed (an Intel VM, 15.5 against 17.5 ms on DATAC17,
+ * docs/LDPC-FAST-FINDINGS.md), an 11 % gain that is not enough evidence to
+ * take it on every CPU that has it (some AMD parts, and Intel parts that
+ * lower the clock under 512-bit code, were not timed).  It stays selectable
+ * by name.  No process-wide state: the choice is the same on every call. */
+static const char *const AUTO_ORDER[] = {"avx2", "avx512", "sse2", "neon"};
 
 static const struct ldpc_simd_ops *fixed_variant(void) {
   const struct ldpc_simd_ops *ops = NULL;
