@@ -123,6 +123,8 @@ int main(int argc, char *argv[]) {
 
   /* default Wenet High Alitiude Balloon rate 0.8 code */
 
+  /* zeroed: run_ldpc_decoder() reads fields not set below (flat, early_stop) */
+  memset(&ldpc, 0, sizeof(ldpc));
   ldpc.max_iter = MAX_ITER;
   ldpc.dec_type = 0;
   ldpc.q_scale_factor = 1;
