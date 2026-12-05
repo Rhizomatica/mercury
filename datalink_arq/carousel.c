@@ -2127,6 +2127,15 @@ static int send_poll_ex(car_t *c, int lv, int n, uint8_t id, bool with_round, bo
         /* ...the rung M's rounds come on now, as M takes it (its ok_lv): a
          * later poll's fallback (CAR_T_W) comes back here, where M's does */
         c->s_prev_lv = c->name_lv;
+    } else if (!c->master && c->io.pattern && c->ctl_deaf && c->rx_level > 0) {
+        /* ...or, hearing M below the control mode, the floor: my ack carries
+         * ctl_deaf, so M's next poll comes there (ctl_on_floor), and
+         * s_idle_rung named the floor by naming nothing.  Left on the rung
+         * of my last poll, I missed every MFSK poll of M's until the
+         * S_FALLBACK_MS fallback: on air, VE4KLM (K7EK's forward, 4 Dec 2026
+         * 23:09Z) 85 s, its 3-byte reply never sent before BPQ32's ABORT;
+         * KG9NI (19:57Z) 90 s. */
+        c->poll_level = 0; bind_rx(c, 0);
     } else if (!c->master && g_short_rung && c->peer_short && c->rx_level > 0)
         /* ...or where I listen now: every ack says, or a repeat of one that
          * was lost, naming nothing, left M on a rung I had left
