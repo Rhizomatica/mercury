@@ -163,7 +163,7 @@ iteration count and of `parityCheckCount`:
   one, early stop on and off, and three classes of absurd input (LLRs of
   1e3..1e6, zeros and 1e-6, infinities and NaN);
 - every code of `ldpc_codes[]` (25) at its own cliff: the Eb/N0 where half
-  the decodes fail is found by bisection, then 18 to 60 random codewords are
+  the decodes fail is found by bisection, then 12 to 36 random codewords are
   decoded there, so that decodes converging late (up to iteration 98 of 100)
   and decodes failing are both compared;
 - each kernel's phi0 against `phi0()` on 3,002,368 inputs: every x from
