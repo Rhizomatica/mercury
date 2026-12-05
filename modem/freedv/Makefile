@@ -250,8 +250,8 @@ phi0.o: phi0.c phi0.h
 # -ffp-contract=off so that no multiply-add is fused (the results are bit for
 # bit the stock decoder's).  The x86 sets only on an x86 target that is not
 # Apple's (universal builds); the other files compile to an empty kernel set
-# and ldpc_flat.c picks at run time among what exists.  NEON is the aarch64
-# default; 32-bit ARM needs -mfpu=neon in CFLAGS to get it.
+# and ldpc_flat.c picks at run time among what exists.  NEON is built for
+# aarch64 only; 32-bit ARM runs the plain C loop (ldpc_simd_neon.c says why).
 LDPC_SIMD_DEPS = ldpc_simd.h ldpc_simd_kernel.h phi0.h
 LDPC_SIMD_X86 := $(and $(filter x86_64% i386% i486% i586% i686%,$(TARGET_MACHINE)),$(if $(findstring apple,$(TARGET_MACHINE)),,1))
 ifneq ($(LDPC_SIMD_X86),)

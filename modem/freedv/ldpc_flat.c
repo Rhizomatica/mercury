@@ -20,9 +20,6 @@
 #include "debug_alloc.h"
 #include "ldpc_simd.h"
 #include "phi0.h"
-#if defined(__linux__) && defined(__arm__) && !defined(__aarch64__)
-#include <sys/auxv.h>
-#endif
 
 /* The node structures of mpdecode_core.c, which keeps them private; they
  * must match it field for field, because ldpc_flat_new() hands them to the
@@ -109,18 +106,9 @@ static const struct ldpc_simd_ops *simd_variant(const char *name) {
     if (o && !__builtin_cpu_supports("sse2")) o = NULL;
 #endif
   } else if (!strcmp(name, "neon")) {
+    /* aarch64 only (ldpc_simd_neon.c): Advanced SIMD is part of the base
+     * architecture there, so there is nothing to ask the CPU. */
     o = ldpc_simd_get_neon();
-#if defined(__linux__) && defined(__arm__) && !defined(__aarch64__)
-    /* 32-bit ARM: glibc names the bit HWCAP_ARM_NEON, the kernel's header
-     * HWCAP_NEON; it is bit 12 either way. */
-#if defined(HWCAP_ARM_NEON)
-    if (o && !(getauxval(AT_HWCAP) & HWCAP_ARM_NEON)) o = NULL;
-#elif defined(HWCAP_NEON)
-    if (o && !(getauxval(AT_HWCAP) & HWCAP_NEON)) o = NULL;
-#else
-    if (o && !(getauxval(AT_HWCAP) & (1UL << 12))) o = NULL;
-#endif
-#endif
   }
   return o;
 }
