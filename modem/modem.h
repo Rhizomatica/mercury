@@ -111,6 +111,15 @@ int  modem_get_tx_delay_ms(void);
  * overrides it. */
 void modem_set_rx_notch(bool on);
 
+/* Receive diversity (#532, docs/RX-DIVERSITY.md): decode an extra receiver's
+ * audio -- raw S16LE over UDP, as GQRX sends it -- alongside the main radio,
+ * and deliver whichever copy of a frame decodes first.  delay_ms is how far
+ * behind the main radio that receiver is assumed to be until a frame both
+ * decoded measures it.  Call before the modem starts; enabled = false (the
+ * default) leaves reception exactly as it is. */
+void modem_set_diversity(bool enabled, const char *udp_bind, int udp_port,
+                         int sample_rate, int channels, int delay_ms);
+
 // Most recent TX burst peak amplitude in dBFS (0 dBFS = INT32 full-scale,
 // i.e. the clip ceiling).  Measured post-gain but pre-saturation, once per
 // burst, so a return value above 0 dBFS means the burst clipped by that many

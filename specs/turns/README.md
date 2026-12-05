@@ -399,3 +399,50 @@ answering polls with a status or an empty round on a one-way path, is the
 response slot, which `NoOverlapAnswer` covers.  In the sim (#695 review,
 one-way path, carrier sense off) no DISCONNECT went over an answer with
 the change, against 4-107 of 300 sessions a point without it.
+
+## Receive diversity: an anchor off by the delay's error (#731)
+
+With an extra receiver (`docs/RX-DIVERSITY.md`) S decodes some of M's
+keydowns through it.  Those frames reach S late by the receiver's delay,
+which S only estimates, and S anchors its slots on the frame's end as that
+estimate puts it (`car_on_frame`: `now - age`).  `EE` and `EL` model the
+estimate's error: `SDecodeX` anchors on `k.e + err`, `err` in `-EE .. EL`.
+S learns of the keydown when the age it computes is within `D`, and keys
+slot 0 at the later of the anchor's opening and that moment (`s_anchor`
+arms its timer in the past, and it fires at once).  With `EE = EL = 0`,
+`SDecodeX` is disabled and the model is the one above: every other
+configuration sets both to 0, and its counts do not move (at `H = 14`,
+`CarouselTurns.cfg` 46 646, `_mfsk` 80 634, `_one` 235 570, as in the
+table above).
+
+All at `H = 14`, on 4 workers:
+
+| config | `EE` | `EL` | result |
+|---|---:|---:|---|
+| `CarouselTurns_div.cfg` (OFDM timing, `G = 1`) | 1 | 1 | no error, 329 503 states |
+| `CarouselTurns_div_mfsk.cfg` (`D = 3`, `G = 1`) | 1 | 1 | no error, 778 755 states |
+| `Mut_divearly.cfg` | 2 | 0 | `NoOverlap` violated |
+| `Mut_divlate.cfg` | 0 | 2 | `NoOverlap` violated |
+
+Not committed, the same runs with one constant changed: OFDM timing with
+`G = 2` holds at `EE = 2, EL = 2` and at `EL = 3`; on the MFSK timing
+`EL = 2` is violated although `D - Tg = 2`.  So the error a model unit
+can absorb is M's guard, either way, not the decode allowance: the
+largest safe error is `G` (`TURN_G_MS`, 700 ms), and `2G` is not safe.
+
+The model's unit is coarse (hundreds of ms to 4.4 s), so the explorer
+checks the same at ms resolution, on the real carousel.c: `CAR_DIV=delay:err`
+(`tests/sim/carousel_sim.c`) makes the callee hear every frame through an
+extra receiver `delay` ms late, with an age `err` ms short of the truth.
+`test_car_explore all 2` (every set of up to 2 lost frames, both ways, four
+channels) checks a stricter rule than `NoOverlap`: the callee keys only
+inside a slot the caller's log still holds.  Any early error breaks that
+(`300:-20` already), though no keydown collided; late errors up to 1300 ms
+on OFDM (`2200:1300`; 1400 fails) and 1880 ms on MFSK (`3000:1880`) stay
+inside it.
+
+modem.c (`div_frame_age`) therefore never lets the error be early while the
+delay stays within its recent range (the estimate is the lowest measurement
+less 100 ms), times a frame only when the error's bound is within 300 ms
+and its true age within the decode bound, and otherwise passes the frame up
+as decoded too late (data only, not answered).

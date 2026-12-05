@@ -183,6 +183,8 @@ teardown  SessionTeardown_linger_lossy     SessionTeardown    ok                
 teardown  SessionTeardown_lossy            SessionTeardown    ok                     long
 turns     AbortKey                         AbortKey           ok                     quick
 turns     CarouselTurns                    CarouselTurns      ok                     long
+turns     CarouselTurns_div                CarouselTurns      ok                     quick
+turns     CarouselTurns_div_mfsk           CarouselTurns      ok                     quick
 turns     CarouselTurns_close              CarouselTurns      ok                     huge
 turns     CarouselTurns_linger             CarouselTurns      ok                     long
 turns     CarouselTurns_linger_close       CarouselTurns      ok                     huge
@@ -202,6 +204,8 @@ turns     Mut_blind                        CarouselTurns      NoOverlap         
 turns     Mut_closenewer                   CarouselTurns      NoOverlap              quick
 turns     Mut_csmiss                       CarouselTurns      NoOverlap              quick
 turns     Mut_freeafter                    CarouselTurns      NoContOverlap          quick
+turns     Mut_divearly                     CarouselTurns      NoOverlap              quick
+turns     Mut_divlate                      CarouselTurns      NoOverlap              quick
 turns     Mut_late                         CarouselTurns      NoOverlap              quick
 turns     Mut_lingerdecode                 CarouselTurns      NoOverlap              quick
 turns     Mut_lingerfit                    CarouselTurns      NoOverlap              quick
