@@ -37,6 +37,17 @@
 (* in the code: the rule reads "after the fall-back, ask once the floor   *)
 (* has been silent FB times since M last heard S".                        *)
 (*                                                                         *)
+(* A deaf S (Deaf: it hears M below the control mode, ctl_deaf, carried  *)
+(* in every frame): M's control (its REQ, and its poll for S's reply)     *)
+(* goes on MFSK (peer_ctl_on_floor), which S decodes only bound to the    *)
+(* floor; no KD_BOTH (both_ok); S's ack names nothing (s_idle_rung).      *)
+(* AckRule: "both" (#736), S's ack binds the floor (send_poll_ex) and M,  *)
+(* on it, sends its next round there (m_on_ctl); "s", S's half alone (M   *)
+(* keeps tx_level, taking an ack's rung only above 0); "old", the code    *)
+(* before: S stays on the rung of its last poll.  After the ack M either  *)
+(* polls for S's reply (S has one per message it has) or sends its next   *)
+(* message unasked on tx_level.                                           *)
+(*                                                                         *)
 (* Not modelled: the channel going down (FloorSilence: the floor delivers *)
 (* either way), time (exchanges are counted; specs/turns has the timing), *)
 (* KD_BOTH on the floor (the floor streams rounds, m_kind KD_ROUND), and  *)
@@ -45,7 +56,9 @@
 (* Properties: Delivered, Agree, WastedF (rounds sent where S does not    *)
 (* listen, since the last loss, at most W), as in RungAgreement; and      *)
 (* WastedFB, the same rounds counted only while M's fall-back is          *)
-(* unconfirmed, at most B: the bound the cap FB sets.                     *)
+(* unconfirmed, at most B: the bound the cap FB sets; and WastedAck,      *)
+(* keydowns sent where S does not listen from a deaf S's ack until S      *)
+(* keys again, at most A.                                                 *)
 (***************************************************************************)
 EXTENDS Integers
 
@@ -57,12 +70,16 @@ CONSTANTS Rungs,   \* the rungs above the floor ({1} or {1, 2} is enough)
           FB,      \* silent floor rounds allowed after an unconfirmed fall-back (#529: 1)
           FMax,    \* ...otherwise (FLOOR_SILENT_MAX: 6)
           FL,      \* silent floor rounds that put M's control on MFSK (FLOOR_SILENT_LOSS: 2)
-          FS       \* S's silence, in exchanges, before it listens at the floor
+          FS,      \* S's silence, in exchanges, before it listens at the floor
+          Deaf,    \* S hears M below the control mode throughout (ctl_deaf)
+          AckRule, \* after a deaf S's ack: "both" (#736), "s" (S's half), "old"
+          A        \* the bound WastedAck checks
 
 Floor == 0
 None  == -2
 ASSUME Floor \notin Rungs /\ None \notin Rungs /\ N \in Nat \ {0} /\ L \in Nat /\ W \in Nat /\ B \in Nat
 ASSUME FB \in Nat /\ FMax \in Nat /\ FL \in Nat \ {0} /\ FS \in Nat \ {0}
+ASSUME Deaf \in BOOLEAN /\ AckRule \in {"old", "s", "both"} /\ A \in Nat
 
 All == Rungs \cup {Floor}
 
@@ -71,10 +88,11 @@ VARIABLES
     okLv,        \* M: ok_lv (-1: none yet)
     lastLv,      \* M: the rung its last round went on (last_lv)
     fellBack,    \* M: it went back to ok_lv once already
-    lastKind,    \* M: its last keydown, "round", "both" or "req"
+    lastKind,    \* M: its last keydown, "round", "both", "req" or "poll"
     mSent,       \* M: the message its rounds carry now
     mDone,       \* M: S has it, as M heard
     mHeard,      \* M: S answered M's last keydown
+    mGot,        \* M: S's replies it has (Deaf: one per message S has)
     floorSilent, \* M: silent floor rounds since it last heard S (floor_silent)
     mCtlFloor,   \* M: its control on MFSK after silent floor rounds (CAR_DEAF_LOSS)
     sBind,       \* S: where its payload decoder listens
@@ -85,30 +103,40 @@ VARIABLES
     sFell,       \* S: it fell back to the floor in this silence
     lossM, lossS,
     wf,          \* ghost: rounds on a rung S was not bound to, since the last loss
-    wfb          \* ghost: the same, counted only while M's fall-back is unconfirmed
+    wfb,         \* ghost: the same, counted only while M's fall-back is unconfirmed
+    wa           \* ghost: keydowns S was not bound for since a deaf S's ack, until
+                 \* S keys again (-1: no such ack outstanding)
 
-vars == <<mTx, okLv, lastLv, fellBack, lastKind, mSent, mDone, mHeard, floorSilent, mCtlFloor,
-          sBind, sPrev, sHave, wArmed, sSilent, sFell, lossM, lossS, wf, wfb>>
+vars == <<mTx, okLv, lastLv, fellBack, lastKind, mSent, mDone, mHeard, mGot, floorSilent, mCtlFloor,
+          sBind, sPrev, sHave, wArmed, sSilent, sFell, lossM, lossS, wf, wfb, wa>>
 
 Max(a, b) == IF a > b THEN a ELSE b
 Min(a, b) == IF a < b THEN a ELSE b
 WCap  == Max(W, B) + 1             \* wf, wfb saturate: a finite model
 FsCap == FMax + 1                  \* so does floor_silent
+ACap  == A + 1                     \* and wa
 Lossy(lr, clean) == IF clean \/ lr >= L THEN {FALSE} ELSE BOOLEAN
 Names == All \cup {None}
-\* What an ack may name: nothing while S polls at the floor (s_idle_rung returns
-\* 0 there: io.pattern and poll_level 0), any rung otherwise.
-AckNames(r) == IF r = Floor THEN {None} ELSE Names
-BindAck(n) == IF n # None THEN n ELSE sBind
+\* What an ack may name: nothing while S polls at the floor or is deaf
+\* (s_idle_rung returns 0 there: io.pattern and poll_level 0 or ctl_deaf), any
+\* rung otherwise.
+AckNames(r) == IF r = Floor \/ Deaf THEN {None} ELSE Names
+\* Where S listens after an ack: the rung it names; naming nothing, the floor
+\* if it is deaf (AckRule "s" or "both"), else where it was.
+BindAck(n) == IF n # None THEN n ELSE IF Deaf /\ AckRule # "old" THEN Floor ELSE sBind
+\* M's ok_lv and tx_level after an ack: the rung it names; naming nothing, a
+\* deaf S's: the floor ("both"), else keep, M's own (m_on_ctl); a pattern at
+\* the floor: the floor, where S is.
 AckLv(n)   == IF n # None THEN n ELSE sBind
+MAck(n, keep) == IF n # None \/ ~Deaf THEN AckLv(n) ELSE IF AckRule = "both" THEN Floor ELSE keep
 PrevAck(n, p) == IF n # None THEN n ELSE p
 
 Init ==
     /\ mTx \in All /\ sBind = mTx
     /\ okLv = -1 /\ lastLv = -1 /\ fellBack = FALSE /\ lastKind = "none"
-    /\ mSent = 0 /\ mDone = TRUE /\ mHeard = TRUE /\ floorSilent = 0 /\ mCtlFloor = FALSE
+    /\ mSent = 0 /\ mDone = TRUE /\ mHeard = TRUE /\ mGot = 0 /\ floorSilent = 0 /\ mCtlFloor = FALSE
     /\ sPrev = -1 /\ sHave = 0 /\ wArmed = FALSE /\ sSilent = 0 /\ sFell = FALSE
-    /\ lossM = 0 /\ lossS = 0 /\ wf = 0 /\ wfb = 0
+    /\ lossM = 0 /\ lossS = 0 /\ wf = 0 /\ wfb = 0 /\ wa = -1
 
 \* S decoded nothing of M's keydown: its silence grows; S_FALLBACK_MS takes it
 \* to the floor once a silence, else CAR_T_W back to sPrev (not off a floor it
@@ -125,6 +153,11 @@ SDeaf ==
 \* S decoded a keydown of M's.
 SHeard == sSilent' = 0 /\ sFell' = FALSE
 
+\* S keys: an ack from a deaf S starts wa's count, anything else ends it.
+SKeys(ack) == wa' = IF ack /\ Deaf THEN 0 ELSE -1
+\* S decoded nothing of M's keydown; bound: not lost, S listened elsewhere.
+WaMiss(bound) == wa' = IF wa < 0 \/ ~bound THEN wa ELSE Min(wa + 1, ACap)
+
 \* M heard S: its silence ends.
 MHeard == floorSilent' = 0 /\ mCtlFloor' = FALSE
 
@@ -132,7 +165,7 @@ MHeard == floorSilent' = 0 /\ mCtlFloor' = FALSE
 \* answers if it decoded the round.  fs, cf: M's floor_silent and control
 \* placement if S's answer is not heard.
 Round(k, r, fb, kind, fs, cf, clean) ==
-    /\ lastLv' = r /\ lastKind' = kind /\ mSent' = k
+    /\ lastLv' = r /\ lastKind' = kind /\ mSent' = k /\ UNCHANGED mGot
     /\ \E lostM \in Lossy(lossM, clean),
          lostR \in (IF kind = "both" THEN Lossy(lossM, clean) ELSE {FALSE}) :
         LET decoded  == sBind = r /\ ~lostM /\ ~lostR
@@ -142,7 +175,7 @@ Round(k, r, fb, kind, fs, cf, clean) ==
         IN
         /\ lossM' = IF lostM \/ lostR THEN lossM + 1 ELSE 0
         /\ IF pollOnly THEN
-              /\ SHeard /\ UNCHANGED <<sHave, sPrev>>
+              /\ SHeard /\ SKeys(FALSE) /\ UNCHANGED <<sHave, sPrev>>
               /\ \E l \in All, lostS \in Lossy(lossS, clean) :
                    /\ sBind' = l
                    /\ wArmed' = (sPrev # -1 /\ l # sPrev)
@@ -155,7 +188,7 @@ Round(k, r, fb, kind, fs, cf, clean) ==
                          /\ wf' = Bw /\ mHeard' = TRUE /\ fellBack' = FALSE /\ MHeard
                          /\ okLv' = r /\ mTx' = l
            ELSE IF ~decoded THEN
-              /\ SDeaf
+              /\ SDeaf /\ WaMiss(~lostM /\ ~lostR)
               /\ mDone' = FALSE /\ mHeard' = FALSE /\ wf' = Bw
               /\ floorSilent' = fs /\ mCtlFloor' = cf
               /\ lossS' = lossS
@@ -165,7 +198,7 @@ Round(k, r, fb, kind, fs, cf, clean) ==
               /\ SHeard
               /\ sHave' = Max(sHave, k)
               /\ \/ \* an ack (a pattern at the floor), naming a rung or not
-                    /\ wArmed' = FALSE
+                    /\ wArmed' = FALSE /\ SKeys(TRUE)
                     /\ \E n \in AckNames(r), lostS \in Lossy(lossS, clean) :
                          /\ sBind' = BindAck(n) /\ sPrev' = PrevAck(n, r)
                          /\ lossS' = IF lostS THEN lossS + 1 ELSE 0
@@ -176,12 +209,12 @@ Round(k, r, fb, kind, fs, cf, clean) ==
                             ELSE
                                /\ wf' = Bw /\ mDone' = TRUE /\ mHeard' = TRUE /\ fellBack' = FALSE
                                /\ MHeard
-                               /\ okLv' = AckLv(n) /\ mTx' = AckLv(n)
+                               /\ okLv' = MAck(n, r) /\ mTx' = MAck(n, r)
                  \/ \* at the floor, S's poll (FLOOR_POLL_EVERY) naming the next rung l:
                     \* M's ok_lv is the floor, the rung of the round it answers
                     \* (m_on_ctl: pat_waiting or floor_waiting), and S, asking for
                     \* a rung M's rounds have not come on, arms CAR_T_W
-                    /\ r = Floor
+                    /\ r = Floor /\ SKeys(FALSE)
                     /\ \E l \in All, lostS \in Lossy(lossS, clean) :
                          /\ sBind' = l /\ sPrev' = r /\ wArmed' = (l # r)
                          /\ lossS' = IF lostS THEN lossS + 1 ELSE 0
@@ -201,10 +234,10 @@ Round(k, r, fb, kind, fs, cf, clean) ==
 \* MFSK (mCtlFloor), which S decodes only bound to the floor.
 Req(clean) ==
     /\ lastKind' = "req"
-    /\ UNCHANGED <<lastLv, mSent>>
+    /\ UNCHANGED <<lastLv, mSent, mGot>>
     /\ \E lostM \in Lossy(lossM, clean) :
-        IF lostM \/ (mCtlFloor /\ sBind # Floor) THEN
-           /\ SDeaf
+        IF lostM \/ ((mCtlFloor \/ Deaf) /\ sBind # Floor) THEN
+           /\ SDeaf /\ WaMiss(~lostM)
            /\ mHeard' = FALSE /\ floorSilent' = floorSilent
            /\ mCtlFloor' \in {mCtlFloor, FALSE}          \* LOSS_HOLD_MS may expire
            /\ lossM' = IF lostM THEN lossM + 1 ELSE lossM
@@ -212,6 +245,7 @@ Req(clean) ==
            /\ UNCHANGED <<mTx, okLv, fellBack, mDone, lossS>>
         ELSE
            /\ SHeard /\ UNCHANGED sHave /\ lossM' = 0
+           /\ SKeys(sHave >= mSent)
            /\ IF sHave >= mSent THEN
                  \E n \in AckNames(sBind), lostS \in Lossy(lossS, clean) :
                    /\ sBind' = BindAck(n) /\ sPrev' = PrevAck(n, sPrev) /\ wArmed' = FALSE
@@ -222,7 +256,10 @@ Req(clean) ==
                       ELSE
                          /\ wf' = wf /\ mDone' = TRUE /\ mHeard' = TRUE /\ fellBack' = FALSE
                          /\ MHeard
-                         /\ okLv' = AckLv(n) /\ mTx' = AckLv(n)
+                         \* a deaf S's ack names nothing: ok_lv = last_lv, tx_level kept
+                         \* ("old", "s") or the floor ("both")
+                         /\ IF Deaf THEN okLv' = MAck(n, lastLv) /\ mTx' = MAck(n, mTx)
+                            ELSE okLv' = AckLv(n) /\ mTx' = AckLv(n)
               ELSE
                  \E l \in All, lostS \in Lossy(lossS, clean) :
                    /\ sBind' = l /\ sPrev' = sPrev
@@ -238,8 +275,34 @@ Req(clean) ==
                          /\ okLv' = lastLv /\ mTx' = l
     /\ wfb' = IF fellBack' THEN wfb ELSE 0           \* a REQ sends no round
 
-\* KD_BOTH only above the floor.
-Kinds(r) == IF r = Floor THEN {"round"} ELSE {"round", "both"}
+\* M polls S for its reply, its control on MFSK (Deaf): S decodes it only
+\* bound to the floor, and answers with what it has, in a poll that asks
+\* for nothing: an ack (send_poll_ex), which M takes as one (m_on_ctl).  A
+\* poll S is not bound for counts in wf, as a round would.
+Poll(clean) ==
+    /\ lastKind' = "poll"
+    /\ UNCHANGED <<lastLv, mSent, fellBack, mDone, wfb>>
+    /\ \E lostM \in Lossy(lossM, clean) :
+        IF lostM \/ sBind # Floor THEN
+           /\ SDeaf /\ WaMiss(~lostM)
+           /\ mHeard' = FALSE
+           /\ lossM' = IF lostM THEN lossM + 1 ELSE lossM
+           /\ wf' = IF lostM THEN 0 ELSE Min(wf + 1, WCap)
+           /\ UNCHANGED <<mGot, floorSilent, mCtlFloor, lossS, mTx, okLv>>
+        ELSE
+           /\ SHeard /\ lossM' = 0 /\ SKeys(TRUE)
+           /\ sBind' = BindAck(None) /\ wArmed' = FALSE
+           /\ UNCHANGED <<sPrev, sHave>>
+           /\ \E lostS \in Lossy(lossS, clean) :
+                /\ lossS' = IF lostS THEN lossS + 1 ELSE 0
+                /\ IF lostS THEN
+                      /\ wf' = 0 /\ mHeard' = FALSE /\ UNCHANGED <<mGot, floorSilent, mCtlFloor, mTx, okLv>>
+                   ELSE
+                      /\ wf' = wf /\ mHeard' = TRUE /\ mGot' = sHave /\ MHeard
+                      /\ mTx' = MAck(None, mTx) /\ okLv' = MAck(None, okLv)
+
+\* KD_BOTH only above the floor, and not to a deaf S (both_ok).
+Kinds(r) == IF r = Floor \/ Deaf THEN {"round"} ELSE {"round", "both"}
 
 CanFallBack == okLv # -1 /\ lastLv # okLv /\ ~fellBack
 
@@ -265,6 +328,8 @@ TurnMine(clean) ==
 MStep(clean) ==
     \/ /\ mDone /\ mSent < N
        /\ \E kd \in Kinds(mTx) : Round(mSent + 1, mTx, fellBack, kd, floorSilent, mCtlFloor, clean)
+    \/ /\ Deaf /\ mDone /\ mGot < mSent
+       /\ Poll(clean)
     \/ /\ ~mDone /\ mHeard
        /\ \E kd \in Kinds(mTx) : Round(mSent, mTx, fellBack, kd, floorSilent, mCtlFloor, clean)
     \/ /\ ~mDone /\ ~mHeard
@@ -272,23 +337,28 @@ MStep(clean) ==
           ELSE SilentSend(clean)
 MNext == MStep(FALSE)
 
-Finished == mDone /\ mSent = N
+Finished == mDone /\ mSent = N /\ (~Deaf \/ mGot = N)
 Done == Finished /\ UNCHANGED vars
 Next == MNext \/ Done
 
 Spec == Init /\ [][Next]_vars /\ WF_vars(MNext)
         /\ SF_vars(MStep(TRUE) /\ lastKind' = "round" /\ lastLv' = sBind)
         /\ SF_vars(MStep(TRUE) /\ lastKind' = "req")
+        /\ SF_vars(MStep(TRUE) /\ lastKind' = "poll")
 
 TypeOK ==
-    /\ mTx \in All /\ sBind \in All /\ lastKind \in {"none", "round", "both", "req"}
+    /\ mTx \in All /\ sBind \in All /\ lastKind \in {"none", "round", "both", "req", "poll"}
     /\ okLv \in All \cup {-1} /\ lastLv \in All \cup {-1} /\ sPrev \in All \cup {-1}
-    /\ mSent \in 0 .. N /\ sHave \in 0 .. N /\ lossM \in 0 .. L /\ lossS \in 0 .. L
+    /\ mSent \in 0 .. N /\ sHave \in 0 .. N /\ mGot \in 0 .. N /\ lossM \in 0 .. L /\ lossS \in 0 .. L
     /\ floorSilent \in 0 .. FsCap /\ sSilent \in 0 .. FS /\ wf \in 0 .. WCap /\ wfb \in 0 .. WCap
+    /\ wa \in -1 .. ACap
     /\ fellBack \in BOOLEAN /\ mCtlFloor \in BOOLEAN /\ wArmed \in BOOLEAN /\ sFell \in BOOLEAN
 Delivered == <>Finished
 Agree == mHeard => mTx = sBind
 WastedF == wf <= W
 \* After an unconfirmed fall-back, rounds sent where S does not listen (#529).
 WastedFB == wfb <= B
+\* After a deaf S's ack, keydowns sent where S does not listen before it keys
+\* again (#736): what the rung S's ack leaves it on costs.
+WastedAck == wa <= A
 =============================================================================
