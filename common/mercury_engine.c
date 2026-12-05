@@ -269,11 +269,13 @@ int mercury_engine_init(const mercury_config *cfg,
                 HLOGW("engine", "[arq] %s in the configuration file is no longer "
                                 "used and is ignored; delete it", cfg_removed_key_name(k));
         /* What the file set, one line a key, and where the daemon differs
-         * from it, now that there is somewhere for it to land.  Only a file
-         * that was there to read: a missing file already says so loudly on
-         * stderr, and runs on built-in defaults have nothing to dump. */
-        if (config_path && access(config_path, R_OK) == 0)
-            cfg_log_settings(config_path, cfg);
+         * from it, now that there is somewhere for it to land.  With no file
+         * to read (a missing one is already said loudly on stderr), only
+         * what startup set: a flag, or the UI.  A run on the built-in
+         * defaults alone logs nothing here. */
+        cfg_log_settings((config_path && access(config_path, R_OK) == 0)
+                             ? config_path : NULL,
+                         cfg);
     }
     else
     {
