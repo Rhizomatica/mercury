@@ -1309,11 +1309,47 @@ void car_rung_geometry(int lv, bool floor_patterns, int *bytes_per_frame, int *f
     if (overhead_ms) *overhead_ms = lv == 0 && floor_patterns ? FLOOR_OVERHEAD_MS : ROUND_OVERHEAD_MS;
 }
 
+/* The keydown cap a peer reads as a corruption bound (a poll claiming more
+ * frames than its own table's cap is dropped: m_poll_ok, decode_data) is
+ * derived from each end's OWN row.  The fast rungs' rows moved their slot
+ * in here, and QAM16C2W's raw cap moved 10 -> 11 with it -- a 1.9.x peer
+ * drops an 11-frame poll whole, and a poll lost without a trace reads as
+ * silence, then the floor, on the rung healthy links spend most of their
+ * time at (the #714 review's blocking finding).  So the cap holds at the
+ * last release's value per mode until peers accept a peer's cap+1 or the
+ * connect minor moves: the scheduling gains keep, the 11th frame waits
+ * for that release.  Values are the release's own computation, clamps
+ * included; a row that wants to move a cap now argues with
+ * test_car_keydown_cap first. */
+static int cap_held_1_9_x(int mode)
+{
+    switch (mode) {
+    case MERCURY_MODE_MFSK:       return 2;
+    case MERCURY_MODE_MFSK_N32:   return 1;
+    case MERCURY_MODE_MFSK_W2:    return 4;
+    case MERCURY_MODE_PSK3:       return 6;
+    case FREEDV_MODE_DATAC15:     return SLOW_RUNG_FRAMES;
+    case FREEDV_MODE_DATAC4:      return SLOW_RUNG_FRAMES;
+    case FREEDV_MODE_DATAC3:      return 7;
+    case FREEDV_MODE_DATAC1:      return 6;
+    case FREEDV_MODE_DATAC17:     return 5;
+    case FREEDV_MODE_DATAC17W:    return 6;
+    case FREEDV_MODE_QAM16C2:     return 9;
+    case FREEDV_MODE_QAM16C2W:    return 10;
+    case FREEDV_MODE_DATAN1:      return 6;
+    case FREEDV_MODE_QAM16N1:     return 11;
+    case FREEDV_MODE_QAM16N2:     return 11;
+    default:                      return 15;    /* control modes: the 4-bit field */
+    }
+}
+
 static int keydown_cap_ms(const car_t *c, int lv, uint32_t max_ms)
 {
     int cap = (int)(max_ms / level_air(c, lv));
     bool slow = lmode(c, lv) == FREEDV_MODE_DATAC15 || lmode(c, lv) == FREEDV_MODE_DATAC4;
     if (slow && cap > SLOW_RUNG_FRAMES) cap = SLOW_RUNG_FRAMES;
+    int held = cap_held_1_9_x(lmode(c, lv));
+    if (cap > held) cap = held;
     return cap > 15 ? 15 : cap < 1 ? 1 : cap;                          /* 4 bits */
 }
 /* The rounds I ask for and send... */

@@ -47,9 +47,14 @@ extern int  arithmetic_decode(uint8_t *input, int max_len, char *output, int max
 /* ======================================================================
  * Mode timing table
  *
- * frame_duration_s, measured on the bench (single-frame burst incl.
- * preamble): DATAC16 3740 ms, DATAC15 4400, DATAC4 5800, DATAC3 3820,
- * DATAC1 4810, DATAC17 7400, QAM16C2 3700.
+ * frame_duration_s is the scheduler's per-frame slot (level_air), not the
+ * on-air spacing: the emitted burst (burst_train_probe, single burst incl.
+ * preamble -- DATAC16 3.30 s, DATAC15 3.96, DATAC4 5.39, DATAC3 3.41,
+ * DATAC1 4.40, DATAC17 5.44, QAM16C2 2.88, DATAC17W 4.48, QAM16C2W 2.40,
+ * DATAN1 4.16, QAM16N1/N2 2.24) plus scheduling slack, 200 ms on the fast
+ * rungs and 400-460 ms on the rest.  round_air adds the mode's real
+ * burst_gap_ms separately.  test_car_keydown_cap pins burst <= row for
+ * every probed mode.
  *
  * retry_interval_s: the wait before a CALL, ACCEPT or DISCONNECT sent in
  * this mode is repeated -- the frame, the peer's answer (about 4 s back on
@@ -69,11 +74,15 @@ const arq_mode_timing_t arq_mode_table[] = {
     {  FREEDV_MODE_DATAC1,    4.81f,     13.0f,          510  },
     {  FREEDV_MODE_DATAC17,   5.90f,     15.0f,          1184 },
     {  FREEDV_MODE_QAM16C2,   3.08f,     12.0f,          1183 },
-    /* BW2750's top rungs (44 carriers) and BW500's above DATAC3 (9):
-     * the burst and the inter-burst gap the decoder measures out at
-     * (burst_train_probe: 6-burst trains decode whole at zero gap on
-     * these modes, clean, near-threshold and fading; the 200 ms the
-     * older geometry needs near its threshold is burst_gap_ms's job). */
+    /* BW2750's top rungs (44 carriers) and BW500's above DATAC3 (9): the
+     * emitted burst plus 200 ms of scheduling slack -- NOT the on-air
+     * spacing, which is burst_gap_ms's (100 ms on these two, 200 on
+     * QAM16C2 and the MFSK modes) and is added by round_air on top of
+     * the row.  The burst is burst_train_probe's (6-burst trains decode
+     * whole at zero gap on these modes, clean, near-threshold and
+     * fading); the slack feeds the receiver's round-end prediction, the
+     * slot planning and the keydown cap, all of which over-estimate the
+     * audio on purpose. */
     {  FREEDV_MODE_DATAC17W,  4.68f,     15.0f,          1170 },
     {  FREEDV_MODE_QAM16C2W,  2.60f,     12.0f,          1169 },
     {  FREEDV_MODE_DATAN1,    4.60f,     12.0f,          243  },

@@ -111,7 +111,7 @@ typedef struct
 typedef struct
 {
     int   freedv_mode;          /* FREEDV_MODE_* constant                        */
-    float frame_duration_s;     /* measured TX duration                          */
+    float frame_duration_s;     /* scheduler's per-frame slot: burst + slack, never the on-air gap */
     float retry_interval_s;     /* wait before repeating a CALL/ACCEPT/DISCONNECT */
     int   payload_bytes;        /* frame payload                                 */
 } arq_mode_timing_t;
