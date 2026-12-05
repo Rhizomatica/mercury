@@ -256,6 +256,13 @@ const char *cfg_removed_key_name(int k);
  * the final flush fails (a full disk).  On false the file may be truncated. */
 bool cfg_write(const mercury_config *cfg, const char *ini_path);
 
+/* Create |ini_path| as a template: every setting cfg_write knows, at its
+ * built-in default, commented out, under a header saying how to use it.  A
+ * file of only comments reads as the defaults, so the defaults keep following
+ * the version run.  Never replaces a file: false when one is already there,
+ * or on any error (a partial file is removed). */
+bool cfg_write_template(const char *ini_path);
+
 /* Populate |cfg| with compile/runtime defaults. Call before cfg_read(). */
 void cfg_set_defaults(mercury_config *cfg);
 

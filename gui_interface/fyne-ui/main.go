@@ -1936,8 +1936,11 @@ func main() {
 		if isEngine {
 			version, gitHash = engLink.Version()
 		}
-		dialog.ShowInformation("Version",
-			fmt.Sprintf("Mercury Version: %s\nGit Commit: %s", version, gitHash), myWindow)
+		text := fmt.Sprintf("Mercury Version: %s\nGit Commit: %s", version, gitHash)
+		if path, loaded := mercuryConfigStatus(); isEngine && path != "" {
+			text += "\n\n" + configStatusText(path, loaded)
+		}
+		dialog.ShowInformation("Version", text, myWindow)
 	}
 
 	versionItem := fyne.NewMenuItem("Version", showVersionDialog)
@@ -2051,6 +2054,36 @@ func main() {
 		// invisible in the windowsgui build, so ui.log carries it instead.
 		if status := mercuryLogStatus(); status != "" {
 			appendLog(status + "\n")
+		}
+		// Which mercury.ini the engine read. Launched from a desktop menu the
+		// working directory is the home folder, so a file kept elsewhere is
+		// silently not read: say so on screen, not only on stdout.
+		//
+		// With no file anywhere, the engine creates one (mercury_bridge.c,
+		// config_template_create): every setting commented out at its
+		// default, so a fresh install has a file to find and edit.  The
+		// dialog is left for when that file could not be written (a
+		// read-only folder): once per save path, not at every start; the
+		// log and Help -> Version keep saying it.  Not on the phones, which keep their own file.
+		// macOS has a writable file now (defaultConfigPath: Application
+		// Support, or a shared ~/.config/mercury/mercury.ini), so it gets
+		// the notice like Linux and Windows.
+		if path, loaded := mercuryConfigStatus(); path != "" {
+			appendLog(configStatusText(path, loaded) + "\n")
+			if mercuryConfigCreated() {
+				appendLog("It was created now, with every setting commented out at its\n" +
+					"built-in default: edit it, or change settings here.\n")
+			}
+			prefs := myApp.Preferences()
+			if !loaded && prefs.String(configNoticePref) != path &&
+				runtime.GOOS != "android" && runtime.GOOS != "ios" {
+				prefs.SetString(configNoticePref, path)
+				runOnUI(func() {
+					dialog.ShowInformation("No configuration file",
+						configStatusText(path, loaded)+"\n\n"+configSearchHint(),
+						myWindow)
+				})
+			}
 		}
 		engineReady.Store(true)
 		connectLink()
@@ -2423,6 +2456,44 @@ func getBaseDir() string {
 		}
 	}
 	return "."
+}
+
+// configStatusText says which configuration file the engine runs on.
+// configNoticePref holds the save path the "No configuration file" dialog was
+// last shown for.
+const configNoticePref = "configNoticeShownFor"
+
+func configStatusText(path string, loaded bool) string {
+	if loaded {
+		return "Configuration file: " + path + "\n" +
+			"Settings you change are saved to this file."
+	}
+	return "No configuration file found: running on built-in defaults.\n" +
+		"Settings you change are saved to: " + path
+}
+
+// configSearchHint tells the user how to point the engine at an existing
+// mercury.ini (common/mercury_cli.c: the working directory, then
+// cli_find_config; on Windows the UI passes the file next to the .exe; on
+// macOS, configPathLookup).
+func configSearchHint() string {
+	if runtime.GOOS == "windows" {
+		return "To use an existing file, put it next to mercury-ui.exe,\n" +
+			"or start Mercury with:  mercury-ui.exe -C C:\\path\\to\\mercury.ini"
+	}
+	if runtime.GOOS == "darwin" {
+		// The path above is the one the app reads; in the App Store build
+		// ~ is the app's container, so ~/.config/mercury/ is not the
+		// user's own and only that path is advice that holds for both.
+		return "To use an existing file, copy it to the path above\n" +
+			"and start Mercury again."
+	}
+	// ~/.config/mercury/ first: a menu launch starts in the home folder,
+	// so "the folder you start it from" rarely helps there.
+	return "To use an existing file, put it in ~/.config/mercury/\n" +
+		"(or /etc/mercury/), start Mercury with:\n" +
+		"  mercury-ui -C /path/to/mercury.ini\n" +
+		"or start mercury-ui from a terminal in the file's folder."
 }
 
 // configPathLookup returns the mercury.ini the UI uses when no -C is given,

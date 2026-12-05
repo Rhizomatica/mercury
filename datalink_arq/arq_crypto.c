@@ -10,6 +10,7 @@
  */
 
 #include <ctype.h>
+#include <dirent.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
@@ -30,6 +31,7 @@ static atomic_bool       s_client_off = false;
 static bool              s_have_station_key = false;
 static uint8_t           s_station_priv[ARQ_CRYPTO_KEYLEN];
 static char              s_peers_dir[512];
+static char              s_key_file[512];
 
 /* ---- small helpers ---------------------------------------------------- */
 
@@ -109,6 +111,7 @@ int arq_crypto_configure(arq_crypto_mode_t mode, const char *key_file,
     atomic_store(&s_client_off, false);
     s_mode = mode;
     snprintf(s_peers_dir, sizeof(s_peers_dir), "%s", peers_dir ? peers_dir : "");
+    snprintf(s_key_file, sizeof(s_key_file), "%s", key_file ? key_file : "");
 
     if (mode == ARQ_CRYPTO_OFF)
         return 0;
@@ -168,20 +171,17 @@ bool arq_crypto_client_off(void)
     return atomic_load(&s_client_off);
 }
 
-int arq_crypto_peer_key(const char *callsign, uint8_t pub_out[ARQ_CRYPTO_KEYLEN])
+/* CALLSIGN as a peer file is named: uppercased, and only letters, digits and
+ * '-'.  It may have come off the air unauthenticated, so nothing else ever
+ * reaches the filesystem and it cannot name anything outside peers_dir. */
+static int normalise_call(const char *callsign, char call[ARQ_CRYPTO_CALL_BUF])
 {
-    char call[20];
-    char path[600];
     size_t i, n;
 
-    if (callsign == NULL || pub_out == NULL || s_peers_dir[0] == '\0')
+    if (callsign == NULL)
         return -1;
-
-    /* This callsign may have come off the air unauthenticated.  Only letters,
-     * digits and '-' ever reach the filesystem, so it cannot name anything
-     * outside peers_dir. */
     n = strlen(callsign);
-    if (n == 0 || n >= sizeof(call) - 1)
+    if (n == 0 || n >= ARQ_CRYPTO_CALL_BUF - 1)
         return -1;
     for (i = 0; i < n; i++)
     {
@@ -192,9 +192,198 @@ int arq_crypto_peer_key(const char *callsign, uint8_t pub_out[ARQ_CRYPTO_KEYLEN]
         call[i] = (char) toupper(c);
     }
     call[n] = '\0';
+    return 0;
+}
 
-    snprintf(path, sizeof(path), "%s/%s.pub", s_peers_dir, call);
+static int peer_path(const char *callsign, char *path, size_t cap)
+{
+    char call[ARQ_CRYPTO_CALL_BUF];
+
+    if (s_peers_dir[0] == '\0' || normalise_call(callsign, call) != 0)
+        return -1;
+    snprintf(path, cap, "%s/%s.pub", s_peers_dir, call);
+    return 0;
+}
+
+int arq_crypto_peer_key(const char *callsign, uint8_t pub_out[ARQ_CRYPTO_KEYLEN])
+{
+    char path[600];
+
+    if (pub_out == NULL || peer_path(callsign, path, sizeof(path)) != 0)
+        return -1;
     return read_exact_file(path, pub_out, ARQ_CRYPTO_KEYLEN);
+}
+
+/* ---- key management from the control port ----------------------------- */
+
+int arq_crypto_station_pubkey(uint8_t pub_out[ARQ_CRYPTO_KEYLEN])
+{
+#if defined(ARQ_HAVE_CRYPTO)
+    uint8_t priv[ARQ_CRYPTO_KEYLEN];
+    int rc;
+
+    if (pub_out == NULL)
+        return -1;
+    if (s_have_station_key)
+        return noise_pubkey(s_station_priv, pub_out) == 0 ? 0 : -1;
+
+    /* [crypto] off: nothing was loaded.  Read the key now, derive, forget. */
+    if (noise_init() != 0 ||
+        read_exact_file(s_key_file, priv, sizeof(priv)) != 0)
+    {
+        wipe(priv, sizeof(priv));
+        return -1;
+    }
+    rc = noise_pubkey(priv, pub_out) == 0 ? 0 : -1;
+    wipe(priv, sizeof(priv));
+    return rc;
+#else
+    (void) pub_out;
+    return -1;
+#endif
+}
+
+int arq_crypto_station_pubkey_hex(char hex_out[ARQ_CRYPTO_KEY_HEXLEN + 1])
+{
+#if defined(ARQ_HAVE_CRYPTO)
+    uint8_t pub[ARQ_CRYPTO_KEYLEN];
+
+    if (hex_out == NULL || arq_crypto_station_pubkey(pub) != 0)
+        return -1;
+    sodium_bin2hex(hex_out, ARQ_CRYPTO_KEY_HEXLEN + 1, pub, sizeof(pub));
+    return 0;
+#else
+    (void) hex_out;
+    return -1;
+#endif
+}
+
+int arq_crypto_peer_add(const char *callsign, const uint8_t pub[ARQ_CRYPTO_KEYLEN])
+{
+#if defined(ARQ_HAVE_CRYPTO)
+    char path[600], tmp[620];
+    uint8_t have[ARQ_CRYPTO_KEYLEN];
+    static const uint8_t zero[ARQ_CRYPTO_KEYLEN];
+    FILE *f;
+    size_t put;
+    int closed;
+
+    if (pub == NULL || peer_path(callsign, path, sizeof(path)) != 0 ||
+        sodium_memcmp(pub, zero, ARQ_CRYPTO_KEYLEN) == 0)
+        return -1;
+
+    if (read_exact_file(path, have, sizeof(have)) == 0)
+        return memcmp(have, pub, sizeof(have)) == 0 ? 0 : -2;
+    /* A file that is not a valid key is not ours to fix either: the operator
+     * put it there, or something went wrong worth a look. */
+    f = fopen(path, "rb");
+    if (f != NULL)
+    {
+        fclose(f);
+        HLOGW(LOG_COMP, "\"%s\" is there but is not a 32-byte key; not replacing it",
+              path);
+        return -2;
+    }
+
+    /* Under another name first, then into place: the ARQ threads read peer
+     * files at any moment and must never see half a key. */
+    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+    f = fopen(tmp, "wb");
+    if (f == NULL)
+    {
+        HLOGW(LOG_COMP, "cannot write \"%s\"", tmp);
+        return -1;
+    }
+    put = fwrite(pub, 1, ARQ_CRYPTO_KEYLEN, f);
+    closed = fclose(f);
+    if (put != ARQ_CRYPTO_KEYLEN || closed != 0 || rename(tmp, path) != 0)
+    {
+        HLOGW(LOG_COMP, "cannot write \"%s\"", path);
+        (void) remove(tmp);
+        return -1;
+    }
+    HLOGI(LOG_COMP, "peer key added: \"%s\"", path);
+    return 0;
+#else
+    (void) callsign; (void) pub;
+    return -1;
+#endif
+}
+
+int arq_crypto_peer_add_hex(const char *callsign, const char *hex)
+{
+#if defined(ARQ_HAVE_CRYPTO)
+    uint8_t pub[ARQ_CRYPTO_KEYLEN];
+    size_t got = 0;
+    const char *end = NULL;
+
+    if (hex == NULL || strlen(hex) != ARQ_CRYPTO_KEY_HEXLEN ||
+        sodium_hex2bin(pub, sizeof(pub), hex, ARQ_CRYPTO_KEY_HEXLEN, NULL,
+                       &got, &end) != 0 ||
+        got != sizeof(pub) || end != hex + ARQ_CRYPTO_KEY_HEXLEN)
+        return -1;
+    return arq_crypto_peer_add(callsign, pub);
+#else
+    (void) callsign; (void) hex;
+    return -1;
+#endif
+}
+
+int arq_crypto_peer_del(const char *callsign)
+{
+#if defined(ARQ_HAVE_CRYPTO)
+    char path[600];
+
+    if (peer_path(callsign, path, sizeof(path)) != 0 || remove(path) != 0)
+        return -1;
+    HLOGI(LOG_COMP, "peer key removed: \"%s\"", path);
+    return 0;
+#else
+    (void) callsign;
+    return -1;
+#endif
+}
+
+int arq_crypto_peer_list(arq_crypto_peer_cb cb, void *ctx)
+{
+#if defined(ARQ_HAVE_CRYPTO)
+    DIR *d;
+    struct dirent *e;
+    int count = 0;
+
+    if (cb == NULL || s_peers_dir[0] == '\0')
+        return -1;
+    d = opendir(s_peers_dir);
+    if (d == NULL)
+        return -1;
+
+    while ((e = readdir(d)) != NULL)
+    {
+        char name[ARQ_CRYPTO_CALL_BUF], call[ARQ_CRYPTO_CALL_BUF];
+        char fp[ARQ_CRYPTO_FP_HEXLEN + 1];
+        uint8_t pub[ARQ_CRYPTO_KEYLEN];
+        size_t n = strlen(e->d_name);
+
+        /* <CALL>.pub as Mercury looks it up: anything else in the directory
+         * (a .tmp, a lowercase name it would never read) is not listed. */
+        if (n <= 4 || n - 4 >= sizeof(name) || strcmp(e->d_name + n - 4, ".pub") != 0)
+            continue;
+        memcpy(name, e->d_name, n - 4);
+        name[n - 4] = '\0';
+        if (normalise_call(name, call) != 0 || strcmp(name, call) != 0 ||
+            arq_crypto_peer_key(call, pub) != 0)
+            continue;
+        arq_crypto_fingerprint(pub, fp);
+        count++;
+        if (cb(call, fp, ctx) != 0)
+            break;
+    }
+    closedir(d);
+    return count;
+#else
+    (void) cb; (void) ctx;
+    return -1;
+#endif
 }
 
 /* ---- negotiation ------------------------------------------------------- */

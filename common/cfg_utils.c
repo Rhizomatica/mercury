@@ -23,6 +23,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <fcntl.h>
+#include <unistd.h>
 
 #include "cfg_utils.h"
 #include "hermes_log.h"
@@ -737,6 +739,65 @@ bool cfg_write(const mercury_config *cfg, const char *ini_path)
     bool write_failed = ferror(f) != 0;
     if (fclose(f) != 0 || write_failed) {
         fprintf(stderr, "cfg_write: write to %s failed\n", ini_path);
+        return false;
+    }
+    return true;
+}
+
+bool cfg_write_template(const char *ini_path)
+{
+    if (!ini_path || !ini_path[0] || access(ini_path, F_OK) == 0)
+        return false;
+
+    /* Every key cfg_write knows, at its default: the template lists them all
+     * and can never fall out of step with the code. */
+    char tmp[1100];
+    if (snprintf(tmp, sizeof(tmp), "%s.tmp", ini_path) >= (int)sizeof(tmp))
+        return false;
+    mercury_config def;
+    cfg_set_defaults(&def);
+    if (!cfg_write(&def, tmp)) {
+        remove(tmp);
+        return false;
+    }
+
+    /* O_EXCL, not the access() above, is what keeps "never replaces a file":
+     * two UIs starting at once, or a file made since, and the later one
+     * fails here instead of truncating (and, on error, removing) it. */
+    FILE *in = fopen(tmp, "r");
+    int fd = in ? open(ini_path, O_WRONLY | O_CREAT | O_EXCL, 0644) : -1;
+    FILE *out = fd >= 0 ? fdopen(fd, "w") : NULL;
+    if (!out) {
+        if (fd >= 0) {
+            close(fd);
+            remove(ini_path);
+        }
+        if (in) fclose(in);
+        remove(tmp);
+        return false;
+    }
+    fputs("; Mercury configuration, created by the Mercury UI on its first start.\n"
+          ";\n"
+          "; Every setting below is commented out, at its built-in default: Mercury\n"
+          "; keeps using the defaults of the version you run.  To change one, remove\n"
+          "; the ';' in front of it and edit the value.  Settings changed in the UI\n"
+          "; are saved here too; the UI then writes every setting, with its value.\n"
+          "; mercury.ini.example, in the documentation and at\n"
+          "; https://github.com/Rhizomatica/mercury, explains each one.\n", out);
+    char line[4200];
+    while (fgets(line, sizeof(line), in)) {
+        /* Sections stay as they are; a key = value line gets a ';'. */
+        bool key = line[0] != '[' && line[0] != ';' && line[0] != '#' &&
+                   line[0] != '\n' && line[0] != '\r';
+        if (key) fputs("; ", out);
+        fputs(line, out);
+    }
+    bool failed = ferror(in) != 0 || ferror(out) != 0;
+    fclose(in);
+    remove(tmp);
+    if (fclose(out) != 0 || failed) {
+        fprintf(stderr, "cfg_write_template: write to %s failed\n", ini_path);
+        remove(ini_path);
         return false;
     }
     return true;

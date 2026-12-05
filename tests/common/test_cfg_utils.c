@@ -676,6 +676,53 @@ void test_cfg_write_reports_an_unopenable_path(void)
     TEST_ASSERT_FALSE(cfg_write(&w, "/nonexistent-mercury-dir/mercury.ini"));
 }
 
+/* The UI's first-start template: every key cfg_write knows, commented out,
+ * so it reads as no setting at all, and it never replaces a file. */
+void test_cfg_template_lists_every_key_commented_out(void)
+{
+    unlink(TMP);
+    TEST_ASSERT_TRUE(cfg_write_template(TMP));
+    char tmp[64];
+    snprintf(tmp, sizeof(tmp), "%s.tmp", TMP);
+    TEST_ASSERT_NOT_EQUAL(0, access(tmp, F_OK));     /* its scratch file is gone */
+
+    FILE *f = fopen(TMP, "r");
+    TEST_ASSERT_NOT_NULL(f);
+    char line[4200];
+    int keys = 0;
+    bool sound = false;
+    while (fgets(line, sizeof(line), f)) {
+        if (line[0] == '[' || line[0] == '\n') continue;
+        TEST_ASSERT_EQUAL_CHAR_MESSAGE(';', line[0], line);
+        if (strchr(line, '=')) keys++;
+        if (!strncmp(line, "; sound_system = ", 17)) sound = true;
+    }
+    fclose(f);
+    TEST_ASSERT_TRUE(sound);
+    TEST_ASSERT_TRUE(keys > 50);
+
+    /* Nothing in it is a setting: what was there before reading stays. */
+    mercury_config r;
+    cfg_set_defaults(&r);
+    r.ui_port = 1;
+    TEST_ASSERT_TRUE(cfg_read(&r, TMP));
+    TEST_ASSERT_EQUAL_UINT16(1, r.ui_port);
+}
+
+void test_cfg_template_never_replaces_a_file(void)
+{
+    FILE *f = fopen(TMP, "w");
+    TEST_ASSERT_NOT_NULL(f);
+    fputs("[main]\ncallsign = PU2UIT\n", f);
+    fclose(f);
+    TEST_ASSERT_FALSE(cfg_write_template(TMP));
+    mercury_config r;
+    cfg_set_defaults(&r);
+    TEST_ASSERT_TRUE(cfg_read(&r, TMP));
+    TEST_ASSERT_EQUAL_STRING("PU2UIT", r.callsign);
+    TEST_ASSERT_FALSE(cfg_write_template("/nonexistent-mercury-dir/mercury.ini"));
+}
+
 /* An over-long callsign is truncated to the ARQ slot (15 chars + NUL). */
 void test_callsign_truncates_to_slot_size(void)
 {
@@ -794,6 +841,8 @@ int main(void)
     RUN_TEST(test_config_without_tls_keys_keeps_the_defaults);
     RUN_TEST(test_callsign_defaults_empty_and_roundtrips);
     RUN_TEST(test_callsign_truncates_to_slot_size);
+    RUN_TEST(test_cfg_template_lists_every_key_commented_out);
+    RUN_TEST(test_cfg_template_never_replaces_a_file);
     RUN_TEST(test_trace_roundtrips);
     RUN_TEST(test_hl2_settings_roundtrip);
     RUN_TEST(test_arq_tunables_roundtrip);

@@ -599,6 +599,42 @@ is followed by VARA's
 or
 .BR "ENCRYPTION DISABLED" ,
 for the state now in effect.
+.TP
+.B CRYPTO PUBKEY
+Reply
+.BI "CRYPTO PUBKEY " hex
+with this station's public key, or
+.B CRYPTO NOKEY
+when there is no readable key.  The private key is never sent.
+.TP
+.B CRYPTO PEER LIST
+One
+.BI "CRYPTO PEER " "callsign fingerprint"
+line per trusted station, then
+.BR OK .
+.TP
+.BI "CRYPTO PEER ADD " "callsign hex"
+Trust that 32-byte public key (64 hex digits) for the station: writes its
+.B .pub
+file in
+.BR peers_dir .
+A file already there for the station, with another key or not a valid key
+file, is never replaced.
+.TP
+.BI "CRYPTO PEER DEL " callsign
+Stop trusting the station: removes its
+.B .pub
+file.
+.B PEER ADD
+and
+.B PEER DEL
+are taken only from this machine: a client connected over loopback (a forwarder
+such as an SSH tunnel or socat makes its clients look local), or the host
+program in Mercury's process, which gets no reply lines.  Every
+.B CRYPTO
+line is
+.B WRONG
+on a build without libsodium.  See docs/TNC.md.
 .SS "Responses (control port)"
 .TP
 .B OK
