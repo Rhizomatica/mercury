@@ -413,7 +413,7 @@ channel:busy_detect	false	Channel-busy (BUSY ON/OFF) detector
 channel:busy_reseed_on_hop	false	Busy detector takes a new noise floor at each scan hop (LISTEN OFF)
 diversity:enabled	false	Receive diversity: decode an extra receiver's audio (raw S16LE over UDP, as GQRX sends it) alongside the main radio, first copy of a frame wins
 diversity:udp_port	7355	UDP port the extra receiver's audio arrives on
-diversity:udp_bind	""	Address to bind; empty = every interface
+diversity:udp_bind	""	Address to bind; empty = every interface, so anyone who can reach the port can feed frames into ARQ: set the address the SDR sends to (127.0.0.1 with GQRX on the same computer) or firewall the port
 diversity:sample_rate	48000	The stream's sample rate, Hz
 diversity:channels	1	1 = mono, 2 = interleaved stereo (left used)
 diversity:delay_ms	300	The extra receiver's delay behind the main radio, assumed until measured on a frame both decode (0\-5000)

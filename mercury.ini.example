@@ -430,13 +430,19 @@ pa = true
 ; Mercury ignores that audio, but an SDR's front end may need protecting.
 enabled = false
 ; UDP port to listen on, and the address to bind (empty = every interface).
+; Empty, anyone who can reach the port can feed audio, and so frames, into
+; your ARQ sessions: set it to the address the SDR sends to, or firewall the
+; port.  With GQRX on this same computer, 127.0.0.1 is enough.
 udp_port = 7355
 udp_bind = ""
 ; The stream's sample rate in Hz, and 1 = mono or 2 = stereo (left used).
 sample_rate = 48000
 channels = 1
 ; How far the extra receiver lags the main radio, in ms (SDR buffering and the
-; network), assumed until Mercury measures it on a frame both decode.
+; network), assumed by the duplicate filter until Mercury measures it on a
+; frame both decode.  An answer is never timed from it: until the delay is
+; measured, frames only the extra receiver decodes give their data but are
+; not answered.
 delay_ms = 300
 
 [crypto]

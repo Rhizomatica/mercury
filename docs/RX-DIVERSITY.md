@@ -12,8 +12,10 @@ antenna (and the SDR on it) can sit somewhere quiet, away from the house and
 the transmitter.  Even without any diversity gain, frames the quieter
 antenna decodes are delivered.  Two things in this version matter there (see
 "What it does not do yet"): tone ACK/NAV patterns are heard on the main
-radio only, and when the main radio decodes little the extra receiver's
-delay is never measured, so set `delay_ms` close to the real figure.
+radio only, and the extra receiver's delay is measured only on frames both
+receivers decode.  Until it is, its frames deliver their data but are not
+answered (below, "Its frames' age"), so a link the main radio does not hear
+at all cannot be run through the extra receiver alone yet.
 
 Mercury does **selection diversity**: every receiver has its own decoders, and
 whichever decodes a frame first delivers it.  The copies are not soft-combined
@@ -41,7 +43,14 @@ Raspberry Pi works as it is:
        channels = 1
 
    `delay_ms` (default 300) is the receiver's lag behind the main radio that
-   Mercury assumes until it has measured it.
+   the duplicate filter assumes until it has measured it.  Mercury never
+   times an answer from it (below).
+
+**The UDP input listens on every interface by default** (`udp_bind` empty).
+Anyone who can reach that port can feed audio, and so frames, into your
+ARQ sessions.  Set `udp_bind` to the address the SDR sends to, or firewall
+the port.  With GQRX on the same computer as Mercury, `udp_bind = 127.0.0.1`
+is enough.
 
 At start-up the log says `receive diversity ON`, then `extra receiver: audio
 arriving` once packets come in, and `extra receiver: N ms behind the main
@@ -73,20 +82,82 @@ build whose audio belongs to a host program (`MERCURY_HOST=daemon`).
   own.
 - **The duplicate filter** (below) sees every decoded frame of both receivers.
 - **Its frames' age.**  An extra receiver's frame is older than its decoder
-  says by that receiver's delay; Mercury adds the delay, so ARQ times its
-  answers from when the frame was on the air.  A frame too late to answer
-  (the carousel's decode bound: 1 s on OFDM, 4.5 s on MFSK) still delivers its
-  data.
+  says by that receiver's delay, and ARQ times its answer from the frame's
+  age: a callee keys in the slot after the caller's keydown ended, by its
+  own reckoning.  A delay estimated wrong moves that answer by the error, so
+  Mercury times an answer from an extra receiver's frame only when the delay
+  is known well enough (`div_frame_age` in modem.c):
+  - it has at least 3 measurements (frames both receivers decoded);
+  - its estimate is the lowest of them less 100 ms, so while the delay stays
+    within its recent range the answer is never early, and at most the
+    spread plus 100 ms late; that bound must be within 300 ms;
+  - the frame's true age, so bounded, is within its mode's decode bound
+    (1 s on OFDM, 4.5 s on MFSK), as for the main radio.
+
+  Otherwise the frame goes up as decoded too late: its data is taken, it is
+  not answered (the carousel's late frame, a CALL decoded late), which ARQ
+  already handles.  How far the timing may be off was checked in the turns
+  model and on the real carousel in the simulator (`specs/turns/README.md`,
+  "Receive diversity"): the turn rules hold for an error up to the caller's
+  700 ms guard either way in the model, while at ms resolution any early
+  error puts the callee outside the slot the caller keeps for it and late
+  errors up to 1.3 s (OFDM) do not.  300 ms late, never early, is well
+  inside both.
 - **Our own transmissions.**  The extra receiver hears them at full strength,
-  and a frame of ours decoded there would reach our ARQ as the peer's.  Its
-  audio is dropped while we transmit and for its delay plus 0.5 s after,
-  and its decoders are flushed, as the main path's are at the turnaround.
+  and a frame of ours decoded there would reach our ARQ as the peer's.  Two
+  things keep them out:
+  - Every frame we transmit is remembered for 60 s (its payload), and an
+    extra receiver's frame with the same payload is dropped, whatever the
+    delay.  With the audio guard below removed, the harness test still
+    passes on this alone (B's frames heard back are dropped and logged
+    `our own frame, heard back by the extra receiver: dropped`).
+  - Its audio is dropped while we transmit and for its delay plus 0.5 s
+    after, and its decoders are flushed, as the main path's are at the
+    turnaround.  That also saves the decoders the work.
 - **Not a link-quality source.**  Its decoders' sync and SNR do not feed ARQ's
   timing or the busy detector; each frame it delivers carries its own SNR.
 
 What it does not do yet: soft-combine the copies, retune the extra receiver,
-use it for tone patterns (ACK/NAV) or channel-busy detection, or take more
-than one extra receiver.
+use it for tone patterns (ACK/NAV) or channel-busy detection, time answers
+from it before its delay is measured, or take more than one extra receiver.
+
+## CPU
+
+The extra receiver runs a second full set of decoders (control, payload,
+both MFSK call listeners), so it costs about as much again as the main
+radio's receive side.
+
+**Raspberry Pi 4: not measured yet.**  To measure it, on the Pi, from a
+build of this branch:
+
+    utils/diversity_cpu.py ./mercury                 # diversity off
+    utils/diversity_cpu.py ./mercury --diversity     # on
+
+The script runs one station listening (LISTEN ON) on band noise, with
+`--diversity` the same noise on its UDP input as GQRX would send it, and
+prints its CPU as a share of one core over 60 s.  Plain Python 3: it runs
+on a Pi as it is.  Run each a few times; the lowest is the least disturbed.
+
+On an Intel i5-8350U laptop (4 cores, 1.7-3.6 GHz, other programs running,
+so the figures are noisy; minimum and median of 6 interleaved 30 s runs,
+2026-12-05):
+
+| Listening (LISTEN ON, band noise) | min | median |
+|---|---:|---:|
+| Before this work (95e728ef, the branch's base) | 30.5 % | 36.9 % |
+| This branch, diversity off | 31.3 % | 36.0 % |
+| This branch, diversity on | 68.4 % | 77.5 % |
+
+| A 4 KB transfer, clean channel (station B, 3 runs) | CPU time | share of one core |
+|---|---:|---:|
+| Diversity off | 7.9 s | about 24 % |
+| Diversity on | 13.7 s | about 43 % |
+
+So with `[diversity]` off the build costs what it did (the difference is
+inside the noise), and on, listening costs about twice as much and a
+session about 75 % more (less than twice: the extra receiver's audio is
+dropped while we transmit).  On a Pi 4 that is the figure to check before
+enabling it on a station that already runs near its limits.
 
 ## Whole sessions in the simulator
 
@@ -127,6 +198,14 @@ session's own timing still drifts between runs).
   sooner, the median about 25 % sooner.  The two that were slower (13, 15)
   rescued frames too: a session's timing drifts between runs, so the fading
   does not meet the same frames twice, and eight seeds are a small sample.
+
+- The same 3 dB harder channel with the timing rule of "Its frames' age"
+  (2026-12-05, two receivers only): mean 84.4 s, median 75.6 s, against
+  84.2 s and 75.2 s before the rule and 105.0 s and 102.4 s with one
+  receiver.  Of 9 frames only the extra receiver decoded, 7 were answered
+  on its delay and 2 went up as data only (one before the delay was
+  measured, one when its spread was over 300 ms): in these runs the rule
+  cost none of the gain.
 
 So on the simulator diversity costs nothing where it is not needed, and at
 the edge of the modes in use the frames it rescues shorten the session.
