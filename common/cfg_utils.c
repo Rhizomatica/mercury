@@ -269,8 +269,16 @@ static bool cfg_read_dict(mercury_config *cfg, dictionary *ini, const char *ini_
     b = iniparser_getboolean(ini, CFG_KEY_UI_ENABLED, cfg->ui_enabled ? 1 : 0);
     cfg->ui_enabled = (bool) b;
 
+    /* 0 is "the default" (mercury_engine_init); anything past 65535 used
+     * to wrap through the uint16_t, so 99999 listened on 34463.  Out of
+     * range keeps the value before, said here and by the startup dump
+     * ("reads as"), as -U refuses it on the command line. */
     i = iniparser_getint(ini, CFG_KEY_UI_PORT, cfg->ui_port);
-    cfg->ui_port = (uint16_t) i;
+    if (i >= 0 && i <= 65535)
+        cfg->ui_port = (uint16_t) i;
+    else
+        fprintf(stderr, "cfg_read: ui_port %d in %s is out of range (1..65535, "
+                "0 for the default); keeping %u\n", i, ini_path, (unsigned)cfg->ui_port);
 
     s = iniparser_getstring(ini, CFG_KEY_UI_PROTOCOL, cfg->tls_enabled ? "wss" : "ws");
     cfg->tls_enabled = (s && !strcmp(s, "wss"));
@@ -1059,10 +1067,72 @@ static const char *cfg_clip(char *buf, size_t cap, const char *s, size_t max)
  *     named at WARN rather than left looking live.
  * The values are the file's parsed text, not its raw text: iniparser
  * lowercases keys and drops quotes and inline comments. */
+/* Keys an older mercury.ini used for what a [ptt] key now sets: each shares
+ * its row's member with that key, so a value set at startup is named once,
+ * by the [ptt] key, unless the file wrote the old one (its line says it). */
+static const struct { int legacy, current; } cfg_key_aliases[] = {
+    { CFG_KEY_ID_RADIO_MODEL,        CFG_KEY_ID_PTT_METHOD },
+    { CFG_KEY_ID_RADIO_DEVICE,       CFG_KEY_ID_PTT_DEVICE },
+    { CFG_KEY_ID_HAMLIB_LOG_LEVEL,   CFG_KEY_ID_PTT_HAMLIB_LOG },
+    { CFG_KEY_ID_RADIO_SERIAL_SPEED, CFG_KEY_ID_PTT_HAMLIB_SPEED },
+};
+#define CFG_KEY_ALIASES ((int)(sizeof(cfg_key_aliases) / sizeof(cfg_key_aliases[0])))
+
+/* A key the file does not write, whose value in use is not the one the file
+ * leaves it at: a command-line flag (-p 2300 with no arq_tcp_base_port line),
+ * or the UI, which always runs with its websocket on.  Logged, one line a
+ * key, so "why is it on 2300" has an answer whichever side set it.  Each key
+ * once: an old key is skipped for its [ptt] key, and that one when the file
+ * wrote the old key.  Returns how many were logged. */
+static int cfg_log_set_at_startup(const bool *present, const mercury_config *file_cfg,
+                                  const mercury_config *eff)
+{
+    int set = 0;
+    for (int id = 0; id < CFG_KEY_COUNT; id++) {
+        if (present[id])
+            continue;
+        bool skip = false;
+        for (int a = 0; a < CFG_KEY_ALIASES; a++)
+            if (id == cfg_key_aliases[a].legacy ||
+                (id == cfg_key_aliases[a].current && present[cfg_key_aliases[a].legacy]))
+                skip = true;
+        if (skip)
+            continue;
+
+        char fb[64], eb[64], shown[104], was[104];
+        const char *file_text = cfg_key_text(file_cfg, id, fb, sizeof fb);
+        const char *eff_text = cfg_key_text(eff, id, eb, sizeof eb);
+        if (!strcmp(file_text, eff_text))
+            continue;
+        HLOGI("config", "%s = %s (not in the file: set at startup, else %s)",
+              cfg_key_name[id],
+              eff_text[0] ? cfg_clip(shown, sizeof shown, eff_text, 100) : "\"\"",
+              file_text[0] ? cfg_clip(was, sizeof was, file_text, 100) : "\"\"");
+        set++;
+    }
+    return set;
+}
+
 void cfg_log_settings(const char *ini_path, const mercury_config *cfg)
 {
-    if (!ini_path || !ini_path[0])
+    mercury_config def, file_cfg;
+    cfg_set_defaults(&def);
+    file_cfg = def;
+    bool present[CFG_KEY_COUNT] = { false };
+
+    /* No file: nothing to dump but what startup set.  A run on the built-in
+     * defaults alone adds no line -- the CLI has said "no configuration file"
+     * already; the dump is not a second voice. */
+    if (!ini_path || !ini_path[0]) {
+        if (!cfg)
+            return;
+        int set = cfg_log_set_at_startup(present, &file_cfg, cfg);
+        if (set)
+            HLOGI("config", "no configuration file: %d setting%s set at startup",
+                  set, set == 1 ? "" : "s");
         return;
+    }
+
     dictionary *ini = iniparser_load(ini_path);
     if (!ini) {
         HLOGW("config", "settings: cannot re-read %s", ini_path);
@@ -1073,9 +1143,6 @@ void cfg_log_settings(const char *ini_path, const mercury_config *cfg)
      * mercury_cli_parse had before its flags; and what the daemon runs with.
      * A value is at its default, or was overridden, when it prints
      * differently in two of them. */
-    mercury_config def, file_cfg;
-    cfg_set_defaults(&def);
-    file_cfg = def;
     bool parsed = cfg_read_dict(&file_cfg, ini, ini_path);
     if (!parsed)
         HLOGW("config", "%s does not read as it did at startup: the lines "
@@ -1115,6 +1182,7 @@ void cfg_log_settings(const char *ini_path, const mercury_config *cfg)
             continue;
         }
         n++;
+        present[id] = true;
 
         char fb[64], eb[64], db[64], rb[64], shown[104], note[128];
         const char *file_text = cfg_key_text(&file_cfg, id, fb, sizeof fb);
@@ -1145,13 +1213,20 @@ void cfg_log_settings(const char *ini_path, const mercury_config *cfg)
     }
     iniparser_freedict(ini);
 
+    /* A file that no longer reads as it did gives no file-alone config to
+     * compare with: what startup set is not told apart from it then. */
+    int set = parsed ? cfg_log_set_at_startup(present, &file_cfg, eff) : 0;
+    char also[48] = "";
+    if (set)
+        snprintf(also, sizeof also, ", %d set at startup", set);
+
     char path[304];
     cfg_clip(path, sizeof path, ini_path, 300);
     if (unknown)
         HLOGI("config", "%s: %d setting%s, %d not at default, %d unknown key%s "
-                       "not read", path, n, n == 1 ? "" : "s", not_default,
-              unknown, unknown == 1 ? "" : "s");
+                       "not read%s", path, n, n == 1 ? "" : "s", not_default,
+              unknown, unknown == 1 ? "" : "s", also);
     else
-        HLOGI("config", "%s: %d setting%s, %d not at default", path, n,
-              n == 1 ? "" : "s", not_default);
+        HLOGI("config", "%s: %d setting%s, %d not at default%s", path, n,
+              n == 1 ? "" : "s", not_default, also);
 }
