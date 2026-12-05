@@ -24,6 +24,7 @@
 
 #include "unity.h"
 #include "cfg_utils.h"
+#include "hermes_log.h"
 #include "cm108_ptt.h"
 #include "audioio.h"
 
@@ -208,6 +209,61 @@ void test_legacy_radio_model_zero_maps_to_hermes_shm(void)
     TEST_ASSERT_TRUE(cfg_read(&r, TMP));
     TEST_ASSERT_EQUAL_INT(PTT_METHOD_HERMES_SHM, r.ptt.method);
     TEST_ASSERT_EQUAL_INT(RADIO_TYPE_NONE, r.ptt.hamlib_model);
+}
+
+/* The startup dump says what the file set, one line a key, with a key
+ * this version no longer reads named and marked ignored -- the log a
+ * tester's "why is it on 2300" gets diagnosed from. */
+void test_config_dump_reports_what_the_file_sets(void)
+{
+    /* Two files of our own, not the shared TMP: tearDown unlinks TMP, and
+     * the dump's log must outlive cfg_log_settings for the asserts. */
+    static const char *INI = "test_cfg_dump.ini", *DUMPLOG = "test_cfg_dump.log";
+    unlink(INI); unlink(DUMPLOG);
+    FILE *f = fopen(INI, "w");
+    TEST_ASSERT_NOT_NULL(f);
+    fputs("[main]\ncallsign = TESTCFG\nlog_utc = true\n"
+          "[arq]\nkeepalive_interval_s = 30\n", f);
+    fclose(f);
+
+    /* The logger the engine owns: the dump lands in its file sink. */
+    TEST_ASSERT_EQUAL(0, hermes_log_init(1024));
+    TEST_ASSERT_EQUAL(0, hermes_log_set_file(DUMPLOG, HERMES_LOG_LEVEL_INFO, false));
+    cfg_log_settings(INI);
+    hermes_log_shutdown();
+
+    char buf[8192] = "";
+    f = fopen(DUMPLOG, "r");
+    TEST_ASSERT_NOT_NULL(f);
+    size_t got = fread(buf, 1, sizeof buf - 1, f);
+    buf[got] = '\0';
+    fclose(f);
+    unlink(INI); unlink(DUMPLOG);
+
+    /* What the file set, as the file wrote it; the key this version no
+     * longer reads named and marked; the count excludes it. */
+    TEST_ASSERT_NOT_NULL(strstr(buf, "main:callsign = TESTCFG"));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "main:log_utc = true"));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "arq:keepalive_interval_s = 30 (removed: ignored)"));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "2 settings"));
+    TEST_ASSERT_NULL(strstr(buf, "3 settings"));
+    /* And a file that is not there: the dump adds one warn line and no
+     * settings -- the missing-file case is already loudly reported by the
+     * CLI, the dump is not a second voice.  The sink re-opens in append
+     * mode, so the log starts empty for this half. */
+    unlink(DUMPLOG);
+    TEST_ASSERT_EQUAL(0, hermes_log_init(1024));
+    TEST_ASSERT_EQUAL(0, hermes_log_set_file(DUMPLOG, HERMES_LOG_LEVEL_INFO, false));
+    cfg_log_settings("test_cfg_dump-missing.ini");
+    hermes_log_shutdown();
+    f = fopen(DUMPLOG, "r");
+    TEST_ASSERT_NOT_NULL(f);
+    got = fread(buf, 1, sizeof buf - 1, f);
+    buf[got] = '\0';
+    fclose(f);
+    unlink(DUMPLOG);
+    TEST_ASSERT_NOT_NULL(strstr(buf, "cannot re-read test_cfg_dump-missing.ini"));
+    TEST_ASSERT_NULL(strstr(buf, "callsign"));
 }
 
 /* "serial_rts" shipped as a method name before DTR and inversion existed and
@@ -684,6 +740,7 @@ int main(void)
     RUN_TEST(test_aioc_serial_config_roundtrips);
     RUN_TEST(test_ptt_defaults_are_rts_noninverted_gpio3);
     RUN_TEST(test_invalid_line_and_invert_are_rejected);
+    RUN_TEST(test_config_dump_reports_what_the_file_sets);
     RUN_TEST(test_gpio_ptt_config_roundtrips);
     RUN_TEST(test_cm108_report_encoding);
     RUN_TEST(test_cm108_linux_device_path_validation);

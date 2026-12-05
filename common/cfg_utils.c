@@ -25,6 +25,7 @@
 #include <math.h>
 
 #include "cfg_utils.h"
+#include "hermes_log.h"
 #include "../audioio/audioio.h"
 #include "../radio_io/radio_io.h"
 #include "../data_interfaces/tcp_interfaces.h"
@@ -739,4 +740,50 @@ bool cfg_write(const mercury_config *cfg, const char *ini_path)
         return false;
     }
     return true;
+}
+
+/* The startup dump: one line a key, everything the file sets.  Testers'
+ * logs are often all we get, and "why is it on 2300" or "did my [crypto]
+ * section take" answers itself when the log says what was read.  The
+ * values are the file's own text, not our parse of it, so a typo or a
+ * wrong-looking number is visible as written.  A key this version no
+ * longer reads is named and marked ignored, not left looking live. */
+void cfg_log_settings(const char *ini_path)
+{
+    if (!ini_path || !ini_path[0])
+        return;
+    dictionary *ini = iniparser_load(ini_path);
+    if (!ini) {
+        HLOGW("config", "settings: cannot re-read %s", ini_path);
+        return;
+    }
+    int n = 0;
+    int nsec = iniparser_getnsec(ini);
+    for (int s = 0; s < nsec; s++) {
+        const char *sec = iniparser_getsecname(ini, s);
+        int nk = sec ? iniparser_getsecnkeys(ini, sec) : 0;
+        if (nk <= 0)
+            continue;
+        const char **keys = calloc((size_t)nk, sizeof *keys);
+        if (!keys || !iniparser_getseckeys(ini, sec, keys)) {
+            free(keys);
+            continue;
+        }
+        for (int k = 0; k < nk; k++) {
+            const char *full = keys[k];
+            const char *v = iniparser_getstring(ini, full, "");
+            bool removed = false;
+            for (int r = 0; r < CFG_REMOVED_KEYS; r++)
+                if (!strcmp(cfg_removed_keys[r], full)) { removed = true; break; }
+            if (removed)
+                HLOGW("config", "%s = %s (removed: ignored)", full, v && v[0] ? v : "");
+            else {
+                HLOGI("config", "%s = %s", full, v && v[0] ? v : "");
+                n++;
+            }
+        }
+        free(keys);
+    }
+    iniparser_freedict(ini);
+    HLOGI("config", "%s: %d setting%s", ini_path, n, n == 1 ? "" : "s");
 }
