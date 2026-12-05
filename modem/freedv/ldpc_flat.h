@@ -29,9 +29,9 @@ struct ldpc_flat;
 struct ldpc_flat *ldpc_flat_new(struct LDPC *ldpc);
 
 /* The same, with the kernel named: "scalar" (the plain C loop, on every
- * CPU), "sse2", "avx2", "avx512", "neon", or "auto" (NULL = auto): the
- * widest kernel this build has and this CPU
- * runs, else the scalar loop.  Every kernel gives the same results bit for
+ * CPU), "sse2", "avx2", "avx512", "neon" (aarch64 only), or "auto" (NULL =
+ * auto): the first of avx2, avx512, sse2, neon that this build has and this
+ * CPU runs, else the scalar loop.  Every kernel gives the same results bit for
  * bit.  A kernel asked for by name that is not available gives NULL.  This
  * call is how a test forces each path: the decoder reads no environment
  * variable and keeps no process-wide state. */

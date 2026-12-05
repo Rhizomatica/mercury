@@ -42,7 +42,7 @@ decoder.
   decision taken as `posterior < 0.0f` as the stock code does, leaving at
   the first check that fails. The timings below were taken before that stop
   existed, in either decoder, and have not been taken again.
-- The kernel is the first of AVX-512, AVX2, SSE2, NEON that the build has
+- The kernel is the first of AVX2, AVX-512, SSE2, NEON that the build has
   and the CPU runs (`__builtin_cpu_supports`, `getauxval` on 32-bit ARM),
   else the plain C loop. `ldpc_flat_new_variant()` takes a kernel by name:
   that is how the tests force each path.
@@ -152,9 +152,12 @@ again.
   (3) or two (6), none in bits or parity count. Under x87 the tests ask
   exactly that (`tests/modem/fp_exact.h`); they stay bit-exact everywhere
   else.
-- AVX-512 is taken first wherever it exists; it was measured on one Intel
-  VM. Its kernel uses hardware gathers and has not been timed on an AMD CPU
-  with AVX-512.
+- AVX2 is taken before AVX-512, which stays available by name. AVX-512 was
+  faster (by 11 % on DATAC17, 15 % on DATAC1) on the one machine it was timed
+  on, an Intel VM. Its kernel uses hardware gathers and has not been timed
+  on an AMD CPU with AVX-512, nor on an Intel part that lowers its clock
+  under 512-bit code, so it is not taken without being asked for until it
+  has been.
 - The x86 kernels are built for a non-Apple x86 target only (universal
   builds); an Apple x86-64 build runs the plain C loop.
 - A CPU with no vector unit gets the plain C loop: 1.2-1.7x over stock on
