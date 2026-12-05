@@ -1560,6 +1560,66 @@ static uint64_t lost_disconnect_retry_ms(uint64_t seed, int bw_hz, uint64_t abor
     return retry;
 }
 
+/* A connect on MFSK where the path is good both ways: the callee's scanner
+ * was away for the fast CALLs.  Each end is deaf to the other's control by
+ * evidence (CAR_DEAF_HARD) until an OFDM frame decodes, and the receiver's
+ * polls go on MFSK.  The callee's banner, then the caller's first line, as a
+ * BPQ32 BBS logon: BPQ32 drops a new user silent ~110 s (K7EK, 4003 sessions,
+ * 19 Nov - 4 Dec 2026, no first line later than 114 s).  On air (N3JXB ->
+ * K7EK, 2026-12-04 20:49Z, the receiver reading 14-20 dB) the 321-byte banner
+ * took 82 s, one rung an exchange, and the BBS hung up before the line.
+ * Returns the ms from the connect to the line delivered (UINT64_MAX: not in
+ * 300 s); *banner_ms the banner's. */
+static uint64_t mfsk_logon_ms(uint64_t seed, uint64_t *banner_ms)
+{
+    static uint8_t banner[321], line[8], rx[512];
+    fill(banner, sizeof(banner), 5);
+    fill(line, sizeof(line), 11);
+    sim_t *s = make_sim(seed, 0.03);
+    sim_set_snr_asym(s, 8.0, 15.0);           /* B hears A at 8, A hears B at 15 */
+    sim_set_dir_mode_per(s, 0, FREEDV_MODE_DATAC16, 1.0);   /* A's fast CALLs unheard */
+    connect_ab(s);
+    for (int i = 0; i < 3000 && !(state(sim_a(s)) == ARQ_CONN_CONNECTED &&
+                                  state(sim_b(s)) == ARQ_CONN_CONNECTED); i++)
+        sim_run_until_idle(s, 100);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_CONNECTED, state(sim_a(s)));
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_CONNECTED, state(sim_b(s)));
+    sim_set_dir_mode_per(s, 0, FREEDV_MODE_DATAC16, 0.0);
+    const car_t *cb = sim_endpoint_session(sim_b(s))->car;
+    TEST_ASSERT_EQUAL_INT_MESSAGE(CAR_DEAF_HARD, cb->ctl_deaf, "the callee deaf by evidence: an MFSK connect");
+    uint64_t t0 = sim_clock_now();
+    queue(s, sim_b(s), banner, sizeof(banner));
+    for (int i = 0; i < 3000 && sim_endpoint_delivered(sim_a(s), rx, sizeof(rx)) < sizeof(banner); i++)
+        sim_run_until_idle(s, 100);
+    TEST_ASSERT_EQUAL_size_t(sizeof(banner), sim_endpoint_delivered(sim_a(s), rx, sizeof(rx)));
+    TEST_ASSERT_EQUAL_MEMORY(banner, rx, sizeof(banner));
+    *banner_ms = sim_clock_now() - t0;
+    queue(s, sim_a(s), line, sizeof(line));
+    for (int i = 0; i < 3000 && sim_endpoint_delivered(sim_b(s), rx, sizeof(rx)) < sizeof(line); i++)
+        sim_run_until_idle(s, 100);
+    uint64_t took = sim_endpoint_delivered(sim_b(s), rx, sizeof(rx)) >= sizeof(line) ? sim_clock_now() - t0 : UINT64_MAX;
+    if (took != UINT64_MAX) TEST_ASSERT_EQUAL_MEMORY(line, rx, sizeof(line));
+    TEST_ASSERT_EQUAL_INT(0, sim_collisions(s));
+    sim_destroy(s);
+    return took;
+}
+
+/* The line in well inside BPQ32's ~110 s.  Climbing one rung an exchange
+ * from the floor, the banner reached its first OFDM rung on the third MFSK
+ * poll; with the probe straight to the rung the reading starts a session on,
+ * on the second (climb_direct). */
+void test_car_mfsk_connect_logon_inside_bpq_idle(void)
+{
+    for (uint64_t seed = 1; seed <= 6; seed++) {
+        uint64_t banner = 0, took = mfsk_logon_ms(seed, &banner);
+        char msg[96];
+        snprintf(msg, sizeof msg, "seed %llu: banner %llu ms, line %llu ms", (unsigned long long)seed,
+                 (unsigned long long)banner, (unsigned long long)took);
+        printf("%s\n", msg);
+        TEST_ASSERT_TRUE_MESSAGE(took <= 75000, msg);
+    }
+}
+
 /* Its retry goes before BPQ32's ABORT, 30.8 s after the host's DISCONNECT
  * as on air, at both bandwidths, and the callee is told.  The retry waited
  * for the callee's answer slot sized for the floor frame, which it answers a
@@ -1617,6 +1677,7 @@ int main(void)
     RUN_TEST(test_car_ctl_loss_callee_abort_tells_the_caller);
     RUN_TEST(test_car_ctl_loss_caller_abort_tells_the_callee);
     RUN_TEST(test_car_lost_disconnect_retried_before_the_hosts_abort);
+    RUN_TEST(test_car_mfsk_connect_logon_inside_bpq_idle);
     RUN_TEST(test_car_abort_disconnect_before_the_hop);
     RUN_TEST(test_car_callee_abort_disconnect_before_the_hop);
     RUN_TEST(test_car_callee_abort_tells_the_caller_whole_sweep);
