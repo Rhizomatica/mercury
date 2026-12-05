@@ -82,8 +82,14 @@
  * +4.0, -1.0, -5.2, -8.0, -10.0, -11.0, -12.0 dB read 1.1..1.4 dB high,
  * linear over the range, frame-to-frame spread ~0.1 dB. */
 #define MFSK_SNR_BIN_TO_3K_DB  (-19.82)
+/* The median of exponentially distributed bin energies over their mean. */
+#define MFSK_SNR_MEDIAN        0.693147180559945
+/* -1.3 with the noise outside the band; the in-band median reads the floor
+ * 0.2-0.4 dB lower from -6 to +5 dB (test_mfsk_modem, white noise), so 0.25
+ * more keeps the floor's readings where they were -- on air they agreed with
+ * DATAC16's (+0.5 to +2.8 dB, K7EK, KG9NI, VE4KLM). */
 #ifndef MFSK_SNR_CAL_DB
-#define MFSK_SNR_CAL_DB        (-1.3)
+#define MFSK_SNR_CAL_DB        (-1.05)
 #endif
 /* Frequency hypotheses in HALF subcarriers (15.625 Hz), spanning +/-3 bins,
  * i.e. about +/-94 Hz of dial error -- well past what a pair of HF radios
@@ -924,6 +930,19 @@ static int mfsk_frame_crc_ok(mfsk_modem_t *h, const int *bits, uint8_t *bytes_ou
     return 1;
 }
 
+/* The median of n values (sorts them). */
+static int mfsk_cmp_d(const void *a, const void *b)
+{
+    double x = *(const double *)a, y = *(const double *)b;
+    return x < y ? -1 : x > y;
+}
+static double mfsk_median(double *v, int n)
+{
+    if (n <= 0) return 0.0;
+    qsort(v, (size_t)n, sizeof(double), mfsk_cmp_d);
+    return n & 1 ? v[n / 2] : 0.5 * (v[n / 2 - 1] + v[n / 2]);
+}
+
 /* Demod and decode the payload as rd reads it, the dial offset refined about
  * acquisition's.  Leaves the LLRs in llr_di and what it did in dm_*; returns
  * whether the frame passed its CRC (bytes_out filled). */
@@ -933,10 +952,19 @@ static int mfsk_decode_at(mfsk_modem_t *h, long key, const mfsk_read_t *rd, uint
     double hb = mfsk_refine_hb(h, rd, h->freq_hb * rate);
 
     /* SNR: per symbol, the strongest tone bin of each stream (signal + noise)
-     * against the mean of the bins outside every stream's band (noise). */
+     * against the noise in that stream's own band: the median of its other
+     * tones' bins, the strongest's two neighbours left out for its leakage.
+     * The median, as the bins hold exponentially distributed noise energy, is
+     * ln 2 of their mean (MFSK_SNR_MEDIAN_DB); it also leaves out one bin that
+     * a stray carrier or the last symbol's echo lifts.  Until 1.9.27 the noise
+     * was the bins outside every stream's band, which on the 2 kHz geometry
+     * lie below 470 Hz and above 2470 Hz: outside a radio's SSB filter, so the
+     * reading took the filter's skirts (+2.5 dB behind a 300-2700 Hz one) and
+     * any hum (10-15 dB low with mains hum 10 dB over the noise).  On air
+     * MFSK2K read 6.6-7.3 dB over DATAC16 in the same sessions at K7EK and
+     * KG9NI, 12.3 dB under at VE4KLM, where every MFSK2K frame decoded read
+     * -7 to -15 dB and 18 of 21 "below the control mode" came from one. */
     double snr_s = 0.0, snr_n = 0.0;
-    int band_lo = h->m.stream_offsets[0];
-    int band_hi = h->m.stream_offsets[h->m.nStreams - 1] + h->m.M;
     for (int s = 0; s < h->NPAY; s++)
     {
         double complex dep[MFSK_NCAR];
@@ -946,20 +974,19 @@ static int mfsk_decode_at(mfsk_modem_t *h, long key, const mfsk_read_t *rd, uint
             h->rb[s * MFSK_NCAR + k].re = creal(dep[k]);
             h->rb[s * MFSK_NCAR + k].im = cimag(dep[k]);
         }
-        double nsum = 0.0;
-        int nbins = 0;
-        for (int k = 0; k < MFSK_NCAR; k++)
-            if (k < band_lo || k >= band_hi) { nsum += creal(dep[k] * conj(dep[k])); nbins++; }
-        double nbin = nbins ? nsum / nbins : 0.0;
         for (int st = 0; st < h->m.nStreams; st++)
         {
-            double emax = 0.0;
+            double e[MFSK_NCAR], off[MFSK_NCAR], emax = 0.0;
+            int tmax = 0, n = 0;
             for (int t = 0; t < h->m.M; t++)
             {
                 double complex v = dep[h->m.stream_offsets[st] + t];
-                double e = creal(v * conj(v));
-                if (e > emax) emax = e;
+                e[t] = creal(v * conj(v));
+                if (e[t] > emax) { emax = e[t]; tmax = t; }
             }
+            for (int t = 0; t < h->m.M; t++)
+                if (t < tmax - 1 || t > tmax + 1) off[n++] = e[t];
+            double nbin = mfsk_median(off, n) / MFSK_SNR_MEDIAN;
             snr_s += emax - nbin;
             snr_n += nbin;
         }
