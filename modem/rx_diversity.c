@@ -31,6 +31,8 @@ static int32_t         g_delay[RXDIV_MAX_BRANCHES][RXDIV_DELAY_SAMPLES];
 static int             g_ndelay[RXDIV_MAX_BRANCHES];
 static int             g_delay_pos[RXDIV_MAX_BRANCHES];
 static rxdiv_stats_t   g_stats;
+/* Per branch: a measurement under the estimate, not yet reported. */
+static struct { bool pending; int32_t d, lo; } g_drop[RXDIV_MAX_BRANCHES];
 /* Our transmitted payloads (rxdiv_note_tx): a ring. */
 static struct { bool used; size_t len; uint64_t hash, at_ms; } g_tx[RXDIV_TX_HISTORY];
 static int             g_tx_next;
@@ -72,6 +74,20 @@ static int32_t delay_locked(int branch)
 static void record_delay_locked(int branch, int32_t d)
 {
     if (branch <= 0 || branch >= RXDIV_MAX_BRANCHES) return;
+    int n = g_ndelay[branch];
+    if (n >= RXDIV_ANCHOR_MIN_PAIRS)
+    {
+        int32_t lo = g_delay[branch][0];
+        for (int i = 1; i < n; i++)
+            if (g_delay[branch][i] < lo) lo = g_delay[branch][i];
+        if ((int64_t)d < (int64_t)lo - RXDIV_ANCHOR_MARGIN_MS)
+        {
+            g_stats.delay_drops[branch]++;
+            g_drop[branch].pending = true;
+            g_drop[branch].d = d;
+            g_drop[branch].lo = lo;
+        }
+    }
     g_delay[branch][g_delay_pos[branch]] = d;
     g_delay_pos[branch] = (g_delay_pos[branch] + 1) % RXDIV_DELAY_SAMPLES;
     if (g_ndelay[branch] < RXDIV_DELAY_SAMPLES) g_ndelay[branch]++;
@@ -85,6 +101,7 @@ void rxdiv_reset(uint32_t default_delay_ms)
     memset(g_ndelay, 0, sizeof(g_ndelay));
     memset(g_delay_pos, 0, sizeof(g_delay_pos));
     memset(&g_stats, 0, sizeof(g_stats));
+    memset(g_drop, 0, sizeof(g_drop));
     memset(g_tx, 0, sizeof(g_tx));
     g_tx_next = 0;
     g_next = 0;
@@ -200,6 +217,22 @@ int rxdiv_branch_delay_range(int branch, uint32_t *lo, uint32_t *hi)
     if (lo) *lo = l;
     if (hi) *hi = h;
     return n;
+}
+
+bool rxdiv_take_delay_drop(int branch, uint32_t *d, uint32_t *lo)
+{
+    if (branch <= 0 || branch >= RXDIV_MAX_BRANCHES) return false;
+    pthread_mutex_lock(&g_lock);
+    bool p = g_drop[branch].pending;
+    int32_t dd = g_drop[branch].d, ll = g_drop[branch].lo;
+    g_drop[branch].pending = false;
+    pthread_mutex_unlock(&g_lock);
+    if (p)
+    {
+        if (d) *d = dd > 0 ? (uint32_t)dd : 0;
+        if (lo) *lo = ll > 0 ? (uint32_t)ll : 0;
+    }
+    return p;
 }
 
 void rxdiv_note_tx(const uint8_t *payload, size_t len, uint64_t now_ms)

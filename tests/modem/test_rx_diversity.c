@@ -188,6 +188,39 @@ static void test_delay_range(void)
     TEST_ASSERT_EQUAL_INT(0, rxdiv_branch_delay_range(MAIN, &lo, &hi));
 }
 
+/* A measurement more than the margin under the lowest before it is reported
+ * once, and only after RXDIV_ANCHOR_MIN_PAIRS measurements. */
+static void test_delay_drop_is_reported(void)
+{
+    uint32_t d = 1, lo = 1;
+    calibrate(300, 100);
+    calibrate(100, 20000);                 /* only one before it: not a drop */
+    TEST_ASSERT_FALSE(rxdiv_take_delay_drop(EXTRA, &d, &lo));
+    calibrate(320, 40000);
+    calibrate(310, 60000);
+    calibrate(30, 80000);                  /* 70 under 100: within the margin */
+    TEST_ASSERT_FALSE(rxdiv_take_delay_drop(EXTRA, &d, &lo));
+    calibrate(400, 100000);
+    calibrate(0, 120000);                  /* 30 under the margin  */
+    TEST_ASSERT_FALSE(rxdiv_take_delay_drop(EXTRA, &d, &lo));
+
+    rxdiv_reset(300);
+    calibrate(500, 100);
+    calibrate(520, 20000);
+    calibrate(510, 40000);
+    calibrate(390, 60000);                 /* 110 under 500 */
+    TEST_ASSERT_TRUE(rxdiv_take_delay_drop(EXTRA, &d, &lo));
+    TEST_ASSERT_EQUAL_UINT32(390, d);
+    TEST_ASSERT_EQUAL_UINT32(500, lo);
+    TEST_ASSERT_FALSE(rxdiv_take_delay_drop(EXTRA, &d, &lo));   /* cleared */
+    calibrate(400, 80000);                 /* the range now starts at 390 */
+    TEST_ASSERT_FALSE(rxdiv_take_delay_drop(EXTRA, &d, &lo));
+    TEST_ASSERT_FALSE(rxdiv_take_delay_drop(MAIN, &d, &lo));
+    rxdiv_stats_t st;
+    rxdiv_get_stats(&st);
+    TEST_ASSERT_EQUAL_UINT32(1, st.delay_drops[EXTRA]);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -206,5 +239,6 @@ int main(void)
     RUN_TEST(test_own_frame_from_extra_is_dropped);
     RUN_TEST(test_own_frame_match_is_exact);
     RUN_TEST(test_delay_range);
+    RUN_TEST(test_delay_drop_is_reported);
     return UNITY_END();
 }

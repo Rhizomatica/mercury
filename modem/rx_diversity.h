@@ -59,6 +59,16 @@
 #define RXDIV_TX_HISTORY        64
 #define RXDIV_TX_MEMORY_MS      60000
 
+/* How modem.c times an extra receiver's frames from its measured delay
+ * (div_frame_age): only with this many measurements, and from the lowest of
+ * them less this margin, so the error is late while the delay stays in its
+ * recent range.  A measurement that falls further below than the margin
+ * means the estimate was early until then (a network SDR's buffer reset,
+ * say): it is counted and kept for the caller to report
+ * (rxdiv_take_delay_drop). */
+#define RXDIV_ANCHOR_MIN_PAIRS  3
+#define RXDIV_ANCHOR_MARGIN_MS  100
+
 /* Reset everything, and set the delay an extra branch is assumed to have
  * before any pair has been measured (ms; negative is taken as 0). */
 void rxdiv_reset(uint32_t default_delay_ms);
@@ -87,6 +97,14 @@ bool rxdiv_branch_delay_measured(int branch);
  * is known well enough to time an answer from (modem.c). */
 int rxdiv_branch_delay_range(int branch, uint32_t *lo, uint32_t *hi);
 
+/* Whether a measurement of `branch` fell more than RXDIV_ANCHOR_MARGIN_MS
+ * below the lowest of the RXDIV_ANCHOR_MIN_PAIRS or more before it, since
+ * the last call: if so, true with that measurement in *d and the lowest it
+ * fell below in *lo (both ms, negative taken as 0), and the event is
+ * cleared.  The estimate itself follows at once: the measurement is in the
+ * range from then on. */
+bool rxdiv_take_delay_drop(int branch, uint32_t *d, uint32_t *lo);
+
 /* A frame we transmitted: its payload, the bytes before the CRC, at now_ms.
  * rxdiv_admit() then refuses an extra branch's frame with the same payload
  * (bytes less its last two, the CRC) for RXDIV_TX_MEMORY_MS, whatever the
@@ -98,6 +116,7 @@ typedef struct {
     uint32_t delivered[RXDIV_MAX_BRANCHES];  /* first copies, per branch       */
     uint32_t dropped[RXDIV_MAX_BRANCHES];    /* duplicates, per branch         */
     uint32_t own[RXDIV_MAX_BRANCHES];        /* our own frames heard back      */
+    uint32_t delay_drops[RXDIV_MAX_BRANCHES];/* measurements below the estimate */
 } rxdiv_stats_t;
 void rxdiv_get_stats(rxdiv_stats_t *out);
 

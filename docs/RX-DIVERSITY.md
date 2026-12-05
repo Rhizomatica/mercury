@@ -103,6 +103,12 @@ build whose audio belongs to a host program (`MERCURY_HOST=daemon`).
   error puts the callee outside the slot the caller keeps for it and late
   errors up to 1.3 s (OFDM) do not.  300 ms late, never early, is well
   inside both.
+
+  The one way the error can turn early is a delay that falls more than
+  100 ms below its recent lowest (a network SDR resetting its buffer, say).
+  The estimate follows at the next measurement, and that measurement is
+  logged as a warning (`extra receiver: delay fell to ... ms`), so it can
+  be seen on air; the exit summary counts them.
 - **Our own transmissions.**  The extra receiver hears them at full strength,
   and a frame of ours decoded there would reach our ARQ as the peer's.  Two
   things keep them out:
@@ -138,8 +144,27 @@ each, 2026-12-05):
 | This branch, diversity on | 37.8 % | 38.0 % |
 
 So on a Pi 4 diversity adds about 13 % of one core while listening, half
-as much again, and leaves plenty in hand.  Off, it costs what it did.  A
-session on the Pi, with the radio, has not been measured yet.
+as much again, and leaves plenty in hand.  Off, it costs what it did.
+
+On air, between two such stations over dummy loads (one sending 4 KB
+to the other, BW2300, 5 transfers each, 2026-12-05), the test binary in
+place of the station's modem and its CPU over each whole session:
+
+| Session, share of one core | receiving station | sending station |
+|---|---:|---:|
+| Before this work (95e728ef) | about 21 % | about 14 % |
+| This branch, diversity off | about 20 % | about 13.5 % |
+| This branch, diversity on | about 31 % | about 20 % |
+
+All 16 transfers arrived intact; the data took 41-75 s with the base, 41-50 s
+off and 44-86 s on, the spread of that channel (no frame of the extra
+receiver was used: see below).  There was no SDR at the bench, so the extra
+input carried each station's own receive audio, 250 ms late (radiod's RTP
+stream relayed to the UDP input as 48 kHz S16LE).  It exercises the whole
+extra path on real audio but can rescue nothing: both stations measured
+the delay at 256-257 ms, the extra receiver decoded 43 and 28 copies of
+frames the main radio already had, and no frame of our own came back.  A
+frame from a real second receiver, answered on air, is still to be seen.
 
 To measure it on another machine, from a build of this branch:
 

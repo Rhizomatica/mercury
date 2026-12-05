@@ -2601,8 +2601,8 @@ static void rx_decoder_consume_chunk(rx_decoder_state_t *state,
  * rx_late, a late CALL), which every consumer already handles.  It costs
  * the gain where the delay is unknown -- an extra receiver the main radio
  * never matches -- and keeps the turn timing what the main radio's is. */
-#define DIV_ANCHOR_MIN_PAIRS 3      /* measurements before its frames are timed */
-#define DIV_ANCHOR_MARGIN_MS 100    /* the estimate this far under the lowest    */
+#define DIV_ANCHOR_MIN_PAIRS RXDIV_ANCHOR_MIN_PAIRS  /* measurements before its frames are timed */
+#define DIV_ANCHOR_MARGIN_MS RXDIV_ANCHOR_MARGIN_MS  /* the estimate this far under the lowest    */
 #define DIV_ANCHOR_EPS_MS    300    /* the most the estimate may be off (late)   */
 
 static uint32_t div_frame_age(int branch, int fmode, uint32_t age_ms, float snr_est)
@@ -3227,6 +3227,14 @@ static void rx_decoder_consume_chunk(rx_decoder_state_t *state,
                         atomic_compare_exchange_strong(&g_div_logged_delay, &was, d))
                         HLOGI("modem-rx", "extra receiver: %u ms behind the main radio "
                               "(measured on frames both decoded)", d);
+                    /* The delay fell below the estimate its frames were timed
+                     * from: until now that estimate was early (rx_diversity.h). */
+                    uint32_t dd, dlo;
+                    if (rxdiv_take_delay_drop(1, &dd, &dlo))
+                        HLOGW("modem-rx", "extra receiver: delay fell to %u ms, more than %d ms "
+                              "under the lowest before it (%u ms); a frame answered from it "
+                              "just before may have been timed early (the estimate now follows)",
+                              dd, DIV_ANCHOR_MARGIN_MS, dlo);
                     goto next_step;
                 }
                 if (state->branch)
@@ -4605,9 +4613,10 @@ void *rx_thread(void *g_modem)
         rxdiv_stats_t st;
         rxdiv_get_stats(&st);
         HLOGI("modem-rx", "receive diversity: %u frames only the extra receiver decoded, "
-              "%u heard by both, %u by the main radio alone, %u of our own heard back",
+              "%u heard by both, %u by the main radio alone, %u of our own heard back, "
+              "%u delay measurements under the estimate",
               st.delivered[1], st.dropped[0] + st.dropped[1],
-              st.delivered[0] - st.dropped[1], st.own[1]);
+              st.delivered[0] - st.dropped[1], st.own[1], st.delay_drops[1]);
     }
     free(div_buf);
     if (w_ctrl.ring) { free(w_ctrl.ring->buffer); circular_buf_free(w_ctrl.ring); }
