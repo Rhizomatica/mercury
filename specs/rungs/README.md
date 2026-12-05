@@ -136,6 +136,58 @@ unconfirmed, since the last loss, at most `B`.
 - Not modelled: the channel going down (`FloorSilence` covers it), time,
   KD_BOTH on the floor, and patterns as a separate signal.
 
+### A deaf S's ack (#736)
+
+`Deaf`: S hears M below the control mode for the whole session
+(`ctl_deaf`, carried in every frame), so M's control, its REQ and its poll
+for S's reply, goes on MFSK (`peer_ctl_on_floor`), which S decodes only bound
+to the floor, and M sends no KD_BOTH (`both_ok`).  S's ack names nothing
+(`s_idle_rung`), and S has a reply to each message, which M polls for: M's
+next keydown after an ack is either that poll or its next message, unasked.
+`AckRule` says what the ack does:
+
+- `"both"`, the code: S binds the floor (`send_poll_ex`), and M, on an ack
+  from a deaf S naming nothing, sends its next round there (`m_on_ctl`);
+- `"s"`: S's half alone, as #736 was first pushed: M keeps `tx_level`,
+  taking an ack's rung only above 0;
+- `"old"`: the code before: S stays on the rung of its last poll.
+
+`WastedAck`: keydowns sent where S does not listen, from a deaf S's ack
+until S keys again, at most `A`.
+
+- `FloorFallback_Deaf.cfg` (`"both"`): `Agree`, `WastedF` (`W = 2`, as for
+  an S that hears), `WastedFB`, `WastedAck` (`A = 1`) and `Delivered` hold:
+  no error, 2137 distinct states.  The 1 is the ack lost: M, not having it,
+  sends its next round on its old rung, and falls back to the floor after it.
+- `Mut_deafack.cfg` (`"old"`): violates `WastedAck`; `Mut_deafack_WastedF.cfg`
+  violates `WastedF` (`W = 2`); `Mut_deafack_Delivered.cfg`: `Delivered`
+  holds (8535 states), S's silence fallback brings it to the floor: the old
+  rule costs time, not delivery.  On air, 2026-12-04: VE4KLM missed four of
+  K7EK's MFSK polls in 85 s, KG9NI two in 90 s.
+- `Mut_deafack_s.cfg` (`"s"`): violates `Agree` (M heard S's ack, on a rung
+  S has left); `Mut_deafack_s_WastedF.cfg` violates `WastedF` (`W = 2`).
+- The smallest `A` that holds, by `FS`:
+
+  | `FS`       | 1 | 3 | 5 | 8 |
+  |------------|---|---|---|---|
+  | `"both"`   | 1 | 1 | 1 | 1 |
+  | `"s"`      | 1 | 1 | 1 | 1 |
+  | `"old"`    | 2 | 4 | 6 | 9 |
+
+  The old rule's waste is S's silence, `FS` polls, plus M's next round on
+  its last rung once S is at the floor.  `"s"` bounds it at one keydown
+  too, but on every message M writes after an ack, where `"both"` loses one
+  only when the ack is lost: in the sim (`stepa:-5:-8:T:15`, `T` 50-62 s,
+  20 seeds each) a 47-byte message written 28 s after the ack took 16.7 s
+  on average before #736, 41.3 s with `"s"` (the REQ, then a floor round)
+  and 20.6 s with `"both"` (a floor round, not an MFSK2K one); S's 3-byte
+  reply, 99.4 s before and 55.0 s with either.
+- Not modelled: S's deafness changing in the session (the decision is
+  `specs/ctldeaf`), and a peer of each version.  An `"old"` S with a
+  `"both"` M stays on its rung while M's next round goes on the floor: a
+  message M writes after the ack waits for S's silence fallback, as M's polls
+  did before #736.
+
 ## FloorSilence
 
 What keeps a session alive when the channel falls below every mode but the

@@ -6,6 +6,7 @@
  * receiver's "done" ack carried ctl_deaf, so K7EK's next polls went on the
  * MFSK floor, but the receiver's payload decoder stayed on MFSK2K, the rung
  * of its last poll, and it heard none of them until its 90 s fallback.
+ * The sender, on that ack, sends its next round at the floor too.
  *
  * Copyright (C) 2026 Rhizomatica
  * SPDX-License-Identifier: GPL-3.0-or-later
@@ -85,6 +86,43 @@ void test_no_pattern_capability_stays(void)
     TEST_ASSERT_EQUAL_INT(0, binds);
 }
 
+/* M's half: a deaf S's ack naming nothing says it listens at the floor, where
+ * M's control already goes; M's next round goes there too.  Kept on MFSK2K, a
+ * message written after the ack went where S no longer listened. */
+static void m_ack(uint8_t peer_deaf)
+{
+    car.master = true;
+    car.tx_level = 1; car.tx_n = 3; car.last_lv = 1; car.ok_lv = 1;
+    car.peer_ctl_deaf = peer_deaf;
+    msg_t m;
+    memset(&m, 0, sizeof(m));
+    m.type = M_POLL; m.n = 0; m.level = 0;
+    m.snr_db = NAN;                               /* no reading */
+    m_on_ctl(&car, 1000, &m);
+}
+
+void test_sender_follows_a_deaf_receivers_ack_to_the_floor(void)
+{
+    m_ack(CAR_DEAF_SNR);
+    TEST_ASSERT_EQUAL_INT(0, car.tx_level);
+    TEST_ASSERT_EQUAL_INT(0, car.ok_lv);
+    TEST_ASSERT_EQUAL_INT(1, car.tx_n);
+}
+
+void test_sender_keeps_its_rung_on_a_hearing_receivers_ack(void)
+{
+    m_ack(0);
+    TEST_ASSERT_EQUAL_INT(1, car.tx_level);
+    TEST_ASSERT_EQUAL_INT(1, car.ok_lv);
+}
+
+void test_sender_without_patterns_keeps_its_rung(void)
+{
+    car.io.pattern = NULL;
+    m_ack(CAR_DEAF_SNR);
+    TEST_ASSERT_EQUAL_INT(1, car.tx_level);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -92,5 +130,8 @@ int main(void)
     RUN_TEST(test_deaf_by_loss_receiver_listens_at_the_floor);
     RUN_TEST(test_receiver_not_deaf_stays_off_the_floor);
     RUN_TEST(test_no_pattern_capability_stays);
+    RUN_TEST(test_sender_follows_a_deaf_receivers_ack_to_the_floor);
+    RUN_TEST(test_sender_keeps_its_rung_on_a_hearing_receivers_ack);
+    RUN_TEST(test_sender_without_patterns_keeps_its_rung);
     return UNITY_END();
 }

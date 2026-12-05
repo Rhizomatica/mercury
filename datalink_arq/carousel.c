@@ -3235,6 +3235,16 @@ static void m_on_ctl(car_t *c, uint64_t now, const msg_t *m)
             if (nl != c->tx_level) c->tx_n = 1;   /* the size it asked for was another rung's */
             c->tx_level = nl;
             c->ok_lv = c->tx_level;
+        } else if (!m->level && c->io.pattern && c->peer_ctl_deaf && c->tx_level > 0) {
+            /* A deaf S's ack names nothing and listens at the floor (send_poll_ex),
+             * where my control goes too: my next round goes there.  Kept on the
+             * rung of my last round, a message written after the ack went where
+             * S no longer listened, and only my REQ and a floor round after it
+             * got it through (sim, stepa:-5:-8:T:15, T 50-62 s, 20 seeds each:
+             * 47 bytes 28 s after the ack took 16.7 s before #736, 41.3 s with
+             * S's half alone, 20.6 s with this; specs/rungs, Mut_deafack_s). */
+            c->tx_level = 0; c->tx_n = 1;
+            c->ok_lv = 0;
         }
         car_trace(c, "tx polled lv=%d n=%d loss=%.2f", m->level, m->n, c->tx_loss);
         c->s_answered = true;
