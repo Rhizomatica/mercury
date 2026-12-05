@@ -90,6 +90,7 @@ void cfg_set_defaults(mercury_config *cfg)
     cfg->silence_fallback_s          = ARQ_SILENCE_FALLBACK_S_DEFAULT;
     cfg->call_max_s                  = ARQ_CALL_MAX_S_DEFAULT;
     cfg->call_mfsk500                = ARQ_CALL_MFSK500_DEFAULT;
+    cfg->answer_bw500                = ARQ_ANSWER_BW500_DEFAULT;
     cfg->removed_keys                = 0;
     cfg->mfsk_tx_only                = false;
     cfg->max_keydown_s               = 0;
@@ -102,6 +103,10 @@ void cfg_set_defaults(mercury_config *cfg)
     cfg->store_enabled               = true;
     cfg->store_path[0]               = '\0';
     cfg->store_max_messages          = MSG_STORE_DEFAULT_MAX_LINES;
+    cfg->beacon_enabled              = false;
+    cfg->beacon_interval_s           = CFG_BEACON_INTERVAL_DEFAULT_S;
+    cfg->beacon_grid[0]              = '\0';
+    cfg->beacon_frequency_hz         = 0;
     cfg->hl2_frequency_hz            = 0;
     cfg->hl2_rx_gain_db              = 20;
     cfg->hl2_tx_drive                = 128;
@@ -492,6 +497,9 @@ static bool cfg_read_dict(mercury_config *cfg, dictionary *ini, const char *ini_
     cfg->call_mfsk500 = (bool) iniparser_getboolean(ini, CFG_KEY_ARQ_CALL_MFSK500,
                                                     cfg->call_mfsk500 ? 1 : 0);
 
+    cfg->answer_bw500 = (bool) iniparser_getboolean(ini, CFG_KEY_ARQ_ANSWER_BW500,
+                                                    cfg->answer_bw500 ? 1 : 0);
+
     cfg->mfsk_tx_only = (bool) iniparser_getboolean(ini, CFG_KEY_ARQ_MFSK_TX_ONLY,
                                                     cfg->mfsk_tx_only ? 1 : 0);
 
@@ -542,6 +550,21 @@ static bool cfg_read_dict(mercury_config *cfg, dictionary *ini, const char *ini_
 
     i = iniparser_getint(ini, CFG_KEY_STORE_MAX_MESSAGES, cfg->store_max_messages);
     if (i >= 1 && i <= 10000) cfg->store_max_messages = i;
+
+    cfg->beacon_enabled = (bool) iniparser_getboolean(ini, CFG_KEY_BEACON_ENABLE,
+                                                      cfg->beacon_enabled ? 1 : 0);
+    i = iniparser_getint(ini, CFG_KEY_BEACON_INTERVAL_S, cfg->beacon_interval_s);
+    if (i >= CFG_BEACON_INTERVAL_MIN_S && i <= CFG_BEACON_INTERVAL_MAX_S)
+        cfg->beacon_interval_s = i;
+    s = iniparser_getstring(ini, CFG_KEY_BEACON_GRID, NULL);
+    if (s) {
+        if (strlen(s) == 4 || strlen(s) == 6 || s[0] == '\0')
+            snprintf(cfg->beacon_grid, sizeof(cfg->beacon_grid), "%s", s);
+        else
+            fprintf(stderr, "cfg_read: [beacon] grid '%s' ignored (4 or 6 characters)\n", s);
+    }
+    i = iniparser_getint(ini, CFG_KEY_BEACON_FREQUENCY_HZ, (int) cfg->beacon_frequency_hz);
+    if (i >= 0 && i <= 2000000000) cfg->beacon_frequency_hz = (uint32_t) i;
 
     i = iniparser_getint(ini, CFG_KEY_HL2_FREQUENCY_HZ, (int) cfg->hl2_frequency_hz);
     if (i >= 0 && i <= 60000000) cfg->hl2_frequency_hz = (uint32_t) i;
@@ -706,6 +729,7 @@ bool cfg_write(const mercury_config *cfg, const char *ini_path)
     fprintf(f, "silence_fallback_s = %d\n", cfg->silence_fallback_s);
     fprintf(f, "call_max_s = %d\n", cfg->call_max_s);
     fprintf(f, "call_mfsk500 = %s\n", cfg->call_mfsk500 ? "true" : "false");
+    fprintf(f, "answer_bw500 = %s\n", cfg->answer_bw500 ? "true" : "false");
     fprintf(f, "mfsk_tx_only = %s\n", cfg->mfsk_tx_only ? "true" : "false");
     fprintf(f, "max_keydown_s = %d\n", cfg->max_keydown_s);
 
@@ -734,6 +758,12 @@ bool cfg_write(const mercury_config *cfg, const char *ini_path)
     cfg_escape_str(escaped, sizeof(escaped), cfg->store_path);
     fprintf(f, "path = \"%s\"\n", escaped);
     fprintf(f, "max_messages = %d\n", cfg->store_max_messages);
+
+    fprintf(f, "\n[beacon]\n");
+    fprintf(f, "enable = %s\n", cfg->beacon_enabled ? "true" : "false");
+    fprintf(f, "interval_s = %d\n", cfg->beacon_interval_s);
+    fprintf(f, "grid = %s\n", cfg->beacon_grid);
+    fprintf(f, "frequency_hz = %u\n", (unsigned) cfg->beacon_frequency_hz);
 
     fprintf(f, "\n[hl2]\n");
     fprintf(f, "frequency_hz = %u\n", (unsigned) cfg->hl2_frequency_hz);
@@ -876,6 +906,7 @@ bool cfg_write_template(const char *ini_path)
     X(ARQ_SILENCE_FALLBACK_S, silence_fallback_s,   CFG_INT,     CFG_AS_INT) \
     X(ARQ_CALL_MAX_S,      call_max_s,              CFG_INT,     CFG_AS_INT) \
     X(ARQ_CALL_MFSK500,    call_mfsk500,            CFG_BOOL,    CFG_AS_BOOL) \
+    X(ARQ_ANSWER_BW500,    answer_bw500,            CFG_BOOL,    CFG_AS_BOOL) \
     X(ARQ_MFSK_TX_ONLY,    mfsk_tx_only,            CFG_BOOL,    CFG_AS_BOOL) \
     X(ARQ_MAX_KEYDOWN_S,   max_keydown_s,           CFG_INT,     CFG_AS_INT) \
     X(BUSY_DETECT,         busy_detect,             CFG_BOOL,    CFG_AS_BOOL) \
@@ -887,6 +918,10 @@ bool cfg_write_template(const char *ini_path)
     X(STORE_ENABLED,       store_enabled,           CFG_BOOL,    CFG_AS_BOOL) \
     X(STORE_PATH,          store_path,              CFG_STR,     CFG_AS_WRITTEN) \
     X(STORE_MAX_MESSAGES,  store_max_messages,      CFG_INT,     CFG_AS_INT) \
+    X(BEACON_ENABLE,       beacon_enabled,          CFG_BOOL,    CFG_AS_BOOL) \
+    X(BEACON_INTERVAL_S,   beacon_interval_s,       CFG_INT,     CFG_AS_INT) \
+    X(BEACON_GRID,         beacon_grid,             CFG_STR,     CFG_AS_WRITTEN) \
+    X(BEACON_FREQUENCY_HZ, beacon_frequency_hz,     CFG_INT,     CFG_AS_INT) \
     X(HL2_FREQUENCY_HZ,    hl2_frequency_hz,        CFG_INT,     CFG_AS_INT) \
     X(HL2_RX_GAIN_DB,      hl2_rx_gain_db,          CFG_INT,     CFG_AS_INT) \
     X(HL2_TX_DRIVE,        hl2_tx_drive,            CFG_INT,     CFG_AS_INT) \

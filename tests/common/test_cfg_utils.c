@@ -58,6 +58,7 @@ void test_defaults_match_constants(void)
     TEST_ASSERT_FALSE(c.log_utc);   /* local time unless asked */
     TEST_ASSERT_EQUAL_INT(20, c.log_max_mb);
     TEST_ASSERT_TRUE(c.call_mfsk500);   /* 1.9.25's CALLs unless asked */
+    TEST_ASSERT_TRUE(c.answer_bw500);   /* BW500 callers answered unless asked */
 }
 
 /* Set non-default values, write, read back, assert preserved. */
@@ -81,6 +82,7 @@ void test_arq_tunables_roundtrip(void)
     w.rx_notch                    = true;   /* non-default: proves it round-trips */
     w.rx_early_stop               = true;   /* non-default: proves it round-trips */
     w.call_mfsk500                = false;  /* non-default: proves it round-trips */
+    w.answer_bw500                = false;  /* non-default: proves it round-trips */
     snprintf(w.input_device, sizeof(w.input_device), "{0.0.1.00000000}.{c64a8dfa}");
     snprintf(w.input_device_name, sizeof(w.input_device_name), "Microphone (3- USB Audio CODEC )");
     snprintf(w.output_device_name, sizeof(w.output_device_name), "Speakers \"A\" (3- USB Audio CODEC )");
@@ -105,6 +107,7 @@ void test_arq_tunables_roundtrip(void)
     TEST_ASSERT_TRUE(r.rx_notch);
     TEST_ASSERT_TRUE(r.rx_early_stop);
     TEST_ASSERT_FALSE(r.call_mfsk500);
+    TEST_ASSERT_FALSE(r.answer_bw500);
     TEST_ASSERT_EQUAL_STRING("{0.0.1.00000000}.{c64a8dfa}", r.input_device);
     TEST_ASSERT_EQUAL_STRING("Microphone (3- USB Audio CODEC )", r.input_device_name);
     TEST_ASSERT_EQUAL_STRING("Speakers \"A\" (3- USB Audio CODEC )", r.output_device_name);
@@ -727,6 +730,34 @@ void test_cm108_linux_device_path_validation(void)
     TEST_ASSERT_FALSE(mercury_cm108_is_hidraw_path("/tmp/hidraw0"));
 }
 
+/* arq:answer_bw500 as a user writes it: absent keeps the default (on), and
+ * the usual ini spellings of false turn it off. */
+void test_answer_bw500_reads_from_ini(void)
+{
+    const char *offs[] = { "false", "0", "no", "False" };
+    for (size_t i = 0; i < sizeof(offs) / sizeof(offs[0]); i++)
+    {
+        FILE *f = fopen(TMP, "w");
+        TEST_ASSERT_NOT_NULL(f);
+        fprintf(f, "[arq]\nanswer_bw500 = %s\n", offs[i]);
+        fclose(f);
+        mercury_config r;
+        cfg_set_defaults(&r);
+        TEST_ASSERT_TRUE(cfg_read(&r, TMP));
+        TEST_ASSERT_FALSE_MESSAGE(r.answer_bw500, offs[i]);
+        TEST_ASSERT_TRUE(r.call_mfsk500);   /* its neighbour untouched */
+    }
+
+    FILE *f = fopen(TMP, "w");
+    TEST_ASSERT_NOT_NULL(f);
+    fputs("[arq]\ncall_mfsk500 = false\n", f);
+    fclose(f);
+    mercury_config r;
+    cfg_set_defaults(&r);
+    TEST_ASSERT_TRUE(cfg_read(&r, TMP));
+    TEST_ASSERT_TRUE(r.answer_bw500);
+}
+
 void test_arq_tunables_clamp_rejects_garbage(void)
 {
     FILE *f = fopen(TMP, "w");
@@ -996,6 +1027,40 @@ void test_hl2_settings_roundtrip(void)
     TEST_ASSERT_EQUAL_INT(128, r.hl2_tx_drive);
 }
 
+/* [beacon] is off by default, round-trips, and a bad value keeps the default. */
+void test_beacon_settings_roundtrip(void)
+{
+    mercury_config w, r;
+    cfg_set_defaults(&w);
+    TEST_ASSERT_FALSE(w.beacon_enabled);
+    TEST_ASSERT_EQUAL_INT(900, w.beacon_interval_s);
+    TEST_ASSERT_EQUAL_STRING("", w.beacon_grid);
+    TEST_ASSERT_EQUAL_UINT32(0, w.beacon_frequency_hz);
+
+    w.beacon_enabled = true;
+    w.beacon_interval_s = 600;
+    snprintf(w.beacon_grid, sizeof(w.beacon_grid), "CM87wj");
+    w.beacon_frequency_hz = 7102500;
+    TEST_ASSERT_TRUE(cfg_write(&w, TMP));
+    cfg_set_defaults(&r);
+    TEST_ASSERT_TRUE(cfg_read(&r, TMP));
+    TEST_ASSERT_TRUE(r.beacon_enabled);
+    TEST_ASSERT_EQUAL_INT(600, r.beacon_interval_s);
+    TEST_ASSERT_EQUAL_STRING("CM87wj", r.beacon_grid);
+    TEST_ASSERT_EQUAL_UINT32(7102500, r.beacon_frequency_hz);
+
+    FILE *f = fopen(TMP, "w");
+    TEST_ASSERT_NOT_NULL(f);
+    fputs("[beacon]\ninterval_s = 30\ngrid = CM8\nfrequency_hz = -1\n", f);
+    fclose(f);
+    cfg_set_defaults(&r);
+    TEST_ASSERT_TRUE(cfg_read(&r, TMP));
+    TEST_ASSERT_FALSE(r.beacon_enabled);
+    TEST_ASSERT_EQUAL_INT(900, r.beacon_interval_s);
+    TEST_ASSERT_EQUAL_STRING("", r.beacon_grid);
+    TEST_ASSERT_EQUAL_UINT32(0, r.beacon_frequency_hz);
+}
+
 /* The TRACE log level is opt-in and round-trips through the INI like verbose;
  * trace implies verbose, so a trace-only INI yields verbose=true too. */
 void test_trace_roundtrips(void)
@@ -1066,8 +1131,10 @@ int main(void)
     RUN_TEST(test_cfg_template_never_replaces_a_file);
     RUN_TEST(test_trace_roundtrips);
     RUN_TEST(test_hl2_settings_roundtrip);
+    RUN_TEST(test_beacon_settings_roundtrip);
     RUN_TEST(test_arq_tunables_roundtrip);
     RUN_TEST(test_config_without_device_names_reads_as_before);
+    RUN_TEST(test_answer_bw500_reads_from_ini);
     RUN_TEST(test_arq_tunables_clamp_rejects_garbage);
     RUN_TEST(test_removed_arq_keys_are_flagged_not_fatal);
     RUN_TEST(test_legacy_radio_config_maps_to_hamlib_ptt);

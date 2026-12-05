@@ -186,6 +186,43 @@ returns the negotiated token in `ACCEPT`. If either side is `BW500`, the session
 stays at `500` on both ends. If both sides are wide, the session keeps the lower
 wide token (`2300` or `2750`) and `CONNECTED ... BW` reports that negotiated value.
 
+#### Not answering 500 Hz callers
+
+A station that takes only wide sessions can refuse the narrowband sessions
+it is called for: set `answer_bw500 = false` in the `[arq]` section of
+`mercury.ini`.  It is meant for wide stations in the US ACDS segments, where
+automatically controlled wideband stations must operate and narrowband ones
+have other places to go.
+
+- A CALL that advertises `500` (a caller at `BW500`) is not answered: no
+  ACCEPT goes on the air, and the host is never told `CONNECTED`.  The log
+  says `CALL from <call> at 500 Hz: not answered (arq:answer_bw500 is
+  off)`.  The protocol has no refusal frame, so silence is the answer, as
+  when encryption is required and the caller cannot encrypt: the caller
+  keeps calling until its call ends (`RETRIES`, `call_max_s`).
+- The CALL's bandwidth decides, not the mode it arrives on.  A `BW2300` or
+  `BW2750` caller also sends CALLs on the 500 Hz MFSK (`call_mfsk500`); they
+  advertise its own bandwidth and are answered.
+- A scanning host is held while any CALL arrives, before Mercury knows whom
+  it is for (`PENDING`), and released 2 s after a CALL it does not answer
+  (`CANCELPENDING`), as for a CALL to another station.
+- A peer that calls again has left the session it was in: that session
+  still ends at once, and a new CALL of its at 500 Hz is not answered.  A
+  session that was up is reported `DISCONNECTED`; a call being answered,
+  `CANCELPENDING`.
+- Only calls to this station are affected.  This station's own CONNECT to a
+  `BW500` station still connects at 500 Hz (the callee answers with the
+  lower bandwidth); keep it from calling narrow by keeping its own `BW` wide.
+
+The side effect to expect: wide stations calling you hold their CALLs while
+a narrow one calls you (see `RETRIES`, the wait for a station taking
+another caller).  They cannot tell an unanswered narrow caller from one you
+are answering, so a wide caller that hears a narrow station's CALLs to you
+waits up to about 210 s (180 s from the narrow station's first CALL, plus
+up to 30 s) before calling, even though you will never take that call.
+Without the setting it would wait as long while you answered the narrow
+station.
+
 ---
 
 ### COMPRESSION
@@ -1202,6 +1239,9 @@ for broadcast frames, `STATION` for a station message (the beacon, detail
 - `DISCONNECT`: `SID=<n>`
 - `CONTROL` / `DATA`: `another protocol version (Mercury 1.9.x?)`
 - broadcast: `LEN=<n>`
+- `STATION`: `LAYOUT=<n>`; a gateway beacon (layout 2) adds what it says,
+  `CALL=<call> FREQ=<dial Hz> GRID=<grid> BW=<bw>` (each but `CALL` only when
+  known); see [GATEWAY-BEACON.md](GATEWAY-BEACON.md)
 
 `SNR=` is the decoder's signal-to-noise estimate in dB at the moment the frame
 was read (may be `0.0` when unknown).  These lines are display-only telemetry:
