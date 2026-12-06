@@ -456,7 +456,8 @@ Results:
   DISCONNECT does not take the pattern.  It violates `Clean`: it retries
   and times out.
 - `ForeignPattern.cfg`: the code's rules, lossy, with another station's
-  patterns heard (`FPAT`).  No error, 65 320 897 distinct states (15 602 153 before the caller's owed
+  patterns heard (`FPAT`).  No error, 93 031 965 distinct states (65 320 897 before the callee's
+  quiet exit, #745; 15 602 153 before the caller's owed
   ack, 8 403 333
   before the silence after an M_END, 3 621 957 before the caller's drain, 1 655 453 before the owed ack): keyed by the
   session, none is taken.  Safety only: unbounded foreign traffic keeps the
@@ -466,7 +467,8 @@ Results:
   end cleared its seed before the reply went out, and in the harness the
   peer, still in the session, never detected it (3 runs of 3).
 - `ForeignEnd.cfg`: the code's rules, lossy, with another station's M_END
-  frames heard (`FEND`).  No error, 54 701 195 distinct states (12 686 499 before the caller's owed
+  frames heard (`FEND`).  No error, 78 833 667 distinct states (54 701 195 before the callee's
+  quiet exit, #745; 12 686 499 before the caller's owed
   ack, 6 850 643
   before the silence after an M_END, 2 956 247 before the caller's drain, 1 370 595 before the owed ack): seeded by its
   session, none is taken.  Safety only, as `ForeignPattern.cfg`.
@@ -514,7 +516,8 @@ Results:
   DISCONNECT goes idle without keying it.  It violates `Clean`: the peer
   retries and times out.
 - `Mut_anypattern.cfg`: a pattern ends an end in any state, not only one
-  whose DISCONNECT is out.  No error, the same 11 077 245 states: as with the
+  whose DISCONNECT is out.  No error, the same states as
+  `SessionTeardown_lossy.cfg` (15 654 605; 11 077 245 before #648): as with the
   session-id check below, frames in order and timers longer than an
   exchange mean no pattern reaches an end that is not waiting for one.
   In the code the rule keeps the carousel's own patterns (not modelled
