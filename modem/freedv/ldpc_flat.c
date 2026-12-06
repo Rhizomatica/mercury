@@ -147,7 +147,14 @@ struct ldpc_flat *ldpc_flat_new_variant(struct LDPC *ldpc, const char *name) {
   if (ops) {
     struct ldpc_graph g = {f->N, f->M, f->E, f->cstart, f->vstart, f->vedge};
     f->simd = ldpc_simd_create(&g, ops->lanes);
-    if (f->simd) f->ops = ops; /* else the scalar loop */
+    if (f->simd) {
+      f->ops = ops;
+    } else if (!want_auto) {
+      /* a kernel asked for by name gives that kernel or NULL, as the header
+       * says, so a test that names one never runs the scalar loop instead */
+      ldpc_flat_free(f);
+      return NULL;
+    } /* auto: the scalar loop */
   }
   if (f->simd) {
     /* the kernel keeps its own copy of what it reads; the scalar graph was
