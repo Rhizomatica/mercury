@@ -44,9 +44,18 @@ static inline void *memalign(size_t alignment, size_t size)
 static bool format_shm_name(char *dst, size_t dst_size, const char *base_name, const char *suffix)
 {
     if (!base_name)
+    {
+        fprintf(stderr, "ERROR: SHM base name is NULL\n");
         return false;
+    }
     int n = snprintf(dst, dst_size, "%s%s", base_name, suffix);
-    return n >= 0 && (size_t)n < dst_size;
+    if (n < 0 || (size_t)n >= dst_size)
+    {
+        fprintf(stderr, "ERROR: SHM name too long (%zu >= %zu): %s%s\n",
+                n < 0 ? dst_size : (size_t)n, dst_size, base_name, suffix);
+        return false;
+    }
+    return true;
 }
 
 static void advance_pointer_n(cbuf_handle_t cbuf, size_t len)

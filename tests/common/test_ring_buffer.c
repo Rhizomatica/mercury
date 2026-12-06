@@ -435,6 +435,17 @@ void test_connect_shm_oversized_base_name(void)
     cbuf_handle_t connected = circular_buf_connect_shm(TEST_BUF_SIZE, long_name);
     TEST_ASSERT_NULL(connected);
 }
+
+void test_init_shm_oversized_base_name(void)
+{
+    char long_name[MAX_POSIX_SHM_NAME + 8];
+    long_name[0] = '/';
+    memset(long_name + 1, 'b', sizeof(long_name) - 2);
+    long_name[sizeof(long_name) - 1] = '\0';
+
+    cbuf_handle_t initialized = circular_buf_init_shm(TEST_BUF_SIZE, long_name);
+    TEST_ASSERT_NULL(initialized);
+}
 #endif
 
 int main(void)
@@ -457,6 +468,7 @@ int main(void)
     RUN_TEST(test_connect_shm_missing_first_segment);
     RUN_TEST(test_connect_shm_missing_second_segment);
     RUN_TEST(test_connect_shm_oversized_base_name);
+    RUN_TEST(test_init_shm_oversized_base_name);
 #endif
     return UNITY_END();
 }
