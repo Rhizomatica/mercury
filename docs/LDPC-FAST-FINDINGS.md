@@ -236,8 +236,10 @@ kernel, that an instance holds one decoder's tables (Memory above).
   on an AMD CPU with AVX-512, nor on an Intel part that lowers its clock
   under 512-bit code, so it is not taken without being asked for until it
   has been.
-- The x86 kernels are built for a non-Apple x86 target only (universal
-  builds); an Apple x86-64 build runs the plain C loop.
+- On an Apple x86 target (universal builds) the Makefile adds no x86 flags:
+  the AVX2 and AVX-512 kernels compile empty there, but every x86-64
+  compiler defines `__SSE2__` by default, so an Apple x86-64 build does get
+  the SSE2 kernel, which every x86-64 Mac runs.
 - A CPU with no vector unit gets the plain C loop: 1.2-1.7x over stock on
   x86-64, 1.5-2.8x on the Cortex-A53.
 - The MFSK modes' decoder and the FSK_LDPC mode are not touched.

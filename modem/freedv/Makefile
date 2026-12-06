@@ -248,8 +248,10 @@ phi0.o: phi0.c phi0.h
 # The flat LDPC decoder and its SIMD kernels (docs/LDPC-FAST-FINDINGS.md): one
 # object per instruction set, each built for exactly that set and with
 # -ffp-contract=off so that no multiply-add is fused (the results are bit for
-# bit the stock decoder's).  The x86 sets only on an x86 target that is not
-# Apple's (universal builds); the other files compile to an empty kernel set
+# bit the stock decoder's).  The x86 flags only on an x86 target that is not
+# Apple's (universal builds): there AVX2 and AVX-512 compile empty, and SSE2,
+# which every x86-64 compiler enables by default, is still built.  The other
+# files compile to an empty kernel set
 # and ldpc_flat.c picks at run time among what exists.  NEON is built for
 # aarch64 only; 32-bit ARM runs the plain C loop (ldpc_simd_neon.c says why).
 LDPC_SIMD_DEPS = ldpc_simd.h ldpc_simd_kernel.h mpdecode_internal.h phi0.h
