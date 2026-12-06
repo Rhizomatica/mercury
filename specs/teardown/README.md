@@ -18,7 +18,16 @@ What it models:
   silence.  The host hears DISCONNECTED when the session ends; a second
   DISCONNECT or a CONNECT meanwhile ends the drain at once.
 - The callee keys nothing of its own: its DISCONNECT goes in its next slot,
-  and in every slot after that while it is ending.  With no slot it gives up.
+  and in every slot after that while it is ending.  With the caller silent
+  `ARQ_CAR_PEER_QUIET_MS` it gives up (`SGiveUp`, the quiet exit, #745);
+  if no slot has carried its DISCONNECT by then, it keys it once, out of
+  turn on a clear channel, and ends once it is out (`SQuietKey`), as the
+  watchdog's teardown does.  No slot comes from a caller that silent.  The
+  end wait (`ARQ_CAR_END_WAIT_MS`, 180 s from the teardown's start) comes
+  first only if the caller was heard in the teardown's last minute; with
+  abstract time both are a timer that fires once nothing more is coming,
+  so the model keeps one, with its DISCONNECT out or not.  ABORT's and the
+  watchdog's teardowns give up as before.
 - Either end, hearing the peer's DISCONNECT, ends.  A connected end replies
   one guard later.  An ending end replies only if its own had not gone out
   (the crossed case).
@@ -389,7 +398,8 @@ Results:
   silence after an M_END, 21 317 before the caller's drain, 10 645 before the callee's owed ack, 4 957 before the
   last word, 2 069 before M_END).
 - `SessionTeardown_lossy.cfg`: the same with any frame lost.  No error,
-  14 024 981 distinct states (11 077 245 before the watchdog told the peer,
+  15 654 605 distinct states (14 024 981 before the callee's quiet exit,
+  #745; 11 077 245 before the watchdog told the peer,
   #648; 2 568 389 before the caller's owed ack,
   1 373 461 before the silence after an M_END,
   599 881 before the caller's drain, 264 149
@@ -418,6 +428,10 @@ Results:
 - `SessionTeardown_linger.cfg`: `SessionTeardown_abort.cfg` with the
   callee's linger, and `NoRevive`.  No error,
   11 842 186 distinct states, depth 48 (7 workers, 59 min).
+  With the callee's quiet exit (#745), `SessionTeardown.cfg`,
+  `SessionTeardown_abort.cfg` and this one give the same 669 778,
+  7 628 010 and 11 842 186 states, no error: lossless, the exit's timer
+  fires only once nothing more is coming, where the end wait's did.
 - `SessionTeardown_linger_lossy.cfg`: the same with any frame lost.
   Not exhausted: no error through 6.30 M distinct states at depth 21
   (7 workers, stopped after 30 min), 1.9 M still queued.
@@ -484,6 +498,13 @@ Results:
   with the caller quiet ends at once and sends nothing, as before.  It
   violates `NoSilentEnd`: a caller that still hears it is not told (on
   air, K7EK -> VE4KLM 2026-11-24: K7EK sent on 128 s, until its watchdog).
+- `Mut_quietheard.cfg`: lossless, the callee's quiet exit taken while its
+  caller is still heard, not only once it is silent.  It violates `Clean`:
+  a teardown the caller was still answering ends on the callee's timer.
+- `Mut_quietunkeyed.cfg`: lossy, the callee's quiet exit with its
+  DISCONNECT not yet out ends it without keying it (what the end wait's
+  give-up did, at 180 s, before #745).  It violates `NoSilentEnd`: a caller
+  that still hears it is not told.
 - `Mut_endsilence.cfg`: lossy, the caller ends on silence without having
   heard an M_END.  It violates `NoCut`: a fade in a live session, the
   callee's application still in it, ends the session.
