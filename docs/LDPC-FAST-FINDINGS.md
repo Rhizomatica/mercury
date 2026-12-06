@@ -242,4 +242,9 @@ kernel, that an instance holds one decoder's tables (Memory above).
   the SSE2 kernel, which every x86-64 Mac runs.
 - A CPU with no vector unit gets the plain C loop: 1.2-1.7x over stock on
   x86-64, 1.5-2.8x on the Cortex-A53.
-- The MFSK modes' decoder and the FSK_LDPC mode are not touched.
+- The switch reaches the FreeDV OFDM modes only. The MFSK modes' decoder, the
+  FSK_LDPC mode (modem_freedv.c opens it before the setting is applied) and
+  the PSK modem (modem/psk/mpsk.c: psk3, psk6 and psk8 call
+  run_ldpc_decoder() on H_IRA_2172_1080, H_IRA_4164_2072 and H_IRA_5520_2752
+  and never attach a flat decoder) still run the stock decoder. Wiring the
+  PSK rungs and FSK_LDPC to the switch is a separate change.
