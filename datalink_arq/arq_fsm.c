@@ -1327,6 +1327,24 @@ static const char *lost_why(const arq_session_t *sess)
     return quiet_at_hangup ? "caller silent" : "link lost";
 }
 
+/* When the callee's retried teardown gives up on a caller gone quiet.  The
+ * callee keys its DISCONNECT only in the caller's slots, so a caller silent
+ * for ARQ_CAR_PEER_QUIET_MS gives it none: the rule that ends the drain
+ * (fsm_connected) and starts a teardown with one DISCONNECT, no retries
+ * (car_begin_disconnect).  A caller still there and unheard has its own
+ * watchdog.  On air (K7EK -> VE4KLM, 5 Dec 2026, 10:11-10:17 VE4KLM local):
+ * the drain gave up 53 s after K7EK's last frame, so the teardown waited for
+ * slots, the DISCONNECT went in one at 10:14:01, and then the whole end
+ * wait (180 s) ran out for a caller gone since 15:13:57Z -- the host heard
+ * DISCONNECTED 5.5 min after its own DISCONNECT.  0: no such wait (the
+ * ABORT's and the watchdog's teardowns, no retries, end on their own). */
+static uint64_t callee_quiet_end_at(const arq_session_t *sess)
+{
+    if (!callee_ending(sess) || sess->tx_retries_left == 0 || !sess->car_session)
+        return 0;
+    return sess->car_last_rx_ms + ARQ_CAR_PEER_QUIET_MS;
+}
+
 /* The lost-peer watchdog has fired.  I hear nothing, but the path can be one
  * way: on air, KG9NI -> K7EK 22 Nov 2026, K7EK was still decoding KG9NI's polls
  * 54 s before KG9NI gave up, KG9NI left without a word, and K7EK sat in the
@@ -2550,10 +2568,12 @@ static void fsm_disconnecting(arq_session_t *sess, const arq_event_t *ev)
         switch (ev->id)
         {
         case ARQ_EV_RX_CAROUSEL:
+            sess->car_last_rx_ms = now;      /* the caller is there: callee_quiet_end_at */
             car_on_frame(sess->car, now, ev->payload, ev->payload_len, ev->mode, ev->from_control, ev->rx_snr,
                      ev->rx_age_ms);
             return;
         case ARQ_EV_RX_PATTERN:
+            sess->car_last_rx_ms = now;
             /* My DISCONNECT went in a slot instead of an answer, so the
              * caller's ACK now is its answer to it: the caller acks only
              * rounds, and I send none while ending. */
@@ -2579,6 +2599,31 @@ static void fsm_disconnecting(arq_session_t *sess, const arq_event_t *ev)
             car_on_tx_done(sess->car, now);
             return;
         case ARQ_EV_TIMER_CAROUSEL:
+            /* The caller gone quiet (callee_quiet_end_at), not while I key:
+             * my DISCONNECT out, it is over; not out yet, no slot is coming
+             * for it, so it goes once, out of turn on a clear channel, as
+             * the watchdog's does (car_end_lost). */
+            {
+                uint64_t quiet_at = callee_quiet_end_at(sess);
+                if (quiet_at && now >= quiet_at && !sess->tx_active)
+                {
+                    if (arq_td_sent(sess))
+                    {
+                        HLOGI(LOG_COMP, "Disconnect finalized (timeout: nothing from the caller in %llu s, gone)",
+                              (unsigned long long)((now - sess->car_last_rx_ms) / 1000));
+                        notify_session_ended(sess);
+                        if (g_timing) arq_timing_record_disconnect(g_timing, "timeout");
+                        end_unanswered(sess);
+                        return;
+                    }
+                    HLOGI(LOG_COMP, "nothing from the caller in %llu s: one DISCONNECT, out of turn, no retries",
+                          (unsigned long long)((now - sess->car_last_rx_ms) / 1000));
+                    sess->tx_retries_left = 0;
+                    sess->teardown = ARQ_TD_LOST;
+                    sess->teardown_deadline_ms = now;
+                    sess->defer_count = 0;
+                }
+            }
             /* ABORT's DISCONNECT, no slot of the caller's in time: it goes
              * now, before the host's scan takes the radio (abort_key_by). */
             if (abort_must_key(sess, now))
@@ -3222,6 +3267,8 @@ void arq_fsm_dispatch(arq_session_t *sess, const arq_event_t *ev)
     {
         uint64_t d = car_next_deadline(sess->car);
         if (sess->teardown_deadline_ms < d) d = sess->teardown_deadline_ms;
+        uint64_t quiet_at = callee_quiet_end_at(sess);
+        if (quiet_at && quiet_at < d) d = quiet_at;
         sess->deadline_ms    = d;
         sess->deadline_event = ARQ_EV_TIMER_CAROUSEL;
     }
