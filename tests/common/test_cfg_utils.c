@@ -316,12 +316,114 @@ void test_config_dump_names_what_overrode_the_file(void)
 
     TEST_ASSERT_NOT_NULL(strstr(buf, "main:arq_tcp_base_port = 2300 (overridden: 18300)"));
     TEST_ASSERT_NOT_NULL(strstr(buf, "main:sound_system = alsa (overridden: null)"));
-    /* 99999 is not a uint16_t: 34463 is what the daemon's ui_port is. */
-    TEST_ASSERT_NOT_NULL(strstr(buf, "main:ui_port = 99999 (reads as: 34463)"));
+    /* 99999 is out of range: cfg_read keeps the default, and says so (it
+     * used to wrap through the uint16_t to 34463). */
+    TEST_ASSERT_NOT_NULL(strstr(buf, "main:ui_port = 99999 (reads as: 10000)"));
     /* A key no flag touched says its value and nothing more. */
     TEST_ASSERT_NOT_NULL(strstr(buf, "main:log_utc = true"));
     TEST_ASSERT_NULL(strstr(buf, "main:log_utc = true ("));
-    TEST_ASSERT_NOT_NULL(strstr(buf, "4 settings, 4 not at default"));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "4 settings, 3 not at default"));
+}
+
+/* A flag that sets a key the file does not write (-p 18340 with no
+ * arq_tcp_base_port line), and the UI's websocket, which it always turns on:
+ * the dump names them too, or "why is it on 18340" has no line to answer it. */
+void test_config_dump_names_what_startup_set_beyond_the_file(void)
+{
+    static const char *INI = "test_cfg_startup.ini";
+    unlink(INI);
+    FILE *f = fopen(INI, "w");
+    TEST_ASSERT_NOT_NULL(f);
+    fputs("[main]\ncallsign = PU2ABC\n", f);
+    fclose(f);
+
+    mercury_config eff;
+    cfg_from_file(&eff, INI);
+    eff.arq_tcp_base_port = 18340;                 /* -p 18340 */
+    eff.sound_system = AUDIO_SUBSYSTEM_NULL;       /* -x null */
+    eff.ui_enabled = true;                         /* the UI's bridge */
+    eff.ptt.hamlib_log_level = 3;                  /* -H 3 */
+
+    static char buf[16384];
+    dump_to_buf_as(INI, &eff, HERMES_LOG_LEVEL_INFO, buf, sizeof buf);
+    unlink(INI);
+
+    TEST_ASSERT_NOT_NULL(strstr(buf, "main:callsign = PU2ABC"));
+    TEST_ASSERT_NOT_NULL(strstr(buf,
+        "main:arq_tcp_base_port = 18340 (not in the file: set at startup, else 8300)"));
+    TEST_ASSERT_NOT_NULL(strstr(buf,
+        "main:sound_system = null (not in the file: set at startup, else auto)"));
+    TEST_ASSERT_NOT_NULL(strstr(buf,
+        "main:ui_enabled = true (not in the file: set at startup, else false)"));
+    /* One member, two keys: named once, by the [ptt] key. */
+    TEST_ASSERT_NOT_NULL(strstr(buf,
+        "ptt:hamlib_log_level = 3 (not in the file: set at startup, else 0)"));
+    TEST_ASSERT_NULL(strstr(buf, "main:hamlib_log_level"));
+    /* A key startup left alone stays silent. */
+    TEST_ASSERT_NULL(strstr(buf, "main:broadcast_tcp_port"));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "1 setting, 1 not at default, 4 set at startup"));
+}
+
+/* A file that writes the old key for a member a flag then set: its own line
+ * says overridden, and the [ptt] key is not named a second time. */
+void test_config_dump_names_an_old_key_once(void)
+{
+    static const char *INI = "test_cfg_alias.ini";
+    unlink(INI);
+    FILE *f = fopen(INI, "w");
+    TEST_ASSERT_NOT_NULL(f);
+    fputs("[main]\nhamlib_log_level = 2\n", f);
+    fclose(f);
+
+    mercury_config eff;
+    cfg_from_file(&eff, INI);
+    eff.ptt.hamlib_log_level = 3;                  /* -H 3 */
+
+    static char buf[8192];
+    dump_to_buf_as(INI, &eff, HERMES_LOG_LEVEL_INFO, buf, sizeof buf);
+    unlink(INI);
+
+    TEST_ASSERT_NOT_NULL(strstr(buf, "main:hamlib_log_level = 2 (overridden: 3)"));
+    TEST_ASSERT_NULL(strstr(buf, "ptt:hamlib_log_level"));
+    TEST_ASSERT_NULL(strstr(buf, "set at startup"));
+}
+
+/* No file at all: the built-in defaults alone log nothing (the CLI has said
+ * so already), and a flag over them is named. */
+void test_config_dump_without_a_file_names_only_what_startup_set(void)
+{
+    mercury_config eff;
+    cfg_set_defaults(&eff);
+    static char buf[8192];
+    dump_to_buf_as(NULL, &eff, HERMES_LOG_LEVEL_DEBUG, buf, sizeof buf);
+    TEST_ASSERT_NULL(strstr(buf, "[config]"));
+
+    eff.arq_tcp_base_port = 18340;                 /* -p 18340 */
+    dump_to_buf_as(NULL, &eff, HERMES_LOG_LEVEL_INFO, buf, sizeof buf);
+    TEST_ASSERT_NOT_NULL(strstr(buf,
+        "main:arq_tcp_base_port = 18340 (not in the file: set at startup, else 8300)"));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "no configuration file: 1 setting set at startup"));
+}
+
+/* ui_port past 65535, or negative, wrapped through the uint16_t (99999
+ * listened on 34463).  Out of range keeps the value before; the ends and 0
+ * (the default) still read. */
+void test_ui_port_out_of_range_keeps_the_value_before(void)
+{
+    static const struct { const char *text; uint16_t want; } cases[] = {
+        { "99999", 10000 }, { "65536", 10000 }, { "-1", 10000 },
+        { "65535", 65535 }, { "1", 1 }, { "0", 0 },
+    };
+    for (size_t k = 0; k < sizeof cases / sizeof cases[0]; k++) {
+        FILE *f = fopen(TMP, "w");
+        TEST_ASSERT_NOT_NULL(f);
+        fprintf(f, "[main]\nui_port = %s\n", cases[k].text);
+        fclose(f);
+        mercury_config c;
+        cfg_set_defaults(&c);
+        TEST_ASSERT_TRUE(cfg_read(&c, TMP));
+        TEST_ASSERT_EQUAL_UINT16_MESSAGE(cases[k].want, c.ui_port, cases[k].text);
+    }
 }
 
 /* A key written above the first [section] is stored as ":key" and read by
@@ -1047,6 +1149,10 @@ int main(void)
     RUN_TEST(test_invalid_line_and_invert_are_rejected);
     RUN_TEST(test_config_dump_reports_what_the_file_sets);
     RUN_TEST(test_config_dump_names_what_overrode_the_file);
+    RUN_TEST(test_config_dump_names_what_startup_set_beyond_the_file);
+    RUN_TEST(test_config_dump_names_an_old_key_once);
+    RUN_TEST(test_config_dump_without_a_file_names_only_what_startup_set);
+    RUN_TEST(test_ui_port_out_of_range_keeps_the_value_before);
     RUN_TEST(test_config_dump_names_a_key_with_no_section);
     RUN_TEST(test_config_dump_keeps_defaults_at_debug);
     RUN_TEST(test_config_dump_keeps_the_note_on_a_long_value);

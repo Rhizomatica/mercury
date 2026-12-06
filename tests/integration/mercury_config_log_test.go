@@ -64,7 +64,11 @@ func TestMercuryConfigLogSettings(t *testing.T) {
 		"main:arq_tcp_base_port = 2300 (overridden: " + strconv.Itoa(basePort) + ")",
 		"arq:keepalive_interval_s = 30 (removed: ignored)",
 		"audio:rx_early_stp = true (unknown: not read)",
-		"3 settings, 3 not at default, 1 unknown key not read",
+		// -b and -x set keys the file does not write: named all the same.
+		"main:broadcast_tcp_port = " + strconv.Itoa(broadcastPort) +
+			" (not in the file: set at startup, else 8100)",
+		"main:sound_system = null (not in the file: set at startup, else auto)",
+		"3 settings, 3 not at default, 1 unknown key not read, 2 set at startup",
 	}
 	deadline := time.Now().Add(30 * time.Second)
 	var body string
