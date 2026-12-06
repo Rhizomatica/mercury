@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <dirent.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -22,7 +23,39 @@
 #include "noise_kk.h"
 
 void setUp(void) { TEST_ASSERT_EQUAL_INT(0, noise_init()); }
-void tearDown(void) {}
+static char s_dir[256];
+
+/* Remove DIR and what the crypto tests put in it (files, one level of
+ * subdirectories): runs must not pile up in /tmp. */
+static void rm_tree(const char *dir)
+{
+    DIR *d = opendir(dir);
+    struct dirent *e;
+    char path[512];
+    struct stat st;
+
+    if (d == NULL)
+        return;
+    while ((e = readdir(d)) != NULL)
+    {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, ".."))
+            continue;
+        snprintf(path, sizeof(path), "%s/%s", dir, e->d_name);
+        if (stat(path, &st) == 0 && S_ISDIR(st.st_mode))
+            rm_tree(path);
+        else
+            remove(path);
+    }
+    closedir(d);
+    rmdir(dir);
+}
+
+void tearDown(void)
+{
+    if (s_dir[0])
+        rm_tree(s_dir);
+    s_dir[0] = '\0';
+}
 
 /* ---- a client TX queue for the pull callback -------------------------- */
 
@@ -470,7 +503,6 @@ static void test_prologue_is_unambiguous(void)
 
 /* ---- negotiation --------------------------------------------------------- */
 
-static char s_dir[256];
 
 static void write_file(const char *path, const uint8_t *d, size_t n, int mode)
 {
@@ -561,6 +593,171 @@ static void test_missing_station_key_refuses_to_start(void)
                                                   "/nonexistent/station.key", s_dir));
 }
 
+/* ---- key management from the control port (#732) ---------------------- */
+
+static void test_station_pubkey_is_the_public_half_only(void)
+{
+    uint8_t pub[32];
+
+    make_keys_dir();
+    configure(ARQ_CRYPTO_OPTIONAL);
+    TEST_ASSERT_EQUAL_INT(0, arq_crypto_station_pubkey(pub));
+    TEST_ASSERT_EQUAL_MEMORY(I_PUB, pub, 32);
+
+    /* [crypto] off loads nothing, but the key on disk is still reported. */
+    configure(ARQ_CRYPTO_OFF);
+    memset(pub, 0, sizeof(pub));
+    TEST_ASSERT_EQUAL_INT(0, arq_crypto_station_pubkey(pub));
+    TEST_ASSERT_EQUAL_MEMORY(I_PUB, pub, 32);
+
+    TEST_ASSERT_EQUAL_INT(0, arq_crypto_configure(ARQ_CRYPTO_OFF,
+                                                  "/nonexistent/station.key", s_dir));
+    TEST_ASSERT_EQUAL_INT(-1, arq_crypto_station_pubkey(pub));
+}
+
+static void test_peer_add_writes_a_key_the_lookup_finds(void)
+{
+    uint8_t pub[32];
+
+    make_keys_dir();
+    configure(ARQ_CRYPTO_OPTIONAL);
+    TEST_ASSERT_FALSE(arq_crypto_should_offer("PY2NEW"));
+
+    TEST_ASSERT_EQUAL_INT(0, arq_crypto_peer_add("py2new", R_PUB));   /* uppercased */
+    TEST_ASSERT_EQUAL_INT(0, arq_crypto_peer_key("PY2NEW", pub));
+    TEST_ASSERT_EQUAL_MEMORY(R_PUB, pub, 32);
+    TEST_ASSERT_TRUE(arq_crypto_should_offer("PY2NEW"));             /* at once */
+
+    /* the same key again is fine; another key is never written over */
+    TEST_ASSERT_EQUAL_INT(0,  arq_crypto_peer_add("PY2NEW", R_PUB));
+    TEST_ASSERT_EQUAL_INT(-2, arq_crypto_peer_add("PY2NEW", I_PUB));
+    TEST_ASSERT_EQUAL_INT(0,  arq_crypto_peer_key("PY2NEW", pub));
+    TEST_ASSERT_EQUAL_MEMORY(R_PUB, pub, 32);
+}
+
+static void test_peer_add_refuses_bad_names_and_keys(void)
+{
+    static const uint8_t zero[32];
+    uint8_t pub[32];
+
+    make_keys_dir();
+    configure(ARQ_CRYPTO_OFF);
+    TEST_ASSERT_EQUAL_INT(-1, arq_crypto_peer_add("../station", R_PUB));
+    TEST_ASSERT_EQUAL_INT(-1, arq_crypto_peer_add("A/B", R_PUB));
+    TEST_ASSERT_EQUAL_INT(-1, arq_crypto_peer_add("", R_PUB));
+    TEST_ASSERT_EQUAL_INT(-1, arq_crypto_peer_add("PY2ZERO", zero));
+    TEST_ASSERT_EQUAL_INT(-1, arq_crypto_peer_key("PY2ZERO", pub));
+
+    /* the station key is never touched */
+    TEST_ASSERT_EQUAL_INT(0, arq_crypto_station_pubkey(pub));
+    TEST_ASSERT_EQUAL_MEMORY(I_PUB, pub, 32);
+}
+
+static void test_peer_del_removes_only_that_key(void)
+{
+    uint8_t pub[32];
+
+    make_keys_dir();
+    configure(ARQ_CRYPTO_OPTIONAL);
+    TEST_ASSERT_EQUAL_INT(0, arq_crypto_peer_add("PY2NEW", R_PUB));
+    TEST_ASSERT_EQUAL_INT(0, arq_crypto_peer_del("py2new"));
+    TEST_ASSERT_EQUAL_INT(-1, arq_crypto_peer_key("PY2NEW", pub));
+    TEST_ASSERT_FALSE(arq_crypto_should_offer("PY2NEW"));
+    TEST_ASSERT_EQUAL_INT(-1, arq_crypto_peer_del("PY2NEW"));         /* gone */
+    TEST_ASSERT_EQUAL_INT(-1, arq_crypto_peer_del("../station"));
+    TEST_ASSERT_EQUAL_INT(0, arq_crypto_peer_key("PU2UIT-3", pub));   /* kept */
+}
+
+typedef struct {
+    int  n;
+    char calls[8][20];
+} listed_t;
+
+static int collect(const char *call, const char *fp, void *ctx)
+{
+    listed_t *l = (listed_t *) ctx;
+
+    TEST_ASSERT_EQUAL_size_t(ARQ_CRYPTO_FP_HEXLEN, strlen(fp));
+    if (l->n < 8)
+        snprintf(l->calls[l->n++], 20, "%s", call);
+    return 0;
+}
+
+static void test_peer_list_shows_what_the_lookup_would_find(void)
+{
+    char path[400];
+    listed_t l;
+    int i, saw_old = 0, saw_new = 0;
+
+    make_keys_dir();
+    configure(ARQ_CRYPTO_OFF);
+    TEST_ASSERT_EQUAL_INT(0, arq_crypto_peer_add("PY2NEW", R_PUB));
+    /* never looked up, so never listed: a lowercase name, a short key */
+    snprintf(path, sizeof(path), "%s/peers/py2low.pub", s_dir);
+    write_file(path, R_PUB, 32, 0644);
+    snprintf(path, sizeof(path), "%s/peers/PY2SHORT.pub", s_dir);
+    write_file(path, R_PUB, 31, 0644);
+
+    memset(&l, 0, sizeof(l));
+    TEST_ASSERT_EQUAL_INT(2, arq_crypto_peer_list(collect, &l));
+    for (i = 0; i < l.n; i++)
+    {
+        saw_old |= strcmp(l.calls[i], "PU2UIT-3") == 0;
+        saw_new |= strcmp(l.calls[i], "PY2NEW") == 0;
+    }
+    TEST_ASSERT_TRUE(saw_old && saw_new);
+
+    TEST_ASSERT_EQUAL_INT(0, arq_crypto_configure(ARQ_CRYPTO_OFF, NULL, "/nonexistent"));
+    TEST_ASSERT_EQUAL_INT(-1, arq_crypto_peer_list(collect, &l));
+}
+
+/* "Never replaced" holds for a file that is not a valid key too. */
+static void test_peer_add_never_replaces_a_malformed_file(void)
+{
+    char path[400];
+    uint8_t pub[32];
+
+    make_keys_dir();
+    configure(ARQ_CRYPTO_OFF);
+    snprintf(path, sizeof(path), "%s/peers/PY2BAD.pub", s_dir);
+    write_file(path, R_PUB, 31, 0644);
+    TEST_ASSERT_EQUAL_INT(-2, arq_crypto_peer_add("PY2BAD", R_PUB));
+    TEST_ASSERT_EQUAL_INT(-1, arq_crypto_peer_key("PY2BAD", pub));  /* untouched */
+    TEST_ASSERT_EQUAL_INT(0, arq_crypto_peer_del("PY2BAD"));
+    TEST_ASSERT_EQUAL_INT(0, arq_crypto_peer_add("PY2BAD", R_PUB));
+}
+
+static void test_keys_as_hex(void)
+{
+    char hex[65], want[65], line[80];
+    uint8_t pub[32];
+    int i;
+
+    make_keys_dir();
+    configure(ARQ_CRYPTO_OFF);
+    for (i = 0; i < 32; i++)
+        snprintf(want + 2 * i, 3, "%02x", I_PUB[i]);
+    TEST_ASSERT_EQUAL_INT(0, arq_crypto_station_pubkey_hex(hex));
+    TEST_ASSERT_EQUAL_STRING(want, hex);
+
+    for (i = 0; i < 32; i++)
+        snprintf(hex + 2 * i, 3, "%02X", R_PUB[i]);              /* either case */
+    TEST_ASSERT_EQUAL_INT(0, arq_crypto_peer_add_hex("PY2HEX", hex));
+    TEST_ASSERT_EQUAL_INT(0, arq_crypto_peer_key("PY2HEX", pub));
+    TEST_ASSERT_EQUAL_MEMORY(R_PUB, pub, 32);
+
+    TEST_ASSERT_EQUAL_INT(-1, arq_crypto_peer_add_hex("PY2H2", "0011"));
+    snprintf(line, sizeof(line), "%s00", hex);                    /* too long */
+    TEST_ASSERT_EQUAL_INT(-1, arq_crypto_peer_add_hex("PY2H2", line));
+    snprintf(line, sizeof(line), "%s", hex);
+    line[10] = 'g';
+    TEST_ASSERT_EQUAL_INT(-1, arq_crypto_peer_add_hex("PY2H2", line));
+    line[10] = ':';                     /* a separator sodium_hex2bin could skip */
+    TEST_ASSERT_EQUAL_INT(-1, arq_crypto_peer_add_hex("PY2H2", line));
+    TEST_ASSERT_EQUAL_INT(-1, arq_crypto_peer_add_hex("PY2H2", NULL));
+    TEST_ASSERT_EQUAL_INT(-1, arq_crypto_peer_key("PY2H2", pub));
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -580,5 +777,12 @@ int main(void)
     RUN_TEST(test_negotiation_follows_the_mode);
     RUN_TEST(test_callsign_cannot_escape_the_peers_dir);
     RUN_TEST(test_missing_station_key_refuses_to_start);
+    RUN_TEST(test_station_pubkey_is_the_public_half_only);
+    RUN_TEST(test_peer_add_writes_a_key_the_lookup_finds);
+    RUN_TEST(test_peer_add_refuses_bad_names_and_keys);
+    RUN_TEST(test_peer_del_removes_only_that_key);
+    RUN_TEST(test_peer_list_shows_what_the_lookup_would_find);
+    RUN_TEST(test_peer_add_never_replaces_a_malformed_file);
+    RUN_TEST(test_keys_as_hex);
     return UNITY_END();
 }

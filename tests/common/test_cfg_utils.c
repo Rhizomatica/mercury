@@ -24,6 +24,7 @@
 
 #include "unity.h"
 #include "cfg_utils.h"
+#include "hermes_log.h"
 #include "cm108_ptt.h"
 #include "audioio.h"
 
@@ -58,6 +59,7 @@ void test_defaults_match_constants(void)
     TEST_ASSERT_FALSE(c.log_utc);   /* local time unless asked */
     TEST_ASSERT_EQUAL_INT(20, c.log_max_mb);
     TEST_ASSERT_TRUE(c.call_mfsk500);   /* 1.9.25's CALLs unless asked */
+    TEST_ASSERT_TRUE(c.answer_bw500);   /* BW500 callers answered unless asked */
 }
 
 /* Set non-default values, write, read back, assert preserved. */
@@ -82,6 +84,7 @@ void test_arq_tunables_roundtrip(void)
     w.rx_early_stop               = true;   /* non-default: proves it round-trips */
     w.rx_ldpc_fast                = true;   /* non-default: proves it round-trips */
     w.call_mfsk500                = false;  /* non-default: proves it round-trips */
+    w.answer_bw500                = false;  /* non-default: proves it round-trips */
     snprintf(w.input_device, sizeof(w.input_device), "{0.0.1.00000000}.{c64a8dfa}");
     snprintf(w.input_device_name, sizeof(w.input_device_name), "Microphone (3- USB Audio CODEC )");
     snprintf(w.output_device_name, sizeof(w.output_device_name), "Speakers \"A\" (3- USB Audio CODEC )");
@@ -107,6 +110,7 @@ void test_arq_tunables_roundtrip(void)
     TEST_ASSERT_TRUE(r.rx_early_stop);
     TEST_ASSERT_TRUE(r.rx_ldpc_fast);
     TEST_ASSERT_FALSE(r.call_mfsk500);
+    TEST_ASSERT_FALSE(r.answer_bw500);
     TEST_ASSERT_EQUAL_STRING("{0.0.1.00000000}.{c64a8dfa}", r.input_device);
     TEST_ASSERT_EQUAL_STRING("Microphone (3- USB Audio CODEC )", r.input_device_name);
     TEST_ASSERT_EQUAL_STRING("Speakers \"A\" (3- USB Audio CODEC )", r.output_device_name);
@@ -211,6 +215,250 @@ void test_legacy_radio_model_zero_maps_to_hermes_shm(void)
     TEST_ASSERT_TRUE(cfg_read(&r, TMP));
     TEST_ASSERT_EQUAL_INT(PTT_METHOD_HERMES_SHM, r.ptt.method);
     TEST_ASSERT_EQUAL_INT(RADIO_TYPE_NONE, r.ptt.hamlib_model);
+}
+
+/* What mercury_cli_parse holds after reading |ini| and before its flags: the
+ * file alone. */
+static void cfg_from_file(mercury_config *c, const char *ini)
+{
+    cfg_set_defaults(c);
+    cfg_read(c, ini);
+}
+
+/* Dump the file at |ini| with |eff| as what the daemon runs with, and return
+ * its log in |buf|: the dump's own file sink, from |min_level|.  The component
+ * level keeps the dump off stderr; the sink has its own. */
+static void dump_to_buf_as(const char *ini, const mercury_config *eff,
+                           hermes_log_level_t min_level, char *buf, size_t cap)
+{
+    static const char *DUMPLOG = "test_cfg_dump.log";
+    unlink(DUMPLOG);
+    TEST_ASSERT_EQUAL(0, hermes_log_init(1024));
+    hermes_log_set_component_level("config", HERMES_LOG_LEVEL_ERROR);
+    TEST_ASSERT_EQUAL(0, hermes_log_set_file(DUMPLOG, min_level, false));
+    cfg_log_settings(ini, eff);
+    hermes_log_shutdown();
+    FILE *f = fopen(DUMPLOG, "r");
+    TEST_ASSERT_NOT_NULL(f);
+    size_t got = fread(buf, 1, cap - 1, f);
+    buf[got] = '\0';
+    fclose(f);
+    unlink(DUMPLOG);
+}
+
+/* The file alone: no flag over it. */
+static void dump_to_buf(const char *ini, char *buf, size_t cap)
+{
+    mercury_config eff;
+    cfg_from_file(&eff, ini);
+    dump_to_buf_as(ini, &eff, HERMES_LOG_LEVEL_INFO, buf, cap);
+}
+
+/* The startup dump says what the file set, one line a key, with a key
+ * this version no longer reads named and marked ignored -- the log a
+ * tester's "why is it on 2300" gets diagnosed from. */
+void test_config_dump_reports_what_the_file_sets(void)
+{
+    /* A file of our own, not the shared TMP: tearDown unlinks TMP. */
+    static const char *INI = "test_cfg_dump.ini";
+    unlink(INI);
+    FILE *f = fopen(INI, "w");
+    TEST_ASSERT_NOT_NULL(f);
+    fputs("[main]\ncallsign = TESTCFG\nlog_utc = true\n"
+          "[arq]\nkeepalive_interval_s = 30\n"
+          "[audio]\nrx_early_stp = true\n", f);   /* a typo of rx_early_stop */
+    fclose(f);
+
+    char buf[8192] = "";
+    dump_to_buf(INI, buf, sizeof buf);
+    unlink(INI);
+
+    /* What the file set, as the file wrote it; the key this version no
+     * longer reads named and marked; the count excludes it. */
+    TEST_ASSERT_NOT_NULL(strstr(buf, "main:callsign = TESTCFG"));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "main:log_utc = true"));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "arq:keepalive_interval_s = 30 (removed: ignored)"));
+    /* A key this version never read is named unknown, not left looking as
+     * live as the two that took; the count excludes it and says so. */
+    TEST_ASSERT_NOT_NULL(strstr(buf, "audio:rx_early_stp = true (unknown: not read)"));
+    TEST_ASSERT_NULL(strstr(buf, "main:callsign = TESTCFG (unknown"));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "2 settings, 2 not at default, 1 unknown key not read"));
+    TEST_ASSERT_NULL(strstr(buf, "3 settings"));
+    /* And a file that is not there: the dump adds one warn line and no
+     * settings -- the missing-file case is already loudly reported by the
+     * CLI, the dump is not a second voice. */
+    mercury_config eff;
+    cfg_set_defaults(&eff);
+    dump_to_buf_as("test_cfg_dump-missing.ini", &eff, HERMES_LOG_LEVEL_INFO,
+                   buf, sizeof buf);
+    TEST_ASSERT_NOT_NULL(strstr(buf, "cannot re-read test_cfg_dump-missing.ini"));
+    TEST_ASSERT_NULL(strstr(buf, "callsign"));
+}
+
+/* A flag that replaced a file value, and a value cfg_read did not take as
+ * written: the dump says what the daemon runs with, not what the file says. */
+void test_config_dump_names_what_overrode_the_file(void)
+{
+    static const char *INI = "test_cfg_override.ini";
+    unlink(INI);
+    FILE *f = fopen(INI, "w");
+    TEST_ASSERT_NOT_NULL(f);
+    fputs("[main]\narq_tcp_base_port = 2300\nsound_system = alsa\n"
+          "ui_port = 99999\nlog_utc = true\n", f);
+    fclose(f);
+
+    mercury_config eff;
+    cfg_from_file(&eff, INI);
+    /* What the second getopt pass does with -p 18300 -x null. */
+    eff.arq_tcp_base_port = 18300;
+    eff.sound_system = AUDIO_SUBSYSTEM_NULL;
+
+    static char buf[8192];
+    dump_to_buf_as(INI, &eff, HERMES_LOG_LEVEL_INFO, buf, sizeof buf);
+    unlink(INI);
+
+    TEST_ASSERT_NOT_NULL(strstr(buf, "main:arq_tcp_base_port = 2300 (overridden: 18300)"));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "main:sound_system = alsa (overridden: null)"));
+    /* 99999 is not a uint16_t: 34463 is what the daemon's ui_port is. */
+    TEST_ASSERT_NOT_NULL(strstr(buf, "main:ui_port = 99999 (reads as: 34463)"));
+    /* A key no flag touched says its value and nothing more. */
+    TEST_ASSERT_NOT_NULL(strstr(buf, "main:log_utc = true"));
+    TEST_ASSERT_NULL(strstr(buf, "main:log_utc = true ("));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "4 settings, 4 not at default"));
+}
+
+/* A key written above the first [section] is stored as ":key" and read by
+ * nothing: the dump names it, rather than let a missing header pass. */
+void test_config_dump_names_a_key_with_no_section(void)
+{
+    static const char *INI = "test_cfg_nosection.ini";
+    unlink(INI);
+    FILE *f = fopen(INI, "w");
+    TEST_ASSERT_NOT_NULL(f);
+    fputs("callsign = NOSEC\n[main]\nlog_utc = true\n", f);
+    fclose(f);
+
+    static char buf[8192];
+    dump_to_buf(INI, buf, sizeof buf);
+    unlink(INI);
+
+    TEST_ASSERT_NOT_NULL(strstr(buf,
+        "callsign = NOSEC (unknown: no [section] header: not read)"));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "main:log_utc = true"));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "1 setting, 1 not at default, 1 unknown key not read"));
+}
+
+/* A file the UI saved holds every key, nearly all at its default: those log
+ * at DEBUG, so a tester's log shows the handful that differ. */
+void test_config_dump_keeps_defaults_at_debug(void)
+{
+    mercury_config c;
+    cfg_set_defaults(&c);
+    TEST_ASSERT_TRUE(cfg_write(&c, TMP));
+
+    static char buf[65536];
+    dump_to_buf_as(TMP, &c, HERMES_LOG_LEVEL_INFO, buf, sizeof buf);
+    TEST_ASSERT_NULL_MESSAGE(strstr(buf, " = "),
+                             "no key at its default logs at INFO");
+    TEST_ASSERT_NOT_NULL(strstr(buf, "0 not at default"));
+
+    /* Verbose, they are all there. */
+    dump_to_buf_as(TMP, &c, HERMES_LOG_LEVEL_DEBUG, buf, sizeof buf);
+    TEST_ASSERT_NOT_NULL(strstr(buf, "main:ui_port = 10000"));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "main:arq_tcp_base_port = 8300"));
+
+    /* One key away from its default: that one line, and the count says so. */
+    c.ui_port = 12345;
+    TEST_ASSERT_TRUE(cfg_write(&c, TMP));
+    dump_to_buf_as(TMP, &c, HERMES_LOG_LEVEL_INFO, buf, sizeof buf);
+    TEST_ASSERT_NOT_NULL(strstr(buf, "main:ui_port = 12345"));
+    TEST_ASSERT_NULL(strstr(buf, "main:arq_tcp_base_port = 8300"));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "1 not at default"));
+}
+
+/* The note comes after the value, and a log message is 480 bytes: a value
+ * long enough to push the note out is cut, so the note survives. */
+void test_config_dump_keeps_the_note_on_a_long_value(void)
+{
+    static const char *INI = "test_cfg_long.ini";
+    char val[1001];
+    memset(val, 'x', 1000);
+    val[1000] = '\0';
+    unlink(INI);
+    FILE *f = fopen(INI, "w");
+    TEST_ASSERT_NOT_NULL(f);
+    fprintf(f, "[audio]\nrx_early_stp = %s\n", val);   /* a typo: unknown */
+    fclose(f);
+
+    static char buf[8192];
+    dump_to_buf(INI, buf, sizeof buf);
+    unlink(INI);
+
+    TEST_ASSERT_NOT_NULL(strstr(buf, "audio:rx_early_stp = "));
+    TEST_ASSERT_NOT_NULL(strstr(buf, " (unknown: not read)"));
+    TEST_ASSERT_NULL_MESSAGE(strstr(buf, val), "the value is cut, so the note fits");
+}
+
+#ifndef CFG_UTILS_H_PATH
+#define CFG_UTILS_H_PATH "../common/cfg_utils.h"
+#endif
+
+/* The dump's table of keys this version reads is the header's: every
+ * CFG_KEY_* in cfg_utils.h, written to a file, comes back with no
+ * "unknown".  A key added to the header and not to the table would log as a
+ * typo in every tester's log -- this fails first. */
+void test_config_known_keys_cover_the_header(void)
+{
+    static const char *INI = "test_cfg_known.ini";
+    FILE *h = fopen(CFG_UTILS_H_PATH, "r");
+    TEST_ASSERT_NOT_NULL_MESSAGE(h, CFG_UTILS_H_PATH);
+    FILE *f = fopen(INI, "w");
+    TEST_ASSERT_NOT_NULL(f);
+    char line[512], sec[64], key[64];
+    int nkeys = 0;
+    /* One section header per key keeps this independent of ordering. */
+    while (fgets(line, sizeof line, h))
+    {
+        const char *q = strstr(line, "#define CFG_KEY_");
+        if (!q) continue;
+        q = strchr(q, '"');
+        /* A define this scan cannot read is a key it would skip without
+         * saying so: fail here instead. */
+        TEST_ASSERT_NOT_NULL_MESSAGE(q, line);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(2,
+            sscanf(q, "\"%63[a-z0-9_]:%63[a-z0-9_]\"", sec, key), line);
+        /* Four keys refuse anything but their own spellings, and a refused
+         * value stops the read: give those one cfg_read takes. */
+        const char *val = "1";
+        if (!strcmp(key, "method"))      val = "none";
+        else if (!strcmp(key, "line"))   val = "rts";
+        else if (!strcmp(key, "invert")) val = "none";
+        else if (!strcmp(key, "mode"))   val = "off";
+        fprintf(f, "[%s]\n%s = %s\n", sec, key, val);
+        nkeys++;
+    }
+    fclose(h);
+    fclose(f);
+    TEST_ASSERT_GREATER_THAN_INT_MESSAGE(60, nkeys, "header scan found too few keys");
+
+    static char buf[65536];
+    dump_to_buf(INI, buf, sizeof buf);
+    unlink(INI);
+    TEST_ASSERT_NULL_MESSAGE(strstr(buf, "(unknown: not read)"),
+                             "a CFG_KEY_* is missing from the dump's key table");
+    TEST_ASSERT_NULL(strstr(buf, "unknown key"));
+}
+
+/* And what cfg_write puts in a file is all known: a station that saves its
+ * settings from the UI must not get a warning for every line. */
+void test_config_written_file_has_no_unknown_keys(void)
+{
+    mercury_config c;
+    cfg_set_defaults(&c);
+    TEST_ASSERT_TRUE(cfg_write(&c, TMP));
+    static char buf[65536];
+    dump_to_buf(TMP, buf, sizeof buf);
+    TEST_ASSERT_NULL_MESSAGE(strstr(buf, "(unknown: not read)"), buf);
 }
 
 /* "serial_rts" shipped as a method name before DTR and inversion existed and
@@ -383,6 +631,34 @@ void test_cm108_linux_device_path_validation(void)
     TEST_ASSERT_FALSE(mercury_cm108_is_hidraw_path("/tmp/hidraw0"));
 }
 
+/* arq:answer_bw500 as a user writes it: absent keeps the default (on), and
+ * the usual ini spellings of false turn it off. */
+void test_answer_bw500_reads_from_ini(void)
+{
+    const char *offs[] = { "false", "0", "no", "False" };
+    for (size_t i = 0; i < sizeof(offs) / sizeof(offs[0]); i++)
+    {
+        FILE *f = fopen(TMP, "w");
+        TEST_ASSERT_NOT_NULL(f);
+        fprintf(f, "[arq]\nanswer_bw500 = %s\n", offs[i]);
+        fclose(f);
+        mercury_config r;
+        cfg_set_defaults(&r);
+        TEST_ASSERT_TRUE(cfg_read(&r, TMP));
+        TEST_ASSERT_FALSE_MESSAGE(r.answer_bw500, offs[i]);
+        TEST_ASSERT_TRUE(r.call_mfsk500);   /* its neighbour untouched */
+    }
+
+    FILE *f = fopen(TMP, "w");
+    TEST_ASSERT_NOT_NULL(f);
+    fputs("[arq]\ncall_mfsk500 = false\n", f);
+    fclose(f);
+    mercury_config r;
+    cfg_set_defaults(&r);
+    TEST_ASSERT_TRUE(cfg_read(&r, TMP));
+    TEST_ASSERT_TRUE(r.answer_bw500);
+}
+
 void test_arq_tunables_clamp_rejects_garbage(void)
 {
     FILE *f = fopen(TMP, "w");
@@ -553,6 +829,53 @@ void test_cfg_write_reports_an_unopenable_path(void)
     TEST_ASSERT_FALSE(cfg_write(&w, "/nonexistent-mercury-dir/mercury.ini"));
 }
 
+/* The UI's first-start template: every key cfg_write knows, commented out,
+ * so it reads as no setting at all, and it never replaces a file. */
+void test_cfg_template_lists_every_key_commented_out(void)
+{
+    unlink(TMP);
+    TEST_ASSERT_TRUE(cfg_write_template(TMP));
+    char tmp[64];
+    snprintf(tmp, sizeof(tmp), "%s.tmp", TMP);
+    TEST_ASSERT_NOT_EQUAL(0, access(tmp, F_OK));     /* its scratch file is gone */
+
+    FILE *f = fopen(TMP, "r");
+    TEST_ASSERT_NOT_NULL(f);
+    char line[4200];
+    int keys = 0;
+    bool sound = false;
+    while (fgets(line, sizeof(line), f)) {
+        if (line[0] == '[' || line[0] == '\n') continue;
+        TEST_ASSERT_EQUAL_CHAR_MESSAGE(';', line[0], line);
+        if (strchr(line, '=')) keys++;
+        if (!strncmp(line, "; sound_system = ", 17)) sound = true;
+    }
+    fclose(f);
+    TEST_ASSERT_TRUE(sound);
+    TEST_ASSERT_TRUE(keys > 50);
+
+    /* Nothing in it is a setting: what was there before reading stays. */
+    mercury_config r;
+    cfg_set_defaults(&r);
+    r.ui_port = 1;
+    TEST_ASSERT_TRUE(cfg_read(&r, TMP));
+    TEST_ASSERT_EQUAL_UINT16(1, r.ui_port);
+}
+
+void test_cfg_template_never_replaces_a_file(void)
+{
+    FILE *f = fopen(TMP, "w");
+    TEST_ASSERT_NOT_NULL(f);
+    fputs("[main]\ncallsign = PU2UIT\n", f);
+    fclose(f);
+    TEST_ASSERT_FALSE(cfg_write_template(TMP));
+    mercury_config r;
+    cfg_set_defaults(&r);
+    TEST_ASSERT_TRUE(cfg_read(&r, TMP));
+    TEST_ASSERT_EQUAL_STRING("PU2UIT", r.callsign);
+    TEST_ASSERT_FALSE(cfg_write_template("/nonexistent-mercury-dir/mercury.ini"));
+}
+
 /* An over-long callsign is truncated to the ARQ slot (15 chars + NUL). */
 void test_callsign_truncates_to_slot_size(void)
 {
@@ -603,6 +926,40 @@ void test_hl2_settings_roundtrip(void)
     TEST_ASSERT_TRUE(cfg_read(&r, TMP));
     TEST_ASSERT_EQUAL_INT(20, r.hl2_rx_gain_db);
     TEST_ASSERT_EQUAL_INT(128, r.hl2_tx_drive);
+}
+
+/* [beacon] is off by default, round-trips, and a bad value keeps the default. */
+void test_beacon_settings_roundtrip(void)
+{
+    mercury_config w, r;
+    cfg_set_defaults(&w);
+    TEST_ASSERT_FALSE(w.beacon_enabled);
+    TEST_ASSERT_EQUAL_INT(900, w.beacon_interval_s);
+    TEST_ASSERT_EQUAL_STRING("", w.beacon_grid);
+    TEST_ASSERT_EQUAL_UINT32(0, w.beacon_frequency_hz);
+
+    w.beacon_enabled = true;
+    w.beacon_interval_s = 600;
+    snprintf(w.beacon_grid, sizeof(w.beacon_grid), "CM87wj");
+    w.beacon_frequency_hz = 7102500;
+    TEST_ASSERT_TRUE(cfg_write(&w, TMP));
+    cfg_set_defaults(&r);
+    TEST_ASSERT_TRUE(cfg_read(&r, TMP));
+    TEST_ASSERT_TRUE(r.beacon_enabled);
+    TEST_ASSERT_EQUAL_INT(600, r.beacon_interval_s);
+    TEST_ASSERT_EQUAL_STRING("CM87wj", r.beacon_grid);
+    TEST_ASSERT_EQUAL_UINT32(7102500, r.beacon_frequency_hz);
+
+    FILE *f = fopen(TMP, "w");
+    TEST_ASSERT_NOT_NULL(f);
+    fputs("[beacon]\ninterval_s = 30\ngrid = CM8\nfrequency_hz = -1\n", f);
+    fclose(f);
+    cfg_set_defaults(&r);
+    TEST_ASSERT_TRUE(cfg_read(&r, TMP));
+    TEST_ASSERT_FALSE(r.beacon_enabled);
+    TEST_ASSERT_EQUAL_INT(900, r.beacon_interval_s);
+    TEST_ASSERT_EQUAL_STRING("", r.beacon_grid);
+    TEST_ASSERT_EQUAL_UINT32(0, r.beacon_frequency_hz);
 }
 
 /* The TRACE log level is opt-in and round-trips through the INI like verbose;
@@ -671,10 +1028,14 @@ int main(void)
     RUN_TEST(test_config_without_tls_keys_keeps_the_defaults);
     RUN_TEST(test_callsign_defaults_empty_and_roundtrips);
     RUN_TEST(test_callsign_truncates_to_slot_size);
+    RUN_TEST(test_cfg_template_lists_every_key_commented_out);
+    RUN_TEST(test_cfg_template_never_replaces_a_file);
     RUN_TEST(test_trace_roundtrips);
     RUN_TEST(test_hl2_settings_roundtrip);
+    RUN_TEST(test_beacon_settings_roundtrip);
     RUN_TEST(test_arq_tunables_roundtrip);
     RUN_TEST(test_config_without_device_names_reads_as_before);
+    RUN_TEST(test_answer_bw500_reads_from_ini);
     RUN_TEST(test_arq_tunables_clamp_rejects_garbage);
     RUN_TEST(test_removed_arq_keys_are_flagged_not_fatal);
     RUN_TEST(test_legacy_radio_config_maps_to_hamlib_ptt);
@@ -687,6 +1048,13 @@ int main(void)
     RUN_TEST(test_aioc_serial_config_roundtrips);
     RUN_TEST(test_ptt_defaults_are_rts_noninverted_gpio3);
     RUN_TEST(test_invalid_line_and_invert_are_rejected);
+    RUN_TEST(test_config_dump_reports_what_the_file_sets);
+    RUN_TEST(test_config_dump_names_what_overrode_the_file);
+    RUN_TEST(test_config_dump_names_a_key_with_no_section);
+    RUN_TEST(test_config_dump_keeps_defaults_at_debug);
+    RUN_TEST(test_config_dump_keeps_the_note_on_a_long_value);
+    RUN_TEST(test_config_known_keys_cover_the_header);
+    RUN_TEST(test_config_written_file_has_no_unknown_keys);
     RUN_TEST(test_gpio_ptt_config_roundtrips);
     RUN_TEST(test_cm108_report_encoding);
     RUN_TEST(test_cm108_linux_device_path_validation);

@@ -24,6 +24,7 @@
 #include "arq_protocol.h"
 #include "modem.h"
 #include "modem_freedv.h"
+#include "gw_beacon.h"
 #include "broadcast.h"
 #include "defines_modem.h"
 #include "audioio/audioio.h"
@@ -196,6 +197,7 @@ int mercury_engine_init(const mercury_config *cfg,
     arq_protocol_set_silence_fallback_s(cfg->silence_fallback_s);
     arq_protocol_set_call_max_s(cfg->call_max_s);
     arq_protocol_set_call_mfsk500(cfg->call_mfsk500);
+    arq_protocol_set_answer_bw500(cfg->answer_bw500);
     arq_set_tx_mfsk_only(cfg->mfsk_tx_only);
     arq_set_max_keydown_s(cfg->max_keydown_s);
     modem_set_tx_gain(powf(10.0f, cfg->tx_gain_db / 20.0f));
@@ -209,6 +211,8 @@ int mercury_engine_init(const mercury_config *cfg,
                        (uint32_t)cfg->busy_hang_ms);
     modem_set_busy_detect_enabled(cfg->busy_detect);
     modem_set_busy_reseed_on_hop(cfg->busy_reseed_on_hop);
+    gw_beacon_configure(cfg->beacon_enabled, cfg->beacon_interval_s,
+                        cfg->beacon_grid, cfg->beacon_frequency_hz);
 
     /* ---- pick audio subsystem ---- */
     g_audio_system = audio_system;
@@ -269,6 +273,12 @@ int mercury_engine_init(const mercury_config *cfg,
             if (cfg->removed_keys & (1u << k))
                 HLOGW("engine", "[arq] %s in the configuration file is no longer "
                                 "used and is ignored; delete it", cfg_removed_key_name(k));
+        /* What the file set, one line a key, and where the daemon differs
+         * from it, now that there is somewhere for it to land.  Only a file
+         * that was there to read: a missing file already says so loudly on
+         * stderr, and runs on built-in defaults have nothing to dump. */
+        if (config_path && access(config_path, R_OK) == 0)
+            cfg_log_settings(config_path, cfg);
     }
     else
     {
@@ -431,6 +441,19 @@ int mercury_engine_init(const mercury_config *cfg,
     }
 
     g_initialized = true;
+    if (cfg->beacon_grid[0] && !gw_beacon_grid_valid(cfg->beacon_grid))
+        HLOGW("engine", "[beacon] grid '%s' is not a Maidenhead locator: "
+                        "beacons go without one", cfg->beacon_grid);
+    if (cfg->beacon_enabled)
+    {
+        int iv; char grid[5]; uint32_t hz;
+        gw_beacon_get_config(&iv, grid, &hz);
+        char freq[40];
+        if (hz) snprintf(freq, sizeof(freq), "%u Hz", (unsigned)hz);
+        else    snprintf(freq, sizeof(freq), "read from the radio");
+        HLOGI("engine", "Gateway beacon on: every %d s +/- 10 %% while listening, "
+                        "grid %s, frequency %s", iv, grid[0] ? grid : "none", freq);
+    }
     HLOGI("engine", "Mercury engine initialised");
     return 0;
 }

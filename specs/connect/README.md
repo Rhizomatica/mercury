@@ -41,6 +41,13 @@ What it models:
   required caller (`CReq`) calls only to offer and hangs up on an ACCEPT
   that did not take it; a required callee (`EReq`) answers only a CALL it
   takes.
+- `arq:answer_bw500 = false` (`ENarrowOff`; bandwidth 1 is the 500 Hz
+  token): the callee does not answer a 500 Hz CALL of a session it does not
+  hold (`refuses_narrow`).  Unlike the required callee's refusal, which
+  leaves its state as it was, this one comes after `fsm_connected` or
+  `fsm_accepting` has ended the session the caller left: a connected or
+  answering callee goes back to listening, and an ACCEPT fallback for
+  another session stays.
 
 Not modelled: the carrier (DATAC16 or MFSK: a frame is lost or not;
 ConnectCarrier below has it), the session once up (its turns, rungs and
@@ -73,6 +80,8 @@ Properties:
   encrypted, or both clear.  Otherwise one end waits for a handshake the
   other never sends, and the session fails closed.
 - `ReqGate`: a required end that is connected is encrypted.
+- `NarrowOff`: a callee with `ENarrowOff` never holds or runs a 500 Hz
+  session.
 - `SameLadder`: a connected caller maps the ladder's levels to the same modes
   as its callee (`Ladder`: minors 0 and 1 share one; 2 and 3 each have
   their own).  The wire carries a rung's level, not its mode.  Minor 2
@@ -97,8 +106,11 @@ Results:
 - `ConnectHandshake_creq.cfg`, `ConnectHandshake_ereq.cfg`: the caller, or
   the callee, required.  No error: 4833 and 4113 distinct states (4833 and
   3313 with two ids; 3009 and 2913 before the stale CALL).
+- `ConnectHandshake_narrow.cfg`: the callee with `answer_bw500 = false`.
+  No error, `NarrowOff` included: 6089 distinct states.
   (Every configuration above is of two minor-3 stations; the counts are
-  unchanged by the minors.)
+  unchanged by the minors.  With `ENarrowOff` FALSE, as in all but
+  `_narrow`, the counts are those before it.)
 - `ConnectHandshake_oldE.cfg` (a minor-3 caller, a 1.9.25 callee),
   `ConnectHandshake_old24.cfg` (a minor-3 caller, a 1.9.24 callee) and
   `ConnectHandshake_oldC.cfg` (a 1.9.25 caller, a minor-3 callee): no
@@ -137,6 +149,14 @@ Results:
   fails the caller's frames.  `NoHalfConnect` and `Settles` hold -- the
   session still ends with both idle, on the caller's lost-peer watchdog --
   which is why the model needs `NoDeadAnswer` for this mutant.
+- `Mut_narrowinarq.cfg`: the `answer_bw500` check in arq.c, before the
+  FSM, as the code's encryption-required refusal is.  Violates
+  `NoDeafRedial`: a connected or answering callee keeps the session its
+  caller left, and the caller's redial at 500 Hz is lost in silence until
+  the callee's watchdog or ACCEPTs run out.  Why the check is in
+  `fsm_listening` and `fsm_accepting`.
+- `Mut_narrowanswer.cfg`: the callee answers a 500 Hz CALL anyway.
+  Violates `NarrowOff`.
 - `Mut_renonce.cfg`: a repeated CALL gets a fresh nonce.  Violates `NoDoom`.
 - `Mut_remeasure.cfg`: a repeated CALL gets a re-measured start rung (as
   before spec R25).  Violates `NoDoom`.

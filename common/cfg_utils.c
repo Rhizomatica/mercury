@@ -23,8 +23,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <fcntl.h>
+#include <unistd.h>
 
 #include "cfg_utils.h"
+#include "hermes_log.h"
 #include "../audioio/audioio.h"
 #include "../radio_io/radio_io.h"
 #include "../data_interfaces/tcp_interfaces.h"
@@ -88,6 +91,7 @@ void cfg_set_defaults(mercury_config *cfg)
     cfg->silence_fallback_s          = ARQ_SILENCE_FALLBACK_S_DEFAULT;
     cfg->call_max_s                  = ARQ_CALL_MAX_S_DEFAULT;
     cfg->call_mfsk500                = ARQ_CALL_MFSK500_DEFAULT;
+    cfg->answer_bw500                = ARQ_ANSWER_BW500_DEFAULT;
     cfg->removed_keys                = 0;
     cfg->mfsk_tx_only                = false;
     cfg->max_keydown_s               = 0;
@@ -100,6 +104,10 @@ void cfg_set_defaults(mercury_config *cfg)
     cfg->store_enabled               = true;
     cfg->store_path[0]               = '\0';
     cfg->store_max_messages          = MSG_STORE_DEFAULT_MAX_LINES;
+    cfg->beacon_enabled              = false;
+    cfg->beacon_interval_s           = CFG_BEACON_INTERVAL_DEFAULT_S;
+    cfg->beacon_grid[0]              = '\0';
+    cfg->beacon_frequency_hz         = 0;
     cfg->hl2_frequency_hz            = 0;
     cfg->hl2_rx_gain_db              = 20;
     cfg->hl2_tx_drive                = 128;
@@ -244,13 +252,12 @@ const char *cfg_removed_key_name(int k)
     return cfg_removed_keys[k] + strlen("arq:");
 }
 
-bool cfg_read(mercury_config *cfg, const char *ini_path)
+/* Read |ini| over |cfg|, whose fields already hold the defaults.  The
+ * dictionary is the caller's: cfg_read loads it, the startup dump hands over
+ * the one it loaded itself.  False when a value is refused, the reason on
+ * stderr; |ini_path| only names the file in those messages. */
+static bool cfg_read_dict(mercury_config *cfg, dictionary *ini, const char *ini_path)
 {
-    dictionary *ini = iniparser_load(ini_path);
-    if (!ini) {
-        fprintf(stderr, "cfg_read: cannot parse file: %s\n", ini_path);
-        return false;
-    }
     cfg->removed_keys = 0;
     for (int k = 0; k < CFG_REMOVED_KEYS; k++)
         if (iniparser_find_entry(ini, cfg_removed_keys[k]))
@@ -332,7 +339,6 @@ bool cfg_read(mercury_config *cfg, const char *ini_path)
     if (s && !cfg_ptt_line_parse(s, &cfg->ptt.serial_line)) {
         fprintf(stderr, "Invalid ptt.line '%s' in %s. Use rts, dtr, or both.\n",
                 s, ini_path);
-        iniparser_freedict(ini);
         return false;
     }
 
@@ -341,7 +347,6 @@ bool cfg_read(mercury_config *cfg, const char *ini_path)
                                        &cfg->ptt.serial_invert_dtr)) {
         fprintf(stderr, "Invalid ptt.invert '%s' in %s. Use none, rts, dtr, or both.\n",
                 s, ini_path);
-        iniparser_freedict(ini);
         return false;
     }
 
@@ -350,7 +355,6 @@ bool cfg_read(mercury_config *cfg, const char *ini_path)
     s = iniparser_getstring(ini, CFG_KEY_PTT_METHOD, NULL);
     if (s && !cfg_ptt_config_set_method(&cfg->ptt, s)) {
         fprintf(stderr, "cfg_read: invalid PTT method '%s'\n", s);
-        iniparser_freedict(ini);
         return false;
     }
 
@@ -486,6 +490,9 @@ bool cfg_read(mercury_config *cfg, const char *ini_path)
     cfg->call_mfsk500 = (bool) iniparser_getboolean(ini, CFG_KEY_ARQ_CALL_MFSK500,
                                                     cfg->call_mfsk500 ? 1 : 0);
 
+    cfg->answer_bw500 = (bool) iniparser_getboolean(ini, CFG_KEY_ARQ_ANSWER_BW500,
+                                                    cfg->answer_bw500 ? 1 : 0);
+
     cfg->mfsk_tx_only = (bool) iniparser_getboolean(ini, CFG_KEY_ARQ_MFSK_TX_ONLY,
                                                     cfg->mfsk_tx_only ? 1 : 0);
 
@@ -539,6 +546,21 @@ bool cfg_read(mercury_config *cfg, const char *ini_path)
     i = iniparser_getint(ini, CFG_KEY_STORE_MAX_MESSAGES, cfg->store_max_messages);
     if (i >= 1 && i <= 10000) cfg->store_max_messages = i;
 
+    cfg->beacon_enabled = (bool) iniparser_getboolean(ini, CFG_KEY_BEACON_ENABLE,
+                                                      cfg->beacon_enabled ? 1 : 0);
+    i = iniparser_getint(ini, CFG_KEY_BEACON_INTERVAL_S, cfg->beacon_interval_s);
+    if (i >= CFG_BEACON_INTERVAL_MIN_S && i <= CFG_BEACON_INTERVAL_MAX_S)
+        cfg->beacon_interval_s = i;
+    s = iniparser_getstring(ini, CFG_KEY_BEACON_GRID, NULL);
+    if (s) {
+        if (strlen(s) == 4 || strlen(s) == 6 || s[0] == '\0')
+            snprintf(cfg->beacon_grid, sizeof(cfg->beacon_grid), "%s", s);
+        else
+            fprintf(stderr, "cfg_read: [beacon] grid '%s' ignored (4 or 6 characters)\n", s);
+    }
+    i = iniparser_getint(ini, CFG_KEY_BEACON_FREQUENCY_HZ, (int) cfg->beacon_frequency_hz);
+    if (i >= 0 && i <= 2000000000) cfg->beacon_frequency_hz = (uint32_t) i;
+
     i = iniparser_getint(ini, CFG_KEY_HL2_FREQUENCY_HZ, (int) cfg->hl2_frequency_hz);
     if (i >= 0 && i <= 60000000) cfg->hl2_frequency_hz = (uint32_t) i;
 
@@ -558,7 +580,6 @@ bool cfg_read(mercury_config *cfg, const char *ini_path)
         if (strcmp(s, "off") && strcmp(s, "optional") && strcmp(s, "required")) {
             fprintf(stderr, "cfg_read: invalid [crypto] mode '%s' "
                     "(use off, optional or required)\n", s);
-            iniparser_freedict(ini);
             return false;
         }
         snprintf(cfg->crypto_mode, sizeof(cfg->crypto_mode), "%s", s);
@@ -574,8 +595,19 @@ bool cfg_read(mercury_config *cfg, const char *ini_path)
         snprintf(cfg->crypto_broadcast_key_file,
                  sizeof(cfg->crypto_broadcast_key_file), "%s", s);
 
-    iniparser_freedict(ini);
     return true;
+}
+
+bool cfg_read(mercury_config *cfg, const char *ini_path)
+{
+    dictionary *ini = iniparser_load(ini_path);
+    if (!ini) {
+        fprintf(stderr, "cfg_read: cannot parse file: %s\n", ini_path);
+        return false;
+    }
+    bool ok = cfg_read_dict(cfg, ini, ini_path);
+    iniparser_freedict(ini);
+    return ok;
 }
 
 /* Map an AUDIO_SUBSYSTEM_* constant back to a name string. */
@@ -692,6 +724,7 @@ bool cfg_write(const mercury_config *cfg, const char *ini_path)
     fprintf(f, "silence_fallback_s = %d\n", cfg->silence_fallback_s);
     fprintf(f, "call_max_s = %d\n", cfg->call_max_s);
     fprintf(f, "call_mfsk500 = %s\n", cfg->call_mfsk500 ? "true" : "false");
+    fprintf(f, "answer_bw500 = %s\n", cfg->answer_bw500 ? "true" : "false");
     fprintf(f, "mfsk_tx_only = %s\n", cfg->mfsk_tx_only ? "true" : "false");
     fprintf(f, "max_keydown_s = %d\n", cfg->max_keydown_s);
 
@@ -722,6 +755,12 @@ bool cfg_write(const mercury_config *cfg, const char *ini_path)
     fprintf(f, "path = \"%s\"\n", escaped);
     fprintf(f, "max_messages = %d\n", cfg->store_max_messages);
 
+    fprintf(f, "\n[beacon]\n");
+    fprintf(f, "enable = %s\n", cfg->beacon_enabled ? "true" : "false");
+    fprintf(f, "interval_s = %d\n", cfg->beacon_interval_s);
+    fprintf(f, "grid = %s\n", cfg->beacon_grid);
+    fprintf(f, "frequency_hz = %u\n", (unsigned) cfg->beacon_frequency_hz);
+
     fprintf(f, "\n[hl2]\n");
     fprintf(f, "frequency_hz = %u\n", (unsigned) cfg->hl2_frequency_hz);
     fprintf(f, "rx_gain_db = %d\n", cfg->hl2_rx_gain_db);
@@ -743,4 +782,380 @@ bool cfg_write(const mercury_config *cfg, const char *ini_path)
         return false;
     }
     return true;
+}
+
+bool cfg_write_template(const char *ini_path)
+{
+    if (!ini_path || !ini_path[0] || access(ini_path, F_OK) == 0)
+        return false;
+
+    /* Every key cfg_write knows, at its default: the template lists them all
+     * and can never fall out of step with the code. */
+    char tmp[1100];
+    if (snprintf(tmp, sizeof(tmp), "%s.tmp", ini_path) >= (int)sizeof(tmp))
+        return false;
+    mercury_config def;
+    cfg_set_defaults(&def);
+    if (!cfg_write(&def, tmp)) {
+        remove(tmp);
+        return false;
+    }
+
+    /* O_EXCL, not the access() above, is what keeps "never replaces a file":
+     * two UIs starting at once, or a file made since, and the later one
+     * fails here instead of truncating (and, on error, removing) it. */
+    FILE *in = fopen(tmp, "r");
+    int fd = in ? open(ini_path, O_WRONLY | O_CREAT | O_EXCL, 0644) : -1;
+    FILE *out = fd >= 0 ? fdopen(fd, "w") : NULL;
+    if (!out) {
+        if (fd >= 0) {
+            close(fd);
+            remove(ini_path);
+        }
+        if (in) fclose(in);
+        remove(tmp);
+        return false;
+    }
+    fputs("; Mercury configuration, created by the Mercury UI on its first start.\n"
+          ";\n"
+          "; Every setting below is commented out, at its built-in default: Mercury\n"
+          "; keeps using the defaults of the version you run.  To change one, remove\n"
+          "; the ';' in front of it and edit the value.  Settings changed in the UI\n"
+          "; are saved here too; the UI then writes every setting, with its value.\n"
+          "; mercury.ini.example, in the documentation and at\n"
+          "; https://github.com/Rhizomatica/mercury, explains each one.\n", out);
+    char line[4200];
+    while (fgets(line, sizeof(line), in)) {
+        /* Sections stay as they are; a key = value line gets a ';'. */
+        bool key = line[0] != '[' && line[0] != ';' && line[0] != '#' &&
+                   line[0] != '\n' && line[0] != '\r';
+        if (key) fputs("; ", out);
+        fputs(line, out);
+    }
+    bool failed = ferror(in) != 0 || ferror(out) != 0;
+    fclose(in);
+    remove(tmp);
+    if (fclose(out) != 0 || failed) {
+        fprintf(stderr, "cfg_write_template: write to %s failed\n", ini_path);
+        remove(ini_path);
+        return false;
+    }
+    return true;
+}
+
+/* ---- the startup dump ---------------------------------------------------- */
+
+/* Every key cfg_read looks up, one row: the header's CFG_KEY_* by name, the
+ * mercury_config member it sets, how that value prints, and how the file's
+ * own text is spelled the same way.  The dump tells two configs apart on a
+ * key by comparing what they print, so a key that sets two members
+ * (ptt.invert) or lands on another key's member (the legacy radio_model,
+ * which selects the PTT method) is still one row.  A new CFG_KEY_* gets a
+ * row here too; test_config_known_keys_cover_the_header fails until it does. */
+#define CFG_KEY_TABLE(X) \
+    X(UI_ENABLED,          ui_enabled,              CFG_BOOL,    CFG_AS_BOOL) \
+    X(UI_PORT,             ui_port,                 CFG_INT,     CFG_AS_INT) \
+    X(UI_PROTOCOL,         tls_enabled,             CFG_PROTO,   CFG_AS_NAME) \
+    X(UI_TLS_CERT,         tls_cert,                CFG_STR,     CFG_AS_WRITTEN) \
+    X(UI_TLS_KEY,          tls_key,                 CFG_STR,     CFG_AS_WRITTEN) \
+    X(WATERFALL_ENABLED,   waterfall_enabled,       CFG_BOOL,    CFG_AS_BOOL) \
+    X(RADIO_MODEL,         ptt.method,              CFG_METHOD,  CFG_AS_WRITTEN) \
+    X(RADIO_DEVICE,        ptt.device,              CFG_STR,     CFG_AS_WRITTEN) \
+    X(INPUT_DEVICE,        input_device,            CFG_STR,     CFG_AS_WRITTEN) \
+    X(OUTPUT_DEVICE,       output_device,           CFG_STR,     CFG_AS_WRITTEN) \
+    X(INPUT_DEVICE_NAME,   input_device_name,       CFG_STR,     CFG_AS_WRITTEN) \
+    X(OUTPUT_DEVICE_NAME,  output_device_name,      CFG_STR,     CFG_AS_WRITTEN) \
+    X(CAPTURE_CHANNEL,     capture_channel,         CFG_CHANNEL, CFG_AS_NAME) \
+    X(SOUND_SYSTEM,        sound_system,            CFG_SOUND,   CFG_AS_NAME) \
+    X(ARQ_TCP_BASE_PORT,   arq_tcp_base_port,       CFG_INT,     CFG_AS_INT) \
+    X(BROADCAST_TCP_PORT,  broadcast_tcp_port,      CFG_INT,     CFG_AS_INT) \
+    X(CALLSIGN,            callsign,                CFG_STR,     CFG_AS_WRITTEN) \
+    X(VERBOSE,             verbose,                 CFG_BOOL,    CFG_AS_BOOL) \
+    X(TRACE,               trace,                   CFG_BOOL,    CFG_AS_BOOL) \
+    X(LOG_UTC,             log_utc,                 CFG_BOOL,    CFG_AS_BOOL) \
+    X(LOG_MAX_MB,          log_max_mb,              CFG_INT,     CFG_AS_INT) \
+    X(FREEDV_VERBOSITY,    freedv_verbosity,        CFG_INT,     CFG_AS_INT) \
+    X(HAMLIB_LOG_LEVEL,    ptt.hamlib_log_level,    CFG_INT,     CFG_AS_INT) \
+    X(RADIO_SERIAL_SPEED,  ptt.hamlib_serial_speed, CFG_INT,     CFG_AS_INT) \
+    X(PTT_METHOD,          ptt.method,              CFG_METHOD,  CFG_AS_NAME) \
+    X(PTT_DEVICE,          ptt.device,              CFG_STR,     CFG_AS_WRITTEN) \
+    X(PTT_LINE,            ptt.serial_line,         CFG_LINE,    CFG_AS_NAME) \
+    X(PTT_INVERT,          ptt,                     CFG_INVERT,  CFG_AS_NAME) \
+    X(PTT_CM108_GPIO,      ptt.cm108_gpio,          CFG_INT,     CFG_AS_INT) \
+    X(PTT_GPIO_CHIP,       ptt.gpio_chip,           CFG_STR,     CFG_AS_WRITTEN) \
+    X(PTT_GPIO_LINE,       ptt.gpio_line,           CFG_INT,     CFG_AS_INT) \
+    X(PTT_GPIO_INVERT,     ptt.gpio_invert,         CFG_BOOL,    CFG_AS_BOOL) \
+    X(PTT_HAMLIB_MODEL,    ptt.hamlib_model,        CFG_INT,     CFG_AS_INT) \
+    X(PTT_HAMLIB_SPEED,    ptt.hamlib_serial_speed, CFG_INT,     CFG_AS_INT) \
+    X(PTT_HAMLIB_CONF,     ptt.hamlib_conf,         CFG_STR,     CFG_AS_WRITTEN) \
+    X(PTT_HAMLIB_LOG,      ptt.hamlib_log_level,    CFG_INT,     CFG_AS_INT) \
+    X(DISCONNECT_DRAIN_TIMEOUT_S, disconnect_drain_timeout_s, CFG_INT, CFG_AS_INT) \
+    X(TX_GAIN_DB,          tx_gain_db,              CFG_DBL,     CFG_AS_DBL) \
+    X(TX_DELAY_MS,         tx_delay_ms,             CFG_INT,     CFG_AS_INT) \
+    X(PULSE_KEEPALIVE,     pulse_keepalive,         CFG_BOOL,    CFG_AS_BOOL) \
+    X(RX_NOTCH,            rx_notch,                CFG_BOOL,    CFG_AS_BOOL) \
+    X(RX_EARLY_STOP,       rx_early_stop,           CFG_BOOL,    CFG_AS_BOOL) \
+    X(TNC_KEEPALIVE_S,     tnc_keepalive_s,         CFG_INT,     CFG_AS_INT) \
+    X(TNC_BUFFER_REPORT_MS, tnc_buffer_report_ms,   CFG_INT,     CFG_AS_INT) \
+    X(TNC_ABSORB_IDLE_DISCONNECT_S, tnc_absorb_idle_disconnect_s, CFG_INT, CFG_AS_INT) \
+    X(ARQ_RETRY_STAGGER_MS, retry_stagger_ms,       CFG_INT,     CFG_AS_INT) \
+    X(ARQ_SILENCE_FALLBACK_S, silence_fallback_s,   CFG_INT,     CFG_AS_INT) \
+    X(ARQ_CALL_MAX_S,      call_max_s,              CFG_INT,     CFG_AS_INT) \
+    X(ARQ_CALL_MFSK500,    call_mfsk500,            CFG_BOOL,    CFG_AS_BOOL) \
+    X(ARQ_ANSWER_BW500,    answer_bw500,            CFG_BOOL,    CFG_AS_BOOL) \
+    X(ARQ_MFSK_TX_ONLY,    mfsk_tx_only,            CFG_BOOL,    CFG_AS_BOOL) \
+    X(ARQ_MAX_KEYDOWN_S,   max_keydown_s,           CFG_INT,     CFG_AS_INT) \
+    X(BUSY_DETECT,         busy_detect,             CFG_BOOL,    CFG_AS_BOOL) \
+    X(BUSY_THRESHOLD_DB,   busy_threshold_db,       CFG_INT,     CFG_AS_INT) \
+    X(BUSY_HYSTERESIS_DB,  busy_hysteresis_db,      CFG_INT,     CFG_AS_INT) \
+    X(BUSY_ON_DEBOUNCE_MS, busy_on_debounce_ms,     CFG_INT,     CFG_AS_INT) \
+    X(BUSY_HANG_MS,        busy_hang_ms,            CFG_INT,     CFG_AS_INT) \
+    X(BUSY_RESEED_ON_HOP,  busy_reseed_on_hop,      CFG_BOOL,    CFG_AS_BOOL) \
+    X(STORE_ENABLED,       store_enabled,           CFG_BOOL,    CFG_AS_BOOL) \
+    X(STORE_PATH,          store_path,              CFG_STR,     CFG_AS_WRITTEN) \
+    X(STORE_MAX_MESSAGES,  store_max_messages,      CFG_INT,     CFG_AS_INT) \
+    X(BEACON_ENABLE,       beacon_enabled,          CFG_BOOL,    CFG_AS_BOOL) \
+    X(BEACON_INTERVAL_S,   beacon_interval_s,       CFG_INT,     CFG_AS_INT) \
+    X(BEACON_GRID,         beacon_grid,             CFG_STR,     CFG_AS_WRITTEN) \
+    X(BEACON_FREQUENCY_HZ, beacon_frequency_hz,     CFG_INT,     CFG_AS_INT) \
+    X(HL2_FREQUENCY_HZ,    hl2_frequency_hz,        CFG_INT,     CFG_AS_INT) \
+    X(HL2_RX_GAIN_DB,      hl2_rx_gain_db,          CFG_INT,     CFG_AS_INT) \
+    X(HL2_TX_DRIVE,        hl2_tx_drive,            CFG_INT,     CFG_AS_INT) \
+    X(HL2_PA,              hl2_pa,                  CFG_BOOL,    CFG_AS_BOOL) \
+    X(CRYPTO_MODE,         crypto_mode,             CFG_STR,     CFG_AS_WRITTEN) \
+    X(CRYPTO_KEY_FILE,     crypto_key_file,         CFG_STR,     CFG_AS_WRITTEN) \
+    X(CRYPTO_PEERS_DIR,    crypto_peers_dir,        CFG_STR,     CFG_AS_WRITTEN) \
+    X(CRYPTO_BROADCAST_KEY_FILE, crypto_broadcast_key_file, CFG_STR, CFG_AS_WRITTEN)
+
+/* How a key's value prints in a config (the text kinds), and how the file's
+ * own text reads once cfg_read has converted it (the raw kinds).  A raw kind
+ * is NULL for a key that needs no check: a string keeps what was written. */
+#define CFG_BOOL(buf, cap, c, mem)    ((void)(buf), (void)(cap), ((c)->mem) ? "true" : "false")
+#define CFG_INT(buf, cap, c, mem)     cfg_fmt_long(buf, cap, (long)((c)->mem))
+#define CFG_DBL(buf, cap, c, mem)     cfg_fmt_double(buf, cap, (double)((c)->mem))
+#define CFG_STR(buf, cap, c, mem)     ((void)(buf), (void)(cap), (c)->mem)
+#define CFG_PROTO(buf, cap, c, mem)   ((void)(buf), (void)(cap), ((c)->mem) ? "wss" : "ws")
+#define CFG_SOUND(buf, cap, c, mem)   ((void)(buf), (void)(cap), cfg_sound_system_name((c)->mem))
+#define CFG_CHANNEL(buf, cap, c, mem) ((void)(buf), (void)(cap), capture_channel_name((c)->mem))
+#define CFG_METHOD(buf, cap, c, mem)  ((void)(buf), (void)(cap), cfg_ptt_method_name((c)->mem))
+#define CFG_LINE(buf, cap, c, mem)    ((void)(buf), (void)(cap), cfg_ptt_line_name((c)->mem))
+#define CFG_INVERT(buf, cap, c, mem)  ((void)(buf), (void)(cap), \
+                                       cfg_ptt_invert_name((c)->mem.serial_invert_rts, \
+                                                           (c)->mem.serial_invert_dtr))
+
+#define CFG_AS_WRITTEN(v, buf, cap)   NULL
+#define CFG_AS_INT(v, buf, cap)       cfg_reads_as_long(v, buf, cap)
+#define CFG_AS_DBL(v, buf, cap)       cfg_reads_as_double(v, buf, cap)
+#define CFG_AS_BOOL(v, buf, cap)      ((void)(buf), (void)(cap), cfg_reads_as_bool(v))
+#define CFG_AS_NAME(v, buf, cap)      ((void)(buf), (void)(cap), (v))
+
+enum {
+#define CFG_KEY_ID(sym, mem, kind, raw) CFG_KEY_ID_##sym,
+    CFG_KEY_TABLE(CFG_KEY_ID)
+    CFG_KEY_COUNT
+};
+
+static const char *const cfg_key_name[CFG_KEY_COUNT] = {
+#define CFG_KEY_NAME(sym, mem, kind, raw) CFG_KEY_##sym,
+    CFG_KEY_TABLE(CFG_KEY_NAME)
+};
+
+static const char *cfg_fmt_long(char *buf, size_t cap, long v)
+{
+    snprintf(buf, cap, "%ld", v);
+    return buf;
+}
+
+static const char *cfg_fmt_double(char *buf, size_t cap, double v)
+{
+    snprintf(buf, cap, "%g", v);
+    return buf;
+}
+
+/* The file's text for a number, converted the way cfg_read converts it, so it
+ * can be compared with what was stored.  "?" when the parser does not read it
+ * as written at all: that never equals a stored value. */
+static const char *cfg_reads_as_long(const char *v, char *buf, size_t cap)
+{
+    char *end = NULL;
+    long n = strtol(v, &end, 0);       /* iniparser_getlongint's conversion */
+    if (end == v || *end != '\0')
+        return "?";
+    return cfg_fmt_long(buf, cap, n);
+}
+
+static const char *cfg_reads_as_double(const char *v, char *buf, size_t cap)
+{
+    char *end = NULL;
+    double d = strtod(v, &end);
+    if (end == v || *end != '\0')
+        return "?";
+    return cfg_fmt_double(buf, cap, d);
+}
+
+/* iniparser_getboolean reads the first character only: y/Y/1/t/T is true,
+ * n/N/0/f/F false, and any other text leaves the default.  So 1, yes and TRUE
+ * are read as written, and "on" is not read at all. */
+static const char *cfg_reads_as_bool(const char *v)
+{
+    switch (v[0]) {
+    case 'y': case 'Y': case '1': case 't': case 'T': return "true";
+    case 'n': case 'N': case '0': case 'f': case 'F': return "false";
+    default: return "?";
+    }
+}
+
+/* What |c| holds for key |id|, printed the way the file writes it. */
+static const char *cfg_key_text(const mercury_config *c, int id, char *buf, size_t cap)
+{
+    switch (id) {
+#define CFG_KEY_TEXT_CASE(sym, mem, kind, raw) \
+    case CFG_KEY_ID_##sym: return kind(buf, cap, c, mem);
+        CFG_KEY_TABLE(CFG_KEY_TEXT_CASE)
+    default:
+        return "";
+    }
+}
+
+/* The file's text for key |id| as cfg_read reads it, or NULL for a key whose
+ * text needs no check. */
+static const char *cfg_key_raw(int id, const char *v, char *buf, size_t cap)
+{
+    switch (id) {
+#define CFG_KEY_RAW_CASE(sym, mem, kind, raw) \
+    case CFG_KEY_ID_##sym: return raw(v, buf, cap);
+        CFG_KEY_TABLE(CFG_KEY_RAW_CASE)
+    default:
+        return NULL;
+    }
+}
+
+static int cfg_key_lookup(const char *full)
+{
+    for (int id = 0; id < CFG_KEY_COUNT; id++)
+        if (!strcmp(cfg_key_name[id], full))
+            return id;
+    return -1;
+}
+
+/* At most |max| characters of |s|: the dump's note follows the value, and
+ * HERMES_LOG_MESSAGE_MAX would cut the note off a long one. */
+static const char *cfg_clip(char *buf, size_t cap, const char *s, size_t max)
+{
+    if (strlen(s) <= max)
+        snprintf(buf, cap, "%s", s);
+    else
+        snprintf(buf, cap, "%.*s...", (int)max, s);
+    return buf;
+}
+
+/* The startup dump: one line a key the file sets, and how that differs from
+ * what the daemon runs with.  A tester's log is often all we get, and "why is
+ * it on 18300" or "did my [crypto] section take" answers itself when the log
+ * says what the file said, what cfg_read took of it, and what is in use.
+ *   - a key whose value is the built-in default logs at DEBUG: a UI-saved
+ *     file writes every key, and the handful that differ is what is read;
+ *   - a key a command-line flag replaced after the file was read, and one
+ *     cfg_read did not take as written (clamped, truncated, not a spelling it
+ *     reads), logs at INFO with what is in use;
+ *   - a key this version no longer reads, and one it never read (a typo, a
+ *     key from another version, one with no [section] header above it), is
+ *     named at WARN rather than left looking live.
+ * The values are the file's parsed text, not its raw text: iniparser
+ * lowercases keys and drops quotes and inline comments. */
+void cfg_log_settings(const char *ini_path, const mercury_config *cfg)
+{
+    if (!ini_path || !ini_path[0])
+        return;
+    dictionary *ini = iniparser_load(ini_path);
+    if (!ini) {
+        HLOGW("config", "settings: cannot re-read %s", ini_path);
+        return;
+    }
+
+    /* Three configs: the defaults; the file alone, which is what
+     * mercury_cli_parse had before its flags; and what the daemon runs with.
+     * A value is at its default, or was overridden, when it prints
+     * differently in two of them. */
+    mercury_config def, file_cfg;
+    cfg_set_defaults(&def);
+    file_cfg = def;
+    bool parsed = cfg_read_dict(&file_cfg, ini, ini_path);
+    if (!parsed)
+        HLOGW("config", "%s does not read as it did at startup: the lines "
+                       "below are its text, unchecked", ini_path);
+    const mercury_config *eff = cfg ? cfg : &file_cfg;
+
+    int n = 0, not_default = 0, unknown = 0;
+    for (unsigned e = 0; e < ini->n; e++) {
+        const char *full = ini->key[e];
+        const char *v = ini->val[e];
+        if (!full || !v)          /* a [section] header, not a setting */
+            continue;
+
+        char key[124], val[204];
+        cfg_clip(key, sizeof key, full, 120);
+        cfg_clip(val, sizeof val, v, 200);
+
+        bool removed = false;
+        for (int r = 0; r < CFG_REMOVED_KEYS; r++)
+            if (!strcmp(cfg_removed_keys[r], full)) { removed = true; break; }
+        if (removed) {
+            HLOGW("config", "%s = %s (removed: ignored)", key, val);
+            continue;
+        }
+
+        int id = cfg_key_lookup(full);
+        if (id < 0) {
+            unknown++;
+            /* iniparser keeps a key written above the first [section] as
+             * ":key": nothing reads it, and a missing header is the mistake
+             * this line is for. */
+            if (full[0] == ':')
+                HLOGW("config", "%s = %s (unknown: no [section] header: not read)",
+                      key + 1, val);
+            else
+                HLOGW("config", "%s = %s (unknown: not read)", key, val);
+            continue;
+        }
+        n++;
+
+        char fb[64], eb[64], db[64], rb[64], shown[104], note[128];
+        const char *file_text = cfg_key_text(&file_cfg, id, fb, sizeof fb);
+        const char *eff_text = cfg_key_text(eff, id, eb, sizeof eb);
+        const char *def_text = cfg_key_text(&def, id, db, sizeof db);
+        const char *raw_text = cfg_key_raw(id, v, rb, sizeof rb);
+
+        bool at_default = parsed && !strcmp(file_text, def_text);
+        bool overridden = parsed && strcmp(file_text, eff_text) != 0;
+        bool reads_otherwise = parsed && raw_text && strcmp(raw_text, file_text) != 0;
+        if (!at_default)
+            not_default++;
+
+        note[0] = '\0';
+        if (overridden)
+            snprintf(note, sizeof note, " (overridden: %s)",
+                     eff_text[0] ? cfg_clip(shown, sizeof shown, eff_text, 100)
+                                 : "\"\"");
+        else if (reads_otherwise)
+            snprintf(note, sizeof note, " (reads as: %s)",
+                     file_text[0] ? cfg_clip(shown, sizeof shown, file_text, 100)
+                                  : "\"\"");
+
+        if (at_default && !overridden && !reads_otherwise)
+            HLOGD("config", "%s = %s%s", key, val, note);
+        else
+            HLOGI("config", "%s = %s%s", key, val, note);
+    }
+    iniparser_freedict(ini);
+
+    char path[304];
+    cfg_clip(path, sizeof path, ini_path, 300);
+    if (unknown)
+        HLOGI("config", "%s: %d setting%s, %d not at default, %d unknown key%s "
+                       "not read", path, n, n == 1 ? "" : "s", not_default,
+              unknown, unknown == 1 ? "" : "s");
+    else
+        HLOGI("config", "%s: %d setting%s, %d not at default", path, n,
+              n == 1 ? "" : "s", not_default);
 }

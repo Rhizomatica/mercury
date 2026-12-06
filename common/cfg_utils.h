@@ -85,6 +85,7 @@
 #define CFG_KEY_ARQ_SILENCE_FALLBACK_S        "arq:silence_fallback_s"
 #define CFG_KEY_ARQ_CALL_MAX_S                "arq:call_max_s"
 #define CFG_KEY_ARQ_CALL_MFSK500              "arq:call_mfsk500"
+#define CFG_KEY_ARQ_ANSWER_BW500              "arq:answer_bw500"
 #define CFG_KEY_ARQ_MFSK_TX_ONLY              "arq:mfsk_tx_only"
 #define CFG_KEY_ARQ_MAX_KEYDOWN_S             "arq:max_keydown_s"
 #define CFG_KEY_BUSY_DETECT                   "channel:busy_detect"
@@ -96,6 +97,13 @@
 #define CFG_KEY_STORE_ENABLED                 "store:enabled"
 #define CFG_KEY_STORE_PATH                    "store:path"
 #define CFG_KEY_STORE_MAX_MESSAGES            "store:max_messages"
+#define CFG_KEY_BEACON_ENABLE                 "beacon:enable"
+#define CFG_KEY_BEACON_INTERVAL_S             "beacon:interval_s"
+#define CFG_KEY_BEACON_GRID                   "beacon:grid"
+#define CFG_KEY_BEACON_FREQUENCY_HZ           "beacon:frequency_hz"
+#define CFG_BEACON_INTERVAL_DEFAULT_S         900   /* = GW_BEACON_INTERVAL_*_S */
+#define CFG_BEACON_INTERVAL_MIN_S             120
+#define CFG_BEACON_INTERVAL_MAX_S             3600
 #define CFG_KEY_HL2_FREQUENCY_HZ    "hl2:frequency_hz"
 #define CFG_KEY_HL2_RX_GAIN_DB      "hl2:rx_gain_db"
 #define CFG_KEY_HL2_TX_DRIVE        "hl2:tx_drive"
@@ -166,6 +174,9 @@ typedef struct {
                                          * on the 500 Hz MFSK (27 s frames).
                                          * Default true; false suits calling
                                          * scanning gateways.                */
+    bool     answer_bw500;              /* ARQ: answer CALLs that advertise
+                                         * 500 Hz.  Default true; false for
+                                         * stations in the US ACDS segments. */
     bool     mfsk_tx_only;              /* ARQ: transmit MFSK only (FSK-only
                                          * radios).  Default false.          */
     int      max_keydown_s;             /* ARQ: longest carousel round asked
@@ -226,6 +237,13 @@ typedef struct {
                                      * (platform data dir).                    */
     int      store_max_messages;    /* In-memory history ring capacity.
                                      * Default 500, clamped 1..10000.          */
+    /* [beacon]: the gateway beacon (modem/gw_beacon.h, discussion #553). */
+    bool     beacon_enabled;        /* Default false (opt-in).                */
+    int      beacon_interval_s;     /* Default 900, 120..3600.                */
+    char     beacon_grid[8];        /* Maidenhead, 4 or 6 characters; "" =
+                                     * none.                                  */
+    uint32_t beacon_frequency_hz;   /* Dial frequency to announce; 0 = read
+                                     * the radio's (CAT), or unknown.         */
     /* -x hl2 (a Hermes-Lite 2 on the network; the radio's address is the
      * input device). */
     uint32_t hl2_frequency_hz;      /* dial frequency, USB. 0 = unset: the
@@ -243,6 +261,15 @@ typedef struct {
  * Returns true on success, false if the file cannot be parsed. */
 bool cfg_read(mercury_config *cfg, const char *ini_path);
 
+/* Log, one line a key, what the file at |ini_path| sets, and how that differs
+ * from what the daemon runs with (|cfg|: the defaults, the file, then the
+ * command line).  A key at its built-in default logs at DEBUG, the others at
+ * INFO; a key a flag replaced, and one cfg_read did not take as written, says
+ * what is in use; a key this version no longer reads, and one it never read (a
+ * typo, or one with no [section] header), is named at WARN.  Call it once the
+ * logger is up (mercury_engine_init does). */
+void cfg_log_settings(const char *ini_path, const mercury_config *cfg);
+
 /* The name of the k-th [arq] key this version no longer reads (bit k of
  * mercury_config.removed_keys), or NULL past the last one. */
 const char *cfg_removed_key_name(int k);
@@ -251,6 +278,13 @@ const char *cfg_removed_key_name(int k);
  * Returns true on success, false if the file cannot be opened or a write or
  * the final flush fails (a full disk).  On false the file may be truncated. */
 bool cfg_write(const mercury_config *cfg, const char *ini_path);
+
+/* Create |ini_path| as a template: every setting cfg_write knows, at its
+ * built-in default, commented out, under a header saying how to use it.  A
+ * file of only comments reads as the defaults, so the defaults keep following
+ * the version run.  Never replaces a file: false when one is already there,
+ * or on any error (a partial file is removed). */
+bool cfg_write_template(const char *ini_path);
 
 /* Populate |cfg| with compile/runtime defaults. Call before cfg_read(). */
 void cfg_set_defaults(mercury_config *cfg);
