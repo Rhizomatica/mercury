@@ -222,10 +222,11 @@ rx_notch = false
 rx_early_stop = false
 
 ; Decode LDPC with the flat-array decoder and its SIMD kernels (SSE2, AVX2,
-; AVX-512 on x86; NEON on ARM; a plain C loop elsewhere).  The same decoded
-; bits, iteration counts and parity counts as the stock decoder on every
-; code, checked bit for bit by the unit tests; only the CPU a decode costs
-; changes (2 to 10 times less, the more the longer the code).  Off: the
+; AVX-512 on x86; NEON on 64-bit ARM; a plain C loop elsewhere).  The same
+; decoded bits, iteration counts and parity counts as the stock decoder on
+; every code, checked bit for bit by the unit tests; only the CPU a decode
+; costs changes: 2 to 10 times less with a SIMD kernel (the more the longer
+; the code), 1.2 to 1.7 times less with the plain C loop alone.  Off: the
 ; stock decoder, as always.  docs/LDPC-FAST-FINDINGS.md.
 ; MERCURY_RX_LDPC_FAST in the environment overrides it (1 = on).
 rx_ldpc_fast = false
