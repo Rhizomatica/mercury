@@ -53,6 +53,7 @@
 #include "fsk.h"
 #include "gp_interleaver.h"
 #include "interldpc.h"
+#include "ldpc_flat.h"
 #include "mpdecode_core.h"
 #include "ofdm_internal.h"
 #include "varicode.h"
@@ -210,6 +211,9 @@ struct freedv *freedv_open_advanced(int mode, struct freedv_advanced *adv) {
 
 void freedv_close(struct freedv *freedv) {
   assert(freedv != NULL);
+
+  /* the flat LDPC decoder, if freedv_set_ldpc_fast() built one */
+  if (freedv->ldpc != NULL) ldpc_flat_attach(freedv->ldpc, 0);
 
   FREE(freedv->tx_payload_bits);
   FREE(freedv->rx_payload_bits);
@@ -1769,6 +1773,21 @@ void freedv_set_ldpc_early_stop(struct freedv *f, int on) {
 
 int freedv_get_ldpc_early_stop(struct freedv *f) {
   return (f != NULL && f->ldpc != NULL) ? f->ldpc->early_stop : 0;
+}
+
+/* The flat-array LDPC decoder with its SIMD kernels
+ * (docs/LDPC-FAST-FINDINGS.md): the same results bit for bit, less CPU.  The
+ * decoder is built here, not in a decode, and freed with the instance. */
+void freedv_set_ldpc_fast(struct freedv *f, int on) {
+  if (f != NULL && f->ldpc != NULL) ldpc_flat_attach(f->ldpc, on);
+}
+
+int freedv_get_ldpc_fast(struct freedv *f) {
+  return (f != NULL && f->ldpc != NULL && f->ldpc->flat != NULL) ? 1 : 0;
+}
+
+long freedv_get_ldpc_fast_decodes(struct freedv *f) {
+  return (f != NULL && f->ldpc != NULL) ? ldpc_flat_decodes(f->ldpc->flat) : 0;
 }
 
 void freedv_set_acq_fft_enable(struct freedv *f, bool val) {

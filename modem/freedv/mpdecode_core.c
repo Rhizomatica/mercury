@@ -18,8 +18,10 @@
 #ifndef USE_ORIGINAL_PHI0
 #include "phi0.h"
 #endif
+#include "ldpc_flat.h" /* ldpc_flat_attach() is used either way */
 
 #include "debug_alloc.h"
+#include "mpdecode_internal.h" /* the node structures, init_c_v_nodes(), STALL_* */
 
 #ifdef __EMBEDDED__
 #include "machdep.h"
@@ -42,39 +44,6 @@ static COMP S_matrix_qam16[] = {
     {-4.4721e-01, 8.9443e-01},  {-1.1102e-16, 1.3416e+00},
     {-4.4721e-01, -2.7756e-17}, {-8.9443e-01, -4.4721e-01},
     {-8.9443e-01, 4.4721e-01},  {-1.3416e+00, -1.1102e-16}};
-
-// c_nodes will be an array of NumberParityBits of struct c_node
-// Each c_node contains an array of <degree> c_sub_node elements
-// This structure reduces the indexing calclations in SumProduct()
-
-struct c_sub_node {  // Order is important here to keep total size small.
-  uint16_t index;    // Values from H_rows (except last 2 entries)
-  uint16_t socket;   // The socket number at the v_node
-  float message;     // modified during operation!
-};
-
-struct c_node {
-  int degree;  // A count of elements in the following arrays
-  struct c_sub_node *subs;
-};
-
-// v_nodes will be an array of CodeLength of struct v_node
-
-struct v_sub_node {
-  uint16_t index;   //    the index of a c_node it is connected to
-                    //    Filled with values from H_cols (except last 2 entries)
-  uint16_t socket;  //    socket number at the c_node
-  float message;    //    Loaded with input data
-                    //    modified during operation!
-  uint8_t sign;     //    1 if input is negative
-                    //    modified during operation!
-};
-
-struct v_node {
-  int degree;  // A count of ???
-  float initial_value;
-  struct v_sub_node *subs;
-};
 
 void encode(struct LDPC *ldpc, unsigned char ibits[], unsigned char pbits[]) {
   unsigned int p, i, tmp, par, prev = 0;
@@ -384,10 +353,8 @@ void init_c_v_nodes(struct c_node *c_nodes, int shift, int NumberParityBits,
  * 0.80, 13.7 s off.
  *
  * The values are constants on purpose: they are part of the rule that was
- * measured, and the decoder runs on several receive threads. */
-#define STALL_MIN_ITERS 15
-#define STALL_ITERS 10
-#define STALL_FRAC 0.70f
+ * measured, and the decoder runs on several receive threads.  They are
+ * defined in mpdecode_internal.h, which the flat decoder shares. */
 /* Only DATAC1's code.  At the cliffs of DATAC17 and QAM16C2 (H_16200_9720,
  * also used by DATAC17W and QAM16C2W) a decode that converges can sit near
  * 60 % of the checks for 40 iterations and converge after iteration 90:
@@ -554,6 +521,17 @@ static int SumProductStall(int *parityCheckCount, char DecodedBits[],
   return (result);
 }
 
+int ldpc_flat_attach(struct LDPC *ldpc, int on) {
+  if (ldpc == NULL) return 0;
+  if (!on) {
+    ldpc_flat_free(ldpc->flat);
+    ldpc->flat = NULL;
+    return 0;
+  }
+  if (ldpc->flat == NULL) ldpc->flat = ldpc_flat_new(ldpc);
+  return ldpc->flat != NULL;
+}
+
 /* Convenience function to call LDPC decoder from C programs */
 
 int run_ldpc_decoder(struct LDPC *ldpc, uint8_t out_char[], float input[],
@@ -565,6 +543,11 @@ int run_ldpc_decoder(struct LDPC *ldpc, uint8_t out_char[], float input[],
   int i;
   struct c_node *c_nodes;
   struct v_node *v_nodes;
+
+  /* the flat-array decoder, when this instance has one: the same results */
+  if (ldpc->flat != NULL)
+    return ldpc_flat_decode(ldpc->flat, ldpc, out_char, input,
+                            parityCheckCount, NULL);
 
   /* default values */
 
