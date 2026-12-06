@@ -62,6 +62,27 @@ static int ldpc_fast_setting(void)
     return e[0] == '1';
 }
 
+int modem_freedv_ldpc_fast_requested(void)
+{
+    return ldpc_fast_setting();
+}
+
+int modem_freedv_ldpc_fast_state(void *ctx, const char **kernel)
+{
+    struct freedv *f = FDV(ctx);
+
+    if (kernel)
+        *kernel = NULL;
+    if (f == NULL || !freedv_get_ldpc_present(f) ||
+        freedv_get_mode(f) == FREEDV_MODE_FSK_LDPC)
+        return -1;
+    if (!freedv_get_ldpc_fast(f))
+        return 0;
+    if (kernel)
+        *kernel = freedv_get_ldpc_fast_kernel(f);
+    return 1;
+}
+
 static void *fdv_open(int mode)
 {
     /* FSK_LDPC needs an advanced open (was open_freedv_mode_locked in modem.c).
