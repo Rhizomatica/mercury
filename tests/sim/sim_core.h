@@ -55,6 +55,10 @@ void            sim_set_per(sim_t *s, double per);
 void            sim_set_rx_snr(sim_t *s, float snr_db);
 /* Coherent fade: cliff-model channel SNR + delivered-frame SNR together. */
 void            sim_set_snr(sim_t *s, double snr_db);
+/* A carrier the endpoint's decoder senses from from_ms and that never ends:
+ * the "busy channel" arm of the ABORT give-up test (a third station keying,
+ * or the busy detector's verdict, from the callee's point of view). */
+void            sim_force_carrier(sim_t *s, int idx, uint64_t from_ms);
 /* ...with its own SNR each way: dir 0 is A sending, dir 1 B. */
 void            sim_set_snr_asym(sim_t *s, double snr_dir0_db, double snr_dir1_db);
 
