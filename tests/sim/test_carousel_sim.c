@@ -668,6 +668,66 @@ void test_car_callee_hangup_then_silence_ends_early(void)
     sim_destroy(s);
 }
 
+/* The callee hangs up with its last word still to send, and then stops
+ * hearing the caller: on air (K7EK -> VE4KLM, 5 Dec 2026, 15:11Z) K7EK got
+ * the word, but VE4KLM decoded neither its ACK nor its DISCONNECT, and K7EK
+ * left at 15:13:57.  VE4KLM drained to the budget (149 s), keyed its
+ * DISCONNECT in a slot, and then waited the whole end wait (180 s) for a
+ * caller silent since 10:13:08 local: its host heard DISCONNECTED 5.5 min
+ * after its own DISCONNECT.  A caller silent for ARQ_CAR_PEER_QUIET_MS is
+ * gone, in the teardown as in the drain: the callee ends there. */
+/* arq_fsm.c's ARQ_CAR_PEER_QUIET_MS: a peer silent this long is gone */
+#define PEER_QUIET_MS 120000
+void test_car_callee_teardown_ends_on_a_quiet_caller(void)
+{
+    sim_t *s = make_sim(1, 0.0);
+    sim_set_snr(s, 5.0);
+    connect_ab(s);
+    for (int i = 0; i < 1200 && !(state(sim_a(s)) == ARQ_CONN_CONNECTED &&
+                                  state(sim_b(s)) == ARQ_CONN_CONNECTED); i++)
+        sim_run_until_idle(s, 100);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_CONNECTED, state(sim_b(s)));
+    /* more than the drain can deliver: it runs to its deadline */
+    static uint8_t word[60000];
+    fill(word, sizeof(word), 7);
+    queue(s, sim_b(s), word, sizeof(word));
+    arq_event_t disc = { .id = ARQ_EV_APP_DISCONNECT };
+    sim_inject(s, sim_b(s), &disc);
+
+    /* As on air, the callee hears the caller until 53 s before its drain
+     * gives up: not quiet then, so its teardown waits for slots. */
+    arq_session_t *b = sim_endpoint_session(sim_b(s));
+    TEST_ASSERT_EQUAL_INT(ARQ_TD_DRAINING, b->teardown);
+    uint64_t kill_at = b->teardown_deadline_ms - 53000;
+    for (int i = 0; i < 6000 && sim_clock_now() < kill_at; i++)
+        sim_run_until_idle(s, 100);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARQ_TD_DRAINING, b->teardown, "the callee still drains");
+    sim_set_snr_asym(s, -40.0, 5.0);              /* the callee stops hearing the caller */
+
+    bool tore_down = false;
+    uint64_t left_at = 0, last_rx = 0, td_at = 0;
+    for (int i = 0; i < 9000 && !left_at; i++) {
+        sim_run_until_idle(s, 100);
+        last_rx = b->car_last_rx_ms;
+        if (state(sim_b(s)) == ARQ_CONN_DISCONNECTING && !tore_down) {
+            tore_down = true;
+            td_at = sim_clock_now();
+        }
+        if (tore_down && state(sim_b(s)) != ARQ_CONN_DISCONNECTING) left_at = sim_clock_now();
+    }
+    TEST_ASSERT_TRUE_MESSAGE(tore_down, "the callee tore down");
+    TEST_ASSERT_NOT_EQUAL_UINT64(0, left_at);
+    char msg[160];
+    snprintf(msg, sizeof(msg), "the teardown began %llu ms and the callee left %llu ms after it last heard the caller",
+             (unsigned long long)(td_at - last_rx), (unsigned long long)(left_at - last_rx));
+    /* the teardown is the non-quiet one, as on air */
+    TEST_ASSERT_TRUE_MESSAGE(td_at - last_rx < PEER_QUIET_MS, msg);
+    /* The quiet rule's 120 s and a keydown of slack; the end wait's 180 s
+     * from the teardown's start is well past it. */
+    TEST_ASSERT_TRUE_MESSAGE(left_at - last_rx <= PEER_QUIET_MS + 20000, msg);
+    sim_destroy(s);
+}
+
 /* The callee's ACCEPTs never reach the caller: it falls back to LISTENING
  * still seeded, to catch the caller's first round in case the caller did
  * connect.  The caller never comes, and the seed must not outlive the wait:
@@ -1607,6 +1667,7 @@ int main(void)
     RUN_TEST(test_car_callee_hangup_is_ended_by_the_caller);
     RUN_TEST(test_car_callee_last_word_then_hangup);
     RUN_TEST(test_car_callee_hangup_then_silence_ends_early);
+    RUN_TEST(test_car_callee_teardown_ends_on_a_quiet_caller);
     RUN_TEST(test_car_disconnect_after_transfer);
     RUN_TEST(test_car_abort_skips_the_drain);
     RUN_TEST(test_car_abort_quiet_peer_one_disconnect);
