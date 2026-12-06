@@ -895,6 +895,7 @@ bool cfg_write_template(const char *ini_path)
     X(PULSE_KEEPALIVE,     pulse_keepalive,         CFG_BOOL,    CFG_AS_BOOL) \
     X(RX_NOTCH,            rx_notch,                CFG_BOOL,    CFG_AS_BOOL) \
     X(RX_EARLY_STOP,       rx_early_stop,           CFG_BOOL,    CFG_AS_BOOL) \
+    X(RX_LDPC_FAST,        rx_ldpc_fast,            CFG_BOOL,    CFG_AS_BOOL) \
     X(TNC_KEEPALIVE_S,     tnc_keepalive_s,         CFG_INT,     CFG_AS_INT) \
     X(TNC_BUFFER_REPORT_MS, tnc_buffer_report_ms,   CFG_INT,     CFG_AS_INT) \
     X(TNC_ABSORB_IDLE_DISCONNECT_S, tnc_absorb_idle_disconnect_s, CFG_INT, CFG_AS_INT) \
