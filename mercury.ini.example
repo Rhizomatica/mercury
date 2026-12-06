@@ -449,6 +449,36 @@ tx_drive = 128
 ; The 5 W PA (default true); false = the ~10 mW low-power output.
 pa = true
 
+[diversity]
+; Receive diversity: a second receiver with its own antenna -- an SDR such as
+; an RTL-SDR under GQRX, or another radio -- tuned to the same frequency, whose
+; audio Mercury decodes alongside the main radio's.  Whichever decodes a frame
+; first delivers it, so a frame lost in a fade at one antenna can still arrive
+; through the other (docs/RX-DIVERSITY.md).  Off by default.
+;
+; The audio comes as raw signed 16-bit little-endian PCM over UDP, which is
+; what GQRX's "UDP" audio output sends (48000 Hz mono, port 7355).  Linux and
+; macOS only for now.
+;
+; Mind your own transmitter: the extra receiver hears it at full strength.
+; Mercury ignores that audio, but an SDR's front end may need protecting.
+enabled = false
+; UDP port to listen on, and the address to bind (empty = every interface).
+; Empty, anyone who can reach the port can feed audio, and so frames, into
+; your ARQ sessions: set it to the address the SDR sends to, or firewall the
+; port.  With GQRX on this same computer, 127.0.0.1 is enough.
+udp_port = 7355
+udp_bind = ""
+; The stream's sample rate in Hz, and 1 = mono or 2 = stereo (left used).
+sample_rate = 48000
+channels = 1
+; How far the extra receiver lags the main radio, in ms (SDR buffering and the
+; network), assumed by the duplicate filter until Mercury measures it on a
+; frame both decode.  An answer is never timed from it: until the delay is
+; measured, frames only the extra receiver decodes give their data but are
+; not answered.
+delay_ms = 300
+
 [crypto]
 ; Encryption of ARQ sessions (Noise_KK_25519_ChaChaPoly_SHA256).
 ;

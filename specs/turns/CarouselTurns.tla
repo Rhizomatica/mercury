@@ -65,6 +65,15 @@
 (* (K7EK answered VE4KLM's polls, 2026-11-28, #695).  NoOverlapAnswer is   *)
 (* NoOverlap but for a quiet DISCONNECT over a continuation slot; that    *)
 (* overlap the rule accepts (CarouselTurns_quietcont.cfg shows it).       *)
+(*                                                                         *)
+(* With EE or EL above 0, S also decodes through a receive-diversity     *)
+(* extra receiver (docs/RX-DIVERSITY.md): its frames reach S late by the *)
+(* receiver's delay, and S takes the keydown to have ended at the frame's *)
+(* end corrected by an estimate of that delay, off by err in -EE .. EL.   *)
+(* S answers only when the age it computes is within D, and keys slot 0  *)
+(* at the later of anchor + Tg and the moment it learns (carousel.c       *)
+(* s_anchor arms its timer in the past: it fires at once).  With EE and  *)
+(* EL 0 that is the main radio's own decode, the frame's true end.       *)
 (***************************************************************************)
 EXTENDS Integers, FiniteSets
 
@@ -86,6 +95,8 @@ CONSTANTS Tg,    \* turnaround: S's slot opens this long after the end it anchor
           LINGER, \* S may leave the session and linger (above)
           LD,    \* ...its DISCONNECT's length
           QUIET, \* M also keys a quiet peer's DISCONNECT (above)
+          EE,    \* an extra receiver's anchor up to this much early (delay over-estimated)
+          EL,    \* ...or this much late (under-estimated); both 0: no extra receiver
           CSMISS, \* M's carrier sense may miss a whole keydown of S's (m_watch):
                  \*   "none"  ideal
                  \*   "after" in the response slot of a keydown M logged after a
@@ -131,6 +142,7 @@ ASSUME DP \in Nat /\ PMIN \in Nat /\ TgD \in Nat
 ASSUME LINGER \in BOOLEAN /\ LD \in Nat \ {0}
 ASSUME QUIET \in BOOLEAN
 ASSUME CSMISS \in {"none", "after", "any"}
+ASSUME EE \in Nat /\ EL \in Nat
 
 VARIABLES
     t,         \* now
@@ -150,7 +162,8 @@ VARIABLES
     sSlot,     \* ...in this slot: [e: the M keydown it answers, i, dc]
     sKind,     \* ...as "round", "status" (nothing to send) or "pattern"
     anchor,    \* S's slots: [e: which M keydown, eh: its end as S learned it,
-               \*   r, i: next slot, dc, one, sr: S sent a round on it] or NoAnchor
+               \*   s0: when slot 0 keys, r, i: next slot, dc, one, sr: S sent a
+               \*   round on it] or NoAnchor
     pPend,     \* the end of S's pattern M may still detect, or -1
     mDone,     \* slots M heard S's keydown in, end to end: S keys once per
                \* slot, so they are over (S's frames name keydown and slot)
@@ -165,7 +178,8 @@ SetMax(S) == CHOOSE x \in S : \A y \in S : y <= x
 SetMin(S) == CHOOSE x \in S : \A y \in S : x <= y
 
 vars == <<t, mOn, mEnd, mR, mDc, mQ, mOne, mHead, mLog, inflight, sOn, sEnd, sSlot, sKind, anchor, pPend, mDone, lg, hr, mW, mHc>>
-NoAnchor == [e |-> 0, eh |-> 0, r |-> 0, i |-> -1, dc |-> FALSE, one |-> FALSE, sr |-> FALSE, lg |-> FALSE]
+NoAnchor == [e |-> 0, eh |-> 0, s0 |-> 0, r |-> 0, i |-> -1, dc |-> FALSE, one |-> FALSE, sr |-> FALSE, lg |-> FALSE]
+Max2(a, b) == IF a >= b THEN a ELSE b
 
 P(r) == r + A                                   \* slot period
 Gt(dc) == IF dc THEN TgD ELSE Tg                \* turnaround
@@ -276,7 +290,24 @@ SDecode(k) ==
     /\ k \in inflight /\ t >= k.e /\ t <= k.e + D + (IF Mutant = "late" THEN 1 ELSE 0)
     /\ k.last \/ (lg /\ Mutant = "lingerdecode")
     /\ ~(lg /\ k.dc)
-    /\ anchor' = [e |-> k.e, eh |-> t, r |-> k.r, i |-> 0, dc |-> k.dc, one |-> k.one, sr |-> FALSE, lg |-> lg]
+    /\ anchor' = [e |-> k.e, eh |-> t, s0 |-> t + Gt(k.dc), r |-> k.r, i |-> 0, dc |-> k.dc, one |-> k.one,
+                  sr |-> FALSE, lg |-> lg]
+    /\ inflight' = inflight \ {k}
+    /\ UNCHANGED <<mHead, lg, t, mOn, mEnd, mR, mDc, mQ, mOne, mLog, sOn, sEnd, sSlot, sKind, pPend, mDone, hr, mW, mHc>>
+
+\* The same keydown decoded through the extra receiver (EE, EL): S anchors on
+\* k.e + err, err in -EE .. EL.  It learns now, when the age it computes,
+\* now - (k.e + err), is within D; it cannot learn before the keydown ends.
+\* Slot 0 keys at the later of the anchor's opening and now.
+SDecodeX(k) ==
+    /\ EE + EL > 0
+    /\ k \in inflight /\ t >= k.e
+    /\ k.last \/ (lg /\ Mutant = "lingerdecode")
+    /\ ~(lg /\ k.dc)
+    /\ \E err \in -EE .. EL :
+        /\ t >= k.e + err /\ t - (k.e + err) <= D
+        /\ anchor' = [e |-> k.e, eh |-> k.e + err, s0 |-> Max2(k.e + err + Gt(k.dc), t), r |-> k.r, i |-> 0,
+                      dc |-> k.dc, one |-> k.one, sr |-> FALSE, lg |-> lg]
     /\ inflight' = inflight \ {k}
     /\ UNCHANGED <<mHead, lg, t, mOn, mEnd, mR, mDc, mQ, mOne, mLog, sOn, sEnd, sSlot, sKind, pPend, mDone, hr, mW, mHc>>
 
@@ -285,7 +316,8 @@ SLose(k) ==
     /\ inflight' = inflight \ {k}
     /\ UNCHANGED <<mHead, lg, t, mOn, mEnd, mR, mDc, mQ, mOne, mLog, sOn, sEnd, sSlot, sKind, anchor, pPend, mDone, hr, mW, mHc>>
 
-SlotNow == anchor.i >= 0 /\ t = anchor.eh + Gt(anchor.dc) + anchor.i * P(anchor.r)
+SlotNow == anchor.i >= 0 /\
+           t = IF anchor.i = 0 THEN anchor.s0 ELSE anchor.eh + Gt(anchor.dc) + anchor.i * P(anchor.r)
 NextOf(a) == IF a.i + 1 > KofS(a) THEN NoAnchor ELSE [a EXCEPT !.i = @ + 1]
 NextSlot == NextOf(anchor)
 \* What S may key in this slot: anything in a response slot; in a later one,
@@ -381,7 +413,7 @@ PatFalse ==
 Tick ==
     /\ t < H
     /\ ~(mOn /\ t = mEnd) /\ ~(mOn /\ t = mHead) /\ ~(sOn /\ t = sEnd) /\ ~SlotNow
-    /\ \A k \in inflight : t < k.e + D + (IF Mutant = "late" THEN 1 ELSE 0)
+    /\ \A k \in inflight : t < k.e + D + EL + (IF Mutant = "late" THEN 1 ELSE 0)
     /\ ~(Mutant = "blind" /\ ~sOn /\ anchor.i < 0 /\ t = sEnd + Tg + D + A)
     /\ ~(pPend >= 0 /\ t >= pPend + DP)
     /\ t' = t + 1
@@ -401,7 +433,7 @@ Next ==
     \/ SBlind \/ SReuse
     \/ PatHear \/ PatMiss \/ PatFalse
     \/ \E k \in mLog : MWatch(k)
-    \/ \E k \in inflight : SDecode(k) \/ SLose(k)
+    \/ \E k \in inflight : SDecode(k) \/ SDecodeX(k) \/ SLose(k)
 
 Spec == Init /\ [][Next]_vars
 
