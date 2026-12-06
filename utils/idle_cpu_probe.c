@@ -55,6 +55,15 @@ static double now_wall_s(void) {
   return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
 }
 
+
+/* The receiver's LDPC decoder, as in Mercury: MERCURY_RX_LDPC_FAST=1 switches on
+ * the flat decoder (modem_freedv.c reads the same variable), so one binary
+ * times both on the same inputs.  A probe, not a receive path. */
+static int ldpc_fast_wanted(void) {
+  const char *e = getenv("MERCURY_RX_LDPC_FAST");
+  return e && !strcmp(e, "1");
+}
+
 int main(int argc, char **argv) {
   const char *modename = (argc > 1) ? argv[1] : "DATAC16";
   double audio_seconds = (argc > 2) ? atof(argv[2]) : 600.0;
@@ -117,12 +126,14 @@ int main(int argc, char **argv) {
   if (step_hz > 0.0)
     printf("coarse grid step %.1f Hz (stock 5), fine window +-%.1f Hz\n",
            step_hz, fine_hz > 0.0 ? fine_hz : 3.0);
+  printf("LDPC decoder %s\n", ldpc_fast_wanted() ? "fast (MERCURY_RX_LDPC_FAST=1)" : "stock");
   printf("  thresh  CPU%%   cpu s   syncs   syncs/h  frames  frames/h\n");
 
   for (int it = 0; it < nthresh; it++) {
     struct freedv *rx = freedv_open(mode);
     if (!rx) return 1;
     freedv_set_frames_per_burst(rx, 1);
+    freedv_set_ldpc_fast(rx, ldpc_fast_wanted());
     freedv_set_timing_mx_thresh(rx, thresh_list[it]);
     if (span > 0.0)
       freedv_set_freq_search_range(rx, (float)-span, (float)span);
