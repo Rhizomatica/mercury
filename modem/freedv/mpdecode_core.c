@@ -17,8 +17,8 @@
 #include <string.h>
 #ifndef USE_ORIGINAL_PHI0
 #include "phi0.h"
-#include "ldpc_flat.h"
 #endif
+#include "ldpc_flat.h" /* ldpc_flat_attach() is used either way */
 
 #include "debug_alloc.h"
 #include "mpdecode_internal.h" /* the node structures, init_c_v_nodes(), STALL_* */
