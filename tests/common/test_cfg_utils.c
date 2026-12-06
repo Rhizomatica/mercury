@@ -388,6 +388,68 @@ void test_config_dump_names_an_old_key_once(void)
     TEST_ASSERT_NULL(strstr(buf, "set at startup"));
 }
 
+/* Each of the four old [main] keys shares its row's member with a [ptt] key
+ * (cfg_key_aliases): a value startup set is named once for each, whichever
+ * side of the file the pair is on.  A pair dropped from the table names its
+ * member twice, main: and ptt: -- this is what fails then. */
+void test_config_dump_names_each_old_key_once(void)
+{
+    static const char *INI = "test_cfg_alias_all.ini";
+    unlink(INI);
+    FILE *f = fopen(INI, "w");
+    TEST_ASSERT_NOT_NULL(f);
+    fputs("[main]\ncallsign = PU2ABC\n", f);
+    fclose(f);
+
+    mercury_config eff;
+    cfg_from_file(&eff, INI);
+    eff.ptt.method = PTT_METHOD_HAMLIB;                        /* -P hamlib */
+    snprintf(eff.ptt.device, sizeof eff.ptt.device, "COM9");   /* -A COM9 */
+    eff.ptt.hamlib_log_level = 3;                              /* -H 3 */
+    eff.ptt.hamlib_serial_speed = 38400;
+
+    static char buf[16384];
+    dump_to_buf_as(INI, &eff, HERMES_LOG_LEVEL_INFO, buf, sizeof buf);
+    unlink(INI);
+
+    /* Neither key in the file: named by the [ptt] key, once. */
+    TEST_ASSERT_NOT_NULL(strstr(buf,
+        "ptt:method = hamlib (not in the file: set at startup, else none)"));
+    TEST_ASSERT_NOT_NULL(strstr(buf,
+        "ptt:device = COM9 (not in the file: set at startup, else \"\")"));
+    TEST_ASSERT_NOT_NULL(strstr(buf,
+        "ptt:hamlib_log_level = 3 (not in the file: set at startup, else 0)"));
+    TEST_ASSERT_NOT_NULL(strstr(buf,
+        "ptt:hamlib_serial_speed = 38400 (not in the file: set at startup, else 0)"));
+    TEST_ASSERT_NULL(strstr(buf, "main:radio_model"));
+    TEST_ASSERT_NULL(strstr(buf, "main:radio_device"));
+    TEST_ASSERT_NULL(strstr(buf, "main:hamlib_log_level"));
+    TEST_ASSERT_NULL(strstr(buf, "main:radio_serial_speed"));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "1 setting, 1 not at default, 4 set at startup"));
+
+    /* The old keys in the file, none of the [ptt] ones: named by their own
+     * lines. */
+    f = fopen(INI, "w");
+    TEST_ASSERT_NOT_NULL(f);
+    fputs("[main]\nradio_model = 1049\nradio_device = COM3\n"
+          "radio_serial_speed = 38400\nhamlib_log_level = 2\n", f);
+    fclose(f);
+    cfg_from_file(&eff, INI);
+    eff.ptt.method = PTT_METHOD_SERIAL;
+    snprintf(eff.ptt.device, sizeof eff.ptt.device, "COM9");
+    eff.ptt.hamlib_log_level = 3;
+    eff.ptt.hamlib_serial_speed = 9600;
+    dump_to_buf_as(INI, &eff, HERMES_LOG_LEVEL_INFO, buf, sizeof buf);
+    unlink(INI);
+
+    TEST_ASSERT_NOT_NULL(strstr(buf, "main:radio_model = 1049 (overridden: serial)"));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "main:radio_device = COM3 (overridden: COM9)"));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "main:radio_serial_speed = 38400 (overridden: 9600)"));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "main:hamlib_log_level = 2 (overridden: 3)"));
+    TEST_ASSERT_NULL(strstr(buf, "ptt:"));
+    TEST_ASSERT_NULL(strstr(buf, "set at startup"));
+}
+
 /* No file at all: the built-in defaults alone log nothing (the CLI has said
  * so already), and a flag over them is named. */
 void test_config_dump_without_a_file_names_only_what_startup_set(void)
@@ -1156,6 +1218,7 @@ int main(void)
     RUN_TEST(test_config_dump_names_what_overrode_the_file);
     RUN_TEST(test_config_dump_names_what_startup_set_beyond_the_file);
     RUN_TEST(test_config_dump_names_an_old_key_once);
+    RUN_TEST(test_config_dump_names_each_old_key_once);
     RUN_TEST(test_config_dump_without_a_file_names_only_what_startup_set);
     RUN_TEST(test_ui_port_out_of_range_keeps_the_value_before);
     RUN_TEST(test_config_dump_names_a_key_with_no_section);

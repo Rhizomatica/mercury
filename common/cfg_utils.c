@@ -1056,23 +1056,11 @@ static const char *cfg_clip(char *buf, size_t cap, const char *s, size_t max)
     return buf;
 }
 
-/* The startup dump: one line a key the file sets, and how that differs from
- * what the daemon runs with.  A tester's log is often all we get, and "why is
- * it on 18300" or "did my [crypto] section take" answers itself when the log
- * says what the file said, what cfg_read took of it, and what is in use.
- *   - a key whose value is the built-in default logs at DEBUG: a UI-saved
- *     file writes every key, and the handful that differ is what is read;
- *   - a key a command-line flag replaced after the file was read, and one
- *     cfg_read did not take as written (clamped, truncated, not a spelling it
- *     reads), logs at INFO with what is in use;
- *   - a key this version no longer reads, and one it never read (a typo, a
- *     key from another version, one with no [section] header above it), is
- *     named at WARN rather than left looking live.
- * The values are the file's parsed text, not its raw text: iniparser
- * lowercases keys and drops quotes and inline comments. */
 /* Keys an older mercury.ini used for what a [ptt] key now sets: each shares
  * its row's member with that key, so a value set at startup is named once,
- * by the [ptt] key, unless the file wrote the old one (its line says it). */
+ * by the [ptt] key, unless the file wrote the old one (its line says it).
+ * A row that lands on another row's member gets a pair here too:
+ * test_config_dump_names_each_old_key_once checks each of the four. */
 static const struct { int legacy, current; } cfg_key_aliases[] = {
     { CFG_KEY_ID_RADIO_MODEL,        CFG_KEY_ID_PTT_METHOD },
     { CFG_KEY_ID_RADIO_DEVICE,       CFG_KEY_ID_PTT_DEVICE },
@@ -1116,6 +1104,23 @@ static int cfg_log_set_at_startup(const bool *present, const mercury_config *fil
     return set;
 }
 
+/* The startup dump: one line a key the file sets, and how that differs from
+ * what the daemon runs with.  A tester's log is often all we get, and "why is
+ * it on 18300" or "did my [crypto] section take" answers itself when the log
+ * says what the file said, what cfg_read took of it, and what is in use.
+ *   - a key whose value is the built-in default logs at DEBUG: a UI-saved
+ *     file writes every key, and the handful that differ is what is read;
+ *   - a key a command-line flag replaced after the file was read, and one
+ *     cfg_read did not take as written (clamped, truncated, not a spelling it
+ *     reads), logs at INFO with what is in use;
+ *   - a key this version no longer reads, and one it never read (a typo, a
+ *     key from another version, one with no [section] header above it), is
+ *     named at WARN rather than left looking live;
+ *   - after the file's keys, one the file does not write but startup set
+ *     differently (a flag, the UI) is named as set at startup
+ *     (cfg_log_set_at_startup).
+ * The values are the file's parsed text, not its raw text: iniparser
+ * lowercases keys and drops quotes and inline comments. */
 void cfg_log_settings(const char *ini_path, const mercury_config *cfg)
 {
     mercury_config def, file_cfg;
