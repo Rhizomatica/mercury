@@ -1794,12 +1794,22 @@ int freedv_get_ldpc_early_stop(struct freedv *f) {
 /* The flat-array LDPC decoder with its SIMD kernels
  * (docs/LDPC-FAST-FINDINGS.md): the same results bit for bit, less CPU.  The
  * decoder is built here, not in a decode, and freed with the instance. */
-void freedv_set_ldpc_fast(struct freedv *f, int on) {
-  if (f != NULL && f->ldpc != NULL) ldpc_flat_attach(f->ldpc, on);
+int freedv_set_ldpc_fast(struct freedv *f, int on) {
+  if (f == NULL || f->ldpc == NULL) return 0;
+  return ldpc_flat_attach(f->ldpc, on);
 }
 
 int freedv_get_ldpc_fast(struct freedv *f) {
   return (f != NULL && f->ldpc != NULL && f->ldpc->flat != NULL) ? 1 : 0;
+}
+
+const char *freedv_get_ldpc_fast_kernel(struct freedv *f) {
+  if (f == NULL || f->ldpc == NULL || f->ldpc->flat == NULL) return NULL;
+  return ldpc_flat_variant(f->ldpc->flat);
+}
+
+int freedv_get_ldpc_present(struct freedv *f) {
+  return (f != NULL && f->ldpc != NULL) ? 1 : 0;
 }
 
 long freedv_get_ldpc_fast_decodes(struct freedv *f) {

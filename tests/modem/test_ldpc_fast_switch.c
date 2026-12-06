@@ -30,6 +30,7 @@
 #include "freedv_api.h"
 #include "modem_freedv.h"
 #include "modem_backend.h"
+#include "ldpc_flat.h"
 
 void setUp(void) {}
 void tearDown(void) {}
@@ -183,6 +184,63 @@ static void test_switch_reaches_backend_instances(void)
     TEST_ASSERT_EQUAL_INT(0, freedv_get_ldpc_fast(NULL));
 }
 
+static void test_state_and_kernel_getter(void)
+{
+    const char *k = "stale";
+    const char *names[16];
+    void *c;
+    void *fsk;
+    struct freedv *f;
+    int nnames;
+    int known = 0;
+
+    unsetenv("MERCURY_RX_LDPC_FAST");
+    modem_freedv_set_ldpc_fast(0);
+    TEST_ASSERT_EQUAL_INT(0, modem_freedv_ldpc_fast_requested());
+
+    c = BE->open(FREEDV_MODE_DATAC16);
+    TEST_ASSERT_NOT_NULL(c);
+    f = (struct freedv *)c;
+    TEST_ASSERT_EQUAL_INT(0, modem_freedv_ldpc_fast_state(c, &k));
+    TEST_ASSERT_NULL(k);
+    TEST_ASSERT_NULL(freedv_get_ldpc_fast_kernel(f));
+
+    modem_freedv_set_ldpc_fast(1);
+    TEST_ASSERT_EQUAL_INT(1, modem_freedv_ldpc_fast_requested());
+    TEST_ASSERT_EQUAL_INT(1, freedv_set_ldpc_fast(f, 1));
+    TEST_ASSERT_EQUAL_INT(1, modem_freedv_ldpc_fast_state(c, &k));
+    TEST_ASSERT_NOT_NULL(k);
+    nnames = ldpc_flat_variants(names, 16);
+    for (int i = 0; i < nnames; i++)
+        if (strcmp(k, names[i]) == 0)
+            known = 1;
+    TEST_ASSERT_TRUE(known);
+    TEST_ASSERT_EQUAL_STRING(k, freedv_get_ldpc_fast_kernel(f));
+    TEST_ASSERT_EQUAL_INT(0, freedv_set_ldpc_fast(f, 0));
+    TEST_ASSERT_EQUAL_INT(0, freedv_set_ldpc_fast(NULL, 1));
+
+    k = "stale";
+    TEST_ASSERT_EQUAL_INT(-1, modem_freedv_ldpc_fast_state(NULL, &k));
+    TEST_ASSERT_NULL(k);
+
+    fsk = BE->open(FREEDV_MODE_FSK_LDPC);
+    if (fsk != NULL)
+    {
+        k = "stale";
+        TEST_ASSERT_EQUAL_INT(-1, modem_freedv_ldpc_fast_state(fsk, &k));
+        TEST_ASSERT_NULL(k);
+        BE->close(fsk);
+    }
+    else
+    {
+        /* FSK_LDPC is unavailable in this build, so skip its state assertion. */
+    }
+
+    BE->close(c);
+    modem_freedv_set_ldpc_fast(0);
+    unsetenv("MERCURY_RX_LDPC_FAST");
+}
+
 /* Bursts of `mode` at each SNR in snrs[], decoded with the switch off and on.
  * need_lost: the set must hold a frame that fails to decode as well as one
  * that is delivered. */
@@ -265,6 +323,7 @@ int main(void)
     UNITY_BEGIN();
     RUN_TEST(test_default_off_and_never_built);
     RUN_TEST(test_switch_reaches_backend_instances);
+    RUN_TEST(test_state_and_kernel_getter);
     RUN_TEST(test_datac1_near_cliff);
     RUN_TEST(test_datac16_near_cliff);
     return UNITY_END();
