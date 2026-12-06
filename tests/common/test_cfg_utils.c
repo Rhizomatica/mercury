@@ -407,11 +407,16 @@ void test_config_dump_without_a_file_names_only_what_startup_set(void)
 
 /* ui_port past 65535, or negative, wrapped through the uint16_t (99999
  * listened on 34463).  Out of range keeps the value before; the ends and 0
- * (the default) still read. */
+ * (the default) still read.  A multiple of 2^32 got past that check as
+ * well: iniparser_getint cuts the text to an int first, and 4294967296
+ * cut is 0, the default. */
 void test_ui_port_out_of_range_keeps_the_value_before(void)
 {
     static const struct { const char *text; uint16_t want; } cases[] = {
         { "99999", 10000 }, { "65536", 10000 }, { "-1", 10000 },
+        { "2147483648", 10000 }, { "4294967296", 10000 },
+        { "4294977297", 10000 }, { "-4294967296", 10000 },
+        { "0x100002710", 10000 },
         { "65535", 65535 }, { "1", 1 }, { "0", 0 },
     };
     for (size_t k = 0; k < sizeof cases / sizeof cases[0]; k++) {

@@ -272,13 +272,16 @@ static bool cfg_read_dict(mercury_config *cfg, dictionary *ini, const char *ini_
     /* 0 is "the default" (mercury_engine_init); anything past 65535 used
      * to wrap through the uint16_t, so 99999 listened on 34463.  Out of
      * range keeps the value before, said here and by the startup dump
-     * ("reads as"), as -U refuses it on the command line. */
-    i = iniparser_getint(ini, CFG_KEY_UI_PORT, cfg->ui_port);
-    if (i >= 0 && i <= 65535)
-        cfg->ui_port = (uint16_t) i;
+     * ("reads as"), as -U refuses it on the command line.  Read as a long:
+     * iniparser_getint has already cut the text to an int, and a multiple
+     * of 2^32 lands inside the range once cut (4294967296 read as 0, which
+     * is the default). */
+    long port = iniparser_getlongint(ini, CFG_KEY_UI_PORT, cfg->ui_port);
+    if (port >= 0 && port <= 65535)
+        cfg->ui_port = (uint16_t) port;
     else
-        fprintf(stderr, "cfg_read: ui_port %d in %s is out of range (1..65535, "
-                "0 for the default); keeping %u\n", i, ini_path, (unsigned)cfg->ui_port);
+        fprintf(stderr, "cfg_read: ui_port %ld in %s is out of range (1..65535, "
+                "0 for the default); keeping %u\n", port, ini_path, (unsigned)cfg->ui_port);
 
     s = iniparser_getstring(ini, CFG_KEY_UI_PROTOCOL, cfg->tls_enabled ? "wss" : "ws");
     cfg->tls_enabled = (s && !strcmp(s, "wss"));
