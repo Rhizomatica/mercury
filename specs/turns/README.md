@@ -363,6 +363,19 @@ code keeps more slack than that -- `r_cap` is the maximum over all rungs,
 and the copies drop to 1 once the DISCONNECT is held past the key-by --
 so no overlap is claimed in the sim).
 
+**What the proof covers** (#700 review).  `NoOverlap` is proved for a caller
+that keys one idle-timer keydown, and for an ABORT that comes before the bound
+has expired: the callee keys at the bound, between the caller's answer and
+that idle keydown.  The code keys at the later of the bound and the key-by
+time (`abort_must_key`), and an ABORT can come at any moment of the session.
+Once the bound has expired the callee keys wherever the caller's idle cycle
+happens to be, and a caller that keeps re-polling on its own timer, unsensed,
+is outside the model: none of its keydowns is spaced from anything the callee
+can count.  No clear-time rule of the callee's proves the channel clear
+against that; a poll the callee can sense is held (`peer_is_transmitting`),
+one it cannot is not.  The sweep pins count the two apart (`abort_fate`'s
+`both_sensed`, which must be 0, and `both_unsensed`).
+
 - `AbortKey.cfg`: as above, with the caller's idle-timer keydown `m2`
   (unsensed, one exchange -- `Exch` -- past the caller's last activity;
   S keys at its first clear opportunity, as the FSM's defer loop does).

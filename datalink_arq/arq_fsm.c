@@ -1518,7 +1518,7 @@ static uint64_t channel_clear_at(const arq_session_t *sess)
  * heard but not decoded starved the DISCONNECT for good (22 of 40 never
  * keyed).  The other keyed in the reply window past a heard round's
  * unsync, when the DISCONNECT fits it: it never fits -- the shortest
- * frame is 2.70 s against a 1.2 s window -- so that release fired 0 of
+ * frame is 2.70 s against a 1.9 s window -- so that release fired 0 of
  * 607 times, and with it gone nothing here reads an unsync. */
 static bool channel_provably_clear(const arq_session_t *sess, uint64_t now)
 {
