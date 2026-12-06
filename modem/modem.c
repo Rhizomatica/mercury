@@ -1350,6 +1350,46 @@ try_shm_connect2:
         HLOGI("modem", "Initialized persistent mode pool (%d modes: %s), frames per burst: %d",
               modem_mode_pool_n, names, frames_per_burst);
     }
+    /* A request can still leave an instance on the stock decoder, so report
+     * the decoder state rather than just the setting. */
+    if (modem_freedv_ldpc_fast_requested())
+    {
+        int total = 0;
+        int fast = 0;
+        const char *kernel = NULL;
+
+        for (int i = 0; i < modem_mode_pool_n; i++)
+        {
+            modem_codec_t *codec = &modem_mode_pool[i].codec;
+            const char *candidate = NULL;
+            int state;
+
+            if (codec->be == &modem_backend_freedv)
+                state = modem_freedv_ldpc_fast_state(codec->ctx, &candidate);
+            else if (codec->be == &modem_backend_ctl)
+                state = modem_freedv_ldpc_fast_state(modem_ctl_freedv_ctx(codec->ctx), &candidate);
+            else
+                continue;
+            if (state < 0)
+                continue;
+            total++;
+            if (state == 1)
+            {
+                fast++;
+                if (kernel == NULL)
+                    kernel = candidate;
+            }
+        }
+
+        if (fast == 0)
+            HLOGI("modem", "LDPC fast decoder requested but not active: stock decoder on %d OFDM instances", total);
+        else if (fast == total)
+            HLOGI("modem", "LDPC fast decoder on: %s, %d of %d OFDM instances",
+                  kernel ? kernel : "none", fast, total);
+        else
+            HLOGI("modem", "LDPC fast decoder on: %s, %d of %d OFDM instances, stock decoder on %d",
+                  kernel ? kernel : "none", fast, total, total - fast);
+    }
     HLOGI("modem", "Active FreeDV mode at startup: %d (%s), verbosity: %d", mode, mode_name_from_enum(mode), freedv_verbosity);
     HLOGI("modem", "Modem expects sample rate: %d Hz", modem_sample_rate);
     HLOGI("modem", "Modem payload bytes per frame: %zu", payload_bytes_per_modem_frame);

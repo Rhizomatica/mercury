@@ -448,9 +448,16 @@ int freedv_get_ldpc_early_stop(struct freedv *freedv);
  * iteration counts and parity counts as the stock decoder, less CPU
  * (docs/LDPC-FAST-FINDINGS.md).  0 = off (default).  Set it before the
  * instance receives: on builds the decoder, off frees it.  The get returns
- * 1 only when the instance really decodes with it. */
-void freedv_set_ldpc_fast(struct freedv *freedv, int on);
+ * 1 only when the instance really decodes with it.  The setter returns 1
+ * when this instance now has the flat decoder, and 0 otherwise (including
+ * NULL or an instance without LDPC). */
+int freedv_set_ldpc_fast(struct freedv *freedv, int on);
 int freedv_get_ldpc_fast(struct freedv *freedv);
+/* The flat decoder's kernel name, or NULL when no flat decoder is attached. */
+const char *freedv_get_ldpc_fast_kernel(struct freedv *f);
+/* Whether this instance has an LDPC decoder, independently of which decoder
+ * is selected. */
+int freedv_get_ldpc_present(struct freedv *f);
 /* Decodes that decoder has run for this instance since it was built. */
 long freedv_get_ldpc_fast_decodes(struct freedv *freedv);
 

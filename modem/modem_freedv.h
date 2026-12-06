@@ -26,4 +26,14 @@ void modem_freedv_set_early_stop(int on);
  * is set. */
 void modem_freedv_set_ldpc_fast(int on);
 
+/* Whether the configured switch requests the flat decoder, resolved with the
+ * same rule used when an instance is opened. */
+int modem_freedv_ldpc_fast_requested(void);
+
+/* Report the decoder actually selected for a backend context: -1 when the
+ * switch cannot reach it (NULL, no LDPC, or FSK_LDPC), 0 for stock, and 1 for
+ * flat.  When kernel is non-NULL, it receives the kernel name on 1 and NULL
+ * otherwise. */
+int modem_freedv_ldpc_fast_state(void *ctx, const char **kernel);
+
 #endif /* MERCURY_MODEM_FREEDV_H */
