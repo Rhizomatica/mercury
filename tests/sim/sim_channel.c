@@ -43,6 +43,10 @@ static double mode_cliff_db(int freedv_mode)
 {
     switch (freedv_mode)
     {
+    /* rung 7, 64-QAM: ~4.5 dB over the 16-QAM rungs in burst S/N (white
+     * noise and CCIR Good, utils/rung_sweep 2026-12-04) */
+    case FREEDV_MODE_QAM64C2: return 17.5;
+    case FREEDV_MODE_QAM64C2W: return 18.5;
     case FREEDV_MODE_QAM16C2: return 13.0;
     case FREEDV_MODE_DATAC17: return  8.0;
     /* the 2.0 bandwidth ladders, by what rung_sweep measured against the

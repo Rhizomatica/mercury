@@ -1214,11 +1214,12 @@ void test_car_fuzz(void)
 static int wideband_frames(sim_t *s)
 {
     return sim_mode_frames(s, FREEDV_MODE_DATAC1) + sim_mode_frames(s, FREEDV_MODE_DATAC17) +
-           sim_mode_frames(s, FREEDV_MODE_QAM16C2);
+           sim_mode_frames(s, FREEDV_MODE_QAM16C2) + sim_mode_frames(s, FREEDV_MODE_QAM64C2);
 }
 static int wide_frames(sim_t *s)
 {
-    return sim_mode_frames(s, FREEDV_MODE_DATAC17W) + sim_mode_frames(s, FREEDV_MODE_QAM16C2W);
+    return sim_mode_frames(s, FREEDV_MODE_DATAC17W) + sim_mode_frames(s, FREEDV_MODE_QAM16C2W) +
+           sim_mode_frames(s, FREEDV_MODE_QAM64C2W);
 }
 static int narrow_frames(sim_t *s)
 {

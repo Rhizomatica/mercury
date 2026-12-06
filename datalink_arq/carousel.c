@@ -202,16 +202,23 @@ static const int LADDER[CAR_NLEVELS] = {
     MERCURY_MODE_MFSK,
     MERCURY_MODE_MFSK_W2, MERCURY_MODE_PSK3, FREEDV_MODE_DATAC3,
     FREEDV_MODE_DATAC1, FREEDV_MODE_DATAC17, FREEDV_MODE_QAM16C2,
+    FREEDV_MODE_QAM64C2,
 };
+/* BW500 has no rung 7: its top is level 6 (BW_TOP, car_max_level_for_bw),
+ * and level 7 repeats QAM16N2 only so that every ladder has CAR_NLEVELS
+ * entries.  A BW500 session never sends level 7, and a frame that names it
+ * there is dropped as over the session's top (decode_ctl). */
 static const int LADDER_500[CAR_NLEVELS] = {
     MERCURY_MODE_MFSK_N32,
     FREEDV_MODE_DATAC15, FREEDV_MODE_DATAC4, FREEDV_MODE_DATAC3,
     FREEDV_MODE_DATAN1, FREEDV_MODE_QAM16N1, FREEDV_MODE_QAM16N2,
+    FREEDV_MODE_QAM16N2,
 };
 static const int LADDER_2750[CAR_NLEVELS] = {
     MERCURY_MODE_MFSK,
     MERCURY_MODE_MFSK_W2, MERCURY_MODE_PSK3, FREEDV_MODE_DATAC3,
     FREEDV_MODE_DATAC1, FREEDV_MODE_DATAC17W, FREEDV_MODE_QAM16C2W,
+    FREEDV_MODE_QAM64C2W,
 };
 /* A wider session connected on the 500 Hz MFSK (arq_call_carrier: the
  * fringe the 1 kHz floor did not reach) keeps it as its floor, under its
@@ -221,11 +228,13 @@ static const int LADDER_DEEP[CAR_NLEVELS] = {
     MERCURY_MODE_MFSK_N32,
     MERCURY_MODE_MFSK_W2, MERCURY_MODE_PSK3, FREEDV_MODE_DATAC3,
     FREEDV_MODE_DATAC1, FREEDV_MODE_DATAC17, FREEDV_MODE_QAM16C2,
+    FREEDV_MODE_QAM64C2,
 };
 static const int LADDER_2750_DEEP[CAR_NLEVELS] = {
     MERCURY_MODE_MFSK_N32,
     MERCURY_MODE_MFSK_W2, MERCURY_MODE_PSK3, FREEDV_MODE_DATAC3,
     FREEDV_MODE_DATAC1, FREEDV_MODE_DATAC17W, FREEDV_MODE_QAM16C2W,
+    FREEDV_MODE_QAM64C2W,
 };
 static const int *ladder_for_bw(int bw_hz)
 {
@@ -241,10 +250,19 @@ static int lmode(const car_t *c, int lv)
 {
     return (c->ladder ? c->ladder : LADDER)[lv];
 }
+/* The highest level the session's ladder has: 6 on BW500, 7 elsewhere. */
+static int ladder_top(const car_t *c)
+{
+    return c->ladder == LADDER_500 ? CAR_NLEVELS - 2 : CAR_NLEVELS - 1;
+}
 
 static uint32_t burst_gap_ms(const car_t *c, int lv)
 {
-    return lmode(c, lv) == FREEDV_MODE_QAM16C2 || mercury_mode_is_mfsk(lmode(c, lv)) ? 200 : 100;
+    int m = lmode(c, lv);
+    /* QAM16C2's 200 ms (utils/burst_train_probe); the 64-QAM rungs share its
+     * preamble detector and take the same, unmeasured. */
+    return m == FREEDV_MODE_QAM16C2 || m == FREEDV_MODE_QAM64C2 || m == FREEDV_MODE_QAM64C2W ||
+           mercury_mode_is_mfsk(m) ? 200 : 100;
 }
 int car_level_mode(int level) { return LADDER[level]; }
 int car_bw_level_mode(int bw_hz, int level) { return ladder_for_bw(bw_hz)[level]; }
@@ -372,7 +390,8 @@ static uint64_t level_air(const car_t *c, int lv) { return mode_air(lmode(c, lv)
  * So each end measures the other and reports, in every frame it sends, whether
  * it hears it below the control mode (ctl_deaf, with hysteresis).  To a peer
  * that reports so, control frames go on MFSK, behind a first byte no data
- * frame has (level 7 is off the 3-bit ladder); and an end that is itself
+ * frame has (a data frame's low three bits are its slot, at most K_FLOOR,
+ * 2: never 7); and an end that is itself
  * control-deaf listens for its peer's control there.  Both ends act on the
  * same bit, so they agree -- a switch on local evidence alone did not, and a
  * peer still on DATAC15 missed the MFSK (sim, cliff:-5 bidir).  Nor on the
@@ -603,7 +622,7 @@ static bool decode_ctl(const car_t *c, const uint8_t *b, size_t len, msg_t *m)
     m->unopened = (b[13] >> 3) & 1;
     m->short_rung = (b[13] >> 2) & 1;
     m->backlog = b[13] & 3;
-    if (m->level >= CAR_NLEVELS || m->h_level >= CAR_NLEVELS) return false;
+    if (m->level > ladder_top(c) || m->h_level > ladder_top(c)) return false;
     /* ...and so do more frames than a keydown on the rung can hold: a poll
      * read with its size flipped had S key five MFSK frames, 72 s, into a
      * slot for one DATAC4 frame (explorer, corrupt byte 7 of an inline poll). */
@@ -1173,6 +1192,8 @@ static void measure_level(car_t *c, int lv, int frames, double loss, uint64_t no
 static float level_min_db(const car_t *c, int lv)
 {
     switch (c ? lmode(c, lv) : LADDER[lv]) {
+    case FREEDV_MODE_QAM64C2W: return ARQ_SNR_MIN_QAM64C2W_DB;
+    case FREEDV_MODE_QAM64C2: return ARQ_SNR_MIN_QAM64C2_DB;
     case FREEDV_MODE_QAM16C2W: return ARQ_SNR_MIN_QAM16C2W_DB;
     case FREEDV_MODE_DATAC17W: return ARQ_SNR_MIN_DATAC17W_DB;
     case FREEDV_MODE_QAM16N2: return ARQ_SNR_MIN_QAM16N2_DB;
@@ -3584,14 +3605,14 @@ void car_set_bandwidth(car_t *c, int bw_hz, int floor_mode)
     c->ladder = ladder_for(bw_hz, floor_mode);
 }
 
-/* The top rung of each session bandwidth.  Every ladder now has all seven
- * rungs (car_set_bandwidth): BW500's top three are 9-carrier modes in
- * DATAC3's 562 Hz, BW2750's top two 44-carrier ones.  An unknown bandwidth
- * gets the full ladder, as before. */
+/* The top rung of each session bandwidth (car_set_bandwidth): BW500's is
+ * level 6, the third of its 9-carrier modes in DATAC3's 562 Hz; BW2300's
+ * and BW2750's level 7, 64-QAM.  An unknown bandwidth gets the full
+ * ladder, as before. */
 static const struct { int bw_hz; int top_mode; } BW_TOP[] = {
     { ARQ_BANDWIDTH_NARROW_HZ,   FREEDV_MODE_QAM16N2  },
-    { ARQ_BANDWIDTH_FULL_HZ,     FREEDV_MODE_QAM16C2  },
-    { ARQ_BANDWIDTH_TACTICAL_HZ, FREEDV_MODE_QAM16C2W },
+    { ARQ_BANDWIDTH_FULL_HZ,     FREEDV_MODE_QAM64C2  },
+    { ARQ_BANDWIDTH_TACTICAL_HZ, FREEDV_MODE_QAM64C2W },
 };
 
 int car_max_level_for_bw(int bw_hz)

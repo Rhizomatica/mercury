@@ -126,6 +126,8 @@ static const char *ui_arq_mode_name(int mode)
     case FREEDV_MODE_DATAN1: return "DATAN1";
     case FREEDV_MODE_QAM16N1: return "QAM16N1";
     case FREEDV_MODE_QAM16N2: return "QAM16N2";
+    case FREEDV_MODE_QAM64C2: return "QAM64C2";
+    case FREEDV_MODE_QAM64C2W: return "QAM64C2W";
     case MERCURY_MODE_MFSK: return "MFSK";
     case MERCURY_MODE_MFSK_N32: return "MFSK500";
     case MERCURY_MODE_MFSK_W2:  return "MFSK2K";

@@ -42,12 +42,15 @@ that index.
 | 18 | MFSK2K | 98 | 2000 | ARQ rung 1 (BW2300, BW2750) |
 | 19 | PSK3 | 133 | 1300 | ARQ rung 2 (BW2300, BW2750) |
 | 20 | PSKC | 14 | 1300 | ARQ control to a peer that hears me at 3 dB or more |
+| 21 | QAM64C2 | 1192 | 2250 | ARQ rung 7 (BW2300) |
+| 22 | QAM64C2W | 1150 | 2750 | ARQ rung 7 (BW2750) |
 
-An ARQ session runs each direction on rungs 0-6 of its bandwidth's ladder,
+An ARQ session runs each direction on rungs 0-7 of its bandwidth's ladder (0-6 on BW500),
 starting on the rung the connect's SNR supports (`ARQ_SNR_MIN_*`, the
 thresholds below) and moving on measured delivery
 ([CAROUSEL-ARQ.md](CAROUSEL-ARQ.md)).  Rung 3 is shared; each bandwidth
-has its own floor and top, and BW2300/BW2750 their own rungs 1 and 2:
+has its own floor and top, and BW2300/BW2750 their own rungs 1 and 2
+and a rung 7:
 
 | Rung | BW500 | BW2300 | BW2750 |
 |---|---|---|---|
@@ -58,6 +61,7 @@ has its own floor and top, and BW2300/BW2750 their own rungs 1 and 2:
 | 4 | DATAN1 | DATAC1 | DATAC1 |
 | 5 | QAM16N1 | DATAC17 | DATAC17W |
 | 6 | QAM16N2 | QAM16C2 | QAM16C2W |
+| 7 | — | QAM64C2 | QAM64C2W |
 
 BW2300's top rungs fit 375-2562 Hz, inside the 300-2700 Hz transmit passband
 of radios like the IC-7100; BW2750's span 94-2844 Hz for radios that pass
@@ -97,6 +101,8 @@ single-frame bursts, 100 trials, "delivered" = acquired AND decoded.
 | **MFSK500** | 500 | ~31 | 98 | LDPC rate 8/16, N=1600 | ~26.2 | 90 % at −14.1 dB AWGN, −14.1 behind a 500 Hz filter, −10.4 moderate fading ⁵ | The floor of a BW500 session |
 | **MFSK2K** | 2000 | ~122 | 98 | LDPC rate 8/16, N=1600 | ~6.56 | 90 % at −8 dB AWGN, −5 CCIR Moderate and Poor ⁵ | Rung 1 of BW2300/BW2750: twice the floor's rate for ~2 dB more under fading |
 | **PSK3** | 1300 | 280 | 133 | (2172,1080) IRA | 3.86 | 90 % at −3.1 dB AWGN, +1.6 CCIR Moderate, +1.8 Poor, +8 NVIS (7 ms) ⁶ | Rung 2 of BW2300/BW2750: three differential QPSK carriers, no preamble |
+| **QAM64C2** | 2250 | 4967 | 1192 | (16200,10800) shortened | 1.92 | 90 % reads 14.0 dB (AWGN) | BW2300's rung 7 |
+| **QAM64C2W** | 2750 | 5750 | 1150 | (16200,10800) shortened | 1.60 | 90 % reads 14.2 dB (AWGN) | BW2750's rung 7 |
 | **PSKC** | 1300 | 90 | 14 | (648,128) IRA | 1.42 | 90 % at −2 dB AWGN, +2 CCIR Moderate, +1 Poor (DATAC16: −6, +1, +2) ⁶ | The short control frame: PSK3's carriers, 24 markers a carrier; used only on good links |
 
 ⁶ `utils/psk_sweep psk3`, 80 frames a 1 dB point, on the axis of a steady
@@ -267,17 +273,19 @@ AWGN: DATAC17 100/100 at +5, 63/100 at +3; QAM16C2 100/100 down to +8.7.
 reading where 90 % of its frames decode on white noise plus about 1.5 dB,
 the margin DATAC3 and DATAC1 keep, which lands about 2 dB over each rung's
 goodput crossover with the rung below: DATAC17 5.5, QAM16C2 11.5, DATAC17W
-6.5, QAM16C2W 13.5, DATAN1 0, QAM16N1 6, QAM16N2 7.5 dB.  The 1.9.x values
+6.5, QAM16C2W 13.5, DATAN1 0, QAM16N1 6, QAM16N2 7.5 dB.  The 64-QAM rungs
+sit 2 dB over the rule, at 18 (QAM64C2) and 18.5 dB (QAM64C2W): under CCIR
+Poor the reading is 4-6 dB under CCIR Good's at the same channel S/N, and a
+lost 64-QAM probe costs about 13 s (an exchange for one rung-6 frame).  The 1.9.x values
 (DATAC17 +7, QAM16C2 +13) were set on readings about 2 dB high.  The
 carousel uses them for its start rung and its SNR gate.
 
-## QAM64C2 and QAM64C2W: experimental, not on the ladder
+## QAM64C2 and QAM64C2W: rung 7
 
-Two 64-QAM configs in `modem/freedv/ofdm_mode.c`, for a possible rung above
-QAM16C2/W.  **They are not on any ladder and have no FreeDV mode ID**: no
-session, mode table, SNR map, `mercury -l` index or monitor list knows them,
-and they open only through codec2's custom slot (`utils/rung_sweep qam64c2`,
-`utils/qam16_papr_sweep qam64c2`, or `x64:` candidates in rung_sweep).
+Two 64-QAM configs in `modem/freedv/ofdm_mode.c`, FreeDV modes 31 and 32
+(`mercury -l` 21 and 22), rung 7 of BW2300 and BW2750.  BW500 has no rung 7.
+The measurements below were made before they had mode IDs, through codec2's
+custom slot (`utils/rung_sweep qam64c2`, `utils/qam16_papr_sweep qam64c2`).
 
 - QAM16C2's and QAM16C2W's geometries (36 and 44 carriers, 16 ms symbols, a
   4 ms guard, a pilot every 8 symbols, the 168-bit unique word) with square
@@ -294,7 +302,10 @@ and they open only through codec2's custom slot (`utils/rung_sweep qam64c2`,
 Measured with `utils/rung_sweep`, seed 7, 1 dB points.  Carrier S/N is the
 equal-peak axis (a steady tone at the transmitter's peak), burst S/N in
 brackets.  "Capped" counts frames whose decode ran to the 50-iteration cap,
-delivered or not: they set the worst-case CPU.
+delivered or not: they set the worst-case CPU.  These used the 2-pilot channel
+estimate; with the per-cell estimator (#724) QAM64C2 delivers 90 % at +20
+carrier S/N on white noise, +28 on CCIR Good, +26 on Moderate and +30 on
+Poor; QAM64C2W floors at about 82 % on Poor.
 
 **The LLR scale** (drive 1.25, 80 bursts a point; `RS_ESNO`).  Lower scales
 help white noise and stall the decoder under fading; 18 converges under
@@ -350,9 +361,13 @@ on a PC).  A capped frame is about 0.28 s on a Pi 4 (scaled from QAM16C2's
 measured 0.8 s for 100), 17.5 % of a core receiving QAM64C2 back to back and
 21 % on QAM64C2W, against 15.6 % and 19 % on the 16-QAM rungs.  That worst
 case is unchanged by the new defaults; what changed is how often it
-happens.  3 dB above the 90 % point the median is 9 iterations.  Making
-either a rung needs the owner's OK for that CPU, its own SNR map and
-threshold, and a protocol break.
+happens.  3 dB above the 90 % point the median is 9 iterations.
+
+**As a rung** (Go harness, Watterson, 32 kB, seeds 1 and 2, carrier S/N
+17-29 dB; session time against the same build capped at rung 6): white noise
+about 0.75, CCIR Good about 0.78, CCIR Poor 1.01-1.04 at 17-21 dB and
+1.10-1.12 at 25-29 dB, where repeats of one build differ by about 8 %; 0.85
+over all 24 cells, all intact.  On Poor the cost is lost 64-QAM probes.
 
 ## Why DATAC15/16: behavior below the DATAC4/13 floor
 

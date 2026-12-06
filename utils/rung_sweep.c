@@ -9,10 +9,8 @@
  *
  *   rung_sweep <mode> <trials> <lo> <hi> <step> [channel] [seed]
  *
- * <mode> is a shipped mode (datac1, datac3, datac17, qam16c2, ...), one of
- * the experimental 64-QAM configs (qam64c2, qam64c2w: no FreeDV mode ID,
- * opened in codec2's custom slot), or a candidate, built in the custom slot
- * with no change to the modem:
+ * <mode> is a shipped mode (datac1, datac3, datac17, qam16c2, qam64c2, ...)
+ * or a candidate, built in codec2's custom slot with no change to the modem:
  *
  *   x:<carriers>,<np>,<LDPC code>[,<uw bits>]
  *
@@ -175,15 +173,6 @@ static struct freedv *open_candidate(const char *spec) {
 
 static struct freedv *open_mode(const char *name) {
   if (name[0] == 'x' && strchr(name, ':')) return open_candidate(name);
-  if (!strcmp(name, "qam64c2") || !strcmp(name, "qam64c2w")) {
-    struct freedv_advanced adv;
-    char mode[16];
-    memset(&adv, 0, sizeof(adv));
-    strcpy(mode, name);
-    ofdm_init_mode(mode, &custom);
-    adv.config = &custom;
-    return freedv_open_advanced(FREEDV_MODE_DATA_CUSTOM, &adv);
-  }
   int m = bench_mode_from_name(name);
   return m < 0 ? NULL : freedv_open(m);
 }

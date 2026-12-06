@@ -12,6 +12,7 @@
  * not measured): the callee's ACCEPT was the first poll.
  *
  *   CAR_TRACE=1  print every keydown
+ *   CAR_MAX_LEVEL=n  cap the top rung at n
  *
  * Copyright (C) 2026 Rhizomatica
  * SPDX-License-Identifier: GPL-3.0-or-later
@@ -816,6 +817,9 @@ void carousel_sim_run(uint64_t seed, const char *chan, bool bidir, uint64_t limi
             car_set_max_level(&s->car, car_max_level_for_bw(bw));
             car_set_bandwidth(&s->car, bw, getenv("CAR_DEEP") ? MERCURY_MODE_MFSK_N32 : arq_floor_mode(bw));
         }
+        /* CAR_MAX_LEVEL=n: no rung above n (a test written for the ladder
+         * before rung 7 keeps its frame order with 6). */
+        if (getenv("CAR_MAX_LEVEL")) car_set_max_level(&s->car, atoi(getenv("CAR_MAX_LEVEL")));
         s->rx_mode = -1;
     }
     for (int i = 0; i < CAR_SIM_BYTES; i++) {

@@ -450,6 +450,16 @@ void arq_protocol_rivals_clear(void);
 #define ARQ_SNR_MIN_DATAN1_DB         0.0f  /* -1.7 */
 #define ARQ_SNR_MIN_QAM16N1_DB        6.0f  /*  4.4 */
 #define ARQ_SNR_MIN_QAM16N2_DB        7.5f  /*  5.9 */
+/* Rung 7, 64-QAM (BW2300 and BW2750).  White noise delivers 90 % from
+ * ~14 dB burst S/N on both (utils/rung_sweep, 60 bursts), and the rule above
+ * would put the threshold at 16.  It sits 2 dB higher: under CCIR Poor the
+ * reading is 4-6 dB under CCIR Good's at the same channel S/N, and a 64-QAM
+ * probe from a Poor reading of ~15 dB was lost and cost ~13 s, an exchange
+ * for one rung-6 frame (Go harness, Watterson, 32 kB: Poor at 17 dB took
+ * 1.17 of the rung-6 cap's time at 16, 1.01 at 18; white noise and Good
+ * ~0.75 / ~0.78 at either). */
+#define ARQ_SNR_MIN_QAM64C2_DB       18.0f  /* 14.0 */
+#define ARQ_SNR_MIN_QAM64C2W_DB      18.5f  /* 14.2 */
 
 /* Absolute cap on how long an APP_DISCONNECT may stay deferred while the FSM
  * tries to drain the last app bytes.  Once the application has asked to

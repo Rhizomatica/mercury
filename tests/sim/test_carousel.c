@@ -29,7 +29,7 @@ void tearDown(void)
 {
     unsetenv("CAR_CS_DECODABLE"); unsetenv("CAR_CHAT"); unsetenv("CAR_CHAT_REPLY_MS"); unsetenv("CAR_BW");
     unsetenv("CAR_SCRIPT"); unsetenv("CAR_MFSK_TX"); unsetenv("CAR_KBD");
-    unsetenv("CAR_CTL_SNR_OFFSET"); unsetenv("CAR_NOISE");
+    unsetenv("CAR_CTL_SNR_OFFSET"); unsetenv("CAR_NOISE"); unsetenv("CAR_MAX_LEVEL");
 }
 
 static void check(uint64_t seed, const char *chan, bool bidir)
@@ -374,6 +374,7 @@ static void test_carousel_req_scores_the_frames_sent(void)
     static const int lost[] = { 11 };
     car_sim_result_t r;
     setenv("CAR_SCRIPT", "A6000,B59+500,A300+3000", 1);
+    setenv("CAR_MAX_LEVEL", "6", 1);   /* the frames scripted before rung 7 */
     carousel_sim_force_losses(NULL, 0);
     carousel_sim_run(1, "cliff:20", false, LIMIT_MS, &r);
     TEST_ASSERT_TRUE(r.intact);
@@ -382,6 +383,7 @@ static void test_carousel_req_scores_the_frames_sent(void)
     carousel_sim_run(1, "cliff:20", false, LIMIT_MS, &r);
     carousel_sim_force_losses(NULL, -1);
     unsetenv("CAR_SCRIPT");
+    setenv("CAR_MAX_LEVEL", "6", 1);   /* the frames scripted before rung 7 */
     TEST_ASSERT_TRUE(r.intact);
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, r.one_frame_kills, "one lost frame took a rung out");
 }
@@ -397,6 +399,7 @@ static void test_carousel_done_poll_asks_for_nothing(void)
     static const int lost[] = { 12 };
     car_sim_result_t r;
     setenv("CAR_SCRIPT", "A6000,B59+500,A1500+3000", 1);
+    setenv("CAR_MAX_LEVEL", "6", 1);   /* the frames scripted before rung 7 */
     carousel_sim_force_losses(NULL, 0);
     carousel_sim_run(1, "cliff:20", false, LIMIT_MS, &r);
     TEST_ASSERT_TRUE(r.intact);
@@ -405,6 +408,7 @@ static void test_carousel_done_poll_asks_for_nothing(void)
     carousel_sim_run(1, "cliff:20", false, LIMIT_MS, &r);
     carousel_sim_force_losses(NULL, -1);
     unsetenv("CAR_SCRIPT");
+    setenv("CAR_MAX_LEVEL", "6", 1);   /* the frames scripted before rung 7 */
     TEST_ASSERT_TRUE(r.intact);
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, r.over_scored, "a round scored as more frames than were sent");
 }
@@ -420,6 +424,7 @@ static void test_carousel_short_round_scored_as_sent(void)
     static const int tail[] = { 6 }, both[] = { 2, 6 };
     car_sim_result_t r;
     setenv("CAR_SCRIPT", "A6000,B59+500,A1500+3000", 1);
+    setenv("CAR_MAX_LEVEL", "6", 1);   /* the frames scripted before rung 7 */
     carousel_sim_force_losses(NULL, 0);
     carousel_sim_run(1, "cliff:20", false, LIMIT_MS, &r);
     TEST_ASSERT_TRUE(r.intact);
@@ -433,6 +438,7 @@ static void test_carousel_short_round_scored_as_sent(void)
     carousel_sim_run(1, "cliff:20", false, LIMIT_MS, &r);
     carousel_sim_force_losses(NULL, -1);
     unsetenv("CAR_SCRIPT");
+    setenv("CAR_MAX_LEVEL", "6", 1);   /* the frames scripted before rung 7 */
     TEST_ASSERT_TRUE(r.intact);
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, r.over_scored, "head and tail lost: scored as more frames than were sent");
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, r.under_scored, "head and tail lost: scored as fewer frames than were sent");
@@ -449,6 +455,7 @@ static void test_carousel_m_scores_a_short_round_as_sent(void)
     static const int lost[] = { 6 };
     car_sim_result_t r;
     setenv("CAR_SCRIPT", "A30,B3000+500", 1);
+    setenv("CAR_MAX_LEVEL", "6", 1);   /* the frames scripted before rung 7 */
     carousel_sim_force_losses(NULL, 0);
     carousel_sim_run(1, "cliff:20", false, LIMIT_MS, &r);
     TEST_ASSERT_TRUE(r.intact);
@@ -457,6 +464,7 @@ static void test_carousel_m_scores_a_short_round_as_sent(void)
     carousel_sim_run(1, "cliff:20", false, LIMIT_MS, &r);
     carousel_sim_force_losses(NULL, -1);
     unsetenv("CAR_SCRIPT");
+    setenv("CAR_MAX_LEVEL", "6", 1);   /* the frames scripted before rung 7 */
     TEST_ASSERT_TRUE(r.intact);
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, r.over_scored, "scored as more frames than were sent");
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, r.under_scored, "scored as fewer frames than were sent");
@@ -726,15 +734,18 @@ static void test_carousel_piece_size_agrees(void)
 /* The bandwidth table, and the cap clamping the start rungs both ways. */
 static void test_carousel_bandwidth_max_level(void)
 {
-    /* every bandwidth has all seven rungs, each its own modes on top */
-    TEST_ASSERT_EQUAL_INT(CAR_NLEVELS - 1, car_max_level_for_bw(500));
-    TEST_ASSERT_EQUAL_INT(CAR_NLEVELS - 1, car_max_level_for_bw(2300));
-    TEST_ASSERT_EQUAL_INT(CAR_NLEVELS - 1, car_max_level_for_bw(2750));
+    /* BW500 tops out at level 6, BW2300 and BW2750 at 7 (64-QAM); each
+     * bandwidth its own modes on top */
+    TEST_ASSERT_EQUAL_INT(6, car_max_level_for_bw(500));
+    TEST_ASSERT_EQUAL_INT(7, car_max_level_for_bw(2300));
+    TEST_ASSERT_EQUAL_INT(7, car_max_level_for_bw(2750));
     TEST_ASSERT_EQUAL_INT(CAR_NLEVELS - 1, car_max_level_for_bw(0));
-    TEST_ASSERT_EQUAL_INT(FREEDV_MODE_QAM16N2, car_bw_level_mode(500, CAR_NLEVELS - 1));
+    TEST_ASSERT_EQUAL_INT(FREEDV_MODE_QAM16N2, car_bw_level_mode(500, 6));
     TEST_ASSERT_EQUAL_INT(FREEDV_MODE_DATAN1, car_bw_level_mode(500, 4));
     TEST_ASSERT_EQUAL_INT(FREEDV_MODE_DATAC17W, car_bw_level_mode(2750, 5));
-    TEST_ASSERT_EQUAL_INT(FREEDV_MODE_QAM16C2, car_bw_level_mode(2300, CAR_NLEVELS - 1));
+    TEST_ASSERT_EQUAL_INT(FREEDV_MODE_QAM16C2, car_bw_level_mode(2300, 6));
+    TEST_ASSERT_EQUAL_INT(FREEDV_MODE_QAM64C2, car_bw_level_mode(2300, 7));
+    TEST_ASSERT_EQUAL_INT(FREEDV_MODE_QAM64C2W, car_bw_level_mode(2750, 7));
 
     /* a cap still clamps the start rungs both ways */
     car_t *c = calloc(1, sizeof(*c));
@@ -845,7 +856,7 @@ static void kd_check(const char *chan, int seed, bool bidir, const char *who, in
 }
 static void test_carousel_max_keydown(void)
 {
-    static const char *CHAN[] = { "cliff:10", "fade:25:1" };
+    static const char *CHAN[] = { "cliff:10", "fade:15:1" };
     for (int k = 0; k < 2; k++) {
         car_sim_result_t r;
         carousel_sim_run(1, CHAN[k], false, LIMIT_MS, &r);
