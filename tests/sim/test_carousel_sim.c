@@ -1240,10 +1240,13 @@ void test_car_abort_gives_up_on_a_busy_channel_with_the_caller_gone(void)
     sim_set_snr(s, -40.0);
     sim_force_carrier(s, 1, sim_clock_now());    /* the callee is index 1 */
 
+    /* The horizon: the callee is counted as never leaving at its end, and
+     * the message then says the horizon, not a 0 ms it never reached. */
+    const uint64_t horizon = 300000;
     uint64_t t0 = sim_clock_now();
     int left = 0, keyed = 0;
     uint64_t left_at = 0;
-    for (uint64_t t = 0; t < 300000 && !left; t += 50) {
+    for (uint64_t t = 0; t < horizon && !left; t += 50) {
         sim_run_until_idle(s, 50);
         /* Keyed = the held DISCONNECT itself went on the air (abort_fate's
          * sense): the callee's own keydown may still be up at the ABORT,
@@ -1261,7 +1264,8 @@ void test_car_abort_gives_up_on_a_busy_channel_with_the_caller_gone(void)
     char msg[160];
     snprintf(msg, sizeof msg, "the callee %s within %llu ms of the ABORT on a busy channel%s",
              left ? "left DISCONNECTING" : "never left DISCONNECTING",
-             (unsigned long long)left_at, keyed ? ", and keyed" : "");
+             (unsigned long long)(left ? left_at : horizon),
+             keyed ? ", and keyed" : "");
     TEST_ASSERT_TRUE_MESSAGE(left, msg);
     /* The give-up bound: 132 steps of 500 ms is 66 s of defers; the steps
      * are scheduled events, and the measured leave is ~89-93 s.  A bound at
@@ -1299,7 +1303,7 @@ void test_car_callee_abort_keeps_off_an_unsensed_round(void)
     TEST_ASSERT_EQUAL_INT(0, untold);
 }
 
-/* 11 SNRs, -2 to +15 dB, BPQ32 timing, an ABORT sent alone.
+/* 11 SNRs, -2 to +15 dB, BPQ32 timing.
  * Not a pin on a single worst tell-time (the caller's polls at some of
  * these SNRs ride PSK3 and raise no sync, so the blind bound decides and
  * the worst moves with the seed): a pin that every caller is told and none
@@ -1333,6 +1337,14 @@ void test_car_callee_abort_keeps_off_a_short_control_frame(void)
     }
 }
 
+/* The shortest gap between the caller's last sync and our out-of-turn
+ * DISCONNECT, over the sweep.  The reply guard (ARQ_CHANNEL_GUARD_MS) is
+ * what keeps a single unretried frame out of the caller's PTT tail and
+ * relay switch, and the sim does not model the peer's TX->RX turnaround,
+ * so a DISCONNECT 500 ms past that sync counts as clean here -- nothing
+ * but this pins the guard (#700 review). */
+static uint64_t g_min_sync_gap;
+
 /* The ABORT lands just as a keydown of the callee's begins -- its own
  * keydown then runs past the key-by time, and the out-of-turn bound
  * (one keydown of the peer's past its end) clears from that keydown's
@@ -1343,14 +1355,6 @@ void test_car_callee_abort_keeps_off_a_short_control_frame(void)
  * 14: bound +62.0 s, the defers +61.8 s, base keyed 40 of 40).  The
  * give-up itself is pinned by
  * test_car_abort_gives_up_on_a_busy_channel_with_the_caller_gone. */
-/* The shortest gap between the caller's last sync and our out-of-turn
- * DISCONNECT, over the sweep.  The reply guard (ARQ_CHANNEL_GUARD_MS) is
- * what keeps a single unretried frame out of the caller's PTT tail and
- * relay switch, and the sim does not model the peer's TX->RX turnaround,
- * so a DISCONNECT 500 ms past that sync counts as clean here -- nothing
- * but this pins the guard (#700 review). */
-static uint64_t g_min_sync_gap;
-
 static void abort_at_my_keydown(int n, bool sense, int *keyed, int *cases, int *both)
 {
     static uint8_t blob[6000];
@@ -1408,18 +1412,17 @@ void test_car_callee_abort_keys_after_its_own_keydown(void)
  * (-40 dB, carrier sense on: "a decoder syncs on the caller's keydowns
  * but cannot decode them" -- a real state near the floor and in a fade,
  * and where this path matters).  The caller does not hear us, so it keeps
- * polling on its own timer.  An earlier draft waited a whole rung cap
- * past every unsync: each sensed keydown pushed the bound out again, past
- * the caller's polling cycle, and 22 of 40 were never keyed.  The window
- * the turn rules give -- right after a heard keydown ends, where its
- * frame fits -- keys the DISCONNECT in every case, and never over a
- * keydown of the caller's that a decoder can hold -- the clear-time rule
- * keys inside the reply window past a heard keydown's end, not inside it.
- * The caller's polls at this SNR ride the PSK3 rung (#628): those raise no
- * sync at either end,
- * so no clear-time rule keeps the DISCONNECT off them -- a caller that
- * keeps polling blind is the residual the blind bound shares with the
- * rule it replaced, not a regression of this one. */
+ * polling on its own timer.  The blind bound keys the DISCONNECT in every
+ * case: a keydown of the caller's that a decoder holds keeps the key
+ * down, and the rule keys a reply guard or more past a heard keydown's
+ * end, never during it.  (An earlier draft waited a whole rung cap past
+ * every unsync: each sensed keydown pushed the bound out again, past the
+ * caller's polling cycle, and 22 of 40 were never keyed.)
+ * The caller's polls at this SNR ride the PSK3 rung (#628) and raise no
+ * sync at either end, so nothing holds the key for them: a caller that
+ * keeps polling blind can meet our one DISCONNECT.  That residual is one
+ * the blind bound shares with the rule it replaced, not a regression of
+ * this one, and the bounds below hold it where it measures today. */
 void test_car_callee_abort_keys_off_a_sensed_poller(void)
 {
     int keyed, cases, both;

@@ -1499,29 +1499,27 @@ static uint64_t channel_clear_at(const arq_session_t *sess)
 /* When the ABORT's out-of-turn DISCONNECT may key: the channel provably
  * clear -- provable, because nothing retries it; keyed over the caller's
  * keydown it is lost for sure, a half-duplex caller cannot hear it (#662).
- * Clear is:
- *  - the openings nothing senses are past the reply window: a PSK round my
- *    keydown asked for (#628), a short control frame the peer opens its
- *    keydown with (#629), and the slots that keydown asked for are over
- *    (car_answer_due_ms: the turns grid's latest end, its guard in it);
- *    and then, either:
- *  - the blind bound: one whole keydown of the peer's has gone by since my
- *    own ended -- what it invited may key anywhere in the peer's own cycle
- *    (#662's caller keyed 24.5 s after mine, on its idle timer, and its
- *    next round again 6.9 s after that one ended).  Had the peer keyed
- *    within that silence, a decoder would have locked it and the next
- *    unsync would say so -- but that release is not worth its field: at
- *    2500 Hz the shortest frame is 2.70 s and the session's control frame
- *    3.74 s, against a reply window of 1.9 s, so the window never fits and
- *    the bound does all the work (#662 review: evaluated 607 times, fired
- *    0).  The rule this replaces -- clear once a sync lock went
- * ARQ_CHANNEL_SYNC_HOLD_MS (250 ms) stale -- keyed #662: the lock was the
- * *previous* round's, and the next round had already begun.  An earlier
- * draft of this rule waited a whole rung cap past every unsync instead of
- * a reply window: the cap ran longer than the caller's polling cycle, so
- * each sensed keydown pushed the bound out again and a caller that is
- * heard but not decoded starved the DISCONNECT for good (#662 review:
- * 22 of 40 never keyed). */
+ * Clear is, all at once:
+ *  - channel_clear_at: my last keydown's reply window over; the peer quiet
+ *    for one reply guard past its last sync; and the openings nothing
+ *    senses held to the end of the round my keydown asked for -- a PSK
+ *    round (#628), and the short control frame in front of it (#629);
+ *  - the blind bound: one whole keydown of the peer's, and a guard, gone
+ *    by since my own ended -- what it invited may key anywhere in the
+ *    peer's own cycle (#662's caller keyed 24.5 s after mine, on its idle
+ *    timer, and its next round again 6.9 s after that one ended).
+ *
+ * The rule this replaces cleared once the sync lock went
+ * ARQ_CHANNEL_SYNC_HOLD_MS (250 ms) stale, and keyed #662: the lock was
+ * the *previous* round's, and the next round had already begun.  Two
+ * drafts of this one came out in its review.  One waited a whole rung cap
+ * past every unsync: the cap ran longer than the caller's polling cycle,
+ * so each sensed keydown pushed the bound out again, and a caller that is
+ * heard but not decoded starved the DISCONNECT for good (22 of 40 never
+ * keyed).  The other keyed in the reply window past a heard round's
+ * unsync, when the DISCONNECT fits it: it never fits -- the shortest
+ * frame is 2.70 s against a 1.2 s window -- so that release fired 0 of
+ * 607 times, and with it gone nothing here reads an unsync. */
 static bool channel_provably_clear(const arq_session_t *sess, uint64_t now)
 {
     /* The blind bound: one whole keydown of the peer's past my own, and
