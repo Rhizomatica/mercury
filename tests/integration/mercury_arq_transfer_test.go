@@ -188,13 +188,20 @@ func TestMercuryARQTransfer(t *testing.T) {
 	// in-band at the same No; args() takes that off the --No it passes, so
 	// this arm and a filter-on arm at the same MERCURY_CH_NO carry the same
 	// in-band SNR.  pathsim has no such flag: refuse the mix rather than
-	// silently measure the default passband.
+	// silently measure the default passband.  1 is the filter on (the
+	// default), and anything else fails: before, only 0 acted and
+	// MERCURY_CH_SSBFILT=off passed no --ssbfilt at all (the #717 review).
 	if v := os.Getenv("MERCURY_CH_SSBFILT"); v != "" {
 		if params.Engine == "pathsim" {
 			t.Fatalf("MERCURY_CH_SSBFILT with MERCURY_CH_ENGINE=pathsim: pathsim takes no --ssbfilt")
 		}
-		if v == "0" {
+		switch v {
+		case "0":
 			params.SSBFiltOff = true
+		case "1":
+			// the default: the filter stays on
+		default:
+			t.Fatalf("MERCURY_CH_SSBFILT=%q: 0 turns the SSB passband filter off, 1 leaves it on", v)
 		}
 	}
 

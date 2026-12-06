@@ -464,19 +464,27 @@ func TestMercuryARQEncrypted(t *testing.T) {
 	connectS := time.Since(t0).Seconds()
 	if mode == "off" {
 		// The claim, made a check: after a plain CONNECTED neither link
-		// line follows.  A short bounded read -- nothing is expected.
-		_ = l.connA.SetReadDeadline(time.Now().Add(2 * time.Second))
-		for {
-			line, err := l.rwA.Reader.ReadString('\n')
-			if err != nil {
-				break
+		// line follows.  A short bounded read on each end -- nothing is
+		// expected.  Both, not A alone: B prints the same lines (the #717
+		// review).
+		for _, end := range []struct {
+			name string
+			conn net.Conn
+			rw   *bufio.ReadWriter
+		}{{"A", l.connA, l.rwA}, {"B", l.connB, l.rwB}} {
+			_ = end.conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+			for {
+				line, err := end.rw.Reader.ReadString('\n')
+				if err != nil {
+					break
+				}
+				line = strings.TrimRight(line, "\r\n")
+				if strings.Contains(line, "ENCRYPTED") {
+					l.failWithLogs("mode=off: %s saw %q after CONNECTED", end.name, line)
+				}
 			}
-			line = strings.TrimRight(line, "\r\n")
-			if strings.Contains(line, "ENCRYPTED") {
-				l.failWithLogs("mode=off saw %q after CONNECTED", line)
-			}
+			_ = end.conn.SetReadDeadline(time.Time{})
 		}
-		_ = l.connA.SetReadDeadline(time.Time{})
 	}
 	// Each side authenticated the other's key.  Off mode: no handshake, no
 	// fingerprint lines.
