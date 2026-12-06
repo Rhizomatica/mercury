@@ -36,10 +36,12 @@
 
 /* The receiver's LDPC decoder, as in Mercury: MERCURY_RX_LDPC_FAST=1 switches on
  * the flat decoder (modem_freedv.c reads the same variable), so one binary
- * times both on the same inputs.  A probe, not a receive path. */
+ * times both on the same inputs.  A probe, not a receive path.  This rule
+ * must match ldpc_fast_setting() in modem/modem_freedv.c so the probe measures
+ * the decoder the modem would run. */
 static int ldpc_fast_wanted(void) {
   const char *e = getenv("MERCURY_RX_LDPC_FAST");
-  return e && !strcmp(e, "1");
+  return e && *e && e[0] == '1';
 }
 
 static double now_cpu_s(void) {
