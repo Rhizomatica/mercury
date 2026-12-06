@@ -357,11 +357,22 @@ point.  These are white-noise and CCIR Good rungs, with the shipped 2-pilot
 channel estimate.
 
 Decoding: an iteration costs 0.70x a QAM16C2 iteration (2.2 against 3.1 ms
-on a PC).  A capped frame is about 0.28 s on a Pi 4 (scaled from QAM16C2's
-measured 0.8 s for 100), 17.5 % of a core receiving QAM64C2 back to back and
-21 % on QAM64C2W, against 15.6 % and 19 % on the 16-QAM rungs.  That worst
-case is unchanged by the new defaults; what changed is how often it
-happens.  3 dB above the 90 % point the median is 9 iterations.
+on a PC).  3 dB above the 90 % point the median is 9 iterations.  On a Pi 4
+(caldono, one core, `utils/modem_cpu_probe` with frames back to back at the
+burst S/N below, `utils/rxcost_bench` on noise), in % of one core:
+
+| | QAM16C2 -> QAM64C2 | QAM16C2W -> QAM64C2W |
+|---|---|---|
+| listening (noise) | 4.1 -> 4.1 | 4.1 -> 4.1 |
+| decoding, 30 dB | 2.1 -> 2.7 | 2.6 -> 3.4 |
+| decoding, 20 dB | 2.2 -> 3.1 | 2.7 -> 4.0 |
+| decoding, 16 dB | 2.4 -> 4.1 | 3.0 -> 5.8 |
+| decoding, 14 dB | 2.7 -> 6.3 | 3.3 -> 15.8 (81 of 100 decoded) |
+
+Listening costs the same.  Above the 18 dB threshold 64-QAM decodes at about
+3-6 % of a core; the 15.8 % is QAM64C2W 1 dB under its 90 % point, where
+failed frames run the decoder to its cap.  The estimate before this
+measurement, every frame capped (17.5 % and 21 %), was the bound.
 
 **As a rung** (Go harness, Watterson, 32 kB, seeds 1 and 2, carrier S/N
 17-29 dB; session time against the same build capped at rung 6): white noise
