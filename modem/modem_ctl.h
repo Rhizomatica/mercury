@@ -12,4 +12,8 @@
 
 extern const modem_backend_t modem_backend_ctl;
 
+/* Expose the control codec's FreeDV instance so the pool summary can
+ * inspect the control mode's decoder as well. */
+void *modem_ctl_freedv_ctx(void *ctx);
+
 #endif

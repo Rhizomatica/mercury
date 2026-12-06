@@ -60,6 +60,12 @@ static void ctl_close(void *ctx)
     free(h);
 }
 
+void *modem_ctl_freedv_ctx(void *ctx)
+{
+    ctl_t *h = ctx;
+    return h ? h->fdv : NULL;
+}
+
 #define FC(ctx) (((ctl_t *)(ctx))->fdv)
 static void ctl_configure(void *ctx, int fpb, int v) { F->configure(FC(ctx), fpb, v); }
 static int ctl_bits_per_frame(void *ctx)   { return F->bits_per_frame(FC(ctx)); }
