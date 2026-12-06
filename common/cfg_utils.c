@@ -1118,7 +1118,8 @@ static int cfg_log_set_at_startup(const bool *present, const mercury_config *fil
  *     named at WARN rather than left looking live;
  *   - after the file's keys, one the file does not write but startup set
  *     differently (a flag, the UI) is named as set at startup
- *     (cfg_log_set_at_startup).
+ *     (cfg_log_set_at_startup) -- unless the file cannot be re-read, or no
+ *     longer reads as it did: the warning says those are not named.
  * The values are the file's parsed text, not its raw text: iniparser
  * lowercases keys and drops quotes and inline comments. */
 void cfg_log_settings(const char *ini_path, const mercury_config *cfg)
@@ -1129,21 +1130,24 @@ void cfg_log_settings(const char *ini_path, const mercury_config *cfg)
     bool present[CFG_KEY_COUNT] = { false };
 
     /* No file: nothing to dump but what startup set.  A run on the built-in
-     * defaults alone adds no line -- the CLI has said "no configuration file"
-     * already; the dump is not a second voice. */
+     * defaults alone adds no line -- the CLI has said why already; the dump
+     * is not a second voice.  "Read", not "file": the engine sends this
+     * path with no file and with one it cannot read, and the CLI's word for
+     * the second is "Cannot read configuration". */
     if (!ini_path || !ini_path[0]) {
         if (!cfg)
             return;
         int set = cfg_log_set_at_startup(present, &file_cfg, cfg);
         if (set)
-            HLOGI("config", "no configuration file: %d setting%s set at startup",
+            HLOGI("config", "no configuration file read: %d setting%s set at startup",
                   set, set == 1 ? "" : "s");
         return;
     }
 
     dictionary *ini = iniparser_load(ini_path);
     if (!ini) {
-        HLOGW("config", "settings: cannot re-read %s", ini_path);
+        HLOGW("config", "settings: cannot re-read %s; what startup set over "
+                        "it is not named", ini_path);
         return;
     }
 
@@ -1152,9 +1156,12 @@ void cfg_log_settings(const char *ini_path, const mercury_config *cfg)
      * A value is at its default, or was overridden, when it prints
      * differently in two of them. */
     bool parsed = cfg_read_dict(&file_cfg, ini, ini_path);
+    /* No file-alone config then, so what startup set over the file is not
+     * told apart: said here, rather than the lines going missing. */
     if (!parsed)
         HLOGW("config", "%s does not read as it did at startup: the lines "
-                       "below are its text, unchecked", ini_path);
+                       "below are its text, unchecked; what startup set over "
+                       "it is not named", ini_path);
     const mercury_config *eff = cfg ? cfg : &file_cfg;
 
     int n = 0, not_default = 0, unknown = 0;

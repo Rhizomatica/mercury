@@ -283,12 +283,14 @@ void test_config_dump_reports_what_the_file_sets(void)
     TEST_ASSERT_NULL(strstr(buf, "3 settings"));
     /* And a file that is not there: the dump adds one warn line and no
      * settings -- the missing-file case is already loudly reported by the
-     * CLI, the dump is not a second voice. */
+     * CLI, the dump is not a second voice.  It says that what startup set
+     * over the file is not named, rather than leave that unsaid. */
     mercury_config eff;
     cfg_set_defaults(&eff);
     dump_to_buf_as("test_cfg_dump-missing.ini", &eff, HERMES_LOG_LEVEL_INFO,
                    buf, sizeof buf);
     TEST_ASSERT_NOT_NULL(strstr(buf, "cannot re-read test_cfg_dump-missing.ini"));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "what startup set over it is not named"));
     TEST_ASSERT_NULL(strstr(buf, "callsign"));
 }
 
@@ -464,7 +466,42 @@ void test_config_dump_without_a_file_names_only_what_startup_set(void)
     dump_to_buf_as(NULL, &eff, HERMES_LOG_LEVEL_INFO, buf, sizeof buf);
     TEST_ASSERT_NOT_NULL(strstr(buf,
         "main:arq_tcp_base_port = 18340 (not in the file: set at startup, else 8300)"));
-    TEST_ASSERT_NOT_NULL(strstr(buf, "no configuration file: 1 setting set at startup"));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "no configuration file read: 1 setting set at startup"));
+}
+
+/* A file that no longer reads as it did at startup gives no file-alone
+ * config, so what startup set over it cannot be told apart.  The warning
+ * says so: the lines do not go missing without a word. */
+void test_config_dump_says_when_it_cannot_name_what_startup_set(void)
+{
+    static const char *INI = "test_cfg_changed.ini";
+    unlink(INI);
+    FILE *f = fopen(INI, "w");
+    TEST_ASSERT_NOT_NULL(f);
+    fputs("[main]\narq_tcp_base_port = 2300\n", f);
+    fclose(f);
+
+    mercury_config eff;
+    cfg_from_file(&eff, INI);
+    eff.broadcast_tcp_port = 18310;                /* -b 18310 */
+
+    /* As read at startup: the key startup set is named. */
+    static char buf[8192];
+    dump_to_buf_as(INI, &eff, HERMES_LOG_LEVEL_INFO, buf, sizeof buf);
+    TEST_ASSERT_NOT_NULL(strstr(buf,
+        "main:broadcast_tcp_port = 18310 (not in the file: set at startup, else 8100)"));
+
+    /* Changed before the dump, to something cfg_read refuses. */
+    f = fopen(INI, "w");
+    TEST_ASSERT_NOT_NULL(f);
+    fputs("[main]\narq_tcp_base_port = 2300\n[ptt]\nline = bogus\n", f);
+    fclose(f);
+    dump_to_buf_as(INI, &eff, HERMES_LOG_LEVEL_INFO, buf, sizeof buf);
+    unlink(INI);
+
+    TEST_ASSERT_NULL(strstr(buf, "set at startup"));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "does not read as it did at startup"));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "what startup set over it is not named"));
 }
 
 /* ui_port past 65535, or negative, wrapped through the uint16_t (99999
@@ -1220,6 +1257,7 @@ int main(void)
     RUN_TEST(test_config_dump_names_an_old_key_once);
     RUN_TEST(test_config_dump_names_each_old_key_once);
     RUN_TEST(test_config_dump_without_a_file_names_only_what_startup_set);
+    RUN_TEST(test_config_dump_says_when_it_cannot_name_what_startup_set);
     RUN_TEST(test_ui_port_out_of_range_keeps_the_value_before);
     RUN_TEST(test_config_dump_names_a_key_with_no_section);
     RUN_TEST(test_config_dump_keeps_defaults_at_debug);
