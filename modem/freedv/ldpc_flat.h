@@ -33,7 +33,8 @@ struct ldpc_flat *ldpc_flat_new(struct LDPC *ldpc);
  * CPU), "sse2", "avx2", "avx512", "neon" (aarch64 only), or "auto" (NULL =
  * auto): the first of avx2, avx512, sse2, neon that this build has and this
  * CPU runs, else the scalar loop.  Every kernel gives the same results bit for
- * bit.  A kernel asked for by name that is not available gives NULL.  This
+ * bit.  A kernel asked for by name that is not available, or whose tables
+ * cannot be allocated, gives NULL; auto then falls back to the scalar loop.  This
  * call is how a test forces each path: the decoder reads no environment
  * variable and keeps no process-wide state. */
 struct ldpc_flat *ldpc_flat_new_variant(struct LDPC *ldpc, const char *name);
