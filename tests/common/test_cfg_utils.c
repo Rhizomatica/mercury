@@ -528,6 +528,18 @@ void test_ui_port_out_of_range_keeps_the_value_before(void)
         TEST_ASSERT_TRUE(cfg_read(&c, TMP));
         TEST_ASSERT_EQUAL_UINT16_MESSAGE(cases[k].want, c.ui_port, cases[k].text);
     }
+
+    /* "The value before" is whatever the config held, not only the default:
+     * a port it already had stays. */
+    FILE *f = fopen(TMP, "w");
+    TEST_ASSERT_NOT_NULL(f);
+    fputs("[main]\nui_port = 99999\n", f);
+    fclose(f);
+    mercury_config c;
+    cfg_set_defaults(&c);
+    c.ui_port = 12345;
+    TEST_ASSERT_TRUE(cfg_read(&c, TMP));
+    TEST_ASSERT_EQUAL_UINT16(12345, c.ui_port);
 }
 
 /* A key written above the first [section] is stored as ":key" and read by
