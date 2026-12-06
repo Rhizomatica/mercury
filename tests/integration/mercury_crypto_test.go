@@ -63,6 +63,17 @@ func (s *cryptoStation) trust(t *testing.T, peer *cryptoStation) {
 	}
 }
 
+// plainIni writes an empty config: the station runs with nothing
+// crypto-shaped in it, on any build.
+func (s *cryptoStation) plainIni(t *testing.T) string {
+	t.Helper()
+	p := filepath.Join(s.dir, "mercury.ini")
+	if err := os.WriteFile(p, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
 // ini writes a config with the given [crypto] mode and returns its path.
 func (s *cryptoStation) ini(t *testing.T, mode string) string {
 	t.Helper()
@@ -311,6 +322,26 @@ func encryptCommand(t *testing.T, conn net.Conn, rw *bufio.ReadWriter, arg strin
 	return got, status
 }
 
+// clampToDeadline keeps a wait inside go test's own timer: past it the test
+// panics with no station logs and no failWithLogs, so a wait that would
+// outrun it fails here with the logs instead.  -timeout 0 (no deadline)
+// leaves the wait alone.  The 90 s margin is the teardown and the log dump.
+func (l *cryptoLink) clampToDeadline(t *testing.T, want time.Duration) time.Duration {
+	dl, ok := t.Deadline()
+	if !ok {
+		return want
+	}
+	left := time.Until(dl) - 90*time.Second
+	if left >= want {
+		return want
+	}
+	if left < 30*time.Second {
+		l.failWithLogs("only %s left before go test's own deadline; raise -timeout",
+			time.Until(dl).Round(time.Second))
+	}
+	return left
+}
+
 func readExactly(t *testing.T, conn net.Conn, n int, within time.Duration) []byte {
 	got := make([]byte, 0, n)
 	buf := make([]byte, 4096)
@@ -333,62 +364,173 @@ func readExactly(t *testing.T, conn net.Conn, n int, within time.Duration) []byt
 // must come up encrypted, report the right peer on each side, and carry data
 // intact in both directions.
 func TestMercuryARQEncrypted(t *testing.T) {
+	// MERCURY_TEST_CRYPTO: off runs the same link unencrypted, so the
+	// encrypted connect and transfer can be paired against it (the #410
+	// cost measurement).  MERCURY_TEST_CRYPTO_PAYLOAD_B: A->B payload
+	// bytes (default: the 1 KiB probe below).  Its own name, not the
+	// transfer test's MERCURY_TEST_PAYLOAD_B: that one drives
+	// TestMercuryARQTransfer, and one knob silently driving both suites
+	// surprises a `go test ./...` run (the #717 review).
+	mode := os.Getenv("MERCURY_TEST_CRYPTO")
+	if mode == "" {
+		mode = "required"
+	}
+	switch mode {
+	case "off", "optional", "required":
+	default:
+		t.Fatalf("bad MERCURY_TEST_CRYPTO %q: off, optional or required", mode)
+	}
+	payloadN := 0
+	if v := os.Getenv("MERCURY_TEST_CRYPTO_PAYLOAD_B"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 {
+			t.Fatalf("bad MERCURY_TEST_CRYPTO_PAYLOAD_B %q", v)
+		}
+		payloadN = n
+	}
 	a := newCryptoStation(t, "TESTA")
 	b := newCryptoStation(t, "TESTB")
-	a.trust(t, b)
-	b.trust(t, a)
+	if mode != "off" {
+		a.trust(t, b)
+		b.trust(t, a)
+	}
 
-	l := startCryptoLink(t, a.ini(t, "required"), b.ini(t, "required"))
+	// Off runs plain: no [crypto] section at all, so the baseline arm runs
+	// on any build -- a no-sodium build refuses the section's modes but
+	// starts without one, and skipping the baseline would leave the pairing
+	// one-armed.
+	var iniA, iniB string
+	if mode == "off" {
+		iniA, iniB = a.plainIni(t), b.plainIni(t)
+	} else {
+		iniA, iniB = a.ini(t, mode), b.ini(t, mode)
+	}
+	l := startCryptoLink(t, iniA, iniB)
 	defer l.close()
 
 	// Required mode refuses to be turned off, and says encryption is ready.
-	if got, _ := encryptCommand(t, l.connA, l.rwA, "OFF"); !strings.HasPrefix(got, "WRONG") {
-		l.failWithLogs("ENCRYPT OFF in required mode -> %q, want WRONG", got)
-	}
-	if got, status := encryptCommand(t, l.connA, l.rwA, "ON"); !strings.HasPrefix(got, "OK") ||
-		status != "ENCRYPTION READY" {
-		l.failWithLogs("ENCRYPT ON -> %q then %q, want OK then ENCRYPTION READY", got, status)
+	if mode == "required" {
+		if got, _ := encryptCommand(t, l.connA, l.rwA, "OFF"); !strings.HasPrefix(got, "WRONG") {
+			l.failWithLogs("ENCRYPT OFF in required mode -> %q, want WRONG", got)
+		}
+		if got, status := encryptCommand(t, l.connA, l.rwA, "ON"); !strings.HasPrefix(got, "OK") ||
+			status != "ENCRYPTION READY" {
+			l.failWithLogs("ENCRYPT ON -> %q then %q, want OK then ENCRYPTION READY", got, status)
+		}
 	}
 
+	t0 := time.Now()
 	if got := sendControlCommand(t, l.connA, l.rwA, "CONNECT TESTA TESTB"); !strings.HasPrefix(got, "OK") {
 		l.failWithLogs("CONNECT -> %q", got)
 	}
 
 	// CONNECTED must be followed by VARA's ENCRYPTED LINK -- and no CONNECTED
-	// may appear before the handshake has finished.
+	// may appear before the handshake has finished.  Off mode: plain
+	// CONNECTED, no ENCRYPTED LINK ever.
+	wants := []string{"CONNECTED"}
+	fails := []string{"DISCONNECTED", "UNENCRYPTED LINK"}
+	if mode != "off" {
+		wants = append(wants, "ENCRYPTED LINK")
+	}
+	// MERCURY_TEST_BW=500 is the floor regime that asked for the longer
+	// connect wait; everywhere else keeps the suite's 4 minutes.
+	connTO := 4 * time.Minute
+	if os.Getenv("MERCURY_TEST_BW") == "500" {
+		connTO = 6 * time.Minute
+	}
+	// A bare "no CONNECTED" reads like a connect failure; with crypto on
+	// the likely cause is the handshake's encryption not completing (the
+	// link came up UNENCRYPTED, or the lines never came), so the failure
+	// names what was awaited and the mode (the #717 review).
+	link := "plain CONNECTED"
+	if mode != "off" {
+		link = fmt.Sprintf("CONNECTED + ENCRYPTED LINK (mode %s)", mode)
+	}
 	seen, ok := awaitLines(t, l.connA, l.rwA,
-		[]string{"CONNECTED", "ENCRYPTED LINK"},
-		[]string{"DISCONNECTED", "UNENCRYPTED LINK"}, 4*time.Minute)
+		wants, fails, connTO)
 	if !ok {
-		l.failWithLogs("A: no encrypted CONNECTED; saw %q", seen)
+		l.failWithLogs("A: no %s; saw %q", link, seen)
 	}
 	seen, ok = awaitLines(t, l.connB, l.rwB,
-		[]string{"CONNECTED", "ENCRYPTED LINK"},
-		[]string{"DISCONNECTED", "UNENCRYPTED LINK"}, 2*time.Minute)
+		wants, fails, 2*time.Minute)
 	if !ok {
-		l.failWithLogs("B: no encrypted CONNECTED; saw %q", seen)
+		l.failWithLogs("B: no %s; saw %q", link, seen)
 	}
-	// Each side authenticated the other's key.
-	if !logContains(l.logsA, "peer key fingerprint "+fingerprint(b.pub), 10*time.Second) {
-		l.failWithLogs("A did not log B's fingerprint %s", fingerprint(b.pub))
+	// connect= spans more than the handshake: it starts at the CONNECT
+	// command and ends after B's lines land, so the CONNECT round trip and
+	// the wait for B behind A are both in it.  Fine for the delta between
+	// crypto arms -- the overhead is the same on both sides -- but do not
+	// read it as handshake time on its own (the #717 review).
+	connectS := time.Since(t0).Seconds()
+	if mode == "off" {
+		// The claim, made a check: after a plain CONNECTED neither link
+		// line follows.  A short bounded read -- nothing is expected.
+		_ = l.connA.SetReadDeadline(time.Now().Add(2 * time.Second))
+		for {
+			line, err := l.rwA.Reader.ReadString('\n')
+			if err != nil {
+				break
+			}
+			line = strings.TrimRight(line, "\r\n")
+			if strings.Contains(line, "ENCRYPTED") {
+				l.failWithLogs("mode=off saw %q after CONNECTED", line)
+			}
+		}
+		_ = l.connA.SetReadDeadline(time.Time{})
 	}
-	if !logContains(l.logsB, "peer key fingerprint "+fingerprint(a.pub), 10*time.Second) {
-		l.failWithLogs("B did not log A's fingerprint %s", fingerprint(a.pub))
+	// Each side authenticated the other's key.  Off mode: no handshake, no
+	// fingerprint lines.
+	if mode != "off" {
+		if !logContains(l.logsA, "peer key fingerprint "+fingerprint(b.pub), 10*time.Second) {
+			l.failWithLogs("A did not log B's fingerprint %s", fingerprint(b.pub))
+		}
+		if !logContains(l.logsB, "peer key fingerprint "+fingerprint(a.pub), 10*time.Second) {
+			l.failWithLogs("B did not log A's fingerprint %s", fingerprint(a.pub))
+		}
 	}
 
 	// Several records' worth in each direction, so records span frames.
-	ab := []byte(strings.Repeat("A->B encrypted payload 0123456789. ", 30))
+	var ab []byte
+	if payloadN > 0 {
+		ab = make([]byte, payloadN)
+		for i := range ab {
+			ab[i] = byte('0' + (i/64)%10)
+		}
+	} else {
+		ab = []byte(strings.Repeat("A->B encrypted payload 0123456789. ", 30))
+	}
 	ba := []byte(strings.Repeat("B->A reply, also encrypted. ", 20))
+	t1 := time.Now()
+	// The read timeout is capped: go test's own timer (40 m in the Makefile)
+	// panics past it -- no station logs, no failWithLogs -- so the cap keeps
+	// connect + transfer inside it, and clampToDeadline keeps it inside
+	// whatever -timeout this run was given.  The write gets the same budget:
+	// a station that stops reading its data socket must fail the test, not
+	// block it.
+	to := 6 * time.Minute
+	if payloadN > 1024 {
+		to = time.Duration(payloadN)*8*time.Second/40 + to
+	}
+	if to > 20*time.Minute {
+		to = 20 * time.Minute
+	}
+	to = l.clampToDeadline(t, to)
+	_ = l.dataA.SetWriteDeadline(time.Now().Add(to))
 	if _, err := l.dataA.Write(ab); err != nil {
 		l.failWithLogs("write A: %v", err)
 	}
-	if got := readExactly(t, l.dataB, len(ab), 6*time.Minute); string(got) != string(ab) {
+	if got := readExactly(t, l.dataB, len(ab), to); string(got) != string(ab) {
 		l.failWithLogs("A->B: got %d bytes, want %d", len(got), len(ab))
 	}
+	_ = l.dataA.SetWriteDeadline(time.Time{})
+	transferS := time.Since(t1).Seconds()
+	bps := float64(len(ab)) * 8 / transferS
+	t.Logf("CRYPTO-TIMING: mode=%s payload=%d connect=%.1fs transfer=%.1fs bps=%.0f",
+		mode, len(ab), connectS, transferS, bps)
 	if _, err := l.dataB.Write(ba); err != nil {
 		l.failWithLogs("write B: %v", err)
 	}
-	if got := readExactly(t, l.dataA, len(ba), 6*time.Minute); string(got) != string(ba) {
+	if got := readExactly(t, l.dataA, len(ba), l.clampToDeadline(t, 6*time.Minute)); string(got) != string(ba) {
 		l.failWithLogs("B->A: got %d bytes, want %d", len(got), len(ba))
 	}
 }
