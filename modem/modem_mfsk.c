@@ -955,7 +955,7 @@ static int mfsk_decode_at(mfsk_modem_t *h, long key, const mfsk_read_t *rd, uint
      * against the noise in that stream's own band: the median of its other
      * tones' bins, the strongest's two neighbours left out for its leakage.
      * The median, as the bins hold exponentially distributed noise energy, is
-     * ln 2 of their mean (MFSK_SNR_MEDIAN_DB); it also leaves out one bin that
+     * ln 2 of their mean (MFSK_SNR_MEDIAN); it also leaves out one bin that
      * a stray carrier or the last symbol's echo lifts.  Until 1.9.27 the noise
      * was the bins outside every stream's band, which on the 2 kHz geometry
      * lie below 470 Hz and above 2470 Hz: outside a radio's SSB filter, so the
