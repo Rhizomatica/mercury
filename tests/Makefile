@@ -115,14 +115,14 @@ WIN_TEST_BINS = test_ring_buffer test_arq_protocol test_arq_timing test_arq_fsm 
 test-windows:
 	$(MAKE) -B OS=Windows_NT CC=$(WIN_CC) EXTRA_CFLAGS=-static LDFLAGS="-lpthread -lm -lws2_32" \
 	    $(WIN_TEST_BINS)
-	@echo "\n=== Running Windows Unit Tests (Wine) ===\n"
+	@printf "\n=== Running Windows Unit Tests (Wine) ===\n\n"
 	@fail=0; \
 	for t in $(WIN_TEST_BINS); do \
 		echo "--- Running $$t.exe ---"; \
 		WINEDEBUG=-all $(WINE) ./$$t.exe || fail=1; \
 	done; \
 	if [ $$fail -ne 0 ]; then echo "WINDOWS TESTS FAILED"; exit 1; fi
-	@echo "\n=== All Windows Tests Passed ===\n"
+	@printf "\n=== All Windows Tests Passed ===\n\n"
 
 all: test
 
