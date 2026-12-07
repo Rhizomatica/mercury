@@ -121,7 +121,12 @@ run_probe() {
 }
 
 say "== machine"
-say "model:   $(tr -d '\0' < /proc/device-tree/model 2>/dev/null || grep -m1 'model name' /proc/cpuinfo | cut -d: -f2)"
+if [ -r /proc/device-tree/model ]; then
+  MODEL=$(tr -d '\0' < /proc/device-tree/model 2>/dev/null)
+else
+  MODEL=$(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 || true)
+fi
+say "model:   $MODEL"
 say "arch:    $(uname -m)   cores: $J   kernel: $(uname -r)"
 say "memory:  $(grep MemTotal /proc/meminfo | tr -s ' ')"
 say "cc:      $(${CC:-cc} --version | head -1)"
@@ -254,7 +259,8 @@ run_probe "$TMP/ldpc_speed.txt" "ldpc_speed 2.5 1 all" \
 {
   echo ""
   echo "== summary"
-  echo "mercury idle, null backend: RSS $M0_RSS -> $M1_RSS kB (+$((M1_RSS - M0_RSS)) kB), peak $M0_HWM -> $M1_HWM kB, CPU $M0_CPU -> $M1_CPU %"
+  echo "mercury idle, null backend: whole-process resident memory (RSS) $M0_RSS -> $M1_RSS kB (+$((M1_RSS - M0_RSS)) kB), peak $M0_HWM -> $M1_HWM kB, CPU $M0_CPU -> $M1_CPU %"
+  echo "The heap figure in the findings document (ldpc_flat_bytes()) is lower than this RSS growth because of allocator overhead and whole pages touched."
   for snr in 10 0; do
     echo "receive CPU, CPU-s per audio-s, ${snr} dB (stock -> fast; frames delivered of 40, stock / fast):"
     awk 'NF == 7 && $2 ~ /^[0-9]+$/ {
