@@ -76,6 +76,7 @@
 #define CFG_KEY_TX_DELAY_MS         "audio:tx_delay_ms"
 #define CFG_KEY_PULSE_KEEPALIVE     "audio:pulse_keepalive"
 #define CFG_KEY_RX_NOTCH            "audio:rx_notch"
+#define CFG_KEY_RX_BLANKER          "audio:rx_blanker"
 #define CFG_KEY_RX_EARLY_STOP       "audio:rx_early_stop"
 #define CFG_KEY_TNC_KEEPALIVE_S     "tnc:keepalive_s"
 #define CFG_KEY_TNC_BUFFER_REPORT_MS "tnc:buffer_report_ms"
@@ -198,6 +199,9 @@ typedef struct {
                                     * the captured audio, before every
                                     * decoder.  false (default): the audio
                                     * reaches the decoders as always. */
+    bool     rx_blanker;            /* Impulse noise blanker before every
+                                    * decoder (docs/RX-BLANKER-FINDINGS.md).
+                                    * false (default): off. */
     bool     rx_early_stop;         /* Abandon LDPC decodes that are going
                                     * nowhere (DATAC1 only).  false
                                     * (default) runs every decode to its

@@ -1,7 +1,8 @@
 # Impulse noise blanker for the received audio
 
-*Findings, 6 December 2026. A simulator experiment: the blanker is not yet in
-the receive path, and nothing here has been on the air.*
+*Findings, 6 December 2026. A simulator experiment, now in the receive path
+behind a switch that is off by default (`[audio] rx_blanker`, `MERCURY_NB=1`).
+Nothing here has been on the air.*
 
 ## Why
 
@@ -176,9 +177,16 @@ not). Until then, two blocks.
   which then holds the signal down for its decay time, and a strong one can
   clip the sound card. Neither can be undone in software: the radio's own
   noise blanker and a slow or off AGC still matter.
-- **Latency.** 25 ms more between the air and the decoders. The ARQ's reply
-  windows and guards are hundreds of ms, so this should not matter, but it
-  has not been checked in the carousel simulator.
+- **Latency.** 25 ms more between the air and the decoders. The two-station
+  ARQ simulator works on frames, not audio, so it cannot run the blanker, but
+  its delivery guard is that latency: `ab_bench` bidir, 32 seeds, guard 150
+  against 175 ms (`AB_GUARD_MS`, `AB_CONNECT_MS=120000`). Clean and AWGN 25 %:
+  all 64 runs complete, median time equal (ratio 1.000 and 1.003); cliff -5
+  dB: bytes delivered 0.999; NVIS 1.089 and fading 0.955, opposite ways and
+  within the bench's seed-to-seed spread. Integrity OK on all 320 runs. (The
+  bench's 30 s connect window first read as three NOCONNECTs at 175 ms: a
+  seed that loses its first CALL connects just past 30 s there.) The fuzz in
+  `test_arq_sim` already sweeps guards of 100-900 ms.
 - **A model.** Impulses here are band-passed deltas; real ones have other
   shapes, real IF filters other rings (a minimum-phase filter rings after,
   not both sides). The thresholds have not been tuned beyond the first that
@@ -186,9 +194,10 @@ not). Until then, two blocks.
 
 ## Next
 
-1. Put it in the receive path behind a switch, off by default, as the notch
-   is (`[audio] rx_blanker`, `MERCURY_NB=1`), after the notch and before the
-   decoders, and run the carousel simulator with it on.
+1. Done: in `rx_thread()` after the notch, on a copy (the busy detector and
+   the waterfall keep the raw audio), behind `[audio] rx_blanker` /
+   `MERCURY_NB=1`, off by default. Once a minute the log says how many
+   impulses it found and how much audio it blanked.
 2. On the air, A/B on a noisy band: a tester on 80 m with the switch on and
    off, same path, same hour.
 3. Crashes: a spectral test for a level change, then the longer lookahead.
