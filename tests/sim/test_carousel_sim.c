@@ -1630,7 +1630,7 @@ static uint64_t lost_disconnect_retry_ms(uint64_t seed, int bw_hz, uint64_t abor
  * took 82 s, one rung an exchange, and the BBS hung up before the line.
  * Returns the ms from the connect to the line delivered (UINT64_MAX: not in
  * 300 s); *banner_ms the banner's. */
-static uint64_t mfsk_logon_ms(uint64_t seed, uint64_t *banner_ms)
+static uint64_t mfsk_logon_ms(uint64_t seed, uint64_t *banner_ms, bool doppler)
 {
     static uint8_t banner[321], line[8], rx[512];
     fill(banner, sizeof(banner), 5);
@@ -1645,17 +1645,28 @@ static uint64_t mfsk_logon_ms(uint64_t seed, uint64_t *banner_ms)
     TEST_ASSERT_EQUAL_INT(ARQ_CONN_CONNECTED, state(sim_a(s)));
     TEST_ASSERT_EQUAL_INT(ARQ_CONN_CONNECTED, state(sim_b(s)));
     sim_set_dir_mode_per(s, 0, FREEDV_MODE_DATAC16, 0.0);
+    if (doppler) {
+        /* A Doppler spread: a good reading both ways (11 dB, as the Go
+         * harness's ccir-flutter and itur-ld at 10 dB), and no OFDM frame
+         * decodes; MFSK, MFSK2K and PSK3 do. */
+        static const sim_mode_per_t OFDM_LOST[] = {
+            { FREEDV_MODE_DATAC16, 1.0 }, { FREEDV_MODE_DATAC13, 1.0 }, { FREEDV_MODE_DATAC14, 1.0 },
+            { FREEDV_MODE_DATAC15, 1.0 }, { FREEDV_MODE_DATAC4, 1.0 },  { FREEDV_MODE_DATAC3, 1.0 },
+            { FREEDV_MODE_DATAC1, 1.0 },  { FREEDV_MODE_DATAC17, 1.0 }, { FREEDV_MODE_QAM16C2, 1.0 },
+        };
+        sim_set_mode_per(s, OFDM_LOST, (int)(sizeof OFDM_LOST / sizeof OFDM_LOST[0]), 11.0f);
+    }
     const car_t *cb = sim_endpoint_session(sim_b(s))->car;
     TEST_ASSERT_EQUAL_INT_MESSAGE(CAR_DEAF_HARD, cb->ctl_deaf, "the callee deaf by evidence: an MFSK connect");
     uint64_t t0 = sim_clock_now();
     queue(s, sim_b(s), banner, sizeof(banner));
-    for (int i = 0; i < 3000 && sim_endpoint_delivered(sim_a(s), rx, sizeof(rx)) < sizeof(banner); i++)
+    for (int i = 0; i < 6000 && sim_endpoint_delivered(sim_a(s), rx, sizeof(rx)) < sizeof(banner); i++)
         sim_run_until_idle(s, 100);
     TEST_ASSERT_EQUAL_size_t(sizeof(banner), sim_endpoint_delivered(sim_a(s), rx, sizeof(rx)));
     TEST_ASSERT_EQUAL_MEMORY(banner, rx, sizeof(banner));
     *banner_ms = sim_clock_now() - t0;
     queue(s, sim_a(s), line, sizeof(line));
-    for (int i = 0; i < 3000 && sim_endpoint_delivered(sim_b(s), rx, sizeof(rx)) < sizeof(line); i++)
+    for (int i = 0; i < 6000 && sim_endpoint_delivered(sim_b(s), rx, sizeof(rx)) < sizeof(line); i++)
         sim_run_until_idle(s, 100);
     uint64_t took = sim_endpoint_delivered(sim_b(s), rx, sizeof(rx)) >= sizeof(line) ? sim_clock_now() - t0 : UINT64_MAX;
     if (took != UINT64_MAX) TEST_ASSERT_EQUAL_MEMORY(line, rx, sizeof(line));
@@ -1671,12 +1682,32 @@ static uint64_t mfsk_logon_ms(uint64_t seed, uint64_t *banner_ms)
 void test_car_mfsk_connect_logon_inside_bpq_idle(void)
 {
     for (uint64_t seed = 1; seed <= 6; seed++) {
-        uint64_t banner = 0, took = mfsk_logon_ms(seed, &banner);
+        uint64_t banner = 0, took = mfsk_logon_ms(seed, &banner, false);
         char msg[96];
         snprintf(msg, sizeof msg, "seed %llu: banner %llu ms, line %llu ms", (unsigned long long)seed,
                  (unsigned long long)banner, (unsigned long long)took);
         printf("%s\n", msg);
         TEST_ASSERT_TRUE_MESSAGE(took <= 75000, msg);
+    }
+}
+
+/* ...and under a Doppler spread, where the reading is good and no OFDM
+ * frame decodes, not much slower than the climb a rung an exchange: one
+ * lost probe straight up, then the climb (climb_direct, floor_barred).
+ * Probing up again at every re-probe, and asking the lost rung again on its
+ * prior, the Go harness's logon took 401-437 s against mercuryv2's 228-256 s
+ * (ccir-flutter, itur-ld).  Here: 147.7 s climbing a rung an exchange,
+ * 349.9-359.8 s probing up again, 181.4 s with one probe. */
+#define DOPPLER_LOGON_MS 200000
+void test_car_mfsk_connect_doppler_one_probe_up(void)
+{
+    for (uint64_t seed = 1; seed <= 6; seed++) {
+        uint64_t banner = 0, took = mfsk_logon_ms(seed, &banner, true);
+        char msg[96];
+        snprintf(msg, sizeof msg, "seed %llu: banner %llu ms, line %llu ms", (unsigned long long)seed,
+                 (unsigned long long)banner, (unsigned long long)took);
+        printf("doppler %s\n", msg);
+        TEST_ASSERT_TRUE_MESSAGE(took <= DOPPLER_LOGON_MS, msg);
     }
 }
 
@@ -1739,6 +1770,7 @@ int main(void)
     RUN_TEST(test_car_ctl_loss_caller_abort_tells_the_callee);
     RUN_TEST(test_car_lost_disconnect_retried_before_the_hosts_abort);
     RUN_TEST(test_car_mfsk_connect_logon_inside_bpq_idle);
+    RUN_TEST(test_car_mfsk_connect_doppler_one_probe_up);
     RUN_TEST(test_car_abort_disconnect_before_the_hop);
     RUN_TEST(test_car_callee_abort_disconnect_before_the_hop);
     RUN_TEST(test_car_callee_abort_tells_the_caller_whole_sweep);
