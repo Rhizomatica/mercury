@@ -5,8 +5,8 @@
 #   - Manually via workflow_dispatch
 #   - Automatically on every push to mercuryv2
 #
-# Runs the unit tests on Linux amd64, again in a native i386 userland, and
-# natively on macOS arm64.
+# Runs the unit tests on Linux amd64, again in a native i386 userland,
+# natively on macOS arm64, and (a subset) for Windows x64 under Wine.
 
 name: UT
 
@@ -138,3 +138,61 @@ jobs:
       - name: Run Unit Tests
         shell: bash
         run: make test
+
+  # A subset of the suite cross-built for Windows x64 with mingw and run under
+  # Wine.  build.yml cross-compiles Windows on every PR, but until this job
+  # nothing ran it, so no CI job exercised the _WIN32 code paths:
+  # os_interop.c's mutex and event waits (the Windows stand-in for pthreads,
+  # driven here by test_ring_buffer's blocking and concurrent tests), the
+  # Windows SHM naming in ring_buffer_posix.c, and so on.  The list, and why
+  # each left-out test is left out, is WIN_TEST_BINS in tests/Makefile.
+  #
+  # Wine is not Windows: timing and some path handling differ.  So the job
+  # starts out non-blocking, as sanitizers.yml's jobs did; make it required
+  # once it has run reliably for a while.
+  #
+  # Plain checkout (no ssh-key), as the macOS job: a fork's PR is covered too.
+  unit-tests-windows-wine:
+    name: Unit Tests (Windows x64 under Wine, Debian 13)
+    runs-on: ubuntu-latest
+    container: debian:trixie
+    timeout-minutes: 30
+    continue-on-error: true
+
+    env:
+      WINEDEBUG: -all
+      # No Mono or Gecko: the tests are console programs, and without this a
+      # fresh prefix tries to install them.
+      WINEDLLOVERRIDES: mscoree,mshtml=
+
+    steps:
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates \
+            build-essential \
+            git \
+            gcc-mingw-w64-x86-64 \
+            wine \
+            wine64
+
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.inputs.branch || github.event.pull_request.head.sha || github.sha }}
+
+      - name: Git Safe Directory
+        run: git config --global --add safe.directory /__w/mercury/mercury
+
+      - name: Toolchain
+        run: |
+          x86_64-w64-mingw32-gcc --version | head -1
+          wine --version
+          # Create the Wine prefix once, so the first test does not pay for it.
+          wineboot --init
+
+      - name: Run Windows Unit Tests (Wine)
+        shell: bash
+        run: make -C tests test-windows
