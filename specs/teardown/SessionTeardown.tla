@@ -15,8 +15,9 @@
 (*   Once S has said M_END, M remembers it; if S then falls silent as    *)
 (*   long as S's own drain would last, M ends with one DISCONNECT.       *)
 (*   S, the callee, keys nothing of its own: its DISCONNECT goes in its   *)
-(*   next slot, and in every slot after it while it is ending; with no    *)
-(*   slot in ARQ_CAR_END_WAIT_MS it gives up.  While its DISCONNECT waits *)
+(*   next slot, and in every slot after it while it is ending; with M    *)
+(*   silent ARQ_CAR_PEER_QUIET_MS it gives up, its DISCONNECT keyed once  *)
+(*   out of turn first if no slot carried it (#745).  While it waits      *)
 (*   for its data to drain, its answers in its slots say its application *)
 (*   has hung up (M_END, poll type 3); M, connected, hearing one of its   *)
 (*   session and holding all S has, ends the session as if its own       *)
@@ -170,6 +171,13 @@ CONSTANTS NS,      \* sessions the caller may place
                    \*                    its session takes the session back up
                    \*                    (connects on the frame, as the ACCEPT
                    \*                    fallback does)
+                   \*   "quietheard":    the callee's quiet exit (SQuietKey,
+                   \*                    SGiveUp) taken while its caller is
+                   \*                    still heard, not only once silent
+                   \*   "quietunkeyed":  the callee's quiet exit with its
+                   \*                    DISCONNECT not out ends it without
+                   \*                    keying it (before #745 the end wait's
+                   \*                    give-up did so, at 180 s)
 
 E == {"M", "S"}
 Other(e) == IF e = "M" THEN "S" ELSE "M"
@@ -469,9 +477,33 @@ MAbortAir ==
                 [] OTHER ->
                     /\ UNCHANGED <<st, sent, tries, mdrain, forced, how>>
           /\ UNCHANGED <<gen, sid, slot, q, placed, mcall, scall, dropped, wish, unasked, word, lostword, mw, sw, asked, mend, cut, wordgone, sab>>
-SGiveUp == /\ st["S"] = "ending" /\ TimerOK("S")
+\* S's timer in its teardown.  The callee keys its DISCONNECT only in M's
+\* slots, so an M silent ARQ_CAR_PEER_QUIET_MS gives it none: the quiet exit
+\* (callee_quiet_end_at, #745), the rule that ends the drain (SQuietDisc's,
+\* on hang-up).  It counts from M's last frame, the end wait
+\* (ARQ_CAR_END_WAIT_MS) from the teardown's start, which comes first only
+\* after a frame of M's in the teardown's last minute; abstract, both are a
+\* timer that fires once nothing more is coming.  With its DISCONNECT out,
+\* S ends here (the linger after); not out, SQuietKey.  The ABORT's
+\* and the watchdog's teardowns (sab # "no") give up here as before.
+\* Mutant "quietheard": the exit taken whether or not M is still heard.
+QuietTimer == TimerOK("S") \/ Mutant = "quietheard"
+SGiveUp == /\ st["S"] = "ending" /\ QuietTimer
+           /\ (sent["S"] \/ sab # "no")
            /\ st' = [st EXCEPT !["S"] = Gone] /\ End("S", "timeout")
            /\ UNCHANGED <<gen, sid, sent, tries, slot, q, placed, mcall, scall, dropped, wish, unasked, word, lostword, mw, sw, mdrain, asked, forced, mend, cut, wordgone, sab>>
+\* ...its DISCONNECT not out: no slot is coming for it, so it goes once, out
+\* of turn on a clear channel or in a slot if one comes first (SAbortKey,
+\* SSlotDisc), as the watchdog's does (ARQ_TD_LOST), and S ends once it is
+\* out.  On air (K7EK -> VE4KLM, 2026-12-05) the teardown with retries
+\* waited the whole end wait for a caller gone 3 min before.
+\* Mutant "quietunkeyed": S ends at once, its DISCONNECT never keyed.
+SQuietKey == /\ st["S"] = "ending" /\ sab = "no" /\ ~sent["S"] /\ QuietTimer
+             /\ IF Mutant = "quietunkeyed"
+                THEN /\ st' = [st EXCEPT !["S"] = "idle"] /\ End("S", "quiet")
+                     /\ UNCHANGED sab
+                ELSE /\ sab' = LostSab /\ UNCHANGED <<st, how>>
+             /\ UNCHANGED <<gen, sid, sent, tries, slot, q, placed, mcall, scall, dropped, wish, unasked, word, lostword, mw, sw, mdrain, asked, forced, mend, cut, wordgone>>
 
 \* ---- either end ----
 \* The lost-peer watchdog (car_end_lost): nothing heard, but the path may be
@@ -719,7 +751,7 @@ MEarly == /\ Mutant = "toldearly" /\ st["M"] = "conn" /\ told["M"][gen["M"]] = 0
 
 Air == \/ CallFails \/ Poll \/ MAppDisc \/ MDisc \/ MRetry \/ MGiveUp
        \/ MHold \/ MDrained \/ MDrainEnd \/ MAgain \/ MRedial \/ MEndSilent
-       \/ MWord \/ SWord \/ MAck \/ SAppDisc \/ SWish \/ SDeliver \/ SAck \/ SEndPoll \/ SDrained \/ SSlotDisc \/ SAbortKey \/ SGiveUp \/ SQuietDisc
+       \/ MWord \/ SWord \/ MAck \/ SAppDisc \/ SWish \/ SDeliver \/ SAck \/ SEndPoll \/ SDrained \/ SSlotDisc \/ SAbortKey \/ SGiveUp \/ SQuietKey \/ SQuietDisc
        \/ LingerEnd
        \/ \E e \in E : Lost(e) \/ Reply(e) \/ SkipReply(e) \/ Receive(e) \/ Lose(e) \/ Foreign(e)
 
@@ -733,7 +765,7 @@ Next == \/ Done
 \* stations are not.
 Fair == /\ WF_avars(MDisc) /\ WF_avars(MRetry) /\ WF_avars(MGiveUp) /\ WF_avars(CallFails)
         /\ WF_avars(MDrained) /\ WF_avars(MDrainEnd) /\ WF_avars(MAck)
-        /\ WF_avars(SSlotDisc) /\ WF_avars(SAbortKey) /\ WF_avars(SGiveUp) /\ WF_avars(Poll)
+        /\ WF_avars(SSlotDisc) /\ WF_avars(SAbortKey) /\ WF_avars(SGiveUp) /\ WF_avars(SQuietKey) /\ WF_avars(Poll)
         /\ WF_avars(SEndPoll) /\ WF_avars(SDrained) /\ WF_avars(SDeliver) /\ WF_avars(SAck)
         /\ WF_avars(LingerEnd)
         /\ \A e \in E : WF_avars(Reply(e)) /\ WF_avars(Receive(e)) /\ WF_avars(Lost(e))
