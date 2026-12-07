@@ -371,8 +371,13 @@ burst S/N below, `utils/rxcost_bench` on noise), in % of one core:
 
 Listening costs the same.  Above the 18 dB threshold 64-QAM decodes at about
 3-6 % of a core; the 15.8 % is QAM64C2W 1 dB under its 90 % point, where
-failed frames run the decoder to its cap.  The estimate before this
-measurement, every frame capped (17.5 % and 21 %), was the bound.
+failed frames run the decoder to its cap.  Every frame capped (8 and 11 dB,
+none decoded) costs 16.9 % on QAM64C2 and 20.6 % on QAM64C2W: about 0.33 s
+of the core per failed frame, against 0.42-0.43 s for a failed 16-QAM frame,
+well inside the 1 s the round timer gives a decode (`D_OFDM_MS`).  The
+estimate before this measurement (17.5 % and 21 %) was that bound.  The two
+pool instances add about 0.45 MB of RSS at start (27.80 against 27.35 MB, 20 s
+after start, two runs each).
 
 **As a rung** (Go harness, Watterson, 32 kB, seeds 1 and 2, carrier S/N
 17-29 dB; session time against the same build capped at rung 6): white noise
