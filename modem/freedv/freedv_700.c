@@ -233,8 +233,8 @@ void freedv_ofdm_data_open(struct freedv *f, struct freedv_advanced *adv) {
    * frames, 60 a point, delivered at 50 against 100 iterations: QAM16C2W
    * 59/60 = 59/60 at 11 dB, QAM16C2 56/60 against 57/60 at 10 dB.  The QPSK
    * modes need theirs near threshold (DATAC17 at 3.5 dB: 40/60 against
-   * 44/60) and keep them.  The experimental 64-QAM configs (ofdm_mode.c,
-   * opened through the custom slot) take the same cap: their decode must
+   * 44/60) and keep them.  The 64-QAM rung-7 modes (bps 6)
+   * take the same cap: their decode must
    * fit the same round timer. */
   if (f->mode == FREEDV_MODE_QAM16C2 || f->mode == FREEDV_MODE_QAM16C2W ||
       f->ofdm->bps == 6)

@@ -115,9 +115,9 @@ static pthread_mutex_t modem_pool_lock = PTHREAD_MUTEX_INITIALIZER;
  * belongs to is found by its context pointer rather than by naming the mode. */
 #define MODEM_POOL_MAX 20   /* the BW2300 ladder, control, floors, the 2.0 BW500/BW2750 rungs,
                              * MFSK2K, PSK3, the short control frame and 64-QAM's two rung-7
-                             * modes: 20, full -- the next mode
-                             * needs this raised (and a lock initializer below), or
-                             * init_mode_pool_locked fails */
+                             * modes: 20, full -- the next mode needs this raised (and a
+                             * lock initializer below), or the build fails on the
+                             * _Static_assert in init_mode_pool_locked */
 static pthread_mutex_t modem_inst_lock[MODEM_POOL_MAX] = {
     PTHREAD_MUTEX_INITIALIZER, PTHREAD_MUTEX_INITIALIZER,
     PTHREAD_MUTEX_INITIALIZER, PTHREAD_MUTEX_INITIALIZER,
@@ -811,6 +811,8 @@ static int init_mode_pool_locked(int frames_per_burst, int freedv_verbosity)
         MERCURY_MODE_PSKC,             /* the short control frame (transmit; the control
                                         * mode's decoder hears it) */
     };
+    _Static_assert(sizeof(pool_modes) / sizeof(pool_modes[0]) <= MODEM_POOL_MAX,
+                   "pool_modes[] has more modes than MODEM_POOL_MAX slots");
     clear_mode_pool_locked();
     for (size_t i = 0; i < sizeof(pool_modes) / sizeof(pool_modes[0]); i++)
     {
@@ -2587,8 +2589,10 @@ static void process_received_frame(const uint8_t *data,
  * transmitter is never keyed on account of what is heard here.  Frame parsing
  * and reporting live in monitor_frame.c so the path is unit-testable. */
 
-/* Every mode Mercury puts on the air: control, the payload ladder, DATAC13 and
- * the MFSK floor.  Mirrors the persistent pool (init_mode_pool_locked). */
+/* The BW2300 modes: control, the payload ladder up to 16-QAM, DATAC13 and
+ * the MFSK floor.  A subset of the persistent pool (init_mode_pool_locked):
+ * the BW500 and BW2750 rungs, MFSK2K, PSKC and the 64-QAM rung 7 are not
+ * monitored, as each monitored mode is a decoder of its own. */
 static const int monitor_modes[] = {
     FREEDV_MODE_DATAC16, FREEDV_MODE_DATAC15, FREEDV_MODE_DATAC13,
     FREEDV_MODE_DATAC4,  FREEDV_MODE_DATAC3,  FREEDV_MODE_DATAC1,

@@ -383,7 +383,7 @@ static void test_carousel_req_scores_the_frames_sent(void)
     carousel_sim_run(1, "cliff:20", false, LIMIT_MS, &r);
     carousel_sim_force_losses(NULL, -1);
     unsetenv("CAR_SCRIPT");
-    setenv("CAR_MAX_LEVEL", "6", 1);   /* the frames scripted before rung 7 */
+    unsetenv("CAR_MAX_LEVEL");
     TEST_ASSERT_TRUE(r.intact);
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, r.one_frame_kills, "one lost frame took a rung out");
 }
@@ -408,7 +408,7 @@ static void test_carousel_done_poll_asks_for_nothing(void)
     carousel_sim_run(1, "cliff:20", false, LIMIT_MS, &r);
     carousel_sim_force_losses(NULL, -1);
     unsetenv("CAR_SCRIPT");
-    setenv("CAR_MAX_LEVEL", "6", 1);   /* the frames scripted before rung 7 */
+    unsetenv("CAR_MAX_LEVEL");
     TEST_ASSERT_TRUE(r.intact);
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, r.over_scored, "a round scored as more frames than were sent");
 }
@@ -438,7 +438,7 @@ static void test_carousel_short_round_scored_as_sent(void)
     carousel_sim_run(1, "cliff:20", false, LIMIT_MS, &r);
     carousel_sim_force_losses(NULL, -1);
     unsetenv("CAR_SCRIPT");
-    setenv("CAR_MAX_LEVEL", "6", 1);   /* the frames scripted before rung 7 */
+    unsetenv("CAR_MAX_LEVEL");
     TEST_ASSERT_TRUE(r.intact);
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, r.over_scored, "head and tail lost: scored as more frames than were sent");
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, r.under_scored, "head and tail lost: scored as fewer frames than were sent");
@@ -464,7 +464,7 @@ static void test_carousel_m_scores_a_short_round_as_sent(void)
     carousel_sim_run(1, "cliff:20", false, LIMIT_MS, &r);
     carousel_sim_force_losses(NULL, -1);
     unsetenv("CAR_SCRIPT");
-    setenv("CAR_MAX_LEVEL", "6", 1);   /* the frames scripted before rung 7 */
+    unsetenv("CAR_MAX_LEVEL");
     TEST_ASSERT_TRUE(r.intact);
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, r.over_scored, "scored as more frames than were sent");
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, r.under_scored, "scored as fewer frames than were sent");

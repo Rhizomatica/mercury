@@ -710,7 +710,8 @@ int arq_protocol_parse_accept(const uint8_t *buf, size_t buf_len, arq_accept_t *
     /* The rung (3 bits), the deaf bit and the encryption answer
      * (arq_protocol_connect_crypto), the rest of byte 8 and bytes 10-13
      * zero: a frame that passed its CRC with any of them set is not an
-     * ACCEPT.  Rung 7 is off the ladder. */
+     * ACCEPT.  The start rung is at most 6
+     * (rung 7, 64-QAM, is reached only by probing), so 7 here is no ACCEPT. */
     uint8_t lv = buf[ARQ_ACCEPT_LEVEL_IDX];
     if (lv & ~(ARQ_ACCEPT_LEVEL_MASK | ARQ_ACCEPT_CTL_DEAF_BIT | ARQ_ACCEPT_CRYPTO_BIT) ||
         (lv & ARQ_ACCEPT_LEVEL_MASK) == 7)

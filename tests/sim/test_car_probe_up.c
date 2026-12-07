@@ -92,6 +92,30 @@ void test_a_req_for_the_held_round_is_scored_by_the_req_alone(void)
     TEST_ASSERT_TRUE(car.rung[5].probe_at == 7000);
 }
 
+/* Rung 7 is 64-QAM on BW2300 and BW2750 only: a control frame naming it on a
+ * BW500 session is dropped as corrupt, as one naming a level past the
+ * field would be, and the same frame on BW2300 is taken (#747 review). */
+void test_a_level_7_control_frame_is_dropped_on_bw500(void)
+{
+    msg_t m, got;
+    uint8_t b[CAR_POLL_BYTES];
+    memset(&m, 0, sizeof(m));
+    m.type = M_POLL; m.level = 7; m.n = 1; m.gap = -1; m.snr_db = 20.0f;
+    for (int o = 0; o < CAR_WIN; o++) m.need[o] = FB_UNSEEN;
+    encode_ctl(&m, b);
+    car_set_bandwidth(&car, 2300, MERCURY_MODE_MFSK);
+    TEST_ASSERT_TRUE(decode_ctl(&car, b, sizeof(b), &got));
+    TEST_ASSERT_EQUAL_INT(7, got.level);
+    car_set_bandwidth(&car, 500, MERCURY_MODE_MFSK_N32);
+    TEST_ASSERT_FALSE(decode_ctl(&car, b, sizeof(b), &got));
+    m.level = 6;                              /* BW500's top is still taken */
+    encode_ctl(&m, b);
+    TEST_ASSERT_TRUE(decode_ctl(&car, b, sizeof(b), &got));
+    m.level = 1; m.h_level = 7; m.h_n = 1;   /* nor 7 in the second field */
+    encode_ctl(&m, b);
+    TEST_ASSERT_FALSE(decode_ctl(&car, b, sizeof(b), &got));
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -101,5 +125,6 @@ int main(void)
     RUN_TEST(test_a_lost_probe_is_scored_when_the_next_round_comes);
     RUN_TEST(test_a_req_for_the_held_round_is_scored_by_the_req_alone);
     RUN_TEST(test_an_unmeasured_start_follows_a_higher_reading);
+    RUN_TEST(test_a_level_7_control_frame_is_dropped_on_bw500);
     return UNITY_END();
 }

@@ -487,11 +487,10 @@ void ofdm_init_mode(char mode[], struct OFDM_CONFIG *config) {
        sweep and the SNR map were fitted for. */
     if (qam) config->clip_gain1 = 1.8;
   } else if (strcmp(mode, "qam64c2") == 0 || strcmp(mode, "qam64c2w") == 0) {
-    /* Experimental, not on the ladder, no FreeDV mode ID: opened only
-       through the custom slot (utils/rung_sweep, utils/qam16_papr_sweep).
-       64-QAM on QAM16C2's geometry (36 carriers, BW2300) and QAM16C2W's
-       (44, BW2750): 16 ms symbols, a 4 ms guard, a pilot every 8 symbols,
-       the 168-bit unique word (28 symbols).  The DVB-S2 short rate-2/3
+    /* Rung 7, FREEDV_MODE_QAM64C2 / QAM64C2W (31 / 32).  64-QAM on
+       QAM16C2's geometry (36 carriers, BW2300) and QAM16C2W's (44,
+       BW2750): 16 ms symbols, a 4 ms guard, a pilot every 8 symbols, the
+       168-bit unique word (28 symbols).  The DVB-S2 short rate-2/3
        code, shortened to the packet: np 10 holds 14952 coded bits on 36
        carriers, 1192-byte payloads in 1.60 s frames; np 8 holds 14616 on
        44, 1150 bytes in 1.28 s.
