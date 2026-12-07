@@ -445,4 +445,11 @@ modem.c (`div_frame_age`) therefore never lets the error be early while the
 delay stays within its recent range (the estimate is the lowest measurement
 less 100 ms), times a frame only when the error's bound is within 300 ms
 and its true age within the decode bound, and otherwise passes the frame up
-as decoded too late (data only, not answered).
+as decoded too late (data only, not answered).  Such a copy does not
+swallow the main radio's (`rx_diversity.c`, `rxdiv_admit_ex`): when the
+main radio decodes the frame after it, that copy is delivered too and the
+frame answered from it, on the main radio's own timing.  The model has
+always allowed exactly that, a data-only decode being no action of S's and
+`SDecode` staying enabled; before the fix the code dropped the main copy as
+a duplicate, which the model did not show (harness, extra receiver 0 ms
+late: A's data delivered, never acknowledged).

@@ -67,6 +67,39 @@ static void test_extra_first_then_main_copy_is_dropped(void)
     TEST_ASSERT_FALSE(admit(MAIN, P, 1000));
 }
 
+/* The extra receiver decoded first but its copy went up as data only (its
+ * delay not yet known well enough to answer from): the main radio's copy
+ * after it is delivered too, and the frame is answered from it. */
+static void test_main_copy_follows_a_data_only_extra_copy(void)
+{
+    bool own, again;
+    TEST_ASSERT_TRUE(rxdiv_admit_ex(EXTRA, P, 5, MODE, 1010, false, &own, &again));
+    TEST_ASSERT_FALSE(again);
+    TEST_ASSERT_TRUE(rxdiv_admit_ex(MAIN, P, 5, MODE, 1000, true, &own, &again));
+    TEST_ASSERT_TRUE(again);
+    TEST_ASSERT_TRUE(rxdiv_branch_delay_measured(EXTRA));
+    TEST_ASSERT_EQUAL_UINT32(10, rxdiv_branch_delay_ms(EXTRA));
+    rxdiv_stats_t s;
+    rxdiv_get_stats(&s);
+    TEST_ASSERT_EQUAL_UINT32(1, s.again[EXTRA]);
+    TEST_ASSERT_EQUAL_UINT32(0, s.delivered[EXTRA] - s.dropped[MAIN] - s.again[EXTRA]);
+}
+
+/* The same when the extra copy was answered: the main copy is the
+ * duplicate, and says it came after an extra-first copy. */
+static void test_main_copy_after_an_answered_extra_copy_is_dropped(void)
+{
+    bool own, again;
+    TEST_ASSERT_TRUE(rxdiv_admit_ex(EXTRA, P, 5, MODE, 1010, true, &own, &again));
+    TEST_ASSERT_FALSE(rxdiv_admit_ex(MAIN, P, 5, MODE, 1000, true, &own, &again));
+    TEST_ASSERT_TRUE(again);
+    TEST_ASSERT_FALSE(own);
+    rxdiv_stats_t s;
+    rxdiv_get_stats(&s);
+    TEST_ASSERT_EQUAL_UINT32(0, s.again[EXTRA]);
+    TEST_ASSERT_EQUAL_UINT32(1, s.dropped[MAIN]);
+}
+
 /* After a matched pair the same bytes again are a new transmission. */
 static void test_genuine_repeat_after_a_pair_is_delivered(void)
 {
@@ -227,6 +260,8 @@ int main(void)
     RUN_TEST(test_main_repeats_are_never_filtered);
     RUN_TEST(test_extra_copy_after_main_is_dropped_and_measures_delay);
     RUN_TEST(test_extra_first_then_main_copy_is_dropped);
+    RUN_TEST(test_main_copy_follows_a_data_only_extra_copy);
+    RUN_TEST(test_main_copy_after_an_answered_extra_copy_is_dropped);
     RUN_TEST(test_genuine_repeat_after_a_pair_is_delivered);
     RUN_TEST(test_repeat_after_extra_only_copy_is_delivered);
     RUN_TEST(test_different_bytes_or_mode_are_not_duplicates);

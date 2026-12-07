@@ -2703,7 +2703,14 @@ static void rx_decoder_consume_chunk(rx_decoder_state_t *state,
 #define DIV_ANCHOR_MARGIN_MS RXDIV_ANCHOR_MARGIN_MS  /* the estimate this far under the lowest    */
 #define DIV_ANCHOR_EPS_MS    300    /* the most the estimate may be off (late)   */
 
-static uint32_t div_frame_age(int branch, int fmode, uint32_t age_ms, float snr_est)
+/* Whether an extra receiver's frame can be answered, and the age it goes up
+ * with (*age_out): its own decoder's age plus the estimate when it can,
+ * past its mode's decode bound when it cannot (data only), with the reason
+ * in *why.  Decided before the duplicate filter sees the frame, which needs
+ * to know (rxdiv_admit_ex: a data-only copy does not swallow the main
+ * radio's). */
+static bool div_frame_age(int branch, int fmode, uint32_t age_ms, uint32_t *age_out,
+                          const char **why)
 {
     uint32_t lo, hi;
     int n = rxdiv_branch_delay_range(branch, &lo, &hi);
@@ -2712,19 +2719,13 @@ static uint32_t div_frame_age(int branch, int fmode, uint32_t age_ms, float snr_
     uint32_t bound = car_decode_bound_ms(fmode);
     bool timed = n >= DIV_ANCHOR_MIN_PAIRS && err_max <= DIV_ANCHOR_EPS_MS &&
                  age_ms + hi <= bound;
-    if (timed)
-    {
-        HLOGI("modem-rx", "%s frame from the extra receiver (main radio missed it), snr=%.1f, "
-              "delay %u-%u ms: answered", mode_name_from_enum(fmode), snr_est, lo, hi);
-        return age_ms + est;
-    }
-    const char *why = n < DIV_ANCHOR_MIN_PAIRS ? "delay not measured yet"
-                    : err_max > DIV_ANCHOR_EPS_MS ? "delay too uncertain"
-                    : "too late";
-    HLOGI("modem-rx", "%s frame from the extra receiver (main radio missed it), snr=%.1f: "
-          "data only, not answered (%s)", mode_name_from_enum(fmode), snr_est, why);
+    *why = timed ? NULL
+         : n < DIV_ANCHOR_MIN_PAIRS ? "delay not measured yet"
+         : err_max > DIV_ANCHOR_EPS_MS ? "delay too uncertain"
+         : "too late";
     uint32_t late = age_ms + est;
-    return late > bound ? late : bound + 1;
+    *age_out = timed || late > bound ? late : bound + 1;
+    return timed;
 }
 
 /* --- Receive diversity: the extra receiver's own decoder instances -------
@@ -3305,8 +3306,13 @@ static void rx_decoder_consume_chunk(rx_decoder_state_t *state,
             if (!monitor && atomic_load(&g_div_active))
             {
                 uint64_t end_ms = monotonic_ms() - age_ms;
-                bool own = false;
-                if (!rxdiv_admit_ex(state->branch, state->bytes_out, nbytes_out, fmode, end_ms, &own))
+                bool own = false, again = false, timed = true;
+                uint32_t div_age = age_ms;
+                const char *why = NULL;
+                if (state->branch)
+                    timed = div_frame_age(state->branch, fmode, age_ms, &div_age, &why);
+                if (!rxdiv_admit_ex(state->branch, state->bytes_out, nbytes_out, fmode, end_ms,
+                                    timed, &own, &again))
                 {
                     if (own)
                     {
@@ -3314,8 +3320,13 @@ static void rx_decoder_consume_chunk(rx_decoder_state_t *state,
                               mode_name_from_enum(fmode));
                         goto next_step;
                     }
-                    HLOGD("modem-rx", "%s: duplicate of a frame the %s receiver delivered",
-                          mode_name_from_enum(fmode), state->branch ? "main" : "extra");
+                    if (again)
+                        HLOGI("modem-rx", "%s: the main radio decoded it too, after the extra "
+                              "receiver: dropped (answered from the extra receiver's copy)",
+                              mode_name_from_enum(fmode));
+                    else
+                        HLOGD("modem-rx", "%s: duplicate of a frame the %s receiver delivered",
+                              mode_name_from_enum(fmode), state->branch ? "main" : "extra");
                     /* A frame both decoded measured the extra receiver's
                      * delay: say so the first time, and when it moves. */
                     uint32_t d = rxdiv_branch_delay_ms(1);
@@ -3335,8 +3346,18 @@ static void rx_decoder_consume_chunk(rx_decoder_state_t *state,
                               dd, DIV_ANCHOR_MARGIN_MS, dlo);
                     goto next_step;
                 }
+                if (again)
+                    HLOGI("modem-rx", "%s: the main radio decoded it too, after the extra "
+                          "receiver: answered from the main radio's copy",
+                          mode_name_from_enum(fmode));
+                else if (state->branch && timed)
+                    HLOGI("modem-rx", "%s frame from the extra receiver first, snr=%.1f: "
+                          "answered", mode_name_from_enum(fmode), snr_est);
+                else if (state->branch)
+                    HLOGI("modem-rx", "%s frame from the extra receiver first, snr=%.1f: "
+                          "data only, not answered (%s)", mode_name_from_enum(fmode), snr_est, why);
                 if (state->branch)
-                    age_ms = div_frame_age(state->branch, fmode, age_ms, snr_est);
+                    age_ms = div_age;
             }
             if (monitor)
                 process_monitor_frame(state->bytes_out, nbytes_out,
@@ -4379,7 +4400,8 @@ void *rx_thread(void *g_modem)
                 if (st.delivered[1] || st.dropped[1] || st.dropped[0])
                     HLOGI("modem-rx", "receive diversity: %u frames only the extra receiver "
                           "decoded, %u heard by both; its delay %u ms (%s)",
-                          st.delivered[1], st.dropped[0] + st.dropped[1],
+                          st.delivered[1] - st.dropped[0] - st.again[1],
+                          st.dropped[0] + st.dropped[1] + st.again[1],
                           rxdiv_branch_delay_ms(1),
                           rxdiv_branch_delay_measured(1) ? "measured" : "assumed");
             }
@@ -4722,7 +4744,8 @@ void *rx_thread(void *g_modem)
         HLOGI("modem-rx", "receive diversity: %u frames only the extra receiver decoded, "
               "%u heard by both, %u by the main radio alone, %u of our own heard back, "
               "%u delay measurements under the estimate",
-              st.delivered[1], st.dropped[0] + st.dropped[1],
+              st.delivered[1] - st.dropped[0] - st.again[1],
+              st.dropped[0] + st.dropped[1] + st.again[1],
               st.delivered[0] - st.dropped[1], st.own[1], st.delay_drops[1]);
     }
     free(div_buf);

@@ -14,6 +14,7 @@
 typedef struct {
     bool     used;      /* slot holds a frame                               */
     bool     matched;   /* another branch's copy already paired with it      */
+    bool     answered;  /* delivered timed: answerable (rxdiv_admit_ex)      */
     int      branch;
     int      mode;
     size_t   len;
@@ -111,13 +112,14 @@ void rxdiv_reset(uint32_t default_delay_ms)
 
 bool rxdiv_admit(int branch, const uint8_t *bytes, size_t len, int mode, uint64_t end_ms)
 {
-    return rxdiv_admit_ex(branch, bytes, len, mode, end_ms, NULL);
+    return rxdiv_admit_ex(branch, bytes, len, mode, end_ms, true, NULL, NULL);
 }
 
 bool rxdiv_admit_ex(int branch, const uint8_t *bytes, size_t len, int mode, uint64_t end_ms,
-                    bool *own)
+                    bool answered, bool *own, bool *again)
 {
     if (own) *own = false;
+    if (again) *again = false;
     if (branch < 0 || branch >= RXDIV_MAX_BRANCHES || !bytes)
         return true;
 
@@ -169,6 +171,18 @@ bool rxdiv_admit_ex(int branch, const uint8_t *bytes, size_t len, int mode, uint
         int64_t gap = (int64_t)end_ms - (int64_t)e->end_ms;
         if (e->branch == 0) record_delay_locked(branch, (int32_t)gap);
         else if (branch == 0) record_delay_locked(e->branch, (int32_t)-gap);
+        if (branch == 0 && e->branch > 0)
+        {
+            if (again) *again = true;
+            if (!e->answered)
+            {
+                /* The extra receiver's copy went up as data only: this one
+                 * is the frame's answer. */
+                g_stats.again[e->branch]++;
+                pthread_mutex_unlock(&g_lock);
+                return true;
+            }
+        }
         g_stats.dropped[branch]++;
         pthread_mutex_unlock(&g_lock);
         return false;
@@ -178,6 +192,7 @@ bool rxdiv_admit_ex(int branch, const uint8_t *bytes, size_t len, int mode, uint
     g_next = (g_next + 1) % RXDIV_HISTORY;
     slot->used = true;
     slot->matched = false;
+    slot->answered = branch == 0 || answered;
     slot->branch = branch;
     slot->mode = mode;
     slot->len = len;

@@ -341,13 +341,18 @@ func reportDiversity(t *testing.T, logPath string, fail func(string, ...interfac
 	if !strings.Contains(log, "extra receiver: audio arriving") {
 		fail("B's extra receiver never got audio")
 	}
-	only := strings.Count(log, "frame from the extra receiver")
+	// Frames the extra receiver decoded first, less those the main radio
+	// decoded after it: with a fast extra receiver (MERCURY_TEST_DIV_DELAY_MS
+	// near 0) it often decodes first.
+	only := strings.Count(log, "frame from the extra receiver") -
+		strings.Count(log, "the main radio decoded it too")
 	own := strings.Count(log, "our own frame, heard back")
 	t.Logf("DIVERSITY: %d of B's own frames heard back and dropped", own)
 	measured := strings.Contains(log, "behind the main radio")
 	t.Logf("DIVERSITY: %d frames only the extra receiver decoded; delay measured: %v", only, measured)
 	for _, l := range strings.Split(log, "\n") {
-		if strings.Contains(l, "frame from the extra receiver") || strings.Contains(l, "behind the main radio") {
+		if strings.Contains(l, "frame from the extra receiver") || strings.Contains(l, "behind the main radio") ||
+			strings.Contains(l, "the main radio decoded it too") {
 			t.Logf("  %s", strings.TrimSpace(l))
 		}
 	}
@@ -362,8 +367,8 @@ func reportDiversity(t *testing.T, logPath string, fail func(string, ...interfac
 	// Our own frames must never come back through the extra receiver: it
 	// hears B's transmissions at full strength (the tap mixes them in), and
 	// only the TX guard keeps them out.  On a clean channel the main radio
-	// decodes every frame of A's first, so any frame the extra receiver
-	// delivered alone there would be one of B's own.
+	// decodes every frame of A's too (not always first), so any frame the
+	// extra receiver delivered alone there would be one of B's own.
 	if clean && only > 0 {
 		fail("clean channel, yet the extra receiver delivered %d frames alone: B's own transmissions leaked past the TX guard", only)
 	}

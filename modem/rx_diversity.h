@@ -81,10 +81,21 @@ void rxdiv_reset(uint32_t default_delay_ms);
  * (rxdiv_note_tx).  Branches out of range are delivered and not
  * remembered. */
 bool rxdiv_admit(int branch, const uint8_t *bytes, size_t len, int mode, uint64_t end_ms);
-/* The same, and *own (when not NULL) says whether a refusal was one of our
- * own frames rather than a duplicate. */
+/* The same, with two more things:
+ *
+ * answered: whether this copy, if delivered, goes up timed so that it can
+ * be answered (always, for the main radio; for an extra receiver only once
+ * its delay is known well enough, modem.c div_frame_age).  An extra
+ * receiver's copy that went up as data only does not swallow the main
+ * radio's copy after it: that one is delivered too (*again), as the one
+ * the frame is answered from.  The frame then reaches ARQ twice, once too
+ * late to answer and once in time, which every consumer takes as a repeat.
+ *
+ * *own (when not NULL) says whether a refusal was one of our own frames
+ * rather than a duplicate; *again (when not NULL) whether a delivery is
+ * the main radio's copy of a frame an extra receiver delivered first. */
 bool rxdiv_admit_ex(int branch, const uint8_t *bytes, size_t len, int mode, uint64_t end_ms,
-                    bool *own);
+                    bool answered, bool *own, bool *again);
 
 /* The delay of `branch` behind the main radio, in ms: measured if any pair
  * has been, else the default.  0 for branch 0. */
@@ -117,7 +128,14 @@ typedef struct {
     uint32_t dropped[RXDIV_MAX_BRANCHES];    /* duplicates, per branch         */
     uint32_t own[RXDIV_MAX_BRANCHES];        /* our own frames heard back      */
     uint32_t delay_drops[RXDIV_MAX_BRANCHES];/* measurements below the estimate */
+    uint32_t again[RXDIV_MAX_BRANCHES];      /* extra branch b's data-only copies
+                                                the main radio's copy followed,
+                                                delivered (not in delivered[0]) */
 } rxdiv_stats_t;
+/* From those: frames an extra branch alone decoded (no main copy so far)
+ * are delivered[b] - dropped[0] - again[b] (one extra branch); frames both
+ * decoded, dropped[0] + dropped[b] + again[b]; the main radio alone,
+ * delivered[0] - dropped[b]. */
 void rxdiv_get_stats(rxdiv_stats_t *out);
 
 #endif /* MERCURY_RX_DIVERSITY_H */

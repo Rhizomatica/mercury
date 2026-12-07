@@ -100,9 +100,20 @@ the port.
 
 At start-up the log says `receive diversity ON`, then `extra receiver: audio
 arriving` once packets come in, and `extra receiver: N ms behind the main
-radio` once a frame was decoded by both.  A frame only the extra receiver
-decoded is logged as `... frame from the extra receiver (main radio missed
-it)`; every ten minutes, and when Mercury stops, a line counts them.
+radio` once a frame was decoded by both.  A frame the extra receiver
+decoded before the main radio is logged as `... frame from the extra
+receiver first`, with whether it was answered; if the main radio decodes it
+afterwards, `the main radio decoded it too` follows.  Every ten minutes, and
+when Mercury stops, a line counts the frames only the extra receiver
+decoded.
+
+Its frames are answered only once its delay has been measured on at least
+three frames both receivers decoded, and is steady (below).  Before that,
+one it decodes first goes up as data only; the main radio's copy, if it
+comes, is not dropped as a duplicate but delivered too, and the frame is
+answered from it.  This matters with an extra receiver that is about as
+fast as the main radio (ka9q-radio on the same computer): it then often
+decodes first.
 
 **Protect the SDR from your own transmitter.**  It sits near an antenna
 radiating your power.  Mercury ignores the audio it hears while you transmit,
