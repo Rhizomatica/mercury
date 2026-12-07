@@ -171,7 +171,8 @@ cbuf_handle_t circular_buf_init_shm(size_t size, char *base_name)
 #if defined(_WIN32)
     /* The named mutex and event are called after the "-2" segment name.
      * Check both names fit before creating anything, so a long base name
-     * fails here and does not overflow nameBuffer after the segments exist. */
+     * fails here, before any segment exists, instead of overflowing the
+     * name buffers later. */
     char mtx_name[MAX_POSIX_SHM_NAME];
     char cond_name[MAX_POSIX_SHM_NAME];
     if (!format_shm_name(tmp, sizeof(tmp), base_name, "-2") ||

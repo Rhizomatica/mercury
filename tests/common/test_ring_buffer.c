@@ -449,7 +449,12 @@ void test_init_shm_oversized_base_name(void)
 #else
 /* Windows: the base name fits the segment name but not the named mutex/event
  * names built from it ("Global\\HERMES_Cond" + name).  init_shm must refuse
- * it before creating anything, not overflow its name buffer. */
+ * it before creating anything, not overflow its name buffer.
+ * CI runs no Windows tests, so this one runs only by hand, e.g. under Wine:
+ *   x86_64-w64-mingw32-gcc -std=gnu11 -DUNITY_SUPPORT_64 -Iunity -I../common \
+ *     -o test_ring_buffer.exe common/test_ring_buffer.c unity/unity.c \
+ *     ../common/ring_buffer_posix.c ../common/os_interop.c ../common/shm_posix.c \
+ *     -lpthread -lws2_32 -static && wine test_ring_buffer.exe */
 void test_init_shm_win_sync_name_too_long(void)
 {
     char long_name[241];
