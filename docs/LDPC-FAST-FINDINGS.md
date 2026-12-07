@@ -16,6 +16,17 @@ the decoder reads no environment variable and keeps no process-wide state.
 If the tables cannot be built for a code, that instance keeps the stock
 decoder.
 
+With the switch on, the modem logs one INFO line immediately after
+`Initialized persistent mode pool`, naming the kernel and how many OFDM
+instances actually received the fast decoder, for example
+`LDPC fast decoder on: avx2, 13 of 13 OFDM instances`. If some instances did
+not receive it, the line ends with `, stock decoder on N`; if none did, it
+says the decoder was requested but is not active. The 13 counts the control
+mode's instance, which is held by a wrapper backend. With the switch off,
+this line is not logged. This line, not the configuration dump at startup
+(which still shows the ini value of `rx_ldpc_fast`), is how to tell whether
+the environment variable took effect.
+
 ## What it is
 
 - `ldpc_flat.c`: the graph as contiguous arrays in check order, with an
@@ -107,6 +118,25 @@ included), AVX2 kernel, x86-64, bytes:
 | DATAN1, QAM16N2 (H_IRA_3072_2048) | 413,800 | 176,100 |
 | QAM16N1 (H_IRA_3072_1536) | 398,300 | 169,200 |
 | **the 13 FreeDV modes of the pool** | **16,985,000** | **7,030,000** |
+
+The heap total above is not the resident memory used by a station. On x86-64
+with the AVX2 kernel, the heap figures from `ldpc_flat_bytes()` and the
+`mallinfo2()` measurement above compare with whole-process RSS as follows.
+RSS is for the whole `mercury` process on the null audio backend with the
+18-mode pool open, measured with `utils/ldpc_fast_measure.sh`:
+
+| measurement | result |
+|---|---|
+| heap, 13-mode pool, first version -> now | 16.99 MB -> 7.03 MB |
+| whole-process RSS, development machine, stock -> fast | 23.9 MB -> 34.0 MB (+10.1 MB) |
+| whole-process RSS, reviewer's laptop, stock -> fast | 29.6 MB -> 39.6 MB (+10.0 MB) |
+
+RSS is what a station pays. It grows by more than the 7.03 MB heap figure
+because of allocator overhead of the aligned blocks, fragmentation, and the
+whole pages touched by the zeroed workspace, and because memory freed after
+the kernel tables are built does not all return to the system. The script's
+summary line labels its number as RSS of the whole process. Pi figures are
+still to come (not measured yet).
 
 The first version kept the scalar loop's graph and buffers next to the
 kernel's own layout, plus tables only needed while the layout was built. For
