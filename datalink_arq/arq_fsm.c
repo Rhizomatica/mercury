@@ -747,7 +747,6 @@ static int decoder_hears_frame(const arq_session_t *sess)
 static void enter_idle_after_call(arq_session_t *sess)
 {
     sess->disc_req_ms = 0;
-    sess->td_caller_quiet = false;
     sess_enter(sess,
                sess->listen_enabled ? ARQ_CONN_LISTENING : ARQ_CONN_DISCONNECTED,
                UINT64_MAX, ARQ_EV_TIMER_RETRY);
@@ -1185,7 +1184,6 @@ static void end_unanswered(arq_session_t *sess)
         return;
     }
     sess->disc_req_ms = 0;
-    sess->td_caller_quiet = false;
     sess_enter_td(sess, ARQ_CONN_LISTENING, ARQ_TD_LINGER, time_now_ms() + ARQ_LINGER_MS, ARQ_EV_TIMER_RETRY);
     sess->tx_retries_left = ARQ_LINGER_REPLIES;
     HLOGI(LOG_COMP, "Listening %d s more for %s's polls: it may not have heard our DISCONNECT",
@@ -1319,15 +1317,19 @@ static void car_begin_disconnect(arq_session_t *sess, uint64_t now, bool lost)
     }
 }
 
-/* The log's words for an ARQ_TD_LOST teardown: the watchdog's, or the host's
- * hang-up on a caller already quiet (car_begin_disconnect), or the callee's
- * teardown ended by a caller gone quiet in it (callee_quiet_end_at). */
+/* The log's words for an ARQ_TD_LOST teardown: the watchdog's, or a
+ * callee's on a caller gone quiet -- at the host's hang-up
+ * (car_begin_disconnect) or in the teardown after it (callee_quiet_end_at). */
 static const char *lost_why(const arq_session_t *sess)
 {
     /* The host's hang-up started it only if the caller was already quiet
      * then: a hang-up still draining when the link died is the watchdog's. */
     bool quiet_at_hangup = sess->disc_req_ms && sess->disc_req_ms >= sess->car_last_rx_ms + ARQ_CAR_PEER_QUIET_MS;
-    return quiet_at_hangup || sess->td_caller_quiet ? "caller silent" : "link lost";
+    /* The callee's quiet exit (callee_quiet_end_at) goes lost 120 s into
+     * the caller's silence; the watchdog not before 240 s (car_lost_at). */
+    bool quiet_exit = !car_is_master(sess->car) &&
+                      time_now_ms() - sess->car_last_rx_ms < ARQ_CAR_PEER_LOST_MS;
+    return quiet_at_hangup || quiet_exit ? "caller silent" : "link lost";
 }
 
 /* When the callee's retried teardown gives up on a caller gone quiet.  The
@@ -2623,7 +2625,6 @@ static void fsm_disconnecting(arq_session_t *sess, const arq_event_t *ev)
                           (unsigned long long)((now - sess->car_last_rx_ms) / 1000));
                     sess->tx_retries_left = 0;
                     sess->teardown = ARQ_TD_LOST;
-                    sess->td_caller_quiet = true;   /* lost_why: not the watchdog */
                     sess->teardown_deadline_ms = now;
                     sess->defer_count = 0;
                 }

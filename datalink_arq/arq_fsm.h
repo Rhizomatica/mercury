@@ -255,9 +255,6 @@ typedef struct
     uint64_t last_tx_end_ms;           /* when our last transmission ended  */
     uint64_t disc_req_ms;              /* when the application asked to hang up
                                         * (diagnostics only, #442)            */
-    bool     td_caller_quiet;          /* the callee's teardown went ARQ_TD_LOST
-                                        * on a caller silent in it (#745):
-                                        * log wording only                  */
     bool     host_released;            /* the application ended this session
                                         * (DISCONNECT/ABORT): nothing more is
                                         * delivered to it until a new one.
