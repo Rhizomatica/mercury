@@ -1612,6 +1612,58 @@ void test_process_control_bytes_multiline(void)
     TEST_ASSERT_EQUAL(2, tcp_write_call_count);
 }
 
+/* A host that ends its lines with CR LF: every command runs, the LF is not
+ * the start of the next one (KG9NI 2026-12-06: "\nLISTEN ON" was WRONG). */
+void test_process_control_bytes_crlf(void)
+{
+    char line_buf[TCP_BLOCK_SIZE + 1] = {0};
+    int line_len = 0;
+
+    const uint8_t first[] = "LISTEN ON\r\n";
+    process_control_bytes(line_buf, &line_len, first, (ssize_t)(sizeof(first) - 1));
+    TEST_ASSERT_EQUAL(1, captured_cmd_count);
+    TEST_ASSERT_EQUAL_INT(ARQ_CMD_LISTEN_ON, captured_cmd.type);
+    TEST_ASSERT_EQUAL(1, tcp_write_call_count);
+    TEST_ASSERT_EQUAL_STRING_LEN("OK\r", (char *)last_tcp_write_buf, 3);
+
+    const uint8_t second[] = "LISTEN OFF\r\n";
+    process_control_bytes(line_buf, &line_len, second, (ssize_t)(sizeof(second) - 1));
+    TEST_ASSERT_EQUAL(2, captured_cmd_count);
+    TEST_ASSERT_EQUAL_INT(ARQ_CMD_LISTEN_OFF, captured_cmd.type);
+    TEST_ASSERT_EQUAL(2, tcp_write_call_count);
+    TEST_ASSERT_EQUAL_STRING_LEN("OK\r", (char *)last_tcp_write_buf, 3);
+}
+
+/* CR and LF split across reads, and LF alone as the line end. */
+void test_process_control_bytes_crlf_split_and_lf_only(void)
+{
+    char line_buf[TCP_BLOCK_SIZE + 1] = {0};
+    int line_len = 0;
+
+    const uint8_t a[] = "LISTEN ON\r";
+    const uint8_t b[] = "\nLISTEN OFF\n";
+    process_control_bytes(line_buf, &line_len, a, (ssize_t)(sizeof(a) - 1));
+    process_control_bytes(line_buf, &line_len, b, (ssize_t)(sizeof(b) - 1));
+
+    TEST_ASSERT_EQUAL(2, captured_cmd_count);
+    TEST_ASSERT_EQUAL_INT(ARQ_CMD_LISTEN_OFF, captured_cmd.type);
+    TEST_ASSERT_EQUAL(2, tcp_write_call_count);
+    TEST_ASSERT_EQUAL(0, line_len);
+}
+
+/* Empty lines are no commands: no reply, no WRONG. */
+void test_process_control_bytes_empty_lines_ignored(void)
+{
+    char line_buf[TCP_BLOCK_SIZE + 1] = {0};
+    int line_len = 0;
+
+    const uint8_t data[] = "\r\n\r\r\n\n";
+    process_control_bytes(line_buf, &line_len, data, (ssize_t)(sizeof(data) - 1));
+
+    TEST_ASSERT_EQUAL(0, captured_cmd_count);
+    TEST_ASSERT_EQUAL(0, tcp_write_call_count);
+}
+
 /* ---- Status emitter tests ---- */
 
 void test_tnc_send_disconnected(void)
@@ -3255,6 +3307,9 @@ int main(void)
     RUN_TEST(test_cmd_callint_nonnumeric);
     RUN_TEST(test_cmd_callint_negative);
     RUN_TEST(test_process_control_bytes_multiline);
+    RUN_TEST(test_process_control_bytes_crlf);
+    RUN_TEST(test_process_control_bytes_crlf_split_and_lf_only);
+    RUN_TEST(test_process_control_bytes_empty_lines_ignored);
     /* Status emitter tests */
     RUN_TEST(test_tnc_send_disconnected);
     RUN_TEST(test_tnc_send_pending);
