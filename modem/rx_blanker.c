@@ -79,9 +79,13 @@ static float env_at(const rx_blanker_t *b, uint64_t i)
     return m;
 }
 
+/* zero[]: 0 passes, 1 blanked (an impulse or its ring), FLUSHED from before
+ * a flush (zero out, not counted as blanked). */
+#define FLUSHED 2
+
 static inline void mark(rx_blanker_t *b, uint64_t i)
 {
-    b->zero[i & (L - 1)] = 1;
+    if (!b->zero[i & (L - 1)]) b->zero[i & (L - 1)] = 1;
 }
 
 /* Block j has come in, so block k = j - LA is judged: its floor, then its
@@ -156,10 +160,20 @@ void rx_blanker_process(rx_blanker_t *b, int16_t *x, int cnt)
         /* out goes the sample D behind */
         if (n >= D) {
             uint64_t o = n - D;
-            if (b->zero[o & (L - 1)]) { x[k] = 0; b->blanked++; }
+            uint8_t z = b->zero[o & (L - 1)];
+            if (z) { x[k] = 0; if (z != FLUSHED) b->blanked++; }
             else x[k] = b->hist[o & (L - 1)];
         } else {
             x[k] = 0;
         }
     }
+}
+
+void rx_blanker_flush(rx_blanker_t *b)
+{
+    if (!b) return;
+    /* Every sample not yet out: the last D in (fewer at the start). */
+    uint64_t first_out = b->n > D ? b->n - D : 0;
+    for (uint64_t i = first_out; i < b->n; i++)
+        b->zero[i & (L - 1)] = FLUSHED;
 }

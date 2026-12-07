@@ -3670,6 +3670,9 @@ void *rx_thread(void *g_modem)
                 atomic_store(&monitor_workers[t].flush_req, true);
             /* the pattern ring holds audio from before the keydown */
             mfsk_pattern_window_reset(&pat_win);
+            /* so does the blanker's delay line (25 ms), which feeds the
+             * decoders and the pattern window */
+            rx_blanker_flush(blanker);
             ack_due_from = 0;
             was_tx = false;
         }
@@ -3708,6 +3711,7 @@ void *rx_thread(void *g_modem)
             atomic_store(&w_listen_alt.flush_req, true);
             for (int t = 0; t < monitor_count; t++)
                 atomic_store(&monitor_workers[t].flush_req, true);
+            rx_blanker_flush(blanker);
         }
 
         atomic_store(&w_pay.mode, payload_mode);

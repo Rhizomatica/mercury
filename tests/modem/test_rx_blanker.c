@@ -175,6 +175,48 @@ static void test_a_level_change_is_not_blanked(void)
 
 /* nbursts frames of mode at snr_db (over 3 kHz) in white noise, clicks at
  * click_db (none if < -100), the blanker on or off: frames delivered. */
+/* A flush (our keydown ended, a backlog dropped): nothing from before it
+ * comes out after it -- the delay line's RX_BLANKER_DELAY samples come out as
+ * zeros, not counted as blanked -- and the floor is kept, so a click right
+ * after the flush is still blanked (#749 review). */
+static void test_flush_drops_the_delay_line(void)
+{
+    enum { PRE = 2 * FS, POST = FS };
+    static int16_t pre[PRE], post[POST], ref[POST];
+    /* before the flush even samples, after it odd: any even non-zero sample
+     * out after the flush came from before it */
+    for (int i = 0; i < PRE; i++) {
+        int16_t v = clip16(1000.0 * gauss());
+        pre[i] = (int16_t)(v & ~1);
+        if (!pre[i]) pre[i] = 2;
+    }
+    for (int i = 0; i < POST; i++) post[i] = ref[i] = (int16_t)(clip16(1000.0 * gauss()) | 1);
+    int click = FS / 4;                 /* well inside the first blocks judged */
+    post[click] = ref[click] = 30001;
+
+    rx_blanker_t *b = rx_blanker_new(true);
+    TEST_ASSERT_NOT_NULL(b);
+    run(b, pre, PRE);
+    float ref_before = b->ref;
+    uint64_t blanked_before = b->blanked;
+    rx_blanker_flush(b);
+    TEST_ASSERT_EQUAL_FLOAT(ref_before, b->ref);
+
+    run(b, post, POST);
+    for (int i = 0; i < RX_BLANKER_DELAY; i++) TEST_ASSERT_EQUAL_INT16(0, post[i]);
+    for (int i = RX_BLANKER_DELAY; i < POST; i++) {
+        TEST_ASSERT_TRUE_MESSAGE(post[i] == 0 || (post[i] & 1), "a sample from before the flush came out");
+        if (post[i]) TEST_ASSERT_EQUAL_INT16(ref[i - RX_BLANKER_DELAY], post[i]);
+    }
+    TEST_ASSERT_EQUAL_INT16(0, post[click + RX_BLANKER_DELAY]);   /* the click: blanked */
+    /* the flushed zeros are not counted: only the click and its ring are */
+    TEST_ASSERT_LESS_THAN_UINT64(blanked_before + 2 * 48 + 8, b->blanked);
+    TEST_ASSERT_GREATER_THAN_UINT64(blanked_before, b->blanked);
+
+    rx_blanker_flush(NULL);             /* off: a no-op */
+    rx_blanker_free(b);
+}
+
 static int frames(int mode, double snr_db, int nbursts, double click_db, bool on)
 {
     struct freedv *tx = freedv_open(mode), *rx = freedv_open(mode);
@@ -270,6 +312,7 @@ int main(void)
     RUN_TEST(test_noise_alone_passes_delayed);
     RUN_TEST(test_clicks_are_zeroed_ring_and_all);
     RUN_TEST(test_a_level_change_is_not_blanked);
+    RUN_TEST(test_flush_drops_the_delay_line);
     RUN_TEST(test_datac3_frames_survive_clicks);
     RUN_TEST(test_no_clicks_costs_nothing);
     return UNITY_END();

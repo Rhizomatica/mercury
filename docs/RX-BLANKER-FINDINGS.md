@@ -197,7 +197,19 @@ not). Until then, two blocks.
 1. Done: in `rx_thread()` after the notch, on a copy (the busy detector and
    the waterfall keep the raw audio), behind `[audio] rx_blanker` /
    `MERCURY_NB=1`, off by default. Once a minute the log says how many
-   impulses it found and how much audio it blanked.
+   impulses it found and how much audio it blanked.  It is flushed with the
+   rest of the receive path, at PTT drop and at the backlog flush: the
+   25 ms still in its delay line come out as zeros (`rx_blanker_flush`).
 2. On the air, A/B on a noisy band: a tester on 80 m with the switch on and
-   off, same path, same hour.
+   off, same path, same hour.  Two things to watch there:
+   - **Frames that start at 4-7 dB.** A frame whose start raises the block
+     median by less than `jump` (2x) does not reset the reference, so for
+     about 80 ms (until the 32-block median catches up) the frame's own
+     peaks over 5 sigmas of the noise are blanked: 4-9 % of its first
+     ~100 ms at 4-6 dB, under 1.5 % at 0-2 dB and at 9 dB and up (Gaussian
+     noise, a Gaussian-like OFDM frame; Rafael, #749 review).  The bench's
+     no-impulse cells lose no frame to it, but the control modes often sit
+     there on air: compare first-frame decodes at those SNRs, on and off.
+   - **CPU on a Pi 4.** 0.14 % of an x86 core with 20 clicks/s; measure it on
+     a Pi 4 before any default-on.
 3. Crashes: a spectral test for a level change, then the longer lookahead.

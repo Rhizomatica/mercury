@@ -73,4 +73,10 @@ void rx_blanker_free(rx_blanker_t *b);
  * first RX_BLANKER_DELAY out are silence).  b == NULL: untouched. */
 void rx_blanker_process(rx_blanker_t *b, int16_t *x, int cnt);
 
+/* The receive path is flushed (our keydown ended, or a backlog was dropped):
+ * what is still in the delay line is from before the flush and comes out as
+ * zeros (RX_BLANKER_DELAY of them), not counted as blanked.  The floor's
+ * reference is kept: the noise is the same after the gap.  b == NULL: no-op. */
+void rx_blanker_flush(rx_blanker_t *b);
+
 #endif
