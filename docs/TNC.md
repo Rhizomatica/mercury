@@ -60,6 +60,8 @@ process first, then start the new one.  (Before this rule, the new instance
 took over.)
 
 All control commands and responses are **CR-terminated ASCII** (`\r`).
+Mercury also takes a command ended by LF or CR LF, and ignores empty lines;
+its own responses always end in CR alone.
 
 Command names are matched as **whole words**: `ABORTX` is not `ABORT`, and
 `MONITORING` is not `MONITOR`.  Extra words where a command takes none, or a

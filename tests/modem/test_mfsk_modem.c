@@ -1139,6 +1139,125 @@ static carrier_t carrier_timeline(double snr_db, int with_burst, double preroll_
     return r;
 }
 
+/* ---- SNR reading against the channel's ------------------------------- */
+
+/* The receive chain's passband: a radio's SSB filter, 300-2700 Hz, as a
+ * windowed-sinc band-pass applied to signal and noise alike. */
+#define RX_TAPS 129
+static void rx_filter(double *x, int n, int fs, double lo_hz, double hi_hz)
+{
+    double h[RX_TAPS];
+    int c = RX_TAPS / 2;
+    for (int k = 0; k < RX_TAPS; k++) {
+        int m = k - c;
+        double fl = lo_hz / fs, fh = hi_hz / fs;
+        double v = m == 0 ? 2.0 * (fh - fl) : (sin(2 * M_PI * fh * m) - sin(2 * M_PI * fl * m)) / (M_PI * m);
+        h[k] = v * (0.42 - 0.5 * cos(2 * M_PI * k / (RX_TAPS - 1)) + 0.08 * cos(4 * M_PI * k / (RX_TAPS - 1)));
+    }
+    double *y = calloc((size_t)n, sizeof(double));
+    for (int i = 0; i < n; i++) {
+        double a = 0.0;
+        for (int k = 0; k < RX_TAPS; k++) { int j = i - k + c; if (j >= 0 && j < n) a += h[k] * x[j]; }
+        y[i] = a;
+    }
+    memcpy(x, y, (size_t)n * sizeof(double));
+    free(y);
+}
+
+typedef enum { CH_WHITE, CH_SSB_FILTER, CH_HUM } rx_chain_t;
+
+/* One frame of `mode` at snr_db (in 3 kHz, by the noise density in the
+ * passband), through the receive chain; the decoder's reading, NAN if the
+ * frame did not decode.  CH_HUM: white noise plus mains hum at 60, 120 and
+ * 180 Hz, 10 dB over the noise in 3 kHz -- below every mode's tones. */
+static float snr_reading(int mode, double snr_db, rx_chain_t chain, uint64_t seed)
+{
+    be->close(ctx); ctx = be->open(mode);
+    s_rng = seed;
+    int bytes = be->bits_per_frame(ctx) / 8, ndata = be->n_tx_samples(ctx), fs = be->sample_rate(ctx);
+    uint8_t *frame = malloc(bytes);
+    for (int i = 0; i < bytes - 2; i++) frame[i] = (uint8_t)(i * 11 + (int)seed);
+    uint16_t crc = freedv_gen_crc16(frame, bytes - 2);
+    frame[bytes - 2] = crc >> 8; frame[bytes - 1] = crc & 0xff;
+    int cap = ndata * 2 + 40000;
+    int16_t *pre = calloc(cap, 2), *dat = calloc(cap, 2), *post = calloc(cap, 2);
+    int np = be->preamble_tx(ctx, pre), nd = be->rawdata_tx(ctx, dat, frame), ns = be->postamble_tx(ctx, post);
+    int lead = fs, blen = np + nd + ns, total = lead + blen + fs;
+    double *x = calloc((size_t)total, sizeof(double)), ps = 0.0;
+    for (int k = 0; k < blen; k++) {
+        double v = k < np ? pre[k] : k < np + nd ? dat[k - np] : post[k - np - nd];
+        x[lead + k] = v; ps += v * v;
+    }
+    ps /= blen;
+    double sigma = sqrt(ps * (fs / 2.0) / (3000.0 * pow(10.0, snr_db / 10.0)));
+    for (int k = 0; k < total; k++) x[k] += sigma * gauss();
+    if (chain == CH_SSB_FILTER) rx_filter(x, total, fs, 300.0, 2700.0);
+    if (chain == CH_HUM) {
+        double a = sqrt(2.0 * 10.0 * sigma * sigma * 3000.0 / (fs / 2.0) / 3.0);   /* +10 dB, three lines */
+        for (int k = 0; k < total; k++)
+            for (int hm = 1; hm <= 3; hm++) x[k] += a * sin(2 * M_PI * 60.0 * hm * k / fs + hm);
+    }
+    int16_t *pb = malloc((size_t)total * 2);
+    for (int k = 0; k < total; k++) pb[k] = (int16_t)(x[k] > 32767 ? 32767 : x[k] < -32768 ? -32768 : x[k]);
+    uint8_t *out = calloc(bytes, 1);
+    float r = NAN;
+    int nin = be->nin(ctx);
+    for (int off = 0; off + nin <= total; off += nin) {
+        int n = be->rawdata_rx(ctx, out, &pb[off]);
+        if (n > 0 && !memcmp(out, frame, bytes)) { int sync; float snr; be->get_stats(ctx, &sync, &snr); r = snr; break; }
+    }
+    free(frame); free(pre); free(dat); free(post); free(x); free(pb); free(out);
+    return r;
+}
+
+/* The mean reading over seeds that decoded (NAN if none did). */
+static float snr_reading_mean(int mode, double snr_db, rx_chain_t chain, int seeds)
+{
+    double sum = 0.0; int n = 0;
+    for (int s = 1; s <= seeds; s++) {
+        float r = snr_reading(mode, snr_db, chain, 0x9E3779B97F4A7C15ULL + 7919ULL * (uint64_t)s);
+        if (!isnan(r)) { sum += r; n++; }
+    }
+    return n ? (float)(sum / n) : NAN;
+}
+
+/* The reading is the channel's, whatever the receiver passes or adds outside
+ * the tones, and the same at every geometry.  On air the 2 kHz MFSK read
+ * 6.6-7.3 dB over DATAC16 at K7EK and KG9NI and 12.3 dB under at VE4KLM, in
+ * the same sessions, while the 1 kHz floor agreed with DATAC16 at all three:
+ * its noise bins lay outside the band an SSB filter passes. */
+void test_mfsk_modem_snr_reads_the_channel_at_every_geometry(void)
+{
+    const int modes[] = { MERCURY_MODE_MFSK, MERCURY_MODE_MFSK_W2, MERCURY_MODE_MFSK_N32 };
+    const double snrs[] = { -3.0, 5.0 };
+    for (size_t i = 0; i < sizeof snrs / sizeof snrs[0]; i++) {
+        float white[3], ssb[3], hum[3];
+        for (int m = 0; m < 3; m++) {
+            white[m] = snr_reading_mean(modes[m], snrs[i], CH_WHITE, 2);
+            ssb[m]   = snr_reading_mean(modes[m], snrs[i], CH_SSB_FILTER, 2);
+            hum[m]   = snr_reading_mean(modes[m], snrs[i], CH_HUM, 2);
+            char msg[128];
+            snprintf(msg, sizeof msg, "mode %d at %+.0f dB: white %.2f, SSB filter %.2f, hum %.2f",
+                     modes[m], snrs[i], white[m], ssb[m], hum[m]);
+            TEST_ASSERT_FALSE_MESSAGE(isnan(white[m]) || isnan(ssb[m]) || isnan(hum[m]), msg);
+            /* near the channel, white (the floor reads ~1.3 dB under it, as
+             * calibrated against DATAC16 on air) */
+            TEST_ASSERT_TRUE_MESSAGE(fabsf(white[m] - (float)snrs[i]) < 2.0f, msg);
+            /* the filter's skirts are not news (+2.3 to +2.6 dB at 2 kHz) */
+            TEST_ASSERT_TRUE_MESSAGE(fabsf(ssb[m] - white[m]) < 0.6f, msg);
+        }
+        for (int m = 1; m < 3; m++) {
+            char msg[128];
+            snprintf(msg, sizeof msg, "mode %d at %+.0f dB against the floor: white %.2f / %.2f, hum %.2f / %.2f",
+                     modes[m], snrs[i], white[m], white[0], hum[m], hum[0]);
+            /* every geometry as the floor (2 kHz: +3 dB) */
+            TEST_ASSERT_TRUE_MESSAGE(fabsf(white[m] - white[0]) < 0.6f, msg);
+            /* and hum no worse than the floor takes it (2 kHz: 7-10 dB worse) */
+            TEST_ASSERT_TRUE_MESSAGE(fabsf(hum[m] - hum[0]) < 1.5f, msg);
+        }
+    }
+}
+
 void test_mfsk_modem_sync_while_burst_arrives(void)
 {
     /* Clean and at the -7 dB the failed on-air run had: seen within a second
@@ -1494,5 +1613,6 @@ int main(void)
     RUN_TEST(test_mfsk_modem_decodes_the_burst_behind_a_postamble_decode);
     RUN_TEST(test_mfsk_pattern_heard_at_the_offset_its_frames_measured);
     RUN_TEST(test_mfsk_pattern_heard_at_the_offset_every_geometry_measured);
+    RUN_TEST(test_mfsk_modem_snr_reads_the_channel_at_every_geometry);
     return UNITY_END();
 }

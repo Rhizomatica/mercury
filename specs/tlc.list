@@ -166,6 +166,8 @@ teardown  Mut_lingerconnect                SessionTeardown    NoRevive          
 teardown  Mut_lostsilent                   SessionTeardown    NoSilentEnd            quick
 teardown  Mut_mackless                     SessionTeardown    SConfirmed             quick
 teardown  Mut_quietsilent                  SessionTeardown    NoSilentEnd            quick
+teardown  Mut_quietheard                   SessionTeardown    Clean                  quick
+teardown  Mut_quietunkeyed                 SessionTeardown    NoSilentEnd            quick
 teardown  Mut_rearm                        SessionTeardown    Released               quick
 teardown  Mut_redialwait                   SessionTeardown    Released               quick
 teardown  Mut_samecall                     SessionTeardown    Answered               quick
