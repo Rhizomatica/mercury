@@ -209,6 +209,18 @@ pulse_keepalive = false
 ; MERCURY_NOTCH in the environment overrides it (1 = on).
 rx_notch = false
 
+; Impulse noise blanker (default: false).  Static crashes, power-line and
+; switching-supply noise come in as short bursts 20-40 dB over the noise
+; floor; on, each is zeroed with its ring before any decoder sees it (the
+; busy detector and the waterfall keep the raw audio).  The decoders hear the
+; audio 25 ms late.  On the simulator, clicks 30-40 dB over the floor took
+; DATAC3 near its limit from 0 to 59-78 of 80 frames, PSK3, PSKC and MFSK
+; alike, and with no impulses it changed nothing; strong static crashes and
+; dense 120 Hz power-line buzz are not rescued.  Not yet tried on the air:
+; docs/RX-BLANKER-FINDINGS.md.  MERCURY_NB in the environment overrides it
+; (1 = on).
+rx_blanker = false
+
 ; Abandon an LDPC decode that is going nowhere (default: false).  A frame
 ; that fails spends the decoder's whole iteration limit finding that out.
 ; With this on, a DATAC1 decode whose count of satisfied parity checks has

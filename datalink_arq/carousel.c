@@ -1440,18 +1440,72 @@ static int fall_level(const car_t *c, int top)
     return lv < top ? lv : top;
 }
 
+/* While my control is on the floor, a rung above it measured and that has
+ * brought nothing, its stats say so: not the argmax's pick on its prior
+ * alone until it delivers -- one lost frame still scores 0.5, and on DATAC1
+ * that beat a working floor, the rung asked again an MFSK exchange later
+ * (sim, doppler:11) -- and no direct probe there or above (floor_bar,
+ * climb_direct).  Derived from the rung stats, not kept: a rung that
+ * delivered before and then lost a round is not barred. */
+static bool floor_barred(const car_t *c, int lv)
+{
+    return lv > 0 && ctl_on_floor(c) && c->rung[lv].rounds &&
+           c->rung[lv].sent - c->rung[lv].lost < 0.5;
+}
+
+/* The lowest rung floor_barred (0: none). */
+static int floor_bar(const car_t *c)
+{
+    for (int lv = 1; lv <= c->max_level; lv++)
+        if (floor_barred(c, lv)) return lv;
+    return 0;
+}
+
 /* The measured rung that delivers most per second (-1: none measured). */
 static int best_level(const car_t *c, double *pgp)
 {
     int best = -1;
     double best_gp = -1.0;
     for (int lv = 0; lv <= c->max_level; lv++) {
-        if (!c->rung[lv].rounds || !level_allowed(c, lv)) continue;
+        if (!c->rung[lv].rounds || !level_allowed(c, lv) || floor_barred(c, lv)) continue;
         double gp = level_goodput(c, lv);
         if (gp > best_gp) { best_gp = gp; best = lv; }
     }
     if (pgp) *pgp = best_gp;
     return best;
+}
+
+/* Whether a probe of the peer's direction may go straight to the rung my
+ * reading starts a session on (choose_level), though my control is on the
+ * floor: yes where the peer's latest reading says it hears me well clear of
+ * the control mode, so that only its flag keeps me there.  The flag is
+ * evidence of nothing but the connect's mode after an MFSK connect
+ * (CAR_DEAF_HARD: a scanning callee away for the fast CALLs), and only an OFDM
+ * frame clears it, which a climb one rung an exchange reaches on the third
+ * MFSK poll.  On air (N3JXB -> K7EK, 2026-12-04 20:49Z) the receiver read
+ * 14-20 dB and the sender 7-11 dB on the MFSK polls, and the 321-byte banner
+ * took 82 s, the BBS hanging up at 110 s before the first line in.  The
+ * connect's reading counts: the peer's rounds on the floor carry none, so in
+ * that session it was the only one (K7EK read N3JXB's CALL at +2 dB).  Not where
+ * the peer reads me low: there the channel has not risen both ways
+ * (choose_level, nvisa:-10), and the climb stays a rung an exchange. */
+/* ...and only below a rung whose round, my control on the floor, brought
+ * nothing (floor_bar): there the reading says nothing of what decodes.
+ * Under a Doppler spread (Go harness, watterson ccir-flutter and itur-ld,
+ * 10 Hz, at 10 dB) the reading stayed at 11 dB, OFDM did not decode, and the
+ * jump came back at every re-probe: rungs 4, 5 and 6 seven times, each an
+ * MFSK exchange, the logon 401-437 s against 228-256 s climbing a rung at a
+ * time (#742 review).  One lost probe ends the jumps there for as long as my
+ * control stays on the floor; the climb goes on a rung at a time. */
+static bool climb_direct(const car_t *c, int up)
+{
+    if (!ctl_on_floor(c)) return true;
+    int bar = floor_bar(c);
+    if (bar && up >= bar) return false;
+    if (c->peer_ctl_deaf == CAR_DEAF_MFSK_TX || !c->peer_snr_ms || isnan(c->peer_snr_db)) return false;
+    float db = peer_hears_me_db(c);
+    if (isnan(db)) db = c->peer_snr_db;
+    return db >= CTL_DEAF_OFF_DB + SNR_GATE_DB;   /* as CTL_LOSS_OFF_DB */
 }
 
 static int choose_level(const car_t *c, uint64_t now)
@@ -1466,10 +1520,10 @@ static int choose_level(const car_t *c, uint64_t now)
          * low (on air, a CALL decoded at -2.6 dB on a 12-17 dB link) kept a
          * session on MFSK2K until a probe.  Never lower than the connect's:
          * a fade's reading started fading +10 one rung low. */
-        if (c->snr_valid && !ctl_on_floor(c)) {
+        if (c->snr_valid) {
             float db = c->snr_last < c->snr_ema ? c->snr_last : c->snr_ema;   /* as fall_level */
             int up = cap_level(c, car_start_level(db));
-            if (up > top && !c->rung[up].rounds && level_allowed(c, up)) top = up;
+            if (climb_direct(c, up) && up > top && !c->rung[up].rounds && level_allowed(c, up)) top = up;
         }
         if (!c->rung[top].rounds) return top;
         /* The SNR's rung was tried and is out: the next one down not tried
@@ -1524,9 +1578,9 @@ static int choose_level(const car_t *c, uint64_t now)
      * the session to DATAC1, which delivers 11 % of its frames there, every
      * time its re-probe came due (sim, nvisa:-10 50 KB: +4.1 % on trunk;
      * without, a tie, 15 seeds of 30 each way). */
-    if (c->snr_valid && !ctl_on_floor(c)) {
+    if (c->snr_valid) {
         int up = cap_level(c, car_start_level(c->snr_ema));
-        if (up > best && level_potential(c, up) > best_gp &&
+        if (up > best && climb_direct(c, up) && level_potential(c, up) > best_gp &&
             (level_allowed(c, up) ? !c->rung[up].rounds || c->polls - c->rung[up].round_at >= probe_every(c, up)
                                   : reprobe_due(c, up, now)))
             return up;
