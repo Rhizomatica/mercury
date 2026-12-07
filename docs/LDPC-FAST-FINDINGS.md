@@ -101,6 +101,44 @@ had been under-voltage or throttled at some time before the run
 (`throttled=0xd0000`), so its absolute figures may be low; the ratios are
 between columns of one run.
 
+### The whole modem on a Raspberry Pi 3B+
+
+A whole-modem run used a Raspberry Pi 3 Model B Plus Rev 1.3 (aarch64, 4
+cores, 926 MB, cc 14.2.0) at commit `99500ed`. The CPU clock was 1.2 GHz
+before and after, with the soft temperature limit active at both samples; the
+temperature was 62.3 C before and 68.8 C after. The sticky since-boot flags
+for under-voltage, throttling and the soft temperature limit were identical
+before and after, so they cannot be attributed to this run; under-voltage was
+not present at either sample.
+
+Receive CPU is CPU-s per audio-s, stock -> fast; delivered frames are out of
+40, stock / fast:
+
+| mode | 10 dB stock | 10 dB fast | delivered (10 dB) | 0 dB stock | 0 dB fast | delivered (0 dB) |
+|---|---|---|---|---|---|---|
+| DATAC3 | 0.025 | 0.024 | 40 / 40 | 0.026 | 0.024 | 40 / 40 |
+| DATAC1 | 0.030 | 0.025 | 40 / 40 | 0.183 | 0.053 | 0 / 0 |
+| DATAC17 | 0.041 | 0.027 | 40 / 40 | 0.515 | 0.112 | 0 / 0 |
+| QAM16C2 | 0.139 | 0.054 | 40 / 40 | 0.576 | 0.200 | 0 / 0 |
+| DATAC16 | 0.037 | 0.036 | 40 / 40 | 0.037 | 0.037 | 40 / 40 |
+| DATAC15 | 0.034 | 0.034 | 40 / 40 | 0.034 | 0.034 | 40 / 40 |
+| DATAC4 | 0.032 | 0.031 | 40 / 40 | 0.032 | 0.031 | 40 / 40 |
+
+At 0 dB, DATAC1, DATAC17 and QAM16C2 deliver 0 of 40 frames with both
+decoders, so every decode runs to the iteration limit, the worst case for CPU;
+DATAC3, DATAC16, DATAC15 and DATAC4 are unchanged within 0.002 CPU-s per
+audio-s at both SNRs. For QAM16C2, stock/fast is 2.6x at 10 dB and 2.9x at
+0 dB; for DATAC17 it is 1.5x and 4.6x.
+
+With the 18-mode pool open, `mercury` idle on the null audio backend used
+60.3 % (stock) and 59.3 % (fast) of one core, unchanged by the switch; RSS was
+24320 kB -> 34328 kB (+10008 kB). The listening control (DATAC16, noise, 3
+alternating runs, minimum CPU per threshold) was about 19.9 % with either
+decoder at the stock threshold 0.40 (19.8 / 19.9 %); false syncs were
+identical (0 / 0 at 0.40, 0 / 0 at 0.35, 5 / 5 at 0.30 and 45 / 45 at 0.25).
+
+The run took 1420 s; reproduce it with `sh utils/ldpc_fast_measure.sh`.
+
 ## Memory
 
 With the switch on, each instance holds its decoder's tables for the life of
@@ -130,13 +168,15 @@ RSS is for the whole `mercury` process on the null audio backend with the
 | heap, 13-mode pool, first version -> now | 16.99 MB -> 7.03 MB |
 | whole-process RSS, development machine, stock -> fast | 23.9 MB -> 34.0 MB (+10.1 MB) |
 | whole-process RSS, reviewer's laptop, stock -> fast | 29.6 MB -> 39.6 MB (+10.0 MB) |
+| whole-process RSS, Raspberry Pi 3B+ (aarch64), stock -> fast | 24.3 MB -> 34.3 MB (+10.0 MB) |
 
 RSS is what a station pays. It grows by more than the 7.03 MB heap figure
 because of allocator overhead of the aligned blocks, fragmentation, and the
 whole pages touched by the zeroed workspace, and because memory freed after
 the kernel tables are built does not all return to the system. The script's
-summary line labels its number as RSS of the whole process. Pi figures are
-still to come (not measured yet).
+summary line labels its number as RSS of the whole process. The Raspberry Pi
+3B+ figure in the table above was measured with the same script; the machine
+is not a Pi 4.
 
 The first version kept the scalar loop's graph and buffers next to the
 kernel's own layout, plus tables only needed while the layout was built. For
@@ -278,3 +318,12 @@ kernel, that an instance holds one decoder's tables (Memory above).
   run_ldpc_decoder() on H_IRA_2172_1080, H_IRA_4164_2072 and H_IRA_5520_2752
   and never attach a flat decoder) still run the stock decoder. Wiring the
   PSK rungs and FSK_LDPC to the switch is a separate change.
+- The whole-modem Pi figures are from one run on a 3B+ held at 1.2 GHz, not
+  its 1.4 GHz maximum, with the soft temperature limit active at both samples.
+  The sticky since-boot flags for under-voltage, throttling and the soft
+  temperature limit were set before the run and unchanged after it, so they
+  cannot be attributed to this run; under-voltage was not present at either
+  sample. The decode figures are one run of 40 frames per mode on a simulated
+  AWGN channel; the 0 dB rows for DATAC1, DATAC17 and QAM16C2 are failing
+  decodes. This is not a Pi 4; nothing is claimed for one, and a measurement
+  on a Pi 4 is still wanted before the default changes.
