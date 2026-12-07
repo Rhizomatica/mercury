@@ -209,23 +209,46 @@ static void test_own_frame_match_is_exact(void)
 
 static void test_delay_range(void)
 {
-    uint32_t lo = 1, hi = 1;
+    int32_t lo = 1, hi = 1;
     TEST_ASSERT_EQUAL_INT(0, rxdiv_branch_delay_range(EXTRA, &lo, &hi));
-    TEST_ASSERT_EQUAL_UINT32(0, lo);
+    TEST_ASSERT_EQUAL_INT32(0, lo);
     calibrate(300, 100);
     calibrate(340, 20000);
     calibrate(280, 40000);
     TEST_ASSERT_EQUAL_INT(3, rxdiv_branch_delay_range(EXTRA, &lo, &hi));
-    TEST_ASSERT_EQUAL_UINT32(280, lo);
-    TEST_ASSERT_EQUAL_UINT32(340, hi);
+    TEST_ASSERT_EQUAL_INT32(280, lo);
+    TEST_ASSERT_EQUAL_INT32(340, hi);
     TEST_ASSERT_EQUAL_INT(0, rxdiv_branch_delay_range(MAIN, &lo, &hi));
+}
+
+/* An extra receiver that decodes AHEAD of the main radio (same-host RTP, or
+ * a main path with latency of its own): its frame comes first, the main
+ * radio's copy is the duplicate, and the range keeps the sign -- taking it
+ * as 0 would time its frames early by that much (modem.c div_frame_age). */
+static void calibrate_ahead(int ahead, uint64_t t)
+{
+    uint8_t cal[5] = { 0xA0, 0xFF, 0xEE, (uint8_t)ahead, (uint8_t)(t & 0xFF) };
+    TEST_ASSERT_TRUE(rxdiv_admit(EXTRA, cal, 5, MODE, t - (uint64_t)ahead));
+    TEST_ASSERT_FALSE(rxdiv_admit(MAIN, cal, 5, MODE, t));
+}
+
+static void test_delay_range_keeps_the_sign(void)
+{
+    rxdiv_reset(0);
+    calibrate_ahead(35, 10000);
+    calibrate_ahead(45, 30000);
+    calibrate_ahead(40, 50000);
+    int32_t lo = 0, hi = 0;
+    TEST_ASSERT_EQUAL_INT(3, rxdiv_branch_delay_range(EXTRA, &lo, &hi));
+    TEST_ASSERT_EQUAL_INT32(-45, lo);
+    TEST_ASSERT_EQUAL_INT32(-35, hi);
 }
 
 /* A measurement more than the margin under the lowest before it is reported
  * once, and only after RXDIV_ANCHOR_MIN_PAIRS measurements. */
 static void test_delay_drop_is_reported(void)
 {
-    uint32_t d = 1, lo = 1;
+    int32_t d = 1, lo = 1;
     calibrate(300, 100);
     calibrate(100, 20000);                 /* only one before it: not a drop */
     TEST_ASSERT_FALSE(rxdiv_take_delay_drop(EXTRA, &d, &lo));
@@ -243,8 +266,8 @@ static void test_delay_drop_is_reported(void)
     calibrate(510, 40000);
     calibrate(390, 60000);                 /* 110 under 500 */
     TEST_ASSERT_TRUE(rxdiv_take_delay_drop(EXTRA, &d, &lo));
-    TEST_ASSERT_EQUAL_UINT32(390, d);
-    TEST_ASSERT_EQUAL_UINT32(500, lo);
+    TEST_ASSERT_EQUAL_INT32(390, d);
+    TEST_ASSERT_EQUAL_INT32(500, lo);
     TEST_ASSERT_FALSE(rxdiv_take_delay_drop(EXTRA, &d, &lo));   /* cleared */
     calibrate(400, 80000);                 /* the range now starts at 390 */
     TEST_ASSERT_FALSE(rxdiv_take_delay_drop(EXTRA, &d, &lo));
@@ -274,6 +297,7 @@ int main(void)
     RUN_TEST(test_own_frame_from_extra_is_dropped);
     RUN_TEST(test_own_frame_match_is_exact);
     RUN_TEST(test_delay_range);
+    RUN_TEST(test_delay_range_keeps_the_sign);
     RUN_TEST(test_delay_drop_is_reported);
     return UNITY_END();
 }

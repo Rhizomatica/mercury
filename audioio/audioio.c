@@ -1224,9 +1224,10 @@ static void *rtp_transport_thread(void *unused)
 
         /* Timestamp continuity: late/duplicate packets are dropped, a gap is
          * filled with silence (up to RTP_MAX_GAP_SAMPLES), a jump beyond that
-         * is a resync. */
+         * either way is a resync (a sender restarted with the same SSRC and
+         * lower timestamps would otherwise be dropped until they caught up). */
         int32_t gap = (int32_t)(h.ts - next_ts);
-        if (gap < 0 && !h.marker)
+        if (gap < 0 && gap >= -RTP_MAX_GAP_SAMPLES && !h.marker)
             continue;
         if (gap > 0 && gap <= RTP_MAX_GAP_SAMPLES && !h.marker)
         {

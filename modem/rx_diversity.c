@@ -212,9 +212,9 @@ uint32_t rxdiv_branch_delay_ms(int branch)
     return d > 0 ? (uint32_t)d : 0;
 }
 
-int rxdiv_branch_delay_range(int branch, uint32_t *lo, uint32_t *hi)
+int rxdiv_branch_delay_range(int branch, int32_t *lo, int32_t *hi)
 {
-    uint32_t l = 0, h = 0;
+    int32_t l = 0, h = 0;
     int n = 0;
     if (branch > 0 && branch < RXDIV_MAX_BRANCHES)
     {
@@ -223,9 +223,8 @@ int rxdiv_branch_delay_range(int branch, uint32_t *lo, uint32_t *hi)
         for (int i = 0; i < n; i++)
         {
             int32_t d = g_delay[branch][i];
-            uint32_t v = d > 0 ? (uint32_t)d : 0;
-            if (i == 0 || v < l) l = v;
-            if (i == 0 || v > h) h = v;
+            if (i == 0 || d < l) l = d;
+            if (i == 0 || d > h) h = d;
         }
         pthread_mutex_unlock(&g_lock);
     }
@@ -234,7 +233,7 @@ int rxdiv_branch_delay_range(int branch, uint32_t *lo, uint32_t *hi)
     return n;
 }
 
-bool rxdiv_take_delay_drop(int branch, uint32_t *d, uint32_t *lo)
+bool rxdiv_take_delay_drop(int branch, int32_t *d, int32_t *lo)
 {
     if (branch <= 0 || branch >= RXDIV_MAX_BRANCHES) return false;
     pthread_mutex_lock(&g_lock);
@@ -244,8 +243,8 @@ bool rxdiv_take_delay_drop(int branch, uint32_t *d, uint32_t *lo)
     pthread_mutex_unlock(&g_lock);
     if (p)
     {
-        if (d) *d = dd > 0 ? (uint32_t)dd : 0;
-        if (lo) *lo = ll > 0 ? (uint32_t)ll : 0;
+        if (d) *d = dd;
+        if (lo) *lo = ll;
     }
     return p;
 }

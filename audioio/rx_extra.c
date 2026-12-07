@@ -74,7 +74,9 @@ static uint32_t         g_rtp_ssrc_want;
 static rtp_wire_rx      g_rtp_rx;
 static int32_t          g_rtp_max_gap;       /* 1 s at the stream's rate */
 static uint64_t         g_rtp_filled, g_rtp_last_log_ms;
-static uint32_t         g_rtp_ignored_ssrc;  /* the last other sender logged */
+#define RX_EXTRA_RTP_IGNORED   8             /* other senders remembered as logged */
+static uint32_t         g_rtp_ignored[RX_EXTRA_RTP_IGNORED];
+static int              g_rtp_nignored;      /* logged so far (the first 8 kept) */
 
 static uint64_t now_ms(void)
 {
@@ -148,11 +150,25 @@ static void take_rtp(const uint8_t *p, size_t len, int32_t *in32, int32_t *out32
     {
         /* A group can carry several channels (ka9q-radio's often do): say
          * once which other senders are being ignored, so a wrong pick shows. */
-        if (h.ssrc != g_rtp_rx.ssrc && h.ssrc != g_rtp_ignored_ssrc)
+        if (!(g_rtp_rx.have && h.ssrc == g_rtp_rx.ssrc))
         {
-            HLOGW("rx-extra", "extra receiver: ignoring RTP from ssrc %u (taking ssrc %u; "
-                  "rtp_ssrc picks one)", h.ssrc, g_rtp_rx.have ? g_rtp_rx.ssrc : g_rtp_ssrc_want);
-            g_rtp_ignored_ssrc = h.ssrc;
+            bool seen = false;
+            int k = g_rtp_nignored < RX_EXTRA_RTP_IGNORED ? g_rtp_nignored : RX_EXTRA_RTP_IGNORED;
+            for (int i = 0; i < k && !seen; i++)
+                seen = g_rtp_ignored[i] == h.ssrc;
+            if (!seen && g_rtp_nignored <= RX_EXTRA_RTP_IGNORED)
+            {
+                if (g_rtp_nignored < RX_EXTRA_RTP_IGNORED)
+                    HLOGW("rx-extra", "extra receiver: ignoring RTP from ssrc %u (taking ssrc %u; "
+                          "rtp_ssrc picks one)", h.ssrc,
+                          g_rtp_rx.have ? g_rtp_rx.ssrc : g_rtp_ssrc_want);
+                else
+                    HLOGW("rx-extra", "extra receiver: ignoring RTP from more senders "
+                          "(not logged further)");
+                if (g_rtp_nignored < RX_EXTRA_RTP_IGNORED)
+                    g_rtp_ignored[g_rtp_nignored] = h.ssrc;
+                g_rtp_nignored++;
+            }
         }
         return;
     }
@@ -340,7 +356,7 @@ int rx_extra_start(const rx_extra_cfg_t *cfg)
         g_rtp_ssrc_want = cfg->rtp_ssrc;
         g_rtp_max_gap = cfg->rate;                 /* fill up to 1 s; beyond: resync */
         g_rtp_filled = g_rtp_last_log_ms = 0;
-        g_rtp_ignored_ssrc = 0;
+        g_rtp_nignored = 0;
         g_fd = open_rtp(cfg, desc, sizeof(desc));
         if (g_fd < 0)
         {

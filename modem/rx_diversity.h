@@ -103,18 +103,19 @@ uint32_t rxdiv_branch_delay_ms(int branch);
 /* Whether that delay is a measurement. */
 bool rxdiv_branch_delay_measured(int branch);
 /* The spread of the measurements: the lowest and highest of the latest
- * RXDIV_DELAY_SAMPLES (negative taken as 0), and how many there are.  0
+ * RXDIV_DELAY_SAMPLES, signed (negative: the extra receiver decodes ahead
+ * of the main radio), and how many there are.  0
  * (and *lo = *hi = 0) when none: the caller decides whether a frame's age
  * is known well enough to time an answer from (modem.c). */
-int rxdiv_branch_delay_range(int branch, uint32_t *lo, uint32_t *hi);
+int rxdiv_branch_delay_range(int branch, int32_t *lo, int32_t *hi);
 
 /* Whether a measurement of `branch` fell more than RXDIV_ANCHOR_MARGIN_MS
  * below the lowest of the RXDIV_ANCHOR_MIN_PAIRS or more before it, since
  * the last call: if so, true with that measurement in *d and the lowest it
- * fell below in *lo (both ms, negative taken as 0), and the event is
+ * fell below in *lo (both ms, signed), and the event is
  * cleared.  The estimate itself follows at once: the measurement is in the
  * range from then on. */
-bool rxdiv_take_delay_drop(int branch, uint32_t *d, uint32_t *lo);
+bool rxdiv_take_delay_drop(int branch, int32_t *d, int32_t *lo);
 
 /* A frame we transmitted: its payload, the bytes before the CRC, at now_ms.
  * rxdiv_admit() then refuses an extra branch's frame with the same payload

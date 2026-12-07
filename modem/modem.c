@@ -2732,19 +2732,23 @@ static void rx_decoder_consume_chunk(rx_decoder_state_t *state,
 static bool div_frame_age(int branch, int fmode, uint32_t age_ms, uint32_t *age_out,
                           const char **why)
 {
-    uint32_t lo, hi;
+    int32_t lo, hi;
     int n = rxdiv_branch_delay_range(branch, &lo, &hi);
-    uint32_t est = lo > DIV_ANCHOR_MARGIN_MS ? lo - DIV_ANCHOR_MARGIN_MS : 0;
-    uint32_t err_max = hi - est;                 /* spread + margin */
-    uint32_t bound = car_decode_bound_ms(fmode);
+    /* Signed throughout: an extra receiver can be AHEAD of the main radio
+     * (same-host RTP, or the main path's own latency such as the impulse
+     * blanker's), and taking that as 0 would time its frames early. */
+    int64_t est = (int64_t)lo - DIV_ANCHOR_MARGIN_MS;
+    int64_t err_max = (int64_t)hi - est;          /* spread + margin */
+    int64_t late = (int64_t)age_ms + est;         /* the age it goes up with */
+    int64_t bound = car_decode_bound_ms(fmode);
     bool timed = n >= DIV_ANCHOR_MIN_PAIRS && err_max <= DIV_ANCHOR_EPS_MS &&
-                 age_ms + hi <= bound;
+                 late >= 0 && (int64_t)age_ms + hi <= bound;
     *why = timed ? NULL
          : n < DIV_ANCHOR_MIN_PAIRS ? "delay not measured yet"
          : err_max > DIV_ANCHOR_EPS_MS ? "delay too uncertain"
+         : late < 0 ? "decoded ahead of the main radio"
          : "too late";
-    uint32_t late = age_ms + est;
-    *age_out = timed || late > bound ? late : bound + 1;
+    *age_out = (uint32_t)(timed || late > bound ? late : bound + 1);
     return timed;
 }
 
@@ -3358,10 +3362,10 @@ static void rx_decoder_consume_chunk(rx_decoder_state_t *state,
                               "(measured on frames both decoded)", d);
                     /* The delay fell below the estimate its frames were timed
                      * from: until now that estimate was early (rx_diversity.h). */
-                    uint32_t dd, dlo;
+                    int32_t dd, dlo;
                     if (rxdiv_take_delay_drop(1, &dd, &dlo))
-                        HLOGW("modem-rx", "extra receiver: delay fell to %u ms, more than %d ms "
-                              "under the lowest before it (%u ms); a frame answered from it "
+                        HLOGW("modem-rx", "extra receiver: delay fell to %d ms, more than %d ms "
+                              "under the lowest before it (%d ms); a frame answered from it "
                               "just before may have been timed early (the estimate now follows)",
                               dd, DIV_ANCHOR_MARGIN_MS, dlo);
                     goto next_step;

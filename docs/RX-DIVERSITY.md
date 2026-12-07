@@ -150,6 +150,12 @@ build whose audio belongs to a host program (`MERCURY_HOST=daemon`).
   - its estimate is the lowest of them less 100 ms, so while the delay stays
     within its recent range the answer is never early, and at most the
     spread plus 100 ms late; that bound must be within 300 ms;
+  - the delay is signed: an extra receiver can decode AHEAD of the main
+    radio (a ka9q-radio channel on the same host, or a main path with
+    latency of its own, such as the impulse blanker's 25 ms), and then the
+    estimate is negative.  A frame whose age plus that estimate is below 0
+    has not yet ended by the main radio's clock, so it goes up as data only
+    and the main radio's copy is the one answered;
   - the frame's true age, so bounded, is within its mode's decode bound
     (1 s on OFDM, 4.5 s on MFSK), as for the main radio.
 

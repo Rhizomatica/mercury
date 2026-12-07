@@ -179,6 +179,22 @@ void test_rx_long_jump_and_marker_resync(void)
     TEST_ASSERT_EQUAL_INT32(0, rtp_wire_rx_take(&s, &h, 160, 0, 60, 1000, 8000, &ns));
 }
 
+void test_rx_restart_with_lower_timestamps_resyncs(void)
+{
+    rtp_wire_rx s = { 0 };
+    bool ns;
+    rtp_wire_hdr h = rx_hdr(7, 10000000, false);
+    rtp_wire_rx_take(&s, &h, 160, 0, 0, 1000, 8000, &ns);
+    h = rx_hdr(7, 10000160, false);
+    TEST_ASSERT_EQUAL_INT32(0, rtp_wire_rx_take(&s, &h, 160, 0, 20, 1000, 8000, &ns));
+    h = rx_hdr(7, 10000000, false);                 /* a repeat: still dropped */
+    TEST_ASSERT_EQUAL_INT32(-1, rtp_wire_rx_take(&s, &h, 160, 0, 30, 1000, 8000, &ns));
+    h = rx_hdr(7, 500, false);                      /* restarted, same SSRC, no marker */
+    TEST_ASSERT_EQUAL_INT32(0, rtp_wire_rx_take(&s, &h, 160, 0, 40, 1000, 8000, &ns));
+    h = rx_hdr(7, 660, false);                      /* and followed from there */
+    TEST_ASSERT_EQUAL_INT32(0, rtp_wire_rx_take(&s, &h, 160, 0, 60, 1000, 8000, &ns));
+}
+
 void test_rx_one_sender_at_a_time(void)
 {
     rtp_wire_rx s = { 0 };
@@ -219,6 +235,7 @@ int main(void)
     RUN_TEST(test_rx_in_order_and_gap);
     RUN_TEST(test_rx_timestamp_wraps);
     RUN_TEST(test_rx_long_jump_and_marker_resync);
+    RUN_TEST(test_rx_restart_with_lower_timestamps_resyncs);
     RUN_TEST(test_rx_one_sender_at_a_time);
     RUN_TEST(test_rx_wanted_ssrc_only);
     UNITY_END();
