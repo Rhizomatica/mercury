@@ -168,9 +168,6 @@ typedef struct {
                                      * on MFSK (reported) */
     uint8_t  peer_ctl_deaf;         /* ...and the peer, of me, as it reports
                                      * (or CAR_DEAF_MFSK_TX) */
-    uint8_t  floor_lost_lv;         /* while my control is on the floor, the
-                                     * lowest rung whose round there brought
-                                     * nothing; 0 none (climb_direct) */
     float    snr_ema;               /* SNR of what the peer sends us, smoothed */
     float    snr_last;              /* ...and its latest reading */
     uint64_t snr_ms;                /* ...and when it came */

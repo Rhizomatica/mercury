@@ -1153,10 +1153,6 @@ static void measure_level(car_t *c, int lv, int frames, double loss, uint64_t no
     }
     if (loss >= 0.5) c->rung[lv].probe_fails++;
     else             c->rung[lv].probe_fails = 0;
-    /* My control on the floor, a rung above it that brought nothing ends the
-     * direct probes there (climb_direct); off the floor, that is forgotten. */
-    if (!ctl_on_floor(c)) c->floor_lost_lv = 0;
-    else if (lv > 0 && loss >= 1.0 && (!c->floor_lost_lv || lv < c->floor_lost_lv)) c->floor_lost_lv = (uint8_t)lv;
     c->rung[lv].rounds++;
     c->rung[lv].round_at = ++c->polls;
     c->rung[lv].probe_at = now;
@@ -1444,15 +1440,25 @@ static int fall_level(const car_t *c, int top)
     return lv < top ? lv : top;
 }
 
-/* A rung that brought nothing while my control is on the floor, or one
- * above it, until it delivers (floor_lost_lv): no direct probe there
- * (climb_direct), and not the argmax's pick on its prior alone -- one lost
- * frame still scores 0.5, and on DATAC1 that beat a working floor, the rung
- * asked again an MFSK exchange later (sim, doppler:11). */
+/* While my control is on the floor, a rung above it measured and that has
+ * brought nothing, its stats say so: not the argmax's pick on its prior
+ * alone until it delivers -- one lost frame still scores 0.5, and on DATAC1
+ * that beat a working floor, the rung asked again an MFSK exchange later
+ * (sim, doppler:11) -- and no direct probe there or above (floor_bar,
+ * climb_direct).  Derived from the rung stats, not kept: a rung that
+ * delivered before and then lost a round is not barred. */
 static bool floor_barred(const car_t *c, int lv)
 {
-    return c->floor_lost_lv && lv >= c->floor_lost_lv && ctl_on_floor(c) &&
+    return lv > 0 && ctl_on_floor(c) && c->rung[lv].rounds &&
            c->rung[lv].sent - c->rung[lv].lost < 0.5;
+}
+
+/* The lowest rung floor_barred (0: none). */
+static int floor_bar(const car_t *c)
+{
+    for (int lv = 1; lv <= c->max_level; lv++)
+        if (floor_barred(c, lv)) return lv;
+    return 0;
 }
 
 /* The measured rung that delivers most per second (-1: none measured). */
@@ -1484,7 +1490,7 @@ static int best_level(const car_t *c, double *pgp)
  * the peer reads me low: there the channel has not risen both ways
  * (choose_level, nvisa:-10), and the climb stays a rung an exchange. */
 /* ...and only below a rung whose round, my control on the floor, brought
- * nothing (floor_lost_lv): there the reading says nothing of what decodes.
+ * nothing (floor_bar): there the reading says nothing of what decodes.
  * Under a Doppler spread (Go harness, watterson ccir-flutter and itur-ld,
  * 10 Hz, at 10 dB) the reading stayed at 11 dB, OFDM did not decode, and the
  * jump came back at every re-probe: rungs 4, 5 and 6 seven times, each an
@@ -1494,7 +1500,8 @@ static int best_level(const car_t *c, double *pgp)
 static bool climb_direct(const car_t *c, int up)
 {
     if (!ctl_on_floor(c)) return true;
-    if (c->floor_lost_lv && up >= c->floor_lost_lv) return false;   /* floor_barred */
+    int bar = floor_bar(c);
+    if (bar && up >= bar) return false;
     if (c->peer_ctl_deaf == CAR_DEAF_MFSK_TX || !c->peer_snr_ms || isnan(c->peer_snr_db)) return false;
     float db = peer_hears_me_db(c);
     if (isnan(db)) db = c->peer_snr_db;
