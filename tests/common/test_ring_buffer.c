@@ -446,6 +446,25 @@ void test_init_shm_oversized_base_name(void)
     cbuf_handle_t initialized = circular_buf_init_shm(TEST_BUF_SIZE, long_name);
     TEST_ASSERT_NULL(initialized);
 }
+#else
+/* Windows: the base name fits the segment name but not the named mutex/event
+ * names built from it ("Global\\HERMES_Cond" + name).  init_shm must refuse
+ * it before creating anything, not overflow its name buffer.
+ * CI runs no Windows tests, so this one runs only by hand, e.g. under Wine:
+ *   x86_64-w64-mingw32-gcc -std=gnu11 -DUNITY_SUPPORT_64 -Iunity -I../common \
+ *     -o test_ring_buffer.exe common/test_ring_buffer.c unity/unity.c \
+ *     ../common/ring_buffer_posix.c ../common/os_interop.c ../common/shm_posix.c \
+ *     -lpthread -lws2_32 -static && wine test_ring_buffer.exe */
+void test_init_shm_win_sync_name_too_long(void)
+{
+    char long_name[241];
+    long_name[0] = '/';
+    memset(long_name + 1, 'c', sizeof(long_name) - 2);
+    long_name[sizeof(long_name) - 1] = '\0';
+
+    cbuf_handle_t initialized = circular_buf_init_shm(TEST_BUF_SIZE, long_name);
+    TEST_ASSERT_NULL(initialized);
+}
 #endif
 
 int main(void)
@@ -469,6 +488,8 @@ int main(void)
     RUN_TEST(test_connect_shm_missing_second_segment);
     RUN_TEST(test_connect_shm_oversized_base_name);
     RUN_TEST(test_init_shm_oversized_base_name);
+#else
+    RUN_TEST(test_init_shm_win_sync_name_too_long);
 #endif
     return UNITY_END();
 }

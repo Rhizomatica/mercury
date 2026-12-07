@@ -168,6 +168,22 @@ cbuf_handle_t circular_buf_init_shm(size_t size, char *base_name)
 #endif
     assert(cbuf);
 
+#if defined(_WIN32)
+    /* The named mutex and event are called after the "-2" segment name.
+     * Check both names fit before creating anything, so a long base name
+     * fails here, before any segment exists, instead of overflowing the
+     * name buffers later. */
+    char mtx_name[MAX_POSIX_SHM_NAME];
+    char cond_name[MAX_POSIX_SHM_NAME];
+    if (!format_shm_name(tmp, sizeof(tmp), base_name, "-2") ||
+        !format_shm_name(mtx_name, sizeof(mtx_name), "Global\\HERMES_Mtx", tmp + 1) ||
+        !format_shm_name(cond_name, sizeof(cond_name), "Global\\HERMES_Cond", tmp + 1))
+    {
+        free(cbuf);
+        return NULL;
+    }
+#endif
+
     if (!format_shm_name(tmp, sizeof(tmp), base_name, "-1"))
     {
         free(cbuf);
@@ -203,32 +219,16 @@ cbuf_handle_t circular_buf_init_shm(size_t size, char *base_name)
     cbuf->internal->max = size;
 
 #if defined(_WIN32)
-    //    wchar_t nameBuffer[128];
-    char nameBuffer[MAX_POSIX_SHM_NAME];
-    size_t len;
-
-    len = strlen(tmp);
-    if (len >= MAX_POSIX_SHM_NAME)
-    {
-        errno = EINVAL;
-        printf("path name too long\n");
-        return NULL;
-    }
-
-    sprintf(nameBuffer, "Global\\HERMES_Mtx%s", tmp+1);
-
     cbuf->internal->mutex = CreateMutex(
 					NULL,              // default security attributes
 					FALSE,             // initially not owned
-					nameBuffer);       // named mutex
-
-    sprintf(nameBuffer, "Global\\HERMES_Cond%s", tmp+1);
+					mtx_name);         // named mutex
 
     cbuf->internal->cond = CreateEvent(
 				       NULL,
 				       FALSE,
 				       FALSE,
-				       nameBuffer
+				       cond_name
 				       );
 
 #else
