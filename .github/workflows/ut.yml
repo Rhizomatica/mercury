@@ -164,6 +164,10 @@ jobs:
       # No Mono or Gecko: the tests are console programs, and without this a
       # fresh prefix tries to install them.
       WINEDLLOVERRIDES: mscoree,mshtml=
+      # The job's container runs as root, but HOME (/github/home) belongs to
+      # the runner's user, and Wine refuses to create its prefix in a home it
+      # does not own ("'/github/home' is not owned by you").  /root is root's.
+      WINEPREFIX: /root/.wine
 
     steps:
       - name: Install build dependencies
