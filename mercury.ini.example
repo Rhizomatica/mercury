@@ -456,19 +456,34 @@ pa = true
 ; first delivers it, so a frame lost in a fade at one antenna can still arrive
 ; through the other (docs/RX-DIVERSITY.md).  Off by default.
 ;
-; The audio comes as raw signed 16-bit little-endian PCM over UDP, which is
-; what GQRX's "UDP" audio output sends (48000 Hz mono, port 7355).  Linux and
-; macOS only for now.
+; The audio comes as raw signed 16-bit little-endian PCM over UDP (input =
+; udp), which is what GQRX's "UDP" audio output sends (48000 Hz mono, port
+; 7355), or as RTP, signed 16-bit big-endian (input = rtp), as a ka9q-radio
+; channel sends it.  Linux and macOS only for now.
 ;
 ; Mind your own transmitter: the extra receiver hears it at full strength.
 ; Mercury ignores that audio, but an SDR's front end may need protecting.
 enabled = false
-; UDP port to listen on, and the address to bind (empty = every interface).
+; udp (GQRX and other raw PCM senders) or rtp (ka9q-radio).
+input = udp
+; input = udp: the port to listen on, and the address to bind (empty = every
+; interface).
 ; Empty, anyone who can reach the port can feed audio, and so frames, into
 ; your ARQ sessions: set it to the address the SDR sends to, or firewall the
 ; port.  With GQRX on this same computer, 127.0.0.1 is enough.
 udp_port = 7355
 udp_bind = ""
+; input = rtp: the multicast group (or a unicast address) the stream goes to,
+; numeric or a name (ka9q-radio's "<channel>.local" needs nss-mdns here),
+; resolved at start; the interface to join it on (empty = the system's
+; choice); the data port; and, when the group carries several channels, the
+; one sender (SSRC) to take (0 = the first heard).  As with udp_bind, anyone
+; who can send to the group can feed frames into ARQ: keep it on your own
+; network segment, or firewall the port.
+rtp_group = ""
+rtp_iface = ""
+rtp_port = 5004
+rtp_ssrc = 0
 ; The stream's sample rate in Hz, and 1 = mono or 2 = stereo (left used).
 sample_rate = 48000
 channels = 1

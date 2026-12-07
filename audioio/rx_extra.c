@@ -8,6 +8,7 @@
 #include "rx_extra.h"
 
 #include <stdatomic.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -35,6 +36,7 @@ uint64_t rx_extra_last_packet_ms(void) { return 0; }
 
 #include <arpa/inet.h>
 #include <errno.h>
+#include <netdb.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <pthread.h>
@@ -44,6 +46,8 @@ uint64_t rx_extra_last_packet_ms(void) { return 0; }
 
 #include "resampler.h"
 #include "ring_buffer_posix.h"
+#include "rtp_sock.h"
+#include "rtp_wire.h"
 
 /* Four seconds at 8 kHz: the RX thread drains it every 20 ms chunk, so it
  * only fills while that thread is stalled. */
@@ -62,6 +66,16 @@ static _Atomic uint64_t g_newest_ms = 0;     /* arrival of the newest sample in 
 static _Atomic uint64_t g_last_packet_ms = 0;
 static _Atomic long     g_overflow = 0;
 
+/* RTP input */
+#define RX_EXTRA_RTP_SWITCH_MS 1000          /* follow a new sender after this much
+                                                silence from the current one       */
+static bool             g_rtp = false;
+static uint32_t         g_rtp_ssrc_want;
+static rtp_wire_rx      g_rtp_rx;
+static int32_t          g_rtp_max_gap;       /* 1 s at the stream's rate */
+static uint64_t         g_rtp_filled, g_rtp_last_log_ms;
+static uint32_t         g_rtp_ignored_ssrc;  /* the last other sender logged */
+
 static uint64_t now_ms(void)
 {
     struct timespec ts;
@@ -69,28 +83,16 @@ static uint64_t now_ms(void)
     return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)ts.tv_nsec / 1000000ULL;
 }
 
-/* One datagram: first channel of S16LE frames -> int32 (the modem rings'
- * i16 << 16 convention) -> 8 kHz -> int16 into the ring. */
-static void take_datagram(const uint8_t *p, size_t len, int32_t *in32, int32_t *out32,
-                          int16_t *out16)
+/* n samples of the stream (int32, the modem rings' i16 << 16 convention)
+ * -> 8 kHz -> int16 into the ring. */
+static void push_samples(const int32_t *in32, int n, int32_t *out32, int16_t *out16, uint64_t t)
 {
-    size_t frame = (size_t)g_channels * 2;
-    int n = (int)(len / frame);
     if (n <= 0)
         return;
-    for (int i = 0; i < n; i++)
-    {
-        const uint8_t *s = p + (size_t)i * frame;
-        int16_t v = (int16_t)((uint16_t)s[0] | ((uint16_t)s[1] << 8));
-        in32[i] = (int32_t)v * 65536;
-    }
     int m = g_rat ? resamp_rat_process(g_rat, in32, n, out32) : n;
     const int32_t *src = g_rat ? out32 : in32;
     for (int i = 0; i < m; i++)
         out16[i] = (int16_t)(src[i] >> 16);
-
-    uint64_t t = now_ms();
-    atomic_store(&g_last_packet_ms, t ? t : 1);
     if (m <= 0)
         return;
     size_t bytes = (size_t)m * sizeof(int16_t);
@@ -107,6 +109,78 @@ static void take_datagram(const uint8_t *p, size_t len, int32_t *in32, int32_t *
     write_buffer(g_ring, (uint8_t *)out16, bytes);
     atomic_store(&g_newest_ms, t);
     pthread_mutex_unlock(&g_ring_lock);
+}
+
+/* One UDP datagram: first channel of S16LE frames. */
+static void take_datagram(const uint8_t *p, size_t len, int32_t *in32, int32_t *out32,
+                          int16_t *out16)
+{
+    size_t frame = (size_t)g_channels * 2;
+    int n = (int)(len / frame);
+    if (n <= 0)
+        return;
+    for (int i = 0; i < n; i++)
+    {
+        const uint8_t *s = p + (size_t)i * frame;
+        int16_t v = (int16_t)((uint16_t)s[0] | ((uint16_t)s[1] << 8));
+        in32[i] = (int32_t)v * 65536;
+    }
+    uint64_t t = now_ms();
+    atomic_store(&g_last_packet_ms, t ? t : 1);
+    push_samples(in32, n, out32, out16, t);
+}
+
+/* One RTP packet: first channel of S16BE frames, after the silence for any
+ * packets lost before it.  max_in bounds one push (the scratch buffers). */
+static void take_rtp(const uint8_t *p, size_t len, int32_t *in32, int32_t *out32,
+                     int16_t *out16, int max_in)
+{
+    rtp_wire_hdr h;
+    if (rtp_wire_parse(p, len, &h) != 0)
+        return;
+    size_t frame = (size_t)g_channels * 2;
+    int n = (int)(h.payload_len / frame);
+    uint64_t t = now_ms();
+    bool new_stream;
+    int32_t fill = rtp_wire_rx_take(&g_rtp_rx, &h, (uint32_t)(n > 0 ? n : 0), g_rtp_ssrc_want, t,
+                                    RX_EXTRA_RTP_SWITCH_MS, g_rtp_max_gap, &new_stream);
+    if (fill < 0)
+    {
+        /* A group can carry several channels (ka9q-radio's often do): say
+         * once which other senders are being ignored, so a wrong pick shows. */
+        if (h.ssrc != g_rtp_rx.ssrc && h.ssrc != g_rtp_ignored_ssrc)
+        {
+            HLOGW("rx-extra", "extra receiver: ignoring RTP from ssrc %u (taking ssrc %u; "
+                  "rtp_ssrc picks one)", h.ssrc, g_rtp_rx.have ? g_rtp_rx.ssrc : g_rtp_ssrc_want);
+            g_rtp_ignored_ssrc = h.ssrc;
+        }
+        return;
+    }
+    if (new_stream)
+        HLOGI("rx-extra", "extra receiver: RTP stream from ssrc %u (payload type %u)", h.ssrc, h.pt);
+    atomic_store(&g_last_packet_ms, t ? t : 1);
+    if (fill > 0)
+    {
+        memset(in32, 0, sizeof(int32_t) * (size_t)(fill < max_in ? fill : max_in));
+        for (int32_t left = fill; left > 0;)
+        {
+            int k = left < max_in ? (int)left : max_in;
+            push_samples(in32, k, out32, out16, t);
+            left -= k;
+        }
+        g_rtp_filled += (uint64_t)fill;
+        if (t - g_rtp_last_log_ms >= 10000)
+        {
+            HLOGW("rx-extra", "extra receiver: RTP gap, %llu samples of silence inserted so far",
+                  (unsigned long long)g_rtp_filled);
+            g_rtp_last_log_ms = t;
+        }
+    }
+    if (n > max_in)
+        n = max_in;
+    for (int i = 0; i < n; i++)
+        in32[i] = rtp_wire_s16be_to_ring(h.payload + (size_t)i * frame);
+    push_samples(in32, n, out32, out16, t);
 }
 
 static void *reader_thread(void *arg)
@@ -137,7 +211,10 @@ static void *reader_thread(void *arg)
                 HLOGW("rx-extra", "recv: %s", strerror(errno));
             continue;
         }
-        take_datagram(pkt, (size_t)len, in32, out32, out16);
+        if (g_rtp)
+            take_rtp(pkt, (size_t)len, in32, out32, out16, max_in);
+        else
+            take_datagram(pkt, (size_t)len, in32, out32, out16);
     }
 
     free(pkt);
@@ -147,9 +224,74 @@ static void *reader_thread(void *arg)
     return NULL;
 }
 
+/* The RTP socket: bound to the group and joined on iface for a multicast
+ * group (several programs can listen to one group), bound to the address
+ * itself for a unicast one.  The group may be a name (ka9q-radio announces
+ * its streams as e.g. "hf-pcm.local"); it is resolved once, here.  -1 on
+ * failure, logged. */
+static int open_rtp(const rx_extra_cfg_t *cfg, char *desc, size_t desc_sz)
+{
+    const char *group = cfg->rtp_group && cfg->rtp_group[0] ? cfg->rtp_group : NULL;
+    const char *iface = cfg->rtp_iface && cfg->rtp_iface[0] ? cfg->rtp_iface : NULL;
+    if (!group)
+    {
+        HLOGE("rx-extra", "receive diversity: input = rtp needs rtp_group");
+        return -1;
+    }
+    struct addrinfo hints, *res = NULL;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_DGRAM;
+    int gai = getaddrinfo(group, NULL, &hints, &res);
+    if (gai != 0 || !res)
+    {
+        HLOGE("rx-extra", "receive diversity: cannot resolve rtp_group '%s': %s",
+              group, gai_strerror(gai));
+        if (res) freeaddrinfo(res);
+        return -1;
+    }
+    struct in_addr addr = ((struct sockaddr_in *)res->ai_addr)->sin_addr;
+    freeaddrinfo(res);
+    bool mcast = IN_MULTICAST(ntohl(addr.s_addr));
+
+    int fd = socket(AF_INET, SOCK_DGRAM, 0), one = 1;
+    if (fd < 0)
+    {
+        HLOGE("rx-extra", "receive diversity: socket: %s", strerror(errno));
+        return -1;
+    }
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+#ifdef SO_REUSEPORT
+    setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &one, sizeof(one));
+#endif
+    struct sockaddr_in sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons((uint16_t)cfg->rtp_port);
+    sa.sin_addr = addr;
+    struct ip_mreq m;
+    memset(&m, 0, sizeof(m));
+    m.imr_multiaddr = addr;
+    m.imr_interface.s_addr = htonl(INADDR_ANY);
+    char a[INET_ADDRSTRLEN];
+    inet_ntop(AF_INET, &addr, a, sizeof(a));
+    if ((mcast && iface && !rtp_iface_addr(iface, &m.imr_interface)) ||
+        bind(fd, (struct sockaddr *)&sa, sizeof(sa)) != 0 ||
+        (mcast && setsockopt(fd, IPPROTO_IP, IP_ADD_MEMBERSHIP, &m, sizeof(m)) != 0))
+    {
+        HLOGE("rx-extra", "receive diversity: cannot listen on rtp %s (%s):%d%s%s: %s",
+              group, a, cfg->rtp_port, iface ? " on " : "", iface ? iface : "", strerror(errno));
+        close(fd);
+        return -1;
+    }
+    snprintf(desc, desc_sz, "rtp %s (%s):%d%s%s", group, a, cfg->rtp_port,
+             iface ? " on " : "", iface ? iface : "");
+    return fd;
+}
+
 int rx_extra_start(const rx_extra_cfg_t *cfg)
 {
-    if (!cfg || cfg->port <= 0 || cfg->port > 65535 || cfg->rate <= 0)
+    if (!cfg || (!cfg->rtp && (cfg->port <= 0 || cfg->port > 65535)) || cfg->rate <= 0)
     {
         HLOGE("rx-extra", "receive diversity: bad input settings");
         return -1;
@@ -183,23 +325,49 @@ int rx_extra_start(const rx_extra_cfg_t *cfg)
         return -1;
     }
 
-    g_fd = socket(AF_INET, SOCK_DGRAM, 0);
-    struct sockaddr_in sa;
-    memset(&sa, 0, sizeof(sa));
-    sa.sin_family = AF_INET;
-    sa.sin_port = htons((uint16_t)cfg->port);
-    sa.sin_addr.s_addr = htonl(INADDR_ANY);
+    char desc[160];
     const char *bind_addr = cfg->bind_addr && cfg->bind_addr[0] ? cfg->bind_addr : "0.0.0.0";
-    int one = 1;
-    if (g_fd < 0 ||
-        inet_pton(AF_INET, bind_addr, &sa.sin_addr) != 1 ||
-        setsockopt(g_fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one)) != 0 ||
-        bind(g_fd, (struct sockaddr *)&sa, sizeof(sa)) != 0)
+    g_rtp = cfg->rtp;
+    if (g_rtp)
     {
-        HLOGE("rx-extra", "receive diversity: cannot listen on %s:%d: %s",
-              bind_addr, cfg->port, strerror(errno));
-        rx_extra_stop();
-        return -1;
+        if (cfg->rtp_port <= 0 || cfg->rtp_port > 65535)
+        {
+            HLOGE("rx-extra", "receive diversity: bad rtp_port %d", cfg->rtp_port);
+            rx_extra_stop();
+            return -1;
+        }
+        memset(&g_rtp_rx, 0, sizeof(g_rtp_rx));
+        g_rtp_ssrc_want = cfg->rtp_ssrc;
+        g_rtp_max_gap = cfg->rate;                 /* fill up to 1 s; beyond: resync */
+        g_rtp_filled = g_rtp_last_log_ms = 0;
+        g_rtp_ignored_ssrc = 0;
+        g_fd = open_rtp(cfg, desc, sizeof(desc));
+        if (g_fd < 0)
+        {
+            rx_extra_stop();
+            return -1;
+        }
+    }
+    else
+    {
+        g_fd = socket(AF_INET, SOCK_DGRAM, 0);
+        struct sockaddr_in sa;
+        memset(&sa, 0, sizeof(sa));
+        sa.sin_family = AF_INET;
+        sa.sin_port = htons((uint16_t)cfg->port);
+        sa.sin_addr.s_addr = htonl(INADDR_ANY);
+        int one = 1;
+        if (g_fd < 0 ||
+            inet_pton(AF_INET, bind_addr, &sa.sin_addr) != 1 ||
+            setsockopt(g_fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one)) != 0 ||
+            bind(g_fd, (struct sockaddr *)&sa, sizeof(sa)) != 0)
+        {
+            HLOGE("rx-extra", "receive diversity: cannot listen on %s:%d: %s",
+                  bind_addr, cfg->port, strerror(errno));
+            rx_extra_stop();
+            return -1;
+        }
+        snprintf(desc, sizeof(desc), "udp %s:%d", bind_addr, cfg->port);
     }
     /* A larger socket buffer rides out a stalled reader without loss. */
     int rcvbuf = 1 << 20;
@@ -216,8 +384,10 @@ int rx_extra_start(const rx_extra_cfg_t *cfg)
         rx_extra_stop();
         return -1;
     }
-    HLOGI("rx-extra", "extra receiver: listening on udp %s:%d, %d Hz %s S16LE",
-          bind_addr, cfg->port, cfg->rate, g_channels == 2 ? "stereo" : "mono");
+    HLOGI("rx-extra", "extra receiver: listening on %s, %d Hz %s %s",
+          desc, cfg->rate, g_channels == 2 ? "stereo" : "mono", g_rtp ? "S16BE" : "S16LE");
+    if (g_rtp && g_rtp_ssrc_want)
+        HLOGI("rx-extra", "extra receiver: RTP from ssrc %u only", g_rtp_ssrc_want);
     return 0;
 }
 

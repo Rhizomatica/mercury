@@ -6,11 +6,14 @@ package integration
 // the LAN would be: A's transmissions reach it through their OWN channel
 // process (the forward channel's settings, its own fading seed: an antenna
 // that fades independently), B's own transmissions reach it at full strength
-// (it sits next to B's transmitter), and the mix goes to B's [diversity] UDP
-// input as GQRX sends it -- 48 kHz S16LE mono, 20 ms per datagram -- after a
-// delay standing for the SDR's buffering and the network.
+// (it sits next to B's transmitter), and the mix goes to B's [diversity]
+// input after a delay standing for the SDR's buffering and the network:
+// as GQRX sends it (raw 48 kHz S16LE mono, 20 ms per datagram), or with
+// MERCURY_TEST_DIVERSITY=rtp as a ka9q-radio channel does (RTP, 48 kHz
+// S16BE mono, 20 ms per packet).
 //
 //   MERCURY_TEST_DIVERSITY=1        turn it on (FIFO transport only)
+//   MERCURY_TEST_DIVERSITY=rtp      ...with the RTP input
 //   MERCURY_TEST_DIV_DELAY_MS=250   the extra receiver's delay
 //   MERCURY_TEST_DIV_NO=<dBHz>      its noise (default: the forward channel's)
 //
@@ -36,6 +39,7 @@ import (
 const divSeedSalt = 7 // the extra antenna's fading, unlike the forward channel's (1)
 
 func diversityRequested() bool { return os.Getenv("MERCURY_TEST_DIVERSITY") != "" }
+func diversityRTP() bool       { return os.Getenv("MERCURY_TEST_DIVERSITY") == "rtp" }
 
 type diversityTap struct {
 	cancel context.CancelFunc
@@ -67,6 +71,10 @@ func writeDiversityIni(t *testing.T, port int) string {
 	path := filepath.Join(t.TempDir(), "mercury-b-diversity.ini")
 	body := fmt.Sprintf("[diversity]\nenabled = true\nudp_port = %d\nudp_bind = 127.0.0.1\n"+
 		"sample_rate = 48000\nchannels = 1\ndelay_ms = 300\n", port)
+	if diversityRTP() {
+		body = fmt.Sprintf("[diversity]\nenabled = true\ninput = rtp\nrtp_group = 127.0.0.1\n"+
+			"rtp_port = %d\nsample_rate = 48000\nchannels = 1\ndelay_ms = 300\n", port)
+	}
 	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
 		t.Fatalf("write %s: %v", path, err)
 	}
@@ -113,7 +121,11 @@ func startDiversityTap(ctx context.Context, t *testing.T, chBin, dir string,
 	if ownParams.Engine == "pathsim" {
 		ownParams.No_dBHz = 60 // pathsim takes --snr in dB
 	}
-	t.Logf("diversity: extra receiver on udp %d, delay %v, its channel %v", udpPort, delay, divParams.args())
+	proto := "udp"
+	if diversityRTP() {
+		proto = "rtp"
+	}
+	t.Logf("diversity: extra receiver on %s %d, delay %v, its channel %v", proto, udpPort, delay, divParams.args())
 
 	tctx, cancel := context.WithCancel(ctx)
 	tap = &diversityTap{cancel: cancel}
@@ -186,7 +198,9 @@ func writeAllFIFO(ctx context.Context, fd *int, path string, p []byte) {
 }
 
 // forward mixes the two paced channel outputs, delays the mix and sends it
-// to B's extra receiver as GQRX would: 48 kHz S16LE mono, 20 ms a datagram.
+// to B's extra receiver as GQRX would (48 kHz S16LE mono, 20 ms a datagram)
+// or, for MERCURY_TEST_DIVERSITY=rtp, as a ka9q-radio channel would (the
+// same in RTP, S16BE).
 func (d *diversityTap) forward(ctx context.Context, aPath, bPath string, port int, delay time.Duration) {
 	fa, err := waitForFIFOOpenReader(ctx, aPath)
 	if err != nil {
@@ -231,7 +245,13 @@ func (d *diversityTap) forward(ctx context.Context, aPath, bPath string, port in
 	delayBlocks := int(delay / (20 * time.Millisecond))
 	var line [][]int16 // the delay line, in 160-sample blocks
 	prev := int16(0)
-	pkt := make([]byte, blockSamples*6*2)
+	rtp := diversityRTP()
+	hdr := 0
+	if rtp {
+		hdr = 12
+	}
+	pkt := make([]byte, hdr+blockSamples*6*2)
+	seq, ts, ssrc := uint16(1), uint32(1000), uint32(0x6d657263)
 	deadline := time.Now()
 	for ctx.Err() == nil {
 		now := time.Now()
@@ -260,11 +280,24 @@ func (d *diversityTap) forward(ctx context.Context, aPath, bPath string, port in
 		}
 		out := line[0]
 		line = line[1:]
+		if rtp {
+			pkt[0], pkt[1] = 0x80, 122 // V=2; a dynamic payload type
+			binary.BigEndian.PutUint16(pkt[2:], seq)
+			binary.BigEndian.PutUint32(pkt[4:], ts)
+			binary.BigEndian.PutUint32(pkt[8:], ssrc)
+			seq++
+			ts += uint32(blockSamples * 6)
+		}
 		// 8 kHz -> 48 kHz, linear interpolation.
 		for i, s := range out {
 			for k := 0; k < 6; k++ {
 				v := int32(prev) + (int32(s)-int32(prev))*int32(k+1)/6
-				binary.LittleEndian.PutUint16(pkt[(i*6+k)*2:], uint16(int16(v)))
+				o := pkt[hdr+(i*6+k)*2:]
+				if rtp {
+					binary.BigEndian.PutUint16(o, uint16(int16(v)))
+				} else {
+					binary.LittleEndian.PutUint16(o, uint16(int16(v)))
+				}
 			}
 			prev = s
 		}

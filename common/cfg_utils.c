@@ -22,6 +22,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <errno.h>
 #include <math.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -117,6 +118,11 @@ void cfg_set_defaults(mercury_config *cfg)
     cfg->div_rate                    = 48000;
     cfg->div_channels                = 1;
     cfg->div_delay_ms                = 300;
+    snprintf(cfg->div_input, sizeof(cfg->div_input), "udp");
+    cfg->div_rtp_group[0]            = '\0';
+    cfg->div_rtp_iface[0]            = '\0';
+    cfg->div_rtp_port                = 5004;
+    cfg->div_rtp_ssrc                = 0;
 }
 
 /* Map a sound-system name to the AUDIO_SUBSYSTEM_* constant.
@@ -598,6 +604,30 @@ static bool cfg_read_dict(mercury_config *cfg, dictionary *ini, const char *ini_
     if (i == 1 || i == 2) cfg->div_channels = i;
     i = iniparser_getint(ini, CFG_KEY_DIV_DELAY_MS, cfg->div_delay_ms);
     if (i >= 0 && i <= 5000) cfg->div_delay_ms = i;
+    s = iniparser_getstring(ini, CFG_KEY_DIV_INPUT, NULL);
+    if (s) {
+        if (!strcmp(s, "udp") || !strcmp(s, "rtp"))
+            snprintf(cfg->div_input, sizeof(cfg->div_input), "%s", s);
+        else
+            fprintf(stderr, "cfg_read: [diversity] input '%s' ignored (udp or rtp); keeping %s\n",
+                    s, cfg->div_input);
+    }
+    s = iniparser_getstring(ini, CFG_KEY_DIV_RTP_GROUP, NULL);
+    if (s) snprintf(cfg->div_rtp_group, sizeof(cfg->div_rtp_group), "%s", s);
+    s = iniparser_getstring(ini, CFG_KEY_DIV_RTP_IFACE, NULL);
+    if (s) snprintf(cfg->div_rtp_iface, sizeof(cfg->div_rtp_iface), "%s", s);
+    i = iniparser_getint(ini, CFG_KEY_DIV_RTP_PORT, cfg->div_rtp_port);
+    if (i >= 1 && i <= 65535) cfg->div_rtp_port = i;
+    s = iniparser_getstring(ini, CFG_KEY_DIV_RTP_SSRC, NULL);
+    if (s) {
+        char *end;
+        errno = 0;
+        unsigned long v = strtoul(s, &end, 0);
+        if (!errno && end != s && *end == '\0' && v <= 0xffffffffUL)
+            cfg->div_rtp_ssrc = (uint32_t)v;
+        else
+            fprintf(stderr, "cfg_read: [diversity] rtp_ssrc '%s' ignored (0..4294967295)\n", s);
+    }
 
     /* An unknown crypto mode is refused, never read as "off": a typo such as
      * "requierd" from an operator who meant to encrypt must not quietly give
@@ -801,6 +831,13 @@ bool cfg_write(const mercury_config *cfg, const char *ini_path)
     fprintf(f, "sample_rate = %d\n", cfg->div_rate);
     fprintf(f, "channels = %d\n", cfg->div_channels);
     fprintf(f, "delay_ms = %d\n", cfg->div_delay_ms);
+    fprintf(f, "input = %s\n", cfg->div_input);
+    cfg_escape_str(escaped, sizeof(escaped), cfg->div_rtp_group);
+    fprintf(f, "rtp_group = \"%s\"\n", escaped);
+    cfg_escape_str(escaped, sizeof(escaped), cfg->div_rtp_iface);
+    fprintf(f, "rtp_iface = \"%s\"\n", escaped);
+    fprintf(f, "rtp_port = %d\n", cfg->div_rtp_port);
+    fprintf(f, "rtp_ssrc = %u\n", (unsigned) cfg->div_rtp_ssrc);
 
     fprintf(f, "\n[crypto]\n");
     fprintf(f, "mode = %s\n", cfg->crypto_mode);
@@ -966,7 +1003,12 @@ bool cfg_write_template(const char *ini_path)
     X(DIV_UDP_BIND,        div_udp_bind,            CFG_STR,     CFG_AS_WRITTEN) \
     X(DIV_RATE,            div_rate,                CFG_INT,     CFG_AS_INT) \
     X(DIV_CHANNELS,        div_channels,            CFG_INT,     CFG_AS_INT) \
-    X(DIV_DELAY_MS,        div_delay_ms,            CFG_INT,     CFG_AS_INT)
+    X(DIV_DELAY_MS,        div_delay_ms,            CFG_INT,     CFG_AS_INT) \
+    X(DIV_INPUT,           div_input,               CFG_STR,     CFG_AS_WRITTEN) \
+    X(DIV_RTP_GROUP,       div_rtp_group,           CFG_STR,     CFG_AS_WRITTEN) \
+    X(DIV_RTP_IFACE,       div_rtp_iface,           CFG_STR,     CFG_AS_WRITTEN) \
+    X(DIV_RTP_PORT,        div_rtp_port,            CFG_INT,     CFG_AS_INT) \
+    X(DIV_RTP_SSRC,        div_rtp_ssrc,            CFG_INT,     CFG_AS_INT)
 
 /* How a key's value prints in a config (the text kinds), and how the file's
  * own text reads once cfg_read has converted it (the raw kinds).  A raw kind

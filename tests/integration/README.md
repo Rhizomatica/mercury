@@ -93,7 +93,7 @@ conditions (all optional; default is codec2 `ch` on an effectively clean link):
 | `MERCURY_TEST_SEED` | the channel's noise/fading seed: unset = fixed, `random` = a new one per test, a number = rerun that seed (see below) |
 | `MERCURY_TEST_SEED_LOG` | where the seed history goes (default `tests/integration/seed-history.log`) |
 | `MERCURY_TEST_BIN_A` / `_B` | run station A or B on another `mercury` binary, to compare two builds of the same protocol version (a 1.9.x binary does not connect to this one) |
-| `MERCURY_TEST_DIVERSITY` | `1`: station B gets an extra receiver (receive diversity, `docs/RX-DIVERSITY.md`): A's transmissions reach it through their own channel process (the forward settings, another fading seed), B's own at full strength, mixed and sent to B's `[diversity]` UDP input as GQRX would (48 kHz). The main path is unchanged, so a seed with and without it is an A/B. FIFO transport only |
+| `MERCURY_TEST_DIVERSITY` | `1`: station B gets an extra receiver (receive diversity, `docs/RX-DIVERSITY.md`): A's transmissions reach it through their own channel process (the forward settings, another fading seed), B's own at full strength, mixed and sent to B's `[diversity]` UDP input as GQRX would (48 kHz); `rtp`: the same over the RTP input, as a ka9q-radio channel would. The main path is unchanged, so a seed with and without it is an A/B. FIFO transport only |
 | `MERCURY_TEST_DIV_DELAY_MS` | the extra receiver's delay behind the main path (default 250) |
 | `MERCURY_TEST_DIV_NO` | its noise density, dBHz (default: the forward channel's) |
 

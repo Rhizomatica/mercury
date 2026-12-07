@@ -24,10 +24,22 @@ SNR; a later step, if the gain below proves itself on air).
 
 ## Setting it up
 
-The extra receiver sends its demodulated audio to Mercury as raw PCM over
-UDP: signed 16-bit little-endian, mono or interleaved stereo, at any common
-rate.  That is what GQRX's UDP audio output sends, so an RTL-SDR on a
-Raspberry Pi works as it is:
+The extra receiver sends its demodulated audio to Mercury in one of two
+forms, chosen by `input`:
+
+- **`udp`** (the default): raw PCM over UDP, signed 16-bit little-endian.
+  That is what GQRX's UDP audio output sends, so an RTL-SDR on a Raspberry
+  Pi works as it is.
+- **`rtp`**: RTP, signed 16-bit big-endian, as a ka9q-radio channel sends it
+  (and as Mercury's own `-x rtp` transport speaks).  One SDR under
+  ka9q-radio can feed several programs at once over multicast, and RTP's
+  timestamps let Mercury put silence where a packet was lost, so the audio
+  after it keeps its timing.
+
+Either way mono or interleaved stereo (the first channel is used), at any
+common rate.
+
+### GQRX (UDP)
 
 1. Tune GQRX to the same dial frequency and sideband (USB) as the main radio,
    with a filter at least as wide as the modes in use (2.8 kHz covers all).
@@ -46,11 +58,45 @@ Raspberry Pi works as it is:
    the duplicate filter assumes until it has measured it.  Mercury never
    times an answer from it (below).
 
+### ka9q-radio (RTP)
+
+1. Give radiod a channel on the main radio's dial frequency and sideband,
+   16-bit big-endian, at a rate the resampler takes (12000 or 48000 Hz),
+   sent to a multicast group; for instance a `[mercury-div]` section with
+   `mode = usb`, `freq = "7m050"`, `encoding = s16be`, `samprate = 12000`
+   and `data = mercury-div.local`.
+2. In `mercury.ini`:
+
+       [diversity]
+       enabled = true
+       input = rtp
+       rtp_group = mercury-div.local
+       sample_rate = 12000
+       channels = 1
+
+   `rtp_group` is the multicast group (or a unicast address), numeric or a
+   name; a `.local` name needs mDNS name resolution on Mercury's computer
+   (nss-mdns, as ka9q-radio itself uses).  It is resolved once, at start.
+   `rtp_iface` names the interface to join the group on (empty: the
+   system's choice), `rtp_port` the data port (default 5004).  When the
+   group carries several channels, `rtp_ssrc` picks one (0, the default:
+   the first sender heard; Mercury follows a new one only after a second of
+   silence from the old).
+   `sample_rate` and `channels` must match the channel's: RTP's payload
+   type is logged, not checked.
+
+Mercury does not retune the ka9q-radio channel either.
+
 **The UDP input listens on every interface by default** (`udp_bind` empty).
 Anyone who can reach that port can feed audio, and so frames, into your
 ARQ sessions.  Set `udp_bind` to the address the SDR sends to, or firewall
 the port.  With GQRX on the same computer as Mercury, `udp_bind = 127.0.0.1`
 is enough.
+The RTP input has the same exposure: anyone who can send to the group (or
+the address) and port can feed it, and `rtp_ssrc` is a selector, not a
+lock.  Keep the multicast on a network only your own receivers reach (the
+TTL ka9q-radio uses by default keeps it on the local segment), or firewall
+the port.
 
 At start-up the log says `receive diversity ON`, then `extra receiver: audio
 arriving` once packets come in, and `extra receiver: N ms behind the main
@@ -69,8 +115,10 @@ build whose audio belongs to a host program (`MERCURY_HOST=daemon`).
 
 ## How it works
 
-- **The input** (`audioio/rx_extra.c`) reads the UDP stream on its own thread,
-  takes the first channel, resamples it to 8 kHz with the project's rational
+- **The input** (`audioio/rx_extra.c`) reads the UDP or RTP stream on its own
+  thread (for RTP: one sender at a time, a lost packet replaced by as much
+  silence as its timestamp says, a late or repeated one dropped), takes the
+  first channel, resamples it to 8 kHz with the project's rational
   resampler and buffers it.  It is not a capture device: the main audio path
   is untouched.
 - **The decoders.**  The extra receiver gets one worker per main plane --
@@ -203,7 +251,8 @@ machine, not across machines.
 `MERCURY_TEST_DIVERSITY=1` on the Go harness (`tests/integration/README.md`)
 gives station B an extra receiver: A's signal reaches it through its own
 channel process (same settings, another fading seed), B's own transmissions
-at full strength, sent over UDP as GQRX would, 250 ms late.  The main path
+at full strength, sent over UDP as GQRX would (`=rtp`: over RTP as a
+ka9q-radio channel would), 250 ms late.  The main path
 is untouched, so a seed with and without it compares like with like (the
 session's own timing still drifts between runs).
 

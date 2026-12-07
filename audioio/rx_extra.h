@@ -1,12 +1,19 @@
 /* The extra receiver's audio, for receive diversity (#532).
  *
- * A second receiver -- an SDR such as an RTL-SDR under GQRX, or a second
- * radio's audio forwarded by any tool -- streams its demodulated audio to
- * Mercury as raw PCM over UDP: signed 16-bit little-endian, mono or
- * interleaved stereo (the first channel is used), at any rate the rational
- * resampler supports (GQRX sends 48000 Hz mono to port 7355).  This reads it
- * on its own thread, resamples it to the modem's 8 kHz and holds it for the
- * RX thread, which takes it with rx_extra_read() without ever blocking.
+ * A second receiver streams its demodulated audio to Mercury in one of two
+ * ways:
+ *
+ *   udp  raw PCM, signed 16-bit little-endian (GQRX's UDP output: 48000 Hz
+ *        mono to port 7355, or a second radio's audio forwarded by any tool);
+ *   rtp  RTP, signed 16-bit big-endian, as ka9q-radio sends a channel
+ *        (encoding s16be) and as the -x rtp transport speaks: a multicast
+ *        group (or a unicast address), one sender (SSRC), its timestamps
+ *        followed so a lost packet becomes silence rather than a splice.
+ *
+ * Mono or interleaved stereo (the first channel is used), at any rate the
+ * rational resampler supports.  This reads it on its own thread, resamples
+ * it to the modem's 8 kHz and holds it for the RX thread, which takes it
+ * with rx_extra_read() without ever blocking.
  *
  * It is not a capture device: the main audio path is untouched, and the
  * modem decodes this stream with decoders of its own (modem.c, "Receive
@@ -25,12 +32,21 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define RX_EXTRA_DEFAULT_PORT  7355    /* GQRX's UDP audio port */
-#define RX_EXTRA_DEFAULT_RATE  48000   /* ...and its rate        */
+#define RX_EXTRA_DEFAULT_PORT     7355    /* GQRX's UDP audio port */
+#define RX_EXTRA_DEFAULT_RATE     48000   /* ...and its rate        */
+#define RX_EXTRA_DEFAULT_RTP_PORT 5004    /* RTP data (ka9q-radio's) */
 
 typedef struct {
-    const char *bind_addr;   /* NULL or "" = every interface               */
-    int         port;        /* UDP port to listen on                      */
+    bool        rtp;         /* false: raw S16LE over UDP; true: RTP S16BE */
+    const char *bind_addr;   /* udp: NULL or "" = every interface          */
+    int         port;        /* udp: the port to listen on                 */
+    const char *rtp_group;   /* rtp: multicast group or unicast address,
+                                numeric or a name (e.g. ka9q-radio's
+                                "hf-pcm.local", resolved at start)         */
+    const char *rtp_iface;   /* rtp: interface to join the group on;
+                                NULL or "" = the system's choice           */
+    int         rtp_port;    /* rtp: data port                             */
+    uint32_t    rtp_ssrc;    /* rtp: only this sender; 0 = the first heard */
     int         rate;        /* the stream's sample rate, Hz               */
     int         channels;    /* 1 = mono, 2 = interleaved stereo (left used) */
 } rx_extra_cfg_t;

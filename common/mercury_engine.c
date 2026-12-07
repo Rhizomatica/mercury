@@ -205,6 +205,8 @@ int mercury_engine_init(const mercury_config *cfg,
     modem_set_rx_notch(cfg->rx_notch);
     modem_set_diversity(cfg->div_enabled, cfg->div_udp_bind, cfg->div_udp_port,
                         cfg->div_rate, cfg->div_channels, cfg->div_delay_ms);
+    modem_set_diversity_rtp(!strcmp(cfg->div_input, "rtp"), cfg->div_rtp_group,
+                            cfg->div_rtp_iface, cfg->div_rtp_port, cfg->div_rtp_ssrc);
     modem_freedv_set_early_stop(cfg->rx_early_stop ? 1 : 0);
     modem_set_busy_cfg((float)cfg->busy_threshold_db,
                        (float)cfg->busy_hysteresis_db,

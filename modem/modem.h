@@ -119,6 +119,13 @@ void modem_set_rx_notch(bool on);
  * default) leaves reception exactly as it is. */
 void modem_set_diversity(bool enabled, const char *udp_bind, int udp_port,
                          int sample_rate, int channels, int delay_ms);
+/* The extra receiver's input: rtp = false keeps the raw UDP input above;
+ * true reads RTP (S16BE, as ka9q-radio sends a channel and -x rtp speaks) from group (multicast
+ * or unicast, numeric or a name) on port, joined on iface ("" = the
+ * system's choice), from ssrc only (0 = the first sender heard).  Before
+ * the RX thread starts, as modem_set_diversity. */
+void modem_set_diversity_rtp(bool rtp, const char *group, const char *iface, int port,
+                             uint32_t ssrc);
 
 // Most recent TX burst peak amplitude in dBFS (0 dBFS = INT32 full-scale,
 // i.e. the clip ceiling).  Measured post-gain but pre-saturation, once per

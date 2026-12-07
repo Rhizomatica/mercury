@@ -124,6 +124,89 @@ void test_status_tlvs(void)
     TEST_ASSERT_EQUAL_MEMORY(expect, pkt, n);
 }
 
+/* rtp_wire_rx_take: the receive side's sender lock and timestamp follow. */
+static rtp_wire_hdr rx_hdr(uint32_t ssrc, uint32_t ts, bool marker)
+{
+    rtp_wire_hdr h;
+    memset(&h, 0, sizeof(h));
+    h.ssrc = ssrc;
+    h.ts = ts;
+    h.marker = marker;
+    return h;
+}
+
+void test_rx_in_order_and_gap(void)
+{
+    rtp_wire_rx s = { 0 };
+    bool ns;
+    rtp_wire_hdr h = rx_hdr(7, 1000, false);
+    TEST_ASSERT_EQUAL_INT32(0, rtp_wire_rx_take(&s, &h, 160, 0, 0, 1000, 8000, &ns));
+    TEST_ASSERT_TRUE(ns);
+    h = rx_hdr(7, 1160, false);                     /* the next one */
+    TEST_ASSERT_EQUAL_INT32(0, rtp_wire_rx_take(&s, &h, 160, 0, 20, 1000, 8000, &ns));
+    TEST_ASSERT_FALSE(ns);
+    h = rx_hdr(7, 1640, false);                     /* two packets lost */
+    TEST_ASSERT_EQUAL_INT32(320, rtp_wire_rx_take(&s, &h, 160, 0, 80, 1000, 8000, &ns));
+    h = rx_hdr(7, 1320, false);                     /* one of them, late: dropped */
+    TEST_ASSERT_EQUAL_INT32(-1, rtp_wire_rx_take(&s, &h, 160, 0, 90, 1000, 8000, &ns));
+    h = rx_hdr(7, 1800, false);                     /* and on */
+    TEST_ASSERT_EQUAL_INT32(0, rtp_wire_rx_take(&s, &h, 160, 0, 100, 1000, 8000, &ns));
+}
+
+void test_rx_timestamp_wraps(void)
+{
+    rtp_wire_rx s = { 0 };
+    bool ns;
+    rtp_wire_hdr h = rx_hdr(7, 0xFFFFFF60u, false);
+    rtp_wire_rx_take(&s, &h, 160, 0, 0, 1000, 8000, &ns);
+    h = rx_hdr(7, 0x00000000u, false);              /* across 2^32 */
+    TEST_ASSERT_EQUAL_INT32(0, rtp_wire_rx_take(&s, &h, 160, 0, 20, 1000, 8000, &ns));
+    h = rx_hdr(7, 0x00000140u, false);              /* one lost after it */
+    TEST_ASSERT_EQUAL_INT32(160, rtp_wire_rx_take(&s, &h, 160, 0, 60, 1000, 8000, &ns));
+}
+
+void test_rx_long_jump_and_marker_resync(void)
+{
+    rtp_wire_rx s = { 0 };
+    bool ns;
+    rtp_wire_hdr h = rx_hdr(7, 0, false);
+    rtp_wire_rx_take(&s, &h, 160, 0, 0, 1000, 8000, &ns);
+    h = rx_hdr(7, 160 + 8001, false);               /* over max_gap: resync, no fill */
+    TEST_ASSERT_EQUAL_INT32(0, rtp_wire_rx_take(&s, &h, 160, 0, 20, 1000, 8000, &ns));
+    h = rx_hdr(7, 100, true);                       /* a marker: resync, even backwards */
+    TEST_ASSERT_EQUAL_INT32(0, rtp_wire_rx_take(&s, &h, 160, 0, 40, 1000, 8000, &ns));
+    h = rx_hdr(7, 260, false);
+    TEST_ASSERT_EQUAL_INT32(0, rtp_wire_rx_take(&s, &h, 160, 0, 60, 1000, 8000, &ns));
+}
+
+void test_rx_one_sender_at_a_time(void)
+{
+    rtp_wire_rx s = { 0 };
+    bool ns;
+    rtp_wire_hdr h = rx_hdr(7, 0, false);
+    rtp_wire_rx_take(&s, &h, 160, 0, 0, 1000, 8000, &ns);
+    h = rx_hdr(9, 5000, false);                     /* another sender, 7 still live */
+    TEST_ASSERT_EQUAL_INT32(-1, rtp_wire_rx_take(&s, &h, 160, 0, 500, 1000, 8000, &ns));
+    h = rx_hdr(9, 5160, false);                     /* 7 silent for 1 s: 9 takes over */
+    TEST_ASSERT_EQUAL_INT32(0, rtp_wire_rx_take(&s, &h, 160, 0, 1000, 1000, 8000, &ns));
+    TEST_ASSERT_TRUE(ns);
+    TEST_ASSERT_EQUAL_UINT32(9, s.ssrc);
+}
+
+void test_rx_wanted_ssrc_only(void)
+{
+    rtp_wire_rx s = { 0 };
+    bool ns;
+    rtp_wire_hdr h = rx_hdr(7, 0, false);           /* not the one asked for */
+    TEST_ASSERT_EQUAL_INT32(-1, rtp_wire_rx_take(&s, &h, 160, 9, 0, 1000, 8000, &ns));
+    TEST_ASSERT_FALSE(s.have);
+    h = rx_hdr(9, 0, false);
+    TEST_ASSERT_EQUAL_INT32(0, rtp_wire_rx_take(&s, &h, 160, 9, 0, 1000, 8000, &ns));
+    TEST_ASSERT_TRUE(ns);
+    h = rx_hdr(7, 160, false);                      /* never, even with 9 silent */
+    TEST_ASSERT_EQUAL_INT32(-1, rtp_wire_rx_take(&s, &h, 160, 9, 5000, 1000, 8000, &ns));
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -133,6 +216,11 @@ int main(void)
     RUN_TEST(test_parse_skips_csrc_extension_padding);
     RUN_TEST(test_parse_rejects_malformed);
     RUN_TEST(test_status_tlvs);
+    RUN_TEST(test_rx_in_order_and_gap);
+    RUN_TEST(test_rx_timestamp_wraps);
+    RUN_TEST(test_rx_long_jump_and_marker_resync);
+    RUN_TEST(test_rx_one_sender_at_a_time);
+    RUN_TEST(test_rx_wanted_ssrc_only);
     UNITY_END();
     return 0;
 }

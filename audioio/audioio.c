@@ -969,6 +969,7 @@ static const char *sock_resolve_path(void)
 #include <netinet/in.h>
 #include <poll.h>
 
+#include "rtp_sock.h"
 #include "rtp_wire.h"
 
 #define RTP_DEFAULT_RX_GROUP   "239.255.72.1"
@@ -1016,31 +1017,6 @@ static bool rtp_parse_dev(const char *dev, const char *def_group, struct in_addr
             snprintf(iface, ifsz, "%s", comma + 1);
     }
     return inet_pton(AF_INET, buf, group) == 1 && IN_MULTICAST(ntohl(group->s_addr));
-}
-
-/* IPv4 address of iface (lo -> 127.0.0.1).  struct ip_mreq and
- * IP_MULTICAST_IF take the interface by address, which unlike ip_mreqn's
- * ifindex works on Linux, macOS and the BSDs alike. */
-static bool rtp_iface_addr(const char *iface, struct in_addr *addr)
-{
-    struct ifaddrs *ifs = NULL;
-    bool found = false;
-
-    if (!strcmp(iface, "lo") || !strcmp(iface, "lo0"))
-    {
-        addr->s_addr = htonl(INADDR_LOOPBACK);
-        return true;
-    }
-    if (getifaddrs(&ifs) != 0)
-        return false;
-    for (struct ifaddrs *i = ifs; i && !found; i = i->ifa_next)
-        if (i->ifa_addr && i->ifa_addr->sa_family == AF_INET && !strcmp(i->ifa_name, iface))
-        {
-            *addr = ((struct sockaddr_in *) i->ifa_addr)->sin_addr;
-            found = true;
-        }
-    freeifaddrs(ifs);
-    return found;
 }
 
 static int rtp_open_rx(struct in_addr group, const char *iface)

@@ -259,6 +259,20 @@ void modem_set_diversity(bool enabled, const char *udp_bind, int udp_port,
     g_div_delay_ms = delay_ms > 0 ? (uint32_t)delay_ms : 0;
 }
 
+static char g_div_rtp_group[128], g_div_rtp_iface[32];
+
+void modem_set_diversity_rtp(bool rtp, const char *group, const char *iface, int port,
+                             uint32_t ssrc)
+{
+    snprintf(g_div_rtp_group, sizeof(g_div_rtp_group), "%s", group ? group : "");
+    snprintf(g_div_rtp_iface, sizeof(g_div_rtp_iface), "%s", iface ? iface : "");
+    g_div_input.rtp = rtp;
+    g_div_input.rtp_group = g_div_rtp_group;
+    g_div_input.rtp_iface = g_div_rtp_iface;
+    g_div_input.rtp_port = port;
+    g_div_input.rtp_ssrc = ssrc;
+}
+
 static bool rx_notch_setting(void)
 {
     const char *e = getenv("MERCURY_NOTCH");
