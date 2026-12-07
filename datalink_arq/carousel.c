@@ -260,7 +260,9 @@ static uint32_t burst_gap_ms(const car_t *c, int lv)
 {
     int m = lmode(c, lv);
     /* QAM16C2's 200 ms (utils/burst_train_probe); the 64-QAM rungs share its
-     * preamble detector and take the same, unmeasured. */
+     * preamble detector and take the same: 6-frame trains at 200 ms decode
+     * as the frames alone (white noise 20 dB 120/120 both; CCIR Good ~24 dB
+     * 118/120 against 120/120, QAM64C2W 118/120 both). */
     return m == FREEDV_MODE_QAM16C2 || m == FREEDV_MODE_QAM64C2 || m == FREEDV_MODE_QAM64C2W ||
            mercury_mode_is_mfsk(m) ? 200 : 100;
 }
