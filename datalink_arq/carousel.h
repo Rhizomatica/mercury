@@ -153,6 +153,10 @@ typedef struct {
 #define CAR_LOG_WATCHED     8u      /* m_watch freed its slots on silence alone: a guess
                                        a round of S's in one of them proves wrong */
 
+/* S: what opened its slots (anc.kind).  ANC_END, with no slot open: M's ack
+ * said its application had hung up (M_END), and its DISCONNECT is next. */
+enum { ANC_POLL, ANC_DONE, ANC_ROUND, ANC_REQ, ANC_PATTERN, ANC_BOTH, ANC_END };
+
 typedef struct {
     car_io_t io;
     bool     master;                /* the caller: the session's only timing master */
@@ -227,9 +231,6 @@ typedef struct {
                                      * M: CAR_END_WISH, a poll of S's said S's application
                                      * has hung up (M_END), whatever S still holds
                                      * (car_peer_ending); never CAR_END_SLOT */
-    bool     peer_hung_up;          /* S: M's last frame said its application had hung
-                                     * up and gave no slot (M_END): its DISCONNECT is
-                                     * next (car_caller_hung_up) */
     bool     hung_up;               /* M: my application has hung up (car_wish_end): the
                                      * ack I owe S goes at once, saying so (M_END), and
                                      * gives S no slot (#585) */

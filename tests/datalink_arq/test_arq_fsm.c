@@ -2575,7 +2575,8 @@ static void goto_connected_callee(void);
 void test_callee_ends_when_a_hung_up_callers_disconnect_is_lost(void)
 {
     goto_connected_callee();
-    sess.car->peer_hung_up = true;          /* as the M_END ack sets it */
+    sess.car->anc.on = false;               /* as the M_END ack leaves it */
+    sess.car->anc.kind = ANC_END;
     RESET_FAKE(fake_notify_disconnected);
 
     mock_set_uptime_ms(sess.car_last_rx_ms + 119000);
