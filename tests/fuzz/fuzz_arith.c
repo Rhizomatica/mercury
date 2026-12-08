@@ -5,9 +5,9 @@
  *
  * arithmetic_decode() reads an encoded bitstream and writes decoded text into
  * a caller buffer. It must bound both its input reads (BitReader) and its
- * output writes (max_output) for any malformed stream. init_model() sets up
- * the static frequency table and must be called once before decoding; note
- * the decode path does NOT touch the encoder's exit(1) at arith.c:63.
+ * output writes (max_output) for any malformed stream. The frequency table
+ * is constant (init_model() is a no-op kept for its callers); note the
+ * decode path does NOT touch the encoder's exit(1) at arith.c:63.
  */
 #include <stddef.h>
 #include <stdint.h>
