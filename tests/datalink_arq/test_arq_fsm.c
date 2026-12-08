@@ -15,6 +15,17 @@
 #include <string.h>
 #include <stdint.h>
 
+#ifdef _WIN32
+/* mingw's CRT has no setenv/unsetenv (the Windows unit tests under Wine):
+ * _putenv_s sets the variable getenv() reads, and an empty value removes it. */
+static int setenv(const char *name, const char *value, int overwrite)
+{
+    (void)overwrite;
+    return _putenv_s(name, value);
+}
+static int unsetenv(const char *name) { return _putenv_s(name, ""); }
+#endif
+
 #include "unity.h"
 #include "fff.h"
 
