@@ -412,6 +412,39 @@ void test_car_caller_hangup_at_floor_survives_second_disconnect(void)
     }
 }
 
+/* The caller's ack says M_END and the path dies before its DISCONNECT: the
+ * callee ends on the quiet caller at 120 s, not at the 240 s watchdog
+ * (K7EK -> KG9NI, 7 Dec 2026 09:04Z). */
+void test_car_callee_ends_when_the_callers_disconnect_is_lost(void)
+{
+    for (uint64_t seed = 1; seed <= 8; seed++) {
+        sim_t *s = idle_session(seed, 10.0);
+        uint8_t last[20] = "B2A-twenty-bytes-yy";
+        static uint8_t rx[64];
+        queue(s, sim_b(s), last, sizeof(last));
+        for (int i = 0; i < 6000 && sim_endpoint_delivered(sim_a(s), rx, sizeof(rx)) < sizeof(last); i++)
+            sim_run_until_idle(s, 100);
+        arq_event_t disc = { .id = ARQ_EV_APP_DISCONNECT };
+        sim_inject(s, sim_a(s), &disc);
+        const car_t *car = sim_endpoint_session(sim_b(s))->car;
+        for (int i = 0; i < 6000 && !car_caller_hung_up(car); i++)
+            sim_run_until_idle(s, 10);
+        TEST_ASSERT_TRUE_MESSAGE(car_caller_hung_up(car), "the callee never heard the M_END");
+        TEST_ASSERT_EQUAL_INT(ARQ_CONN_CONNECTED, state(sim_b(s)));
+        sim_set_per(s, 1.0);
+        uint64_t t0 = sim_clock_now();
+        while (sim_clock_now() - t0 < 300000 && state(sim_b(s)) == ARQ_CONN_CONNECTED)
+            sim_run_until_idle(s, 100);
+        uint64_t took = sim_clock_now() - t0;
+        TEST_ASSERT_TRUE_MESSAGE(took >= 100000 && took <= 125000,
+                                 "not the quiet caller's 120 s");
+        sim_run_until_idle(s, 60000);
+        TEST_ASSERT_NOT_EQUAL(ARQ_CONN_CONNECTED, state(sim_b(s)));
+        TEST_ASSERT_NOT_EQUAL(ARQ_CONN_DISCONNECTING, state(sim_b(s)));
+        sim_destroy(s);
+    }
+}
+
 /* #736: a receiver deaf to the sender's control, after its "done" ack.  A
  * sends 321 bytes at -5 dB (B polls MFSK2K), then A-to-B drops to -8 dB, so
  * B decodes A's last MFSK2K round below the control mode and acks naming
@@ -1753,6 +1786,7 @@ int main(void)
     RUN_TEST(test_car_callee_hangup_acks_last_bytes);
     RUN_TEST(test_car_caller_hangup_acks_last_bytes);
     RUN_TEST(test_car_caller_hangup_at_floor_survives_second_disconnect);
+    RUN_TEST(test_car_callee_ends_when_the_callers_disconnect_is_lost);
     RUN_TEST(test_car_deaf_ack_then_reply_at_the_floor);
     RUN_TEST(test_car_deaf_ack_then_next_message_at_the_floor);
     RUN_TEST(test_car_callee_hangup_is_ended_by_the_caller);

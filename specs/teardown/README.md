@@ -44,6 +44,9 @@ What it models:
   caller that has heard the callee's
   M_END and then hears nothing more, as long as the callee's own drain
   would last, ends it sooner, with one DISCONNECT.
+  A callee that has heard the caller's M_END ack and then nothing for
+  `ARQ_CAR_PEER_QUIET_MS` does likewise, with one DISCONNECT; abstract
+  time makes it `SQuietDisc`'s transition.
 - The caller may call again once it has ended (a deferred CONNECT), up to
   `NS` sessions.  Session ids come from `SIDS`, so consecutive sessions may
   share one, as `(time & 0x7F) | 1` allows.

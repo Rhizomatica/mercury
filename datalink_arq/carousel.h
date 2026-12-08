@@ -227,6 +227,9 @@ typedef struct {
                                      * M: CAR_END_WISH, a poll of S's said S's application
                                      * has hung up (M_END), whatever S still holds
                                      * (car_peer_ending); never CAR_END_SLOT */
+    bool     peer_hung_up;          /* S: M's last frame said its application had hung
+                                     * up and gave no slot (M_END): its DISCONNECT is
+                                     * next (car_caller_hung_up) */
     bool     hung_up;               /* M: my application has hung up (car_wish_end): the
                                      * ack I owe S goes at once, saying so (M_END), and
                                      * gives S no slot (#585) */
@@ -503,6 +506,9 @@ uint64_t car_recover_by_ms(const car_t *c);
 /* The caller has heard the callee say its application has hung up (M_END),
  * whether or not everything of the callee's has arrived since. */
 bool     car_peer_ending(const car_t *c);
+/* S: the caller has said its application hung up, and nothing of it came
+ * since. */
+bool     car_caller_hung_up(const car_t *c);
 /* Bytes taken from the application that the peer has not confirmed yet. */
 size_t car_tx_inflight(const car_t *c);
 /* ...of them, those no floor BREAK has said are in: what BUFFER shows. */

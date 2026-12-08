@@ -3346,6 +3346,7 @@ static void s_heard_m(car_t *c, uint64_t now)
 {
     if (!c->master && c->io.pattern) arm(c, CAR_T_F, now + S_FALLBACK_MS);
     c->deadline[CAR_T_W] = 0;
+    c->peer_hung_up = false;                 /* a frame of M's: it goes on */
 }
 
 /* M's direction is done: its next round, when its application writes one,
@@ -3572,6 +3573,7 @@ static void s_on_ctl(car_t *c, uint64_t now, const msg_t *m, int mode)
              * DISCONNECT follows (#585).  Nothing of mine has a reader there. */
             car_trace(c, "the peer's application has hung up -- no slot, its DISCONNECT follows");
             c->anc.on = false;
+            c->peer_hung_up = true;
         } else {
             s_anchor(c, ANC_DONE, (uint8_t)m->poll_id, eh, d, 0, 0);
         }
@@ -4213,6 +4215,7 @@ uint64_t car_recover_by_ms(const car_t *c)
 
 bool car_is_master(const car_t *c) { return c && c->master; }
 bool car_peer_ending(const car_t *c) { return c && c->master && c->end_req == CAR_END_WISH; }
+bool car_caller_hung_up(const car_t *c) { return c && !c->master && c->peer_hung_up; }
 
 uint64_t car_free_at(const car_t *c, uint64_t now, uint64_t len)
 {
