@@ -3737,6 +3737,11 @@ static void note_peer_ctl_deaf(car_t *c, bool deaf)
 
 bool car_peer_ctl_deaf(const car_t *c) { return c && ctl_on_floor(c); }
 
+int car_floor_listen_mode(const car_t *c)
+{
+    return c && peer_ctl_on_floor(c) && c->rx_level != 0 ? lmode(c, 0) : 0;
+}
+
 /* The peer hears my control mode, but not by much: how it last said it hears
  * me, moved by my own readings since where I have them (peer_hears_me_db),
  * is below CTL_LOSS_OFF_DB (-3 dB), the band where on air DATAC16 got

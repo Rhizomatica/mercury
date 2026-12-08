@@ -123,6 +123,32 @@ void test_sender_without_patterns_keeps_its_rung(void)
     TEST_ASSERT_EQUAL_INT(1, car.tx_level);
 }
 
+/* A deaf S that asked for a rung still hears M's control on the floor.  M,
+ * its turn quantum spent, polls there instead of sending that round (K7EK ->
+ * KG9NI, 7 Dec 2026 20:28Z: the poll was lost with the decoder on PSK3). */
+void test_deaf_receiver_on_a_probe_rung_listens_at_the_floor_too(void)
+{
+    car.ctl_deaf = CAR_DEAF_HARD;
+    send_poll(&car, 2, 1, 0);
+    TEST_ASSERT_EQUAL_INT(lmode(&car, 2), bound_mode);
+    TEST_ASSERT_EQUAL_INT(lmode(&car, 0), car_floor_listen_mode(&car));
+}
+
+/* Nothing beside a payload decoder already on the floor, for a receiver that
+ * hears the control mode, or without patterns. */
+void test_no_floor_listener_where_not_needed(void)
+{
+    car.ctl_deaf = CAR_DEAF_HARD;
+    bind_rx(&car, 0);
+    TEST_ASSERT_EQUAL_INT(0, car_floor_listen_mode(&car));
+    bind_rx(&car, 2);
+    car.ctl_deaf = 0;
+    TEST_ASSERT_EQUAL_INT(0, car_floor_listen_mode(&car));
+    car.ctl_deaf = CAR_DEAF_HARD;
+    car.io.pattern = NULL;
+    TEST_ASSERT_EQUAL_INT(0, car_floor_listen_mode(&car));
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -133,5 +159,7 @@ int main(void)
     RUN_TEST(test_sender_follows_a_deaf_receivers_ack_to_the_floor);
     RUN_TEST(test_sender_keeps_its_rung_on_a_hearing_receivers_ack);
     RUN_TEST(test_sender_without_patterns_keeps_its_rung);
+    RUN_TEST(test_deaf_receiver_on_a_probe_rung_listens_at_the_floor_too);
+    RUN_TEST(test_no_floor_listener_where_not_needed);
     return UNITY_END();
 }

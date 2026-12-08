@@ -2562,6 +2562,8 @@ bool arq_get_runtime_snapshot(arq_runtime_snapshot_t *snapshot)
     snapshot->listen_spells_ended = g_listen_spells_ended;
     snapshot->listen_releases     = g_listen_releases;
     snapshot->listen_floor_mode = arq_floor_mode(normalize_bandwidth_hz(own_bw));
+    snapshot->session_floor_listen_mode =
+        g_sess.car_active ? car_floor_listen_mode(g_sess.car) : 0;
     snapshot->trx              = trx;
     snapshot->tx_backlog_bytes = backlog + g_sess.tx_inflight_bytes;
     snapshot->payload_mode      = g_sess.payload_mode;

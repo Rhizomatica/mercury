@@ -356,6 +356,11 @@ void car_seed_snr(car_t *c, float mine, float peers);
 /* The peer hears us below the control mode, as it last reported: our control
  * frames go on MFSK.  The session's own control frames follow the same rule. */
 bool car_peer_ctl_deaf(const car_t *c);
+/* The floor mode to decode beside the payload decoder, or 0: I hear the peer
+ * below the control mode, so its control comes on MFSK, and the payload
+ * decoder is bound to another mode (a rung I asked for).  The control decoder
+ * is always on; this is the same for the control that goes on the floor. */
+int car_floor_listen_mode(const car_t *c);
 /* The peer hears my control mode, but below -3 dB as it last reported
  * (moved by my readings since): a frame there gets through only part of the
  * time.  False with no report. */
