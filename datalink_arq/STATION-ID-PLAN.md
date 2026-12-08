@@ -89,22 +89,33 @@ and in `max_keydown_ms` (#445).  Nothing else changes.
 the length M's keydown allowed (R2).  An ID needs room S doesn't have, so M
 grants it:
 
-- M keeps a per-session estimate of when S last sent its callsign: the time
-  of the ACCEPT, and then each S ID M decodes.  Once S's ID is due (the same
-  `id_interval_s`), M marks its keydowns `id-ok` and allows
-  r + T_id (T_id = ID frame airtime + gap).  This is just a bigger r, so
-  M's slot log and the NoOverlap proof take it as they are.
+- The **session layer** (`arq.c`), not the carousel, keeps when S last
+  sent its callsign: the time of the ACCEPT, then each S ID the RX path
+  hands up (a layout-3 station message naming the peer).  No new `car_t`
+  member: the carousel asks the runtime through a `car_io_t` callback as it
+  builds each keydown (`id_grant()`, true when S's ID is due), and stores
+  nothing.  Adding carousel state needs Rafael's OK first.
+- Once S's ID is due (the same `id_interval_s`), M marks its keydowns
+  `id-ok` and allows r + T_id (T_id = ID frame airtime + gap).  M's slot log
+  already records r for each keydown, so the grant is just a larger r there.
 - S with `id-ok` and its own ID due puts the ID first in its answer.  S with
   `id-ok` and no ID due answers as before: r is an upper bound.
 - M stops marking once it decodes S's ID, or after `id-ok` keydowns covering
   the slack (default 60 s).  If S's ID never gets through, M keeps marking
   each interval; S still IDs at the end of the session.
-- **Open:** where the `id-ok` bit lives.  Look for a spare bit in the poll
-  or round header (carousel.c, `car_frame` / poll encoders).  If there is
-  none, take the next minor revision and negotiate it in the CALL/ACCEPT
-  framer byte (`arq_protocol.c`, minor revision field).  A peer without it
-  gets no `id-ok`; S then logs one warning per session that it can't ID
-  in-session and falls back to the end-of-session ID.
+- On S, the grant must last from M's keydown to S's slot.  Fold it into
+  the r S already derives for that slot (R2) rather than keeping a flag.
+  If S's anchor (`anc`) holds no r of its own, ask before adding a member.
+- **Where `id-ok` goes on the wire.**  There is no minor revision left:
+  `ARQ_CONNECT_MINOR` is 3, the last value its two bits hold, and each of
+  minors 1-3 pairs with a release in the field (#719).  So it needs a spare
+  bit in the poll or round header (carousel.c, `car_frame` / poll encoders),
+  or a new field or frame type.  A spare bit needs no negotiation if older
+  stations ignore it, rather than reject the frame (check that):
+  - an older S ignores the grant.  r is an upper bound, so M has just
+    reserved more air than S used;
+  - an older M never grants, so a newer S has no room to ID in-session.  S
+    logs one warning per session and falls back to the end-of-session ID.
 
 Inline polls (round + poll in one keydown) and patterns: an ID goes before
 them like any other frame.  A pattern-only answer (ACK/BREAK, 0.64 s) with
@@ -136,12 +147,16 @@ only, so the callee's pending ID still goes out next time Mercury is idle.
 
 ### Timer
 
-One clock per session per station, kept in `arq.c` (the runtime, which owns
-time).  `carousel.c` stays clockless: the runtime passes "my ID is due" and
-the ID frame into the carousel the way it passes `max_keydown_ms`
-(`car_io_t`: a new `id_frame()` callback that returns the frame to put first,
-or 0 frames when none is due).  The runtime restarts the clock when the
-keydown that carried the ID has ended (`car_on_tx_done`).
+Both clocks are kept in `arq.c` (the session layer, which owns time):
+this station's own ID clock, and on M, when S last identified.
+`carousel.c` stays clockless and gets no new `car_t` members.  It asks
+through `car_io_t` callbacks as it builds a keydown, the way it reads
+`max_keydown_ms`:
+- `id_frame()` returns the frame to put first, or 0 frames when none is due;
+- `id_grant()` (M only) says whether to mark this keydown `id-ok`.
+
+The runtime restarts this station's clock when the keydown that carried the
+ID has ended (`car_on_tx_done`).
 
 ### Configuration and control port
 
@@ -176,38 +191,53 @@ decodes it, so there is no `IDHEARD` for CW.
 1. **Frame.**  `modem/station_id.[ch]`: build/parse/format layout 3, with
    unit tests modelled on `tests/modem/test_gw_beacon.c`, and the MONITOR
    line (`STATION LAYOUT=3 CALL=<call>`).  The RX path → `IDHEARD` goes
-   with the other control-port lines in step 5.  Also needed: the matching
-   layout-3 entry in hermes-radio-daemon `docs/BEACON-FORMAT.md`, where 3-30
-   are reserved today.
+   with the other control-port lines in step 5.  The same PR makes the
+   arithmetic model a constant table: `init_model()` rewrote a shared
+   `cum_freq` while the monitor decoders (#758) and the ARQ thread code
+   callsigns in parallel.  Before merge: the layout-3 entry in
+   hermes-radio-daemon `docs/BEACON-FORMAT.md`, where 3-30 are reserved
+   today.  That PR also makes radiod decode and show layouts 2 and 3, not
+   drop them (#760).
 2. **End-of-session ID through the idle path.**  This needs no carousel
    change and covers "at the end" plus the callee's missing ID.  It can
    ship on its own and is the smallest useful PR.
 3. **M in-session.**  The ID goes first in M's keydown when due, counted in
-   FreeFor and `max_keydown_ms`.
-4. **S in-session.**  The `id-ok` grant (header bit or minor revision), S
-   putting its ID first, M closing the grant when it hears it.
+   FreeFor and `max_keydown_ms`.  Model first (Verification, TLA+).
+4. **S in-session.**  The `id-ok` grant (a spare bit, or a new field or
+   frame type: there is no minor revision left), S putting its ID first, M
+   closing the grant when it hears it.  Model first, with mutants.
 5. **Control port and config.**  `CWID`, ini keys, `IDSENT`/`IDHEARD`,
    docs.
 6. **CW mode** (phase 3).
 
 ## Verification
 
-- Unit: the layout-3 round trip, callsigns of 3-14 characters, refusal of
+- Unit (done in step 1): the layout-3 round trip, callsigns of 1-15 characters, refusal of
   ones that don't fit.
 - `tests/sim/carousel_bench.c` with ID on at a short interval (60 s) across
   the channel set: `car_overruns` and `car_slot_reserved` stay 0, sessions
   complete, and throughput loss is about the ID airtime share.
-- `specs/turns`: r is just larger, so the model should hold unchanged.
-  Re-run `specs/tlc.sh turns` with a larger r bound to confirm.
-  `specs/teardown` covers the DISCONNECT sender's longer keydown.
+- **TLA+, before the code of steps 2-4, with mutants as every ARQ change
+  gets.**  A larger r and L in `specs/turns` covers only the lengths.  The
+  grant changes who may key for how long, so it needs its own model:
+  - `specs/turns` + grant: M grants or not, S uses the grant or not, M
+    stops on hearing S's ID.  NoOverlap must hold.  Mutants it must catch:
+    S IDs without a grant; M grants on the wire but logs the old r; the ID
+    keyed after the last frame instead of first; M's ID not counted in L.
+  - `specs/teardown` + the ID first in the first DISCONNECT keydown, and the
+    answerer's ID after the session.  Mutants: the ID in every retry, the
+    ID after the DISCONNECT frame, the answerer IDing before the
+    DISCONNECT retry interval.
 - Mixed versions: a new caller with an old callee and the reverse.  No
   failed sessions; the old end shows `STATION LAYOUT=3` as unknown.
 - Over the air: armysarge offered to test with MercuryChat.
 
 ## Open questions
 
-- Is layout 3 free in the HERMES station-message registry?
-- Is there a spare `id-ok` bit, or does this need a minor revision?
+- The layout-3 entry in the HERMES station-message registry (3-30 are
+  reserved, none assigned), together with radiod decoding layouts 2 and 3.
+- Is there a spare `id-ok` bit that older stations ignore, or does it need
+  a new field or frame type?  (No minor revision is left.)
 - Default on or off?  Off is safe for existing deployments, but regulators
   expect ID whatever the settings.
 - PSKC instead of DATAC16 on a good link: does every listener decode PSKC?
