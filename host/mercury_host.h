@@ -111,7 +111,8 @@ size_t mercury_host_audio_exchange(const int16_t *rx8k, int16_t *tx8k, size_t n)
 /* ---- UI ------------------------------------------------------------------
  *
  * What Mercury's websocket server would send to its clients: status JSON
- * (~1 Hz and on events) and the binary spectrum frames.  The status carries
+ * (every 500 ms, UI_PUBLISH_INTERVAL_US; not on events) and the binary
+ * spectrum frames.  The status carries
  * the link's SNR both ways (docs/WEBSOCKET_STATUS.md): "snr", the last frame
  * this station decoded, and in a carousel session "peer_snr" with
  * "peer_snr_valid", how the peer last said it hears this station.  Called from
