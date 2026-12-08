@@ -76,18 +76,38 @@ static void test_carousel_oneway_completes_intact(void)
  * and use it (the longest keydown falls from 24.6 to 15.5 s, seed 1);
  * fade:25:1.0 and fade:15:0.1 fade through it and must back off.  "clean"
  * reads 12 dB: rung 7 never runs there. */
+/* ...and rung 7 carried frames where the channel holds it, or this is one
+ * more rung-6 run; off (the default), it carries none. */
+static void check_rung7_used(uint64_t seed, const char *chan, bool on)
+{
+    car_sim_result_t r;
+    char what[64];
+    carousel_sim_run(seed, chan, true, LIMIT_MS, &r);
+    snprintf(what, sizeof(what), "seed %llu %s rung7 %s", (unsigned long long)seed, chan, on ? "on" : "off");
+    if (on) TEST_ASSERT_GREATER_THAN_INT_MESSAGE(0, r.rung7_frames, what);
+    else    TEST_ASSERT_EQUAL_INT_MESSAGE(0, r.rung7_frames, what);
+}
+
 static void test_carousel_rung7_on_completes_intact(void)
 {
     static const char *R7[] = { "cliff:25", "cliff:30", "fade:25:1.0", "fade:15:0.1" };
+    for (uint64_t seed = 1; seed <= 3; seed++)
+        check_rung7_used(seed, "cliff:25", false);
     setenv("CAR_RUNG7", "1", 1);
     for (size_t c = 0; c < sizeof(R7) / sizeof(R7[0]); c++)
         for (uint64_t seed = 1; seed <= 3; seed++) {
             check(seed, R7[c], true);
             check(seed, R7[c], false);
         }
+    for (uint64_t seed = 1; seed <= 3; seed++) {
+        check_rung7_used(seed, "cliff:25", true);
+        check_rung7_used(seed, "cliff:30", true);
+    }
     setenv("CAR_BW", "2750", 1);
-    for (uint64_t seed = 1; seed <= 3; seed++)
+    for (uint64_t seed = 1; seed <= 3; seed++) {
         check(seed, "cliff:25", true);
+        check_rung7_used(seed, "cliff:25", true);
+    }
 }
 
 /* A link one way below the control mode: its receiver's control frames go on

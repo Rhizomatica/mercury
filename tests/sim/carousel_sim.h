@@ -26,6 +26,7 @@ typedef struct {
     int      frames;              /* frames and patterns keyed, both ways */
     int      non_mfsk[2];         /* ...frames each station keyed on another mode than MFSK
                                      (control included; CAR_MFSK_TX) */
+    int      rung7_frames;        /* frames keyed on 64-QAM, rung 7 (CAR_RUNG7) */
     int      keydowns;            /* keydowns, both stations */
     int      kd_overlaps;         /* keydowns that started while the peer was on the air */
     int      app_wait_says;       /* the application's data said what it waits for (car_on_app_data) */

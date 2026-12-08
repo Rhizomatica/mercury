@@ -133,6 +133,7 @@ static int unsensed_n;
 static int keydown_no;
 static int kd_overlaps, kd_unexplained;
 static int non_mfsk[2];   /* frames each station keyed on another mode than MFSK */
+static int rung7_frames;  /* frames keyed on 64-QAM, rung 7 */
 void carousel_sim_force_unsensed(const int *kd_idx, int n) { unsensed_idx = kd_idx; unsensed_n = n; }
 static bool unsensed(int kd)
 {
@@ -296,6 +297,7 @@ static void io_keydown(void *ctx, const car_frame_t *fr, int n)
         }
         if (i) t += fr[i].gap_ms;
         if (!mercury_mode_is_mfsk(fr[i].mode)) non_mfsk[s->id]++;
+        if (fr[i].mode == FREEDV_MODE_QAM64C2 || fr[i].mode == FREEDV_MODE_QAM64C2W) rung7_frames++;
         uint64_t air = sim_channel_airtime_ms(fr[i].mode, 0), d;
         if (trace) {
             static const char *K[] = { "poll", "handover", "status", "?" };
@@ -768,6 +770,7 @@ void carousel_sim_run(uint64_t seed, const char *chan, bool bidir, uint64_t limi
     slot_breaches = 0;
     frame_no = 0;
     non_mfsk[0] = non_mfsk[1] = 0;
+    rung7_frames = 0;
     keydown_no = 0;
     kd_overlaps = 0;
     kd_unexplained = 0;
@@ -951,6 +954,7 @@ void carousel_sim_run(uint64_t seed, const char *chan, bool bidir, uint64_t limi
     res->buffer_break_drops = buffer_break_drops;
     res->frames = frame_no;
     res->non_mfsk[0] = non_mfsk[0]; res->non_mfsk[1] = non_mfsk[1];
+    res->rung7_frames = rung7_frames;
     res->keydowns = keydown_no;
     res->kd_overlaps = kd_overlaps;
     res->recv_fallbacks = recv_fallbacks;
