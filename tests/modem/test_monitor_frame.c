@@ -24,6 +24,7 @@
 #include "arq_protocol.h"  /* arq_protocol_build_call / build_cq */
 #include "monitor_frame.h" /* process_monitor_frame, mode_name_from_enum */
 #include "gw_beacon.h"     /* gw_beacon_build */
+#include "station_id.h"    /* station_id_build */
 
 /* ---- tnc_send_monitor capture stub ---- */
 
@@ -151,6 +152,22 @@ void test_monitor_station_frames(void)
     TEST_ASSERT_EQUAL_INT(2, cap_count);
 }
 
+/* A station ID (layout 3, #754) names its station; a corrupt one only its
+ * layout. */
+void test_monitor_station_id(void)
+{
+    uint8_t frame[STATION_ID_LEN];
+    TEST_ASSERT_EQUAL_INT(STATION_ID_LEN, station_id_build(frame, "PU2XYZ-10"));
+    run_frame(frame, sizeof(frame), FREEDV_MODE_DATAC16, 2.0f);
+    TEST_ASSERT_EQUAL_STRING("STATION", cap_kind);
+    TEST_ASSERT_EQUAL_STRING("LAYOUT=3 CALL=PU2XYZ-10", cap_detail);
+
+    frame[STATION_ID_LEN - 1] ^= 0x01;
+    run_frame(frame, sizeof(frame), FREEDV_MODE_DATAC16, 2.0f);
+    TEST_ASSERT_EQUAL_STRING("LAYOUT=3", cap_detail);
+    TEST_ASSERT_EQUAL_INT(2, cap_count);
+}
+
 void test_mode_name_from_enum(void)
 {
     TEST_ASSERT_EQUAL_STRING("DATAC16", mode_name_from_enum(FREEDV_MODE_DATAC16));
@@ -167,6 +184,7 @@ int main(void)
     RUN_TEST(test_monitor_broadcast_frame);
     RUN_TEST(test_monitor_disconnect_and_other_version);
     RUN_TEST(test_monitor_station_frames);
+    RUN_TEST(test_monitor_station_id);
     RUN_TEST(test_mode_name_from_enum);
     return UNITY_END();
 }
