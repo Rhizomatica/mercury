@@ -22,6 +22,7 @@
 #include "arq.h"
 #include "arq_events.h"
 #include "arq_protocol.h"
+#include "carousel.h"
 #include "modem.h"
 #include "modem_freedv.h"
 #include "gw_beacon.h"
@@ -198,6 +199,7 @@ int mercury_engine_init(const mercury_config *cfg,
     arq_protocol_set_call_max_s(cfg->call_max_s);
     arq_protocol_set_call_mfsk500(cfg->call_mfsk500);
     arq_protocol_set_answer_bw500(cfg->answer_bw500);
+    car_set_rung7(cfg->rung7);
     arq_set_tx_mfsk_only(cfg->mfsk_tx_only);
     arq_set_max_keydown_s(cfg->max_keydown_s);
     modem_set_tx_gain(powf(10.0f, cfg->tx_gain_db / 20.0f));

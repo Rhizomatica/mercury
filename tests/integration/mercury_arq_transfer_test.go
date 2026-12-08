@@ -266,11 +266,20 @@ func TestMercuryARQTransfer(t *testing.T) {
 			transport = []string{"-x", "sock", "-i", rxPath}
 		}
 		args := append([]string{"-L", timing}, transport...)
+		// MERCURY_TEST_RUNG7=1: both stations ask for rung 7 (64-QAM,
+		// [arq] rung7, off by default).
+		ini := filepath.Join(t.TempDir(), "missing-mercury.ini")
+		if os.Getenv("MERCURY_TEST_RUNG7") != "" {
+			ini = filepath.Join(t.TempDir(), "mercury-rung7.ini")
+			if err := os.WriteFile(ini, []byte("[arq]\nrung7 = true\n"), 0600); err != nil {
+				t.Fatalf("write %s: %v", ini, err)
+			}
+		}
 		args = append(args,
 			"-p", fmt.Sprint(port),
 			"-b", fmt.Sprint(bcastPort),
 			"-m", "1",
-			"-C", filepath.Join(t.TempDir(), "missing-mercury.ini"),
+			"-C", ini,
 		)
 		// MERCURY_TEST_VERBOSE=1: -v on both stations, for diagnosis (it
 		// perturbs timing, see -L above).

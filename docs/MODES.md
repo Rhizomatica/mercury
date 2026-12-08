@@ -284,6 +284,17 @@ carousel uses them for its start rung and its SNR gate.
 
 Two 64-QAM configs in `modem/freedv/ofdm_mode.c`, FreeDV modes 31 and 32
 (`mercury -l` 21 and 22), rung 7 of BW2300 and BW2750.  BW500 has no rung 7.
+
+**Off by default: `[arq] rung7`.**  A station asks for rung 7 only with it
+on; off, it never asks, and still sends rung 7 to a peer that does (the
+receiver picks the rung, so the switch is each receiver's own and the ends
+need not agree).  On air it has been tested on FM only (29.62 MHz, 2026-12-07):
+sBitx to sBitx it works; sBitx (flat audio) into an IC-7100 on FM-D the
+path read high enough for it but could not hold it, and 64 KB took 11-14 %
+longer than with the same build capped at rung 6.  **Not yet tried on SSB**:
+the HF bench never read above 15 dB.  Turn it on for a path that reads
+above ~18 dB and stays there; the Go harness
+(`MERCURY_TEST_RUNG7=1`) measures what it buys on a simulated channel.
 The measurements below were made before they had mode IDs, through codec2's
 custom slot (`utils/rung_sweep qam64c2`, `utils/qam16_papr_sweep qam64c2`).
 

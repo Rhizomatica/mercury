@@ -78,9 +78,11 @@ const arq_mode_timing_t arq_mode_table[] = {
     {  FREEDV_MODE_QAM16N1,   2.70f,     12.0f,          179  },
     {  FREEDV_MODE_QAM16N2,   2.70f,     12.0f,          242  },
     /* Rung 7 on BW2300 and BW2750: 64-QAM on QAM16C2's and QAM16C2W's
-     * geometries, the burst (1.60 and 1.28 s a frame) and the same margin. */
-    {  FREEDV_MODE_QAM64C2,   2.05f,     12.0f,          1192 },
-    {  FREEDV_MODE_QAM64C2W,  1.73f,     12.0f,          1150 },
+     * geometries, the burst (1.92 and 1.60 s: a 1.60 / 1.28 s frame and
+     * 0.16 s of preamble and postamble each) and the same ~0.45 s margin.
+     * test_mode_table holds every OFDM row to the modem's own counts. */
+    {  FREEDV_MODE_QAM64C2,   2.37f,     12.0f,          1192 },
+    {  FREEDV_MODE_QAM64C2W,  2.05f,     12.0f,          1150 },
     /* The MFSK fringe rung: non-coherent 32-MFSK, a ~13.5 s burst of 98
      * payload bytes, below DATAC15 (50 % FER at -11.2 dB AWGN against
      * DATAC15's -10.3, docs/MFSK-PORT.md).  Its row also sets the

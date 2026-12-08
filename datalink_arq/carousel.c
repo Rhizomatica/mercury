@@ -1427,6 +1427,18 @@ static int probe_every(const car_t *c, int lv)
 }
 
 static int cap_level(const car_t *c, int lv) { return lv > c->max_level ? c->max_level : lv; }
+
+/* Rung 7 (64-QAM) is asked for only with [arq] rung7 on: on air it won on
+ * one path and cost 11-14 % on another that reads high but fails it (FM,
+ * sBitx flat into an IC-7100), and on SSB it has not been tried.  Off, the
+ * receiver's choice -- the argmax and every climb and probe up -- stops at
+ * rung 6; the sender still sends rung 7 when a peer that has it on asks
+ * (cap_tx, the session's top), so nothing on the wire changes and a mixed
+ * pair works: the one that has it on asks.  A global, as the short rung's:
+ * no car_t member.  The start rung is at most 6 either way (START). */
+static bool g_rung7 = false;
+void car_set_rung7(bool on) { g_rung7 = on; }
+static int rx_top(const car_t *c) { return !g_rung7 && c->max_level > 6 ? 6 : c->max_level; }
 /* ...and for my rounds: the floor while I transmit only MFSK.  The peer names
  * the floor for them anyway (deaf to me for good: CAR_DEAF_MFSK_TX). */
 static int cap_tx(const car_t *c, int lv) { return c->peer_ctl_deaf == CAR_DEAF_MFSK_TX ? 0 : cap_level(c, lv); }
@@ -1468,7 +1480,7 @@ static int best_level(const car_t *c, double *pgp)
 {
     int best = -1;
     double best_gp = -1.0;
-    for (int lv = 0; lv <= c->max_level; lv++) {
+    for (int lv = 0; lv <= rx_top(c); lv++) {
         if (!c->rung[lv].rounds || !level_allowed(c, lv)) continue;
         double gp = level_goodput(c, lv);
         if (gp > best_gp) { best_gp = gp; best = lv; }
@@ -1531,7 +1543,7 @@ static int choose_level(const car_t *c, uint64_t now)
      * dead.  Not in the lower half of the SNR's doubt: there a frame that
      * came is more likely luck than the rung working (sim, cliff:10: a
      * QAM16C2 frame at 10 dB, then two lost, +5 %). */
-    for (int up = best + 1; up <= c->max_level; up++)
+    for (int up = best + 1; up <= rx_top(c); up++)
         if (c->rung[up].rounds && c->rung[up].round_at == c->polls && c->rung[up].sent < 3.0 &&
             c->rung[up].lost < 0.05 && level_allowed(c, up) && level_potential(c, up) > best_gp &&
             !(c->snr_valid && c->snr_ema < level_min_db(c, up) - SNR_GATE_DB / 2)) {
@@ -1554,7 +1566,7 @@ static int choose_level(const car_t *c, uint64_t now)
                                   : reprobe_due(c, up, now)))
             return up;
     }
-    for (int up = best + 1; up <= c->max_level; up++) {
+    for (int up = best + 1; up <= rx_top(c); up++) {
         if (level_potential(c, up) <= best_gp)
             continue;                   /* cannot win even with no loss */
         /* Not a first try well below the rung's threshold: there the bench
