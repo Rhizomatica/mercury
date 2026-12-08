@@ -3245,7 +3245,10 @@ void tnc_send_bitrate_progress(uint32_t speed_level, uint32_t bps)
 void tnc_send_monitor(const char *mode_name, const char *kind,
                       const char *detail, float snr_db)
 {
-    char buffer[128];
+    /* The longest is a gateway beacon's: a 9-character call, a 10-digit
+     * frequency, six services and SNR=-12.3 make 126 bytes.  A cut line
+     * would lose its \r and run into the next one. */
+    char buffer[160];
 
     if (!mode_name) mode_name = "UNKNOWN";
     if (!kind)      kind = "FRAME";

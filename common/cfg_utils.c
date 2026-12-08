@@ -109,6 +109,7 @@ void cfg_set_defaults(mercury_config *cfg)
     cfg->beacon_interval_s           = CFG_BEACON_INTERVAL_DEFAULT_S;
     cfg->beacon_grid[0]              = '\0';
     cfg->beacon_frequency_hz         = 0;
+    cfg->beacon_services[0]          = '\0';
     cfg->hl2_frequency_hz            = 0;
     cfg->hl2_rx_gain_db              = 20;
     cfg->hl2_tx_drive                = 128;
@@ -571,9 +572,17 @@ static bool cfg_read_dict(mercury_config *cfg, dictionary *ini, const char *ini_
 
     cfg->beacon_enabled = (bool) iniparser_getboolean(ini, CFG_KEY_BEACON_ENABLE,
                                                       cfg->beacon_enabled ? 1 : 0);
+    /* The floor is enforced, not refused: a shorter interval sends at the
+     * floor (discussion #553: "the minimum should be locked"). */
     i = iniparser_getint(ini, CFG_KEY_BEACON_INTERVAL_S, cfg->beacon_interval_s);
-    if (i >= CFG_BEACON_INTERVAL_MIN_S && i <= CFG_BEACON_INTERVAL_MAX_S)
-        cfg->beacon_interval_s = i;
+    if (i < CFG_BEACON_INTERVAL_MIN_S) {
+        fprintf(stderr, "cfg_read: [beacon] interval_s %d is below the floor: %d\n",
+                i, CFG_BEACON_INTERVAL_MIN_S);
+        i = CFG_BEACON_INTERVAL_MIN_S;
+    }
+    if (i > CFG_BEACON_INTERVAL_MAX_S)
+        i = CFG_BEACON_INTERVAL_MAX_S;
+    cfg->beacon_interval_s = i;
     s = iniparser_getstring(ini, CFG_KEY_BEACON_GRID, NULL);
     if (s) {
         if (strlen(s) == 4 || strlen(s) == 6 || s[0] == '\0')
@@ -583,6 +592,9 @@ static bool cfg_read_dict(mercury_config *cfg, dictionary *ini, const char *ini_
     }
     i = iniparser_getint(ini, CFG_KEY_BEACON_FREQUENCY_HZ, (int) cfg->beacon_frequency_hz);
     if (i >= 0 && i <= 2000000000) cfg->beacon_frequency_hz = (uint32_t) i;
+    s = iniparser_getstring(ini, CFG_KEY_BEACON_SERVICES, NULL);
+    if (s)
+        snprintf(cfg->beacon_services, sizeof(cfg->beacon_services), "%s", s);
 
     i = iniparser_getint(ini, CFG_KEY_HL2_FREQUENCY_HZ, (int) cfg->hl2_frequency_hz);
     if (i >= 0 && i <= 60000000) cfg->hl2_frequency_hz = (uint32_t) i;
@@ -823,6 +835,7 @@ bool cfg_write(const mercury_config *cfg, const char *ini_path)
     fprintf(f, "interval_s = %d\n", cfg->beacon_interval_s);
     fprintf(f, "grid = %s\n", cfg->beacon_grid);
     fprintf(f, "frequency_hz = %u\n", (unsigned) cfg->beacon_frequency_hz);
+    fprintf(f, "services = %s\n", cfg->beacon_services);
 
     fprintf(f, "\n[hl2]\n");
     fprintf(f, "frequency_hz = %u\n", (unsigned) cfg->hl2_frequency_hz);
@@ -998,6 +1011,7 @@ bool cfg_write_template(const char *ini_path)
     X(BEACON_INTERVAL_S,   beacon_interval_s,       CFG_INT,     CFG_AS_INT) \
     X(BEACON_GRID,         beacon_grid,             CFG_STR,     CFG_AS_WRITTEN) \
     X(BEACON_FREQUENCY_HZ, beacon_frequency_hz,     CFG_INT,     CFG_AS_INT) \
+    X(BEACON_SERVICES,     beacon_services,         CFG_STR,     CFG_AS_WRITTEN) \
     X(HL2_FREQUENCY_HZ,    hl2_frequency_hz,        CFG_INT,     CFG_AS_INT) \
     X(HL2_RX_GAIN_DB,      hl2_rx_gain_db,          CFG_INT,     CFG_AS_INT) \
     X(HL2_TX_DRIVE,        hl2_tx_drive,            CFG_INT,     CFG_AS_INT) \

@@ -1274,7 +1274,7 @@ static void gw_beacon_tick(const arq_runtime_snapshot_t *snap, bool arq_tx_queue
     memcpy(b.call, call, call_len + 1);
 
     uint32_t frequency_hz = 0;
-    gw_beacon_get_config(NULL, b.grid, &frequency_hz);
+    gw_beacon_get_config(NULL, b.grid, &frequency_hz, &b.services);
     if (frequency_hz == 0)
     {
         /* No [beacon] frequency_hz: the radio's dial, if Mercury reads it
@@ -3684,6 +3684,13 @@ void *tx_thread(void *g_modem)
                           mode_name_from_enum(b.mode), heard ? " (the channel stayed busy)" : "");
                     if (send_modulated_data_with_cq_status(modem, data, 1) < 0)
                         HLOGW("modem-tx", "Failed to send station message");
+                    /* One beacon per station: a host that sends station
+                     * frames (radiod's position beacon) holds ours. */
+                    else if (frame_header_extension(b.frame[0]) != GW_BEACON_LAYOUT &&
+                             gw_beacon_host_sent(now) && gw_beacon_enabled())
+                        HLOGI("modem-tx", "A host sends station beacons: gateway beacon held "
+                                          "(until %d h after its last one)",
+                              GW_BEACON_HOST_HOLD_S / 3600);
                 }
                 else
                     HLOGW("modem-tx", "Station message dropped: it no longer fits the %s frame",

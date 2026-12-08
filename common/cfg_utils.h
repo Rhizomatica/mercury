@@ -112,9 +112,10 @@
 #define CFG_KEY_BEACON_INTERVAL_S             "beacon:interval_s"
 #define CFG_KEY_BEACON_GRID                   "beacon:grid"
 #define CFG_KEY_BEACON_FREQUENCY_HZ           "beacon:frequency_hz"
+#define CFG_KEY_BEACON_SERVICES               "beacon:services"
 #define CFG_BEACON_INTERVAL_DEFAULT_S         900   /* = GW_BEACON_INTERVAL_*_S */
-#define CFG_BEACON_INTERVAL_MIN_S             120
-#define CFG_BEACON_INTERVAL_MAX_S             3600
+#define CFG_BEACON_INTERVAL_MIN_S             300   /* a floor, not a default */
+#define CFG_BEACON_INTERVAL_MAX_S             14400
 #define CFG_KEY_HL2_FREQUENCY_HZ    "hl2:frequency_hz"
 #define CFG_KEY_HL2_RX_GAIN_DB      "hl2:rx_gain_db"
 #define CFG_KEY_HL2_TX_DRIVE        "hl2:tx_drive"
@@ -249,11 +250,15 @@ typedef struct {
                                      * Default 500, clamped 1..10000.          */
     /* [beacon]: the gateway beacon (modem/gw_beacon.h, discussion #553). */
     bool     beacon_enabled;        /* Default false (opt-in).                */
-    int      beacon_interval_s;     /* Default 900, 120..3600.                */
+    int      beacon_interval_s;     /* Default 900; below 300 reads as 300,
+                                     * above 14400 as 14400.                  */
     char     beacon_grid[8];        /* Maidenhead, 4 or 6 characters; "" =
                                      * none.                                  */
     uint32_t beacon_frequency_hz;   /* Dial frequency to announce; 0 = read
                                      * the radio's (CAT), or unknown.         */
+    char     beacon_services[64];   /* Services offered, "rms,p2p" style (see
+                                     * gw_beacon_services_parse); "" = not
+                                     * said.                                  */
     /* -x hl2 (a Hermes-Lite 2 on the network; the radio's address is the
      * input device). */
     uint32_t hl2_frequency_hz;      /* dial frequency, USB. 0 = unset: the
