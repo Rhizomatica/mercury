@@ -1176,11 +1176,13 @@ void test_beacon_settings_roundtrip(void)
     TEST_ASSERT_EQUAL_INT(900, w.beacon_interval_s);
     TEST_ASSERT_EQUAL_STRING("", w.beacon_grid);
     TEST_ASSERT_EQUAL_UINT32(0, w.beacon_frequency_hz);
+    TEST_ASSERT_EQUAL_STRING("", w.beacon_services);
 
     w.beacon_enabled = true;
     w.beacon_interval_s = 600;
     snprintf(w.beacon_grid, sizeof(w.beacon_grid), "CM87wj");
     w.beacon_frequency_hz = 7102500;
+    snprintf(w.beacon_services, sizeof(w.beacon_services), "rms,p2p");
     TEST_ASSERT_TRUE(cfg_write(&w, TMP));
     cfg_set_defaults(&r);
     TEST_ASSERT_TRUE(cfg_read(&r, TMP));
@@ -1188,6 +1190,7 @@ void test_beacon_settings_roundtrip(void)
     TEST_ASSERT_EQUAL_INT(600, r.beacon_interval_s);
     TEST_ASSERT_EQUAL_STRING("CM87wj", r.beacon_grid);
     TEST_ASSERT_EQUAL_UINT32(7102500, r.beacon_frequency_hz);
+    TEST_ASSERT_EQUAL_STRING("rms,p2p", r.beacon_services);
 
     FILE *f = fopen(TMP, "w");
     TEST_ASSERT_NOT_NULL(f);
@@ -1196,9 +1199,17 @@ void test_beacon_settings_roundtrip(void)
     cfg_set_defaults(&r);
     TEST_ASSERT_TRUE(cfg_read(&r, TMP));
     TEST_ASSERT_FALSE(r.beacon_enabled);
-    TEST_ASSERT_EQUAL_INT(900, r.beacon_interval_s);
+    TEST_ASSERT_EQUAL_INT(300, r.beacon_interval_s);      /* the floor, enforced */
     TEST_ASSERT_EQUAL_STRING("", r.beacon_grid);
     TEST_ASSERT_EQUAL_UINT32(0, r.beacon_frequency_hz);
+
+    f = fopen(TMP, "w");
+    TEST_ASSERT_NOT_NULL(f);
+    fputs("[beacon]\ninterval_s = 99999\n", f);
+    fclose(f);
+    cfg_set_defaults(&r);
+    TEST_ASSERT_TRUE(cfg_read(&r, TMP));
+    TEST_ASSERT_EQUAL_INT(14400, r.beacon_interval_s);
 }
 
 /* The TRACE log level is opt-in and round-trips through the INI like verbose;

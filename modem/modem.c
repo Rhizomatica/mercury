@@ -893,11 +893,62 @@ static int init_mode_pool_locked(int frames_per_burst, int freedv_verbosity)
 /* Which per-instance lock guards this codec context.  Pool slots are filled
  * once in init_modem and never move, so this needs no lock of its own: the
  * pointers it compares against are stable for the life of the process. */
+/* Instances outside the pool that one RX worker owns -- the MFSK call
+ * listeners' and the monitor decoders' -- each get a lock of their own here.
+ * They used to share modem_inst_lock_other, which a decoder holds across the
+ * demodulation, so all of them ran one at a time: with MONITOR ON that was
+ * ten monitor decoders and the call listener on one core, which fell behind
+ * real time on a Pi Zero 2W, the call listener's ring among those that
+ * overflowed, while the other three cores idled (#753).
+ *
+ * Registered before the owning worker starts and released after it is
+ * joined, so a lookup never races its own entry's registration. */
+#define MODEM_OWN_INST_MAX 32
+static _Atomic(void *)  modem_own_inst_ctx[MODEM_OWN_INST_MAX];
+static pthread_mutex_t  modem_own_inst_lock[MODEM_OWN_INST_MAX];
+static pthread_once_t   modem_own_inst_once = PTHREAD_ONCE_INIT;
+
+static void modem_own_inst_init(void)
+{
+    for (int i = 0; i < MODEM_OWN_INST_MAX; i++)
+        pthread_mutex_init(&modem_own_inst_lock[i], NULL);
+}
+
+/* Give a worker-owned instance its own lock.  With the table full it keeps
+ * the shared one: correct, just not parallel. */
+static void modem_own_inst_register(void *ctx)
+{
+    if (!ctx)
+        return;
+    pthread_once(&modem_own_inst_once, modem_own_inst_init);
+    for (int i = 0; i < MODEM_OWN_INST_MAX; i++)
+    {
+        void *expected = NULL;
+        if (atomic_compare_exchange_strong(&modem_own_inst_ctx[i], &expected, ctx))
+            return;
+    }
+    HLOGW("modem", "no private lock left for a decoder instance: it shares one");
+}
+
+static void modem_own_inst_release(void *ctx)
+{
+    if (!ctx)
+        return;
+    for (int i = 0; i < MODEM_OWN_INST_MAX; i++)
+    {
+        void *expected = ctx;
+        if (atomic_compare_exchange_strong(&modem_own_inst_ctx[i], &expected, NULL))
+            return;
+    }
+}
+
 static pthread_mutex_t *modem_inst_lock_for(void *ctx)
 {
     if (!ctx) return &modem_inst_lock_other;
     for (int i = 0; i < modem_mode_pool_n; i++)
         if (modem_mode_pool[i].codec.ctx == ctx) return &modem_inst_lock[i];
+    for (int i = 0; i < MODEM_OWN_INST_MAX; i++)
+        if (atomic_load(&modem_own_inst_ctx[i]) == ctx) return &modem_own_inst_lock[i];
     return &modem_inst_lock_other;
 }
 
@@ -1223,7 +1274,7 @@ static void gw_beacon_tick(const arq_runtime_snapshot_t *snap, bool arq_tx_queue
     memcpy(b.call, call, call_len + 1);
 
     uint32_t frequency_hz = 0;
-    gw_beacon_get_config(NULL, b.grid, &frequency_hz);
+    gw_beacon_get_config(NULL, b.grid, &frequency_hz, &b.services);
     if (frequency_hz == 0)
     {
         /* No [beacon] frequency_hz: the radio's dial, if Mercury reads it
@@ -3633,6 +3684,13 @@ void *tx_thread(void *g_modem)
                           mode_name_from_enum(b.mode), heard ? " (the channel stayed busy)" : "");
                     if (send_modulated_data_with_cq_status(modem, data, 1) < 0)
                         HLOGW("modem-tx", "Failed to send station message");
+                    /* One beacon per station: a host that sends station
+                     * frames (radiod's position beacon) holds ours. */
+                    else if (frame_header_extension(b.frame[0]) != GW_BEACON_LAYOUT &&
+                             gw_beacon_host_sent(now) && gw_beacon_enabled())
+                        HLOGI("modem-tx", "A host sends station beacons: gateway beacon held "
+                                          "(until %d h after its last one)",
+                              GW_BEACON_HOST_HOLD_S / 3600);
                 }
                 else
                     HLOGW("modem-tx", "Station message dropped: it no longer fits the %s frame",
@@ -3726,6 +3784,7 @@ static int monitor_workers_start(rx_worker_t *mws, int max)
         }
         w->own_codec.be  = be;
         w->own_codec.ctx = ctx;
+        modem_own_inst_register(ctx);
         w->monitor = true;
         atomic_store(&w->mode, mode);
         atomic_store(&w->policy_ready, false);
@@ -3733,6 +3792,7 @@ static int monitor_workers_start(rx_worker_t *mws, int max)
         if (pthread_create(&w->tid, NULL, rx_worker_thread, w) != 0)
         {
             atomic_store(&w->running, false);
+            modem_own_inst_release(ctx);
             be->close(ctx);
             free(w->ring->buffer);
             circular_buf_free(w->ring);
@@ -3754,7 +3814,10 @@ static void monitor_workers_stop(rx_worker_t *mws, int n)
         pthread_join(w->tid, NULL);
         rx_decoder_dispose(&w->state);
         if (modem_codec_valid(&w->own_codec))
+        {
+            modem_own_inst_release(w->own_codec.ctx);
             w->own_codec.be->close(w->own_codec.ctx);
+        }
         if (w->ring)
         {
             free(w->ring->buffer);
@@ -3950,6 +4013,7 @@ void *rx_thread(void *g_modem)
                 be->configure(nctx, 1, 0);
             w->own_narrow.be  = be;
             w->own_narrow.ctx = nctx;
+            modem_own_inst_register(nctx);
         }
         if (ctx)
         {
@@ -3957,6 +4021,7 @@ void *rx_thread(void *g_modem)
                 be->configure(ctx, 1, 0);
             w->own_codec.be  = be;
             w->own_codec.ctx = ctx;
+            modem_own_inst_register(ctx);
             atomic_store(&w->mode, l == 0 ? MERCURY_MODE_MFSK : MERCURY_MODE_MFSK_N32);
             atomic_store(&w->running, true);
             pthread_create(&w->tid, NULL, rx_worker_thread, w);
@@ -4810,9 +4875,15 @@ void *rx_thread(void *g_modem)
         rx_worker_t *w = l == 0 ? &w_listen : &w_listen_alt;
         rx_decoder_dispose(&w->state);
         if (modem_codec_valid(&w->own_codec))
+        {
+            modem_own_inst_release(w->own_codec.ctx);
             w->own_codec.be->close(w->own_codec.ctx);
+        }
         if (modem_codec_valid(&w->own_narrow))
+        {
+            modem_own_inst_release(w->own_narrow.ctx);
             w->own_narrow.be->close(w->own_narrow.ctx);
+        }
     }
     if (monitor_active)
     {

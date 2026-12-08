@@ -73,7 +73,11 @@ connect   ConnectHandshake_creq            ConnectHandshake   ok                
 connect   ConnectHandshake_ereq            ConnectHandshake   ok                     quick
 connect   ConnectHandshake_narrow          ConnectHandshake   ok                     quick
 connect   ConnectHandshake_old24           ConnectHandshake   ok                     quick
+connect   ConnectHandshake_old20           ConnectHandshake   SameLadder             quick
+connect   ConnectHandshake_old26           ConnectHandshake   ok                     quick
 connect   ConnectHandshake_oldC            ConnectHandshake   ok                     quick
+connect   ConnectHandshake_oldC20          ConnectHandshake   SameLadder             quick
+connect   ConnectHandshake_oldC24          ConnectHandshake   ok                     quick
 connect   ConnectHandshake_oldE            ConnectHandshake   ok                     quick
 connect   Mut_anyaccept                    ConnectHandshake   ok                     quick
 connect   Mut_anyframe                     CallHold           Bounded                quick
@@ -88,6 +92,7 @@ connect   Mut_ignorenewer                  ConnectHandshake   NoDeafRedial      
 connect   Mut_lateanswer                   ConnectCarrier     NoOverlap              quick -deadlock
 connect   Mut_loud                         ConnectCarrier     NoOverlap              quick -deadlock
 connect   Mut_mixed                        ConnectHandshake   SameLadder             quick
+connect   Mut_nowindow                     ConnectHandshake   SameLadder             quick
 connect   Mut_narrowanswer                 ConnectHandshake   NarrowOff              quick
 connect   Mut_narrowinarq                  ConnectHandshake   NoDeafRedial           quick
 connect   Mut_noalt                        ConnectCarrier     ok                     quick -deadlock
@@ -112,6 +117,7 @@ notices   Mut_silent                       CalleeNotices      Settled           
 rungs     Alt_reqonly                      RungAgreement      ok                     quick
 rungs     FallbacksAgree                   RungAgreement      ok                     quick
 rungs     FallbacksAgree_Code              RungAgreement      FallbacksAgree         quick
+rungs     DeafPoll                         DeafPoll           ok                     quick
 rungs     FloorFallback                    FloorFallback      ok                     quick
 rungs     FloorFallback_FS8                FloorFallback      ok                     quick
 rungs     FloorFallback_Deaf               FloorFallback      ok                     quick
@@ -125,6 +131,10 @@ rungs     Mut_deafack_Delivered            FloorFallback      ok                
 rungs     Mut_deafack_WastedF              FloorFallback      WastedF                quick
 rungs     Mut_deafack_s                    FloorFallback      Agree                  quick
 rungs     Mut_deafack_s_WastedF            FloorFallback      WastedF                quick
+rungs     Mut_dp_floor                     DeafPoll           AfterHeard             quick
+rungs     Mut_dp_noreset                   DeafPoll           OnRung                 quick
+rungs     Mut_dp_noround                   DeafPoll           OnRung                 quick
+rungs     Mut_dp_pollonly                  DeafPoll           AfterHeard             quick
 rungs     Mut_fb_six                       FloorFallback      WastedFB               quick
 rungs     Mut_fb_six_FS8                   FloorFallback      WastedFB               quick
 rungs     Mut_fs_floorgate                 FloorSilence       Delivered              quick

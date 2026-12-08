@@ -27,6 +27,10 @@ before you turn it on:
   beacons only in certain band segments. In the US, for example, §97.203
   limits automatically controlled beacon stations to a few segments. A frame
   that says "this gateway is here" every 15 minutes may count as one.
+- **Signal width:** a beacon is one DATAC16 frame, about 200 Hz wide. Some
+  rules depend on the width of a signal under automatic control (in the US,
+  §97.221 treats signals of 500 Hz or less differently from wider ones), so
+  this may decide where on the band you can beacon.
 - **Station ID:** the beacon carries the callsign as base-40 data. Whether that
   meets your station-identification rules is for you to decide. Mercury does
   not claim it does.
@@ -38,10 +42,31 @@ In `mercury.ini`:
 ```ini
 [beacon]
 enable = true          ; default false
-interval_s = 900       ; 120..3600, default 900
+interval_s = 900       ; 300..14400, default 900
 grid = CM87            ; 4 or 6 characters; the first 4 are sent
 frequency_hz = 0       ; 0: read the radio's dial (CAT), else sent as unknown
+services = rms,p2p     ; what the station offers; empty: not said
 ```
+
+`interval_s` has a floor of 300 s (5 minutes) that a setting can't lower: a
+shorter value is read as 300, and the log says so. Above 14400 (4 hours) it is
+read as 14400.
+
+`services` lists what the station offers, separated by commas or spaces, in any
+case. Any number of them can be set:
+
+| Name | Service |
+|---|---|
+| `rms` | Winlink RMS gateway |
+| `p2p` | Winlink peer to peer |
+| `bbs` | BBS (BPQ32, LinBPQ, ...) |
+| `hermes` | HERMES / UUCP |
+| `chat` | keyboard chat |
+| `other` | something else |
+
+A name Mercury doesn't know makes it send no services at all, and the log
+says so. The services take no extra airtime: they use spare bits of the
+frame.
 
 The callsign is the station's (`MYCALL`, else `[main] callsign`). A callsign of
 more than 9 characters, or one with a character other than `A`-`Z`, `0`-`9`,
@@ -62,8 +87,16 @@ that channel.
 - **Retry when busy:** a beacon that falls due while Mercury is busy is tried
   again 30 to 90 s later. It isn't queued behind the session.
 - **Timing:** the first beacon goes out 30 to 150 s after start. Each later one
-  follows interval_s ± 10 % after the one before. Gateways started at the same
-  time (after a power cut, say) drift apart instead of colliding every time.
+  follows interval_s ± 10 % after the one before, but never less than 300 s
+  after it: at the floor the variation only goes up. Gateways started at the
+  same time (after a power cut, say) drift apart instead of colliding every
+  time.
+- **One beacon per station:** if a host sends its own station beacon through
+  Mercury (radiod's position beacon on a HERMES station), the gateway beacon
+  stays off. Each station frame a host sends holds it for 8 hours, and the
+  log says so once ("A host sends station beacons: gateway beacon held"). It
+  comes back 30 to 150 s after the host's last beacon plus those 8 hours.
+  No setting is needed on either side.
 - **Clear channel only:** a beacon is not queued while the channel is heard. It
   is tried again 30 to 90 s later instead. Once queued, it goes when no decoder
   is on a frame. A host's station message goes anyway after about 10 s of a
@@ -96,7 +129,8 @@ HERMES position beacon (hermes-radio-daemon `docs/BEACON-FORMAT.md`). It is
    7       4   dial frequency, Hz; 0 = unknown
   11       2   grid: ((F1*18 + F2)*10 + D1)*10 + D2, plus 1; 0 = none
   13       1   bits 0-1: bandwidth (1 = 500, 2 = 2300, 3 = 2750 Hz, 0 = unknown);
-               bits 2-7: zero, ignored by a receiver
+               bits 2-7: services, any number set (2 = RMS, 3 = P2P,
+               4 = BBS, 5 = HERMES, 6 = chat, 7 = other); all zero = not said
 ```
 
 `F1` and `F2` are the field letters (`A` = 0 to `R` = 17), and `D1` and `D2` the
@@ -107,8 +141,11 @@ square digits.
 In monitor mode (`MONITOR ON`), the control port gets:
 
 ```
-MONITOR DATAC16 STATION LAYOUT=2 CALL=K6ORJ FREQ=7102500 GRID=CM87 BW=2300 SNR=-4.5
+MONITOR DATAC16 STATION LAYOUT=2 CALL=K6ORJ FREQ=7102500 GRID=CM87 BW=2300 SVC=RMS,P2P SNR=-4.5
 ```
+
+`SVC=` is left out when the beacon names no services, as a beacon from the
+first release that has the gateway beacon never does.
 
 Without monitor mode, a broadcast-port client gets the 14 bytes as a station
 message (KISS `0x03`), as it does for the HERMES beacon. Releases before this

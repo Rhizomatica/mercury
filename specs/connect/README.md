@@ -83,18 +83,22 @@ Properties:
 - `NarrowOff`: a callee with `ENarrowOff` never holds or runs a 500 Hz
   session.
 - `SameLadder`: a connected caller maps the ladder's levels to the same modes
-  as its callee (`Ladder`: minors 0 and 1 share one; 2 and 3 each have
-  their own).  The wire carries a rung's level, not its mode.  Minor 2
-  (1.9.25) changed what the levels mean (BW2300 rung 1 the 2 kHz MFSK, the
-  BW500 and BW2750 ladders, the deep floor), and minor 3 put PSK3 at rung
-  2 and added the short control frame.  Each station takes a CALL or ACCEPT only from its lowest minor up
-  (`CMin`, `EMin`: `ARQ_CONNECT_MINOR_MIN`,
-  `arq_protocol_connect_compatible`); 1.9.20-1.9.24 read any minor (0) and
-  1.9.25 any from 2, so an older station still answers a newer CALL.  The
-  newer caller does not take that ACCEPT, and ends the call on it
-  (`HearOldAccept`, `RX_ACCEPT_OLD`): calling on, it kept the old callee
-  answering, and a scanning gateway's scanner held (KG9NI -> K7EK,
-  2026-11-29: 18 such ACCEPTs over three calls, K7EK held 4 to 7 min each).
+  as its callee (`Ladder`: 1.9.20-1.9.24 share one; 1.9.25-1.9.26, 1.9.27
+  and 2.0 each have their own).  The wire carries a rung's level, not its
+  mode.  Minor 2 (1.9.25) changed what the levels mean (BW2300 rung 1 the
+  2 kHz MFSK, the BW500 and BW2750 ladders, the deep floor), and minor 3
+  put PSK3 at rung 2 and added the short control frame.  Minor 3 was the
+  last value the two bits hold, and 2.0 wraps to 0.  The model takes each
+  end's release (`CRel`, `ERel`: 20, 24, 26, 27, 200), which fixes its
+  minor, the lowest it takes and its rule.  1.9.x takes a frame from its
+  lowest minor up (1.9.20-1.9.24 any, 1.9.25 from 2, 1.9.27 from 3); 2.0
+  takes the minors from its lowest to its own counted round the wrap, mod 4
+  (`arq_protocol_connect_compatible`): minor 0 only.  An older station that
+  still answers a newer CALL (1.9.21-1.9.24 read any minor) is not taken:
+  the caller ends the call on that ACCEPT (`HearOldAccept`, `RX_ACCEPT_OLD`):
+  calling on, it kept the old callee answering, and a scanning gateway's
+  scanner held (KG9NI -> K7EK, 2026-11-29: 18 such ACCEPTs over three calls,
+  K7EK held 4 to 7 min each).
 
 Results:
 
@@ -108,19 +112,28 @@ Results:
   3313 with two ids; 3009 and 2913 before the stale CALL).
 - `ConnectHandshake_narrow.cfg`: the callee with `answer_bw500 = false`.
   No error, `NarrowOff` included: 6089 distinct states.
-  (Every configuration above is of two minor-3 stations; the counts are
-  unchanged by the minors.  With `ENarrowOff` FALSE, as in all but
-  `_narrow`, the counts are those before it.)
-- `ConnectHandshake_oldE.cfg` (a minor-3 caller, a 1.9.25 callee),
-  `ConnectHandshake_old24.cfg` (a minor-3 caller, a 1.9.24 callee) and
-  `ConnectHandshake_oldC.cfg` (a 1.9.25 caller, a minor-3 callee): no
-  error, `Settles` included, 7649, 7649 and 161 distinct states (6497,
-  6497 and 161 before `HearOldAccept`; 5569 and 97 with two ids; 5105 and
-  65 before the stale CALL).  They never connect: the old callee answers
-  and the caller ends the call on that ACCEPT or gives up, or the new
-  callee never answers.
-- `Mut_mixed.cfg`: a minor-3 station takes any minor.  Violates
-  `SameLadder`: the minor-3 caller connects on the 1.9.25 callee's ACCEPT.
+  (Every configuration above is of two 2.0 stations; the counts are those
+  of two minor-3 stations before the wrap.  With `ENarrowOff` FALSE, as in
+  all but `_narrow`, the counts are those before it.)
+- `ConnectHandshake_oldE.cfg` (a 2.0 caller, a 1.9.27 callee),
+  `ConnectHandshake_old26.cfg` (a 2.0 caller, a 1.9.26 callee),
+  `ConnectHandshake_oldC.cfg` (a 1.9.27 caller, a 2.0 callee) and
+  `ConnectHandshake_oldC24.cfg` (a 1.9.24 caller, a 2.0 callee): no error,
+  `Settles` included, 161 distinct states each.  They never connect: no
+  callee answers.  `ConnectHandshake_old24.cfg` (a 2.0 caller, a 1.9.24
+  callee, which reads any minor): no error, 7649 distinct states; the old
+  callee answers, and the caller ends the call on its ACCEPT.
+- `ConnectHandshake_old20.cfg` and `ConnectHandshake_oldC20.cfg` (2.0 and
+  1.9.20, either end calling): **violate `SameLadder`**, 90 and 96 distinct
+  states.  Both send minor 0 and 1.9.20 reads any minor, so neither can
+  tell the other apart and they connect on different ladders.  This is the
+  risk the wrap takes: 1.9.20 was current for two days (1.9.21 followed on
+  2026-10-24).
+- `Mut_nowindow.cfg`: 2.0 keeps the old rule after the wrap (any minor from
+  its lowest, 0, up).  Violates `SameLadder`: a 1.9.24 caller connects to a
+  2.0 callee.
+- `Mut_mixed.cfg`: a 2.0 station takes any minor.  Violates `SameLadder`:
+  the 2.0 caller connects on the 1.9.27 callee's ACCEPT.
 - `Mut_reanswer.cfg`: a repeated CALL gets a fresh answer to its offer (the
   first port of #306 to 2.0 did this: the callee in its ACCEPT fallback
   answered a repeat anew).  Violates `Agree`: the callee's answer changes

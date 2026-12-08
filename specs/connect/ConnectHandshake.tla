@@ -72,9 +72,9 @@
 (*                  fails closed);                                        *)
 (*   ReqGate        a required end connected is encrypted;                *)
 (*   SameLadder     C connected: both ends map the ladder's levels to the *)
-(*                  same modes (minors 0 and 1 share a ladder; 2 and 3    *)
-(*                  each have their own).  The wire carries a rung's      *)
-(*                  level, not its mode.                                  *)
+(*                  same modes (1.9.20-1.9.24 share a ladder; 1.9.25-     *)
+(*                  1.9.26, 1.9.27 and 2.0 each have their own).  The     *)
+(*                  wire carries a rung's level, not its mode.            *)
 (***************************************************************************)
 EXTENDS Integers
 
@@ -86,11 +86,11 @@ CONSTANTS Sids,     \* session ids C may pick
           Bws,      \* bandwidths a CALL may advertise
           CReq,     \* C's [crypto] mode is required
           EReq,     \* E's
-          CMinor,   \* C's protocol minor (1.9.24: 1, 1.9.25: 2, PSK3: 3)
-          EMinor,   \* E's
-          CMin,     \* the lowest minor C takes a frame of
-                    \* (ARQ_CONNECT_MINOR_MIN; 1.9.20-1.9.24: 0)
-          EMin,     \* E's
+          CRel,     \* C's release, which fixes its minor, the lowest minor it
+                    \* takes, its rule and its ladder: 20 (1.9.20), 24
+                    \* (1.9.21-1.9.24), 26 (1.9.25-1.9.26), 27 (1.9.27), 200
+                    \* (2.0, the minor wrapped to 0)
+          ERel,     \* E's
           ENarrowOff, \* E's arq:answer_bw500 = false (1 is the 500 Hz token)
           Mutant    \* "none", or one rule broken (to show the model can fail):
                     \*   "renonce":   a repeated CALL gets a fresh nonce
@@ -122,6 +122,9 @@ CONSTANTS Sids,     \* session ids C may pick
                     \*                the FSM: a connected or answering E keeps
                     \*                the session C left, and the CALL is lost
                     \*   "narrowanswer": E off answers a 500 Hz CALL anyway
+                    \*   "nowindow": 2.0 keeps the old rule, any minor from
+                    \*                its lowest up, after the wrap (minor 0,
+                    \*                lowest 0): it takes every older minor
 
 VARIABLES
     cSt, cSid, cCalls, cNonce, cLevel, cSessions, cBw,
@@ -148,13 +151,25 @@ Init ==
     /\ cPast = {}
     /\ cOffer = FALSE /\ cEnc = FALSE /\ eOffer = FALSE /\ eTake = FALSE
 
-\* Does a station whose lowest minor is `min` take a CALL or ACCEPT of minor
-\* `peer`?  Only from `min` up (arq_protocol_connect_compatible); 1.9.20-1.9.24
-\* read any minor (min 0).
-Takes(min, peer) == peer >= min \/ Mutant = "mixed"
-\* The ladder a minor maps levels with: minors 0 and 1 share one, minor 2
-\* (the per-bandwidth ladders) and minor 3 (PSK3 at rung 2) have their own.
-Ladder(m) == IF m < 2 THEN 1 ELSE m
+\* A release's minor on the wire, and the lowest it takes.  The two bits ran
+\* out at 3 (1.9.27): 2.0 wraps to 0, which 1.9.20 sent too.
+Minor(r) == CASE r = 20 -> 0 [] r = 24 -> 1 [] r = 26 -> 2 [] r = 27 -> 3 [] r = 200 -> 0
+MinOf(r) == CASE r = 20 -> 0 [] r = 24 -> 0 [] r = 26 -> 2 [] r = 27 -> 3 [] r = 200 -> 0
+\* Does a station of release `r` take a CALL or ACCEPT of minor `peer`?
+\* 1.9.x: from its lowest minor up (arq_protocol_connect_compatible then);
+\* 1.9.20-1.9.24 read any minor (lowest 0).  2.0: the window from its lowest
+\* minor to its own, counted round the wrap (mod 4): with both 0, minor 0
+\* only.  A station cannot tell 1.9.20's minor 0 from 2.0's: the one pair
+\* the wrap cannot keep apart (ConnectHandshake_old20.cfg).
+Takes(r, peer) ==
+    \/ Mutant = "mixed"
+    \/ IF r = 200 /\ Mutant # "nowindow"
+       THEN (peer - MinOf(r)) % 4 <= (Minor(r) - MinOf(r)) % 4
+       ELSE peer >= MinOf(r)
+\* The ladder a release maps levels with: 1.9.20-1.9.24 share one, 1.9.25-
+\* 1.9.26 (the per-bandwidth ladders), 1.9.27 (PSK3 at rung 2) and 2.0 each
+\* have their own.
+Ladder(r) == IF r <= 24 THEN 1 ELSE r
 
 \* The offer is the session id's low bit (ARQ_CALL_CRYPTO_OFFER): an ACCEPT,
 \* echoing the id, answers that id's offer.
@@ -208,7 +223,7 @@ Call ==
             \* a required E answers only a CALL it takes; silence is the
             \* refusal (arq_handle_incoming_connect_frame)
             refused == (EReq /\ ~(cOffer /\ take) /\ ~(EHolds /\ eSid = cSid))
-                       \/ ~Takes(EMin, CMinor)
+                       \/ ~Takes(ERel, Minor(CRel))
             \* E off, a 500 Hz CALL of a session it does not hold: not
             \* answered (refuses_narrow), after fsm_connected / fsm_accepting
             \* end the session C left
@@ -241,7 +256,7 @@ HearAccept ==
     /\ \E a \in sent :
         /\ a.sid = cSid
         /\ (a.crypto => cOffer) \/ Mutant = "anyaccept"
-        /\ Takes(CMin, EMinor)
+        /\ Takes(CRel, Minor(ERel))
         /\ IF CReq /\ ~a.crypto
            THEN cSt' = "idle" /\ UNCHANGED <<cNonce, cLevel, cBw, cEnc>>
            ELSE /\ cSt' = "connected" /\ cNonce' = a.nonce /\ cLevel' = a.level /\ cBw' = a.bw
@@ -257,7 +272,7 @@ HearAccept ==
 HearOldAccept ==
     /\ cSt = "calling"
     /\ \E a \in sent : a.sid = cSid
-    /\ ~Takes(CMin, EMinor)
+    /\ ~Takes(CRel, Minor(ERel))
     /\ cSt' = "idle"
     /\ cPast' = cPast \cup {cSid}
     /\ UNCHANGED <<cSid, cCalls, cNonce, cLevel, cSessions, cBw, eSt, eSid, eNonce, eLevel, eBw, sent>>
@@ -396,7 +411,7 @@ Settles == <>[]((cSt = "connected" /\ eSt = "connected") \/ (cSt = "idle" /\ ~EH
 Agree == eSt = "connected" /\ ~eLeft => cEnc = (eOffer /\ eTake)
 ReqGate == /\ (CReq /\ cSt = "connected") => cEnc
            /\ (EReq /\ eSt = "connected") => (eOffer /\ eTake)
-SameLadder == cSt = "connected" => Ladder(CMinor) = Ladder(EMinor)
+SameLadder == cSt = "connected" => Ladder(CRel) = Ladder(ERel)
 \* E off holds no 500 Hz session, nor answers one
 NarrowOff == ENarrowOff => ~((EHolds \/ eSt = "connected") /\ eBw = 1)
 =============================================================================

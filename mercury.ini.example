@@ -437,8 +437,9 @@ max_messages = 500
 ; 97.203): check your local rules before enabling it.
 enable = false
 
-; Seconds between beacons, 120..3600 (default: 900).  Each gap varies by
-; +/- 10 %, so that gateways started together do not keep colliding.
+; Seconds between beacons, 300..14400 (default: 900).  300 is a floor: a
+; shorter value is read as 300.  Each gap varies by +/- 10 %, so that
+; gateways started together do not keep colliding.
 interval_s = 900
 
 ; Maidenhead locator, 4 or 6 characters (the first 4 are sent).  Empty: none.
@@ -447,6 +448,10 @@ interval_s = 900
 ; Dial frequency to announce, in Hz.  0 (the default): read it from the
 ; radio (CAT through Hamlib, or -x hl2); without CAT, set it here.
 frequency_hz = 0
+
+; Services offered, any of: rms, p2p, bbs, hermes, chat, other (separated by
+; commas or spaces).  Empty (the default): the beacon doesn't say.
+;services = rms,p2p
 
 [hl2]
 ; Hermes-Lite 2 (sound_system = hl2).  Mercury tunes it and keys it itself.
