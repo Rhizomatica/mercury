@@ -8,6 +8,7 @@
 
 #include "arq_protocol.h"
 
+#include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
 #include <stdatomic.h>
@@ -765,4 +766,27 @@ int arq_protocol_parse_cq(const uint8_t *buf, size_t buf_len,
     return decode_callsign_only_payload(buf + ARQ_CQ_PAYLOAD_IDX,
                                         ARQ_CQ_SRC_MAX_ENCODED,
                                         src_out);
+}
+
+/* A connect frame decoded on the control mode has just shown that mode gets
+ * through, and DATAC15's cliff is a dB above where DATAC16 decodes, so the
+ * line for it is the carousel's own (#711): one lower, the carousel's first
+ * reading undid the connect's decision between the two. */
+float arq_protocol_connect_deaf_db(int mode, bool *overridden)
+{
+    if (overridden) *overridden = false;
+    if (!ARQ_MODE_IS_CONTROL(mode))
+        return ARQ_SNR_MIN_DATAC15_DB;
+    const char *env = getenv("MERCURY_CONNECT_DEAF_DB");
+    if (env && *env)
+    {
+        char *end = NULL;
+        float v = strtof(env, &end);
+        if (end != env && *end == '\0' && v >= -10.0f && v < ARQ_SNR_CTL_DEAF_OFF_DB)
+        {
+            if (overridden) *overridden = true;
+            return v;
+        }
+    }
+    return ARQ_SNR_CTL_DEAF_ON_DB;
 }
