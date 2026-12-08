@@ -311,6 +311,15 @@ call_mfsk500 = true
 ; docs/TNC.md, "Not answering 500 Hz callers".
 answer_bw500 = true
 
+; Ask for rung 7, 64-QAM (default: false).  It is the fastest rung, for a
+; strong, steady path (the receiver uses it above ~18 dB).  On air it was
+; tested on FM only: it worked sBitx to sBitx, and on a path that read high
+; but could not hold it (sBitx into an IC-7100 on FM-D) it cost 11-14 %.  Not
+; yet tried on SSB, where the bench never read above 15 dB.  Off, this
+; station never asks for it; it still sends it to a peer that does, so the
+; two ends need not agree.  docs/MODES.md.
+rung7 = false
+
 ; Transmit MFSK only (default: false).  For radios that can only transmit FSK
 ; (not PSK/QAM) — the QRP Labs QDX, QRPguys AFSK III and similar — which can
 ; key constant-envelope MFSK but not the OFDM/QAM payload modes.  When set,

@@ -48,7 +48,7 @@
 #define CAR_PIECE_FLOOR  23
 #define CAR_MAX_K        96     /* data pieces per block (see carousel.c)        */
 #define CAR_WIN          8      /* open blocks at once                           */
-#define CAR_NLEVELS      7      /* the payload mode ladder (3 bits on the wire) */
+#define CAR_NLEVELS      8      /* the payload mode ladder (3 bits on the wire) */
 #define CAR_FRAME_MAX    1280   /* largest payload-mode frame, bytes             */
 #define CAR_POLL_BYTES   14     /* a poll fills one control-mode (DATAC16) frame */
 #define CAR_KEYDOWN_MAX  16     /* frames in one keydown (a round)               */
@@ -422,6 +422,7 @@ bool car_slot_reserved(const car_t *m, uint64_t start, uint64_t end);
  * car_wants_nav() says the peer may not sense it otherwise (car_set_nav_below_db). */
 void car_set_nav_ms(uint32_t ms);
 void car_set_short_rung(bool on);   /* small backlogs on the shortest rung (default on) */
+void car_set_rung7(bool on);        /* ask for rung 7, 64-QAM ([arq] rung7, default off) */
 /* The longest keydown this station keys, in ms (0: the protocol's 30 s
  * round); rounds it accepts stay at 30 s (arq:max_keydown_s, #445).  A
  * session takes it at car_init unless its car_io_t sets one. */

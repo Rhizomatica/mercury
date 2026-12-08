@@ -46,7 +46,10 @@ int freedv_modes[] = { FREEDV_MODE_DATAC1,
                        /* the three-carrier PSK rung */
                        MERCURY_MODE_PSK3,
                        /* the short control frame */
-                       MERCURY_MODE_PSKC };
+                       MERCURY_MODE_PSKC,
+                       /* rung 7: 64-QAM on BW2300 and BW2750 */
+                       FREEDV_MODE_QAM64C2,
+                       FREEDV_MODE_QAM64C2W };
 
 char *freedv_mode_names[] = { "DATAC1",
                               "DATAC3",
@@ -68,7 +71,9 @@ char *freedv_mode_names[] = { "DATAC1",
                               "QAM16N2",
                               "MFSK2K",
                               "PSK3",
-                              "PSKC" };
+                              "PSKC",
+                              "QAM64C2",
+                              "QAM64C2W" };
 
 int mercury_cli_mode_count(void)
 {

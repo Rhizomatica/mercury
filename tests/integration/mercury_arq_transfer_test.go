@@ -277,16 +277,31 @@ func TestMercuryARQTransfer(t *testing.T) {
 			transport = []string{"-x", "sock", "-i", rxPath}
 		}
 		args := append([]string{"-L", timing}, transport...)
+		// MERCURY_TEST_RUNG7=1: both stations ask for rung 7 (64-QAM,
+		// [arq] rung7, off by default), on top of B's diversity ini if any.
+		ini := filepath.Join(t.TempDir(), "missing-mercury.ini")
+		var body []byte
+		if name == "B" && divIni != "" {
+			ini = divIni
+			b, err := os.ReadFile(divIni)
+			if err != nil {
+				t.Fatalf("read %s: %v", divIni, err)
+			}
+			body = b
+		}
+		if os.Getenv("MERCURY_TEST_RUNG7") != "" {
+			body = append(body, []byte("[arq]\nrung7 = true\n")...)
+			ini = filepath.Join(t.TempDir(), "mercury-"+name+"-rung7.ini")
+			if err := os.WriteFile(ini, body, 0600); err != nil {
+				t.Fatalf("write %s: %v", ini, err)
+			}
+		}
 		args = append(args,
 			"-p", fmt.Sprint(port),
 			"-b", fmt.Sprint(bcastPort),
 			"-m", "1",
+			"-C", ini,
 		)
-		if name == "B" && divIni != "" {
-			args = append(args, "-C", divIni)
-		} else {
-			args = append(args, "-C", filepath.Join(t.TempDir(), "missing-mercury.ini"))
-		}
 		// MERCURY_TEST_VERBOSE=1: -v on both stations, for diagnosis (it
 		// perturbs timing, see -L above).
 		if os.Getenv("MERCURY_TEST_VERBOSE") != "" {

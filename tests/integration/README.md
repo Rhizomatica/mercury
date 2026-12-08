@@ -89,6 +89,7 @@ conditions (all optional; default is codec2 `ch` on an effectively clean link):
 | `MERCURY_CH_NO_FWD` / `_REV` | per-direction noise override (asymmetric link: A→B forward data vs B→A reverse polls and patterns); both transports (FIFO and `-x sock`) |
 | `MERCURY_CH_FADING_FWD` / `_REV` | per-direction fading profile (`none` disables one direction) |
 | `MERCURY_TEST_PAYLOAD_KB` | transfer size in KB (default ~102 bytes = 3 DATAC15 frames) |
+| `MERCURY_TEST_RUNG7` | `1`: both stations of `TestMercuryARQTransfer` ask for rung 7, 64-QAM (`[arq] rung7`, off by default) |
 | `MERCURY_TEST_LOGDIR` | directory to keep per-instance logs (default: temp, deleted) |
 | `MERCURY_TEST_SEED` | the channel's noise/fading seed: unset = fixed, `random` = a new one per test, a number = rerun that seed (see below) |
 | `MERCURY_TEST_SEED_LOG` | where the seed history goes (default `tests/integration/seed-history.log`) |

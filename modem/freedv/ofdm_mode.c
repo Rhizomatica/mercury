@@ -486,6 +486,32 @@ void ofdm_init_mode(char mode[], struct OFDM_CONFIG *config) {
        drive changes: amp_scale stays QAM16C2's, and the drive is what the
        sweep and the SNR map were fitted for. */
     if (qam) config->clip_gain1 = 1.8;
+  } else if (strcmp(mode, "qam64c2") == 0 || strcmp(mode, "qam64c2w") == 0) {
+    /* Rung 7, FREEDV_MODE_QAM64C2 / QAM64C2W (31 / 32).  64-QAM on
+       QAM16C2's geometry (36 carriers, BW2300) and QAM16C2W's (44,
+       BW2750): 16 ms symbols, a 4 ms guard, a pilot every 8 symbols, the
+       168-bit unique word (28 symbols).  The DVB-S2 short rate-2/3
+       code, shortened to the packet: np 10 holds 14952 coded bits on 36
+       carriers, 1192-byte payloads in 1.60 s frames; np 8 holds 14616 on
+       44, 1150 bytes in 1.28 s.
+       The LLR scale and the drive were swept at equal peak (utils/rung_sweep,
+       80-100 bursts a point, docs/MODES.md).  An LLR scale of 14 dB: at 18
+       most frames at the threshold ran the decoder to its cap, and 12 and
+       below never reached 90 % on CCIR Good.  A much lighter clip than the
+       16-QAM rungs', and like them a lighter one on 44 carriers (which put
+       ~0.9 dB more into the clipper): drive 1.35 on 36 carriers is 1 dB
+       better on white noise than 1.25, and 1.25 on 44 ties the others with
+       the fewest decodes at the cap. */
+    bool wide = strcmp(mode, "qam64c2w") == 0;
+    ofdm_init_mode(wide ? "qam16c2w" : "qam16c2", config);
+    strcpy(config->mode, mode);
+    config->bps = 6;
+    config->np = wide ? 8 : 10;
+    config->bad_uw_errors = config->nuwbits / 4;
+    config->codename = "H_16200_10800";
+    config->EsNodB = 14;
+    config->clip_gain1 = wide ? 1.25 : 1.35;
+    config->clip_gain2 = 1.0;
   } else if (strcmp(mode, "datan1") == 0 || strcmp(mode, "qam16n1") == 0 ||
              strcmp(mode, "qam16n2") == 0) {
     /* BW500's rungs above DATAC3: DATAC3's 9 carriers (562 Hz), a 4 ms guard

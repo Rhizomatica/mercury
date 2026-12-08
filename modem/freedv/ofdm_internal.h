@@ -277,8 +277,10 @@ struct OFDM {
 
 complex float qpsk_mod(int *);
 complex float qam16_mod(int *);
+complex float qam64_mod(int *);
 void qpsk_demod(complex float, int *);
 void qam16_demod(complex float, int *, float);
+void qam64_demod(complex float, int *, float);
 void ofdm_txframe(struct OFDM *, complex float *, complex float[]);
 void ofdm_assemble_psk_modem_packet(struct OFDM *, uint8_t[], uint8_t[],
                                     uint8_t[]);

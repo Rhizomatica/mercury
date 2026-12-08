@@ -207,6 +207,8 @@ void freedv_ofdm_data_open(struct freedv *f, struct freedv_advanced *adv) {
   if (f->mode == FREEDV_MODE_DATAN1) strcpy(mode, "datan1");
   if (f->mode == FREEDV_MODE_QAM16N1) strcpy(mode, "qam16n1");
   if (f->mode == FREEDV_MODE_QAM16N2) strcpy(mode, "qam16n2");
+  if (f->mode == FREEDV_MODE_QAM64C2) strcpy(mode, "qam64c2");
+  if (f->mode == FREEDV_MODE_QAM64C2W) strcpy(mode, "qam64c2w");
   if (f->mode == FREEDV_MODE_DATA_CUSTOM) {
     assert(adv != NULL);
     assert(adv->config != NULL);
@@ -231,8 +233,11 @@ void freedv_ofdm_data_open(struct freedv *f, struct freedv_advanced *adv) {
    * frames, 60 a point, delivered at 50 against 100 iterations: QAM16C2W
    * 59/60 = 59/60 at 11 dB, QAM16C2 56/60 against 57/60 at 10 dB.  The QPSK
    * modes need theirs near threshold (DATAC17 at 3.5 dB: 40/60 against
-   * 44/60) and keep them. */
-  if (f->mode == FREEDV_MODE_QAM16C2 || f->mode == FREEDV_MODE_QAM16C2W)
+   * 44/60) and keep them.  The 64-QAM rung-7 modes (bps 6)
+   * take the same cap: their decode must
+   * fit the same round timer. */
+  if (f->mode == FREEDV_MODE_QAM16C2 || f->mode == FREEDV_MODE_QAM16C2W ||
+      f->ofdm->bps == 6)
     f->ldpc->max_iter = 50;
 #ifdef __EMBEDDED__
   f->ldpc->max_iter = 10; /* limit LDPC decoder iterations to limit CPU load */
@@ -551,6 +556,13 @@ static const snr_knot_t SNR_MAP_QAM16C2W[] = {{11.30f, 9.60f}, {11.49f, 10.60f},
 static const snr_knot_t SNR_MAP_DATAN1[] = {{-2.69f, -2.00f}, {-1.38f, 0.00f}, {0.17f, 2.00f}, {1.73f, 4.00f}, {3.27f, 6.00f}, {4.57f, 8.00f}, {5.67f, 10.00f}, {6.65f, 12.00f}, {7.23f, 14.00f}, {7.69f, 16.00f}, {7.89f, 18.00f}, {8.28f, 20.00f}, {8.41f, 22.00f}};
 static const snr_knot_t SNR_MAP_QAM16N1[] = {{4.50f, 4.00f}, {5.02f, 6.00f}, {5.50f, 8.00f}, {6.07f, 10.00f}, {6.47f, 12.00f}, {6.84f, 14.00f}, {7.02f, 16.00f}, {7.26f, 18.00f}, {7.36f, 20.00f}, {7.40f, 22.00f}, {7.51f, 24.00f}};
 static const snr_knot_t SNR_MAP_QAM16N2[] = {{5.08f, 6.00f}, {5.60f, 8.00f}, {6.09f, 10.00f}, {6.54f, 12.00f}, {6.82f, 14.00f}, {7.08f, 16.00f}, {7.35f, 18.00f}, {7.41f, 20.00f}, {7.46f, 22.00f}};
+/* Rung 7, 64-QAM (2026-12-04, utils/rung_sweep seed 7, white noise, 60
+ * bursts a point, 1 dB): the raw decision-directed estimate reads ~3.5 dB
+ * high at the rung's threshold and gains only ~0.4 dB a dB above it, so the
+ * knots stretch it back onto the burst's S/N.  First knot at the lowest
+ * S/N that decodes. */
+static const snr_knot_t SNR_MAP_QAM64C2[] = {{16.70f, 13.20f}, {17.00f, 14.20f}, {17.30f, 15.20f}, {17.60f, 16.20f}, {18.00f, 17.20f}, {18.40f, 18.20f}, {18.80f, 19.20f}, {19.30f, 20.20f}, {19.80f, 21.20f}, {20.30f, 22.20f}, {20.70f, 23.20f}, {21.20f, 24.20f}};
+static const snr_knot_t SNR_MAP_QAM64C2W[] = {{17.70f, 14.40f}, {18.00f, 15.40f}, {18.30f, 16.40f}, {18.60f, 17.40f}, {18.90f, 18.40f}, {19.30f, 19.40f}, {19.70f, 20.40f}, {20.20f, 21.40f}, {20.60f, 22.40f}, {21.00f, 23.40f}, {21.40f, 24.40f}};
 #define SNR_MAP_MAX_SLOPE 4.0f
 #define SNR_MAP_MAX_DB    25.0f
 
@@ -582,6 +594,8 @@ static float freedv_snr_calib(int mode, float snr_raw) {
     case FREEDV_MODE_DATAN1: return SNR_MAP(SNR_MAP_DATAN1, snr_raw);
     case FREEDV_MODE_QAM16N1: return SNR_MAP(SNR_MAP_QAM16N1, snr_raw);
     case FREEDV_MODE_QAM16N2: return SNR_MAP(SNR_MAP_QAM16N2, snr_raw);
+    case FREEDV_MODE_QAM64C2: return SNR_MAP(SNR_MAP_QAM64C2, snr_raw);
+    case FREEDV_MODE_QAM64C2W: return SNR_MAP(SNR_MAP_QAM64C2W, snr_raw);
     case FREEDV_MODE_DATAC15: return SNR_MAP(SNR_MAP_DATAC15, snr_raw);
     default:                  return snr_raw;
   }
@@ -871,7 +885,7 @@ int freedv_comp_short_rx_ofdm(struct freedv *f, void *demod_in_8kHz,
       }
 
       ofdm_get_demod_stats(ofdm, &f->stats, rx_syms, Nsymsperpacket);
-      if (ofdm->bps == 4)
+      if (ofdm->bps >= 4)
         f->stats.snr_est = ofdm_snr_from_esno(
             ofdm, ofdm_esno_est_dd(ofdm->bps, rx_syms, rx_amps, Nsymsperpacket));
       f->stats.snr_est = freedv_snr_calib(f->mode, f->stats.snr_est);

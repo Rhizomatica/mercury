@@ -12,6 +12,7 @@
  * not measured): the callee's ACCEPT was the first poll.
  *
  *   CAR_TRACE=1  print every keydown
+ *   CAR_MAX_LEVEL=n  cap the top rung at n
  *
  * Copyright (C) 2026 Rhizomatica
  * SPDX-License-Identifier: GPL-3.0-or-later
@@ -146,6 +147,7 @@ static int unsensed_n;
 static int keydown_no;
 static int kd_overlaps, kd_unexplained;
 static int non_mfsk[2];   /* frames each station keyed on another mode than MFSK */
+static int rung7_frames;  /* frames keyed on 64-QAM, rung 7 */
 void carousel_sim_force_unsensed(const int *kd_idx, int n) { unsensed_idx = kd_idx; unsensed_n = n; }
 static bool unsensed(int kd)
 {
@@ -309,6 +311,7 @@ static void io_keydown(void *ctx, const car_frame_t *fr, int n)
         }
         if (i) t += fr[i].gap_ms;
         if (!mercury_mode_is_mfsk(fr[i].mode)) non_mfsk[s->id]++;
+        if (fr[i].mode == FREEDV_MODE_QAM64C2 || fr[i].mode == FREEDV_MODE_QAM64C2W) rung7_frames++;
         uint64_t air = sim_channel_airtime_ms(fr[i].mode, 0), d;
         if (trace) {
             static const char *K[] = { "poll", "handover", "status", "?" };
@@ -767,6 +770,7 @@ void carousel_sim_run(uint64_t seed, const char *chan, bool bidir, uint64_t limi
     nav_air = !nav_mode ? 0 : getenv("CAR_NAV_AIR") ? (uint32_t)atoi(getenv("CAR_NAV_AIR")) : 700;
     car_set_nav_ms(nav_air);
     car_set_short_rung(!(getenv("CAR_SHORT") && !strcmp(getenv("CAR_SHORT"), "0")));   /* A/B */
+    car_set_rung7(getenv("CAR_RUNG7") && strcmp(getenv("CAR_RUNG7"), "0"));   /* [arq] rung7, off */
     car_set_nav_below_db(getenv("CAR_NAV_BELOW") ? (float)atof(getenv("CAR_NAV_BELOW")) : 99.0f);
     car_set_nav_loss(getenv("CAR_NAV_LOSS") ? atof(getenv("CAR_NAV_LOSS")) : 0.3);
     snr_biased = getenv("CAR_SNR_BIAS") != NULL;
@@ -792,6 +796,7 @@ void carousel_sim_run(uint64_t seed, const char *chan, bool bidir, uint64_t limi
     slot_breaches = 0;
     frame_no = 0;
     non_mfsk[0] = non_mfsk[1] = 0;
+    rung7_frames = 0;
     keydown_no = 0;
     kd_overlaps = 0;
     kd_unexplained = 0;
@@ -851,6 +856,9 @@ void carousel_sim_run(uint64_t seed, const char *chan, bool bidir, uint64_t limi
             car_set_max_level(&s->car, car_max_level_for_bw(bw));
             car_set_bandwidth(&s->car, bw, getenv("CAR_DEEP") ? MERCURY_MODE_MFSK_N32 : arq_floor_mode(bw));
         }
+        /* CAR_MAX_LEVEL=n: no rung above n (a test written for the ladder
+         * before rung 7 keeps its frame order with 6). */
+        if (getenv("CAR_MAX_LEVEL")) car_set_max_level(&s->car, atoi(getenv("CAR_MAX_LEVEL")));
         s->rx_mode = -1;
     }
     for (int i = 0; i < CAR_SIM_BYTES; i++) {
@@ -995,6 +1003,7 @@ void carousel_sim_run(uint64_t seed, const char *chan, bool bidir, uint64_t limi
     res->buffer_break_drops = buffer_break_drops;
     res->frames = frame_no;
     res->non_mfsk[0] = non_mfsk[0]; res->non_mfsk[1] = non_mfsk[1];
+    res->rung7_frames = rung7_frames;
     res->keydowns = keydown_no;
     res->kd_overlaps = kd_overlaps;
     res->recv_fallbacks = recv_fallbacks;

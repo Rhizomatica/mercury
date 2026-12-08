@@ -44,6 +44,8 @@
 #include <math.h>
 
 #include "freedv_api.h"
+#include "codec2_ofdm.h"
+#include "ofdm_internal.h"
 #include "chanutil.h"
 #include "bench_common.h"
 
@@ -53,15 +55,30 @@
 
 struct mode_def {
   const char *name;
-  int freedv_mode;
+  int freedv_mode; /* FREEDV_MODE_DATA_CUSTOM: the ofdm_mode.c config `name` */
   float amp_scale; /* the mode's ofdm_mode.c value; kept for grid variants */
 };
 
 static const struct mode_def modes[] = {
     {"qam16c2", FREEDV_MODE_QAM16C2, 135E3},
     {"datac17", FREEDV_MODE_DATAC17, 145E3},
+    /* The experimental 64-QAM configs: no mode ID, the custom slot. */
+    {"qam64c2", FREEDV_MODE_DATA_CUSTOM, 135E3},
+    {"qam64c2w", FREEDV_MODE_DATA_CUSTOM, 135E3},
     {NULL, 0, 0.0f},
 };
+
+static struct freedv *open_def(const struct mode_def *md) {
+  if (md->freedv_mode != FREEDV_MODE_DATA_CUSTOM) return freedv_open(md->freedv_mode);
+  static struct OFDM_CONFIG config;
+  struct freedv_advanced adv;
+  char name[16];
+  snprintf(name, sizeof(name), "%s", md->name);
+  ofdm_init_mode(name, &config);
+  memset(&adv, 0, sizeof(adv));
+  adv.config = &config;
+  return freedv_open_advanced(FREEDV_MODE_DATA_CUSTOM, &adv);
+}
 
 /* Payload and in-burst noise: stream A.  Tails: stream B via bench_seq,
  * fixed draws per trial -- see bench_common.h for why. */
@@ -129,7 +146,7 @@ int main(int argc, char **argv) {
   const struct mode_def *md = mode_from_name(modename);
   if (md == NULL || trials <= 0 || step <= 0.0) {
     fprintf(stderr,
-            "usage: %s [qam16c2|datac17] [trials] [snr_lo] [snr_hi] "
+            "usage: %s [qam16c2|datac17|qam64c2|qam64c2w] [trials] [snr_lo] [snr_hi] "
             "[channel] [gain1_list] [gain2_list] [step]\n"
             "  channel: awgn (default), ccir-poor (= MODES.md MPP), or any\n"
             "           chanutil/watterson preset name\n"
@@ -148,8 +165,8 @@ int main(int argc, char **argv) {
     }
   }
 
-  struct freedv *tx = freedv_open(md->freedv_mode);
-  struct freedv *rx = freedv_open(md->freedv_mode);
+  struct freedv *tx = open_def(md);
+  struct freedv *rx = open_def(md);
   if (!tx || !rx) {
     fprintf(stderr, "freedv_open failed\n");
     return 1;

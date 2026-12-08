@@ -64,12 +64,16 @@ read via `mode_payload`/`mode_air`, C:157-167). `ppf = (payload - 6) / 24`
 | 4 | DATAC1 | 510 | 4810 | 21 | 100 | 6 | 96 | +3 | +8 dB |
 | 5 | DATAC17 | 1180 | 7400 | 48 | 100 | 4 | 96 | +7 | +12 dB |
 | 6 | QAM16C2 | 1213 | 3700 | 50 | 200 | 8 | 96 | +13 | +18 dB |
+| 7 | QAM64C2 | 1192 | 2050 | 49 | 200 | 14 | 96 | +18 | never a start (BW2300/BW2750 only) |
 
 Control mode: DATAC16, 14 payload bytes, 3740 ms (P:92, P:208).
 
 **[bw500-cap]** The session's bandwidth caps the ladder at `max_level`
-(`car_max_level_for_bw`): 6 for BW500, BW2300 and BW2750 alike, the level of
-each bandwidth's top mode (QAM16N2, QAM16C2, QAM16C2W).  Since 1.9.25 the
+(`car_max_level_for_bw`): the level of each bandwidth's top mode, 6 for BW500
+(QAM16N2) and 7 for BW2300 and BW2750 (QAM64C2, QAM64C2W).  `LADDER_500[7]`
+repeats QAM16N2 only so that every ladder has `CAR_NLEVELS` entries; a frame
+that names a level over the session's top (`ladder_top`) is dropped in
+`decode_ctl`.  The start rung stays at most 6, so the ACCEPT is unchanged.  Since 1.9.25 the
 narrowing comes from the ladder itself (`ladder_for_bw`: BW500's rungs are
 MFSK500 to QAM16N2); through 1.9.24 the cap held BW500 at 3 (DATAC3).  Both
 ends derive the cap and the ladder from the bandwidth the connect negotiated (the ACCEPT carries
@@ -82,7 +86,7 @@ started on or sent (invariant I-BW, section 7).
 |---|---|---|---|
 | CAR_PIECE | 24 B (H:42), the max; a session's size is `piece_of(c)` | CAR_MAX_K | 96 (H:49) |
 | CAR_PIECE_FLOOR | 23 B (H:48), when the caller's start rung is 0 (`piece_for_start`) | | |
-| CAR_WIN | 8 (H:49) | CAR_NLEVELS | 7 (H:50) |
+| CAR_WIN | 8 (H:49) | CAR_NLEVELS | 8 (H:50) |
 | CAR_POLL_BYTES | 14 (H:52) | CAR_KEYDOWN_MAX | 17 (H:53); runtime cap ARQ_KEYDOWN_FRAMES 17 (A.h:90) |
 | FRAME_HDR / SEG_HDR | 2 / 4 B | FB_UNSEEN | 255 (wire 127) |
 | RS_MAX_PIECES | 256 (rs_erasure.h:20) | SLOW_RUNG_FRAMES | 3 |
@@ -262,7 +266,7 @@ Encoder `encode_ctl` (C:225-241); decoder `decode_ctl` (C:262-291).
 | b12 | [7:4] h_n, [3:0] h_id |
 | b13 | [7:4] hi, [3] unopened, [2] short_rung, [1:0] backlog (0 none, 1 ≤ 90 B, 2 ≤ 460 B, 3 more) |
 
-Reject if `level`, `h_level` or `snr_level` ≥ 7 (C:289). Reserved bits are not checked.
+Reject if `level` or `h_level` is above the session's top rung (`ladder_top`: 7, or 6 on BW500). Both fields are 3 bits and rung 7 now uses their last value: a rung above it needs a wire change. Reserved bits are not checked.
 
 Field use per type:
 
@@ -299,7 +303,7 @@ callee's last answer put its decoder there (the caller's `s_prev_lv`, `my_ctl_mo
 RX demux (`car_on_frame`, C:1602-1626):
 1. Always: `last_carrier_ms = now`; if `snr_db != 0` update `snr_ema`, `snr_valid`, `ctl_deaf` (C:1606-1615). **[#545]** A control-mode reading with a data frame of the peer's within 120 s updates `ctl_deaf` only, not `snr_ema`; after `S_FALLBACK_MS` of silence the reading counts whatever its mode, a lower one taken as it is (§2.1).
 2. From the control decoder → `decode_ctl` → `note_peer_ctl_deaf(m.ctl_deaf)`; `on_ctl` (C:1616-1619).
-3. Else if `len ≥ 15 && bytes[0] == 0x07` → control on the floor, same as 2 (C:1620-1623). (0x07 is unambiguous: a DATA b0 with snr_level 7 is invalid.)
+3. Else if `len ≥ 15 && bytes[0] == 0x07` → control on the floor, same as 2 (C:1620-1623). (0x07 is unambiguous: a DATA b0's low three bits are its slot, at most `K_FLOOR` = 2.)
 4. Else `lv = level_of_mode(mode)`; if `lv ≥ 0` and `decode_data` ok → `note_peer_ctl_deaf`; `on_data(lv)` (C:1624-1625).
 
 ### 3.3 Patterns (no frame)
@@ -1050,3 +1054,4 @@ guard) change only when a frame goes, which those models leave untimed.
 | A callee that has heard the caller's M_END ack (no slot, its DISCONNECT follows) and then nothing for `ARQ_CAR_PEER_QUIET_MS` (120 s) ends as on a hang-up of its own with a quiet caller: one DISCONNECT, out of turn on a clear channel, no retries.  Any later frame of the caller's cancels it.  Before, a caller whose DISCONNECT was lost left the callee, its host and a scanner to the 240 s lost-peer watchdog (on air, K7EK -> KG9NI, 7 Dec 2026 09:04Z; K7EK's host ABORTed, so no retry came). | `car_caller_hung_up`, `fsm_connected_carousel`, `arq_fsm_dispatch`'s deadline; `test_car_callee_ends_when_the_callers_disconnect_is_lost` | a caller still retrying its DISCONNECT unheard for 120 s gets one DISCONNECT from this end instead of its answer; `specs/teardown` has the same transition in `SQuietDisc` and `Lost`, time being abstract |
 | After a connect on MFSK at a good SNR, the receiver's probe goes straight to the rung its reading starts a session on, as after any connect, though its control is on the floor: `choose_level`'s direct climb is barred only where the peer's reading of me (the connect's included) is under `CTL_DEAF_OFF_DB` + `SNR_GATE_DB` (`climb_direct`).  An MFSK connect leaves both ends deaf by evidence (`CAR_DEAF_HARD`) whatever the SNR, as a scanning callee away for the fast CALLs makes it, and only an OFDM frame clears it; climbing one rung an exchange, on 13.6 s MFSK polls, the first came on the third.  On air (N3JXB → K7EK, 2026-12-04 20:49Z, the receiver reading 14–20 dB, the sender 7–11 dB) the 321-byte banner took 82 s and BPQ32, which drops a new user silent about 110 s (K7EK, 4003 sessions, no first line later than 114 s), hung up before the user's first line.  Sim (`test_car_mfsk_connect_logon_inside_bpq_idle`): banner 82.6 → 35.0 s, the line 96.9 → 49.3 s; `carousel_bench` with `CAR_MFSK_CONNECT`, 14 channels × 3 traffic scripts × 20 seeds: 40–55 % faster from 3 dB up, unchanged with the way back at −5 dB; the regression matrix of normal connects unchanged.  A rung that brings nothing while the control is on the floor, and every rung above it, gets no direct probe and is not `best_level`'s pick on its prior alone until it delivers (`floor_barred`): under a Doppler spread, where the reading is good and no OFDM frame decodes, the probe went straight up again at every re-probe and the lost rung was asked again (Go harness, watterson ccir-flutter and itur-ld at 10 dB: logon 401–437 s against mercuryv2's 228–256 s; with the bar 263–277 s). | `climb_direct`, `floor_barred`, `floor_bar`, `choose_level`, `best_level`; `test_car_mfsk_connect_logon_inside_bpq_idle`, `test_car_mfsk_connect_doppler_one_probe_up`; `carousel_bench` `doppler:S`; `TestMercuryMFSKConnectLogon` (Go, `MERCURY_MFSK_CONNECT_BENCH=1`) | where the channel collapses just after the control leaves the floor (`step:15:-8:30`), 12–18 % slower, the silence fallback a normal connect pays there too; under a Doppler spread one lost probe, about one MFSK exchange (logon +30–40 s) over climbing a rung an exchange; on a good path a probe lost by chance (3 seeds of 20 at 3 % loss) climbs the rest a rung at a time, as mercuryv2 does, about +10 % on the mean |
 | The caller's control to a control-deaf callee goes on the rung the callee's payload decoder is on, not on the floor: the rung its last poll or pattern put it on (the caller's `s_prev_lv`, unused there before), until the caller sends a round or a keydown of its goes unanswered.  Marked `CTL_FLOOR_MARK` as on the floor, which every receiver reads on any mode.  Before, a callee that asked for a rung could not hear the MFSK poll the caller sent once its turn quantum was spent (on air, K7EK -> KG9NI, 7 Dec 2026 20:28Z: the poll, then the rounds on the rungs it had left, all unheard at 10-13 dB). | `my_ctl_mode`, `put_ctl`, `m_key_plan`; `tests/sim/test_car_deaf_ack.c`; TLA+ `specs/rungs/DeafPoll` (mutants `Mut_dp_floor`, `Mut_dp_noreset`, `Mut_dp_noround`, `Mut_dp_pollonly`) | the caller's direction only.  `carousel_bench` MFSK connect, both ways, 100 seeds: `awgn:0.25` -52 %, `nvis` -26 %, `cliff:12` -11 %, `fade:5` -6 %, `doppler:12` +0.4 %; default connect unchanged |
+| Rung 7 on BW2300 and BW2750: 64-QAM (QAM64C2, 1192 B in 2.37 s; QAM64C2W, 1150 B in 2.05 s: the burst, preamble and postamble included, and the table's ~0.45 s margin, held to the modem's own counts by `test_mode_table`), on QAM16C2's and QAM16C2W's carriers with the DVB-S2 rate-2/3 code.  `CAR_NLEVELS` 8; BW500 keeps rung 6 as its top (`ladder_top`; `LADDER_500[7]` is a filler), and a frame naming a level over the session's top is dropped.  Threshold 18 dB (QAM64C2W 18.5), 2 dB over the white-noise rule: under CCIR Poor the reading is 4-6 dB under Good's at the same channel S/N, and a lost 64-QAM probe costs ~13 s.  The start rung stays at most 6.  **Asked for only with `[arq] rung7` on (default off)**: off, the receiver's choice (`best_level`, the climbs and probes up in `choose_level`) stops at rung 6 (`rx_top`); the sender's cap stays the session's top (`cap_tx`), so a peer with it on is still sent rung 7, nothing on the wire changes, and a mixed pair works (`test_car_rung7`).  `MAX_PAYLOAD` and `BCAST_FILE_MAX_FRAME` 1192, so QAM64C2 also works as a listen and beacon mode.  `MODEM_POOL_MAX` 20. | `LADDER`, `LADDER_2750`, `LADDER_DEEP`, `LADDER_2750_DEEP`, `BW_TOP`, `ladder_top`, `decode_ctl`, `level_min_db`, `burst_gap_ms`, `rx_top`, `car_set_rung7`; `arq_mode_table`; `arq:rung7`; `MAX_PAYLOAD`; `ARQ_SNR_MIN_QAM64C2*_DB`; `modem/freedv` (`ofdm_mode.c`, the SNR maps); `specs/rungs` take the rung count as a parameter (`Rungs`) | needs a 2.0 peer: the level field already holds 7, but an older build drops the frame.  The 3-bit level fields are now full: a rung 8 needs a wire change.  Decoding on a Pi 4 (measured): 3-6 % of a core above the threshold, against 2-3 % on the 16-QAM rungs; 15.8 % on QAM64C2W 1 dB under its 90 % point (`docs/MODES.md`); listening costs the same.  The 200 ms burst gap is QAM16C2's; on 64-QAM 6-frame trains decode as the frames alone (`utils/burst_train_probe`, white noise 20 dB and CCIR Good ~24 dB).  Go harness, Watterson, 32 kB, time with `rung7` on against off: white noise 0.79, CCIR Good 0.80, CCIR Poor 1.04 (0.92-1.22 a cell; repeat noise ±8 %); 0.87 over the 24 cells |
