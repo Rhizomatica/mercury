@@ -239,7 +239,11 @@ typedef struct {
     uint8_t  rx_mk;                 /* the M round whose frames I am counting */
     uint64_t s_tx_end;              /* when my last keydown ended */
     bool     rx_late;               /* the frame being handled was decoded too late to answer */
-    int      s_prev_lv;             /* the rung M's rounds last came on (-1: none) */
+    int      s_prev_lv;             /* S: the rung M's rounds last came on (-1: none).
+                                     * M: the rung S's payload decoder is on by its last
+                                     * answer, until I send a round or a keydown of mine
+                                     * goes unanswered (<= 0: the floor, or not known):
+                                     * my control to a deaf S goes there (my_ctl_mode) */
     bool     s_asked_new;           /* my poll on the air asks M for another rung */
     int      ok_lv;                 /* the rung of my last round the peer answered (-1: none) */
     uint64_t peer_data_ms;          /* when a frame of the peer's data last came (M: the offer; both: the SNR estimate) */

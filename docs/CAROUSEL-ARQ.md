@@ -39,6 +39,13 @@ side that sees what arrives.  Per direction:
 - every frame says how many follow, so the receiver knows when the round ends
   and polls again.  No sequence numbers, no per-frame ACKs.
 
+**Control to a control-deaf station.**  To a station that hears it below the
+control mode, the peer sends its control on the MFSK floor (`ctl_on_floor`),
+which only the payload decoder reads.  While a deaf callee's decoder is on a
+rung instead, as its last answer asked, the caller sends its control there,
+behind the same mark byte (`s_prev_lv` on the caller, `my_ctl_mode`), until it sends a round
+or a keydown of its goes unanswered.
+
 **The short control frame.**  A control frame (POLL, HANDOVER, STATUS) goes
 on the short control frame (`PSKC`, 1.42 s, the same 14 bytes) instead of
 DATAC16 (3.30 s) when the peer says it hears me at

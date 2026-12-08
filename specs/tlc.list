@@ -117,6 +117,7 @@ notices   Mut_silent                       CalleeNotices      Settled           
 rungs     Alt_reqonly                      RungAgreement      ok                     quick
 rungs     FallbacksAgree                   RungAgreement      ok                     quick
 rungs     FallbacksAgree_Code              RungAgreement      FallbacksAgree         quick
+rungs     DeafPoll                         DeafPoll           ok                     quick
 rungs     FloorFallback                    FloorFallback      ok                     quick
 rungs     FloorFallback_FS8                FloorFallback      ok                     quick
 rungs     FloorFallback_Deaf               FloorFallback      ok                     quick
@@ -130,6 +131,10 @@ rungs     Mut_deafack_Delivered            FloorFallback      ok                
 rungs     Mut_deafack_WastedF              FloorFallback      WastedF                quick
 rungs     Mut_deafack_s                    FloorFallback      Agree                  quick
 rungs     Mut_deafack_s_WastedF            FloorFallback      WastedF                quick
+rungs     Mut_dp_floor                     DeafPoll           AfterHeard             quick
+rungs     Mut_dp_noreset                   DeafPoll           OnRung                 quick
+rungs     Mut_dp_noround                   DeafPoll           OnRung                 quick
+rungs     Mut_dp_pollonly                  DeafPoll           AfterHeard             quick
 rungs     Mut_fb_six                       FloorFallback      WastedFB               quick
 rungs     Mut_fb_six_FS8                   FloorFallback      WastedFB               quick
 rungs     Mut_fs_floorgate                 FloorSilence       Delivered              quick
