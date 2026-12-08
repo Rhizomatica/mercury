@@ -62,16 +62,6 @@
 
 #include "defines_modem.h"
 
-/* rx_worker_yield_priority(); after the project headers, which pull in
- * winsock2.h on Windows ahead of windows.h */
-#if defined(__linux__)
-#include <sched.h>
-#elif defined(__APPLE__)
-#include <pthread/qos.h>
-#elif defined(_WIN32)
-#include <windows.h>
-#endif
-
 /* Here we read and write from the input and output buffers which are connected */
 /* to the radio dsp paths. */
 
@@ -2860,32 +2850,9 @@ static int rx_decoder_bind_own(rx_decoder_state_t *state, modem_codec_t codec, i
     return rx_decoder_adopt(state, codec, mode, max_samples, bytes_cap);
 }
 
-/* Run the calling thread only on CPU the rest of the modem leaves idle.
- *
- * The monitor decoders are a passive extra: on a core too slow for all of
- * them, the ones that lose out must be the monitor's, never the control,
- * payload or call-listener decoders the link depends on (#753: with MONITOR
- * ON on a Pi Zero 2W the MFSK call listener's ring overflowed too).  Best
- * effort: where the platform refuses, the thread keeps normal priority. */
-static void rx_worker_yield_priority(void)
-{
-#if defined(__linux__) && defined(SCHED_IDLE)
-    struct sched_param sp = { 0 };
-    if (pthread_setschedparam(pthread_self(), SCHED_IDLE, &sp) != 0)
-        HLOGD("modem-rx", "monitor decoder keeps normal priority (SCHED_IDLE refused)");
-#elif defined(__APPLE__)
-    pthread_set_qos_class_self_np(QOS_CLASS_BACKGROUND, 0);
-#elif defined(_WIN32)
-    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_IDLE);
-#endif
-}
-
 static void *rx_worker_thread(void *arg)
 {
     rx_worker_t *w = (rx_worker_t *)arg;
-
-    if (w->monitor)
-        rx_worker_yield_priority();
     int16_t *buf = NULL;
     int cap = 0;
 

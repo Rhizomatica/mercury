@@ -869,18 +869,16 @@ running.  Two of the ten decoders (DATAC16 and MFSK) duplicate decoders the
 modem already runs while idle; reusing their output would claw back part of
 that cost and is a possible optimisation.
 
-The monitor decoders run in parallel, one thread each, and at idle priority
-(`SCHED_IDLE` on Linux, background QoS on macOS, idle priority on Windows):
-they get only the CPU the control, payload and call-listener decoders leave.
-On a board that cannot run them all in real time -- a Raspberry Pi Zero 2W,
-for one (#753) -- it is the monitor that falls behind and logs `monitor ring
-full (mode=N): dropped ... samples`, so it misses frames, while `LISTEN ON`
-keeps hearing calls.  A station that only needs to answer calls made to it
-does not need `MONITOR ON`: `LISTEN ON` alone runs the decoders that hear a
-`CALL`.  Up to 1.9.27, all ten monitor decoders and the MFSK call listener
-took turns on a single lock, so they used one core between them however many
-the board had, and a call listener starved of it logged `decoder ring full
-(mode=100)`.
+The monitor decoders run in parallel, one thread each.  On a board that
+cannot run them all in real time -- a Raspberry Pi Zero 2W, for one (#753) --
+they fall behind and log `monitor ring full (mode=N): dropped ... samples`,
+and miss frames; the monitor drops its own audio when it falls behind, rather
+than hold up the other decoders.  A station that only needs to answer calls
+made to it does not need `MONITOR ON`: `LISTEN ON` alone runs the decoders
+that hear a `CALL`.  Up to 1.9.27, all ten monitor decoders and the MFSK call
+listener took turns on a single lock, so they used one core between them
+however many the board had, and a call listener starved of it logged
+`decoder ring full (mode=100)`.
 
 ---
 
