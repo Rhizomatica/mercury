@@ -93,7 +93,8 @@ that channel.
   time.
 - **One beacon per station:** if a host sends its own station beacon through
   Mercury (radiod's position beacon on a HERMES station), the gateway beacon
-  stays off. Each station frame a host sends holds it for 8 hours, and the
+  stays off. Each station frame a host sends holds it for 8 hours (a station
+  ID, layout 3, does not: Mercury's own IDs must not silence it), and the
   log says so once ("A host sends station beacons: gateway beacon held"). It
   comes back 30 to 150 s after the host's last beacon plus those 8 hours.
   No setting is needed on either side.

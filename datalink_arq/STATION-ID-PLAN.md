@@ -200,7 +200,11 @@ decodes it, so there is no `IDHEARD` for CW.
    drop them (#760).
 2. **End-of-session ID through the idle path.**  This needs no carousel
    change and covers "at the end" plus the callee's missing ID.  It can
-   ship on its own and is the smallest useful PR.
+   ship on its own and is the smallest useful PR.  The station-message path
+   holds the gateway beacon for 8 hours after any host station frame
+   (#760).  Layout 3 is exempt (`gw_beacon_frame_holds()`, in step 1), so
+   an ID after each session does not silence the beacon.  Keep it that way
+   if the ID moves to another TX path.
 3. **M in-session.**  The ID goes first in M's keydown when due, counted in
    FreeFor and `max_keydown_ms`.  Model first (Verification, TLA+).
 4. **S in-session.**  The `id-ok` grant (a spare bit, or a new field or
