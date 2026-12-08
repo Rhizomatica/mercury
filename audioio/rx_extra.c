@@ -58,6 +58,7 @@ static int              g_fd = -1;
 static pthread_t        g_tid;
 static _Atomic bool     g_running = false;
 static int              g_channels = 1;
+static int              g_rate = 8000;       /* the stream's, as configured */
 static resamp_rat_t    *g_rat;               /* NULL when the stream is 8 kHz */
 static uint8_t         *g_ring_mem;
 static cbuf_handle_t    g_ring;
@@ -77,6 +78,7 @@ static uint64_t         g_rtp_filled, g_rtp_last_log_ms;
 #define RX_EXTRA_RTP_IGNORED   8             /* other senders remembered as logged */
 static uint32_t         g_rtp_ignored[RX_EXTRA_RTP_IGNORED];
 static int              g_rtp_nignored;      /* logged so far (the first 8 kept) */
+static int              g_rtp_pt = -1;       /* the current sender's payload type */
 
 static uint64_t now_ms(void)
 {
@@ -173,7 +175,27 @@ static void take_rtp(const uint8_t *p, size_t len, int32_t *in32, int32_t *out32
         return;
     }
     if (new_stream)
+    {
         HLOGI("rx-extra", "extra receiver: RTP stream from ssrc %u (payload type %u)", h.ssrc, h.pt);
+        /* The samples are always read as S16BE at the configured rate and
+         * channels: RTP has no fixed table for the rest (ka9q-radio assigns
+         * its types per channel), but PT 125 is 8 kHz mono S16BE wherever
+         * it is used (rtp_wire.h), so a mismatch there is certain. */
+        if (h.pt == RTP_WIRE_PT && (g_rate != 8000 || g_channels != 1))
+            HLOGW("rx-extra", "extra receiver: payload type %u is 8000 Hz mono, but "
+                  "[diversity] says %d Hz %s: set sample_rate = 8000, channels = 1",
+                  h.pt, g_rate, g_channels == 2 ? "stereo" : "mono");
+        g_rtp_pt = h.pt;
+    }
+    else if (h.pt != g_rtp_pt)
+    {
+        /* the channel was reconfigured (to Opus, say): its samples are read
+         * as S16BE all the same, and come out as noise */
+        HLOGW("rx-extra", "extra receiver: payload type changed from %d to %u mid-stream; "
+              "the audio is still read as S16BE, so a channel no longer sending "
+              "S16BE PCM decodes as noise", g_rtp_pt, h.pt);
+        g_rtp_pt = h.pt;
+    }
     atomic_store(&g_last_packet_ms, t ? t : 1);
     if (fill > 0)
     {
@@ -316,6 +338,7 @@ int rx_extra_start(const rx_extra_cfg_t *cfg)
         rx_extra_stop();
 
     g_channels = cfg->channels == 2 ? 2 : 1;
+    g_rate = cfg->rate;
     g_rat = NULL;
     if (cfg->rate != RESAMP_MODEM_FS)
     {
@@ -357,6 +380,7 @@ int rx_extra_start(const rx_extra_cfg_t *cfg)
         g_rtp_max_gap = cfg->rate;                 /* fill up to 1 s; beyond: resync */
         g_rtp_filled = g_rtp_last_log_ms = 0;
         g_rtp_nignored = 0;
+        g_rtp_pt = -1;
         g_fd = open_rtp(cfg, desc, sizeof(desc));
         if (g_fd < 0)
         {
