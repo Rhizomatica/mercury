@@ -167,7 +167,9 @@ BW2750\r
 
 - **BW2300** — Full bandwidth: MFSK, MFSK2K, PSK3, DATAC3, DATAC1,
   DATAC17, QAM16C2 and QAM64C2.  If the ACCEPT goes on the 500 Hz MFSK (the deep
-  floor), the session keeps MFSK500 as rung 0.
+  floor), the session keeps MFSK500 as rung 0.  Rung 7 (QAM64C2, and QAM64C2W
+  at BW2750) is asked for only by a station with `[arq] rung7 = true` (off by
+  default); a station with it off still sends rung 7 to a peer that asks.
 - **BW500** — Narrow bandwidth: the 500 Hz MFSK floor (MFSK500), DATAC15,
   DATAC4, DATAC3 and the 9-carrier DATAN1, QAM16N1 and QAM16N2.  The
   wideband rungs are not used.

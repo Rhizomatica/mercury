@@ -71,6 +71,9 @@ differential QPSK (PSK3) as rung 2 and DATAC1, DATAC17,
 QAM16C2 and the 64-QAM QAM64C2 on 36 carriers (inside a 300-2700 Hz
 transmit passband), BW2750 the same rungs 1 and 2, DATAC1 and 44-carrier
 DATAC17W, QAM16C2W and QAM64C2W.  BW500 has no rung 7 ([MODES.md](MODES.md)).
+A receiver asks for rung 7 only with `[arq] rung7` on (off by default); the
+sender's cap is the session's top either way, so a station with it off still
+sends rung 7 to a peer that asks.
 
 **The BW500 floor.**  A BW500 session's rung 0 is the 500 Hz MFSK (`MFSK500`,
 mode 103): the same 98-byte frame on 32 tones 15.6 Hz apart, 80 ms symbols,

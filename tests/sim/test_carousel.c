@@ -30,6 +30,7 @@ void tearDown(void)
     unsetenv("CAR_CS_DECODABLE"); unsetenv("CAR_CHAT"); unsetenv("CAR_CHAT_REPLY_MS"); unsetenv("CAR_BW");
     unsetenv("CAR_SCRIPT"); unsetenv("CAR_MFSK_TX"); unsetenv("CAR_KBD");
     unsetenv("CAR_CTL_SNR_OFFSET"); unsetenv("CAR_NOISE"); unsetenv("CAR_MAX_LEVEL");
+    unsetenv("CAR_RUNG7");
 }
 
 static void check(uint64_t seed, const char *chan, bool bidir)
@@ -67,6 +68,26 @@ static void test_carousel_oneway_completes_intact(void)
     for (size_t c = 0; c < sizeof(CHANNELS) / sizeof(CHANNELS[0]); c++)
         for (uint64_t seed = 1; seed <= 5; seed++)
             check(seed, CHANNELS[c], false);
+}
+
+/* [arq] rung7 on (off by default, so the suites above run without it): the
+ * whole session still completes intact, both ways, at BW2300 and BW2750
+ * (rung 7 on each).  cliff:25 and cliff:30 read above its 18 dB threshold
+ * and use it (the longest keydown falls from 24.6 to 15.5 s, seed 1);
+ * fade:25:1.0 and fade:15:0.1 fade through it and must back off.  "clean"
+ * reads 12 dB: rung 7 never runs there. */
+static void test_carousel_rung7_on_completes_intact(void)
+{
+    static const char *R7[] = { "cliff:25", "cliff:30", "fade:25:1.0", "fade:15:0.1" };
+    setenv("CAR_RUNG7", "1", 1);
+    for (size_t c = 0; c < sizeof(R7) / sizeof(R7[0]); c++)
+        for (uint64_t seed = 1; seed <= 3; seed++) {
+            check(seed, R7[c], true);
+            check(seed, R7[c], false);
+        }
+    setenv("CAR_BW", "2750", 1);
+    for (uint64_t seed = 1; seed <= 3; seed++)
+        check(seed, "cliff:25", true);
 }
 
 /* A link one way below the control mode: its receiver's control frames go on
@@ -950,6 +971,7 @@ int main(void)
     UNITY_BEGIN();
     RUN_TEST(test_carousel_bidir_completes_intact);
     RUN_TEST(test_carousel_oneway_completes_intact);
+    RUN_TEST(test_carousel_rung7_on_completes_intact);
     RUN_TEST(test_carousel_floor_control_plane);
     RUN_TEST(test_carousel_floor_buffer_follows_breaks);
     RUN_TEST(test_carousel_floor_lost_done_moves_to_mfsk);
