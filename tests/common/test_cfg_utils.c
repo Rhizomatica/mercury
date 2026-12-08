@@ -327,6 +327,30 @@ void test_config_dump_names_what_overrode_the_file(void)
     TEST_ASSERT_NOT_NULL(strstr(buf, "4 settings, 3 not at default"));
 }
 
+/* A number with a leading 0 is octal to cfg_read (strtol base 0), 0x hex:
+ * the dump says what it reads as, not the line alone as if decimal. */
+void test_config_dump_says_an_octal_or_hex_number_reads_otherwise(void)
+{
+    static const char *INI = "test_cfg_octal.ini";
+    unlink(INI);
+    FILE *f = fopen(INI, "w");
+    TEST_ASSERT_NOT_NULL(f);
+    fputs("[main]\nui_port = 010000\narq_tcp_base_port = 0x2134\n", f);
+    fclose(f);
+
+    mercury_config eff;
+    cfg_from_file(&eff, INI);
+    TEST_ASSERT_EQUAL_UINT(4096, eff.ui_port);          /* read as before */
+    TEST_ASSERT_EQUAL_INT(8500, eff.arq_tcp_base_port);
+
+    static char buf[8192];
+    dump_to_buf_as(INI, &eff, HERMES_LOG_LEVEL_INFO, buf, sizeof buf);
+    unlink(INI);
+
+    TEST_ASSERT_NOT_NULL(strstr(buf, "main:ui_port = 010000 (reads as: 4096)"));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "main:arq_tcp_base_port = 0x2134 (reads as: 8500)"));
+}
+
 /* A flag that sets a key the file does not write (-p 18340 with no
  * arq_tcp_base_port line), and the UI's websocket, which it always turns on:
  * the dump names them too, or "why is it on 18340" has no line to answer it. */
@@ -1265,6 +1289,7 @@ int main(void)
     RUN_TEST(test_invalid_line_and_invert_are_rejected);
     RUN_TEST(test_config_dump_reports_what_the_file_sets);
     RUN_TEST(test_config_dump_names_what_overrode_the_file);
+    RUN_TEST(test_config_dump_says_an_octal_or_hex_number_reads_otherwise);
     RUN_TEST(test_config_dump_names_what_startup_set_beyond_the_file);
     RUN_TEST(test_config_dump_names_an_old_key_once);
     RUN_TEST(test_config_dump_names_each_old_key_once);

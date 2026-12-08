@@ -988,6 +988,14 @@ static const char *cfg_reads_as_long(const char *v, char *buf, size_t cap)
     long n = strtol(v, &end, 0);       /* iniparser_getlongint's conversion */
     if (end == v || *end != '\0')
         return "?";
+    /* A leading 0 is octal to that conversion and 0x hex: ui_port = 010000
+     * listens on 4096.  Read so, but not as written, so the dump says what
+     * it reads as rather than letting the line pass for decimal. */
+    const char *d = v + (*v == '+' || *v == '-');
+    if (d[0] == '0' && d[1] != '\0') {
+        snprintf(buf, cap, "%ld, not decimal", n);
+        return buf;
+    }
     return cfg_fmt_long(buf, cap, n);
 }
 
