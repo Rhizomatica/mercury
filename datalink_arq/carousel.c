@@ -394,8 +394,8 @@ static uint64_t level_air(const car_t *c, int lv) { return mode_air(lmode(c, lv)
  * answering every poll (sim, nvis bidir: 3813 s median, trunk 3451; at 150 s
  * 3347, and the floor 155 s after step:10:-12, where 90 s took 100). */
 #define SILENT_MS ((uint64_t)atomic_load(&arq_silence_fallback_s) * 1000)
-#define CTL_DEAF_ON_DB   (ARQ_SNR_MIN_DATAC15_DB - 0.5f)
-#define CTL_DEAF_OFF_DB  (ARQ_SNR_MIN_DATAC15_DB + 1.0f)
+#define CTL_DEAF_ON_DB   ARQ_SNR_CTL_DEAF_ON_DB    /* arq_protocol.h */
+#define CTL_DEAF_OFF_DB  ARQ_SNR_CTL_DEAF_OFF_DB
 /* How the peer hears me now: its last reading of me, moved by as much as my
  * reading of it has moved since.  The path's changes are the same both ways
  * even where its levels are not (power, noise at each end), so the offset
@@ -1935,7 +1935,6 @@ static int poll_k(const car_t *c, int lv, int n) { return n > 1 && lv == 0 && c-
 enum { KD_NONE, KD_POLL, KD_ROUND, KD_PATTERN_ACK, KD_PATTERN_BREAK, KD_REQ, KD_DONE, KD_BOTH };
 enum { PH_IDLE, PH_SEND, PH_RECV };
 enum { MS_WAIT, MS_PLAN, MS_IDLE };
-enum { ANC_POLL, ANC_DONE, ANC_ROUND, ANC_REQ, ANC_PATTERN, ANC_BOTH };
 
 static uint32_t ctl_air_max(const car_t *c)
 {
@@ -3360,6 +3359,7 @@ static void s_heard_m(car_t *c, uint64_t now)
 {
     if (!c->master && c->io.pattern) arm(c, CAR_T_F, now + S_FALLBACK_MS);
     c->deadline[CAR_T_W] = 0;
+    if (c->anc.kind == ANC_END) c->anc.kind = ANC_POLL;     /* a frame of M's: it goes on */
 }
 
 /* M's direction is done: its next round, when its application writes one,
@@ -3586,6 +3586,7 @@ static void s_on_ctl(car_t *c, uint64_t now, const msg_t *m, int mode)
              * DISCONNECT follows (#585).  Nothing of mine has a reader there. */
             car_trace(c, "the peer's application has hung up -- no slot, its DISCONNECT follows");
             c->anc.on = false;
+            c->anc.kind = ANC_END;
         } else {
             s_anchor(c, ANC_DONE, (uint8_t)m->poll_id, eh, d, 0, 0);
         }
@@ -4228,6 +4229,7 @@ uint64_t car_recover_by_ms(const car_t *c)
 
 bool car_is_master(const car_t *c) { return c && c->master; }
 bool car_peer_ending(const car_t *c) { return c && c->master && c->end_req == CAR_END_WISH; }
+bool car_caller_hung_up(const car_t *c) { return c && !c->master && !c->anc.on && c->anc.kind == ANC_END; }
 
 uint64_t car_free_at(const car_t *c, uint64_t now, uint64_t len)
 {

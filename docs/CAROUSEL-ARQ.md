@@ -226,8 +226,9 @@ frame on MFSK.
 | 9 | | the SNR the callee read the CALL at, dB + 128 (0: unknown) |
 | 10-13 | | zero |
 
-- A station takes a CALL or ACCEPT only of type CALL2, of minor 3 or later
-  (`ARQ_CONNECT_MINOR_MIN`, `arq_protocol_connect_compatible`); every 1.9.x
+- A station takes a CALL or ACCEPT only of type CALL2, of a minor from its
+  lowest to its own counted round the wrap (2.0: minor 0 only;
+  `ARQ_CONNECT_MINOR_MIN`, `arq_protocol_connect_compatible`); every 1.9.x
   release drops the type.  The versions do not
   connect to each other.  A 1.9.x CALL (type CALL) for this station is
   logged ("another protocol version (Mercury 1.9.x?)") and not answered.
@@ -269,6 +270,16 @@ frame on MFSK.
   and keeping the old callee answering (a scanning gateway answering holds
   its scanner: KG9NI -> K7EK, 2026-11-29, K7EK held 4 to 7 min a call).
   specs/connect `HearOldAccept`.  3 is the last value the two bits hold.
+- 2.0 wraps the minor to 0.  A station takes the minors from its lowest up
+  to its own, counted round the wrap (mod 4); with both 0, minor 0 only.
+  1.9.25-1.9.27 refuse minor 0 themselves.  1.9.21-1.9.24 read any minor and
+  answer a 2.0 CALL; 2.0 refuses their minor-1 ACCEPT and ends the call on
+  it (`RX_ACCEPT_OLD`), and does not answer their CALLs.  1.9.20 sent minor 0
+  too and reads any minor: that pair cannot be told apart and would connect
+  on different ladders (specs/connect `ConnectHandshake_old20.cfg` violates
+  `SameLadder`).  1.9.20 was current two days, so the risk is taken rather
+  than spend a field on it.  Keeping the old rule after the wrap (any minor
+  from 0 up) would take every older minor: `Mut_nowindow`.
 - 1.9.x carried a 2-bit protocol version in type CALL's extension: 1 was
   1.9.18 (MFSK at 1531-2500 Hz), 2 was 1.9.19 (MFSK centred on 1500 Hz), 3
   gave a BW500 session its own floor; 3 was the last value it held.

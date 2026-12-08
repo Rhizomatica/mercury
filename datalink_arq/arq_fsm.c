@@ -1074,6 +1074,20 @@ static int session_start_level(float snr_db)
     return lv > top ? top : lv;
 }
 
+/* Below what SNR this connect frame puts my control on MFSK
+ * (arq_protocol_connect_deaf_db): one line in the log per connect, the
+ * reading, the line and whether MERCURY_CONNECT_DEAF_DB set it. */
+static bool connect_deaf(const arq_event_t *ev)
+{
+    bool over = false;
+    float line = arq_protocol_connect_deaf_db(ev->mode, &over);
+    bool deaf = ev->rx_snr < line;
+    HLOGI(LOG_COMP, "connect frame read %.1f dB on mode %d, %s the deafness line %.1f dB%s",
+          ev->rx_snr, ev->mode, deaf ? "below" : "at or above", line,
+          over ? " (MERCURY_CONNECT_DEAF_DB)" : "");
+    return deaf;
+}
+
 static void car_start(arq_session_t *sess, bool is_caller, uint64_t now)
 {
     car_io_t io = {
@@ -1714,7 +1728,7 @@ static void fsm_listening(arq_session_t *sess, const arq_event_t *ev)
              * frame proves otherwise (carousel.c, CAR_DEAF_HARD).  For good
              * from a caller that transmits only MFSK (CAR_DEAF_MFSK_TX). */
             sess->car_ctl_deaf = ev->tx_mfsk ? CAR_DEAF_MFSK_TX
-                               : ev->rx_snr < ARQ_SNR_MIN_DATAC15_DB || mercury_mode_is_mfsk(ev->mode);
+                               : connect_deaf(ev) || mercury_mode_is_mfsk(ev->mode);
             if (sess->car_ctl_deaf) sess->car_rx_level = 0;
             sess->car_call_snr = ev->rx_snr;
             sess->car_my_snr   = ev->rx_snr;
@@ -2057,7 +2071,7 @@ static void fsm_calling(arq_session_t *sess, const arq_event_t *ev)
          * (sim, nvis: a callee's DISCONNECT 12.4 -> 17.1 s).  For good from a
          * callee that transmits only MFSK (CAR_DEAF_MFSK_TX). */
         sess->car_ctl_deaf = ev->tx_mfsk ? CAR_DEAF_MFSK_TX
-                           : ev->rx_snr < ARQ_SNR_MIN_DATAC15_DB ||
+                           : connect_deaf(ev) ||
                              (mercury_mode_is_mfsk(ev->mode) && mercury_mode_is_mfsk(sess->call_carrier));
         if (sess->car_ctl_deaf) sess->car_rx_level = 0;
         sess->car_my_snr   = ev->rx_snr;
@@ -2898,6 +2912,18 @@ static bool fsm_connected_carousel(arq_session_t *sess, const arq_event_t *ev)
             sess->tx_retries_left = 0;
             return true;
         }
+        if (car_caller_hung_up(sess->car) && car_peer_quiet(sess, now))
+        {
+            /* The caller's ack said M_END and its DISCONNECT was lost: no
+             * slot of the caller's is coming, and its application has left.
+             * On air (K7EK -> KG9NI, 7 Dec 2026 09:04Z) the callee held its
+             * host, and a scanner, until the 240 s watchdog.  A quiet
+             * caller's teardown: one DISCONNECT, out of turn
+             * (car_begin_disconnect). */
+            HLOGI(LOG_COMP, "carousel: the caller hung up and its DISCONNECT has not come");
+            car_begin_disconnect(sess, now, false);
+            return true;
+        }
         car_on_time(sess->car, now);
         break;
     case ARQ_EV_APP_DISCONNECT:
@@ -3287,6 +3313,8 @@ void arq_fsm_dispatch(arq_session_t *sess, const arq_event_t *ev)
             d = car_lost_at(sess);
         if (car_peer_ending(sess->car) && sess->car_last_rx_ms + car_peer_end_wait_ms(sess) < d)
             d = sess->car_last_rx_ms + car_peer_end_wait_ms(sess);
+        if (car_caller_hung_up(sess->car) && sess->car_last_rx_ms + ARQ_CAR_PEER_QUIET_MS < d)
+            d = sess->car_last_rx_ms + ARQ_CAR_PEER_QUIET_MS;
         if (sess->teardown == ARQ_TD_DRAINING && sess->teardown_deadline_ms < d)
             d = sess->teardown_deadline_ms;
         if (sess->teardown == ARQ_TD_DRAINING && sess->car_last_rx_ms + ARQ_CAR_PEER_QUIET_MS < d)

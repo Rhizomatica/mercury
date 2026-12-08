@@ -539,23 +539,23 @@ void test_connect_other_version_refused(void)
                            (uint8_t)(ARQ_BW_TOKEN_2300 | minor << ARQ_CONNECT_EXT_MINOR_SHIFT));
         TEST_ASSERT_TRUE(arq_protocol_connect_version_ok(any, ARQ_CONTROL_FRAME_SIZE));
         TEST_ASSERT_EQUAL_INT((int)minor, arq_protocol_connect_minor(any));
-        /* the layout reads at every minor; a station connects only from
-         * ARQ_CONNECT_MINOR_MIN, the ladder with PSK3 at rung 2 */
-        TEST_ASSERT_EQUAL(minor >= ARQ_CONNECT_MINOR_MIN, arq_protocol_connect_compatible(any));
+        /* the layout reads at every minor; 2.0 (minor 0, wrapped) takes
+         * minor 0 only: 1-3 are 1.9.21-1.9.27, other ladders */
+        TEST_ASSERT_EQUAL(minor == 0, arq_protocol_connect_compatible(any));
     }
 }
 
-/* An ACCEPT of an older minor still parses: its session id and the called
- * station's CRC are where they are at every minor.  arq.c relies on it to
- * end a call the station called answers from a minor that does not connect
- * (RX_ACCEPT_OLD) instead of calling on. */
+/* An ACCEPT of an older minor (1-3, before the wrap) still parses: its
+ * session id and the called station's CRC are where they are at every
+ * minor.  arq.c relies on it to end a call the station called answers from
+ * a minor that does not connect (RX_ACCEPT_OLD) instead of calling on. */
 void test_old_minor_accept_still_parses(void)
 {
     uint8_t frame[INT_BUFFER_SIZE];
     TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_FRAME_SIZE,
         arq_protocol_build_accept(frame, sizeof(frame), 0x2A, "K7EK", "KG9NI-7", 2300, 0, true, -9.0f,
                                   0x1234, false, false));
-    for (unsigned minor = 0; minor < ARQ_CONNECT_MINOR_MIN; minor++)
+    for (unsigned minor = 1; minor < 4; minor++)
     {
         uint8_t old[INT_BUFFER_SIZE];
         memcpy(old, frame, ARQ_CONTROL_FRAME_SIZE);

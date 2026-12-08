@@ -97,6 +97,17 @@
 #define CFG_KEY_STORE_ENABLED                 "store:enabled"
 #define CFG_KEY_STORE_PATH                    "store:path"
 #define CFG_KEY_STORE_MAX_MESSAGES            "store:max_messages"
+#define CFG_KEY_DIV_ENABLED         "diversity:enabled"
+#define CFG_KEY_DIV_UDP_PORT        "diversity:udp_port"
+#define CFG_KEY_DIV_UDP_BIND        "diversity:udp_bind"
+#define CFG_KEY_DIV_RATE            "diversity:sample_rate"
+#define CFG_KEY_DIV_CHANNELS        "diversity:channels"
+#define CFG_KEY_DIV_DELAY_MS        "diversity:delay_ms"
+#define CFG_KEY_DIV_INPUT           "diversity:input"
+#define CFG_KEY_DIV_RTP_GROUP       "diversity:rtp_group"
+#define CFG_KEY_DIV_RTP_IFACE       "diversity:rtp_iface"
+#define CFG_KEY_DIV_RTP_PORT        "diversity:rtp_port"
+#define CFG_KEY_DIV_RTP_SSRC        "diversity:rtp_ssrc"
 #define CFG_KEY_BEACON_ENABLE                 "beacon:enable"
 #define CFG_KEY_BEACON_INTERVAL_S             "beacon:interval_s"
 #define CFG_KEY_BEACON_GRID                   "beacon:grid"
@@ -252,6 +263,26 @@ typedef struct {
                                      * 0.5 dB). Default 128.                 */
     bool     hl2_pa;                /* the 5 W PA; off = the low-power
                                      * output. Default true.                 */
+    /* Receive diversity (#532, docs/RX-DIVERSITY.md): an extra receiver's
+     * audio, raw S16LE over UDP or RTP S16BE, decoded alongside the main
+     * radio. */
+    bool     div_enabled;           /* Default false: nothing changes.      */
+    int      div_udp_port;          /* Default 7355 (GQRX's).               */
+    char     div_udp_bind[64];      /* Default "" = every interface.        */
+    int      div_rate;              /* Stream rate, Hz. Default 48000.      */
+    int      div_channels;          /* 1 (default) or 2 (left used).        */
+    int      div_delay_ms;          /* Assumed delay behind the main radio
+                                     * until one is measured. Default 300,
+                                     * clamped 0..5000.                      */
+    char     div_input[8];          /* "udp" (default, GQRX) or "rtp"
+                                     * (ka9q-radio, radiod).                 */
+    char     div_rtp_group[128];    /* rtp: multicast group or unicast
+                                     * address, numeric or a name.           */
+    char     div_rtp_iface[32];     /* rtp: interface to join on; "" = the
+                                     * system's choice.                      */
+    int      div_rtp_port;          /* rtp: data port. Default 5004.        */
+    uint32_t div_rtp_ssrc;          /* rtp: only this sender; 0 (default) =
+                                     * the first heard.                      */
 } mercury_config;
 
 /* Load configuration from an INI file into |cfg|.
