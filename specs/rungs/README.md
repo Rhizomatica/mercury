@@ -74,6 +74,12 @@ the MFSK floor by mistake: `FloorFallback` below covers that (#529).
 `test_car_explore oct27` (`cliff:-5` bidirectional, frames 0, 3 and 6 lost)
 is the regression test for the case the fall-back gets right.
 
+No model here covers the caller's control to a control-deaf callee going on
+the callee's rung (`my_ctl_mode`).  `RungAgreement` has no floor
+and no deaf station, and its REQ is always decoded; `FloorFallback` and
+`FloorSilence` carry only the caller's data, and the case is the caller's poll
+for the callee's.  `tests/sim/test_car_deaf_ack.c` tests it.
+
 ## FloorFallback
 
 `RungAgreement` and `FloorSilence` combined (`FloorFallback.tla`): the

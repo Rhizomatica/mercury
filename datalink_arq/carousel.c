@@ -446,6 +446,17 @@ static int ctl_mode(const car_t *c)
     if (isnan(db) && c->peer_snr_ms) db = c->peer_snr_db;
     return db >= ARQ_SNR_MIN_CTL_FAST_DB ? ARQ_CONTROL_MODE_FAST : ARQ_CONTROL_MODE;
 }
+/* The mode of my next control frame.  To a control-deaf peer it is the
+ * floor, MFSK -- unless I am the caller and its payload decoder is on a rung
+ * (s_prev_lv), where it hears no MFSK: then that rung, behind CTL_FLOOR_MARK all the same.  On air
+ * (K7EK -> KG9NI, 7 Dec 2026 20:28Z) KG9NI, deaf to the control mode, asked
+ * for a round on PSK3; K7EK's turn quantum was spent, and its MFSK poll for
+ * KG9NI's data went unheard. */
+static int my_ctl_mode(const car_t *c)
+{
+    if (!ctl_on_floor(c)) return ctl_mode(c);
+    return lmode(c, c->master && c->s_prev_lv > 0 ? c->s_prev_lv : 0);
+}
 /* The session's piece size (car_t.piece): CAR_PIECE, or CAR_PIECE_FLOOR
  * for a session that starts on the floor (car_start_sender / _receiver).
  * Arrays keep CAR_PIECE-byte rows; a piece uses the first piece_of(c). */
@@ -555,19 +566,19 @@ static void encode_ctl(const msg_t *m, uint8_t *b)
                       (m->backlog & 3));
 }
 
-/* A control frame: on the control mode, or on MFSK behind CTL_FLOOR_MARK to a
- * control-deaf peer (see ctl_on_floor). */
+/* A control frame: on the control mode, or behind CTL_FLOOR_MARK to a
+ * control-deaf peer, on MFSK or on the rung it listens on (my_ctl_mode). */
 static void put_ctl(const car_t *c, car_frame_t *f, const msg_t *m)
 {
     f->gap_ms = 0;
     if (ctl_on_floor(c)) {
         /* A frame fills its mode: the modem refuses anything shorter (on
          * the real modem a 15-byte MFSK control frame never went out). */
-        int room = mode_payload(lmode(c, 0));
+        int mode = my_ctl_mode(c), room = mode_payload(mode);
         memset(f->bytes, 0, (size_t)room);
         f->bytes[0] = CTL_FLOOR_MARK;
         encode_ctl(m, f->bytes + 1);
-        f->mode = lmode(c, 0); f->len = room;
+        f->mode = mode; f->len = room;
     } else {
         encode_ctl(m, f->bytes);
         f->mode = ctl_mode(c); f->len = CAR_POLL_BYTES;
@@ -1289,9 +1300,9 @@ static bool reprobe_due(const car_t *c, int lv, uint64_t now)
 static uint64_t round_overhead(const car_t *c, int lv)
 {
     if (lv == 0 && c->io.pattern) return FLOOR_OVERHEAD_MS;
-    /* The poll goes on the floor to a peer deaf to the control mode: its
-     * MFSK frame, not the 4.4 s it is otherwise. */
-    return ctl_on_floor(c) ? ROUND_OVERHEAD_MS - 4400 + level_air(c, 0) : ROUND_OVERHEAD_MS;
+    /* To a peer deaf to the control mode the poll goes on the floor, or on
+     * the rung it listens on: that frame, not the 4.4 s it is otherwise. */
+    return ctl_on_floor(c) ? ROUND_OVERHEAD_MS - 4400 + mode_air(my_ctl_mode(c)) : ROUND_OVERHEAD_MS;
 }
 static int keydown_cap(const car_t *c, int lv);
 /* For bounds (tests/sim/carousel_bound.c): a rung's geometry as the carousel
@@ -1341,7 +1352,7 @@ static int behind_ctl_n(const car_t *c, int lv, int n)
 {
     if (!capped(c) || n <= 0) return n;
     int64_t room = (int64_t)c->io.max_keydown_ms - (int64_t)kd_frame_extra(c) -
-                   (int64_t)(ctl_on_floor(c) ? level_air(c, 0) : mode_air(ctl_mode(c))) - CHAIN_GAP_MS;
+                   (int64_t)mode_air(my_ctl_mode(c)) - CHAIN_GAP_MS;
     while (n > 0 && (int64_t)round_air(c, lv, n) > room) n--;
     return n;
 }
@@ -2632,12 +2643,12 @@ static uint64_t kind_len(const car_t *c, int kind)
     case KD_ROUND:         return head + round_air(c, c->tx_level, round_n(c)) + TAIL_MS;
     case KD_BOTH:          if (inline_poll(c))
                                return head + round_air(c, c->tx_level, round_n(c)) + TAIL_MS;
-                           return head + (ctl_on_floor(c) ? level_air(c, 0) : mode_air(ctl_mode(c))) +
+                           return head + mode_air(my_ctl_mode(c)) +
                                   CHAIN_GAP_MS + round_air(c, c->tx_level, behind_ctl_n(c, c->tx_level, round_n(c))) +
                                   TAIL_MS;
     case KD_PATTERN_ACK:
     case KD_PATTERN_BREAK: return 110 + PATTERN_AIR_MS + TAIL_MS;
-    default:               return head + (ctl_on_floor(c) ? level_air(c, 0) : mode_air(ctl_mode(c))) + TAIL_MS;
+    default:               return head + mode_air(my_ctl_mode(c)) + TAIL_MS;
     }
 }
 static uint64_t plan_len(const car_t *c) { return kind_len(c, c->plan); }
@@ -2647,13 +2658,14 @@ static void m_note(car_t *c, int kind, uint32_t r, uint32_t d, int k, uint32_t r
     c->m_kind = kind; c->m_kd.r = r; c->m_kd.d = d; c->m_kd.k = (uint8_t)k;
     c->m_kd.p = k ? slot_period(c, d, rp) : 0;
 }
-static uint32_t my_ctl_d(const car_t *c) { return ctl_on_floor(c) ? D_MFSK_MS : D_OFDM_MS; }
+static uint32_t my_ctl_d(const car_t *c) { return d_of_mode(my_ctl_mode(c)); }
 
 static void m_key_plan(car_t *c)
 {
     int kind = c->plan;
     c->m_keyed = true;
     c->plan_not_before = 0;
+    if (!c->s_answered) c->s_prev_lv = -1;   /* unanswered: S may have left its rung */
     c->kd_allowed = kind_len(c, kind);
     c->plan = KD_NONE;
     c->m_state = MS_WAIT;
@@ -2732,6 +2744,7 @@ static void m_key_plan(car_t *c)
         break;
     }
     if (c->m_kind != KD_BOTH) c->offered = false;   /* it went as something else */
+    if (kind == KD_ROUND || kind == KD_BOTH) c->s_prev_lv = -1;  /* my round: S answers anew */
 }
 
 /* A request/response application answers a delivery within a second (on
@@ -3302,6 +3315,7 @@ static void m_on_ctl(car_t *c, uint64_t now, const msg_t *m)
         }
         car_trace(c, "tx polled lv=%d n=%d loss=%.2f", m->level, m->n, c->tx_loss);
         c->s_answered = true;
+        c->s_prev_lv = m->level > 0 ? c->tx_level : -1;
         /* Polled for its round as well, it answered with no round: it had
          * nothing to send, as a status says -- not frames lost. */
         if (!m->h_n && c->m_kind == KD_BOTH && (m->poll_id & 0x0F) == (c->poll_id & 0x0F) && !m->has_data)
@@ -3737,11 +3751,6 @@ static void note_peer_ctl_deaf(car_t *c, bool deaf)
 
 bool car_peer_ctl_deaf(const car_t *c) { return c && ctl_on_floor(c); }
 
-int car_floor_listen_mode(const car_t *c)
-{
-    return c && peer_ctl_on_floor(c) && c->rx_level != 0 ? lmode(c, 0) : 0;
-}
-
 /* The peer hears my control mode, but not by much: how it last said it hears
  * me, moved by my own readings since where I have them (peer_hears_me_db),
  * is below CTL_LOSS_OFF_DB (-3 dB), the band where on air DATAC16 got
@@ -4002,6 +4011,7 @@ void car_on_pattern(car_t *c, uint64_t now, int kind)
     if (c->master) {
         c->s_answered = true;
         c->ok_lv = c->last_lv; c->fell_back = false;
+        c->s_prev_lv = c->last_lv;      /* S stays where my round came */
         if (c->m_kind == KD_BOTH) c->status_seen = true;   /* S had no round to send, or it would have */
         /* the answer to my round: my latest keydown */
         m_heard_end(c, now, c->nmlog ? c->mlog[c->nmlog - 1].mk : -1, false, 0);

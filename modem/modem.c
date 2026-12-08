@@ -685,9 +685,6 @@ static void note_rx_freq_offset(const modem_codec_t *codec)
 /* Carousel session seed (see arq_modem_set_crc_seed_fn).  While set, HARQ is
  * off: consecutive carousel frames are different codewords, never copies. */
 static _Atomic bool g_crc_seed_active = false;
-/* ...and the seed, for the MFSK listener's own instances, outside the pool
- * (listener_apply_seed). */
-static _Atomic uint16_t g_crc_seed = 0;
 
 /* The peer's offset, for the pattern detectors (mfsk_pattern_set_rx_offset):
  * from its own MFSK frames only, those that carry the session's seed -- not a
@@ -2351,7 +2348,6 @@ static int harq_enabled(void)
 static void modem_apply_crc_seed(uint16_t seed)
 {
     atomic_store(&g_crc_seed_active, seed != 0);
-    atomic_store(&g_crc_seed, seed);
     /* The session's patterns, too: only its peer's ACK/BREAK count -- at
      * nominal until its first MFSK frame says where it is. */
     mfsk_pattern_set_session(seed);
@@ -2776,23 +2772,6 @@ bool modem_rx_frame_in_flight(const char **mode_name, uint64_t *for_ms)
     if (for_ms)
         *for_ms = now > oldest ? now - oldest : 0;
     return true;
-}
-
-/* The session's CRC seed on a listener's own instances, which
- * modem_apply_crc_seed does not reach: they are not in the pool.  Plain CRC
- * stays accepted, so CALLs decode as before. */
-static void listener_apply_seed(rx_worker_t *w, uint16_t seed)
-{
-    modem_codec_t *own[] = { &w->own_codec, &w->own_narrow };
-    for (size_t i = 0; i < sizeof(own) / sizeof(own[0]); i++)
-    {
-        if (!modem_codec_valid(own[i]) || !own[i]->be->set_crc_seed)
-            continue;
-        pthread_mutex_t *l = modem_inst_lock_for(own[i]->ctx);
-        pthread_mutex_lock(l);
-        own[i]->be->set_crc_seed(own[i]->ctx, seed, true);
-        pthread_mutex_unlock(l);
-    }
 }
 
 /* Bind a worker's own codec instance (see rx_worker_t.own_codec). */
@@ -3593,7 +3572,6 @@ void *rx_thread(void *g_modem)
                   l == 0 ? "own" : "other");
     }
     bool listen_fed = false, listen_alt_fed = false;
-    uint16_t listen_seed = 0;
     uint32_t listen_spells_seen = 0;
     uint32_t listen_releases_seen = 0;
     bool listen_spells_known = false;
@@ -3742,28 +3720,14 @@ void *rx_thread(void *g_modem)
         atomic_store(&w_listen.policy_ready, arq_policy_ready);
         atomic_store(&w_listen_alt.policy_ready, arq_policy_ready);
 
-        /* The MFSK listener only runs while a frame can arrive on MFSK and
-         * nothing else would decode it: a CALL, or in a session the peer's
-         * control on the floor while the payload decoder is on another mode.
-         * Without the second, a poll sent there instead of the round asked
-         * for was lost for certain (on air, K7EK -> KG9NI, 7 Dec 2026
-         * 20:28Z).  Decode only: it does not hold our keying.  Leaving that
-         * state drops what it holds, so a later spell starts from fresh
-         * audio. */
-        int session_floor = arq_policy_ready ? arq_snapshot.session_floor_listen_mode : 0;
-        int listen_mode = session_floor ? session_floor
-                        : arq_policy_ready && arq_snapshot.listen_floor_mode
+        /* The MFSK call listener only runs while a CALL can arrive on MFSK and
+         * nothing else would decode it.  Leaving that state drops what it
+         * holds, so a later listening spell starts from fresh audio. */
+        int listen_mode = arq_policy_ready && arq_snapshot.listen_floor_mode
                         ? arq_snapshot.listen_floor_mode : MERCURY_MODE_MFSK;
-        bool feed_listen = modem_codec_valid(&w_listen.own_codec) && arq_policy_ready &&
-                           (arq_snapshot.listening_for_calls || session_floor) &&
+        bool feed_listen = modem_codec_valid(&w_listen.own_codec) &&
+                           arq_policy_ready && arq_snapshot.listening_for_calls &&
                            payload_mode != listen_mode;
-        uint16_t crc_seed = atomic_load(&g_crc_seed);
-        if (crc_seed != listen_seed)
-        {
-            listener_apply_seed(&w_listen, crc_seed);
-            listener_apply_seed(&w_listen_alt, crc_seed);
-            listen_seed = crc_seed;
-        }
         if (listen_mode != atomic_load(&w_listen.mode))
         {
             /* the station's bandwidth changed: what is buffered was for the
@@ -4101,7 +4065,7 @@ void *rx_thread(void *g_modem)
             rx_inflight_note(RX_INFLIGHT_LISTEN_ALT, atomic_load(&w_listen_alt.mode),
                              &m_listen_alt, now);
             if (arq_policy_ready && (rx_inflight_call(RX_INFLIGHT_CTRL) ||
-                                     (!session_floor && rx_inflight_call(RX_INFLIGHT_LISTEN)) ||
+                                     rx_inflight_call(RX_INFLIGHT_LISTEN) ||
                                      rx_inflight_call(RX_INFLIGHT_LISTEN_ALT)))
                 arq_note_call_in_flight();   /* a scanning host is held (#527) */
         }

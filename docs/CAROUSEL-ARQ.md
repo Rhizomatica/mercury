@@ -39,13 +39,12 @@ side that sees what arrives.  Per direction:
 - every frame says how many follow, so the receiver knows when the round ends
   and polls again.  No sequence numbers, no per-frame ACKs.
 
-**Control on the floor.**  To a station that hears it below the control mode,
-the peer sends its control on the MFSK floor (`ctl_on_floor`), which the
-control decoder does not read.  While the payload decoder is on another mode,
-that station decodes the floor on the MFSK listener beside it
-(`car_floor_listen_mode`; the listener that hears CALLs when idle), so a poll
-sent where it expected a round still reaches it.  It only decodes: it does not
-hold the station's keying.
+**Control to a control-deaf station.**  To a station that hears it below the
+control mode, the peer sends its control on the MFSK floor (`ctl_on_floor`),
+which only the payload decoder reads.  While a deaf callee's decoder is on a
+rung instead, as its last answer asked, the caller sends its control there,
+behind the same mark byte (`s_prev_lv` on the caller, `my_ctl_mode`), until it sends a round
+or a keydown of its goes unanswered.
 
 **The short control frame.**  A control frame (POLL, HANDOVER, STATUS) goes
 on the short control frame (`PSKC`, 1.42 s, the same 14 bytes) instead of

@@ -84,8 +84,6 @@ typedef struct {
     uint8_t  tx[CAR_SIM_BYTES];  size_t tx_len, tx_read;
     uint8_t  rx[CAR_SIM_BYTES + 64]; size_t rx_len;
     int      rx_mode;              /* the payload decoder's binding */
-    int      floor_mode;           /* the floor listener's, 0 off (car_floor_listen_mode) */
-    uint64_t floor_since;
     uint64_t bound_at;             /* ...since */
     uint64_t tx_start, tx_end;     /* current/last keydown */
     /* The frames of that keydown, for CAR_CS_DECODABLE: a decoder syncs on a
@@ -907,8 +905,7 @@ void carousel_sim_run(uint64_t seed, const char *chan, bool bidir, uint64_t limi
                 float snr = (float)(frame_snr(s, e.f_start, e.mode) + snr_bias(e.mode));
                 note_snr(e.mode, snr);
                 car_on_frame(&s->car, now_ms, e.bytes, e.len, e.mode, true, snr, 0);
-            } else if ((e.mode == s->rx_mode && (!cs_decodable || s->bound_at <= e.f_start)) ||
-                       (e.mode == s->floor_mode && s->floor_since <= e.f_start)) {
+            } else if (e.mode == s->rx_mode && (!cs_decodable || s->bound_at <= e.f_start)) {
                 heard(s);
                 float snr = (float)(frame_snr(s, e.f_start, e.mode) + snr_bias(e.mode));
                 note_snr(e.mode, snr);
@@ -922,10 +919,6 @@ void carousel_sim_run(uint64_t seed, const char *chan, bool bidir, uint64_t limi
             for (int i = 0; i < 2; i++) if (S[i].tx_len != len[i]) car_on_app_data(&S[i].car, now_ms);
         }
         for (int i = 0; i < 2; i++) car_on_time(&S[i].car, now_ms);
-        for (int i = 0; i < 2; i++) {        /* as modem.c feeds its MFSK listener */
-            int fm = getenv("CAR_NO_FLOOR_LISTEN") ? 0 : car_floor_listen_mode(&S[i].car);
-            if (fm != S[i].floor_mode) { S[i].floor_mode = fm; S[i].floor_since = now_ms; }
-        }
         for (int i = 0; i < 2; i++) {
             size_t inflight = car_tx_inflight(&S[i].car), shown = car_tx_inflight_unstopped(&S[i].car);
             size_t in = S[i].tx_read - shown, have = S[i ^ 1].rx_len;

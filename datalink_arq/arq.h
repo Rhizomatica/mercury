@@ -148,9 +148,6 @@ typedef struct
     /* The MFSK floor of my own bandwidth (arq_floor_mode), which callers at
      * it escalate to: the one the MFSK call listener decodes. */
     int listen_floor_mode;
-    /* In a session, the MFSK floor to decode beside the payload decoder, or 0
-     * (car_floor_listen_mode). */
-    int session_floor_listen_mode;
     int trx;
     int tx_backlog_bytes;
     int speed_level;
