@@ -87,8 +87,16 @@ that channel.
 - **Retry when busy:** a beacon that falls due while Mercury is busy is tried
   again 30 to 90 s later. It isn't queued behind the session.
 - **Timing:** the first beacon goes out 30 to 150 s after start. Each later one
-  follows interval_s ± 10 % after the one before. Gateways started at the same
-  time (after a power cut, say) drift apart instead of colliding every time.
+  follows interval_s ± 10 % after the one before, but never less than 300 s
+  after it: at the floor the variation only goes up. Gateways started at the
+  same time (after a power cut, say) drift apart instead of colliding every
+  time.
+- **One beacon per station:** if a host sends its own station beacon through
+  Mercury (radiod's position beacon on a HERMES station), the gateway beacon
+  stays off. Each station frame a host sends holds it for 8 hours, and the
+  log says so once ("A host sends station beacons: gateway beacon held"). It
+  comes back 30 to 150 s after the host's last beacon plus those 8 hours.
+  No setting is needed on either side.
 - **Clear channel only:** a beacon is not queued while the channel is heard. It
   is tried again 30 to 90 s later instead. Once queued, it goes when no decoder
   is on a frame. A host's station message goes anyway after about 10 s of a

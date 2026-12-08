@@ -40,6 +40,10 @@
 #define GW_BEACON_INTERVAL_DEFAULT_S 900
 #define GW_BEACON_INTERVAL_MIN_S     300     /* a floor the operator can't lower */
 #define GW_BEACON_INTERVAL_MAX_S     14400
+/* One beacon per station: after a host's station frame (radiod's position
+ * beacon, layouts 0/1) the gateway beacon holds this long, so it never runs
+ * alongside a host that beacons, whatever the two intervals. */
+#define GW_BEACON_HOST_HOLD_S        (2 * GW_BEACON_INTERVAL_MAX_S)
 
 /* Services, bits 2-7 of byte 13 (discussion #553). */
 #define GW_BEACON_SVC_RMS     (1u << 2)   /* Winlink RMS gateway       */
@@ -100,8 +104,16 @@ void gw_beacon_get_config(int *interval_s, char grid[5], uint32_t *frequency_hz,
  * finds Mercury busy is retried 30-90 s later, never queued behind the
  * session.  The first is due 30-150 s after the beacon is enabled, and each
  * later one interval_s +/- 10 % after the one before, so that gateways
- * started together drift apart. */
+ * started together drift apart; the gap never goes below
+ * GW_BEACON_INTERVAL_MIN_S.  While a host's station frames hold it
+ * (gw_beacon_host_sent), it is never due; it resumes 30-150 s after the
+ * hold ends. */
 bool gw_beacon_due(uint64_t now_ms, bool idle);
+
+/* A host's station frame (any layout but GW_BEACON_LAYOUT) just went on the
+ * air: hold the gateway beacon for GW_BEACON_HOST_HOLD_S from now_ms.
+ * Returns true when this starts a hold (none was running), for a log line. */
+bool gw_beacon_host_sent(uint64_t now_ms);
 
 /* Tests only: restart the schedule and seed its randomness. */
 void gw_beacon_reset(uint32_t seed);

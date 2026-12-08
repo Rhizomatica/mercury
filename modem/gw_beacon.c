@@ -243,6 +243,7 @@ static char     g_grid[5];
 static uint32_t g_frequency_hz;
 static uint8_t  g_services;
 static uint64_t g_next_ms;          /* 0: not scheduled yet */
+static uint64_t g_host_until_ms;    /* held until then by a host's beacons; 0: no hold */
 static uint32_t g_rng;
 
 static uint32_t rng_next(void)
@@ -280,6 +281,7 @@ void gw_beacon_configure(bool enabled, int interval_s, const char *grid,
     g_frequency_hz = frequency_hz;
     g_services = (uint8_t)(services & GW_BEACON_SVC_MASK);
     g_next_ms = 0;
+    g_host_until_ms = 0;
     pthread_mutex_unlock(&g_lock);
 }
 
@@ -306,7 +308,13 @@ bool gw_beacon_due(uint64_t now_ms, bool idle)
 {
     bool due = false;
     pthread_mutex_lock(&g_lock);
-    if (g_enabled)
+    if (g_enabled && g_host_until_ms != 0 && now_ms < g_host_until_ms)
+    {
+        /* A host beacons for this station: not this one. */
+        if (g_next_ms == 0 || g_next_ms < g_host_until_ms)
+            g_next_ms = g_host_until_ms + rand_ms(30, 150);
+    }
+    else if (g_enabled)
     {
         if (g_next_ms == 0)
             g_next_ms = now_ms + rand_ms(30, 150);
@@ -314,9 +322,13 @@ bool gw_beacon_due(uint64_t now_ms, bool idle)
         {
             if (idle)
             {
+                /* +/- 10 %, but never under the floor: at the floor the
+                 * jitter only goes up. */
                 uint32_t tenth = (uint32_t)g_interval_s / 10u;
-                g_next_ms = now_ms + rand_ms((uint32_t)g_interval_s - tenth,
-                                             (uint32_t)g_interval_s + tenth);
+                uint32_t lo = (uint32_t)g_interval_s - tenth;
+                if (lo < GW_BEACON_INTERVAL_MIN_S)
+                    lo = GW_BEACON_INTERVAL_MIN_S;
+                g_next_ms = now_ms + rand_ms(lo, (uint32_t)g_interval_s + tenth);
                 due = true;
             }
             else
@@ -327,10 +339,20 @@ bool gw_beacon_due(uint64_t now_ms, bool idle)
     return due;
 }
 
+bool gw_beacon_host_sent(uint64_t now_ms)
+{
+    pthread_mutex_lock(&g_lock);
+    bool starts = g_host_until_ms == 0 || now_ms >= g_host_until_ms;
+    g_host_until_ms = now_ms + (uint64_t)GW_BEACON_HOST_HOLD_S * 1000u;
+    pthread_mutex_unlock(&g_lock);
+    return starts;
+}
+
 void gw_beacon_reset(uint32_t seed)
 {
     pthread_mutex_lock(&g_lock);
     g_next_ms = 0;
+    g_host_until_ms = 0;
     g_rng = seed;
     pthread_mutex_unlock(&g_lock);
 }
