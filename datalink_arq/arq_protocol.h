@@ -610,7 +610,14 @@ int arq_protocol_build_disconnect(uint8_t *buf, size_t buf_len,
  * (RX_ACCEPT_OLD).  1.9.20 sent minor 0 too and reads any minor: it is the
  * one release the wrap cannot keep apart, and would connect on another
  * ladder (specs/connect, ConnectHandshake_old20.cfg).  It was current two
- * days (1.9.21 followed on 2026-10-24); that risk is taken. */
+ * days (1.9.21 followed on 2026-10-24); that risk is taken.
+ *
+ * The next wire break cannot be a plain bump.  Each of minors 1, 2 and 3
+ * pairs with a release in the field, on another ladder: 1.9.21-1.9.24 read
+ * any minor, 1.9.25-1.9.26 take 2 and up, 1.9.27 takes 3.  It needs another
+ * field or frame type.  Nor does minor 0 tell 2.0 development builds apart:
+ * a ladder change before 2.0 (rung 7, arq:rung7) has to land before 2.0 is
+ * released. */
 #define ARQ_CONNECT_MINOR             0
 /* The lowest minor this station connects to.  Of 1.9.x: minor 2 (1.9.25)
  * gave each bandwidth its own ladder (BW2300 rung 1 the 2 kHz MFSK, the BW500
