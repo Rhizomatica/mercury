@@ -283,12 +283,14 @@ void test_config_dump_reports_what_the_file_sets(void)
     TEST_ASSERT_NULL(strstr(buf, "3 settings"));
     /* And a file that is not there: the dump adds one warn line and no
      * settings -- the missing-file case is already loudly reported by the
-     * CLI, the dump is not a second voice. */
+     * CLI, the dump is not a second voice.  It says that what startup set
+     * over the file is not named, rather than leave that unsaid. */
     mercury_config eff;
     cfg_set_defaults(&eff);
     dump_to_buf_as("test_cfg_dump-missing.ini", &eff, HERMES_LOG_LEVEL_INFO,
                    buf, sizeof buf);
     TEST_ASSERT_NOT_NULL(strstr(buf, "cannot re-read test_cfg_dump-missing.ini"));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "what startup set over it is not named"));
     TEST_ASSERT_NULL(strstr(buf, "callsign"));
 }
 
@@ -323,6 +325,30 @@ void test_config_dump_names_what_overrode_the_file(void)
     TEST_ASSERT_NOT_NULL(strstr(buf, "main:log_utc = true"));
     TEST_ASSERT_NULL(strstr(buf, "main:log_utc = true ("));
     TEST_ASSERT_NOT_NULL(strstr(buf, "4 settings, 3 not at default"));
+}
+
+/* A number with a leading 0 is octal to cfg_read (strtol base 0), 0x hex:
+ * the dump says what it reads as, not the line alone as if decimal. */
+void test_config_dump_says_an_octal_or_hex_number_reads_otherwise(void)
+{
+    static const char *INI = "test_cfg_octal.ini";
+    unlink(INI);
+    FILE *f = fopen(INI, "w");
+    TEST_ASSERT_NOT_NULL(f);
+    fputs("[main]\nui_port = 010000\narq_tcp_base_port = 0x2134\n", f);
+    fclose(f);
+
+    mercury_config eff;
+    cfg_from_file(&eff, INI);
+    TEST_ASSERT_EQUAL_UINT(4096, eff.ui_port);          /* read as before */
+    TEST_ASSERT_EQUAL_INT(8500, eff.arq_tcp_base_port);
+
+    static char buf[8192];
+    dump_to_buf_as(INI, &eff, HERMES_LOG_LEVEL_INFO, buf, sizeof buf);
+    unlink(INI);
+
+    TEST_ASSERT_NOT_NULL(strstr(buf, "main:ui_port = 010000 (reads as: 4096)"));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "main:arq_tcp_base_port = 0x2134 (reads as: 8500)"));
 }
 
 /* A flag that sets a key the file does not write (-p 18340 with no
@@ -388,6 +414,68 @@ void test_config_dump_names_an_old_key_once(void)
     TEST_ASSERT_NULL(strstr(buf, "set at startup"));
 }
 
+/* Each of the four old [main] keys shares its row's member with a [ptt] key
+ * (cfg_key_aliases): a value startup set is named once for each, whichever
+ * side of the file the pair is on.  A pair dropped from the table names its
+ * member twice, main: and ptt: -- this is what fails then. */
+void test_config_dump_names_each_old_key_once(void)
+{
+    static const char *INI = "test_cfg_alias_all.ini";
+    unlink(INI);
+    FILE *f = fopen(INI, "w");
+    TEST_ASSERT_NOT_NULL(f);
+    fputs("[main]\ncallsign = PU2ABC\n", f);
+    fclose(f);
+
+    mercury_config eff;
+    cfg_from_file(&eff, INI);
+    eff.ptt.method = PTT_METHOD_HAMLIB;                        /* -P hamlib */
+    snprintf(eff.ptt.device, sizeof eff.ptt.device, "COM9");   /* -A COM9 */
+    eff.ptt.hamlib_log_level = 3;                              /* -H 3 */
+    eff.ptt.hamlib_serial_speed = 38400;
+
+    static char buf[16384];
+    dump_to_buf_as(INI, &eff, HERMES_LOG_LEVEL_INFO, buf, sizeof buf);
+    unlink(INI);
+
+    /* Neither key in the file: named by the [ptt] key, once. */
+    TEST_ASSERT_NOT_NULL(strstr(buf,
+        "ptt:method = hamlib (not in the file: set at startup, else none)"));
+    TEST_ASSERT_NOT_NULL(strstr(buf,
+        "ptt:device = COM9 (not in the file: set at startup, else \"\")"));
+    TEST_ASSERT_NOT_NULL(strstr(buf,
+        "ptt:hamlib_log_level = 3 (not in the file: set at startup, else 0)"));
+    TEST_ASSERT_NOT_NULL(strstr(buf,
+        "ptt:hamlib_serial_speed = 38400 (not in the file: set at startup, else 0)"));
+    TEST_ASSERT_NULL(strstr(buf, "main:radio_model"));
+    TEST_ASSERT_NULL(strstr(buf, "main:radio_device"));
+    TEST_ASSERT_NULL(strstr(buf, "main:hamlib_log_level"));
+    TEST_ASSERT_NULL(strstr(buf, "main:radio_serial_speed"));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "1 setting, 1 not at default, 4 set at startup"));
+
+    /* The old keys in the file, none of the [ptt] ones: named by their own
+     * lines. */
+    f = fopen(INI, "w");
+    TEST_ASSERT_NOT_NULL(f);
+    fputs("[main]\nradio_model = 1049\nradio_device = COM3\n"
+          "radio_serial_speed = 38400\nhamlib_log_level = 2\n", f);
+    fclose(f);
+    cfg_from_file(&eff, INI);
+    eff.ptt.method = PTT_METHOD_SERIAL;
+    snprintf(eff.ptt.device, sizeof eff.ptt.device, "COM9");
+    eff.ptt.hamlib_log_level = 3;
+    eff.ptt.hamlib_serial_speed = 9600;
+    dump_to_buf_as(INI, &eff, HERMES_LOG_LEVEL_INFO, buf, sizeof buf);
+    unlink(INI);
+
+    TEST_ASSERT_NOT_NULL(strstr(buf, "main:radio_model = 1049 (overridden: serial)"));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "main:radio_device = COM3 (overridden: COM9)"));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "main:radio_serial_speed = 38400 (overridden: 9600)"));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "main:hamlib_log_level = 2 (overridden: 3)"));
+    TEST_ASSERT_NULL(strstr(buf, "ptt:"));
+    TEST_ASSERT_NULL(strstr(buf, "set at startup"));
+}
+
 /* No file at all: the built-in defaults alone log nothing (the CLI has said
  * so already), and a flag over them is named. */
 void test_config_dump_without_a_file_names_only_what_startup_set(void)
@@ -402,16 +490,56 @@ void test_config_dump_without_a_file_names_only_what_startup_set(void)
     dump_to_buf_as(NULL, &eff, HERMES_LOG_LEVEL_INFO, buf, sizeof buf);
     TEST_ASSERT_NOT_NULL(strstr(buf,
         "main:arq_tcp_base_port = 18340 (not in the file: set at startup, else 8300)"));
-    TEST_ASSERT_NOT_NULL(strstr(buf, "no configuration file: 1 setting set at startup"));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "no configuration file read: 1 setting set at startup"));
+}
+
+/* A file that no longer reads as it did at startup gives no file-alone
+ * config, so what startup set over it cannot be told apart.  The warning
+ * says so: the lines do not go missing without a word. */
+void test_config_dump_says_when_it_cannot_name_what_startup_set(void)
+{
+    static const char *INI = "test_cfg_changed.ini";
+    unlink(INI);
+    FILE *f = fopen(INI, "w");
+    TEST_ASSERT_NOT_NULL(f);
+    fputs("[main]\narq_tcp_base_port = 2300\n", f);
+    fclose(f);
+
+    mercury_config eff;
+    cfg_from_file(&eff, INI);
+    eff.broadcast_tcp_port = 18310;                /* -b 18310 */
+
+    /* As read at startup: the key startup set is named. */
+    static char buf[8192];
+    dump_to_buf_as(INI, &eff, HERMES_LOG_LEVEL_INFO, buf, sizeof buf);
+    TEST_ASSERT_NOT_NULL(strstr(buf,
+        "main:broadcast_tcp_port = 18310 (not in the file: set at startup, else 8100)"));
+
+    /* Changed before the dump, to something cfg_read refuses. */
+    f = fopen(INI, "w");
+    TEST_ASSERT_NOT_NULL(f);
+    fputs("[main]\narq_tcp_base_port = 2300\n[ptt]\nline = bogus\n", f);
+    fclose(f);
+    dump_to_buf_as(INI, &eff, HERMES_LOG_LEVEL_INFO, buf, sizeof buf);
+    unlink(INI);
+
+    TEST_ASSERT_NULL(strstr(buf, "set at startup"));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "does not read as it did at startup"));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "what startup set over it is not named"));
 }
 
 /* ui_port past 65535, or negative, wrapped through the uint16_t (99999
  * listened on 34463).  Out of range keeps the value before; the ends and 0
- * (the default) still read. */
+ * (the default) still read.  A multiple of 2^32 got past that check as
+ * well: iniparser_getint cuts the text to an int first, and 4294967296
+ * cut is 0, the default. */
 void test_ui_port_out_of_range_keeps_the_value_before(void)
 {
     static const struct { const char *text; uint16_t want; } cases[] = {
         { "99999", 10000 }, { "65536", 10000 }, { "-1", 10000 },
+        { "2147483648", 10000 }, { "4294967296", 10000 },
+        { "4294977297", 10000 }, { "-4294967296", 10000 },
+        { "0x100002710", 10000 },
         { "65535", 65535 }, { "1", 1 }, { "0", 0 },
     };
     for (size_t k = 0; k < sizeof cases / sizeof cases[0]; k++) {
@@ -424,6 +552,18 @@ void test_ui_port_out_of_range_keeps_the_value_before(void)
         TEST_ASSERT_TRUE(cfg_read(&c, TMP));
         TEST_ASSERT_EQUAL_UINT16_MESSAGE(cases[k].want, c.ui_port, cases[k].text);
     }
+
+    /* "The value before" is whatever the config held, not only the default:
+     * a port it already had stays. */
+    FILE *f = fopen(TMP, "w");
+    TEST_ASSERT_NOT_NULL(f);
+    fputs("[main]\nui_port = 99999\n", f);
+    fclose(f);
+    mercury_config c;
+    cfg_set_defaults(&c);
+    c.ui_port = 12345;
+    TEST_ASSERT_TRUE(cfg_read(&c, TMP));
+    TEST_ASSERT_EQUAL_UINT16(12345, c.ui_port);
 }
 
 /* A key written above the first [section] is stored as ":key" and read by
@@ -1149,9 +1289,12 @@ int main(void)
     RUN_TEST(test_invalid_line_and_invert_are_rejected);
     RUN_TEST(test_config_dump_reports_what_the_file_sets);
     RUN_TEST(test_config_dump_names_what_overrode_the_file);
+    RUN_TEST(test_config_dump_says_an_octal_or_hex_number_reads_otherwise);
     RUN_TEST(test_config_dump_names_what_startup_set_beyond_the_file);
     RUN_TEST(test_config_dump_names_an_old_key_once);
+    RUN_TEST(test_config_dump_names_each_old_key_once);
     RUN_TEST(test_config_dump_without_a_file_names_only_what_startup_set);
+    RUN_TEST(test_config_dump_says_when_it_cannot_name_what_startup_set);
     RUN_TEST(test_ui_port_out_of_range_keeps_the_value_before);
     RUN_TEST(test_config_dump_names_a_key_with_no_section);
     RUN_TEST(test_config_dump_keeps_defaults_at_debug);
