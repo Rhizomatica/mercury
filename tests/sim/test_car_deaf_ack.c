@@ -18,7 +18,10 @@ static car_t car;
 static int bound_mode;
 static int binds;
 
-static void io_keydown(void *ctx, const car_frame_t *frames, int n) { (void)ctx; (void)frames; (void)n; }
+static car_frame_t keyed;           /* the first frame of the last keydown */
+static void io_keydown(void *ctx, const car_frame_t *frames, int n) { (void)ctx; if (n) keyed = frames[0]; }
+static size_t io_tx_pending(void *ctx) { (void)ctx; return 4000; }
+static size_t io_tx_read(void *ctx, uint8_t *buf, size_t max) { (void)ctx; memset(buf, 0x55, max); return max; }
 static void io_bind_rx(void *ctx, int mode) { (void)ctx; bound_mode = mode; binds++; }
 static void io_pattern(void *ctx, int kind) { (void)ctx; (void)kind; }
 
@@ -123,6 +126,106 @@ void test_sender_without_patterns_keeps_its_rung(void)
     TEST_ASSERT_EQUAL_INT(1, car.tx_level);
 }
 
+/* M, with data of its own, hears S -- deaf to the control mode -- ask for its
+ * round on rung 2 and say it has data too. */
+static void master_polled_by_a_deaf_receiver(void)
+{
+    car.master = true;
+    car.s_prev_lv = -1;                          /* as car_init leaves M */
+    car.io.tx_pending = io_tx_pending;
+    car.io.tx_read = io_tx_read;
+    car.peer_ctl_deaf = CAR_DEAF_HARD;
+    msg_t m;
+    memset(&m, 0, sizeof(m));
+    m.type = M_POLL; m.level = 2; m.n = 1; m.has_data = true;
+    m_on_ctl(&car, 1000, &m);
+}
+
+static void master_keys(int kind)
+{
+    car.plan = kind; car.plan_lv = 2; car.plan_n = 1;
+    m_key_plan(&car);
+}
+
+/* K7EK -> KG9NI, 7 Dec 2026 20:28Z: M's turn quantum is spent, so it polls for
+ * S's data instead of sending the round S asked for -- where S listens. */
+void test_master_polls_a_deaf_receiver_on_the_rung_it_asked_for(void)
+{
+    master_polled_by_a_deaf_receiver();
+    car.phase_start = 0;
+    m_decide_send(&car, 10000000);
+    TEST_ASSERT_EQUAL_INT(KD_POLL, car.plan);
+    m_key_plan(&car);
+    TEST_ASSERT_EQUAL_INT(lmode(&car, 2), keyed.mode);
+    TEST_ASSERT_EQUAL_INT(mode_payload(lmode(&car, 2)), keyed.len);
+    TEST_ASSERT_EQUAL_UINT8(CTL_FLOOR_MARK, keyed.bytes[0]);
+
+    /* ...and S, its decoder there, takes it as M's poll. */
+    static car_t s;
+    car_io_t io = car.io;
+    car_init(&s, &io, 2, 2);
+    s.ctl_deaf = CAR_DEAF_HARD;
+    s.poll_level = 2; s.poll_n = 1;
+    bind_rx(&s, 2);
+    car_on_frame(&s, 20000, keyed.bytes, (size_t)keyed.len, keyed.mode, false, 5.0f, 0);
+    TEST_ASSERT_TRUE(s.anc.on);
+    TEST_ASSERT_EQUAL_INT(ANC_POLL, s.anc.kind);
+}
+
+/* S answers that poll with its own data: it has not moved, so M's next poll
+ * goes on the rung too.  S's round is the answer, not a poll or a pattern. */
+void test_master_stays_on_the_rung_after_the_receivers_data(void)
+{
+    master_polled_by_a_deaf_receiver();
+    master_keys(KD_POLL);
+
+    static car_t s;
+    car_io_t io = car.io;
+    car_init(&s, &io, 2, 2);
+    s.ctl_deaf = CAR_DEAF_HARD;
+    bind_rx(&s, 2);
+    car_on_frame(&s, 20000, keyed.bytes, (size_t)keyed.len, keyed.mode, false, 5.0f, 0);
+    TEST_ASSERT_TRUE(send_round(&s, s.tx_poll_id));
+    car_frame_t data = keyed;
+    TEST_ASSERT_EQUAL_INT(lmode(&car, car.rx_level), data.mode);
+    car_on_frame(&car, 40000, data.bytes, (size_t)data.len, data.mode, false, 5.0f, 0);
+    TEST_ASSERT_TRUE(car.m_heard);
+
+    master_keys(KD_POLL);
+    TEST_ASSERT_EQUAL_INT(lmode(&car, 2), keyed.mode);
+    TEST_ASSERT_EQUAL_UINT8(CTL_FLOOR_MARK, keyed.bytes[0]);
+}
+
+/* Unanswered, S may have given the rung up: the floor. */
+void test_master_returns_to_the_floor_when_unanswered(void)
+{
+    master_polled_by_a_deaf_receiver();
+    master_keys(KD_POLL);
+    master_keys(KD_POLL);
+    TEST_ASSERT_EQUAL_INT(lmode(&car, 0), keyed.mode);
+}
+
+/* After M's round S answers anew; what it said before is spent. */
+void test_master_returns_to_the_floor_after_its_round(void)
+{
+    master_polled_by_a_deaf_receiver();
+    car.tx_level = 2; car.tx_n = 1;
+    TEST_ASSERT_EQUAL_INT(2, car.s_prev_lv);
+    car.plan = KD_ROUND;
+    m_key_plan(&car);
+    TEST_ASSERT_EQUAL_INT(-1, car.s_prev_lv);
+}
+
+/* A receiver that hears the control mode gets it there, whatever its rung. */
+void test_master_keeps_the_control_mode_for_a_hearing_receiver(void)
+{
+    master_polled_by_a_deaf_receiver();
+    car.peer_ctl_deaf = 0;
+    master_keys(KD_POLL);
+    TEST_ASSERT_NOT_EQUAL(lmode(&car, 2), keyed.mode);
+    TEST_ASSERT_TRUE(keyed.bytes[0] != CTL_FLOOR_MARK);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -133,5 +236,10 @@ int main(void)
     RUN_TEST(test_sender_follows_a_deaf_receivers_ack_to_the_floor);
     RUN_TEST(test_sender_keeps_its_rung_on_a_hearing_receivers_ack);
     RUN_TEST(test_sender_without_patterns_keeps_its_rung);
+    RUN_TEST(test_master_polls_a_deaf_receiver_on_the_rung_it_asked_for);
+    RUN_TEST(test_master_stays_on_the_rung_after_the_receivers_data);
+    RUN_TEST(test_master_returns_to_the_floor_when_unanswered);
+    RUN_TEST(test_master_returns_to_the_floor_after_its_round);
+    RUN_TEST(test_master_keeps_the_control_mode_for_a_hearing_receiver);
     return UNITY_END();
 }

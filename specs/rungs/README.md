@@ -82,6 +82,9 @@ the MFSK floor by mistake: `FloorFallback` below covers that (#529).
 `test_car_explore oct27` (`cliff:-5` bidirectional, frames 0, 3 and 6 lost)
 is the regression test for the case the fall-back gets right.
 
+`DeafPoll` below covers the caller's control to a control-deaf callee going
+on the callee's rung.
+
 ## FloorFallback
 
 `RungAgreement` and `FloorSilence` combined (`FloorFallback.tla`): the
@@ -498,6 +501,29 @@ check above runs (696, 4831 and 4759 states, as before).
   | idle, BW500, `silence_fallback_s` 230 | 235 | 396 |
 
   The caller's own times are as in the table above.
+
+## DeafPoll
+
+Where the caller's control goes to a control-deaf callee (`DeafPoll.tla`;
+`my_ctl_mode`, `m_key_plan`): the MFSK floor, or the rung the callee's
+payload decoder is on, which the caller keeps from the callee's last poll or
+pattern until its own round or a keydown that drew nothing.  `OnRung`: a
+control frame sent on a rung goes where the callee listens.  `AfterHeard`:
+after a keydown the callee answered and the caller heard, the next control
+frame goes where it listens, rung or floor; not when the callee's poll was
+lost and only the data sent with it came.
+
+- `DeafPoll.cfg`: the code's rules.  No error.
+- `Mut_dp_floor.cfg`, the code before, control always on the floor: violates
+  `AfterHeard` (K7EK to KG9NI, 7 Dec 2026).
+- `Mut_dp_noreset.cfg`, no reset when a keydown draws nothing: violates
+  `OnRung`.
+- `Mut_dp_noround.cfg`, no reset on the caller's round: violates `OnRung`.
+  The callee answers the round with its poll and data, the poll is lost, and
+  the caller keeps a rung from before the round.
+- `Mut_dp_pollonly.cfg`, only a poll or a pattern counted as an answer:
+  violates `AfterHeard`.  The callee's data answers the caller's poll and the
+  next poll drops to the floor.
 
 ## PollRung
 
