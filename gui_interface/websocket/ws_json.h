@@ -47,4 +47,14 @@ int ws_json_parse_command(const char *json, size_t len, ws_command_t *cmd);
  * reports as "Invalid control character". */
 void ws_json_sanitise_utf8(char *s, size_t len);
 
+/* Format the reply to a command into `buf`:
+ *   rc == 0: {"status":"ok","command":"<command>"}
+ *   else:    {"status":"error","code":<rc>,"command":"<command>"}
+ * "command" names what is answered, so a client with several commands in
+ * flight knows which one an error is for.  It is left out unless the name is
+ * plain ([A-Za-z0-9_]): the name comes from the client, and is echoed only
+ * when it needs no escaping.  Returns the length written, or -1 when it does
+ * not fit (buf is then empty). */
+int ws_json_command_reply(char *buf, size_t buf_sz, const char *command, int rc);
+
 #endif /* WS_JSON_H_ */

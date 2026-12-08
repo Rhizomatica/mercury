@@ -200,6 +200,7 @@ struct OFDM *ofdm_create(const struct OFDM_CONFIG *config) {
     ofdm->codename = "HRA_112_112";
     ofdm->EsNodB = 3.0;
     ofdm->amp_est_mode = 0;
+    ofdm->cell_est = 0;
     ofdm->tx_bpf_en = true;
     ofdm->tx_bpf_proto = filtP650S900;
     ofdm->tx_bpf_proto_n = sizeof(filtP650S900) / sizeof(float);
@@ -237,6 +238,7 @@ struct OFDM *ofdm_create(const struct OFDM_CONFIG *config) {
     ofdm->codename = config->codename;
     ofdm->EsNodB = config->EsNodB;
     ofdm->amp_est_mode = config->amp_est_mode;
+    ofdm->cell_est = config->cell_est;
     ofdm->tx_bpf_en = config->tx_bpf_en;
     ofdm->tx_bpf_proto = config->tx_bpf_proto;
     ofdm->tx_bpf_proto_n = config->tx_bpf_proto_n;
@@ -297,6 +299,7 @@ struct OFDM *ofdm_create(const struct OFDM_CONFIG *config) {
   ofdm->config.codename = ofdm->codename;
   ofdm->config.EsNodB = ofdm->EsNodB;
   ofdm->config.amp_est_mode = ofdm->amp_est_mode;
+  ofdm->config.cell_est = ofdm->cell_est;
   ofdm->config.tx_bpf_en = ofdm->tx_bpf_en;
   ofdm->config.tx_bpf_proto = ofdm->tx_bpf_proto;
   ofdm->config.tx_bpf_proto_n = ofdm->tx_bpf_proto_n;
@@ -1780,6 +1783,64 @@ void ofdm_demod_shorts(struct OFDM *ofdm, int *rx_bits, short *rxbuf_in,
  * This is the rest of the function which expects that the data is
  * already in ofdm->rxbuf
  */
+/*
+ * A channel estimate for every data cell (cell_est modes), from the two pilot
+ * rows that bracket the modem frame:
+ *
+ *  - across carriers, each pilot row is smoothed, after the mean phase step
+ *    from one carrier to the next (the timing offset inside the guard, and
+ *    the channel's mean delay) is taken out, and put back after; without
+ *    that, smoothing across carriers averages pilots of different phase.
+ *    cell_est 1 smooths over 3 carriers ([1 2 1]), 2 over 5 ([1 2 3 2 1]):
+ *    the wider window takes out more noise and follows a channel that
+ *    changes fast across the band (a long delay spread) less well, which
+ *    costs a 16-QAM rung more than a QPSK one;
+ *  - in time, the estimate for data row rr is the straight line from this
+ *    frame's pilot to the next one's, so a channel that turns between the
+ *    two pilots is followed rather than averaged.
+ *
+ * h_this and h_next get the smoothed pilots of the two rows, carriers 1..nc.
+ */
+static void cell_pilot_rows(struct OFDM *ofdm, complex float *h_this,
+                            complex float *h_next) {
+  static const float w5[5] = {1.0f, 2.0f, 3.0f, 2.0f, 1.0f};
+  static const float w3[5] = {0.0f, 1.0f, 2.0f, 1.0f, 0.0f};
+  const float *w = ofdm->cell_est == 2 ? w5 : w3;
+  int nc = ofdm->nc;
+  complex float a[nc + 2], b[nc + 2];
+  complex float step = 0.0f;
+
+  for (int i = 1; i <= nc; i++) {
+    a[i] = ofdm->rx_sym[1][i] * conjf(ofdm->pilots[i]);
+    b[i] = ofdm->rx_sym[ofdm->ns + 1][i] * conjf(ofdm->pilots[i]);
+  }
+  for (int i = 1; i < nc; i++)
+    step += a[i + 1] * conjf(a[i]) + b[i + 1] * conjf(b[i]);
+  step /= cabsf(step) + 1E-12f;
+
+  complex float r = 1.0f;
+  for (int i = 1; i <= nc; i++) {
+    r *= conjf(step);
+    a[i] *= r;
+    b[i] *= r;
+  }
+  r = 1.0f;
+  for (int i = 1; i <= nc; i++) {
+    complex float sa = 0.0f, sb = 0.0f;
+    float sw = 0.0f;
+    for (int k = -2; k <= 2; k++) {
+      int c = i + k;
+      if (c < 1 || c > nc || w[k + 2] == 0.0f) continue;
+      sa += w[k + 2] * a[c];
+      sb += w[k + 2] * b[c];
+      sw += w[k + 2];
+    }
+    r *= step;
+    h_this[i] = r * sa / sw;
+    h_next[i] = r * sb / sw;
+  }
+}
+
 static void ofdm_demod_core(struct OFDM *ofdm, int *rx_bits) {
   int prev_timing_est = ofdm->timing_est;
   int i, j, k, rr, st, en;
@@ -2122,6 +2183,10 @@ static void ofdm_demod_core(struct OFDM *ofdm, int *rx_bits) {
   int bit_index = 0;
   float sum_amp = 0.0f;
 
+  bool cell = ofdm->cell_est && ofdm->phase_est_en && !ofdm->dpsk_en;
+  complex float h_this[ofdm->nc + 2], h_next[ofdm->nc + 2];
+  if (cell) cell_pilot_rows(ofdm, h_this, h_next);
+
   for (rr = 0; rr < ofdm->rowsperframe; rr++) {
     /*
      * Note the i starts with the second carrier, ends with Nc+1.
@@ -2130,7 +2195,15 @@ static void ofdm_demod_core(struct OFDM *ofdm, int *rx_bits) {
      * Also note we are using sym[2..8] or the seven data symbols.
      */
     for (i = 1; i < (ofdm->nc + 1); i++) {
-      if (ofdm->phase_est_en == true) {
+      float amp = aamp_est_pilot[i];
+      float phase = aphase_est_pilot[i];
+      if (cell) {
+        float t = (float)(rr + 1) / (float)ofdm->ns;
+        complex float h = (1.0f - t) * h_this[i] + t * h_next[i];
+        amp = cabsf(h);
+        phase = cargf(h);
+        rx_corr = ofdm->rx_sym[rr + 2][i] * conjf(h) / (amp + 1E-12f);
+      } else if (ofdm->phase_est_en == true) {
         if (ofdm->dpsk_en == true) {
           /* differential detection, using pilot as reference at start of frame
            */
@@ -2155,18 +2228,17 @@ static void ofdm_demod_core(struct OFDM *ofdm, int *rx_bits) {
        * the FEC decoder likes to have one amplitude per symbol
        * so convenient to log them all
        */
-      ofdm->rx_amp[(rr * ofdm->nc) + (i - 1)] = aamp_est_pilot[i];
-      sum_amp += aamp_est_pilot[i];
+      ofdm->rx_amp[(rr * ofdm->nc) + (i - 1)] = amp;
+      sum_amp += amp;
 
       /*
        * Note like amps in this implementation phase ests are the
        * same for each col, but we log them for each symbol anyway
        */
-      ofdm->aphase_est_pilot_log[(rr * ofdm->nc) + (i - 1)] =
-          aphase_est_pilot[i];
+      ofdm->aphase_est_pilot_log[(rr * ofdm->nc) + (i - 1)] = phase;
 
       if (ofdm->bps == 2) qpsk_demod(rx_corr, abit);
-      if (ofdm->bps == 4) qam16_demod(rx_corr, abit, aamp_est_pilot[i]);
+      if (ofdm->bps == 4) qam16_demod(rx_corr, abit, amp);
       for (int i = 0; i < ofdm->bps; i++)
         rx_bits[bit_index++] = abit[ofdm->bps - 1 - i];
     }

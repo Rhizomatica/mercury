@@ -3250,6 +3250,23 @@ int audioio_init_buffers(void)
         // backend needs the fixed SHM names.
         capture_buffer  = circular_buf_init_shm(SIGNAL_BUFFER_SIZE, (char *) SIGNAL_INPUT);
         playback_buffer = circular_buf_init_shm(SIGNAL_BUFFER_SIZE, (char *) SIGNAL_OUTPUT);
+        if (!capture_buffer || !playback_buffer)
+        {
+            HLOGE("audio-shm", "failed to initialize SHM audio buffers");
+            if (capture_buffer)
+            {
+                circular_buf_destroy_shm(capture_buffer, SIGNAL_BUFFER_SIZE, (char *) SIGNAL_INPUT);
+                circular_buf_free_shm(capture_buffer);
+                capture_buffer = NULL;
+            }
+            if (playback_buffer)
+            {
+                circular_buf_destroy_shm(playback_buffer, SIGNAL_BUFFER_SIZE, (char *) SIGNAL_OUTPUT);
+                circular_buf_free_shm(playback_buffer);
+                playback_buffer = NULL;
+            }
+            return -1;
+        }
     }
     else
     {

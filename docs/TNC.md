@@ -60,6 +60,8 @@ process first, then start the new one.  (Before this rule, the new instance
 took over.)
 
 All control commands and responses are **CR-terminated ASCII** (`\r`).
+Mercury also takes a command ended by LF or CR LF, and ignores empty lines;
+its own responses always end in CR alone.
 
 Command names are matched as **whole words**: `ABORTX` is not `ABORT`, and
 `MONITORING` is not `MONITOR`.  Extra words where a command takes none, or a
@@ -185,6 +187,43 @@ During connection setup, Mercury advertises the local BW token in `CALL` and
 returns the negotiated token in `ACCEPT`. If either side is `BW500`, the session
 stays at `500` on both ends. If both sides are wide, the session keeps the lower
 wide token (`2300` or `2750`) and `CONNECTED ... BW` reports that negotiated value.
+
+#### Not answering 500 Hz callers
+
+A station that takes only wide sessions can refuse the narrowband sessions
+it is called for: set `answer_bw500 = false` in the `[arq]` section of
+`mercury.ini`.  It is meant for wide stations in the US ACDS segments, where
+automatically controlled wideband stations must operate and narrowband ones
+have other places to go.
+
+- A CALL that advertises `500` (a caller at `BW500`) is not answered: no
+  ACCEPT goes on the air, and the host is never told `CONNECTED`.  The log
+  says `CALL from <call> at 500 Hz: not answered (arq:answer_bw500 is
+  off)`.  The protocol has no refusal frame, so silence is the answer, as
+  when encryption is required and the caller cannot encrypt: the caller
+  keeps calling until its call ends (`RETRIES`, `call_max_s`).
+- The CALL's bandwidth decides, not the mode it arrives on.  A `BW2300` or
+  `BW2750` caller also sends CALLs on the 500 Hz MFSK (`call_mfsk500`); they
+  advertise its own bandwidth and are answered.
+- A scanning host is held while any CALL arrives, before Mercury knows whom
+  it is for (`PENDING`), and released 2 s after a CALL it does not answer
+  (`CANCELPENDING`), as for a CALL to another station.
+- A peer that calls again has left the session it was in: that session
+  still ends at once, and a new CALL of its at 500 Hz is not answered.  A
+  session that was up is reported `DISCONNECTED`; a call being answered,
+  `CANCELPENDING`.
+- Only calls to this station are affected.  This station's own CONNECT to a
+  `BW500` station still connects at 500 Hz (the callee answers with the
+  lower bandwidth); keep it from calling narrow by keeping its own `BW` wide.
+
+The side effect to expect: wide stations calling you hold their CALLs while
+a narrow one calls you (see `RETRIES`, the wait for a station taking
+another caller).  They cannot tell an unanswered narrow caller from one you
+are answering, so a wide caller that hears a narrow station's CALLs to you
+waits up to about 210 s (180 s from the narrow station's first CALL, plus
+up to 30 s) before calling, even though you will never take that call.
+Without the setting it would wait as long while you answered the narrow
+station.
 
 ---
 
@@ -531,7 +570,7 @@ VERSION\r
 
 ```
 VARA version 4.9.0 registered\r
-VERSION VARA HF v4.9.0\r
+VERSION MERCURY HF v4.9.0 (Mercury v<mercury version>)\r
 ```
 
 This command exists for VARA-compatible clients that check the modem version
@@ -543,9 +582,15 @@ at startup, and two of them want different lines:
   `WRONG`), and ignores any other. Before the second line was added, Pat's
   VARA HF start-up got past the wait only while `CWID ON` was answered
   `WRONG`.
-- The second line has real VARA's form, `VERSION VARA HF v<n>`. VarAC
-  parses it as well, and a shorter `VERSION 4.9.0` made it log "Failed to
-  read VARA version".
+- The second line names Mercury, so a host can tell Mercury from VARA
+  (#721): RFMail checks this line against the modem type the user chose.
+  The version in the parentheses is the running build's own,
+  `MERCURY_VERSION` in `common/mercury_version.h`, which the release
+  workflow sets for each release.
+- VarAC parses the second line too. It reads the fourth word as VARA's
+  version and refuses anything below 4.8.8, so that word stays `v4.9.0`;
+  Mercury's own version follows it, and VarAC ignores it. A shorter
+  `VERSION 4.9.0` made VarAC log "Failed to read VARA version".
 
 ---
 
@@ -935,6 +980,51 @@ with `[crypto] mode = off`, where `ENCRYPT ON` changes nothing).  `WRONG\r` for
 anything else, including `ENCRYPT OFF` in `required` mode, where a clear session
 is never allowed.
 
+### CRYPTO
+
+```
+CRYPTO PUBKEY\r
+CRYPTO PEER LIST\r
+CRYPTO PEER ADD <CALLSIGN> <hex>\r
+CRYPTO PEER DEL <CALLSIGN>\r
+```
+
+Lets a host program exchange keys for encrypted sessions without anyone copying
+key files by hand (#732).  Only **public** keys travel: the station's private
+key is never sent by any command.  They work whatever `[crypto] mode` says, so the trust list
+can be prepared before encryption is switched on.  Making the station key and
+choosing the mode remain the operator's job (`mercury-keygen`, `mercury.ini`).
+
+| Command | Effect | Response |
+|---|---|---|
+| `CRYPTO PUBKEY` | Report this station's public key (from `key_file`) | `CRYPTO PUBKEY <64 hex>\r`, or `CRYPTO NOKEY\r` when there is no readable key |
+| `CRYPTO PEER LIST` | One line per trusted station, with its key's fingerprint (as `mercury-keygen` prints it) | `CRYPTO PEER <CALLSIGN> <16 hex>\r` per station, then `OK\r` |
+| `CRYPTO PEER ADD <CALLSIGN> <hex>` | Trust the 32-byte key (64 hex digits, either case) for that station: writes `<CALLSIGN>.pub` in `peers_dir` | `OK\r` (also when it is already there with the same key) |
+| `CRYPTO PEER DEL <CALLSIGN>` | Stop trusting that station: removes its `.pub` | `OK\r` |
+
+A callsign is stored uppercased and may hold only letters, digits and `-`.  A
+change applies from the next session; one in progress keeps its keys.
+
+`PEER ADD` and `PEER DEL` change which stations this one trusts, and the control
+port has no password, so they are taken **only from this machine**: a client
+connected over loopback, or the host program inside Mercury's own process.
+"This machine" means the connection arrives over loopback: a forwarder on the
+same machine (an SSH tunnel, or `socat` exposing the port to the LAN) makes its
+clients look local, so do not expose the control port that way if other people
+can reach it.  `PUBKEY` and `PEER LIST` show only public data and are answered
+to any client.
+
+The host program inside Mercury's process (the UI's chat window) gets no reply
+lines: for it a `CRYPTO` line only succeeds or fails, so `PUBKEY` and
+`PEER LIST` are of use only to a TCP client.
+
+**Response:** as above; `WRONG\r` for anything else: a malformed line, a
+callsign or key that is not valid (an all-zero key included), `PEER ADD` for a
+station whose `.pub` file holds *another* key, or is not a valid key file at all
+(a file already there is never replaced: `PEER DEL` it first), `PEER DEL` for a station that has none, `PEER ADD`/`DEL` from another
+machine, a `peers_dir` that cannot be read or written, and every `CRYPTO` line
+on a build without libsodium.
+
 ---
 
 
@@ -1151,6 +1241,9 @@ for broadcast frames, `STATION` for a station message (the beacon, detail
 - `DISCONNECT`: `SID=<n>`
 - `CONTROL` / `DATA`: `another protocol version (Mercury 1.9.x?)`
 - broadcast: `LEN=<n>`
+- `STATION`: `LAYOUT=<n>`; a gateway beacon (layout 2) adds what it says,
+  `CALL=<call> FREQ=<dial Hz> GRID=<grid> BW=<bw>` (each but `CALL` only when
+  known); see [GATEWAY-BEACON.md](GATEWAY-BEACON.md)
 
 `SNR=` is the decoder's signal-to-noise estimate in dB at the moment the frame
 was read (may be `0.0` when unknown).  These lines are display-only telemetry:

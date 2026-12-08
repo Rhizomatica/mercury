@@ -44,7 +44,10 @@
 #include "../datalink_broadcast/kiss.h"     /* MAX_PAYLOAD */
 #include "channel_busy.h"
 #include "rx_notch.h"
+#include "rx_blanker.h"
 #include "tx_pacing.h"
+#include "gw_beacon.h"
+#include "radio_io.h"
 #include "freedv_api.h"
 #include "modem_freedv.h"
 #include "modem_mfsk.h"
@@ -237,6 +240,25 @@ static bool rx_notch_setting(void)
     if (e && *e)
         return e[0] == '1';
     return atomic_load(&g_rx_notch);
+}
+
+/* Impulse noise blanker on the captured audio (modem/rx_blanker.c,
+ * docs/RX-BLANKER-FINDINGS.md): off by default.  Read once, when the receive
+ * thread starts; MERCURY_NB overrides the ini value when set ("1" on, any
+ * other value off). */
+static _Atomic bool g_rx_blanker = false;
+
+void modem_set_rx_blanker(bool on)
+{
+    atomic_store(&g_rx_blanker, on);
+}
+
+static bool rx_blanker_setting(void)
+{
+    const char *e = getenv("MERCURY_NB");
+    if (e && *e)
+        return e[0] == '1';
+    return atomic_load(&g_rx_blanker);
 }
 
 float modem_get_tx_peak_dbfs(void)
@@ -1086,6 +1108,16 @@ static int beacon_next_mode(void)
     return mode;
 }
 
+/* The next one is Mercury's own gateway beacon (layout 2), not a host's. */
+static bool beacon_next_is_gateway(void)
+{
+    pthread_mutex_lock(&beacon_lock);
+    bool gw = beacon_n > 0 &&
+              frame_header_extension(beacon_q[beacon_head].frame[0]) == GW_BEACON_LAYOUT;
+    pthread_mutex_unlock(&beacon_lock);
+    return gw;
+}
+
 static bool beacon_take(beacon_t *out)
 {
     pthread_mutex_lock(&beacon_lock);
@@ -1098,6 +1130,78 @@ static bool beacon_take(beacon_t *out)
     }
     pthread_mutex_unlock(&beacon_lock);
     return have;
+}
+
+/* --- Gateway beacon ([beacon], discussion #553) ---------------------------
+ * When it is due and Mercury listens for calls with nothing else under way,
+ * queue one layout-2 station message on DATAC16; the station-message path
+ * below then sends it when the channel is clear, as it does a host's. */
+static void gw_beacon_tick(const arq_runtime_snapshot_t *snap, bool arq_tx_queued)
+{
+    static bool warned_call = false;
+
+    if (!gw_beacon_enabled())
+        return;
+    uint64_t now = virtual_clock_enabled() ? time_now_ms() : monotonic_ms();
+    /* An unattended beacon never keys over a heard channel: a Mercury frame
+     * being decoded, or, with [channel] busy_detect on, any signal.  It is
+     * tried again 30-90 s later (gw_beacon_due). */
+    bool idle = snap && snap->listening_for_calls && !arq_tx_queued &&
+                !arq_session_active() && !bcast_carousel_sending() &&
+                beacon_next_mode() < 0 && !arq_channel_heard();
+    if (!gw_beacon_due(now, idle))
+        return;
+
+    gw_beacon_t b;
+    memset(&b, 0, sizeof(b));
+    char call[CALLSIGN_MAX_SIZE];
+    arq_conn_get_calls(call, NULL, NULL, sizeof(call));
+    size_t call_len = strlen(call);
+    if (call_len == 0 || call_len >= sizeof(b.call))
+    {
+        if (!warned_call)
+            HLOGW("modem", "Gateway beacon not sent: callsign '%s' does not fit it "
+                           "(1 to %d characters, A-Z 0-9 - / .)",
+                  call, GW_BEACON_CALL_MAX);
+        warned_call = true;
+        return;
+    }
+    memcpy(b.call, call, call_len + 1);
+
+    uint32_t frequency_hz = 0;
+    gw_beacon_get_config(NULL, b.grid, &frequency_hz);
+    if (frequency_hz == 0)
+    {
+        /* No [beacon] frequency_hz: the radio's dial, if Mercury reads it
+         * (CAT through Hamlib, or a radio it tunes itself) and the reading
+         * is recent.  Otherwise the beacon says the frequency is unknown. */
+        uint64_t hz = 0, age_ms = 0;
+        if (radio_io_get_frequency(true, &hz, &age_ms) && hz > 0 &&
+            hz <= UINT32_MAX && age_ms < 300000)
+            frequency_hz = (uint32_t)hz;
+    }
+    b.frequency_hz = frequency_hz;
+    b.bw_hz = arq_get_bw();
+
+    uint8_t frame[GW_BEACON_LEN];
+    if (gw_beacon_build(frame, &b) < 0)
+    {
+        if (!warned_call)
+            HLOGW("modem", "Gateway beacon not sent: callsign '%s' does not fit it "
+                           "(1 to %d characters, A-Z 0-9 - / .)",
+                  call, GW_BEACON_CALL_MAX);
+        warned_call = true;
+        return;
+    }
+    warned_call = false;
+
+    char desc[96];
+    gw_beacon_format(&b, desc, sizeof(desc));
+    int rc = modem_beacon_send(frame, sizeof(frame), FREEDV_MODE_DATAC16);
+    if (rc == 0)
+        HLOGI("modem", "Gateway beacon queued: %s", desc);
+    else
+        HLOGW("modem", "Gateway beacon not queued (%d): %s", rc, desc);
 }
 
 void modem_set_monitor_enabled(bool enabled)
@@ -3055,6 +3159,7 @@ void *tx_thread(void *g_modem)
         /* A station message waits out a session or a carousel, without
          * counting as traffic meanwhile: the session's actions are waited for
          * as usual. */
+        gw_beacon_tick(have_arq_snapshot ? &arq_snapshot : NULL, arq_tx_queued);
         int beacon_mode = beacon_next_mode();
         bool beacon_ready = beacon_mode >= 0 && !arq_tx_queued &&
                             !arq_session_active() && !bcast_carousel_sending();
@@ -3203,7 +3308,15 @@ void *tx_thread(void *g_modem)
             {
                 beacon_t b;
                 beacon_wait_since = 0;
-                if (beacon_take(&b) && b.len == payload_bytes_per_modem_frame && b.len <= data_size)
+                /* A host's message goes after ~10 s of a busy channel; the
+                 * gateway beacon is unattended, so it is dropped instead and
+                 * waits for its next turn. */
+                if (heard && beacon_next_is_gateway())
+                {
+                    if (beacon_take(&b))
+                        HLOGI("modem-tx", "Gateway beacon dropped: the channel stayed busy");
+                }
+                else if (beacon_take(&b) && b.len == payload_bytes_per_modem_frame && b.len <= data_size)
                 {
                     memcpy(data, b.frame, b.len);
                     HLOGI("modem-tx", "Sending station message on %s%s",
@@ -3350,6 +3463,7 @@ void *rx_thread(void *g_modem)
      * capture_i16 itself.  capture_i16 stays as captured for the channel-busy
      * detector and the waterfall, which must keep seeing carriers. */
     int16_t *notched_i16 = NULL;
+    int16_t *blanked_i16 = NULL;   /* the blanker's copy, when on */
     int capture_cap = 0;
     /* One worker per plane.  rx_thread keeps ownership of reading
      * capture_buffer, the flush policy and the spectrum/busy work; the workers
@@ -3393,6 +3507,16 @@ void *rx_thread(void *g_modem)
         HLOGI("modem-rx", "carrier notch on");
     else if (notch_wanted)
         HLOGE("modem-rx", "carrier notch: cannot allocate its state, running without it");
+    /* The impulse blanker, likewise; it works in place, on its own copy of
+     * the decoders' audio (blanked_i16), so capture_i16 stays raw. */
+    bool blanker_wanted = rx_blanker_setting();
+    rx_blanker_t *blanker = rx_blanker_new(blanker_wanted);
+    uint64_t blanker_logged_at = 0;
+    if (blanker)
+        HLOGI("modem-rx", "impulse blanker on (the decoders hear the audio %d ms late)",
+              RX_BLANKER_DELAY / 8);
+    else if (blanker_wanted)
+        HLOGE("modem-rx", "impulse blanker: cannot allocate its state, running without it");
     atomic_store(&w_ctrl.mode, ARQ_CONTROL_MODE);
     atomic_store(&w_pay.mode,  FREEDV_MODE_DATAC15);
     atomic_store(&w_ctrl.running, true);
@@ -3546,6 +3670,9 @@ void *rx_thread(void *g_modem)
                 atomic_store(&monitor_workers[t].flush_req, true);
             /* the pattern ring holds audio from before the keydown */
             mfsk_pattern_window_reset(&pat_win);
+            /* so does the blanker's delay line (25 ms), which feeds the
+             * decoders and the pattern window */
+            rx_blanker_flush(blanker);
             ack_due_from = 0;
             was_tx = false;
         }
@@ -3584,6 +3711,7 @@ void *rx_thread(void *g_modem)
             atomic_store(&w_listen_alt.flush_req, true);
             for (int t = 0; t < monitor_count; t++)
                 atomic_store(&monitor_workers[t].flush_req, true);
+            rx_blanker_flush(blanker);
         }
 
         atomic_store(&w_pay.mode, payload_mode);
@@ -3713,6 +3841,20 @@ void *rx_thread(void *g_modem)
                 else
                     notched_i16 = new_n;
             }
+            if (blanker)
+            {
+                int16_t *new_b = (int16_t *)realloc(blanked_i16, sizeof(int16_t) * (size_t)chunk_samples);
+                if (!new_b)
+                {
+                    HLOGE("modem-rx", "Failed to allocate the blanker's buffer: blanker off");
+                    rx_blanker_free(blanker);
+                    blanker = NULL;
+                    free(blanked_i16);
+                    blanked_i16 = NULL;
+                }
+                else
+                    blanked_i16 = new_b;
+            }
             capture_cap = chunk_samples;
         }
 
@@ -3766,6 +3908,23 @@ void *rx_thread(void *g_modem)
                 HLOGD("modem-rx", "carrier notch: %s", msg);
                 notch_engaged_seen = notch->engaged;
                 notch_released_seen = notch->released;
+            }
+        }
+        /* After the notch: a carrier under the impulses would raise the
+         * floor the blanker measures them against. */
+        if (blanker)
+        {
+            memcpy(blanked_i16, dec_i16, sizeof(int16_t) * (size_t)chunk_samples);
+            rx_blanker_process(blanker, blanked_i16, chunk_samples);
+            dec_i16 = blanked_i16;
+            uint64_t now_ms = monotonic_ms();
+            if (now_ms - blanker_logged_at >= 60000)
+            {
+                if (blanker_logged_at)
+                    HLOGD("modem-rx", "impulse blanker: %llu impulses, %.2f %% of the audio blanked so far",
+                          (unsigned long long)blanker->impulses,
+                          blanker->n ? 100.0 * (double)blanker->blanked / (double)blanker->n : 0.0);
+                blanker_logged_at = now_ms;
             }
         }
 
@@ -4152,6 +4311,8 @@ void *rx_thread(void *g_modem)
     free(capture_i16);
     free(notched_i16);
     rx_notch_free(notch);
+    free(blanked_i16);
+    rx_blanker_free(blanker);
     mfsk_pattern_window_free(&pat_win);
 
     pthread_mutex_lock(&g_spectrum_lock);

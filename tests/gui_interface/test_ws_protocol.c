@@ -493,6 +493,54 @@ static void test_sanitiser_keeps_every_valid_length(void)
     TEST_ASSERT_EQUAL_STRING("\xF4\x8F\xBF\xBF", s);
 }
 
+/* The reply names the command it answers, so a remote UI can tell the
+ * operator which change was refused (set_tcp_ports, issue #722). */
+void test_command_reply_names_the_command(void)
+{
+    char buf[160];
+    TEST_ASSERT_GREATER_THAN(0, ws_json_command_reply(buf, sizeof(buf), "set_tcp_ports", 0));
+    TEST_ASSERT_EQUAL_STRING("{\"status\":\"ok\",\"command\":\"set_tcp_ports\"}", buf);
+
+    TEST_ASSERT_GREATER_THAN(0, ws_json_command_reply(buf, sizeof(buf), "set_tcp_ports", -1));
+    TEST_ASSERT_EQUAL_STRING("{\"status\":\"error\",\"code\":-1,\"command\":\"set_tcp_ports\"}", buf);
+
+    /* A reader that knows only status and code still finds them. */
+    char v[32];
+    TEST_ASSERT_EQUAL_INT(1, ws_json_find_key(buf, strlen(buf), "status", v, sizeof(v)));
+    TEST_ASSERT_EQUAL_STRING("error", v);
+    TEST_ASSERT_EQUAL_INT(1, ws_json_find_key(buf, strlen(buf), "code", v, sizeof(v)));
+    TEST_ASSERT_EQUAL_STRING("-1", v);
+}
+
+/* The name comes from the client: one that would need escaping is not
+ * echoed, so the reply stays valid JSON whatever was sent. */
+void test_command_reply_does_not_echo_an_unplain_name(void)
+{
+    const char *names[] = { "a\"b", "x\\y", "with space", "nl\n", "\xc3\xa9", "", NULL };
+    char buf[160];
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        TEST_ASSERT_GREATER_THAN(0, ws_json_command_reply(buf, sizeof(buf), names[i], 7));
+        TEST_ASSERT_EQUAL_STRING("{\"status\":\"error\",\"code\":7}", buf);
+        TEST_ASSERT_GREATER_THAN(0, ws_json_command_reply(buf, sizeof(buf), names[i], 0));
+        TEST_ASSERT_EQUAL_STRING("{\"status\":\"ok\"}", buf);
+    }
+}
+
+/* The longest name the parser keeps (63 chars) fits the server's buffer;
+ * a buffer too small gives -1 and an empty string, never a cut reply. */
+void test_command_reply_sizes(void)
+{
+    char name[64];
+    memset(name, 'a', 63);
+    name[63] = '\0';
+    char buf[160];
+    TEST_ASSERT_GREATER_THAN(0, ws_json_command_reply(buf, sizeof(buf), name, -2147483647 - 1));
+
+    char small[16];
+    TEST_ASSERT_EQUAL_INT(-1, ws_json_command_reply(small, sizeof(small), "set_tcp_ports", 0));
+    TEST_ASSERT_EQUAL_STRING("", small);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -523,6 +571,9 @@ int main(void)
     RUN_TEST(test_malformed_json_is_refused_not_guessed);
     RUN_TEST(test_sanitiser_rejects_the_invalid_utf8_that_looks_well_formed);
     RUN_TEST(test_sanitiser_keeps_every_valid_length);
+    RUN_TEST(test_command_reply_names_the_command);
+    RUN_TEST(test_command_reply_does_not_echo_an_unplain_name);
+    RUN_TEST(test_command_reply_sizes);
 
     return UNITY_END();
 }

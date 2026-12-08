@@ -136,6 +136,58 @@ unconfirmed, since the last loss, at most `B`.
 - Not modelled: the channel going down (`FloorSilence` covers it), time,
   KD_BOTH on the floor, and patterns as a separate signal.
 
+### A deaf S's ack (#736)
+
+`Deaf`: S hears M below the control mode for the whole session
+(`ctl_deaf`, carried in every frame), so M's control, its REQ and its poll
+for S's reply, goes on MFSK (`peer_ctl_on_floor`), which S decodes only bound
+to the floor, and M sends no KD_BOTH (`both_ok`).  S's ack names nothing
+(`s_idle_rung`), and S has a reply to each message, which M polls for: M's
+next keydown after an ack is either that poll or its next message, unasked.
+`AckRule` says what the ack does:
+
+- `"both"`, the code: S binds the floor (`send_poll_ex`), and M, on an ack
+  from a deaf S naming nothing, sends its next round there (`m_on_ctl`);
+- `"s"`: S's half alone, as #736 was first pushed: M keeps `tx_level`,
+  taking an ack's rung only above 0;
+- `"old"`: the code before: S stays on the rung of its last poll.
+
+`WastedAck`: keydowns sent where S does not listen, from a deaf S's ack
+until S keys again, at most `A`.
+
+- `FloorFallback_Deaf.cfg` (`"both"`): `Agree`, `WastedF` (`W = 2`, as for
+  an S that hears), `WastedFB`, `WastedAck` (`A = 1`) and `Delivered` hold:
+  no error, 2137 distinct states.  The 1 is the ack lost: M, not having it,
+  sends its next round on its old rung, and falls back to the floor after it.
+- `Mut_deafack.cfg` (`"old"`): violates `WastedAck`; `Mut_deafack_WastedF.cfg`
+  violates `WastedF` (`W = 2`); `Mut_deafack_Delivered.cfg`: `Delivered`
+  holds (8535 states), S's silence fallback brings it to the floor: the old
+  rule costs time, not delivery.  On air, 2026-12-04: VE4KLM missed four of
+  K7EK's MFSK polls in 85 s, KG9NI two in 90 s.
+- `Mut_deafack_s.cfg` (`"s"`): violates `Agree` (M heard S's ack, on a rung
+  S has left); `Mut_deafack_s_WastedF.cfg` violates `WastedF` (`W = 2`).
+- The smallest `A` that holds, by `FS`:
+
+  | `FS`       | 1 | 3 | 5 | 8 |
+  |------------|---|---|---|---|
+  | `"both"`   | 1 | 1 | 1 | 1 |
+  | `"s"`      | 1 | 1 | 1 | 1 |
+  | `"old"`    | 2 | 4 | 6 | 9 |
+
+  The old rule's waste is S's silence, `FS` polls, plus M's next round on
+  its last rung once S is at the floor.  `"s"` bounds it at one keydown
+  too, but on every message M writes after an ack, where `"both"` loses one
+  only when the ack is lost: in the sim (`stepa:-5:-8:T:15`, `T` 50-62 s,
+  20 seeds each) a 47-byte message written 28 s after the ack took 16.7 s
+  on average before #736, 41.3 s with `"s"` (the REQ, then a floor round)
+  and 20.6 s with `"both"` (a floor round, not an MFSK2K one); S's 3-byte
+  reply, 99.4 s before and 55.0 s with either.
+- Not modelled: S's deafness changing in the session (the decision is
+  `specs/ctldeaf`), and a peer of each version.  An `"old"` S with a
+  `"both"` M stays on its rung while M's next round goes on the floor: a
+  message M writes after the ack waits for S's silence fallback, as M's polls
+  did before #736.
+
 ## FloorSilence
 
 What keeps a session alive when the channel falls below every mode but the
@@ -313,8 +365,22 @@ Which model covers the other 2.0 changes:
   when the poll goes on the floor (`round_overhead`): it changes only the
   goodput S scores rungs by, so S's choice; `RungAgreement` lets S name any
   rung, and agreement and delivery hold for whichever it names.
-- no direct probe while S's control goes on the floor (`choose_level`): it
-  only narrows the rungs S names, which `RungAgreement` leaves free.
+- the direct probe while S's control goes on the floor only where the peer
+  reads me well (`climb_direct`, #742): at least `CTL_DEAF_OFF_DB` +
+  `SNR_GATE_DB` (-3 dB, `peer_hears_me_db`, the connect's reading counting,
+  as the floor rounds carry none), and never to a peer that transmits MFSK
+  only (`CAR_DEAF_MFSK_TX`); below that the bar stays (the `nvisa:-10`
+  case).  It changes only which rung S names: `RungAgreement` names any rung
+  (`\E l \in Rungs`) and `FloorFallback` any of `All` while deaf, so
+  agreement and delivery hold for whichever it picks; the probe is the one
+  frame `deaf_rung` already allows under `CAR_DEAF_HARD`.  A rung that
+  brought nothing while S's control is on the floor, and every rung above
+  it, gets no direct probe and is not the argmax's pick until it delivers
+  (`floor_barred`; a Doppler spread, where the reading is good and no OFDM
+  frame decodes): that too only narrows which rung S names.  Rerun
+  2026-12-06 on 84d7b816: `RungAgreement.cfg`, `PollRung.cfg` and
+  `FloorFallback_Deaf.cfg`, no error (3234, 12487 and 2137 distinct states);
+  the models do not change with `floor_barred`.
 - a small message drops the loss margin on a rung delivering under 60 %
   (`short_rung`): it changes only which rung and how many frames a short
   poll asks for, which `RungAgreement` leaves free.

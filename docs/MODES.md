@@ -86,10 +86,10 @@ single-frame bursts, 100 trials, "delivered" = acquired AND decoded.
 | DATAC14 | 250  | 58  | 3   | (112,56)    | 0.69 | 90/100 at −2 dB ¹ | Reverse link ACK packets (low SNR) |
 | **DATAC15** | 200 | 68 | 30 | (768,256)  | 3.74 | 81/100 at −4 dB, 70/100 at −7 dB ² | Forward link data (very low SNR / fringe) |
 | **DATAC16** | 200 | 42 | 14 | (640,128)  | 3.08 | 78/100 at −4 dB, 67/100 at −7 dB ² | Control/ACK packets (very low SNR / fringe) |
-| **DATAC17** | 2250 | 1741 | 1184 | (16200,9720) shortened | 5.45 | 90 % reads 3.9 dB (AWGN) ³ | Forward link data (intermediate SNR) |
-| QAM16C2 | 2250 | 3286 | 1183 | (16200,9720) shortened | 2.85 | 90 % reads 10.2 dB (AWGN) ³ | Forward link data (high SNR) |
-| **DATAC17W** | 2750 | 2089 | 1170 | (16200,9720) shortened | 4.50 | 90 % reads 4.8 dB (AWGN) ³ | BW2750's rung 5 |
-| **QAM16C2W** | 2750 | 3897 | 1169 | (16200,9720) shortened | 2.40 | 90 % reads 11.7 dB (AWGN) ³ | BW2750's rung 6 |
+| **DATAC17** | 2250 | 1741 | 1184 | (16200,9720) shortened | 5.45 | 90 % reads 2.8 dB (AWGN) ³ | Forward link data (intermediate SNR) |
+| QAM16C2 | 2250 | 3286 | 1183 | (16200,9720) shortened | 2.85 | 90 % reads 9.2 dB (AWGN) ³ | Forward link data (high SNR) |
+| **DATAC17W** | 2750 | 2089 | 1170 | (16200,9720) shortened | 4.50 | 90 % reads 3.0 dB (AWGN) ³ | BW2750's rung 5 |
+| **QAM16C2W** | 2750 | 3897 | 1169 | (16200,9720) shortened | 2.40 | 90 % reads 10.0 dB (AWGN) ³ | BW2750's rung 6 |
 | **DATAN1** | 560 | 467 | 243 | (3072,2048) IRA | 4.15 | 90 % reads −1.7 dB (AWGN) ³ | BW500's rung 4 |
 | **QAM16N1** | 560 | 639 | 179 | (3072,1536) IRA | 2.25 | 90 % reads 4.4 dB (AWGN) ³ | BW500's rung 5 |
 | **QAM16N2** | 560 | 868 | 242 | (3072,2048) IRA | 2.25 | 90 % reads 5.9 dB (AWGN) ³ | BW500's rung 6 |
@@ -192,6 +192,39 @@ QAM16N1 and QAM16N2 under Poor, 160 bursts: equal or better at every point
 (QAM16N2 113/125/126 -> 117/125/128 at +20/+24/+28 dB).  White noise is
 unchanged, and no trigger came from 600 s of white noise or from DATAC1, 3,
 4, 16 and 17 frames.
+
+**A channel estimate per data cell.**  freedv gave each carrier one channel
+estimate for a whole modem frame, the mean of the pilot rows before and
+after it.  That averages a channel that turns between the two pilots
+(CCIR Poor, 1 Hz) and carries the noise of two pilots alone.  DATAC17,
+QAM16C2 and their W versions now estimate every data cell, on the receive
+side only (the frames sent are byte for byte the same, so every version
+still decodes every other):
+- each pilot row is smoothed across carriers, [1 2 1] on the 16-QAM rungs
+  and [1 2 3 2 1] on the QPSK ones, after the mean phase step from one
+  carrier to the next (the timing offset inside the guard and the mean
+  delay) is taken out, and put back after;
+- each data row takes the straight line in time from this frame's pilot
+  row to the next one's.
+
+`utils/rung_sweep`, 40 bursts a point, seeds 7 and 11, the S/N where 90 %
+of frames decode, on the axis of a steady carrier at the frame's peak:
+
+| | White noise | CCIR Good | CCIR Poor |
+|---|---|---|---|
+| QAM16C2 | 14.4 -> 13.5 | 21.6 -> 20.2 | 23.6-25.6 -> 17.6-18.3 |
+| QAM16C2W | 15.5 -> 14.4 | 22.5 -> 20.8-21.3 | 24.4-25.8 -> 19.1-19.3 |
+| DATAC17 | 8.3 -> 6.3 | 16.9 -> 15.4 | 13.4 -> 11.0-11.4 |
+| DATAC17W | 8.5 -> 7.4 | 17.2 -> 15.5 | 14.5 -> 11.9 |
+
+QAM16C2's floor on CCIR Poor (185 of 200 frames at the top five points) is
+gone, and no point on any curve delivers fewer frames.  The demodulator
+costs ~3-5 % more (~15 µs a 160 ms modem frame on a PC); a frame then needs
+fewer LDPC iterations, so a decode near threshold costs 24-38 % less.  The
+cleaner symbols read 0.5-1.2 dB higher in the raw SNR estimate, so the four
+maps were refitted, with knots down to the new thresholds; on CCIR Poor the
+16-QAM rungs now report 0.5-3.7 dB higher, closer to the truth, where they
+now decode.  The other modes are unchanged (`cell_est` 0).
 
 The history below describes the 1.9.x modes.
 

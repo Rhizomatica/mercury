@@ -391,3 +391,37 @@ void ws_json_sanitise_utf8(char *s, size_t len)
         }
     }
 }
+
+static int ws_json_plain_name(const char *s)
+{
+    if (!s || !*s)
+        return 0;
+    for (; *s; s++) {
+        char c = *s;
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+              (c >= '0' && c <= '9') || c == '_'))
+            return 0;
+    }
+    return 1;
+}
+
+int ws_json_command_reply(char *buf, size_t buf_sz, const char *command, int rc)
+{
+    int n;
+    int named = ws_json_plain_name(command);
+
+    if (!buf || buf_sz == 0)
+        return -1;
+    if (rc == 0)
+        n = named ? snprintf(buf, buf_sz, "{\"status\":\"ok\",\"command\":\"%s\"}", command)
+                  : snprintf(buf, buf_sz, "{\"status\":\"ok\"}");
+    else
+        n = named ? snprintf(buf, buf_sz, "{\"status\":\"error\",\"code\":%d,\"command\":\"%s\"}",
+                             rc, command)
+                  : snprintf(buf, buf_sz, "{\"status\":\"error\",\"code\":%d}", rc);
+    if (n < 0 || (size_t)n >= buf_sz) {
+        buf[0] = '\0';
+        return -1;
+    }
+    return n;
+}

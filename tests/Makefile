@@ -69,17 +69,60 @@ TEST_BINS = test_ring_buffer test_arq_protocol test_arq_timing test_arq_fsm test
             test_tcp_interfaces test_resampler test_pcm24 test_cap_recover test_play_recover test_arq_sim \
             test_arq_conn test_cfg_utils test_arq_tnc test_channel_busy \
             test_freedv_harq test_sock_wire test_rtp_wire test_hl2_wire test_hl2_dsp test_virtual_clock test_watterson \
-            test_mercury_prng test_bcast_file test_car_short_msg \
-            test_ofdm_acq test_rx_notch test_rx_filters_ladder test_ldpc_early_stop test_tx_bpf test_crc_seed test_ui_status test_ui_devices test_ui_ptt_persist test_tx_pacing test_radio_port test_net_probe \
+            test_mercury_prng test_bcast_file test_car_short_msg test_car_deaf_ack \
+            test_ofdm_acq test_rx_notch test_rx_blanker test_rx_filters_ladder test_ldpc_early_stop test_tx_bpf test_crc_seed test_ui_status test_ui_devices test_ui_ptt_persist test_tx_pacing test_radio_port test_net_probe \
             test_radio_io_frequency test_mfsk test_rs_erasure test_carousel test_carousel_sim test_car_explore test_car_poll_size test_car_pattern_late test_car_probe_up \
             test_mfsk_harq test_mfsk_modem test_psk_modem test_ctl_modem test_rx_inflight test_pattern_ack_detection \
             test_message_store test_ui_history test_ws_protocol \
-            test_monitor_frame test_hermes_log test_host test_api_host test_bcast_carousel test_bcast_rx_host
+            test_monitor_frame test_gw_beacon test_hermes_log test_host test_api_host test_bcast_carousel test_bcast_rx_host
 ifneq ($(strip $(CRYPTO_CFLAGS)),)
 TEST_BINS += test_noise_kk test_arq_crypto test_bcast_aead
 endif
 
-.PHONY: all test clean
+# Windows unit tests: the tests below, cross-built with mingw and run under
+# Wine (CI: the ut-windows-wine job in ut.yml).  The Windows build is compiled
+# on every PR but never run otherwise, so this is what exercises the _WIN32
+# paths (os_interop.c's mutex and event waits, among others).
+#
+# Only tests built from .c files alone are listed.  One that links a prebuilt
+# library (FREEDV_LIB, an .o) would rebuild that library with mingw in the
+# tree the native build shares.  Also left out:
+#   test_hermes_log   assumes POSIX paths (/tmp, an absolute path starts '/')
+#   test_bcast_aead, test_noise_kk, test_arq_crypto
+#                     need libsodium, which the cross build does not link
+#   the rest          do not build for Windows as they stand: POSIX-only calls
+#                     (setenv, mkdtemp, poll.h, arpa/inet.h), or a recipe that
+#                     does not link os_interop.c, where MUTEX_LOCK and the
+#                     other Windows sync wrappers live
+#
+# -static goes in through EXTRA_CFLAGS, not LDFLAGS, because some recipes do
+# not use LDFLAGS: without it a test needs mingw's runtime DLLs, and Wine
+# exits with 53 (STATUS_DLL_NOT_FOUND) before printing anything.  mingw's gcc
+# names its output test_foo.exe, so these never overwrite the native binaries.
+WIN_CC ?= x86_64-w64-mingw32-gcc
+WINE ?= wine
+WIN_TEST_BINS = test_ring_buffer test_arq_protocol test_arq_timing test_arq_fsm test_arq_sim test_arq_conn \
+                test_arq_tnc test_cfg_utils test_channel_busy test_cap_recover test_play_recover test_pcm24 \
+                test_resampler test_freedv_harq test_sock_wire test_rtp_wire test_hl2_wire test_hl2_dsp \
+                test_virtual_clock test_watterson test_mercury_prng test_car_short_msg test_car_deaf_ack \
+                test_carousel_sim test_car_poll_size test_car_probe_up test_mfsk test_mfsk_harq test_rs_erasure \
+                test_rx_inflight test_tx_pacing test_radio_port test_radio_io_frequency test_ui_status \
+                test_ui_devices test_ui_ptt_persist test_ui_history test_ws_protocol test_message_store \
+                test_monitor_frame test_gw_beacon test_api_host
+
+.PHONY: all test test-windows clean
+
+test-windows:
+	$(MAKE) -B OS=Windows_NT CC=$(WIN_CC) EXTRA_CFLAGS=-static LDFLAGS="-lpthread -lm -lws2_32" \
+	    $(WIN_TEST_BINS)
+	@printf "\n=== Running Windows Unit Tests (Wine) ===\n\n"
+	@fail=0; \
+	for t in $(WIN_TEST_BINS); do \
+		echo "--- Running $$t.exe ---"; \
+		WINEDEBUG=-all $(WINE) ./$$t.exe || fail=1; \
+	done; \
+	if [ $$fail -ne 0 ]; then echo "WINDOWS TESTS FAILED"; exit 1; fi
+	@printf "\n=== All Windows Tests Passed ===\n\n"
 
 all: test
 
@@ -135,8 +178,12 @@ test_arq_protocol: datalink_arq/test_arq_protocol.c $(UNITY_SRC) $(ARQ_STUBS) \
 # line out.  Shares the protocol/framer stubs with the ARQ tests above.
 test_monitor_frame: modem/test_monitor_frame.c $(UNITY_SRC) $(ARQ_STUBS) \
                     ../common/virtual_clock.c ../datalink_arq/arq_protocol.c ../datalink_arq/arith.c \
-                    ../modem/monitor_frame.c
+                    ../modem/monitor_frame.c ../modem/gw_beacon.c
 	$(CC) $(CFLAGS) -I../modem/freedv -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS)
+
+# Gateway beacon: frame layout and schedule (discussion #553).
+test_gw_beacon: modem/test_gw_beacon.c $(UNITY_SRC) ../modem/gw_beacon.c
+	$(CC) $(CFLAGS) -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS)
 
 # ARQ timing tests (instrumentation recording)
 test_arq_timing: datalink_arq/test_arq_timing.c $(UNITY_SRC) $(ARQ_STUBS) \
@@ -198,6 +245,9 @@ CAROUSEL_SIM_SRC = sim/carousel_sim.c ../datalink_arq/carousel.c ../datalink_arq
                    ../datalink_arq/arq_protocol.c ../datalink_arq/arith.c ../common/virtual_clock.c
 # The rung a short message is asked on, on carousel.c's own static functions
 test_car_short_msg: sim/test_car_short_msg.c ../datalink_arq/carousel.c $(filter-out sim/carousel_sim.c ../datalink_arq/carousel.c,$(CAROUSEL_SIM_SRC)) $(UNITY_SRC)
+	$(CC) $(CFLAGS) -Isim -I../datalink_arq -I../modem/freedv -o $@ $(filter-out ../datalink_arq/carousel.c,$(filter %.c %.a %.o,$^)) $(LDFLAGS)
+
+test_car_deaf_ack: sim/test_car_deaf_ack.c ../datalink_arq/carousel.c $(filter-out sim/carousel_sim.c ../datalink_arq/carousel.c,$(CAROUSEL_SIM_SRC)) $(UNITY_SRC)
 	$(CC) $(CFLAGS) -Isim -I../datalink_arq -I../modem/freedv -o $@ $(filter-out ../datalink_arq/carousel.c,$(filter %.c %.a %.o,$^)) $(LDFLAGS)
 
 # Every loss and sensing-failure pattern up to k on a short transfer
@@ -290,7 +340,9 @@ test_cfg_utils: common/test_cfg_utils.c $(UNITY_SRC) \
                 ../common/cfg_utils.c ../radio_io/cm108_ptt.c \
                 ../common/hermes_log.c \
                 ../common/iniparser/iniparser.c ../common/iniparser/dictionary.c
-	$(CC) $(CFLAGS) -I../radio_io -I../audioio -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS)
+	$(CC) $(CFLAGS) -I../radio_io -I../audioio \
+	    -DCFG_UTILS_H_PATH='"$(abspath ../common/cfg_utils.h)"' \
+	    -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS)
 
 # A -L path that cannot be opened must say so, not fail silently.
 test_hermes_log: common/test_hermes_log.c $(UNITY_SRC) ../common/hermes_log.c
@@ -402,6 +454,10 @@ test_ofdm_acq: modem/test_ofdm_acq.c $(UNITY_SRC) $(FREEDV_LIB)
 
 # The automatic carrier notch (modem/rx_notch.c).
 test_rx_notch: modem/test_rx_notch.c ../modem/rx_notch.c ../modem/rx_notch.h $(UNITY_SRC) $(FREEDV_LIB)
+	$(CC) $(CFLAGS) -I../modem -I../modem/freedv -o $@ $(filter %.c %.a,$^) $(LDFLAGS) -lm
+
+# The impulse noise blanker (modem/rx_blanker.c).
+test_rx_blanker: modem/test_rx_blanker.c ../modem/rx_blanker.c ../modem/rx_blanker.h $(UNITY_SRC) $(FREEDV_LIB)
 	$(CC) $(CFLAGS) -I../modem -I../modem/freedv -o $@ $(filter %.c %.a,$^) $(LDFLAGS) -lm
 
 test_ldpc_early_stop: modem/test_ldpc_early_stop.c ../modem/modem_freedv.c $(UNITY_SRC) $(FREEDV_LIB)
@@ -534,7 +590,7 @@ test_ui_ptt_persist: gui_interface/test_ui_ptt_persist.c $(UNITY_SRC) \
 	    $(filter %.c %.a %.o,$^) $(LDFLAGS) -lm
 
 clean:
-	rm -f $(TEST_BINS) *.d
+	rm -f $(TEST_BINS) *.exe *.d
 
 # Pull in the header dependencies generated by -MMD (see config.mk).  Each test
 # binary is compiled+linked in one step, so -MMD writes a .d named after the

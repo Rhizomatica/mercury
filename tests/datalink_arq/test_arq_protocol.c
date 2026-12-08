@@ -137,6 +137,16 @@ void test_call_mfsk500_setter(void)
     TEST_ASSERT_EQUAL_INT(1, atomic_load(&arq_call_mfsk500));
 }
 
+void test_answer_bw500_setter(void)
+{
+    TEST_ASSERT_EQUAL_INT(1, atomic_load(&arq_answer_bw500));   /* on by default */
+    arq_protocol_set_answer_bw500(false);
+    TEST_ASSERT_EQUAL_INT(0, atomic_load(&arq_answer_bw500));
+    TEST_ASSERT_EQUAL_INT(1, atomic_load(&arq_call_mfsk500));   /* a separate setting */
+    arq_protocol_set_answer_bw500(true);
+    TEST_ASSERT_EQUAL_INT(1, atomic_load(&arq_answer_bw500));
+}
+
 void test_retry_rank_is_antisymmetric_and_deterministic(void)
 {
     /* The two peers compare the SAME pair of callsigns, so exactly one defers
@@ -736,6 +746,7 @@ int main(void)
     RUN_TEST(test_silence_fallback_setter_clamps_to_default);
     RUN_TEST(test_call_max_setter_clamps_to_default);
     RUN_TEST(test_call_mfsk500_setter);
+    RUN_TEST(test_answer_bw500_setter);
     RUN_TEST(test_old_minor_accept_still_parses);
     RUN_TEST(test_retry_rank_is_antisymmetric_and_deterministic);
     RUN_TEST(test_retry_rank_degenerate_pair_falls_back);

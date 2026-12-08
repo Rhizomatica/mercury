@@ -271,18 +271,17 @@ static void late_frame_is_the_same(const char *code, int ndata, uint64_t seed, i
 
 /* DATAC17's code as DATAC17 uses it (9488 data bits, the rest of the 9720
  * known), sigma 0.79: off, the count of satisfied checks creeps at about
- * 60 % until iteration 40 or so, then the decode converges at iteration 53
- * (gcc on x86-64; the same with x87 arithmetic and with clang fusing
- * multiply-adds).  The first version of the rule (it applied to this code,
- * 10 iterations, 80 %) abandoned it at iteration 18 with 3978 of 6480
- * checks, with each of those. */
+ * 60 % until iteration 40 or so, then the decode converges at iteration 47
+ * (gcc on x86-64; the same with x87 arithmetic).  The first version of the
+ * rule (it applied to this code, 10 iterations, 80 %) abandoned it at
+ * iteration 18 with 3978 of 6480 checks. */
 static void test_datac17_cliff_frame_after_a_stall(void)
 {
     late_frame_is_the_same("H_16200_9720", 9488, 68, 210018, 165914, 40);
 }
 
 /* DATAC1's code (4096 data bits), sigma 0.90: off, the count stalls at about
- * 91 % for some 20 iterations and the decode converges at iteration 67.  The
+ * 91 % for some 20 iterations and the decode converges at iteration 60.  The
  * rule must keep it: a stall that high is a decode on its way. */
 static void test_datac1_cliff_frame_converging_late(void)
 {

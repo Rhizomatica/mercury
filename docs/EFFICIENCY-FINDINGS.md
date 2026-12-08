@@ -16,7 +16,8 @@ lists the bare freedv bursts, where QAM16C2 was 3.30 s / 1215 B and is now
 about 2.85 s / 1185 B; `arq_mode_table`'s session slot (5.90 s / 1184 B for
 DATAC17, 3.30 s / 1183 B for QAM16C2) is that burst plus a ~0.45 s margin,
 not the same quantity. The tables below describe `237481e7`; re-running the
-grid on current trunk is a rerun of the same drivers, not a rewrite.** Three instruments: the integration harness
+grid on current trunk is a rerun of the same drivers, not a rewrite.  §1
+has that rerun for 1.9.27 ("1.9.27 (2026-12-03)").** Three instruments: the integration harness
 (`TestMercuryARQTransfer`, `MERCURY_CH_ENGINE=watterson`, fixed seeds), the
 carousel simulator (`carousel_bench` with `SIM_STATS=1` and a new per-station
 air/keydown line), and two CPU probes (`utils/modem_cpu_probe`, new, next to
@@ -117,6 +118,49 @@ nearest-point choice: 13.2 and 17.2 dB compare against VARA's 15 dB figure. The 
 fixed cost of a session (connect, ladder climb, disconnect, the polls
 between turns) is paid whole by a small message. That cost is the next
 section's subject.
+
+### 1.9.27 (2026-12-03)
+
+The same driver (`docs/channel-figures/throughput_sweep_cell.sh`), grid and
+seeds, on the v1.9.27 tag (2433fa0d), on one x86 host.  All 72 cells passed;
+the connect took 7.8-8.0 s in every one.  Raw rows:
+`docs/channel-figures/throughput_1.9.27.csv`.  bps is payload over wall
+minus connect, as above; each row is the mean of seeds 1 and 2.
+
+| arm | No | SNR3k | size | 237481e7 bps | 1.9.27 bps | 1.9.27/237481e7 | VARA bps | 237481e7/VARA | 1.9.27/VARA |
+|---|---|---|---|---|---|---|---|---|---|
+| awgn | -20 | 5.2 | 32768 | 701 | 1274 | 1.82 | 310 (5 dB) | 2.26 | 4.11 |
+| awgn | -24 | 9.2 | 32768 | 976 | 2053 | 2.10 | 710 (10 dB) | 1.37 | 2.89 |
+| awgn | -28 | 13.2 | 32768 | 1787 | 2200 | 1.23 | 1510 (15 dB) | 1.18 | 1.46 |
+| awgn | -32 | 17.2 | 32768 | 1933 | 2208 | 1.14 | 1510 (15 dB) | 1.28 | 1.46 |
+| awgn | -36 | 21.2 | 32768 | 1983 | 2190 | 1.10 | 3150 (20 dB) | 0.63 | 0.70 |
+| awgn | -40 | 25.2 | 32768 | 1954 | 2191 | 1.12 | 4990 (25 dB) | 0.39 | 0.44 |
+| ccir-good | -20 | 5.2 | 32768 | 295 | 893 | 3.03 | 170 (5 dB) | 1.74 | 5.25 |
+| ccir-good | -24 | 9.2 | 32768 | 799 | 1186 | 1.48 | 400 (10 dB) | 2.00 | 2.97 |
+| ccir-good | -28 | 13.2 | 32768 | 755 | 2146 | 2.84 | 870 (15 dB) | 0.87 | 2.47 |
+| ccir-good | -32 | 17.2 | 32768 | 1284 | 2164 | 1.69 | 870 (15 dB) | 1.48 | 2.49 |
+| ccir-good | -36 | 21.2 | 32768 | 1639 | 2190 | 1.34 | 1570 (20 dB) | 1.04 | 1.39 |
+| ccir-good | -40 | 25.2 | 32768 | 1677 | 2181 | 1.30 | 2590 (25 dB) | 0.65 | 0.84 |
+| ccir-poor | -20 | 5.2 | 32768 | 552 | 1129 | 2.05 | 200 (5 dB) | 2.76 | 5.64 |
+| ccir-poor | -24 | 9.2 | 32768 | 866 | 1064 | 1.23 | 490 (10 dB) | 1.77 | 2.17 |
+| ccir-poor | -28 | 13.2 | 32768 | 853 | 1549 | 1.82 | 950 (15 dB) | 0.90 | 1.63 |
+| ccir-poor | -32 | 17.2 | 32768 | 1070 | 1410 | 1.32 | 950 (15 dB) | 1.13 | 1.48 |
+| ccir-poor | -36 | 21.2 | 32768 | 1406 | 1766 | 1.26 | 1450 (20 dB) | 0.97 | 1.22 |
+| ccir-poor | -40 | 25.2 | 32768 | 1386 | 1628 | 1.18 | 2330 (25 dB) | 0.59 | 0.70 |
+What it says:
+
+- **Faster in every 32 KB cell** (the 33 that both runs passed): 1.10-3.03x the bps of 237481e7.  The big
+  steps are where a session used to fall back or fail rounds: 5-9 dB on
+  every channel (1.23-3.03x) and 13 dB on both CCIR channels (2.84x Good,
+  1.82x Poor).  4 KB transfers are faster too, in 35 of 36 cells over both
+  seeds (one CCIR Good cell at 9 dB lost, 70 s against 62 s).
+- **The ceiling barely moved**: from 13 dB up a 32 KB transfer stops at
+  about 2.2 kbps on all three channels (1.95 before).  That is the 16-QAM
+  rung, and now the whole of the gap above 20 dB: against VARA's 2020
+  figures 0.44x at 25 dB on AWGN (0.39 before), 0.84x on CCIR Good, 0.70x
+  on Poor.  Below 20 dB Mercury is ahead on every channel, 1.5-5.6x.
+- **Short messages still pay the session's fixed cost**: 4 KB runs at
+  0.41-0.61 of the 32 KB rate at the same SNR (0.40-0.75 before).
 
 ## 2. Where the airtime goes (carousel simulator)
 

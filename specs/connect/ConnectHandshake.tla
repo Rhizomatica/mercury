@@ -91,6 +91,7 @@ CONSTANTS Sids,     \* session ids C may pick
                     \* (1.9.21-1.9.24), 26 (1.9.25-1.9.26), 27 (1.9.27), 200
                     \* (2.0, the minor wrapped to 0)
           ERel,     \* E's
+          ENarrowOff, \* E's arq:answer_bw500 = false (1 is the 500 Hz token)
           Mutant    \* "none", or one rule broken (to show the model can fail):
                     \*   "renonce":   a repeated CALL gets a fresh nonce
                     \*   "remeasure": a repeated CALL gets a re-measured start rung
@@ -117,6 +118,10 @@ CONSTANTS Sids,     \* session ids C may pick
                     \*                switch before the age check, 2026-11-20)
                     \*   "mixed":    a station takes a CALL or ACCEPT of any
                     \*                minor (no arq_protocol_connect_compatible)
+                    \*   "narrowinarq": E's answer_bw500 check in arq.c, before
+                    \*                the FSM: a connected or answering E keeps
+                    \*                the session C left, and the CALL is lost
+                    \*   "narrowanswer": E off answers a 500 Hz CALL anyway
                     \*   "nowindow": 2.0 keeps the old rule, any minor from
                     \*                its lowest up, after the wrap (minor 0,
                     \*                lowest 0): it takes every older minor
@@ -219,12 +224,23 @@ Call ==
             \* refusal (arq_handle_incoming_connect_frame)
             refused == (EReq /\ ~(cOffer /\ take) /\ ~(EHolds /\ eSid = cSid))
                        \/ ~Takes(ERel, Minor(CRel))
+            \* E off, a 500 Hz CALL of a session it does not hold: not
+            \* answered (refuses_narrow), after fsm_connected / fsm_accepting
+            \* end the session C left
+            narrow == ENarrowOff /\ cBw = 1 /\ ~(EHolds /\ eSid = cSid) /\ Mutant # "narrowanswer"
         IN
-        IF ~heard \/ busy \/ refused
+        IF ~heard \/ busy \/ refused \/ (narrow /\ Mutant = "narrowinarq")
         THEN \* lost, or E is busy with another session: no ACCEPT
              /\ UNCHANGED <<eSt, eSid, eNonce, eLevel, eBw, sent, eLeft, eOffer, eTake>>
              /\ cPast' = cPast
              /\ deaf' = (deaf \/ (heard /\ (eLeft \/ (eSt = "accepting" /\ eSid # cSid)) /\ ~refused))
+        ELSE IF narrow
+        THEN \* fsm_listening refuses it, after fsm_connected / fsm_accepting
+             \* ended the session C left; a fallback for another session stays
+             /\ eSt' = (IF eSt \in {"connected", "accepting"} THEN "listening" ELSE eSt)
+             /\ sent' = (IF eSt' # eSt THEN {} ELSE sent)
+             /\ eLeft' = FALSE /\ deaf' = deaf /\ cPast' = cPast
+             /\ UNCHANGED <<eSid, eNonce, eLevel, eBw, eOffer, eTake>>
         ELSE /\ EAnswer(cSid, nonce, level, take)
              \* ACCEPTs of E's current session only: an older one's left the air
              /\ sent' = (IF EHolds /\ eSid = cSid THEN sent ELSE {})
@@ -396,4 +412,6 @@ Agree == eSt = "connected" /\ ~eLeft => cEnc = (eOffer /\ eTake)
 ReqGate == /\ (CReq /\ cSt = "connected") => cEnc
            /\ (EReq /\ eSt = "connected") => (eOffer /\ eTake)
 SameLadder == cSt = "connected" => Ladder(CRel) = Ladder(ERel)
+\* E off holds no 500 Hz session, nor answers one
+NarrowOff == ENarrowOff => ~((EHolds \/ eSt = "connected") /\ eBw = 1)
 =============================================================================

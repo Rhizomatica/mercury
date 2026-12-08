@@ -367,6 +367,13 @@ For now just Debian 13 (Trixie) packages are built, for both arm64 (works on bot
 
 **Via ZIP:** Download the ZIP package from the releases page, extract it, and run `mercury-ui.exe` for the GUI or `mercury.exe` for the headless CLI.
 
+**Where the configuration is.** On Windows, `mercury.ini` is kept next to the programs, not in your user profile:
+
+- Installer: `C:\Program Files\MercuryHF\mercury.ini` (or `mercury.ini` in the folder you chose during Setup). The Start Menu shortcut **Edit configuration (mercury.ini)** opens it in Notepad. Upgrading keeps your file.
+- ZIP: the package carries `mercury.ini.example`; copy it to `mercury.ini` in the same folder and edit it. Without one, `mercury-ui.exe` creates `mercury.ini` there on its first start, with every setting commented out at its default.
+
+`mercury-ui.exe` reads the `mercury.ini` in its own folder. `mercury.exe` reads the one in the current directory (the **Mercury Console** shortcut starts there), or the file given with `-C`. Logs go to the `logs` folder beside the programs. The `mercury` folder under `%LOCALAPPDATA%` holds only the message history (`messages.jsonl`), not settings.
+
 ### Install on macOS
 
 Download `Mercury-<version>-universal.dmg` from the
@@ -566,13 +573,13 @@ built from `packaging/sailfish` in
 
 Mercury reads an INI-format configuration file at startup. Command-line arguments take priority over values from the file.
 
-With `-C <path>` that file is used. Otherwise Mercury takes the first of these that exists (on Windows, only the first):
+With `-C <path>` that file is used. Otherwise Mercury takes the first of these that exists (on Windows, only the first; the GUI, `mercury-ui.exe`, reads `mercury.ini` in its own folder instead, see [Install on Windows](#install-on-windows)):
 
 1. `mercury.ini` in the current working directory
 2. `$XDG_CONFIG_HOME/mercury/mercury.ini`, or `~/.config/mercury/mercury.ini` when `XDG_CONFIG_HOME` is not set
 3. `/etc/mercury/mercury.ini`
 
-A configuration that cannot be read in full (it does not parse, or a setting has an invalid value) stops Mercury with the reason before the modem starts: running on part of a configuration could open the wrong sound device or key the wrong radio. `-h`, `-V`, `-l`, `-z` and `-K` still work. With no configuration file (none found, or the `-C` file does not exist), Mercury runs on its built-in defaults and the command line, and says so, naming the sound system and devices it opens.
+A configuration that cannot be read in full (it does not parse, or a setting has an invalid value) stops Mercury with the reason before the modem starts: running on part of a configuration could open the wrong sound device or key the wrong radio. `-h`, `-V`, `-l`, `-z` and `-K` still work. With no configuration file (none found, or the `-C` file does not exist), Mercury runs on its built-in defaults and the command line, and says so, naming the sound system and devices it opens. The GUI (`mercury-ui`) instead creates one on its first start: on Linux at `~/.config/mercury/mercury.ini` (or under `$XDG_CONFIG_HOME`), elsewhere at the file it reads (next to `mercury-ui.exe` on Windows, in Application Support on macOS), or at the `-C` path. Every setting in it is commented out at its built-in default, so the defaults still follow the version you run; remove the `;` to change one, or change it in the GUI, which then saves every setting with its value. The GUI names the file under Help → Version.
 
 See the included [mercury.ini.example](mercury.ini.example) for all available settings and their default values (the Debian package installs it as `/usr/share/doc/mercury/mercury.ini.example`). Copy it to one of the places above and edit it for your radio, for example:
 
@@ -636,8 +643,10 @@ transmitter, so on a network you don't trust, limit who can reach them with a
 host firewall rather than in Mercury's configuration.
 
 The ports, with their defaults: ARQ control 8300 and data 8301 (`-p`,
-`arq_tcp_base_port`), broadcast 8100 (`-b`) and the UI WebSocket 10000 (`-U`,
-`ui_port`).  This nftables table lets them be reached only from this machine
+`arq_tcp_base_port`), broadcast 8100 (`-b`, `broadcast_tcp_port`) and the UI
+WebSocket 10000 (`-U`, `ui_port`).  The ARQ and broadcast ports can also be set
+in the GUI, under Settings > TCP Ports; they take effect at the next start.
+This nftables table lets them be reached only from this machine
 and one LAN; change `192.168.1.0/24` to yours:
 
 ```
