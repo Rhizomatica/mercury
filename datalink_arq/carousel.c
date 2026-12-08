@@ -2664,7 +2664,7 @@ static void m_key_plan(car_t *c)
     int kind = c->plan;
     c->m_keyed = true;
     c->plan_not_before = 0;
-    if (!c->s_answered) c->s_prev_lv = -1;   /* unanswered: S may have left its rung */
+    if (!c->m_heard) c->s_prev_lv = -1;      /* unanswered: S may have left its rung */
     c->kd_allowed = kind_len(c, kind);
     c->plan = KD_NONE;
     c->m_state = MS_WAIT;

@@ -172,15 +172,28 @@ void test_master_polls_a_deaf_receiver_on_the_rung_it_asked_for(void)
     TEST_ASSERT_EQUAL_INT(ANC_POLL, s.anc.kind);
 }
 
-/* While S answers, it has not moved: its data answering that poll says nothing
- * of its decoder, so the next poll goes there too. */
-void test_master_stays_on_the_rung_while_answered(void)
+/* S answers that poll with its own data: it has not moved, so M's next poll
+ * goes on the rung too.  S's round is the answer, not a poll or a pattern. */
+void test_master_stays_on_the_rung_after_the_receivers_data(void)
 {
     master_polled_by_a_deaf_receiver();
     master_keys(KD_POLL);
-    car.s_answered = true;                      /* S's round came */
+
+    static car_t s;
+    car_io_t io = car.io;
+    car_init(&s, &io, 2, 2);
+    s.ctl_deaf = CAR_DEAF_HARD;
+    bind_rx(&s, 2);
+    car_on_frame(&s, 20000, keyed.bytes, (size_t)keyed.len, keyed.mode, false, 5.0f, 0);
+    TEST_ASSERT_TRUE(send_round(&s, s.tx_poll_id));
+    car_frame_t data = keyed;
+    TEST_ASSERT_EQUAL_INT(lmode(&car, car.rx_level), data.mode);
+    car_on_frame(&car, 40000, data.bytes, (size_t)data.len, data.mode, false, 5.0f, 0);
+    TEST_ASSERT_TRUE(car.m_heard);
+
     master_keys(KD_POLL);
     TEST_ASSERT_EQUAL_INT(lmode(&car, 2), keyed.mode);
+    TEST_ASSERT_EQUAL_UINT8(CTL_FLOOR_MARK, keyed.bytes[0]);
 }
 
 /* Unanswered, S may have given the rung up: the floor. */
@@ -224,7 +237,7 @@ int main(void)
     RUN_TEST(test_sender_keeps_its_rung_on_a_hearing_receivers_ack);
     RUN_TEST(test_sender_without_patterns_keeps_its_rung);
     RUN_TEST(test_master_polls_a_deaf_receiver_on_the_rung_it_asked_for);
-    RUN_TEST(test_master_stays_on_the_rung_while_answered);
+    RUN_TEST(test_master_stays_on_the_rung_after_the_receivers_data);
     RUN_TEST(test_master_returns_to_the_floor_when_unanswered);
     RUN_TEST(test_master_returns_to_the_floor_after_its_round);
     RUN_TEST(test_master_keeps_the_control_mode_for_a_hearing_receiver);
