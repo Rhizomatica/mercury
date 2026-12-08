@@ -1,10 +1,12 @@
 # Several receivers: a design proposal (MIMO, receive side)
 
-Status: **proposal, for discussion.**  Nothing here is implemented.  It
-follows Rafael's review of PR #731 (receive diversity), which was put on hold
-so that a second receiver is designed as one case of several antennas and
-receivers rather than fixing the design by itself.  It asks for decisions at
-the end; the parts of #731 it reuses are listed in "What carries over".
+Status: **proposal, for discussion.**  It follows Rafael's review of PR #731
+(receive diversity), which was put on hold so that a second receiver is
+designed as one case of several antennas and receivers rather than fixing
+the design by itself.  #731 has since gone on to cover most of step 1 of the
+plan below (one extra branch, over RTP or raw UDP, with selection and the
+estimated timing); the rest is not implemented.  It asks for decisions at the
+end; the parts of #731 it builds on are listed in "What carries over".
 
 ## Scope
 
@@ -24,25 +26,39 @@ The questions to settle once for all N:
 3. **What ARQ sees:** what the ARQ layer sees, and how the protocol specs cover a station that
    hears more (or other) frames than its own radio does.
 
-## 1. Transport: RTP for every extra branch
+## 1. Transport: RTP highly recommended, raw UDP kept
 
-Every extra branch is an RTP stream as Mercury's `-x rtp` backend already
-speaks it, ka9q-radio style (`audioio/rtp_wire.h`): sequence numbers, sample
-timestamps, and status packets on port 5006 of the same group.  The raw UDP
-input of #731 (`audioio/rx_extra.c`) goes.
+**Decided (Rafael):** an extra branch is either an RTP stream or raw UDP, and
+**RTP is highly recommended**.  The default input stays `udp`, as in #731
+(`docs/RX-DIVERSITY.md`, `mercury.ini.example`, `mercury.1`).
 
-**Addressing.** A branch is `group[,iface][,ssrc]`, the same form as
-`input_device` for `-x rtp`, plus an optional SSRC, because ka9q-radio puts
-several channels on one group, told apart by SSRC.  Multicast on `lo` is the
-default; on a LAN the operator names the interface.  That settles the open
-port of #731: nothing listens on every interface.
+- **RTP** (`input = rtp`), as Mercury's `-x rtp` backend speaks it,
+  ka9q-radio style (`audioio/rtp_wire.h`): sequence numbers, sample
+  timestamps, and status packets on port 5006 of the same group.  Why it is
+  recommended: the sequence numbers and timestamps keep the audio's timing
+  across a lost packet.  Silence goes where the packet was, so the audio
+  after it, and the measured delay that ARQ times its answers by, stay where
+  they were.
+- **Raw UDP** (`input = udp`), as GQRX's UDP audio output sends it, so an
+  RTL-SDR on a Raspberry Pi works as it is.  It has neither sequence numbers
+  nor timestamps: `audioio/rx_extra.c` appends what arrives, so a lost
+  datagram shifts the audio after it, and that branch's frames are timed
+  wrong until the delay estimate catches up.  Raw UDP is for a local link
+  only (the same computer, or a wired LAN).
 
-**Per-stream reader.**  The RX half of the `-x rtp` backend is refactored
-into a reader that runs once per stream, with its own SSRC lock, timestamp
-continuity and gap fill (up to 1 s of silence, beyond that a resync, as
-`RTP_MAX_GAP_SAMPLES` does today).  The main radio's `-x rtp` path then uses
-the same reader.  A lost or reordered datagram costs that stretch of audio,
-never the timeline after it.
+**Addressing (RTP).**  As in #731: `rtp_group` (an address or a name),
+`rtp_iface`, `rtp_port` (5004) and an optional `rtp_ssrc`, because
+ka9q-radio puts several channels on one group, told apart by SSRC.  The RTP
+input joins its group on the named interface; the raw UDP input listens on
+every interface by default, as `docs/RX-DIVERSITY.md` says.
+
+**Per-stream reader.**  #731's RTP input (`rx_extra.c`, with
+`rtp_wire_rx_take`) already has an SSRC lock, timestamp continuity and gap
+fill (up to 1 s of silence; beyond that, either way, a resync), for one
+stream.  For N > 2 it becomes a reader that runs once per stream, and the
+main radio's `-x rtp` path, which has the same logic of its own in
+`audioio/audioio.c`, then uses the same reader.  A lost or reordered
+datagram costs that stretch of audio, never the timeline after it.
 
 **Formats.**  `-x rtp` takes PT 125 only (8 kHz mono S16BE).  For extra
 branches the reader should also take what a ka9q-radio status packet
@@ -50,11 +66,13 @@ declares (`OUTPUT_SAMPRATE`, `OUTPUT_ENCODING`, `OUTPUT_CHANNELS`) and
 resample to 8 kHz, as #731 does for 48 kHz.  A stream with no status falls
 back to the PT table.
 
-**GQRX and other UDP-only sources.**  GQRX does not send RTP, so a small
-bridge (`utils/udp2rtp`) runs next to it: it reads GQRX's UDP audio and sends
-PT-125 RTP with timestamps counted from the samples it received, plus status
-packets stamped with its host's clock.  The bridge cannot recover datagrams
-lost before it, so a GQRX branch keeps the estimated timing of section 2.
+**GQRX and other UDP-only sources.**  GQRX does not send RTP, and the raw
+UDP input takes it directly, so no bridge is needed.  At most, a small bridge
+(`utils/udp2rtp`) is an option for a sender on a lossy path: it would run
+next to GQRX, read its UDP audio on the same host, and send PT-125 RTP over
+the lossy part, with timestamps counted from the samples it received.  It
+cannot recover datagrams lost before it, so such a branch keeps the
+estimated timing of section 2.
 
 What we have on hand today: HERMES's radiod already sends its RX stream as
 PT-125 RTP with status packets carrying `GPS_TIME` and `RTP_TIMESNAP` (seen
@@ -95,11 +113,14 @@ the two disagree by more than the bound, the branch drops to estimated, with
 a warning, until they agree again.  This keeps a mis-set clock from timing
 answers early.
 
-**Estimated.**  Without a usable clock (a GQRX bridge on an unsynced host, a
+**Estimated.**  Without a usable clock (a raw UDP branch such as GQRX, a
 sender without status packets), the delay is measured on frames both
 receivers decode, and the timing rule of #731 holds:
 - at least 3 measurements;
-- the estimate is the lowest of them less 100 ms;
+- the estimate is the lowest of them less 100 ms, signed: a branch can
+  decode ahead of the main radio (a same-host ka9q-radio channel, or a main
+  path with latency of its own, such as the impulse blanker's 25 ms), and a
+  frame whose age plus the estimate is below 0 is data only;
 - a bound of 300 ms;
 - otherwise data only, not answered;
 - a warning when a measurement falls below the estimate.
@@ -200,34 +221,37 @@ Two ways to bound the cost, for the decision below:
 
 ## What carries over from #731
 
-Whatever the transport, these are kept:
+All of it is kept:
+- `audioio/rx_extra.c`: the extra receiver's input, raw UDP and RTP
+  (`input`, `rtp_group`, `rtp_iface`, `rtp_port`, `rtp_ssrc`), with 48 kHz
+  resampling.
 - `modem/rx_diversity.c/.h`: the duplicate filter (N branches), the delay
-  estimate, its range and the drop warning, and the own-frame payload memory.
-  16 unit tests.
-- `div_frame_age` (modem.c): the estimated-timing rule.
+  estimate (signed), its range and the drop warning, and the own-frame
+  payload memory.  19 unit tests.
+- The data-only rule in the filter: a copy that was not answered (data
+  only) does not swallow a later copy that can be (f1899069).
+- `div_frame_age` (modem.c): the estimated-timing rule, including a branch
+  that runs ahead (6e3ddb17).
 - The extra decoder planes with their own instance pools (modem.c), which
   run unchanged per branch.
 - `specs/turns`: `EE`/`EL`, `SDecodeX`, the four configurations, and
   `tests/sim` `CAR_DIV` with the ms-resolution explorer runs.
 - `utils/diversity_sweep` (the gain per mode against SNR) and the
-  two-receiver harness test (`MERCURY_TEST_DIVERSITY`).  For RTP, the
-  harness sends branches as RTP instead of UDP.
-- `utils/diversity_cpu.py`, re-pointed at an RTP input.
-
-These go: `audioio/rx_extra.c` (raw UDP), the `[diversity]` UDP keys, and
-the open-port warning in the docs.
+  two-receiver harness test (`MERCURY_TEST_DIVERSITY`, `=1` for UDP and
+  `=rtp` for RTP).
+- `utils/diversity_cpu.py`.
 
 ## A plan, in steps
 
 Each step stands on its own and could be merged by itself:
 
-1. **RTP branches, selection, estimated timing.**
-   - Refactor the RTP reader per stream.
-   - Add extra branches as RTP.
-   - Port the #731 parts onto them.
-   - Write `utils/udp2rtp` for GQRX.
-   - Harness: branches as RTP, with injected loss and reordering.
-   This is #731's function on the transport Rafael asked for.
+1. **RTP branches, selection, estimated timing.**  Mostly done in #731:
+   - done: one extra branch over RTP (or raw UDP), selection, the
+     estimated timing (signed, data only when it cannot be bounded), the
+     harness over RTP;
+   - left: the per-stream reader for N > 2 (section 1), shared with the
+     main radio's `-x rtp` path, and the harness with injected loss and
+     reordering.
 2. **Clocks.**
    - Read status packets and map each stream to the realtime clock.
    - Add the clocked timing class with its cross-check.
@@ -239,7 +263,13 @@ Each step stands on its own and could be merged by itself:
 4. **N > 2 and the CPU policy** of section 5.
 5. **Soft combining**, a separate design once 1 and 2 are in.
 
-## Decisions wanted
+## Decisions
+
+Decided:
+- **Transport** (section 1): RTP highly recommended, raw UDP kept for GQRX
+  and other UDP-only senders on a local link; the default input stays `udp`.
+
+Still wanted:
 
 1. **Main radio.**  Branch 0 on any backend, with extras on RTP?  (The
    proposal assumes yes; requiring RTP everywhere would exclude sound-card
