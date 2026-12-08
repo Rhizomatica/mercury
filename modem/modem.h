@@ -111,6 +111,12 @@ int  modem_get_tx_delay_ms(void);
  * overrides it. */
 void modem_set_rx_notch(bool on);
 
+/* Impulse noise blanker on the captured audio (modem/rx_blanker.c,
+ * docs/RX-BLANKER-FINDINGS.md), off by default; the decoders get the audio
+ * 25 ms later when on.  Takes effect when the receive thread starts.
+ * MERCURY_NB=1 overrides it. */
+void modem_set_rx_blanker(bool on);
+
 // Most recent TX burst peak amplitude in dBFS (0 dBFS = INT32 full-scale,
 // i.e. the clip ceiling).  Measured post-gain but pre-saturation, once per
 // burst, so a return value above 0 dBFS means the burst clipped by that many

@@ -85,6 +85,7 @@ void cfg_set_defaults(mercury_config *cfg)
     cfg->tx_delay_ms           = 10;
     cfg->pulse_keepalive       = false;
     cfg->rx_notch              = false;
+    cfg->rx_blanker            = false;
     cfg->rx_early_stop         = false;
     cfg->retry_stagger_ms            = ARQ_RETRY_STAGGER_MS_DEFAULT;
     cfg->silence_fallback_s          = ARQ_SILENCE_FALLBACK_S_DEFAULT;
@@ -539,6 +540,8 @@ static bool cfg_read_dict(mercury_config *cfg, dictionary *ini, const char *ini_
                                                        cfg->pulse_keepalive ? 1 : 0);
     cfg->rx_notch = (bool) iniparser_getboolean(ini, CFG_KEY_RX_NOTCH,
                                                 cfg->rx_notch ? 1 : 0);
+    cfg->rx_blanker = (bool) iniparser_getboolean(ini, CFG_KEY_RX_BLANKER,
+                                                  cfg->rx_blanker ? 1 : 0);
     cfg->rx_early_stop = (bool) iniparser_getboolean(ini, CFG_KEY_RX_EARLY_STOP,
                                                      cfg->rx_early_stop ? 1 : 0);
 
@@ -749,6 +752,7 @@ bool cfg_write(const mercury_config *cfg, const char *ini_path)
     fprintf(f, "tx_delay_ms = %d\n", cfg->tx_delay_ms);
     fprintf(f, "pulse_keepalive = %s\n", cfg->pulse_keepalive ? "true" : "false");
     fprintf(f, "rx_notch = %s\n", cfg->rx_notch ? "true" : "false");
+    fprintf(f, "rx_blanker = %s\n", cfg->rx_blanker ? "true" : "false");
     fprintf(f, "rx_early_stop = %s\n", cfg->rx_early_stop ? "true" : "false");
 
     fprintf(f, "\n[tnc]\n");
@@ -901,6 +905,7 @@ bool cfg_write_template(const char *ini_path)
     X(TX_DELAY_MS,         tx_delay_ms,             CFG_INT,     CFG_AS_INT) \
     X(PULSE_KEEPALIVE,     pulse_keepalive,         CFG_BOOL,    CFG_AS_BOOL) \
     X(RX_NOTCH,            rx_notch,                CFG_BOOL,    CFG_AS_BOOL) \
+    X(RX_BLANKER,          rx_blanker,              CFG_BOOL,    CFG_AS_BOOL) \
     X(RX_EARLY_STOP,       rx_early_stop,           CFG_BOOL,    CFG_AS_BOOL) \
     X(TNC_KEEPALIVE_S,     tnc_keepalive_s,         CFG_INT,     CFG_AS_INT) \
     X(TNC_BUFFER_REPORT_MS, tnc_buffer_report_ms,   CFG_INT,     CFG_AS_INT) \

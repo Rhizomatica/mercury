@@ -44,6 +44,7 @@
 #include "../datalink_broadcast/kiss.h"     /* MAX_PAYLOAD */
 #include "channel_busy.h"
 #include "rx_notch.h"
+#include "rx_blanker.h"
 #include "tx_pacing.h"
 #include "gw_beacon.h"
 #include "radio_io.h"
@@ -239,6 +240,25 @@ static bool rx_notch_setting(void)
     if (e && *e)
         return e[0] == '1';
     return atomic_load(&g_rx_notch);
+}
+
+/* Impulse noise blanker on the captured audio (modem/rx_blanker.c,
+ * docs/RX-BLANKER-FINDINGS.md): off by default.  Read once, when the receive
+ * thread starts; MERCURY_NB overrides the ini value when set ("1" on, any
+ * other value off). */
+static _Atomic bool g_rx_blanker = false;
+
+void modem_set_rx_blanker(bool on)
+{
+    atomic_store(&g_rx_blanker, on);
+}
+
+static bool rx_blanker_setting(void)
+{
+    const char *e = getenv("MERCURY_NB");
+    if (e && *e)
+        return e[0] == '1';
+    return atomic_load(&g_rx_blanker);
 }
 
 float modem_get_tx_peak_dbfs(void)
@@ -3443,6 +3463,7 @@ void *rx_thread(void *g_modem)
      * capture_i16 itself.  capture_i16 stays as captured for the channel-busy
      * detector and the waterfall, which must keep seeing carriers. */
     int16_t *notched_i16 = NULL;
+    int16_t *blanked_i16 = NULL;   /* the blanker's copy, when on */
     int capture_cap = 0;
     /* One worker per plane.  rx_thread keeps ownership of reading
      * capture_buffer, the flush policy and the spectrum/busy work; the workers
@@ -3486,6 +3507,16 @@ void *rx_thread(void *g_modem)
         HLOGI("modem-rx", "carrier notch on");
     else if (notch_wanted)
         HLOGE("modem-rx", "carrier notch: cannot allocate its state, running without it");
+    /* The impulse blanker, likewise; it works in place, on its own copy of
+     * the decoders' audio (blanked_i16), so capture_i16 stays raw. */
+    bool blanker_wanted = rx_blanker_setting();
+    rx_blanker_t *blanker = rx_blanker_new(blanker_wanted);
+    uint64_t blanker_logged_at = 0;
+    if (blanker)
+        HLOGI("modem-rx", "impulse blanker on (the decoders hear the audio %d ms late)",
+              RX_BLANKER_DELAY / 8);
+    else if (blanker_wanted)
+        HLOGE("modem-rx", "impulse blanker: cannot allocate its state, running without it");
     atomic_store(&w_ctrl.mode, ARQ_CONTROL_MODE);
     atomic_store(&w_pay.mode,  FREEDV_MODE_DATAC15);
     atomic_store(&w_ctrl.running, true);
@@ -3639,6 +3670,9 @@ void *rx_thread(void *g_modem)
                 atomic_store(&monitor_workers[t].flush_req, true);
             /* the pattern ring holds audio from before the keydown */
             mfsk_pattern_window_reset(&pat_win);
+            /* so does the blanker's delay line (25 ms), which feeds the
+             * decoders and the pattern window */
+            rx_blanker_flush(blanker);
             ack_due_from = 0;
             was_tx = false;
         }
@@ -3677,6 +3711,7 @@ void *rx_thread(void *g_modem)
             atomic_store(&w_listen_alt.flush_req, true);
             for (int t = 0; t < monitor_count; t++)
                 atomic_store(&monitor_workers[t].flush_req, true);
+            rx_blanker_flush(blanker);
         }
 
         atomic_store(&w_pay.mode, payload_mode);
@@ -3806,6 +3841,20 @@ void *rx_thread(void *g_modem)
                 else
                     notched_i16 = new_n;
             }
+            if (blanker)
+            {
+                int16_t *new_b = (int16_t *)realloc(blanked_i16, sizeof(int16_t) * (size_t)chunk_samples);
+                if (!new_b)
+                {
+                    HLOGE("modem-rx", "Failed to allocate the blanker's buffer: blanker off");
+                    rx_blanker_free(blanker);
+                    blanker = NULL;
+                    free(blanked_i16);
+                    blanked_i16 = NULL;
+                }
+                else
+                    blanked_i16 = new_b;
+            }
             capture_cap = chunk_samples;
         }
 
@@ -3859,6 +3908,23 @@ void *rx_thread(void *g_modem)
                 HLOGD("modem-rx", "carrier notch: %s", msg);
                 notch_engaged_seen = notch->engaged;
                 notch_released_seen = notch->released;
+            }
+        }
+        /* After the notch: a carrier under the impulses would raise the
+         * floor the blanker measures them against. */
+        if (blanker)
+        {
+            memcpy(blanked_i16, dec_i16, sizeof(int16_t) * (size_t)chunk_samples);
+            rx_blanker_process(blanker, blanked_i16, chunk_samples);
+            dec_i16 = blanked_i16;
+            uint64_t now_ms = monotonic_ms();
+            if (now_ms - blanker_logged_at >= 60000)
+            {
+                if (blanker_logged_at)
+                    HLOGD("modem-rx", "impulse blanker: %llu impulses, %.2f %% of the audio blanked so far",
+                          (unsigned long long)blanker->impulses,
+                          blanker->n ? 100.0 * (double)blanker->blanked / (double)blanker->n : 0.0);
+                blanker_logged_at = now_ms;
             }
         }
 
@@ -4245,6 +4311,8 @@ void *rx_thread(void *g_modem)
     free(capture_i16);
     free(notched_i16);
     rx_notch_free(notch);
+    free(blanked_i16);
+    rx_blanker_free(blanker);
     mfsk_pattern_window_free(&pat_win);
 
     pthread_mutex_lock(&g_spectrum_lock);
