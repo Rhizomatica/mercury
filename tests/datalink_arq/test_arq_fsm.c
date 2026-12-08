@@ -2650,6 +2650,53 @@ void test_callee_hangup_on_a_live_caller_waits_for_its_slot(void)
     TEST_ASSERT_EQUAL_UINT(0, fake_cut_tx_fake.call_count);
 }
 
+static void goto_connected_callee(void);
+
+/* The caller's ack said its application hung up (M_END) and its DISCONNECT
+ * never came: the callee ends a quiet caller's session at 120 s, one
+ * DISCONNECT out of turn, not at the 240 s watchdog (K7EK -> KG9NI, 7 Dec
+ * 2026 09:04Z). */
+void test_callee_ends_when_a_hung_up_callers_disconnect_is_lost(void)
+{
+    goto_connected_callee();
+    sess.car->anc.on = false;               /* as the M_END ack leaves it */
+    sess.car->anc.kind = ANC_END;
+    RESET_FAKE(fake_notify_disconnected);
+
+    mock_set_uptime_ms(sess.car_last_rx_ms + 119000);
+    arq_event_t ev = make_event(ARQ_EV_TIMER_CAROUSEL);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARQ_CONN_CONNECTED, sess.conn_state, "its DISCONNECT may still come");
+    TEST_ASSERT_TRUE_MESSAGE(sess.deadline_ms <= sess.car_last_rx_ms + 120000,
+                             "the timer is armed for the end of the wait");
+
+    uint64_t t = sess.car_last_rx_ms + 120000;
+    mock_set_uptime_ms(t);
+    ev = make_event(ARQ_EV_TIMER_CAROUSEL);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_DISCONNECTING, sess.conn_state);
+    TEST_ASSERT_EQUAL_INT(ARQ_TD_LOST, sess.teardown);
+    TEST_ASSERT_EQUAL_UINT(0, sess.tx_retries_left);
+
+    for (int i = 0; i < 400 && !arq_td_sent(&sess); i++)
+    {
+        t += 100;
+        mock_set_uptime_ms(t);
+        if (t >= sess.deadline_ms)
+        {
+            ev = make_event(sess.deadline_event);
+            arq_fsm_dispatch(&sess, &ev);
+        }
+    }
+    TEST_ASSERT_EQUAL_INT(ARQ_TD_LOST_SENT, sess.teardown);
+    ev = make_event(ARQ_EV_TX_STARTED);
+    arq_fsm_dispatch(&sess, &ev);
+    ev = make_event(ARQ_EV_TX_COMPLETE);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_NOT_EQUAL_INT(ARQ_CONN_DISCONNECTING, sess.conn_state);
+    TEST_ASSERT_EQUAL_UINT(1, fake_notify_disconnected_fake.call_count);
+}
+
 /* A station set to transmit MFSK only (arq:mfsk_tx_only) keys the
  * watchdog's DISCONNECT on its floor too, not on the control mode. */
 void test_watchdog_disconnect_mfsk_only(void)
@@ -4548,6 +4595,7 @@ int main(void)
     RUN_TEST(test_watchdog_disconnect_mfsk_only);
     RUN_TEST(test_callee_watchdog_sends_one_disconnect_out_of_turn);
     RUN_TEST(test_callee_hangup_on_a_quiet_caller_tells_it_once);
+    RUN_TEST(test_callee_ends_when_a_hung_up_callers_disconnect_is_lost);
     RUN_TEST(test_callee_hangup_on_a_live_caller_waits_for_its_slot);
     RUN_TEST(test_disconnect_waits_out_a_long_keydown);
     RUN_TEST(test_disconnect_keyed_deferral_is_bounded);

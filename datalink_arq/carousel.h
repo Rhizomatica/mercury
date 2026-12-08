@@ -153,6 +153,10 @@ typedef struct {
 #define CAR_LOG_WATCHED     8u      /* m_watch freed its slots on silence alone: a guess
                                        a round of S's in one of them proves wrong */
 
+/* S: what opened its slots (anc.kind).  ANC_END, with no slot open: M's ack
+ * said its application had hung up (M_END), and its DISCONNECT is next. */
+enum { ANC_POLL, ANC_DONE, ANC_ROUND, ANC_REQ, ANC_PATTERN, ANC_BOTH, ANC_END };
+
 typedef struct {
     car_io_t io;
     bool     master;                /* the caller: the session's only timing master */
@@ -503,6 +507,9 @@ uint64_t car_recover_by_ms(const car_t *c);
 /* The caller has heard the callee say its application has hung up (M_END),
  * whether or not everything of the callee's has arrived since. */
 bool     car_peer_ending(const car_t *c);
+/* S: the caller has said its application hung up, and nothing of it came
+ * since. */
+bool     car_caller_hung_up(const car_t *c);
 /* Bytes taken from the application that the peer has not confirmed yet. */
 size_t car_tx_inflight(const car_t *c);
 /* ...of them, those no floor BREAK has said are in: what BUFFER shows. */
