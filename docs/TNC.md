@@ -835,8 +835,8 @@ MONITOR\r
 bare query answers `MONITOR ON\r` or `MONITOR OFF\r`.
 
 While monitor mode is on, the RX path runs one decoder per mode
-(DATAC16, DATAC15, DATAC13, DATAC4, DATAC3, DATAC1, DATAC17, QAM16C2 and
-MFSK) so a frame is heard whatever speed the transmitting station is using.
+(DATAC16, DATAC15, DATAC13, DATAC4, DATAC3, DATAC1, DATAC17, QAM16C2, MFSK
+and PSK3) so a frame is heard whatever speed the transmitting station is using.
 Each decoded frame produces an asynchronous `MONITOR ...` line on the control
 port (see [Asynchronous Responses](#asynchronous-responses-mercury--client)).
 
@@ -859,15 +859,26 @@ of the data exchange in between.  Following carousel sessions (recovering the
 seed from the `CALL`/`ACCEPT` and decoding the carousel framing) is planned as
 a follow-up.
 
-**CPU cost.**  Monitor mode trades CPU for coverage: each of the nine decoders
-is a full OFDM/MFSK demodulator.  Measured idle on x86 through the FIFO
+**CPU cost.**  Monitor mode trades CPU for coverage: each of the ten decoders
+is a full OFDM/MFSK/PSK demodulator.  Measured idle on x86 through the FIFO
 backend, `MONITOR ON` takes roughly four times the CPU of `MONITOR OFF`
 (~12 % of a core → ~51–56 %), and returns to ~12 % on `MONITOR OFF`.  By the
 usual Pi 4/x86 ratio that is on the order of 1.3–1.5 Raspberry Pi 4 cores, so
 a small single-board station should enable it deliberately rather than leave it
-running.  Two of the nine decoders (DATAC16 and MFSK) duplicate decoders the
+running.  Two of the ten decoders (DATAC16 and MFSK) duplicate decoders the
 modem already runs while idle; reusing their output would claw back part of
 that cost and is a possible optimisation.
+
+The monitor decoders run in parallel, one thread each.  On a board that
+cannot run them all in real time -- a Raspberry Pi Zero 2W, for one (#753) --
+they fall behind and log `monitor ring full (mode=N): dropped ... samples`,
+and miss frames; the monitor drops its own audio when it falls behind, rather
+than hold up the other decoders.  A station that only needs to answer calls
+made to it does not need `MONITOR ON`: `LISTEN ON` alone runs the decoders
+that hear a `CALL`.  Up to 1.9.27, all ten monitor decoders and the MFSK call
+listener took turns on a single lock, so they used one core between them
+however many the board had, and a call listener starved of it logged
+`decoder ring full (mode=100)`.
 
 ---
 
