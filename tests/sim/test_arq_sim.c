@@ -112,9 +112,9 @@ void test_translate_disconnect_only(void)
     TEST_ASSERT_FALSE(sim_translate_frame(frame, ARQ_FRAME_HDR_SIZE, 3.0f, "B0BBB", &ev));
 }
 
-/* A CALL or ACCEPT of an older 2.x minor (1.9.20-1.9.25) is for us but is
- * not taken: those releases map the ladder's levels to other modes
- * (ARQ_CONNECT_MINOR_MIN).  The current minor is. */
+/* A CALL or ACCEPT of an older minor (1-3: 1.9.21-1.9.27, before the wrap
+ * to 0) is for us but is not taken: those releases map the ladder's levels
+ * to other modes (arq_protocol_connect_compatible).  The current minor is. */
 void test_translate_older_minor_not_connected(void)
 {
     uint8_t frame[1280];
@@ -123,7 +123,7 @@ void test_translate_older_minor_not_connected(void)
     TEST_ASSERT_TRUE(fs > 0);
     TEST_ASSERT_TRUE(sim_translate_frame(frame, (size_t)fs, 3.0f, "B0BBB", &ev));
     TEST_ASSERT_EQUAL_INT(ARQ_EV_RX_CALL, ev.id);
-    for (unsigned minor = 0; minor < ARQ_CONNECT_MINOR_MIN; minor++) {
+    for (unsigned minor = 1; minor < 4; minor++) {
         write_frame_header(frame, PACKET_TYPE_ARQ_CALL2,
                            (uint8_t)(ARQ_BW_TOKEN_2300 | minor << ARQ_CONNECT_EXT_MINOR_SHIFT));
         TEST_ASSERT_FALSE(sim_translate_frame(frame, (size_t)fs, 3.0f, "B0BBB", &ev));
@@ -132,7 +132,7 @@ void test_translate_older_minor_not_connected(void)
     TEST_ASSERT_TRUE(fs > 0);
     TEST_ASSERT_TRUE(sim_translate_frame(frame, (size_t)fs, 3.0f, "B0AAA", &ev));
     TEST_ASSERT_EQUAL_INT(ARQ_EV_RX_ACCEPT, ev.id);
-    for (unsigned minor = 0; minor < ARQ_CONNECT_MINOR_MIN; minor++) {
+    for (unsigned minor = 1; minor < 4; minor++) {
         write_frame_header(frame, PACKET_TYPE_ARQ_CALL2,
                            (uint8_t)(ARQ_BW_TOKEN_2300 | minor << ARQ_CONNECT_EXT_MINOR_SHIFT));
         TEST_ASSERT_FALSE(sim_translate_frame(frame, (size_t)fs, 3.0f, "B0AAA", &ev));

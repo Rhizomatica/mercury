@@ -73,7 +73,11 @@ connect   ConnectHandshake_creq            ConnectHandshake   ok                
 connect   ConnectHandshake_ereq            ConnectHandshake   ok                     quick
 connect   ConnectHandshake_narrow          ConnectHandshake   ok                     quick
 connect   ConnectHandshake_old24           ConnectHandshake   ok                     quick
+connect   ConnectHandshake_old20           ConnectHandshake   SameLadder             quick
+connect   ConnectHandshake_old26           ConnectHandshake   ok                     quick
 connect   ConnectHandshake_oldC            ConnectHandshake   ok                     quick
+connect   ConnectHandshake_oldC20          ConnectHandshake   SameLadder             quick
+connect   ConnectHandshake_oldC24          ConnectHandshake   ok                     quick
 connect   ConnectHandshake_oldE            ConnectHandshake   ok                     quick
 connect   Mut_anyaccept                    ConnectHandshake   ok                     quick
 connect   Mut_anyframe                     CallHold           Bounded                quick
@@ -88,6 +92,7 @@ connect   Mut_ignorenewer                  ConnectHandshake   NoDeafRedial      
 connect   Mut_lateanswer                   ConnectCarrier     NoOverlap              quick -deadlock
 connect   Mut_loud                         ConnectCarrier     NoOverlap              quick -deadlock
 connect   Mut_mixed                        ConnectHandshake   SameLadder             quick
+connect   Mut_nowindow                     ConnectHandshake   SameLadder             quick
 connect   Mut_narrowanswer                 ConnectHandshake   NarrowOff              quick
 connect   Mut_narrowinarq                  ConnectHandshake   NoDeafRedial           quick
 connect   Mut_noalt                        ConnectCarrier     ok                     quick -deadlock
