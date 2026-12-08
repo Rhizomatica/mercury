@@ -357,9 +357,9 @@ enum { CAR_DEAF_SNR = 1, CAR_DEAF_HARD = 2, CAR_DEAF_MFSK_TX = 3, CAR_DEAF_LOSS 
  * control mode (CAR_DEAF_*; see ctl_on_floor in carousel.c).  Frames keep
  * both current, all but MFSK_TX. */
 void car_seed_ctl_deaf(car_t *c, uint8_t mine, uint8_t peers);
-/* The connect's SNRs (0: unknown): mine, the reading of the peer's connect
+/* The connect's SNRs: mine (0: unknown), the reading of the peer's connect
  * frame -- the carousel's first, so its first control frame reports one --
- * and the peer's of mine (the caller has it from the ACCEPT). */
+ * and the peer's of mine (NAN: unknown; the caller has it from the ACCEPT). */
 void car_seed_snr(car_t *c, float mine, float peers);
 /* The peer hears us below the control mode, as it last reported: our control
  * frames go on MFSK.  The session's own control frames follow the same rule. */
@@ -405,6 +405,10 @@ int  car_piece(const car_t *c);
 int  car_ui_tx_mode(const car_t *c);
 int  car_ui_rx_mode(const car_t *c);
 int  car_ui_peer_mode(const car_t *c);
+/* ...and how the peer last said it hears me, in dB (its control frames, or
+ * the connect's report), and when it said it (*at_ms; 0: in the connect):
+ * false while it has said nothing. */
+bool car_ui_peer_snr(const car_t *c, float *db, uint64_t *at_ms);
 bool car_is_idle(const car_t *c);
 bool car_is_drained(const car_t *c);   /* delivered both ways (a DISCONNECT may go) */
 bool car_rx_verified(const car_t *c);  /* every block heard of has passed its check */

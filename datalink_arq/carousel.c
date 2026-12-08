@@ -3733,6 +3733,13 @@ int car_piece(const car_t *c) { return piece_of(c); }
 
 int car_ui_tx_mode(const car_t *c) { return c->last_nf > 0 && c->last_lv >= 0 && c->last_lv < CAR_NLEVELS ? lmode(c, c->last_lv) : -1; }
 int car_ui_rx_mode(const car_t *c) { return c->rx_data_lv >= 0 ? lmode(c, c->rx_data_lv) : -1; }
+bool car_ui_peer_snr(const car_t *c, float *db, uint64_t *at_ms)
+{
+    if (!c->peer_snr_ms || isnan(c->peer_snr_db)) return false;
+    *db = c->peer_snr_db;
+    *at_ms = c->peer_snr_ms == 1 ? 0 : c->peer_snr_ms;   /* 1: the connect's (car_seed_snr) */
+    return true;
+}
 int car_ui_peer_mode(const car_t *c)
 {
     return c->peer_level_known && c->peer_snr_level >= 0 && c->peer_snr_level < CAR_NLEVELS
@@ -3815,6 +3822,16 @@ void car_seed_ctl_deaf(car_t *c, uint8_t mine, uint8_t peers)
  * own is newer. */
 void car_seed_snr(car_t *c, float mine, float peers)
 {
+    /* The peer's report stands without a reading of mine (peer_snr_mine NAN:
+     * peer_hears_me_db gives NAN, and the report is used raw, until the
+     * peer's next report), and 0 dB is a report: whole dB, the ACCEPT's
+     * code.  NAN is none. */
+    if (!isnan(peers)) {
+        bool have_mine = mine != 0.0f && !isnan(mine);
+        c->peer_snr_db = peers;
+        c->peer_snr_ms = 1;            /* the connect's: older than any reading to come */
+        c->peer_snr_mine = have_mine ? mine : NAN;
+    }
     if (mine == 0.0f || isnan(mine)) return;
     /* Deaf at connect though my reading says the control mode works: the
      * connect got through on MFSK only (arq_fsm.c), and the reading is not to
@@ -3823,11 +3840,6 @@ void car_seed_snr(car_t *c, float mine, float peers)
     c->snr_ema = c->snr_last = mine;
     c->snr_ms = 0;
     c->snr_valid = true;
-    if (peers != 0.0f && !isnan(peers)) {
-        c->peer_snr_db = peers;
-        c->peer_snr_ms = 1;            /* the connect's: older than any reading to come */
-        c->peer_snr_mine = mine;
-    }
 }
 
 bool car_on_frame(car_t *c, uint64_t now, const uint8_t *bytes, size_t len, int mode, bool control,

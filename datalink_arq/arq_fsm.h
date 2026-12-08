@@ -322,8 +322,9 @@ typedef struct
                                        * mode (CAR_DEAF_*: MFSK_TX, it transmits only MFSK) */
     bool     car_peer_ctl_deaf;       /* connect: ...and it, me (the CALL came on MFSK) */
     float    car_call_snr;            /* connect: the SNR the callee read the CALL at
-                                       * (the callee: its own; the caller: from the
-                                       * ACCEPT), 0 unknown */
+                                       * (the callee: its own, 0 unknown; the caller:
+                                       * from the ACCEPT, NAN unknown -- a report
+                                       * is whole dB, so 0 is one) */
     float    car_my_snr;              /* connect: the SNR I read the peer's connect
                                        * frame at (the CALL, the ACCEPT), 0 unknown */
     bool     ctl_floor_at_stop;       /* the carousel's peer_ctl_deaf when it stopped,

@@ -801,8 +801,8 @@ static void ui_gather_status(ui_ctx_t *ctx, ui_status_t *out)
 
     out->bitrate_bps = (int)tnc_get_last_bitrate_bps();
     out->snr_db      = (double)tnc_get_last_snr();
-    /* The carousel reports no dB value for our signal, only the rung the
-     * peer hears us on (peer_hears_mode, below). */
+    /* How the peer hears us: its last report in a carousel session (below),
+     * with the rung it hears us on (peer_hears_mode). */
     out->peer_snr_valid = false;
     out->peer_snr_db    = UI_SNR_UNKNOWN_DB;
 
@@ -822,6 +822,12 @@ static void ui_gather_status(ui_ctx_t *ctx, ui_status_t *out)
         if (snap.in_carousel)
             snprintf(out->peer_hears_mode, sizeof(out->peer_hears_mode), "%s",
                      ui_arq_mode_name(snap.car_peer_mode));
+        if (snap.in_carousel && snap.car_peer_snr_valid)
+        {
+            out->peer_snr_valid  = true;
+            out->peer_snr_db     = (double)snap.car_peer_snr_db;
+            out->peer_snr_age_ms = snap.car_peer_snr_age_ms;
+        }
     }
 
     int ctl_status  = net_get_status(CTL_TCP_PORT);
