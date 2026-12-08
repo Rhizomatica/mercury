@@ -3774,8 +3774,9 @@ void car_seed_ctl_deaf(car_t *c, uint8_t mine, uint8_t peers)
 void car_seed_snr(car_t *c, float mine, float peers)
 {
     /* The peer's report stands without a reading of mine (peer_snr_mine NAN:
-     * peer_hears_me_db then waits for one), and 0 dB is a report: whole dB,
-     * the ACCEPT's code.  NAN is none. */
+     * peer_hears_me_db gives NAN, and the report is used raw, until the
+     * peer's next report), and 0 dB is a report: whole dB, the ACCEPT's
+     * code.  NAN is none. */
     if (!isnan(peers)) {
         bool have_mine = mine != 0.0f && !isnan(mine);
         c->peer_snr_db = peers;
