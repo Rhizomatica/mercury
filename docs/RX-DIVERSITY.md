@@ -107,12 +107,12 @@ the port.
 
 At start-up the log says `receive diversity ON`, then `extra receiver: audio
 arriving` once packets come in, and `extra receiver: N ms behind the main
-radio` once a frame was decoded by both.  A frame the extra receiver
-decoded before the main radio is logged as `... frame from the extra
-receiver first`, with whether it was answered; if the main radio decodes it
-afterwards, `the main radio decoded it too` follows.  Every ten minutes, and
-when Mercury stops, a line counts the frames only the extra receiver
-decoded.
+radio` (or `ahead of`, for one that decodes first) once a frame was decoded
+by both.  Every ten minutes, and when Mercury stops, a line counts the
+frames only the extra receiver decoded, and those it decoded first,
+answered from it or data only.  Each such frame is also logged at DEBUG
+(`... frame from the extra receiver first`, then `the main radio decoded it
+too` if it did).
 
 Its frames are answered only once its delay has been measured on at least
 three frames both receivers decoded, and is steady (below).  Before that,

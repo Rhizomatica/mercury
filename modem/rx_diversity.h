@@ -98,8 +98,11 @@ bool rxdiv_admit_ex(int branch, const uint8_t *bytes, size_t len, int mode, uint
                     bool answered, bool *own, bool *again);
 
 /* The delay of `branch` behind the main radio, in ms: measured if any pair
- * has been, else the default.  0 for branch 0. */
+ * has been, else the default.  0 for branch 0, and 0 for a branch ahead of
+ * the main radio (an offset: its frames are not older than they say). */
 uint32_t rxdiv_branch_delay_ms(int branch);
+/* The same, signed, for the log: negative when `branch` decodes ahead. */
+int32_t rxdiv_branch_delay_signed_ms(int branch);
 /* Whether that delay is a measurement. */
 bool rxdiv_branch_delay_measured(int branch);
 /* The spread of the measurements: the lowest and highest of the latest

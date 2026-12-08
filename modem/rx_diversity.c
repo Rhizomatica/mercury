@@ -212,6 +212,15 @@ uint32_t rxdiv_branch_delay_ms(int branch)
     return d > 0 ? (uint32_t)d : 0;
 }
 
+int32_t rxdiv_branch_delay_signed_ms(int branch)
+{
+    if (branch <= 0 || branch >= RXDIV_MAX_BRANCHES) return 0;
+    pthread_mutex_lock(&g_lock);
+    int32_t d = delay_locked(branch);
+    pthread_mutex_unlock(&g_lock);
+    return d;
+}
+
 int rxdiv_branch_delay_range(int branch, int32_t *lo, int32_t *hi)
 {
     int32_t l = 0, h = 0;

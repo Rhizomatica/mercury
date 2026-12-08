@@ -159,6 +159,7 @@ static void test_negative_delay_reports_zero(void)
     TEST_ASSERT_TRUE(admit(MAIN, P, 1000));
     TEST_ASSERT_FALSE(admit(EXTRA, P, 900));
     TEST_ASSERT_EQUAL_UINT32(0, rxdiv_branch_delay_ms(EXTRA));
+    TEST_ASSERT_EQUAL_INT32(-100, rxdiv_branch_delay_signed_ms(EXTRA));   /* the log's */
 }
 
 static void test_out_of_range_branch_is_delivered(void)

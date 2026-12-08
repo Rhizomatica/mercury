@@ -158,7 +158,7 @@ static _Atomic bool   g_monitor_enabled    = false;
 /* Receive diversity running: the extra receiver's decoders are up, and every
  * decoded frame goes through the duplicate filter (rx_diversity.h). */
 static _Atomic bool   g_div_active         = false;
-static _Atomic uint32_t g_div_logged_delay = UINT32_MAX;   /* last delay logged */
+static _Atomic int32_t g_div_logged_delay = INT32_MIN;    /* last delay logged */
 /* Frames the extra receiver decoded first: answered from it, or data only.
  * Counted, not logged one by one: with the extra receiver near 0 ms that is
  * about half of all frames (the lines are at DEBUG). */
@@ -3357,13 +3357,14 @@ static void rx_decoder_consume_chunk(rx_decoder_state_t *state,
                               mode_name_from_enum(fmode), state->branch ? "main" : "extra");
                     /* A frame both decoded measured the extra receiver's
                      * delay: say so the first time, and when it moves. */
-                    uint32_t d = rxdiv_branch_delay_ms(1);
-                    uint32_t was = atomic_load(&g_div_logged_delay);
+                    int32_t d = rxdiv_branch_delay_signed_ms(1);
+                    int32_t was = atomic_load(&g_div_logged_delay);
                     if (rxdiv_branch_delay_measured(1) &&
-                        (was == UINT32_MAX || (d > was ? d - was : was - d) >= 100) &&
+                        (was == INT32_MIN || (d > was ? d - was : was - d) >= 100) &&
                         atomic_compare_exchange_strong(&g_div_logged_delay, &was, d))
-                        HLOGI("modem-rx", "extra receiver: %u ms behind the main radio "
-                              "(measured on frames both decoded)", d);
+                        HLOGI("modem-rx", "extra receiver: %d ms %s the main radio "
+                              "(measured on frames both decoded)",
+                              d < 0 ? -d : d, d < 0 ? "ahead of" : "behind");
                     /* The delay fell below the estimate its frames were timed
                      * from: until now that estimate was early (rx_diversity.h). */
                     int32_t dd, dlo;
@@ -3976,7 +3977,7 @@ void *rx_thread(void *g_modem)
     if (g_div_enabled)
     {
         rxdiv_reset(g_div_delay_ms);
-        atomic_store(&g_div_logged_delay, UINT32_MAX);
+        atomic_store(&g_div_logged_delay, INT32_MIN);
         atomic_store(&g_div_first_answered, 0);
         atomic_store(&g_div_first_data, 0);
         div_buf = (int16_t *)malloc(sizeof(int16_t) * DIV_READ_MAX);
@@ -4482,12 +4483,12 @@ void *rx_thread(void *g_modem)
                 if (st.delivered[1] || st.dropped[1] || st.dropped[0])
                     HLOGI("modem-rx", "receive diversity: %u frames only the extra receiver "
                           "decoded, %u heard by both; %u came from it first (%u answered "
-                          "from it, %u data only); its delay %u ms (%s)",
+                          "from it, %u data only); its delay %d ms (%s)",
                           st.delivered[1] - st.dropped[0] - st.again[1],
                           st.dropped[0] + st.dropped[1] + st.again[1],
                           atomic_load(&g_div_first_answered) + atomic_load(&g_div_first_data),
                           atomic_load(&g_div_first_answered), atomic_load(&g_div_first_data),
-                          rxdiv_branch_delay_ms(1),
+                          rxdiv_branch_delay_signed_ms(1),
                           rxdiv_branch_delay_measured(1) ? "measured" : "assumed");
             }
         }
