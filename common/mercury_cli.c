@@ -70,7 +70,7 @@ void mercury_cli_print_usage(const char *prog)
     printf(" -d                         Trace mode. Logs the raw bytes of every decoded connect frame (implies -v).\n");
     printf(" -L <path>                  Write log to file (TIMING level and above). Windows default: logs\\mercury_engine.log beside mercury.exe.\n");
     printf(" -J                         Use JSONL format for log file (requires -L).\n");
-    printf(" -P [ptt_method]            PTT method: none, hamlib, serial, cm108, or hermes_shm.\n");
+    printf(" -P [ptt_method]            PTT method: none, hamlib, serial, cm108, hermes_shm, or gpio.\n");
     printf(" -R [radio_model]           Sets HAMLIB radio model and selects Hamlib PTT.\n");
     printf(" -A [ptt_device]            PTT serial device or HAMLIB device/ip:port endpoint.\n");
 #ifdef HAVE_HERMES_SHM
@@ -169,12 +169,12 @@ int mercury_cli_parse(int argc, char **argv,
      * wrong radio.  No file runs on built-in defaults, loudly -- also for -C,
      * since HERMES units pass -C /etc/mercury/mercury.ini and stations
      * without that file have always run that way. */
-    bool cfg_loaded = false, cfg_error = false;
+    bool cfg_error = false;
     if (access(out->cfg_path, R_OK) == 0)
     {
         if (cfg_read(&out->cfg, out->cfg_path)) {
             printf("Loaded configuration from %s\n", out->cfg_path);
-            cfg_loaded = true;
+            out->cfg_loaded = true;
         } else {
             cfg_error = true;   /* reported once the action is known */
         }
@@ -411,7 +411,7 @@ int mercury_cli_parse(int argc, char **argv,
             {
                 if (!cfg_ptt_config_set_method(&out->cfg.ptt, optarg))
                 {
-                    fprintf(stderr, "Invalid PTT method '%s'. Use none, hamlib, serial, cm108, or hermes_shm.\n",
+                    fprintf(stderr, "Invalid PTT method '%s'. Use none, hamlib, serial, cm108, hermes_shm, or gpio.\n",
                             optarg);
                     return -1;
                 }
@@ -419,6 +419,13 @@ int mercury_cli_parse(int argc, char **argv,
                 if (out->cfg.ptt.method == PTT_METHOD_HERMES_SHM)
                 {
                     fprintf(stderr, "Error: HERMES shared-memory PTT is unavailable in this build.\n");
+                    return -1;
+                }
+#endif
+#ifndef HAVE_LIBGPIOD
+                if (out->cfg.ptt.method == PTT_METHOD_GPIO)
+                {
+                    fprintf(stderr, "Error: GPIO PTT is unavailable in this build (needs libgpiod 2.x, Linux).\n");
                     return -1;
                 }
 #endif
@@ -520,7 +527,7 @@ int mercury_cli_parse(int argc, char **argv,
 
     /* Without a configuration the audio devices are the first thing to go
      * wrong, so say which ones will be opened. */
-    if (!cfg_loaded && out->action == MERCURY_CLI_RUN)
+    if (!out->cfg_loaded && out->action == MERCURY_CLI_RUN)
         fprintf(stderr, "  audio: %s, input '%s', output '%s'\n",
                 cfg_sound_system_name(out->cfg.sound_system),
                 out->cfg.input_device[0] ? out->cfg.input_device : "default",

@@ -259,6 +259,20 @@ void arq_protocol_set_call_max_s(int seconds);
 extern _Atomic int arq_call_mfsk500;
 void arq_protocol_set_call_mfsk500(bool on);
 
+/* Whether a listening station answers a CALL for a new session that
+ * advertises 500 Hz (BW500).  Off, such a CALL is not answered (fsm_listening):
+ * no ACCEPT on the air, no CONNECTED to the host (a scanner held while the
+ * CALL arrived is released, arrival_hold), as when encryption is required and
+ * the caller cannot meet it.  For a station that takes only wide sessions:
+ * one in the US ACDS segments, where wide stations must operate and narrow
+ * ones may go elsewhere.  The CALL's own bandwidth decides, not the carrier it
+ * came on: a wider caller's CALLs on the 500 Hz MFSK (arq_call_carrier)
+ * advertise its own bandwidth and are answered (refuses_narrow).  Our own CALLs, and the
+ * session a narrow callee's ACCEPT makes, are not affected. */
+#define ARQ_ANSWER_BW500_DEFAULT 1
+extern _Atomic int arq_answer_bw500;
+void arq_protocol_set_answer_bw500(bool on);
+
 /* Deterministic per-node retry rank from the exchanged callsign pair.
  * strcmp() is antisymmetric, so the two peers always disagree: one returns 0
  * (send first) and the other 1 (defer).  Returns -1 when the pair is

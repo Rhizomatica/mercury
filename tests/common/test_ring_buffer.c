@@ -9,12 +9,19 @@
 */
 
 #include <pthread.h>
+#include <stdio.h>
 #include <string.h>
 #include <stdint.h>
 #include <time.h>
+#if !defined(_WIN32)
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
 
 #include "unity.h"
 #include "ring_buffer_posix.h"
+#include "shm_posix.h"
 
 #define TEST_BUF_SIZE 64
 
@@ -381,6 +388,85 @@ void test_concurrent_writers_data_integrity(void)
     circular_buf_free(rb);
 }
 
+#if !defined(_WIN32)
+void test_connect_shm_missing_first_segment(void)
+{
+    char base[32];
+    char seg1[36];
+    char seg2[36];
+    snprintf(base, sizeof(base), "/mqrb1_%ld", (long)getpid());
+    snprintf(seg1, sizeof(seg1), "%s-1", base);
+    snprintf(seg2, sizeof(seg2), "%s-2", base);
+    shm_unlink(seg1);
+    shm_unlink(seg2);
+
+    cbuf_handle_t connected = circular_buf_connect_shm(TEST_BUF_SIZE, base);
+    TEST_ASSERT_NULL(connected);
+}
+
+void test_connect_shm_missing_second_segment(void)
+{
+    char base[32];
+    char seg1[36];
+    char seg2[36];
+    snprintf(base, sizeof(base), "/mqrb2_%ld", (long)getpid());
+    snprintf(seg1, sizeof(seg1), "%s-1", base);
+    snprintf(seg2, sizeof(seg2), "%s-2", base);
+    shm_unlink(seg1);
+    shm_unlink(seg2);
+
+    int fd1 = shm_open(seg1, O_RDWR | O_CREAT | O_EXCL, 0600);
+    TEST_ASSERT_TRUE(fd1 >= 0);
+    TEST_ASSERT_EQUAL_INT(0, ftruncate(fd1, TEST_BUF_SIZE));
+    close(fd1);
+
+    cbuf_handle_t connected = circular_buf_connect_shm(TEST_BUF_SIZE, base);
+    shm_unlink(seg1);
+    TEST_ASSERT_NULL(connected);
+}
+
+void test_connect_shm_oversized_base_name(void)
+{
+    char long_name[MAX_POSIX_SHM_NAME + 8];
+    long_name[0] = '/';
+    memset(long_name + 1, 'a', sizeof(long_name) - 2);
+    long_name[sizeof(long_name) - 1] = '\0';
+
+    cbuf_handle_t connected = circular_buf_connect_shm(TEST_BUF_SIZE, long_name);
+    TEST_ASSERT_NULL(connected);
+}
+
+void test_init_shm_oversized_base_name(void)
+{
+    char long_name[MAX_POSIX_SHM_NAME + 8];
+    long_name[0] = '/';
+    memset(long_name + 1, 'b', sizeof(long_name) - 2);
+    long_name[sizeof(long_name) - 1] = '\0';
+
+    cbuf_handle_t initialized = circular_buf_init_shm(TEST_BUF_SIZE, long_name);
+    TEST_ASSERT_NULL(initialized);
+}
+#else
+/* Windows: the base name fits the segment name but not the named mutex/event
+ * names built from it ("Global\\HERMES_Cond" + name).  init_shm must refuse
+ * it before creating anything, not overflow its name buffer.
+ * CI runs no Windows tests, so this one runs only by hand, e.g. under Wine:
+ *   x86_64-w64-mingw32-gcc -std=gnu11 -DUNITY_SUPPORT_64 -Iunity -I../common \
+ *     -o test_ring_buffer.exe common/test_ring_buffer.c unity/unity.c \
+ *     ../common/ring_buffer_posix.c ../common/os_interop.c ../common/shm_posix.c \
+ *     -lpthread -lws2_32 -static && wine test_ring_buffer.exe */
+void test_init_shm_win_sync_name_too_long(void)
+{
+    char long_name[241];
+    long_name[0] = '/';
+    memset(long_name + 1, 'c', sizeof(long_name) - 2);
+    long_name[sizeof(long_name) - 1] = '\0';
+
+    cbuf_handle_t initialized = circular_buf_init_shm(TEST_BUF_SIZE, long_name);
+    TEST_ASSERT_NULL(initialized);
+}
+#endif
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -397,5 +483,13 @@ int main(void)
     RUN_TEST(test_read_buffer_wakes_blocked_writer);
     RUN_TEST(test_write_buffer_wakes_blocked_reader);
     RUN_TEST(test_concurrent_writers_data_integrity);
+#if !defined(_WIN32)
+    RUN_TEST(test_connect_shm_missing_first_segment);
+    RUN_TEST(test_connect_shm_missing_second_segment);
+    RUN_TEST(test_connect_shm_oversized_base_name);
+    RUN_TEST(test_init_shm_oversized_base_name);
+#else
+    RUN_TEST(test_init_shm_win_sync_name_too_long);
+#endif
     return UNITY_END();
 }

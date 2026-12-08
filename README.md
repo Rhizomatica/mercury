@@ -96,7 +96,7 @@ Options:
  -d                         Trace mode. Logs the raw bytes of every decoded connect frame (implies -v).
  -L <path>                  Write log to file (TIMING level and above). Windows default: logs\mercury_engine.log beside mercury.exe.
  -J                         Use JSONL format for log file (requires -L).
- -P [ptt_method]            PTT method: none, hamlib, serial, cm108, or hermes_shm.
+ -P [ptt_method]            PTT method: none, hamlib, serial, cm108, hermes_shm, or gpio.
  -R [radio_model]           Sets HAMLIB radio model and selects Hamlib PTT.
  -A [ptt_device]            PTT serial device or HAMLIB device/ip:port endpoint.
  -S                         Select HERMES shared-memory PTT (Linux shorthand for -P hermes_shm).
@@ -139,6 +139,7 @@ PTT control notes:
 - The default method is `none`; Mercury then leaves radio keying to the TCP client.
 - `-P serial -A COM7` (or a POSIX device such as `/dev/ttyUSB0`) keys a serial modem-control line. No baud rate is used. Which line, and whether it is inverted, comes from `[ptt] line` and `[ptt] invert` — RTS non-inverted by default.
 - `-P cm108` keys a GPIO pin on a CM108/CM119-class USB sound chip. The device is auto-detected; `[ptt] cm108_gpio` selects the pin (default 3).
+- `-P gpio` keys a Raspberry Pi GPIO line through libgpiod 2.x (Linux; built in when `pkg-config` finds libgpiod >= 2.0, so Raspberry Pi OS / Debian Trixie with `libgpiod-dev`). `[ptt] gpio_chip`, `gpio_line` (the BCM number, not the header pin: GPIO17 is pin 11) and `gpio_invert` select it. A build without libgpiod refuses `-P gpio` at start.
 - `-R` is the compatible Hamlib shorthand: it selects the model and the `hamlib` PTT method. `-A` supplies its device or `ip:port`, and `-K` lists models.
 - `-S` is the compatible shorthand for `hermes_shm` and is unavailable on Windows builds.
 - `-Q` opens the configured backend, keys it for one second, releases it, and exits without starting the modem or audio devices. For example: `mercury -C mercury.ini -Q`.
@@ -363,6 +364,13 @@ For now just Debian 13 (Trixie) packages are built, for both arm64 (works on bot
 
 **Via ZIP:** Download the ZIP package from the releases page, extract it, and run `mercury-ui.exe` for the GUI or `mercury.exe` for the headless CLI.
 
+**Where the configuration is.** On Windows, `mercury.ini` is kept next to the programs, not in your user profile:
+
+- Installer: `C:\Program Files\MercuryHF\mercury.ini` (or `mercury.ini` in the folder you chose during Setup). The Start Menu shortcut **Edit configuration (mercury.ini)** opens it in Notepad. Upgrading keeps your file.
+- ZIP: the package carries `mercury.ini.example`; copy it to `mercury.ini` in the same folder and edit it. Without one, `mercury-ui.exe` creates `mercury.ini` there on its first start, with every setting commented out at its default.
+
+`mercury-ui.exe` reads the `mercury.ini` in its own folder. `mercury.exe` reads the one in the current directory (the **Mercury Console** shortcut starts there), or the file given with `-C`. Logs go to the `logs` folder beside the programs. The `mercury` folder under `%LOCALAPPDATA%` holds only the message history (`messages.jsonl`), not settings.
+
 ### Install on macOS
 
 Download `Mercury-<version>-universal.dmg` from the
@@ -530,7 +538,7 @@ pkcon install rpm-build gcc-c++ make hamlib-devel alsa-lib-devel pulseaudio-deve
 Then leave `devel-su` and build as the normal user:
 
 ```bash
-v=1.9.26    # the release to build (1.9.22 and older have no sailfish/)
+v=1.9.27    # the release to build (1.9.22 and older have no sailfish/)
 mkdir -p ~/rpmbuild/SOURCES ~/rpmbuild/SPECS
 curl -fsSL -o ~/rpmbuild/SOURCES/mercury-$v.tar.gz \
     https://github.com/Rhizomatica/mercury/archive/refs/tags/v$v.tar.gz
@@ -562,13 +570,13 @@ built from `packaging/sailfish` in
 
 Mercury reads an INI-format configuration file at startup. Command-line arguments take priority over values from the file.
 
-With `-C <path>` that file is used. Otherwise Mercury takes the first of these that exists (on Windows, only the first):
+With `-C <path>` that file is used. Otherwise Mercury takes the first of these that exists (on Windows, only the first; the GUI, `mercury-ui.exe`, reads `mercury.ini` in its own folder instead, see [Install on Windows](#install-on-windows)):
 
 1. `mercury.ini` in the current working directory
 2. `$XDG_CONFIG_HOME/mercury/mercury.ini`, or `~/.config/mercury/mercury.ini` when `XDG_CONFIG_HOME` is not set
 3. `/etc/mercury/mercury.ini`
 
-A configuration that cannot be read in full (it does not parse, or a setting has an invalid value) stops Mercury with the reason before the modem starts: running on part of a configuration could open the wrong sound device or key the wrong radio. `-h`, `-V`, `-l`, `-z` and `-K` still work. With no configuration file (none found, or the `-C` file does not exist), Mercury runs on its built-in defaults and the command line, and says so, naming the sound system and devices it opens.
+A configuration that cannot be read in full (it does not parse, or a setting has an invalid value) stops Mercury with the reason before the modem starts: running on part of a configuration could open the wrong sound device or key the wrong radio. `-h`, `-V`, `-l`, `-z` and `-K` still work. With no configuration file (none found, or the `-C` file does not exist), Mercury runs on its built-in defaults and the command line, and says so, naming the sound system and devices it opens. The GUI (`mercury-ui`) instead creates one on its first start: on Linux at `~/.config/mercury/mercury.ini` (or under `$XDG_CONFIG_HOME`), elsewhere at the file it reads (next to `mercury-ui.exe` on Windows, in Application Support on macOS), or at the `-C` path. Every setting in it is commented out at its built-in default, so the defaults still follow the version you run; remove the `;` to change one, or change it in the GUI, which then saves every setting with its value. The GUI names the file under Help → Version.
 
 See the included [mercury.ini.example](mercury.ini.example) for all available settings and their default values (the Debian package installs it as `/usr/share/doc/mercury/mercury.ini.example`). Copy it to one of the places above and edit it for your radio, for example:
 
@@ -585,7 +593,7 @@ method = serial
 device = COM7
 ```
 
-Valid methods are `none`, `hamlib`, `serial`, `cm108`, and `hermes_shm` (`serial_rts` is still accepted and means `serial` with `line = rts`). Legacy
+Valid methods are `none`, `hamlib`, `serial`, `cm108`, `hermes_shm`, and `gpio` (`serial_rts` is still accepted and means `serial` with `line = rts`). Legacy
 `radio_model`, `radio_device`, `radio_serial_speed`, and `hamlib_log_level`
 keys are still read and mapped to the equivalent PTT configuration.
 
@@ -600,6 +608,7 @@ keys are still read and mapped to the equivalent PTT configuration.
 | CAT-controlled HF rig | `hamlib` | `hamlib_model`, `device` |
 | sBitx | `hermes_shm` | — (or `-S`) |
 | uBitx (HERMES trx_v1, `ubitx_controller`) | `hermes_shm` | — (or `-S`) |
+| Raspberry Pi GPIO (optocoupler or transistor to the PTT line) | `gpio` | `gpio_chip = /dev/gpiochip0`, `gpio_line = 17` (BCM), `gpio_invert = false` |
 
 The AIOC exposes both a CDC serial port and a CM108-compatible HID endpoint, so
 either method works. `cm108` needs no device path — Mercury finds it — but the
@@ -614,6 +623,11 @@ running as root.
 | macOS | `brew install hidapi` | |
 | Windows | vendored in `radio_io/hidapi-w64` | Built from source with the rest of the tree, like `hamlib-w64`; no prebuilt library needed |
 
+`gpio` opens `/dev/gpiochipN`, which Raspberry Pi OS gives to the `gpio`
+group: run Mercury as a user in that group (`sudo usermod -aG gpio $USER`) or
+as root.  On a Raspberry Pi 5 with a kernel older than 6.6.45 the header is on
+`/dev/gpiochip4`; `gpioinfo` lists the chips and their lines.
+
 `pkg-config` detection is deliberately skipped for the Windows cross-build: it
 would find the *host* hidapi and link something that cannot run on the target.
 
@@ -626,8 +640,10 @@ transmitter, so on a network you don't trust, limit who can reach them with a
 host firewall rather than in Mercury's configuration.
 
 The ports, with their defaults: ARQ control 8300 and data 8301 (`-p`,
-`arq_tcp_base_port`), broadcast 8100 (`-b`) and the UI WebSocket 10000 (`-U`,
-`ui_port`).  This nftables table lets them be reached only from this machine
+`arq_tcp_base_port`), broadcast 8100 (`-b`, `broadcast_tcp_port`) and the UI
+WebSocket 10000 (`-U`, `ui_port`).  The ARQ and broadcast ports can also be set
+in the GUI, under Settings > TCP Ports; they take effect at the next start.
+This nftables table lets them be reached only from this machine
 and one LAN; change `192.168.1.0/24` to yours:
 
 ```

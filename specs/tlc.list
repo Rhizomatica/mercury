@@ -71,6 +71,7 @@ connect   ConnectHandshake                 ConnectHandshake   ok                
 connect   ConnectHandshake_big             ConnectHandshake   ok                     quick
 connect   ConnectHandshake_creq            ConnectHandshake   ok                     quick
 connect   ConnectHandshake_ereq            ConnectHandshake   ok                     quick
+connect   ConnectHandshake_narrow          ConnectHandshake   ok                     quick
 connect   ConnectHandshake_old24           ConnectHandshake   ok                     quick
 connect   ConnectHandshake_oldC            ConnectHandshake   ok                     quick
 connect   ConnectHandshake_oldE            ConnectHandshake   ok                     quick
@@ -87,6 +88,8 @@ connect   Mut_ignorenewer                  ConnectHandshake   NoDeafRedial      
 connect   Mut_lateanswer                   ConnectCarrier     NoOverlap              quick -deadlock
 connect   Mut_loud                         ConnectCarrier     NoOverlap              quick -deadlock
 connect   Mut_mixed                        ConnectHandshake   SameLadder             quick
+connect   Mut_narrowanswer                 ConnectHandshake   NarrowOff              quick
+connect   Mut_narrowinarq                  ConnectHandshake   NoDeafRedial           quick
 connect   Mut_noalt                        ConnectCarrier     ok                     quick -deadlock
 connect   Mut_noceiling                    CallHold           Bounded                quick
 connect   Mut_nodecwait                    ConnectCarrier     ok                     quick -deadlock
@@ -111,11 +114,17 @@ rungs     FallbacksAgree                   RungAgreement      ok                
 rungs     FallbacksAgree_Code              RungAgreement      FallbacksAgree         quick
 rungs     FloorFallback                    FloorFallback      ok                     quick
 rungs     FloorFallback_FS8                FloorFallback      ok                     quick
+rungs     FloorFallback_Deaf               FloorFallback      ok                     quick
 rungs     FloorSilence                     FloorSilence       ok                     quick
 rungs     FloorSilence_Late                FloorSilence       ok                     quick
 rungs     FloorSilence_Lost                FloorSilence       ok                     quick
 rungs     FloorSilence_SLost               FloorSilence       ok                     quick
 rungs     Mut_deaf                         RungAgreement      Agree                  quick
+rungs     Mut_deafack                      FloorFallback      WastedAck              quick
+rungs     Mut_deafack_Delivered            FloorFallback      ok                     quick
+rungs     Mut_deafack_WastedF              FloorFallback      WastedF                quick
+rungs     Mut_deafack_s                    FloorFallback      Agree                  quick
+rungs     Mut_deafack_s_WastedF            FloorFallback      WastedF                quick
 rungs     Mut_fb_six                       FloorFallback      WastedFB               quick
 rungs     Mut_fb_six_FS8                   FloorFallback      WastedFB               quick
 rungs     Mut_fs_floorgate                 FloorSilence       Delivered              quick
@@ -157,6 +166,8 @@ teardown  Mut_lingerconnect                SessionTeardown    NoRevive          
 teardown  Mut_lostsilent                   SessionTeardown    NoSilentEnd            quick
 teardown  Mut_mackless                     SessionTeardown    SConfirmed             quick
 teardown  Mut_quietsilent                  SessionTeardown    NoSilentEnd            quick
+teardown  Mut_quietheard                   SessionTeardown    Clean                  quick
+teardown  Mut_quietunkeyed                 SessionTeardown    NoSilentEnd            quick
 teardown  Mut_rearm                        SessionTeardown    Released               quick
 teardown  Mut_redialwait                   SessionTeardown    Released               quick
 teardown  Mut_samecall                     SessionTeardown    Answered               quick

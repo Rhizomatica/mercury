@@ -95,6 +95,7 @@ jobs:
             libssl-dev \
             libsodium-dev \
             libiniparser-dev \
+            libgpiod-dev \
             pkg-config
 
       - name: Checkout
@@ -159,7 +160,8 @@ jobs:
             libasound2-dev:arm64 \
             libhamlib-dev:arm64 \
             libssl-dev:arm64 \
-            libsodium-dev:arm64
+            libsodium-dev:arm64 \
+            libgpiod-dev:arm64
 
       - name: Checkout
         uses: actions/checkout@v4
@@ -220,7 +222,8 @@ jobs:
             libasound2-dev:armhf \
             libhamlib-dev:armhf \
             libssl-dev:armhf \
-            libsodium-dev:armhf
+            libsodium-dev:armhf \
+            libgpiod-dev:armhf
 
       - name: Checkout
         uses: actions/checkout@v4
@@ -403,6 +406,7 @@ jobs:
             libssl-dev \
             libsodium-dev \
             libhidapi-dev \
+            libgpiod-dev \
             libgl1-mesa-dev \
             libegl1-mesa-dev \
             libgles-dev \
@@ -462,6 +466,7 @@ jobs:
             libhamlib-dev \
             libssl-dev \
             libhidapi-dev \
+            libgpiod-dev \
             libgl1-mesa-dev \
             libegl1-mesa-dev \
             xorg-dev \

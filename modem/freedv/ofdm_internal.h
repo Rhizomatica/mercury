@@ -94,6 +94,7 @@ struct OFDM_CONFIG {
   char *codename;      /* name of LDPC code used with this mode */
   uint8_t tx_uw[MAX_UW_BITS]; /* user defined unique word */
   int amp_est_mode;
+  int cell_est; /* channel estimate per data cell: 0 off, 1 or 2 (ofdm.c, cell_pilot_rows) */
   bool tx_bpf_en;      /* default tx (mod) hilbert clipper BPF enable */
   bool rx_bpf_en;      /* default rx (demod) input BPF enable */
   float *tx_bpf_proto; /* low pass prototype for complex BPF */
@@ -159,6 +160,7 @@ struct OFDM {
   int packetsperburst; /* for OFDM data modes, how many packets before we reset
                           state machine */
   int amp_est_mode;    /* amplitude estimtor algorithm */
+  int cell_est;        /* channel estimate per data cell, not per carrier */
   int tx_bpf_proto_n;  /* number of taps in low pass prototype */
   float amp_scale;
   float clip_gain1;

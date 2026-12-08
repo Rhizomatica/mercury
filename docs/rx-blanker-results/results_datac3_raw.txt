@@ -1,0 +1,108 @@
+DATAC3 No=-13 awgn pk=20 rate=20 cl=0 per=0 nb=on seed=1 snr3k=-2.15 ok=40 events 3133 clipped 0 blanked 2.42% impulses 2324 level_blocks 1
+DATAC3 No=-13 awgn pk=20 rate=20 cl=0 per=0 nb=on seed=2 snr3k=-2.15 ok=40 events 3115 clipped 0 blanked 2.42% impulses 2295 level_blocks 1
+DATAC3 No=-13 awgn pk=20 rate=20 cl=0 per=0 nb=off seed=2 snr3k=-2.15 ok=37 events 3115 clipped 0 
+DATAC3 No=-13 awgn pk=20 rate=20 cl=0 per=0 nb=off seed=1 snr3k=-2.15 ok=40 events 3133 clipped 0 
+DATAC3 No=-13 awgn pk=20 rate=5 cl=20 per=0 nb=on seed=1 snr3k=-2.15 ok=15 events 804 clipped 0 blanked 4.59% impulses 2636 level_blocks 245
+DATAC3 No=-13 awgn pk=20 rate=5 cl=20 per=0 nb=on seed=2 snr3k=-2.15 ok=11 events 796 clipped 0 blanked 4.28% impulses 2525 level_blocks 260
+DATAC3 No=-13 awgn pk=20 rate=5 cl=20 per=0 nb=off seed=1 snr3k=-2.15 ok=0 events 804 clipped 0 
+DATAC3 No=-13 awgn pk=20 rate=5 cl=20 per=0 nb=off seed=2 snr3k=-2.15 ok=0 events 796 clipped 0 
+DATAC3 No=-13 awgn pk=20 rate=120 cl=0 per=1 nb=on seed=1 snr3k=-2.15 ok=8 events 18828 clipped 0 blanked 12.00% impulses 12967 level_blocks 1
+DATAC3 No=-13 awgn pk=20 rate=120 cl=0 per=1 nb=on seed=2 snr3k=-2.15 ok=13 events 18828 clipped 0 blanked 12.02% impulses 12950 level_blocks 1
+DATAC3 No=-13 awgn pk=30 rate=20 cl=0 per=0 nb=on seed=2 snr3k=-2.15 ok=38 events 3115 clipped 0 blanked 5.18% impulses 2925 level_blocks 1
+DATAC3 No=-13 awgn pk=30 rate=20 cl=0 per=0 nb=on seed=1 snr3k=-2.15 ok=40 events 3133 clipped 0 blanked 5.17% impulses 2957 level_blocks 4
+DATAC3 No=-13 awgn pk=20 rate=120 cl=0 per=1 nb=off seed=1 snr3k=-2.15 ok=0 events 18828 clipped 0 
+DATAC3 No=-13 awgn pk=20 rate=120 cl=0 per=1 nb=off seed=2 snr3k=-2.15 ok=0 events 18828 clipped 0 
+DATAC3 No=-13 awgn pk=30 rate=20 cl=0 per=0 nb=off seed=1 snr3k=-2.15 ok=0 events 3133 clipped 0 
+DATAC3 No=-13 awgn pk=30 rate=20 cl=0 per=0 nb=off seed=2 snr3k=-2.15 ok=0 events 3115 clipped 0 
+DATAC3 No=-13 awgn pk=30 rate=5 cl=20 per=0 nb=off seed=1 snr3k=-2.15 ok=0 events 804 clipped 111 
+DATAC3 No=-13 awgn pk=30 rate=5 cl=20 per=0 nb=off seed=2 snr3k=-2.15 ok=0 events 796 clipped 146 
+DATAC3 No=-13 awgn pk=30 rate=5 cl=20 per=0 nb=on seed=1 snr3k=-2.15 ok=0 events 804 clipped 111 blanked 4.29% impulses 2556 level_blocks 554
+DATAC3 No=-13 awgn pk=30 rate=5 cl=20 per=0 nb=on seed=2 snr3k=-2.15 ok=0 events 796 clipped 146 blanked 4.33% impulses 2579 level_blocks 546
+DATAC3 No=-13 awgn pk=30 rate=120 cl=0 per=1 nb=on seed=1 snr3k=-2.15 ok=0 events 18828 clipped 0 blanked 26.48% impulses 18827 level_blocks 1
+DATAC3 No=-13 awgn pk=30 rate=120 cl=0 per=1 nb=on seed=2 snr3k=-2.15 ok=0 events 18828 clipped 0 blanked 26.61% impulses 18827 level_blocks 1
+DATAC3 No=-13 awgn pk=30 rate=120 cl=0 per=1 nb=off seed=1 snr3k=-2.15 ok=0 events 18828 clipped 0 
+DATAC3 No=-13 awgn pk=40 rate=20 cl=0 per=0 nb=on seed=1 snr3k=-2.15 ok=40 events 3133 clipped 1918 blanked 8.07% impulses 2855 level_blocks 20
+DATAC3 No=-13 awgn pk=30 rate=120 cl=0 per=1 nb=off seed=2 snr3k=-2.15 ok=0 events 18828 clipped 0 
+DATAC3 No=-13 awgn pk=40 rate=20 cl=0 per=0 nb=on seed=2 snr3k=-2.15 ok=38 events 3115 clipped 1909 blanked 8.09% impulses 2833 level_blocks 9
+DATAC3 No=-13 awgn pk=40 rate=20 cl=0 per=0 nb=off seed=1 snr3k=-2.15 ok=0 events 3133 clipped 1918 
+DATAC3 No=-13 awgn pk=40 rate=20 cl=0 per=0 nb=off seed=2 snr3k=-2.15 ok=0 events 3115 clipped 1909 
+DATAC3 No=-13 awgn pk=40 rate=5 cl=20 per=0 nb=off seed=1 snr3k=-2.15 ok=0 events 804 clipped 11495 
+DATAC3 No=-13 awgn pk=40 rate=5 cl=20 per=0 nb=off seed=2 snr3k=-2.15 ok=0 events 796 clipped 11585 
+DATAC3 No=-13 awgn pk=40 rate=5 cl=20 per=0 nb=on seed=1 snr3k=-2.15 ok=0 events 804 clipped 11495 blanked 2.91% impulses 1077 level_blocks 685
+DATAC3 No=-13 awgn pk=40 rate=5 cl=20 per=0 nb=on seed=2 snr3k=-2.15 ok=0 events 796 clipped 11585 blanked 2.74% impulses 1034 level_blocks 675
+DATAC3 No=-13 awgn pk=40 rate=120 cl=0 per=1 nb=off seed=1 snr3k=-2.15 ok=0 events 18828 clipped 11424 
+DATAC3 No=-13 awgn pk=40 rate=120 cl=0 per=1 nb=off seed=2 snr3k=-2.15 ok=0 events 18828 clipped 11542 
+DATAC3 No=-16 mpp pk=20 rate=20 cl=0 per=0 nb=off seed=2 snr3k=0.85 ok=29 events 3115 clipped 0 
+DATAC3 No=-16 mpp pk=20 rate=20 cl=0 per=0 nb=off seed=1 snr3k=0.85 ok=27 events 3133 clipped 0 
+DATAC3 No=-16 mpp pk=20 rate=20 cl=0 per=0 nb=on seed=2 snr3k=0.85 ok=36 events 3115 clipped 0 blanked 2.13% impulses 2067 level_blocks 9
+DATAC3 No=-16 mpp pk=20 rate=20 cl=0 per=0 nb=on seed=1 snr3k=0.85 ok=35 events 3133 clipped 0 blanked 2.10% impulses 2044 level_blocks 9
+DATAC3 No=-13 awgn pk=40 rate=120 cl=0 per=1 nb=on seed=1 snr3k=-2.15 ok=0 events 18828 clipped 11424 blanked 38.37% impulses 18827 level_blocks 1
+DATAC3 No=-13 awgn pk=40 rate=120 cl=0 per=1 nb=on seed=2 snr3k=-2.15 ok=0 events 18828 clipped 11542 blanked 38.65% impulses 18827 level_blocks 1
+DATAC3 No=-16 mpp pk=20 rate=5 cl=20 per=0 nb=off seed=2 snr3k=0.85 ok=2 events 796 clipped 0 
+DATAC3 No=-16 mpp pk=20 rate=5 cl=20 per=0 nb=off seed=1 snr3k=0.85 ok=2 events 804 clipped 0 
+DATAC3 No=-16 mpp pk=20 rate=5 cl=20 per=0 nb=on seed=1 snr3k=0.85 ok=15 events 804 clipped 0 blanked 4.41% impulses 2613 level_blocks 205
+DATAC3 No=-16 mpp pk=20 rate=5 cl=20 per=0 nb=on seed=2 snr3k=0.85 ok=11 events 796 clipped 0 blanked 4.28% impulses 2634 level_blocks 210
+DATAC3 No=-16 mpp pk=20 rate=120 cl=0 per=1 nb=on seed=1 snr3k=0.85 ok=15 events 18828 clipped 0 blanked 10.49% impulses 11379 level_blocks 7
+DATAC3 No=-16 mpp pk=20 rate=120 cl=0 per=1 nb=on seed=2 snr3k=0.85 ok=18 events 18828 clipped 0 blanked 10.45% impulses 11344 level_blocks 6
+DATAC3 No=-16 mpp pk=20 rate=120 cl=0 per=1 nb=off seed=1 snr3k=0.85 ok=1 events 18828 clipped 0 
+DATAC3 No=-16 mpp pk=20 rate=120 cl=0 per=1 nb=off seed=2 snr3k=0.85 ok=1 events 18828 clipped 0 
+DATAC3 No=-16 mpp pk=30 rate=20 cl=0 per=0 nb=on seed=2 snr3k=0.85 ok=33 events 3115 clipped 0 blanked 4.93% impulses 2938 level_blocks 9
+DATAC3 No=-16 mpp pk=30 rate=20 cl=0 per=0 nb=on seed=1 snr3k=0.85 ok=33 events 3133 clipped 0 blanked 4.91% impulses 2952 level_blocks 12
+DATAC3 No=-16 mpp pk=30 rate=20 cl=0 per=0 nb=off seed=1 snr3k=0.85 ok=0 events 3133 clipped 0 
+DATAC3 No=-16 mpp pk=30 rate=20 cl=0 per=0 nb=off seed=2 snr3k=0.85 ok=0 events 3115 clipped 0 
+DATAC3 No=-16 mpp pk=30 rate=5 cl=20 per=0 nb=off seed=2 snr3k=0.85 ok=0 events 796 clipped 6 
+DATAC3 No=-16 mpp pk=30 rate=5 cl=20 per=0 nb=off seed=1 snr3k=0.85 ok=0 events 804 clipped 9 
+DATAC3 No=-16 mpp pk=30 rate=5 cl=20 per=0 nb=on seed=1 snr3k=0.85 ok=0 events 804 clipped 9 blanked 4.31% impulses 2520 level_blocks 524
+DATAC3 No=-16 mpp pk=30 rate=5 cl=20 per=0 nb=on seed=2 snr3k=0.85 ok=0 events 796 clipped 6 blanked 4.28% impulses 2571 level_blocks 538
+DATAC3 No=-16 mpp pk=30 rate=120 cl=0 per=1 nb=on seed=2 snr3k=0.85 ok=6 events 18828 clipped 0 blanked 25.25% impulses 18747 level_blocks 6
+DATAC3 No=-16 mpp pk=30 rate=120 cl=0 per=1 nb=on seed=1 snr3k=0.85 ok=5 events 18828 clipped 0 blanked 25.12% impulses 18749 level_blocks 5
+DATAC3 No=-16 mpp pk=30 rate=120 cl=0 per=1 nb=off seed=1 snr3k=0.85 ok=0 events 18828 clipped 0 
+DATAC3 No=-16 mpp pk=30 rate=120 cl=0 per=1 nb=off seed=2 snr3k=0.85 ok=0 events 18828 clipped 0 
+DATAC3 No=-16 mpp pk=40 rate=20 cl=0 per=0 nb=on seed=1 snr3k=0.85 ok=28 events 3133 clipped 1167 blanked 7.73% impulses 2867 level_blocks 25
+DATAC3 No=-16 mpp pk=40 rate=20 cl=0 per=0 nb=on seed=2 snr3k=0.85 ok=31 events 3115 clipped 1144 blanked 7.74% impulses 2847 level_blocks 20
+DATAC3 No=-16 mpp pk=40 rate=20 cl=0 per=0 nb=off seed=1 snr3k=0.85 ok=0 events 3133 clipped 1167 
+DATAC3 No=-16 mpp pk=40 rate=20 cl=0 per=0 nb=off seed=2 snr3k=0.85 ok=0 events 3115 clipped 1144 
+DATAC3 No=-16 mpp pk=40 rate=5 cl=20 per=0 nb=off seed=1 snr3k=0.85 ok=0 events 804 clipped 6101 
+DATAC3 No=-16 mpp pk=40 rate=5 cl=20 per=0 nb=on seed=1 snr3k=0.85 ok=0 events 804 clipped 6101 blanked 3.87% impulses 1758 level_blocks 660
+DATAC3 No=-16 mpp pk=40 rate=5 cl=20 per=0 nb=off seed=2 snr3k=0.85 ok=0 events 796 clipped 6252 
+DATAC3 No=-16 mpp pk=40 rate=5 cl=20 per=0 nb=on seed=2 snr3k=0.85 ok=0 events 796 clipped 6252 blanked 3.56% impulses 1713 level_blocks 668
+DATAC3 No=-16 mpp pk=40 rate=120 cl=0 per=1 nb=off seed=2 snr3k=0.85 ok=0 events 18828 clipped 6888 
+DATAC3 No=-16 mpp pk=40 rate=120 cl=0 per=1 nb=off seed=1 snr3k=0.85 ok=0 events 18828 clipped 6823 
+DATAC3 No=-18 mpp pk=20 rate=20 cl=0 per=0 nb=off seed=1 snr3k=2.85 ok=36 events 3133 clipped 0 
+DATAC3 No=-18 mpp pk=20 rate=20 cl=0 per=0 nb=off seed=2 snr3k=2.85 ok=36 events 3115 clipped 0 
+DATAC3 No=-18 mpp pk=20 rate=20 cl=0 per=0 nb=on seed=1 snr3k=2.85 ok=39 events 3133 clipped 0 blanked 1.82% impulses 1797 level_blocks 14
+DATAC3 No=-18 mpp pk=20 rate=20 cl=0 per=0 nb=on seed=2 snr3k=2.85 ok=40 events 3115 clipped 0 blanked 1.84% impulses 1799 level_blocks 16
+DATAC3 No=-16 mpp pk=40 rate=120 cl=0 per=1 nb=on seed=1 snr3k=0.85 ok=0 events 18828 clipped 6823 blanked 37.22% impulses 18827 level_blocks 4
+DATAC3 No=-16 mpp pk=40 rate=120 cl=0 per=1 nb=on seed=2 snr3k=0.85 ok=0 events 18828 clipped 6888 blanked 37.37% impulses 18827 level_blocks 4
+DATAC3 No=-18 mpp pk=20 rate=5 cl=20 per=0 nb=off seed=2 snr3k=2.85 ok=11 events 796 clipped 0 
+DATAC3 No=-18 mpp pk=20 rate=5 cl=20 per=0 nb=on seed=1 snr3k=2.85 ok=28 events 804 clipped 0 blanked 4.35% impulses 2675 level_blocks 151
+DATAC3 No=-18 mpp pk=20 rate=5 cl=20 per=0 nb=off seed=1 snr3k=2.85 ok=11 events 804 clipped 0 
+DATAC3 No=-18 mpp pk=20 rate=5 cl=20 per=0 nb=on seed=2 snr3k=2.85 ok=28 events 796 clipped 0 blanked 4.05% impulses 2535 level_blocks 174
+DATAC3 No=-18 mpp pk=20 rate=120 cl=0 per=1 nb=on seed=1 snr3k=2.85 ok=29 events 18828 clipped 0 blanked 8.77% impulses 9677 level_blocks 13
+DATAC3 No=-18 mpp pk=20 rate=120 cl=0 per=1 nb=on seed=2 snr3k=2.85 ok=29 events 18828 clipped 0 blanked 8.83% impulses 9724 level_blocks 11
+DATAC3 No=-18 mpp pk=20 rate=120 cl=0 per=1 nb=off seed=2 snr3k=2.85 ok=8 events 18828 clipped 0 
+DATAC3 No=-18 mpp pk=20 rate=120 cl=0 per=1 nb=off seed=1 snr3k=2.85 ok=7 events 18828 clipped 0 
+DATAC3 No=-18 mpp pk=30 rate=20 cl=0 per=0 nb=on seed=1 snr3k=2.85 ok=38 events 3133 clipped 0 blanked 4.64% impulses 2965 level_blocks 18
+DATAC3 No=-18 mpp pk=30 rate=20 cl=0 per=0 nb=on seed=2 snr3k=2.85 ok=40 events 3115 clipped 0 blanked 4.63% impulses 2936 level_blocks 16
+DATAC3 No=-18 mpp pk=30 rate=20 cl=0 per=0 nb=off seed=1 snr3k=2.85 ok=2 events 3133 clipped 0 
+DATAC3 No=-18 mpp pk=30 rate=20 cl=0 per=0 nb=off seed=2 snr3k=2.85 ok=1 events 3115 clipped 0 
+DATAC3 No=-18 mpp pk=30 rate=5 cl=20 per=0 nb=on seed=1 snr3k=2.85 ok=0 events 804 clipped 1 blanked 4.34% impulses 2504 level_blocks 498
+DATAC3 No=-18 mpp pk=30 rate=5 cl=20 per=0 nb=off seed=2 snr3k=2.85 ok=0 events 796 clipped 2 
+DATAC3 No=-18 mpp pk=30 rate=5 cl=20 per=0 nb=off seed=1 snr3k=2.85 ok=0 events 804 clipped 1 
+DATAC3 No=-18 mpp pk=30 rate=5 cl=20 per=0 nb=on seed=2 snr3k=2.85 ok=0 events 796 clipped 2 blanked 4.32% impulses 2578 level_blocks 499
+DATAC3 No=-18 mpp pk=30 rate=120 cl=0 per=1 nb=on seed=1 snr3k=2.85 ok=21 events 18828 clipped 0 blanked 23.56% impulses 18479 level_blocks 9
+DATAC3 No=-18 mpp pk=30 rate=120 cl=0 per=1 nb=on seed=2 snr3k=2.85 ok=22 events 18828 clipped 0 blanked 23.68% impulses 18510 level_blocks 11
+DATAC3 No=-18 mpp pk=30 rate=120 cl=0 per=1 nb=off seed=2 snr3k=2.85 ok=0 events 18828 clipped 0 
+DATAC3 No=-18 mpp pk=40 rate=20 cl=0 per=0 nb=on seed=1 snr3k=2.85 ok=35 events 3133 clipped 641 blanked 7.36% impulses 2895 level_blocks 30
+DATAC3 No=-18 mpp pk=40 rate=20 cl=0 per=0 nb=on seed=2 snr3k=2.85 ok=38 events 3115 clipped 618 blanked 7.37% impulses 2867 level_blocks 28
+DATAC3 No=-18 mpp pk=30 rate=120 cl=0 per=1 nb=off seed=1 snr3k=2.85 ok=0 events 18828 clipped 0 
+DATAC3 No=-18 mpp pk=40 rate=20 cl=0 per=0 nb=off seed=2 snr3k=2.85 ok=0 events 3115 clipped 618 
+DATAC3 No=-18 mpp pk=40 rate=20 cl=0 per=0 nb=off seed=1 snr3k=2.85 ok=0 events 3133 clipped 641 
+DATAC3 No=-18 mpp pk=40 rate=5 cl=20 per=0 nb=off seed=1 snr3k=2.85 ok=0 events 804 clipped 3407 
+DATAC3 No=-18 mpp pk=40 rate=5 cl=20 per=0 nb=off seed=2 snr3k=2.85 ok=0 events 796 clipped 3551 
+DATAC3 No=-18 mpp pk=40 rate=5 cl=20 per=0 nb=on seed=1 snr3k=2.85 ok=0 events 804 clipped 3407 blanked 4.39% impulses 2243 level_blocks 648
+DATAC3 No=-18 mpp pk=40 rate=5 cl=20 per=0 nb=on seed=2 snr3k=2.85 ok=0 events 796 clipped 3551 blanked 4.19% impulses 2262 level_blocks 660
+DATAC3 No=-18 mpp pk=40 rate=120 cl=0 per=1 nb=off seed=1 snr3k=2.85 ok=0 events 18828 clipped 3696 
+DATAC3 No=-18 mpp pk=40 rate=120 cl=0 per=1 nb=off seed=2 snr3k=2.85 ok=0 events 18828 clipped 3759 
+DATAC3 No=-18 mpp pk=40 rate=120 cl=0 per=1 nb=on seed=2 snr3k=2.85 ok=0 events 18828 clipped 3759 blanked 35.99% impulses 18827 level_blocks 8
+DATAC3 No=-18 mpp pk=40 rate=120 cl=0 per=1 nb=on seed=1 snr3k=2.85 ok=0 events 18828 clipped 3696 blanked 35.85% impulses 18827 level_blocks 6

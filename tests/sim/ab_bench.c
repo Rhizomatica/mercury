@@ -3,6 +3,11 @@
  *   ab_bench <seed> <channel> [bidir]
  *   channel := clean | awgn:<per> | cliff:<snr_db> | nvis | fade:<snr_db>:<doppler_hz>
  * AB_LIMIT_MIN=<minutes> raises the bidir run's 30-minute virtual limit.
+ * AB_GUARD_MS=<ms> sets the channel's delivery guard (default 150): a slower
+ * receive path, e.g. +25 ms for the impulse blanker (docs/RX-BLANKER-FINDINGS.md).
+ * AB_CONNECT_MS=<ms> raises the connect's 30 s virtual window: at 2 % loss a
+ * seed that loses its first CALL connects just past 30 s once the guard is
+ * 170 ms or more (seeds 7, 20, 38) and would read as NOCONNECT.
  * SIM_CS=<acq_ms> in the environment turns the sim's carrier sense on (bidir),
  * without which the FSM's listen-before-talk checks are inert.
  * bidir: both stations queue 8 KB at once, on a half-duplex medium, and the
@@ -56,7 +61,7 @@ int main(int argc, char **argv)
     const char *chan_spec = argv[2];
     bool bidir = argc > 3 && strcmp(argv[3], "bidir") == 0;
 
-    sim_channel_cfg_t chan = { .seed = seed, .per = 0.02, .guard_ms = 150 };
+    sim_channel_cfg_t chan = { .seed = seed, .per = 0.02, .guard_ms = getenv("AB_GUARD_MS") ? (uint32_t)atoi(getenv("AB_GUARD_MS")) : 150 };
     sim_t *s = sim_create(&chan, "A0AAA", "B0BBB");
     if (!s) { fprintf(stderr, "sim_create failed\n"); return 1; }
 
@@ -75,7 +80,7 @@ int main(int argc, char **argv)
     arq_event_t conn = { .id = ARQ_EV_APP_CONNECT };
     snprintf(conn.remote_call, CALLSIGN_MAX_SIZE, "%s", "B0BBB");
     sim_inject(s, sim_a(s), &conn);
-    sim_run_until_idle(s, 30000);
+    sim_run_until_idle(s, getenv("AB_CONNECT_MS") ? (uint64_t)atoll(getenv("AB_CONNECT_MS")) : 30000);
     if (sim_endpoint_session(sim_a(s))->conn_state != ARQ_CONN_CONNECTED) {
         printf("seed=%llu chan=%s delivered=0/8192 integrity=OK final_mode=-1 conn=NOCONNECT\n",
                (unsigned long long)seed, chan_spec);

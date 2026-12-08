@@ -4,7 +4,7 @@ Priority: optional
 Maintainer: Rafael Diniz <rafael@riseup.net>
 Build-Depends: debhelper-compat (= 13), libasound2-dev, libpulse-dev, libhamlib-dev,
  golang-go, libgl1-mesa-dev, xorg-dev, libwayland-dev, libxkbcommon-dev,
- libhidapi-dev, libssl-dev, libsodium-dev, pkgconf
+ libhidapi-dev, libgpiod-dev, libssl-dev, libsodium-dev, pkgconf
 Standards-Version: 4.6.2
 Homepage: https://github.com/Rhizomatica/mercury
 Vcs-Git: https://github.com/Rhizomatica/mercury.git
@@ -17,9 +17,9 @@ Description: HF modem for store-and-forward communication
  Mercury is the modem component of the HERMES (High-Frequency Emergency
  and Rural Multimedia Exchange System) project. It provides ARQ and
  broadcast data links over HF radio: an erasure-coded ARQ that adapts each
- direction across seven rungs, from a 32-tone MFSK floor through the FreeDV
- OFDM modes (DATAC15/DATAC4/DATAC3/DATAC1/DATAC17/QAM16C2), and a
- VARA-compatible TCP TNC interface.
+ direction across seven rungs, from a 32-tone MFSK floor through a 2 kHz
+ MFSK, a three-carrier PSK and the FreeDV OFDM modes
+ (DATAC3/DATAC1/DATAC17/QAM16C2), and a VARA-compatible TCP TNC interface.
 
 Package: mercury-ui
 Architecture: any
@@ -28,9 +28,9 @@ Description: HF modem for store-and-forward communication (GUI)
  Mercury is the modem component of the HERMES (High-Frequency Emergency
  and Rural Multimedia Exchange System) project. It provides ARQ and
  broadcast data links over HF radio: an erasure-coded ARQ that adapts each
- direction across seven rungs, from a 32-tone MFSK floor through the FreeDV
- OFDM modes (DATAC15/DATAC4/DATAC3/DATAC1/DATAC17/QAM16C2), and a
- VARA-compatible TCP TNC interface.
+ direction across seven rungs, from a 32-tone MFSK floor through a 2 kHz
+ MFSK, a three-carrier PSK and the FreeDV OFDM modes
+ (DATAC3/DATAC1/DATAC17/QAM16C2), and a VARA-compatible TCP TNC interface.
  .
  This is the same Mercury as the mercury package, built as a single binary
  that links the C modem with a Fyne (Go) graphical user interface. Install
