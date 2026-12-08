@@ -391,10 +391,12 @@ pool instances add about 0.45 MB of RSS at start (27.80 against 27.35 MB, 20 s
 after start, two runs each).
 
 **As a rung** (Go harness, Watterson, 32 kB, seeds 1 and 2, carrier S/N
-17-29 dB; session time against the same build capped at rung 6): white noise
-about 0.75, CCIR Good about 0.78, CCIR Poor 1.01-1.04 at 17-21 dB and
-1.10-1.12 at 25-29 dB, where repeats of one build differ by about 8 %; 0.85
-over all 24 cells, all intact.  On Poor the cost is lost 64-QAM probes.
+17-29 dB; session time with `[arq] rung7` on against off, the same build):
+white noise 0.79, CCIR Good 0.80, CCIR Poor 1.04 (0.92-1.22 a cell, where
+repeats of one build differ by about 8 %); 0.87 over all 24 cells, all
+intact.  On Poor the cost is lost 64-QAM probes.  These are with the table's
+burst lengths fixed (2.37 and 2.05 s; they had held the frame alone, which
+rated rung 7 1.62x rung 6 instead of 1.40x): before, 0.75, 0.78 and 1.08.
 
 ## Why DATAC15/16: behavior below the DATAC4/13 floor
 
