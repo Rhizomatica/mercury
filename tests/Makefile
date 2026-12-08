@@ -131,14 +131,14 @@ all: test
 $(TEST_BINS): $(BUILD_CONFIG)
 
 test: $(TEST_BINS)
-	@echo "\n=== Running Unit Tests ===\n"
+	@printf "\n=== Running Unit Tests ===\n\n"
 	@fail=0; \
 	for t in $(TEST_BINS); do \
 		echo "--- Running $$t ---"; \
 		./$$t || fail=1; \
 	done; \
 	if [ $$fail -ne 0 ]; then echo "TESTS FAILED"; exit 1; fi
-	@echo "\n=== All Tests Passed ===\n"
+	@printf "\n=== All Tests Passed ===\n\n"
 
 # Common module tests
 test_mfsk: modem/test_mfsk.c $(UNITY_SRC) ../common/mercury_prng.c ../modem/mfsk/mfsk.c ../modem/mfsk/mfsk_ofdm.c ../modem/mfsk/mfsk_sync.c ../modem/mfsk/mfsk_ldpc.c ../modem/mfsk/mfsk_ldpc_1_16.c ../modem/mfsk/mfsk_ldpc_2_16.c ../modem/mfsk/mfsk_ldpc_3_16.c ../modem/mfsk/mfsk_ldpc_5_16.c ../modem/mfsk/mfsk_ldpc_8_16.c
