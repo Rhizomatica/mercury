@@ -89,6 +89,7 @@ static ui_status_t sample(void)
     st.radio_frequency_age_ms = 750;
     st.peer_snr_db         = -3.75;  /* renders at one decimal */
     st.peer_snr_valid      = true;
+    st.peer_snr_age_ms     = 2500;
     st.freq_offset_valid   = true;
     st.freq_offset_hz      = -23.4f;
     st.freq_offset_age_ms  = 1500;
@@ -133,6 +134,7 @@ void test_peer_snr_unknown_is_flagged_not_zero(void)
      * cannot render "0.0 dB" as if the far side had reported it. */
     TEST_ASSERT_NOT_NULL(strstr(buf, "\"peer_snr\":-99.9"));
     TEST_ASSERT_NULL(strstr(buf, "\"peer_snr\":0.0"));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "\"peer_snr_age_ms\":null}"));   /* no report, no age */
 
     /* and a genuine 0 dB report is NOT flagged unknown */
     st.peer_snr_db    = 0.0;
@@ -178,7 +180,8 @@ void test_status_json_is_byte_exact(void)
         "\"listen_mode_name\":\"DATAC3\","
         "\"busy\":\"broadcast\","
         "\"broadcast\":{\"state\":\"sending\",\"cycle\":2,\"cycles_total\":5,\"frames_sent\":77},"
-        "\"hl2\":null}";
+        "\"hl2\":null,"
+        "\"peer_snr_age_ms\":2500}";
 
     TEST_ASSERT_EQUAL_STRING(expect, buf);
     TEST_ASSERT_EQUAL_INT((int)strlen(expect), n);
@@ -195,7 +198,8 @@ void test_status_json_carries_hl2_settings(void)
     st.hl2_tx_drive = 200;
     st.hl2_pa = true;
     TEST_ASSERT_TRUE(ui_status_to_json(&st, buf, sizeof(buf)) > 0);
-    const char *tail = "\"hl2\":{\"frequency_hz\":7074000,\"rx_gain_db\":-4,\"tx_drive\":200,\"pa\":true}}";
+    const char *tail = "\"hl2\":{\"frequency_hz\":7074000,\"rx_gain_db\":-4,\"tx_drive\":200,\"pa\":true},"
+                       "\"peer_snr_age_ms\":2500}";
     TEST_ASSERT_EQUAL_STRING(tail, buf + strlen(buf) - strlen(tail));
 }
 

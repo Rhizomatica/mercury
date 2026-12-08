@@ -314,7 +314,8 @@ order is a stable wire format — do not reorder.
 | `audio_ok` / `audio_error` | Audio health and reason string.  `false` also while a capture device that opened delivers no audio (`capture: the capture device delivers no audio (still trying it)`); back to `true` when samples return.  Likewise while the playback device takes no audio: after three reopens in a row that bring nothing (`playback: the playback device takes no audio (still trying it)`); back to `true` when the device takes audio again.  With `[audio] pulse_keepalive` on, this can also happen while idle |
 | `arq_tx_mode` / `arq_rx_mode` | Payload modes; see `WEBSOCKET_STATUS.md` |
 | `radio_frequency_hz` / `radio_frequency_age_ms` | Cached Hamlib frequency, or `null` |
-| `peer_snr` / `peer_snr_valid` | In a carousel session, how the peer last said it hears this station (whole dB from its control frames, or the connect's report); `-99.9` / `false` outside a session and before the peer has said.  See `WEBSOCKET_STATUS.md` |
+| `peer_snr` / `peer_snr_valid` | In a carousel session, how the peer last said it hears this station (whole dB from its control frames, or the connect's report); `-99.9` / `false` outside a session and before the peer has said.  `-24` and `+38` are the ends of the report's range: "-24 or worse", "+38 or better".  See `WEBSOCKET_STATUS.md` |
+| `peer_snr_age_ms` | How long ago the peer said it (ms), or `null` while `peer_snr_valid` is false |
 | `peer_hears_mode` | Highest rung the peer reports supporting |
 | `freq_offset_hz` / `freq_offset_age_ms` | Carrier offset of the last decoded frame and its age, or `null` |
 | `listen_mode` / `listen_mode_name` | The broadcast plane's listen mode (`MODE` index and name; `-1` and empty while unknown) |

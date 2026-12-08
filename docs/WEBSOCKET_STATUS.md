@@ -20,7 +20,15 @@ are appended after the audio-health fields:
   one, for the caller, the SNR the ACCEPT reported.  Outside a session, and
   until the peer has said, `peer_snr_valid` is false and `peer_snr` the
   -99.9 sentinel.  It is on the peer's scale for the mode it heard us on, as `snr`
-  is on ours (CAROUSEL-SPEC.md §23 on the MFSK readings).
+  is on ours (CAROUSEL-SPEC.md §23 on the MFSK readings).  -24 and +38 are the
+  ends of the report's range, not readings: -24 is "-24 dB or worse", +38
+  "+38 dB or better".  It is the last report as sent: the carousel itself
+  moves a report by its own readings since (how the path changed), so on a
+  long one-way transfer, where the receiving station sends few control
+  frames, the ladder can act on a newer estimate than `peer_snr`.
+- `peer_snr_age_ms`: how long ago the peer said it, in ms (for the connect's
+  report, the time since the session came up), or `null` while
+  `peer_snr_valid` is false.  Appended last, after `hl2`.
 - `peer_hears_mode`: in a carousel session, the highest rung the far station
   last reported its SNR supports for our signal, a rung of the session's
   ladder (`MFSK` ... `QAM16C2` at BW2300, `MFSK500` ... `QAM16N2` at BW500,

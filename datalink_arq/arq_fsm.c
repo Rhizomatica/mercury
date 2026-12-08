@@ -1119,7 +1119,7 @@ static void car_start(arq_session_t *sess, bool is_caller, uint64_t now)
     car_set_bandwidth(sess->car, arq_reported_bandwidth_hz(), sess->floor_mode);
     car_seed_ctl_deaf(sess->car, sess->car_ctl_deaf,
                       ARQ_TX_MFSK_ONLY ? CAR_DEAF_MFSK_TX : sess->car_peer_ctl_deaf);
-    car_seed_snr(sess->car, sess->car_my_snr, is_caller ? sess->car_call_snr : 0.0f);
+    car_seed_snr(sess->car, sess->car_my_snr, is_caller ? sess->car_call_snr : NAN);
     sess->ctl_floor_at_stop = false;
     sess->car_active = true;
     sess->car_session = true;

@@ -115,7 +115,8 @@ size_t mercury_host_audio_exchange(const int16_t *rx8k, int16_t *tx8k, size_t n)
  * spectrum frames.  The status carries
  * the link's SNR both ways (docs/WEBSOCKET_STATUS.md): "snr", the last frame
  * this station decoded, and in a carousel session "peer_snr" with
- * "peer_snr_valid", how the peer last said it hears this station.  Called from
+ * "peer_snr_valid", how the peer last said it hears this station, and
+ * "peer_snr_age_ms", how long ago it said it.  Called from
  * Mercury's publisher threads.  With no ops set they are dropped. */
 typedef struct {
     void (*broadcast_json)(const char *json, void *user);

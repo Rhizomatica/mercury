@@ -56,7 +56,8 @@ void test_no_hint_keeps_the_poll(void)
 void test_poll_carries_the_peers_snr_to_the_ui(void)
 {
     float db = 99.0f;
-    TEST_ASSERT_FALSE(car_ui_peer_snr(&car, &db));    /* nothing said yet */
+    uint64_t at = 99;
+    TEST_ASSERT_FALSE(car_ui_peer_snr(&car, &db, &at));    /* nothing said yet */
 
     msg_t m, k;
     uint8_t b[CAR_POLL_BYTES];
@@ -65,15 +66,20 @@ void test_poll_carries_the_peers_snr_to_the_ui(void)
     encode_ctl(&m, b);
     TEST_ASSERT_TRUE(decode_ctl(&car, b, sizeof(b), &k));
     take_peer_snr(&car, 1000, &k);
-    TEST_ASSERT_TRUE(car_ui_peer_snr(&car, &db));
+    TEST_ASSERT_TRUE(car_ui_peer_snr(&car, &db, &at));
     TEST_ASSERT_EQUAL_FLOAT(7.0f, db);
+    TEST_ASSERT_EQUAL_UINT64(1000, at);               /* when it said it */
 
     m.snr_db = -30.0f;                                /* below the code's range */
     encode_ctl(&m, b);
     TEST_ASSERT_TRUE(decode_ctl(&car, b, sizeof(b), &k));
     take_peer_snr(&car, 2000, &k);
-    TEST_ASSERT_TRUE(car_ui_peer_snr(&car, &db));
-    TEST_ASSERT_EQUAL_FLOAT(-24.0f, db);
+    TEST_ASSERT_TRUE(car_ui_peer_snr(&car, &db, &at));
+    TEST_ASSERT_EQUAL_FLOAT(-24.0f, db);              /* the code's floor: -24 or worse */
+
+    car.peer_snr_ms = 1;                              /* the connect's (car_seed_snr) */
+    TEST_ASSERT_TRUE(car_ui_peer_snr(&car, &db, &at));
+    TEST_ASSERT_EQUAL_UINT64(0, at);
 }
 
 int main(void)

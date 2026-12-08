@@ -822,8 +822,9 @@ static void ui_gather_status(ui_ctx_t *ctx, ui_status_t *out)
                      ui_arq_mode_name(snap.car_peer_mode));
         if (snap.in_carousel && snap.car_peer_snr_valid)
         {
-            out->peer_snr_valid = true;
-            out->peer_snr_db    = (double)snap.car_peer_snr_db;
+            out->peer_snr_valid  = true;
+            out->peer_snr_db     = (double)snap.car_peer_snr_db;
+            out->peer_snr_age_ms = snap.car_peer_snr_age_ms;
         }
     }
 
