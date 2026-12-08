@@ -373,8 +373,22 @@ Which model covers the other 2.0 changes:
   when the poll goes on the floor (`round_overhead`): it changes only the
   goodput S scores rungs by, so S's choice; `RungAgreement` lets S name any
   rung, and agreement and delivery hold for whichever it names.
-- no direct probe while S's control goes on the floor (`choose_level`): it
-  only narrows the rungs S names, which `RungAgreement` leaves free.
+- the direct probe while S's control goes on the floor only where the peer
+  reads me well (`climb_direct`, #742): at least `CTL_DEAF_OFF_DB` +
+  `SNR_GATE_DB` (-3 dB, `peer_hears_me_db`, the connect's reading counting,
+  as the floor rounds carry none), and never to a peer that transmits MFSK
+  only (`CAR_DEAF_MFSK_TX`); below that the bar stays (the `nvisa:-10`
+  case).  It changes only which rung S names: `RungAgreement` names any rung
+  (`\E l \in Rungs`) and `FloorFallback` any of `All` while deaf, so
+  agreement and delivery hold for whichever it picks; the probe is the one
+  frame `deaf_rung` already allows under `CAR_DEAF_HARD`.  A rung that
+  brought nothing while S's control is on the floor, and every rung above
+  it, gets no direct probe and is not the argmax's pick until it delivers
+  (`floor_barred`; a Doppler spread, where the reading is good and no OFDM
+  frame decodes): that too only narrows which rung S names.  Rerun
+  2026-12-06 on 84d7b816: `RungAgreement.cfg`, `PollRung.cfg` and
+  `FloorFallback_Deaf.cfg`, no error (3234, 12487 and 2137 distinct states);
+  the models do not change with `floor_barred`.
 - a small message drops the loss margin on a rung delivering under 60 %
   (`short_rung`): it changes only which rung and how many frames a short
   poll asks for, which `RungAgreement` leaves free.

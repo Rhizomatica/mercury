@@ -22,6 +22,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <errno.h>
 #include <math.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -85,6 +86,7 @@ void cfg_set_defaults(mercury_config *cfg)
     cfg->tx_delay_ms           = 10;
     cfg->pulse_keepalive       = false;
     cfg->rx_notch              = false;
+    cfg->rx_blanker            = false;
     cfg->rx_early_stop         = false;
     cfg->retry_stagger_ms            = ARQ_RETRY_STAGGER_MS_DEFAULT;
     cfg->silence_fallback_s          = ARQ_SILENCE_FALLBACK_S_DEFAULT;
@@ -112,6 +114,17 @@ void cfg_set_defaults(mercury_config *cfg)
     cfg->hl2_rx_gain_db              = 20;
     cfg->hl2_tx_drive                = 128;
     cfg->hl2_pa                      = true;
+    cfg->div_enabled                 = false;
+    cfg->div_udp_port                = 7355;
+    cfg->div_udp_bind[0]             = '\0';
+    cfg->div_rate                    = 48000;
+    cfg->div_channels                = 1;
+    cfg->div_delay_ms                = 300;
+    snprintf(cfg->div_input, sizeof(cfg->div_input), "udp");
+    cfg->div_rtp_group[0]            = '\0';
+    cfg->div_rtp_iface[0]            = '\0';
+    cfg->div_rtp_port                = 5004;
+    cfg->div_rtp_ssrc                = 0;
 }
 
 /* Map a sound-system name to the AUDIO_SUBSYSTEM_* constant.
@@ -273,13 +286,16 @@ static bool cfg_read_dict(mercury_config *cfg, dictionary *ini, const char *ini_
     /* 0 is "the default" (mercury_engine_init); anything past 65535 used
      * to wrap through the uint16_t, so 99999 listened on 34463.  Out of
      * range keeps the value before, said here and by the startup dump
-     * ("reads as"), as -U refuses it on the command line. */
-    i = iniparser_getint(ini, CFG_KEY_UI_PORT, cfg->ui_port);
-    if (i >= 0 && i <= 65535)
-        cfg->ui_port = (uint16_t) i;
+     * ("reads as"), as -U refuses it on the command line.  Read as a long:
+     * iniparser_getint has already cut the text to an int, and a multiple
+     * of 2^32 lands inside the range once cut (4294967296 read as 0, which
+     * is the default). */
+    long port = iniparser_getlongint(ini, CFG_KEY_UI_PORT, cfg->ui_port);
+    if (port >= 0 && port <= 65535)
+        cfg->ui_port = (uint16_t) port;
     else
-        fprintf(stderr, "cfg_read: ui_port %d in %s is out of range (1..65535, "
-                "0 for the default); keeping %u\n", i, ini_path, (unsigned)cfg->ui_port);
+        fprintf(stderr, "cfg_read: ui_port %ld in %s is out of range (1..65535, "
+                "0 for the default); keeping %u\n", port, ini_path, (unsigned)cfg->ui_port);
 
     s = iniparser_getstring(ini, CFG_KEY_UI_PROTOCOL, cfg->tls_enabled ? "wss" : "ws");
     cfg->tls_enabled = (s && !strcmp(s, "wss"));
@@ -538,6 +554,8 @@ static bool cfg_read_dict(mercury_config *cfg, dictionary *ini, const char *ini_
                                                        cfg->pulse_keepalive ? 1 : 0);
     cfg->rx_notch = (bool) iniparser_getboolean(ini, CFG_KEY_RX_NOTCH,
                                                 cfg->rx_notch ? 1 : 0);
+    cfg->rx_blanker = (bool) iniparser_getboolean(ini, CFG_KEY_RX_BLANKER,
+                                                  cfg->rx_blanker ? 1 : 0);
     cfg->rx_early_stop = (bool) iniparser_getboolean(ini, CFG_KEY_RX_EARLY_STOP,
                                                      cfg->rx_early_stop ? 1 : 0);
 
@@ -578,6 +596,46 @@ static bool cfg_read_dict(mercury_config *cfg, dictionary *ini, const char *ini_
     if (i >= 0 && i <= 255) cfg->hl2_tx_drive = i;
 
     cfg->hl2_pa = (bool) iniparser_getboolean(ini, CFG_KEY_HL2_PA, cfg->hl2_pa ? 1 : 0);
+
+    cfg->div_enabled = (bool) iniparser_getboolean(ini, CFG_KEY_DIV_ENABLED,
+                                                   cfg->div_enabled ? 1 : 0);
+    i = iniparser_getint(ini, CFG_KEY_DIV_UDP_PORT, cfg->div_udp_port);
+    if (i >= 1 && i <= 65535) cfg->div_udp_port = i;
+    s = iniparser_getstring(ini, CFG_KEY_DIV_UDP_BIND, NULL);
+    if (s) {
+        strncpy(cfg->div_udp_bind, s, sizeof(cfg->div_udp_bind) - 1);
+        cfg->div_udp_bind[sizeof(cfg->div_udp_bind) - 1] = '\0';
+    }
+    i = iniparser_getint(ini, CFG_KEY_DIV_RATE, cfg->div_rate);
+    if (i >= 8000 && i <= 384000) cfg->div_rate = i;
+    i = iniparser_getint(ini, CFG_KEY_DIV_CHANNELS, cfg->div_channels);
+    if (i == 1 || i == 2) cfg->div_channels = i;
+    i = iniparser_getint(ini, CFG_KEY_DIV_DELAY_MS, cfg->div_delay_ms);
+    if (i >= 0 && i <= 5000) cfg->div_delay_ms = i;
+    s = iniparser_getstring(ini, CFG_KEY_DIV_INPUT, NULL);
+    if (s) {
+        if (!strcmp(s, "udp") || !strcmp(s, "rtp"))
+            snprintf(cfg->div_input, sizeof(cfg->div_input), "%s", s);
+        else
+            fprintf(stderr, "cfg_read: [diversity] input '%s' ignored (udp or rtp); keeping %s\n",
+                    s, cfg->div_input);
+    }
+    s = iniparser_getstring(ini, CFG_KEY_DIV_RTP_GROUP, NULL);
+    if (s) snprintf(cfg->div_rtp_group, sizeof(cfg->div_rtp_group), "%s", s);
+    s = iniparser_getstring(ini, CFG_KEY_DIV_RTP_IFACE, NULL);
+    if (s) snprintf(cfg->div_rtp_iface, sizeof(cfg->div_rtp_iface), "%s", s);
+    i = iniparser_getint(ini, CFG_KEY_DIV_RTP_PORT, cfg->div_rtp_port);
+    if (i >= 1 && i <= 65535) cfg->div_rtp_port = i;
+    s = iniparser_getstring(ini, CFG_KEY_DIV_RTP_SSRC, NULL);
+    if (s) {
+        char *end;
+        errno = 0;
+        unsigned long v = strtoul(s, &end, 0);
+        if (!errno && end != s && *end == '\0' && v <= 0xffffffffUL)
+            cfg->div_rtp_ssrc = (uint32_t)v;
+        else
+            fprintf(stderr, "cfg_read: [diversity] rtp_ssrc '%s' ignored (0..4294967295)\n", s);
+    }
 
     /* An unknown crypto mode is refused, never read as "off": a typo such as
      * "requierd" from an operator who meant to encrypt must not quietly give
@@ -749,6 +807,7 @@ bool cfg_write(const mercury_config *cfg, const char *ini_path)
     fprintf(f, "tx_delay_ms = %d\n", cfg->tx_delay_ms);
     fprintf(f, "pulse_keepalive = %s\n", cfg->pulse_keepalive ? "true" : "false");
     fprintf(f, "rx_notch = %s\n", cfg->rx_notch ? "true" : "false");
+    fprintf(f, "rx_blanker = %s\n", cfg->rx_blanker ? "true" : "false");
     fprintf(f, "rx_early_stop = %s\n", cfg->rx_early_stop ? "true" : "false");
 
     fprintf(f, "\n[tnc]\n");
@@ -773,6 +832,22 @@ bool cfg_write(const mercury_config *cfg, const char *ini_path)
     fprintf(f, "rx_gain_db = %d\n", cfg->hl2_rx_gain_db);
     fprintf(f, "tx_drive = %d\n", cfg->hl2_tx_drive);
     fprintf(f, "pa = %s\n", cfg->hl2_pa ? "true" : "false");
+
+    fprintf(f, "\n[diversity]\n");
+    fprintf(f, "enabled = %s\n", cfg->div_enabled ? "true" : "false");
+    fprintf(f, "udp_port = %d\n", cfg->div_udp_port);
+    cfg_escape_str(escaped, sizeof(escaped), cfg->div_udp_bind);
+    fprintf(f, "udp_bind = \"%s\"\n", escaped);
+    fprintf(f, "sample_rate = %d\n", cfg->div_rate);
+    fprintf(f, "channels = %d\n", cfg->div_channels);
+    fprintf(f, "delay_ms = %d\n", cfg->div_delay_ms);
+    fprintf(f, "input = %s\n", cfg->div_input);
+    cfg_escape_str(escaped, sizeof(escaped), cfg->div_rtp_group);
+    fprintf(f, "rtp_group = \"%s\"\n", escaped);
+    cfg_escape_str(escaped, sizeof(escaped), cfg->div_rtp_iface);
+    fprintf(f, "rtp_iface = \"%s\"\n", escaped);
+    fprintf(f, "rtp_port = %d\n", cfg->div_rtp_port);
+    fprintf(f, "rtp_ssrc = %u\n", (unsigned) cfg->div_rtp_ssrc);
 
     fprintf(f, "\n[crypto]\n");
     fprintf(f, "mode = %s\n", cfg->crypto_mode);
@@ -901,6 +976,7 @@ bool cfg_write_template(const char *ini_path)
     X(TX_DELAY_MS,         tx_delay_ms,             CFG_INT,     CFG_AS_INT) \
     X(PULSE_KEEPALIVE,     pulse_keepalive,         CFG_BOOL,    CFG_AS_BOOL) \
     X(RX_NOTCH,            rx_notch,                CFG_BOOL,    CFG_AS_BOOL) \
+    X(RX_BLANKER,          rx_blanker,              CFG_BOOL,    CFG_AS_BOOL) \
     X(RX_EARLY_STOP,       rx_early_stop,           CFG_BOOL,    CFG_AS_BOOL) \
     X(TNC_KEEPALIVE_S,     tnc_keepalive_s,         CFG_INT,     CFG_AS_INT) \
     X(TNC_BUFFER_REPORT_MS, tnc_buffer_report_ms,   CFG_INT,     CFG_AS_INT) \
@@ -933,7 +1009,18 @@ bool cfg_write_template(const char *ini_path)
     X(CRYPTO_MODE,         crypto_mode,             CFG_STR,     CFG_AS_WRITTEN) \
     X(CRYPTO_KEY_FILE,     crypto_key_file,         CFG_STR,     CFG_AS_WRITTEN) \
     X(CRYPTO_PEERS_DIR,    crypto_peers_dir,        CFG_STR,     CFG_AS_WRITTEN) \
-    X(CRYPTO_BROADCAST_KEY_FILE, crypto_broadcast_key_file, CFG_STR, CFG_AS_WRITTEN)
+    X(CRYPTO_BROADCAST_KEY_FILE, crypto_broadcast_key_file, CFG_STR, CFG_AS_WRITTEN) \
+    X(DIV_ENABLED,         div_enabled,             CFG_BOOL,    CFG_AS_BOOL) \
+    X(DIV_UDP_PORT,        div_udp_port,            CFG_INT,     CFG_AS_INT) \
+    X(DIV_UDP_BIND,        div_udp_bind,            CFG_STR,     CFG_AS_WRITTEN) \
+    X(DIV_RATE,            div_rate,                CFG_INT,     CFG_AS_INT) \
+    X(DIV_CHANNELS,        div_channels,            CFG_INT,     CFG_AS_INT) \
+    X(DIV_DELAY_MS,        div_delay_ms,            CFG_INT,     CFG_AS_INT) \
+    X(DIV_INPUT,           div_input,               CFG_STR,     CFG_AS_WRITTEN) \
+    X(DIV_RTP_GROUP,       div_rtp_group,           CFG_STR,     CFG_AS_WRITTEN) \
+    X(DIV_RTP_IFACE,       div_rtp_iface,           CFG_STR,     CFG_AS_WRITTEN) \
+    X(DIV_RTP_PORT,        div_rtp_port,            CFG_INT,     CFG_AS_INT) \
+    X(DIV_RTP_SSRC,        div_rtp_ssrc,            CFG_INT,     CFG_AS_INT)
 
 /* How a key's value prints in a config (the text kinds), and how the file's
  * own text reads once cfg_read has converted it (the raw kinds).  A raw kind
@@ -989,6 +1076,14 @@ static const char *cfg_reads_as_long(const char *v, char *buf, size_t cap)
     long n = strtol(v, &end, 0);       /* iniparser_getlongint's conversion */
     if (end == v || *end != '\0')
         return "?";
+    /* A leading 0 is octal to that conversion and 0x hex: ui_port = 010000
+     * listens on 4096.  Read so, but not as written, so the dump says what
+     * it reads as rather than letting the line pass for decimal. */
+    const char *d = v + (*v == '+' || *v == '-');
+    if (d[0] == '0' && d[1] != '\0') {
+        snprintf(buf, cap, "%ld, not decimal", n);
+        return buf;
+    }
     return cfg_fmt_long(buf, cap, n);
 }
 
@@ -1057,23 +1152,11 @@ static const char *cfg_clip(char *buf, size_t cap, const char *s, size_t max)
     return buf;
 }
 
-/* The startup dump: one line a key the file sets, and how that differs from
- * what the daemon runs with.  A tester's log is often all we get, and "why is
- * it on 18300" or "did my [crypto] section take" answers itself when the log
- * says what the file said, what cfg_read took of it, and what is in use.
- *   - a key whose value is the built-in default logs at DEBUG: a UI-saved
- *     file writes every key, and the handful that differ is what is read;
- *   - a key a command-line flag replaced after the file was read, and one
- *     cfg_read did not take as written (clamped, truncated, not a spelling it
- *     reads), logs at INFO with what is in use;
- *   - a key this version no longer reads, and one it never read (a typo, a
- *     key from another version, one with no [section] header above it), is
- *     named at WARN rather than left looking live.
- * The values are the file's parsed text, not its raw text: iniparser
- * lowercases keys and drops quotes and inline comments. */
 /* Keys an older mercury.ini used for what a [ptt] key now sets: each shares
  * its row's member with that key, so a value set at startup is named once,
- * by the [ptt] key, unless the file wrote the old one (its line says it). */
+ * by the [ptt] key, unless the file wrote the old one (its line says it).
+ * A row that lands on another row's member gets a pair here too:
+ * test_config_dump_names_each_old_key_once checks each of the four. */
 static const struct { int legacy, current; } cfg_key_aliases[] = {
     { CFG_KEY_ID_RADIO_MODEL,        CFG_KEY_ID_PTT_METHOD },
     { CFG_KEY_ID_RADIO_DEVICE,       CFG_KEY_ID_PTT_DEVICE },
@@ -1117,6 +1200,24 @@ static int cfg_log_set_at_startup(const bool *present, const mercury_config *fil
     return set;
 }
 
+/* The startup dump: one line a key the file sets, and how that differs from
+ * what the daemon runs with.  A tester's log is often all we get, and "why is
+ * it on 18300" or "did my [crypto] section take" answers itself when the log
+ * says what the file said, what cfg_read took of it, and what is in use.
+ *   - a key whose value is the built-in default logs at DEBUG: a UI-saved
+ *     file writes every key, and the handful that differ is what is read;
+ *   - a key a command-line flag replaced after the file was read, and one
+ *     cfg_read did not take as written (clamped, truncated, not a spelling it
+ *     reads), logs at INFO with what is in use;
+ *   - a key this version no longer reads, and one it never read (a typo, a
+ *     key from another version, one with no [section] header above it), is
+ *     named at WARN rather than left looking live;
+ *   - after the file's keys, one the file does not write but startup set
+ *     differently (a flag, the UI) is named as set at startup
+ *     (cfg_log_set_at_startup) -- unless the file cannot be re-read, or no
+ *     longer reads as it did: the warning says those are not named.
+ * The values are the file's parsed text, not its raw text: iniparser
+ * lowercases keys and drops quotes and inline comments. */
 void cfg_log_settings(const char *ini_path, const mercury_config *cfg)
 {
     mercury_config def, file_cfg;
@@ -1125,21 +1226,24 @@ void cfg_log_settings(const char *ini_path, const mercury_config *cfg)
     bool present[CFG_KEY_COUNT] = { false };
 
     /* No file: nothing to dump but what startup set.  A run on the built-in
-     * defaults alone adds no line -- the CLI has said "no configuration file"
-     * already; the dump is not a second voice. */
+     * defaults alone adds no line -- the CLI has said why already; the dump
+     * is not a second voice.  "Read", not "file": the engine sends this
+     * path with no file and with one it cannot read, and the CLI's word for
+     * the second is "Cannot read configuration". */
     if (!ini_path || !ini_path[0]) {
         if (!cfg)
             return;
         int set = cfg_log_set_at_startup(present, &file_cfg, cfg);
         if (set)
-            HLOGI("config", "no configuration file: %d setting%s set at startup",
+            HLOGI("config", "no configuration file read: %d setting%s set at startup",
                   set, set == 1 ? "" : "s");
         return;
     }
 
     dictionary *ini = iniparser_load(ini_path);
     if (!ini) {
-        HLOGW("config", "settings: cannot re-read %s", ini_path);
+        HLOGW("config", "settings: cannot re-read %s; what startup set over "
+                        "it is not named", ini_path);
         return;
     }
 
@@ -1148,9 +1252,12 @@ void cfg_log_settings(const char *ini_path, const mercury_config *cfg)
      * A value is at its default, or was overridden, when it prints
      * differently in two of them. */
     bool parsed = cfg_read_dict(&file_cfg, ini, ini_path);
+    /* No file-alone config then, so what startup set over the file is not
+     * told apart: said here, rather than the lines going missing. */
     if (!parsed)
         HLOGW("config", "%s does not read as it did at startup: the lines "
-                       "below are its text, unchecked", ini_path);
+                       "below are its text, unchecked; what startup set over "
+                       "it is not named", ini_path);
     const mercury_config *eff = cfg ? cfg : &file_cfg;
 
     int n = 0, not_default = 0, unknown = 0;

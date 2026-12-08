@@ -51,6 +51,7 @@ typedef struct {
     uint8_t *bytes;
     uint64_t f_start, f_end;       /* EV_ARRIVE: the frame's air interval */
     bool     injected;             /* an explorer's spurious pattern: never a collision */
+    bool     div;                  /* CAR_DIV: already delayed through the extra receiver */
 } event_t;
 
 #define MAXEV 4096
@@ -76,6 +77,19 @@ static uint64_t next_event_time(void)
     uint64_t t = UINT64_MAX;
     for (int i = 0; i < nev; i++) if (evq[i].t < t) t = evq[i].t;
     return t;
+}
+
+/* CAR_DIV (below, at delivery): the extra receiver's delay and the error of
+ * the age the modem reports for its frames. */
+static bool      div_on;
+static long long div_delay_ms, div_err_ms;
+/* The age the modem reports: 0 on the main path (the sim delivers a frame as
+ * it ends); through the extra receiver, the true age less the error. */
+static uint32_t div_age(const event_t *e, uint64_t now)
+{
+    if (!e->div) return 0;
+    long long a = (long long)(now - e->f_end) - div_err_ms;
+    return a > 0 ? (uint32_t)a : 0;
 }
 
 /* ---- stations ------------------------------------------------------------- */
@@ -702,6 +716,17 @@ sim_channel_t *carousel_sim_channel(uint64_t seed, const char *chan, double *snr
         asym = true;
         snr_db = snr_dir[0] < snr_dir[1] ? snr_dir[0] : snr_dir[1];
     }
+    else if (!strncmp(chan, "doppler:", 8)) {   /* doppler:S  read at S dB both ways, and no OFDM
+                                                 * frame decodes (a Doppler spread); MFSK,
+                                                 * MFSK2K and PSK3 do */
+        static const sim_mode_per_t OFDM_LOST[] = {
+            { FREEDV_MODE_DATAC16, 1.0 }, { FREEDV_MODE_DATAC13, 1.0 }, { FREEDV_MODE_DATAC14, 1.0 },
+            { FREEDV_MODE_DATAC15, 1.0 }, { FREEDV_MODE_DATAC4, 1.0 },  { FREEDV_MODE_DATAC3, 1.0 },
+            { FREEDV_MODE_DATAC1, 1.0 },  { FREEDV_MODE_DATAC17, 1.0 }, { FREEDV_MODE_QAM16C2, 1.0 },
+        };
+        sim_channel_set_mode_per(ch, OFDM_LOST, (int)(sizeof(OFDM_LOST) / sizeof(OFDM_LOST[0])));
+        snr_db = atof(chan + 8);
+    }
     else if (!strcmp(chan, "nvis")) {
         sim_channel_set_mode_per(ch, NVIS, (int)(sizeof(NVIS) / sizeof(NVIS[0])));
         snr_db = 10.0;
@@ -728,6 +753,7 @@ static void heard(station_t *s)
 void carousel_sim_run(uint64_t seed, const char *chan, bool bidir, uint64_t limit_ms, car_sim_result_t *res)
 {
     trace = getenv("CAR_TRACE") != NULL;
+    div_on = getenv("CAR_DIV") && sscanf(getenv("CAR_DIV"), "%lld:%lld", &div_delay_ms, &div_err_ms) == 2;
     asym = false; step_back = NAN; ctl_step = false;
     txend_late_ms = getenv("CAR_TXEND_LATE_MS") ? (uint64_t)atoll(getenv("CAR_TXEND_LATE_MS")) : 0;
     cs_decodable = getenv("CAR_CS_DECODABLE") != NULL;
@@ -810,9 +836,18 @@ void carousel_sim_run(uint64_t seed, const char *chan, bool bidir, uint64_t limi
         const char *mt = getenv("CAR_MFSK_TX");
         bool mine = mt && (strchr(mt, 'A' + i) || strchr(mt, 'a' + i)), peers = mt && strchr(mt, 'B' - i);
         bool known = mt && strchr(mt, 'A' + i);   /* ...and the peer knows it */
-        car_init(&s->car, &io, peers ? 0 : car_start_level((float)hears), known ? 0 : car_start_level((float)heard));
-        car_seed_ctl_deaf(&s->car, peers ? CAR_DEAF_MFSK_TX : hears < ARQ_SNR_MIN_DATAC15_DB,
-                          mine ? CAR_DEAF_MFSK_TX : heard < ARQ_SNR_MIN_DATAC15_DB);
+        /* CAR_MFSK_CONNECT: both directions start on the floor (arq_fsm.c) */
+        bool mfsk_connect = getenv("CAR_MFSK_CONNECT") != NULL;
+        car_init(&s->car, &io, peers || mfsk_connect ? 0 : car_start_level((float)hears),
+                 known || mfsk_connect ? 0 : car_start_level((float)heard));
+        /* CAR_MFSK_CONNECT: the connect got through on MFSK only, whatever
+         * the SNR (a scanning callee away for the fast CALLs), so each end
+         * starts deaf to the other's control, as arq_fsm.c seeds it, and the
+         * readings make that deaf by evidence (CAR_DEAF_HARD).  Otherwise the
+         * sim's connect frames go on the control mode (arq_fsm.c, connect_deaf). */
+        float line = arq_protocol_connect_deaf_db(ARQ_CONTROL_MODE, NULL);
+        car_seed_ctl_deaf(&s->car, peers ? CAR_DEAF_MFSK_TX : mfsk_connect || hears < line,
+                          mine ? CAR_DEAF_MFSK_TX : mfsk_connect || heard < line);
         if (!getenv("CAR_NOHINT")) car_seed_snr(&s->car, (float)hears, (float)heard);   /* as arq_fsm.c's car_start */
         /* CAR_BW=500 or 2750: that bandwidth's ladder (car_set_bandwidth);
          * CAR_DEEP=1: a wider session connected on the 500 Hz MFSK, its floor */
@@ -868,6 +903,20 @@ void carousel_sim_run(uint64_t seed, const char *chan, bool bidir, uint64_t limi
         event_t e;
         while (nev && next_event_time() <= now_ms && pop(&e)) {
             station_t *s = &S[e.st];
+            /* CAR_DIV=delay:err (ms): the callee (B) hears every frame through
+             * a receive-diversity extra receiver (docs/RX-DIVERSITY.md) --
+             * delay ms after it ended -- and its modem reports an age that is
+             * err ms short of the truth (the delay misestimated), so the
+             * carousel takes the frame to have ended err ms after it did.
+             * Patterns are the main radio's only.  The explorer sweeps err
+             * to find how far a delay estimate may be off. */
+            if (div_on && e.type == EV_ARRIVE && e.st == 1 && !e.div && !e.injected &&
+                e.mode != SIM_MODE_PATTERN) {
+                e.div = true;
+                e.t += div_delay_ms;
+                push(e);
+                continue;
+            }
             if (e.type == EV_TXEND) {
                 car_on_tx_done(&s->car, now_ms);
                 /* An explorer's spurious BREAK, heard 1.2 s after this keydown:
@@ -894,12 +943,12 @@ void carousel_sim_run(uint64_t seed, const char *chan, bool bidir, uint64_t limi
                 heard(s);
                 float snr = (float)(frame_snr(s, e.f_start, e.mode) + snr_bias(e.mode));
                 note_snr(e.mode, snr);
-                car_on_frame(&s->car, now_ms, e.bytes, e.len, e.mode, true, snr, 0);
+                car_on_frame(&s->car, now_ms, e.bytes, e.len, e.mode, true, snr, div_age(&e, now_ms));
             } else if (e.mode == s->rx_mode && (!cs_decodable || s->bound_at <= e.f_start)) {
                 heard(s);
                 float snr = (float)(frame_snr(s, e.f_start, e.mode) + snr_bias(e.mode));
                 note_snr(e.mode, snr);
-                car_on_frame(&s->car, now_ms, e.bytes, e.len, e.mode, false, snr, 0);
+                car_on_frame(&s->car, now_ms, e.bytes, e.len, e.mode, false, snr, div_age(&e, now_ms));
             }
             free(e.bytes);
         }

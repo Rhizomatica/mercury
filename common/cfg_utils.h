@@ -76,6 +76,7 @@
 #define CFG_KEY_TX_DELAY_MS         "audio:tx_delay_ms"
 #define CFG_KEY_PULSE_KEEPALIVE     "audio:pulse_keepalive"
 #define CFG_KEY_RX_NOTCH            "audio:rx_notch"
+#define CFG_KEY_RX_BLANKER          "audio:rx_blanker"
 #define CFG_KEY_RX_EARLY_STOP       "audio:rx_early_stop"
 #define CFG_KEY_TNC_KEEPALIVE_S     "tnc:keepalive_s"
 #define CFG_KEY_TNC_BUFFER_REPORT_MS "tnc:buffer_report_ms"
@@ -97,6 +98,17 @@
 #define CFG_KEY_STORE_ENABLED                 "store:enabled"
 #define CFG_KEY_STORE_PATH                    "store:path"
 #define CFG_KEY_STORE_MAX_MESSAGES            "store:max_messages"
+#define CFG_KEY_DIV_ENABLED         "diversity:enabled"
+#define CFG_KEY_DIV_UDP_PORT        "diversity:udp_port"
+#define CFG_KEY_DIV_UDP_BIND        "diversity:udp_bind"
+#define CFG_KEY_DIV_RATE            "diversity:sample_rate"
+#define CFG_KEY_DIV_CHANNELS        "diversity:channels"
+#define CFG_KEY_DIV_DELAY_MS        "diversity:delay_ms"
+#define CFG_KEY_DIV_INPUT           "diversity:input"
+#define CFG_KEY_DIV_RTP_GROUP       "diversity:rtp_group"
+#define CFG_KEY_DIV_RTP_IFACE       "diversity:rtp_iface"
+#define CFG_KEY_DIV_RTP_PORT        "diversity:rtp_port"
+#define CFG_KEY_DIV_RTP_SSRC        "diversity:rtp_ssrc"
 #define CFG_KEY_BEACON_ENABLE                 "beacon:enable"
 #define CFG_KEY_BEACON_INTERVAL_S             "beacon:interval_s"
 #define CFG_KEY_BEACON_GRID                   "beacon:grid"
@@ -202,6 +214,9 @@ typedef struct {
                                     * the captured audio, before every
                                     * decoder.  false (default): the audio
                                     * reaches the decoders as always. */
+    bool     rx_blanker;            /* Impulse noise blanker before every
+                                    * decoder (docs/RX-BLANKER-FINDINGS.md).
+                                    * false (default): off. */
     bool     rx_early_stop;         /* Abandon LDPC decodes that are going
                                     * nowhere (DATAC1 only).  false
                                     * (default) runs every decode to its
@@ -252,6 +267,26 @@ typedef struct {
                                      * 0.5 dB). Default 128.                 */
     bool     hl2_pa;                /* the 5 W PA; off = the low-power
                                      * output. Default true.                 */
+    /* Receive diversity (#532, docs/RX-DIVERSITY.md): an extra receiver's
+     * audio, raw S16LE over UDP or RTP S16BE, decoded alongside the main
+     * radio. */
+    bool     div_enabled;           /* Default false: nothing changes.      */
+    int      div_udp_port;          /* Default 7355 (GQRX's).               */
+    char     div_udp_bind[64];      /* Default "" = every interface.        */
+    int      div_rate;              /* Stream rate, Hz. Default 48000.      */
+    int      div_channels;          /* 1 (default) or 2 (left used).        */
+    int      div_delay_ms;          /* Assumed delay behind the main radio
+                                     * until one is measured. Default 300,
+                                     * clamped 0..5000.                      */
+    char     div_input[8];          /* "udp" (default, GQRX) or "rtp"
+                                     * (ka9q-radio, radiod).                 */
+    char     div_rtp_group[128];    /* rtp: multicast group or unicast
+                                     * address, numeric or a name.           */
+    char     div_rtp_iface[32];     /* rtp: interface to join on; "" = the
+                                     * system's choice.                      */
+    int      div_rtp_port;          /* rtp: data port. Default 5004.        */
+    uint32_t div_rtp_ssrc;          /* rtp: only this sender; 0 (default) =
+                                     * the first heard.                      */
 } mercury_config;
 
 /* Load configuration from an INI file into |cfg|.
@@ -267,8 +302,10 @@ bool cfg_read(mercury_config *cfg, const char *ini_path);
  * what is in use; a key this version no longer reads, and one it never read (a
  * typo, or one with no [section] header), is named at WARN.  A key the file
  * does not write but whose value in use differs from what the file leaves it
- * at (a flag, or the UI) is logged at INFO as set at startup.  |ini_path| NULL:
- * no file, and only those are logged -- nothing at all on the defaults alone.
+ * at (a flag, or the UI) is logged at INFO as set at startup; a file that
+ * cannot be re-read, or that no longer reads as it did, warns that it does
+ * not name them.  |ini_path| NULL: no file, and only those are logged --
+ * nothing at all on the defaults alone.
  * Call it once the logger is up (mercury_engine_init does). */
 void cfg_log_settings(const char *ini_path, const mercury_config *cfg);
 

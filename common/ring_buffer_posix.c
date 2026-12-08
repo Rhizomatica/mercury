@@ -41,6 +41,23 @@ static inline void *memalign(size_t alignment, size_t size)
 
 // Private functions
 
+static bool format_shm_name(char *dst, size_t dst_size, const char *base_name, const char *suffix)
+{
+    if (!base_name)
+    {
+        fprintf(stderr, "ERROR: SHM base name is NULL\n");
+        return false;
+    }
+    int n = snprintf(dst, dst_size, "%s%s", base_name, suffix);
+    if (n < 0 || (size_t)n >= dst_size)
+    {
+        fprintf(stderr, "ERROR: SHM name too long (%zu >= %zu): %s%s\n",
+                n < 0 ? dst_size : (size_t)n, dst_size, base_name, suffix);
+        return false;
+    }
+    return true;
+}
+
 static void advance_pointer_n(cbuf_handle_t cbuf, size_t len)
 {
     assert(cbuf);
@@ -151,8 +168,27 @@ cbuf_handle_t circular_buf_init_shm(size_t size, char *base_name)
 #endif
     assert(cbuf);
 
-    strcpy(tmp, base_name);
-    strcat(tmp, "-1");
+#if defined(_WIN32)
+    /* The named mutex and event are called after the "-2" segment name.
+     * Check both names fit before creating anything, so a long base name
+     * fails here, before any segment exists, instead of overflowing the
+     * name buffers later. */
+    char mtx_name[MAX_POSIX_SHM_NAME];
+    char cond_name[MAX_POSIX_SHM_NAME];
+    if (!format_shm_name(tmp, sizeof(tmp), base_name, "-2") ||
+        !format_shm_name(mtx_name, sizeof(mtx_name), "Global\\HERMES_Mtx", tmp + 1) ||
+        !format_shm_name(cond_name, sizeof(cond_name), "Global\\HERMES_Cond", tmp + 1))
+    {
+        free(cbuf);
+        return NULL;
+    }
+#endif
+
+    if (!format_shm_name(tmp, sizeof(tmp), base_name, "-1"))
+    {
+        free(cbuf);
+        return NULL;
+    }
     fd1 = shm_create_and_get_fd(tmp, size);
     cbuf->buffer = (uint8_t *) shm_map(fd1, size);
 
@@ -164,8 +200,14 @@ cbuf_handle_t circular_buf_init_shm(size_t size, char *base_name)
     assert(cbuf->buffer);
 
 
-    strcpy(tmp, base_name);
-    strcat(tmp, "-2");
+    if (!format_shm_name(tmp, sizeof(tmp), base_name, "-2"))
+    {
+#if !defined(_WIN32)
+        shm_unmap(cbuf->buffer, size);
+#endif
+        free(cbuf);
+        return NULL;
+    }
     fd2 = shm_create_and_get_fd(tmp, sizeof(struct circular_buf_t_aux));
     cbuf->internal = (struct circular_buf_t_aux *) shm_map(fd2, sizeof(struct circular_buf_t_aux));
 #if !defined(_WIN32)
@@ -177,32 +219,16 @@ cbuf_handle_t circular_buf_init_shm(size_t size, char *base_name)
     cbuf->internal->max = size;
 
 #if defined(_WIN32)
-    //    wchar_t nameBuffer[128];
-    char nameBuffer[MAX_POSIX_SHM_NAME];
-    size_t len;
-
-    len = strlen(tmp);
-    if (len >= MAX_POSIX_SHM_NAME)
-    {
-        errno = EINVAL;
-        printf("path name too long\n");
-        return NULL;
-    }
-
-    sprintf(nameBuffer, "Global\\HERMES_Mtx%s", tmp+1);
-
     cbuf->internal->mutex = CreateMutex(
 					NULL,              // default security attributes
 					FALSE,             // initially not owned
-					nameBuffer);       // named mutex
-
-    sprintf(nameBuffer, "Global\\HERMES_Cond%s", tmp+1);
+					mtx_name);         // named mutex
 
     cbuf->internal->cond = CreateEvent(
 				       NULL,
 				       FALSE,
 				       FALSE,
-				       nameBuffer
+				       cond_name
 				       );
 
 #else
@@ -243,24 +269,42 @@ cbuf_handle_t circular_buf_connect_shm(size_t size, char *base_name)
 #endif
     assert(cbuf);
 
-    strcpy(tmp, base_name);
-    strcat(tmp, "-1");
+    if (!format_shm_name(tmp, sizeof(tmp), base_name, "-1"))
+    {
+        free(cbuf);
+        return NULL;
+    }
 
     fd1 = shm_open_and_get_fd(tmp);
 
     if (fd1 < 0)
+    {
+        free(cbuf);
         return NULL;
+    }
     cbuf->buffer = (uint8_t *) shm_map(fd1, size);
     close(fd1);
 
     assert(cbuf->buffer);
 
 
-    strcpy(tmp, base_name);
-    strcat(tmp, "-2");
+    if (!format_shm_name(tmp, sizeof(tmp), base_name, "-2"))
+    {
+#if !defined(_WIN32)
+        shm_unmap(cbuf->buffer, size);
+#endif
+        free(cbuf);
+        return NULL;
+    }
     fd2 = shm_open_and_get_fd(tmp);
     if (fd2 < 0)
+    {
+#if !defined(_WIN32)
+        shm_unmap(cbuf->buffer, size);
+#endif
+        free(cbuf);
         return NULL;
+    }
     cbuf->internal = (struct circular_buf_t_aux *) shm_map(fd2, sizeof(struct circular_buf_t_aux));
     close(fd2);
 
@@ -295,13 +339,11 @@ void circular_buf_destroy_shm(cbuf_handle_t cbuf, size_t size, char *base_name)
     shm_unmap(cbuf->buffer, size);
     shm_unmap(cbuf->internal, sizeof(struct circular_buf_t_aux));
 
-    strcpy(tmp, base_name);
-    strcat(tmp, "-1");
-    shm_unlink(tmp);
+    if (format_shm_name(tmp, sizeof(tmp), base_name, "-1"))
+        shm_unlink(tmp);
 
-    strcpy(tmp, base_name);
-    strcat(tmp, "-2");
-    shm_unlink(tmp);
+    if (format_shm_name(tmp, sizeof(tmp), base_name, "-2"))
+        shm_unlink(tmp);
 #endif
 }
 

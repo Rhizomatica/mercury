@@ -111,6 +111,27 @@ int  modem_get_tx_delay_ms(void);
  * overrides it. */
 void modem_set_rx_notch(bool on);
 
+/* Impulse noise blanker on the captured audio (modem/rx_blanker.c,
+ * docs/RX-BLANKER-FINDINGS.md), off by default; the decoders get the audio
+ * 25 ms later when on.  Takes effect when the receive thread starts.
+ * MERCURY_NB=1 overrides it. */
+void modem_set_rx_blanker(bool on);
+/* Receive diversity (#532, docs/RX-DIVERSITY.md): decode an extra receiver's
+ * audio -- raw S16LE over UDP, as GQRX sends it -- alongside the main radio,
+ * and deliver whichever copy of a frame decodes first.  delay_ms is how far
+ * behind the main radio that receiver is assumed to be until a frame both
+ * decoded measures it.  Call before the modem starts; enabled = false (the
+ * default) leaves reception exactly as it is. */
+void modem_set_diversity(bool enabled, const char *udp_bind, int udp_port,
+                         int sample_rate, int channels, int delay_ms);
+/* The extra receiver's input: rtp = false keeps the raw UDP input above;
+ * true reads RTP (S16BE, as ka9q-radio sends a channel and -x rtp speaks) from group (multicast
+ * or unicast, numeric or a name) on port, joined on iface ("" = the
+ * system's choice), from ssrc only (0 = the first sender heard).  Before
+ * the RX thread starts, as modem_set_diversity. */
+void modem_set_diversity_rtp(bool rtp, const char *group, const char *iface, int port,
+                             uint32_t ssrc);
+
 // Most recent TX burst peak amplitude in dBFS (0 dBFS = INT32 full-scale,
 // i.e. the clip ceiling).  Measured post-gain but pre-saturation, once per
 // burst, so a return value above 0 dBFS means the burst clipped by that many

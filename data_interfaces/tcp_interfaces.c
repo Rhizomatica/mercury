@@ -1520,6 +1520,13 @@ static void execute_control_command(char *buffer)
     reply_wrong(received);
 }
 
+/* A command ends at CR, as the protocol says, or at LF: a host that ends its
+ * lines with CR LF (or LF alone) is read too.  The empty line between a CR
+ * and its LF is no command and gets no reply.
+ *
+ * On air (KG9NI, 2026-12-06 21:21-21:33Z) a host sending CR LF had only its
+ * first command run: the LF was kept as the next command's first byte, and
+ * "\nLISTEN ON" was WRONG -- 23 commands refused, a CONNECT among them. */
 static void process_control_bytes(char *line_buf, int *line_len, const uint8_t *data, ssize_t len)
 {
     ssize_t i;
@@ -1529,10 +1536,13 @@ static void process_control_bytes(char *line_buf, int *line_len, const uint8_t *
 
     for (i = 0; i < len; i++)
     {
-        if (data[i] == '\r')
+        if (data[i] == '\r' || data[i] == '\n')
         {
-            line_buf[*line_len] = 0;
-            execute_control_command(line_buf);
+            if (*line_len > 0)
+            {
+                line_buf[*line_len] = 0;
+                execute_control_command(line_buf);
+            }
             *line_len = 0;
             continue;
         }

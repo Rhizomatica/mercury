@@ -249,6 +249,17 @@ func TestMercuryARQTransfer(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
+	// MERCURY_TEST_DIVERSITY=1: B gets an extra receiver (diversity_tap_test.go).
+	diversity := diversityRequested()
+	if diversity && useSock {
+		t.Skip("MERCURY_TEST_DIVERSITY needs the FIFO bridge, not MERCURY_TEST_TRANSPORT=sock")
+	}
+	divIni, divPort := "", 0
+	if diversity {
+		divPort = freeUDPPort(t)
+		divIni = writeDiversityIni(t, divPort)
+	}
+
 	timingLogs := map[string]string{}
 	startInstance := func(name, rxPath, txPath string, port, bcastPort int) (*exec.Cmd, *processWait, *os.File, *os.File) {
 		stdout, stderr := tempLogFilesNamed(t, name)
@@ -267,11 +278,21 @@ func TestMercuryARQTransfer(t *testing.T) {
 		}
 		args := append([]string{"-L", timing}, transport...)
 		// MERCURY_TEST_RUNG7=1: both stations ask for rung 7 (64-QAM,
-		// [arq] rung7, off by default).
+		// [arq] rung7, off by default), on top of B's diversity ini if any.
 		ini := filepath.Join(t.TempDir(), "missing-mercury.ini")
+		var body []byte
+		if name == "B" && divIni != "" {
+			ini = divIni
+			b, err := os.ReadFile(divIni)
+			if err != nil {
+				t.Fatalf("read %s: %v", divIni, err)
+			}
+			body = b
+		}
 		if os.Getenv("MERCURY_TEST_RUNG7") != "" {
-			ini = filepath.Join(t.TempDir(), "mercury-rung7.ini")
-			if err := os.WriteFile(ini, []byte("[arq]\nrung7 = true\n"), 0600); err != nil {
+			body = append(body, []byte("[arq]\nrung7 = true\n")...)
+			ini = filepath.Join(t.TempDir(), "mercury-"+name+"-rung7.ini")
+			if err := os.WriteFile(ini, body, 0600); err != nil {
 				t.Fatalf("write %s: %v", ini, err)
 			}
 		}
@@ -324,7 +345,19 @@ func TestMercuryARQTransfer(t *testing.T) {
 			fmt.Printf("SOCKSIM measured SNR3k: %s\n", sim.ChannelSNR())
 		}()
 	} else {
-		bridge := startChannelBridge(ctx, chBin, aTX, bRX, bTX, aRX, params)
+		// With diversity the stations' TX FIFOs are teed; the bridge reads
+		// the copies, so the main path is exactly as without it.
+		aBridge, bBridge := aTX, bTX
+		if diversity {
+			fwd, _ := directionParams(params)
+			var tap *diversityTap
+			aBridge, bBridge, tap = startDiversityTap(ctx, t, chBin, dir, aTX, bTX, fwd, divPort)
+			defer func() {
+				tap.Close()
+				t.Logf("diversity: %d datagrams sent to B's extra receiver", tap.Sent())
+			}()
+		}
+		bridge := startChannelBridge(ctx, chBin, aBridge, bRX, bBridge, aRX, params)
 		defer bridge.Close()
 	}
 
@@ -667,6 +700,10 @@ func TestMercuryARQTransfer(t *testing.T) {
 	}
 	if string(rx) != string(payload) {
 		failWithLogs("payload mismatch: got %d bytes, want %d", len(rx), len(payload))
+	}
+	t.Logf("TRANSFER %d bytes in %.1f s", len(payload), time.Since(tConnect).Seconds())
+	if diversity {
+		reportDiversity(t, timingLogs["B"], failWithLogs)
 	}
 
 	// MERCURY_TEST_REPLY_B=<n>: B answers with n bytes once it has A's, and

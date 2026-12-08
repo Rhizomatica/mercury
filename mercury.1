@@ -410,9 +410,21 @@ audio:tx_gain_db	0.0	Modulator gain, dB; at 0 every mode peaks at about \-2 dBFS
 audio:tx_delay_ms	10	Delay from PTT on to audio
 audio:pulse_keepalive	false	PulseAudio: feed playback with silence between transmissions, for cards whose output does not restart after a long idle spell (costs idle CPU)
 audio:rx_notch	false	Find steady carriers in the received audio and cancel each (a canceller that follows the carrier, 6 Hz wide), before every decoder; the busy detector and the waterfall keep the raw audio; MERCURY_NOTCH=1 in the environment overrides it, and any other value, "true" included, turns it off
+audio:rx_blanker	false	Zero impulse noise (static crashes, power-line and switching-supply bursts) and its ring before every decoder, which then hear the audio 25 ms late; the busy detector and the waterfall keep the raw audio; MERCURY_NB=1 in the environment overrides it, and any other value turns it off
 audio:rx_early_stop	false	Abandon LDPC decodes that are going nowhere, DATAC1 only (not DATAC17, DATAC17W, QAM16C2 or QAM16C2W): less CPU on a failed frame; on the bench no DATAC1 frame lost of about 5800 at the edge of the mode
 channel:busy_detect	false	Channel-busy (BUSY ON/OFF) detector
 channel:busy_reseed_on_hop	false	Busy detector takes a new noise floor at each scan hop (LISTEN OFF)
+diversity:enabled	false	Receive diversity: decode an extra receiver's audio alongside the main radio, first copy of a frame wins
+diversity:input	udp	rtp (highly recommended): RTP S16BE, as a ka9q\-radio channel sends it, timing kept across lost packets; udp: raw S16LE over UDP, as GQRX sends it, with no timestamps, so for a local link only
+diversity:udp_port	7355	input = udp: the port the extra receiver's audio arrives on
+diversity:udp_bind	""	input = udp: address to bind; empty = every interface, so anyone who can reach the port can feed frames into ARQ: set the address the SDR sends to (127.0.0.1 with GQRX on the same computer) or firewall the port
+diversity:rtp_group	""	input = rtp: multicast group or unicast address, numeric or a name (resolved at start); anyone who can send to it can feed frames into ARQ
+diversity:rtp_iface	""	input = rtp: interface to join the group on; empty = the system's choice
+diversity:rtp_port	5004	input = rtp: data port
+diversity:rtp_ssrc	0	input = rtp: take only this sender; 0 = the first heard
+diversity:sample_rate	48000	The stream's sample rate, Hz
+diversity:channels	1	1 = mono, 2 = interleaved stereo (left used)
+diversity:delay_ms	300	The extra receiver's delay behind the main radio, assumed until measured on a frame both decode (0\-5000)
 crypto:mode	off	off, optional or required (ARQ encryption)
 crypto:key_file	/etc/mercury/station.key	X25519 private key, 32 bytes
 crypto:peers_dir	/etc/mercury/peers	<CALLSIGN>.pub per trusted station
