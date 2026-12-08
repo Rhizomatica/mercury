@@ -215,8 +215,12 @@ int mercury_engine_init(const mercury_config *cfg,
                        (uint32_t)cfg->busy_hang_ms);
     modem_set_busy_detect_enabled(cfg->busy_detect);
     modem_set_busy_reseed_on_hop(cfg->busy_reseed_on_hop);
+    uint8_t beacon_services = 0;
+    bool beacon_services_ok =
+        gw_beacon_services_parse(cfg->beacon_services, &beacon_services) == 0;
     gw_beacon_configure(cfg->beacon_enabled, cfg->beacon_interval_s,
-                        cfg->beacon_grid, cfg->beacon_frequency_hz);
+                        cfg->beacon_grid, cfg->beacon_frequency_hz,
+                        beacon_services_ok ? beacon_services : 0);
 
     /* ---- pick audio subsystem ---- */
     g_audio_system = audio_system;
@@ -450,15 +454,22 @@ int mercury_engine_init(const mercury_config *cfg,
     if (cfg->beacon_grid[0] && !gw_beacon_grid_valid(cfg->beacon_grid))
         HLOGW("engine", "[beacon] grid '%s' is not a Maidenhead locator: "
                         "beacons go without one", cfg->beacon_grid);
+    if (!beacon_services_ok)
+        HLOGW("engine", "[beacon] services '%s' has a name Mercury doesn't know "
+                        "(rms, p2p, bbs, hermes, chat, other): beacons say no "
+                        "service", cfg->beacon_services);
     if (cfg->beacon_enabled)
     {
-        int iv; char grid[5]; uint32_t hz;
-        gw_beacon_get_config(&iv, grid, &hz);
+        int iv; char grid[5]; uint32_t hz; uint8_t svc;
+        gw_beacon_get_config(&iv, grid, &hz, &svc);
+        char svc_names[48];
+        gw_beacon_services_format(svc, svc_names, sizeof(svc_names));
         char freq[40];
         if (hz) snprintf(freq, sizeof(freq), "%u Hz", (unsigned)hz);
         else    snprintf(freq, sizeof(freq), "read from the radio");
         HLOGI("engine", "Gateway beacon on: every %d s +/- 10 %% while listening, "
-                        "grid %s, frequency %s", iv, grid[0] ? grid : "none", freq);
+                        "grid %s, frequency %s, services %s", iv, grid[0] ? grid : "none",
+              freq, svc_names[0] ? svc_names : "not said");
     }
     HLOGI("engine", "Mercury engine initialised");
     return 0;

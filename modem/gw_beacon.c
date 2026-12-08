@@ -4,8 +4,10 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
+#include <ctype.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 #include <pthread.h>
 #include <time.h>
 
@@ -121,6 +123,57 @@ static int bw_hz(uint8_t token)
     return hz[token & 3];
 }
 
+/* ---- services ---- */
+
+static const struct { const char *name; uint8_t bit; } svc_names[] = {
+    { "RMS",    GW_BEACON_SVC_RMS    },
+    { "P2P",    GW_BEACON_SVC_P2P    },
+    { "BBS",    GW_BEACON_SVC_BBS    },
+    { "HERMES", GW_BEACON_SVC_HERMES },
+    { "CHAT",   GW_BEACON_SVC_CHAT   },
+    { "OTHER",  GW_BEACON_SVC_OTHER  },
+};
+#define SVC_N ((int)(sizeof(svc_names) / sizeof(svc_names[0])))
+
+int gw_beacon_services_parse(const char *list, uint8_t *mask)
+{
+    if (!list || !mask)
+        return -1;
+    uint8_t m = 0;
+    const char *p = list;
+    while (*p)
+    {
+        while (*p == ',' || isspace((unsigned char)*p)) p++;
+        if (!*p) break;
+        size_t n = 0;
+        while (p[n] && p[n] != ',' && !isspace((unsigned char)p[n])) n++;
+        int i;
+        for (i = 0; i < SVC_N; i++)
+            if (strlen(svc_names[i].name) == n && strncasecmp(p, svc_names[i].name, n) == 0)
+                break;
+        if (i == SVC_N)
+            return -1;
+        m |= svc_names[i].bit;
+        p += n;
+    }
+    *mask = m;
+    return 0;
+}
+
+void gw_beacon_services_format(uint8_t mask, char *out, size_t out_size)
+{
+    if (!out || out_size == 0) return;
+    out[0] = '\0';
+    size_t n = 0;
+    for (int i = 0; i < SVC_N; i++)
+        if (mask & svc_names[i].bit)
+        {
+            int w = snprintf(out + n, out_size - n, "%s%s", n ? "," : "", svc_names[i].name);
+            if (w < 0 || (size_t)w >= out_size - n) return;
+            n += (size_t)w;
+        }
+}
+
 /* ---- frame ---- */
 
 int gw_beacon_build(uint8_t out[GW_BEACON_LEN], const gw_beacon_t *b)
@@ -142,7 +195,7 @@ int gw_beacon_build(uint8_t out[GW_BEACON_LEN], const gw_beacon_t *b)
     for (int i = 0; i < 4; i++) out[7 + i] = (uint8_t)(b->frequency_hz >> (8 * i));
     out[11] = (uint8_t)grid;
     out[12] = (uint8_t)(grid >> 8);
-    out[13] = bw_token(b->bw_hz);
+    out[13] = (uint8_t)(bw_token(b->bw_hz) | (b->services & GW_BEACON_SVC_MASK));
     return GW_BEACON_LEN;
 }
 
@@ -159,6 +212,7 @@ int gw_beacon_parse(const uint8_t *buf, size_t len, gw_beacon_t *out)
     if (grid_unpack((uint16_t)(buf[11] | (buf[12] << 8)), out->grid) != 0)
         return -1;
     out->bw_hz = bw_hz(buf[13]);
+    out->services = (uint8_t)(buf[13] & GW_BEACON_SVC_MASK);
     return 0;
 }
 
@@ -171,7 +225,13 @@ void gw_beacon_format(const gw_beacon_t *b, char *out, size_t out_size)
     if (n > 0 && (size_t)n < out_size && b->grid[0])
         n += snprintf(out + n, out_size - (size_t)n, " GRID=%s", b->grid);
     if (n > 0 && (size_t)n < out_size && b->bw_hz)
-        snprintf(out + n, out_size - (size_t)n, " BW=%d", b->bw_hz);
+        n += snprintf(out + n, out_size - (size_t)n, " BW=%d", b->bw_hz);
+    if (n > 0 && (size_t)n < out_size && b->services)
+    {
+        char svc[48];
+        gw_beacon_services_format(b->services, svc, sizeof(svc));
+        snprintf(out + n, out_size - (size_t)n, " SVC=%s", svc);
+    }
 }
 
 /* ---- schedule ---- */
@@ -181,6 +241,7 @@ static bool     g_enabled;
 static int      g_interval_s = GW_BEACON_INTERVAL_DEFAULT_S;
 static char     g_grid[5];
 static uint32_t g_frequency_hz;
+static uint8_t  g_services;
 static uint64_t g_next_ms;          /* 0: not scheduled yet */
 static uint32_t g_rng;
 
@@ -202,7 +263,7 @@ static uint64_t rand_ms(uint32_t lo_s, uint32_t hi_s)
 }
 
 void gw_beacon_configure(bool enabled, int interval_s, const char *grid,
-                         uint32_t frequency_hz)
+                         uint32_t frequency_hz, uint8_t services)
 {
     if (interval_s < GW_BEACON_INTERVAL_MIN_S) interval_s = GW_BEACON_INTERVAL_MIN_S;
     if (interval_s > GW_BEACON_INTERVAL_MAX_S) interval_s = GW_BEACON_INTERVAL_MAX_S;
@@ -217,6 +278,7 @@ void gw_beacon_configure(bool enabled, int interval_s, const char *grid,
         g_grid[4] = '\0';
     }
     g_frequency_hz = frequency_hz;
+    g_services = (uint8_t)(services & GW_BEACON_SVC_MASK);
     g_next_ms = 0;
     pthread_mutex_unlock(&g_lock);
 }
@@ -229,12 +291,14 @@ bool gw_beacon_enabled(void)
     return on;
 }
 
-void gw_beacon_get_config(int *interval_s, char grid[5], uint32_t *frequency_hz)
+void gw_beacon_get_config(int *interval_s, char grid[5], uint32_t *frequency_hz,
+                          uint8_t *services)
 {
     pthread_mutex_lock(&g_lock);
     if (interval_s) *interval_s = g_interval_s;
     if (grid) memcpy(grid, g_grid, 5);
     if (frequency_hz) *frequency_hz = g_frequency_hz;
+    if (services) *services = g_services;
     pthread_mutex_unlock(&g_lock);
 }
 

@@ -145,10 +145,16 @@ void test_monitor_station_frames(void)
     TEST_ASSERT_EQUAL_STRING("STATION", cap_kind);
     TEST_ASSERT_EQUAL_STRING("LAYOUT=2 CALL=K6ORJ FREQ=7102500 GRID=CM87 BW=2300", cap_detail);
 
+    b.services = GW_BEACON_SVC_RMS | GW_BEACON_SVC_HERMES;
+    TEST_ASSERT_EQUAL_INT(GW_BEACON_LEN, gw_beacon_build(frame, &b));
+    run_frame(frame, sizeof(frame), FREEDV_MODE_DATAC16, -4.5f);
+    TEST_ASSERT_EQUAL_STRING("LAYOUT=2 CALL=K6ORJ FREQ=7102500 GRID=CM87 BW=2300 SVC=RMS,HERMES",
+                             cap_detail);
+
     frame[0] = 0xE0;                    /* the HERMES compact position beacon */
     run_frame(frame, sizeof(frame), FREEDV_MODE_DATAC16, -4.5f);
     TEST_ASSERT_EQUAL_STRING("LAYOUT=0", cap_detail);
-    TEST_ASSERT_EQUAL_INT(2, cap_count);
+    TEST_ASSERT_EQUAL_INT(3, cap_count);
 }
 
 void test_mode_name_from_enum(void)
