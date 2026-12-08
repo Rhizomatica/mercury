@@ -2574,6 +2574,8 @@ bool arq_get_runtime_snapshot(arq_runtime_snapshot_t *snapshot)
     snapshot->car_tx_mode   = car_up ? car_ui_tx_mode(g_sess.car) : -1;
     snapshot->car_rx_mode   = car_up ? car_ui_rx_mode(g_sess.car) : -1;
     snapshot->car_peer_mode = car_up ? car_ui_peer_mode(g_sess.car) : -1;
+    snapshot->car_peer_snr_db = 0.0f;
+    snapshot->car_peer_snr_valid = car_up && car_ui_peer_snr(g_sess.car, &snapshot->car_peer_snr_db);
     pthread_mutex_unlock(&g_sess_lock);
     return true;
 }

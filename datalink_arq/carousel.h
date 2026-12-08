@@ -401,6 +401,9 @@ int  car_piece(const car_t *c);
 int  car_ui_tx_mode(const car_t *c);
 int  car_ui_rx_mode(const car_t *c);
 int  car_ui_peer_mode(const car_t *c);
+/* ...and how the peer last said it hears me, in dB (its control frames, or
+ * the connect's report): false while it has said nothing. */
+bool car_ui_peer_snr(const car_t *c, float *db);
 bool car_is_idle(const car_t *c);
 bool car_is_drained(const car_t *c);   /* delivered both ways (a DISCONNECT may go) */
 bool car_rx_verified(const car_t *c);  /* every block heard of has passed its check */

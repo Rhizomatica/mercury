@@ -51,6 +51,31 @@ void test_no_hint_keeps_the_poll(void)
     TEST_ASSERT_EQUAL_INT(7, n);
 }
 
+/* How the peer hears me rides in each of its polls, in whole dB, and the UI
+ * reads it back (car_ui_peer_snr: the status JSON's peer_snr). */
+void test_poll_carries_the_peers_snr_to_the_ui(void)
+{
+    float db = 99.0f;
+    TEST_ASSERT_FALSE(car_ui_peer_snr(&car, &db));    /* nothing said yet */
+
+    msg_t m, k;
+    uint8_t b[CAR_POLL_BYTES];
+    memset(&m, 0, sizeof(m));
+    m.type = M_POLL; m.level = 3; m.n = 1; m.snr_db = 7.4f;
+    encode_ctl(&m, b);
+    TEST_ASSERT_TRUE(decode_ctl(&car, b, sizeof(b), &k));
+    take_peer_snr(&car, 1000, &k);
+    TEST_ASSERT_TRUE(car_ui_peer_snr(&car, &db));
+    TEST_ASSERT_EQUAL_FLOAT(7.0f, db);
+
+    m.snr_db = -30.0f;                                /* below the code's range */
+    encode_ctl(&m, b);
+    TEST_ASSERT_TRUE(decode_ctl(&car, b, sizeof(b), &k));
+    take_peer_snr(&car, 2000, &k);
+    TEST_ASSERT_TRUE(car_ui_peer_snr(&car, &db));
+    TEST_ASSERT_EQUAL_FLOAT(-24.0f, db);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -58,5 +83,6 @@ int main(void)
     RUN_TEST(test_medium_answer_shrinks_the_poll);
     RUN_TEST(test_hint_does_not_grow_the_poll);
     RUN_TEST(test_no_hint_keeps_the_poll);
+    RUN_TEST(test_poll_carries_the_peers_snr_to_the_ui);
     return UNITY_END();
 }

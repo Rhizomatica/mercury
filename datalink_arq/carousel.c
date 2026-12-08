@@ -3684,6 +3684,12 @@ int car_piece(const car_t *c) { return piece_of(c); }
 
 int car_ui_tx_mode(const car_t *c) { return c->last_nf > 0 && c->last_lv >= 0 && c->last_lv < CAR_NLEVELS ? lmode(c, c->last_lv) : -1; }
 int car_ui_rx_mode(const car_t *c) { return c->rx_data_lv >= 0 ? lmode(c, c->rx_data_lv) : -1; }
+bool car_ui_peer_snr(const car_t *c, float *db)
+{
+    if (!c->peer_snr_ms || isnan(c->peer_snr_db)) return false;
+    *db = c->peer_snr_db;
+    return true;
+}
 int car_ui_peer_mode(const car_t *c)
 {
     return c->peer_level_known && c->peer_snr_level >= 0 && c->peer_snr_level < CAR_NLEVELS

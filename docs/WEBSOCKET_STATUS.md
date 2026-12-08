@@ -14,10 +14,13 @@ are appended after the audio-health fields:
 - `radio_frequency_hz`: the last successful read through Mercury's existing
   Hamlib session, or `null` when unavailable.
 - `radio_frequency_age_ms`: age of that cached frequency, or `null`.
-- `peer_snr`, `peer_snr_valid`: kept for compatibility.  The carousel
-  carries no dB value for our signal, so `peer_snr_valid` is always false and
-  `peer_snr` the -99.9 sentinel; `peer_hears_mode` reports what the peer
-  hears instead.
+- `peer_snr`, `peer_snr_valid`: in a carousel session, how the far station
+  last said it hears us: its smoothed reading of our signal, which each of
+  its control frames carries in whole dB (-24 to +38), or before the first
+  one, for the caller, the SNR the ACCEPT reported.  Outside a session, and
+  until the peer has said, `peer_snr_valid` is false and `peer_snr` the
+  -99.9 sentinel.  It is on the peer's scale for the mode it heard us on, as `snr`
+  is on ours (CAROUSEL-SPEC.md §23 on the MFSK readings).
 - `peer_hears_mode`: in a carousel session, the highest rung the far station
   last reported its SNR supports for our signal, a rung of the session's
   ladder (`MFSK` ... `QAM16C2` at BW2300, `MFSK500` ... `QAM16N2` at BW500,

@@ -164,6 +164,10 @@ typedef struct
     int car_tx_mode;
     int car_rx_mode;
     int car_peer_mode;
+    /* ...and how the peer last said it hears me, in dB (car_ui_peer_snr):
+     * car_peer_snr_valid false while it has said nothing. */
+    bool  car_peer_snr_valid;
+    float car_peer_snr_db;
 } arq_runtime_snapshot_t;
 
 extern arq_info arq_conn;
