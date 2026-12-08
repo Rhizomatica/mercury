@@ -468,15 +468,18 @@ pa = true
 ; first delivers it, so a frame lost in a fade at one antenna can still arrive
 ; through the other (docs/RX-DIVERSITY.md).  Off by default.
 ;
-; The audio comes as raw signed 16-bit little-endian PCM over UDP (input =
-; udp), which is what GQRX's "UDP" audio output sends (48000 Hz mono, port
-; 7355), or as RTP, signed 16-bit big-endian (input = rtp), as a ka9q-radio
-; channel sends it.  Linux and macOS only for now.
+; The audio comes as RTP, signed 16-bit big-endian (input = rtp), as a
+; ka9q-radio channel sends it -- HIGHLY RECOMMENDED: its sequence numbers and
+; timestamps keep the audio's timing across a lost packet -- or as raw signed
+; 16-bit little-endian PCM over UDP (input = udp), which is what GQRX's "UDP"
+; audio output sends (48000 Hz mono, port 7355).  Raw UDP has no timestamps:
+; a lost datagram shifts the audio after it, so keep it to a local link.
+; Linux and macOS only for now.
 ;
 ; Mind your own transmitter: the extra receiver hears it at full strength.
 ; Mercury ignores that audio, but an SDR's front end may need protecting.
 enabled = false
-; udp (GQRX and other raw PCM senders) or rtp (ka9q-radio).
+; rtp (ka9q-radio; recommended) or udp (GQRX and other raw PCM senders).
 input = udp
 ; input = udp: the port to listen on, and the address to bind (empty = every
 ; interface).

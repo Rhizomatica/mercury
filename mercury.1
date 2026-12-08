@@ -414,7 +414,7 @@ audio:rx_early_stop	false	Abandon LDPC decodes that are going nowhere, DATAC1 on
 channel:busy_detect	false	Channel-busy (BUSY ON/OFF) detector
 channel:busy_reseed_on_hop	false	Busy detector takes a new noise floor at each scan hop (LISTEN OFF)
 diversity:enabled	false	Receive diversity: decode an extra receiver's audio alongside the main radio, first copy of a frame wins
-diversity:input	udp	udp: raw S16LE over UDP, as GQRX sends it; rtp: RTP S16BE, as a ka9q\-radio channel sends it
+diversity:input	udp	rtp (highly recommended): RTP S16BE, as a ka9q\-radio channel sends it, timing kept across lost packets; udp: raw S16LE over UDP, as GQRX sends it, with no timestamps, so for a local link only
 diversity:udp_port	7355	input = udp: the port the extra receiver's audio arrives on
 diversity:udp_bind	""	input = udp: address to bind; empty = every interface, so anyone who can reach the port can feed frames into ARQ: set the address the SDR sends to (127.0.0.1 with GQRX on the same computer) or firewall the port
 diversity:rtp_group	""	input = rtp: multicast group or unicast address, numeric or a name (resolved at start); anyone who can send to it can feed frames into ARQ

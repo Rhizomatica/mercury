@@ -25,16 +25,23 @@ SNR; a later step, if the gain below proves itself on air).
 ## Setting it up
 
 The extra receiver sends its demodulated audio to Mercury in one of two
-forms, chosen by `input`:
+forms, chosen by `input`.  **RTP is highly recommended**; raw UDP is kept for
+senders that speak nothing else, such as GQRX.
 
-- **`udp`** (the default): raw PCM over UDP, signed 16-bit little-endian.
-  That is what GQRX's UDP audio output sends, so an RTL-SDR on a Raspberry
-  Pi works as it is.
-- **`rtp`**: RTP, signed 16-bit big-endian, as a ka9q-radio channel sends it
-  (and as Mercury's own `-x rtp` transport speaks).  One SDR under
-  ka9q-radio can feed several programs at once over multicast, and RTP's
-  timestamps let Mercury put silence where a packet was lost, so the audio
-  after it keeps its timing.
+- **`rtp`** (recommended): RTP, signed 16-bit big-endian, as a ka9q-radio
+  channel sends it (and as Mercury's own `-x rtp` transport speaks).  RTP's
+  sequence numbers and timestamps let Mercury put silence where a packet was
+  lost, so the audio after it keeps its timing, and the extra receiver's
+  delay, which ARQ's answer timing depends on, stays where it was measured.
+  `rtp_ssrc` takes one sender only, and one SDR under ka9q-radio can feed
+  several programs at once over multicast.
+- **`udp`** (the default, for GQRX): raw PCM over UDP, signed 16-bit
+  little-endian, as GQRX's UDP audio output sends it, so an RTL-SDR on a
+  Raspberry Pi works as it is.  Raw UDP carries no sequence numbers or
+  timestamps: a lost or late datagram goes unnoticed, the audio after it
+  arrives early by as much, and its frames are timed wrong until the delay
+  estimate catches up.  Use it on a quiet local link (GQRX on the same
+  computer, or a wired LAN), and prefer RTP wherever there is a choice.
 
 Either way mono or interleaved stereo (the first channel is used), at any
 common rate.
