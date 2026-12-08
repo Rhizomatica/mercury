@@ -68,13 +68,13 @@ ARQ_STUBS = datalink_arq/arq_test_stubs.c
 TEST_BINS = test_ring_buffer test_arq_protocol test_arq_timing test_arq_fsm test_arq_reactor_lock \
             test_tcp_interfaces test_resampler test_pcm24 test_cap_recover test_play_recover test_arq_sim \
             test_arq_conn test_cfg_utils test_arq_tnc test_channel_busy \
-            test_freedv_harq test_sock_wire test_rtp_wire test_hl2_wire test_hl2_dsp test_virtual_clock test_watterson \
+            test_freedv_harq test_sock_wire test_rtp_wire test_rx_extra test_hl2_wire test_hl2_dsp test_virtual_clock test_watterson \
             test_mercury_prng test_bcast_file test_car_short_msg test_car_deaf_ack \
             test_ofdm_acq test_rx_notch test_rx_blanker test_rx_filters_ladder test_ldpc_early_stop test_tx_bpf test_crc_seed test_ui_status test_ui_devices test_ui_ptt_persist test_tx_pacing test_radio_port test_net_probe \
             test_radio_io_frequency test_mfsk test_rs_erasure test_carousel test_carousel_sim test_car_explore test_car_poll_size test_car_pattern_late test_car_probe_up \
             test_mfsk_harq test_mfsk_modem test_psk_modem test_ctl_modem test_rx_inflight test_pattern_ack_detection \
             test_message_store test_ui_history test_ws_protocol \
-            test_monitor_frame test_gw_beacon test_hermes_log test_host test_api_host test_bcast_carousel test_bcast_rx_host
+            test_monitor_frame test_rx_diversity test_gw_beacon test_hermes_log test_host test_api_host test_bcast_carousel test_bcast_rx_host
 ifneq ($(strip $(CRYPTO_CFLAGS)),)
 TEST_BINS += test_noise_kk test_arq_crypto test_bcast_aead
 endif
@@ -381,6 +381,12 @@ test_sock_wire: audioio/test_sock_wire.c $(UNITY_SRC)
 test_rtp_wire: audioio/test_rtp_wire.c $(UNITY_SRC)
 	$(CC) $(CFLAGS) -I../audioio -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS)
 
+# The extra receiver's input (receive diversity): UDP and RTP over loopback
+test_rx_extra: audioio/test_rx_extra.c $(UNITY_SRC) ../audioio/rx_extra.c ../audioio/rtp_sock.c \
+               ../audioio/resampler.c ../common/ring_buffer_posix.c ../common/os_interop.c \
+               ../common/shm_posix.c ../common/hermes_log.c
+	$(CC) $(CFLAGS) -I../audioio -I../common -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS) -lm
+
 # Virtual clock (time base for -x sock); hermes_uptime_ms stubbed in-test
 test_virtual_clock: common/test_virtual_clock.c $(UNITY_SRC) ../common/virtual_clock.c
 	$(CC) $(CFLAGS) -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS)
@@ -470,6 +476,10 @@ test_crc_seed: modem/test_crc_seed.c $(UNITY_SRC) $(FREEDV_LIB)
 	$(CC) $(CFLAGS) -I../modem/freedv -o $@ modem/test_crc_seed.c $(UNITY_SRC) $(FREEDV_LIB) $(LDFLAGS) -lm
 
 # TX burst pacing (pure header; simulated coarse timer, no sleeping).
+# Receive diversity's duplicate filter (#532): pure logic, no audio or ARQ.
+test_rx_diversity: modem/test_rx_diversity.c $(UNITY_SRC) ../modem/rx_diversity.c ../modem/rx_diversity.h
+	$(CC) $(CFLAGS) -I../modem -o $@ modem/test_rx_diversity.c ../modem/rx_diversity.c $(UNITY_SRC) $(LDFLAGS)
+
 # tx_pacing.h is a PREREQUISITE: the logic under test lives entirely in the
 # header, so without it make will not relink and the mutation check silently
 # re-runs the previous binary.

@@ -250,3 +250,23 @@ int get_soundcard_list(int audio_system, int mode,
     (void) audio_system; (void) mode; (void) ids; (void) dev_names; (void) max_count;
     return 0;
 }
+
+/* Receive diversity's extra receiver (audioio/rx_extra.h): the host program
+ * owns the audio, and has no second stream to hand over yet. */
+#include "rx_extra.h"
+
+int rx_extra_start(const rx_extra_cfg_t *cfg)
+{
+    (void) cfg;
+    HLOGE("rx-extra", "receive diversity is not available when a host program owns the audio");
+    return -1;
+}
+void rx_extra_stop(void) {}
+bool rx_extra_running(void) { return false; }
+int rx_extra_read(int16_t *out, int max, uint64_t *newest_ms)
+{
+    (void) out; (void) max; (void) newest_ms;
+    return 0;
+}
+void rx_extra_discard(void) {}
+uint64_t rx_extra_last_packet_ms(void) { return 0; }

@@ -142,6 +142,18 @@ from its peer for that long.  Two benches measure it; neither is run by
 `test_car_idle_lossy_link_stays_connected` and
 `test_carousel_idle_keeps_hearing_the_peer` are the tests for the same thing.
 
+## An extra receiver's delay misestimated (`CAR_DIV`)
+
+`CAR_DIV=<delay>:<err>` (ms) makes the callee (B) hear every frame through
+a receive-diversity extra receiver (`docs/RX-DIVERSITY.md`): `delay` ms
+after the frame ended, with the age its modem reports `err` ms short of the
+truth (negative: too long), so the carousel takes the frame to have ended
+`err` ms after it did.  Patterns stay the main radio's.  With
+`test_car_explore all 2` it finds how far the estimate may be off before
+the callee keys outside the slot the caller keeps for it
+(`specs/turns/README.md`, "Receive diversity").  `CAR_DIV=300:-20 ./test_car_explore all 2`
+fails (early); `CAR_DIV=2200:1300` passes and `2200:1400` fails (late, OFDM).
+
 ## The control mode's SNR (`CAR_CTL_SNR_OFFSET`)
 
 `CAR_CTL_SNR_OFFSET=<dB>` lowers the **control mode's** SNR on the simulated

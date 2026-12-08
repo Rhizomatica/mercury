@@ -50,6 +50,7 @@ typedef struct {
     uint8_t *bytes;
     uint64_t f_start, f_end;       /* EV_ARRIVE: the frame's air interval */
     bool     injected;             /* an explorer's spurious pattern: never a collision */
+    bool     div;                  /* CAR_DIV: already delayed through the extra receiver */
 } event_t;
 
 #define MAXEV 4096
@@ -75,6 +76,19 @@ static uint64_t next_event_time(void)
     uint64_t t = UINT64_MAX;
     for (int i = 0; i < nev; i++) if (evq[i].t < t) t = evq[i].t;
     return t;
+}
+
+/* CAR_DIV (below, at delivery): the extra receiver's delay and the error of
+ * the age the modem reports for its frames. */
+static bool      div_on;
+static long long div_delay_ms, div_err_ms;
+/* The age the modem reports: 0 on the main path (the sim delivers a frame as
+ * it ends); through the extra receiver, the true age less the error. */
+static uint32_t div_age(const event_t *e, uint64_t now)
+{
+    if (!e->div) return 0;
+    long long a = (long long)(now - e->f_end) - div_err_ms;
+    return a > 0 ? (uint32_t)a : 0;
 }
 
 /* ---- stations ------------------------------------------------------------- */
@@ -736,6 +750,7 @@ static void heard(station_t *s)
 void carousel_sim_run(uint64_t seed, const char *chan, bool bidir, uint64_t limit_ms, car_sim_result_t *res)
 {
     trace = getenv("CAR_TRACE") != NULL;
+    div_on = getenv("CAR_DIV") && sscanf(getenv("CAR_DIV"), "%lld:%lld", &div_delay_ms, &div_err_ms) == 2;
     asym = false; step_back = NAN; ctl_step = false;
     txend_late_ms = getenv("CAR_TXEND_LATE_MS") ? (uint64_t)atoll(getenv("CAR_TXEND_LATE_MS")) : 0;
     cs_decodable = getenv("CAR_CS_DECODABLE") != NULL;
@@ -880,6 +895,20 @@ void carousel_sim_run(uint64_t seed, const char *chan, bool bidir, uint64_t limi
         event_t e;
         while (nev && next_event_time() <= now_ms && pop(&e)) {
             station_t *s = &S[e.st];
+            /* CAR_DIV=delay:err (ms): the callee (B) hears every frame through
+             * a receive-diversity extra receiver (docs/RX-DIVERSITY.md) --
+             * delay ms after it ended -- and its modem reports an age that is
+             * err ms short of the truth (the delay misestimated), so the
+             * carousel takes the frame to have ended err ms after it did.
+             * Patterns are the main radio's only.  The explorer sweeps err
+             * to find how far a delay estimate may be off. */
+            if (div_on && e.type == EV_ARRIVE && e.st == 1 && !e.div && !e.injected &&
+                e.mode != SIM_MODE_PATTERN) {
+                e.div = true;
+                e.t += div_delay_ms;
+                push(e);
+                continue;
+            }
             if (e.type == EV_TXEND) {
                 car_on_tx_done(&s->car, now_ms);
                 /* An explorer's spurious BREAK, heard 1.2 s after this keydown:
@@ -906,12 +935,12 @@ void carousel_sim_run(uint64_t seed, const char *chan, bool bidir, uint64_t limi
                 heard(s);
                 float snr = (float)(frame_snr(s, e.f_start, e.mode) + snr_bias(e.mode));
                 note_snr(e.mode, snr);
-                car_on_frame(&s->car, now_ms, e.bytes, e.len, e.mode, true, snr, 0);
+                car_on_frame(&s->car, now_ms, e.bytes, e.len, e.mode, true, snr, div_age(&e, now_ms));
             } else if (e.mode == s->rx_mode && (!cs_decodable || s->bound_at <= e.f_start)) {
                 heard(s);
                 float snr = (float)(frame_snr(s, e.f_start, e.mode) + snr_bias(e.mode));
                 note_snr(e.mode, snr);
-                car_on_frame(&s->car, now_ms, e.bytes, e.len, e.mode, false, snr, 0);
+                car_on_frame(&s->car, now_ms, e.bytes, e.len, e.mode, false, snr, div_age(&e, now_ms));
             }
             free(e.bytes);
         }
