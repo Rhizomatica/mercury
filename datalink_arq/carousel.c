@@ -2009,6 +2009,8 @@ static uint32_t slot_period(const car_t *c, uint32_t d, uint32_t r)
 }
 static uint32_t r_floor_ms(const car_t *c) { return s_round_ms(c, 0, peer_keydown_cap(c, 0)); }
 
+uint32_t car_peer_keydown_max_ms(const car_t *c) { return c ? r_cap_ms(c) : 0; }
+
 /* ---- M: where S may be ---- */
 static uint64_t mslot_lo(const car_t *c, const car_mlog_t *l, int i)
 {
