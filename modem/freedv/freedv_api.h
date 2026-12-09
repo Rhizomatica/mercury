@@ -453,22 +453,12 @@ float freedv_get_modem_bandwidth_hz(struct freedv *freedv);
  * docs/LDPC-EARLY-STOP-FINDINGS.md. */
 void freedv_set_ldpc_early_stop(struct freedv *freedv, int on);
 int freedv_get_ldpc_early_stop(struct freedv *freedv);
-/* The flat-array LDPC decoder with its SIMD kernels: the same decoded bits,
- * iteration counts and parity counts as the stock decoder, less CPU
- * (docs/LDPC-FAST-FINDINGS.md).  0 = off (default).  Set it before the
- * instance receives: on builds the decoder, off frees it.  The get returns
- * 1 only when the instance really decodes with it.  The setter returns 1
- * when this instance now has the flat decoder, and 0 otherwise (including
- * NULL or an instance without LDPC). */
-int freedv_set_ldpc_fast(struct freedv *freedv, int on);
-int freedv_get_ldpc_fast(struct freedv *freedv);
-/* The flat decoder's kernel name, or NULL when no flat decoder is attached. */
-const char *freedv_get_ldpc_fast_kernel(struct freedv *f);
-/* Whether this instance has an LDPC decoder, independently of which decoder
- * is selected. */
-int freedv_get_ldpc_present(struct freedv *f);
+/* The instance's LDPC decoder: the flat-array decoder with its SIMD kernels
+ * (docs/LDPC-FAST-FINDINGS.md), built at open.  There is no switch: with an
+ * LDPC mode the instance always decodes with this one. */
+const char *freedv_get_ldpc_kernel(struct freedv *freedv);
 /* Decodes that decoder has run for this instance since it was built. */
-long freedv_get_ldpc_fast_decodes(struct freedv *freedv);
+long freedv_get_ldpc_decodes(struct freedv *freedv);
 
 #ifdef __cplusplus
 }

@@ -1,6 +1,6 @@
 /* fp_exact.h -- whether float arithmetic rounds every operation to float.
  *
- * The decoder identity tests (test_ldpc_flat, test_ldpc_fast_switch)
+ * The decoder identity tests (test_ldpc_flat, test_ldpc_one_decoder)
  * compare two implementations of
  * the same sum-product bit for bit.  That holds where float expressions are
  * evaluated in float (FLT_EVAL_METHOD 0): x86-64, aarch64, armhf.  On i386

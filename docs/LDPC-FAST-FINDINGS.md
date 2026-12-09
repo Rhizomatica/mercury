@@ -2,30 +2,28 @@
 
 The OFDM modes' LDPC decoder (`run_ldpc_decoder()`, sum-product) is most of
 the receiver's CPU on a slow machine, and a frame that fails costs its whole
-iteration limit. This switch runs the same arithmetic in the same order over
+iteration limit. This decoder runs the same arithmetic in the same order over
 flat arrays, several nodes at a time where the CPU has a vector unit. It
-makes the receiver cheaper. It decodes nothing the stock decoder does not.
+makes the receiver cheaper. It decodes nothing the stock decoder did not.
 
-## The switch
+## One decoder
 
-`[audio] rx_ldpc_fast = true`, or `MERCURY_RX_LDPC_FAST=1`, which wins when
-set. Off by default; with it off `run_ldpc_decoder()` runs as it always has.
-Receiver only, nothing on the air changes. The flat tables are built when the
-modem instance is opened, so a decode allocates nothing and takes no lock;
-the decoder reads no environment variable and keeps no process-wide state.
-If the tables cannot be built for a code, that instance keeps the stock
-decoder.
+The flat-array decoder with its SIMD kernels is the library's only LDPC
+decoder: `run_ldpc_decoder()` always runs it. There is no configuration key
+and no environment variable. The decoder is built when the instance is
+opened (`ldpc_flat_attach()`), so a decode allocates nothing and takes no
+lock; the plain C loop is the fallback on any CPU, and the SIMD kernels are
+picked by name at runtime. If the tables cannot be built for a code, the
+open fails instead of running without a decoder.
 
-With the switch on, the modem logs one INFO line immediately after
-`Initialized persistent mode pool`, naming the kernel and how many OFDM
-instances actually received the fast decoder, for example
-`LDPC fast decoder on: avx2, 13 of 13 OFDM instances`. If some instances did
-not receive it, the line ends with `, stock decoder on N`; if none did, it
-says the decoder was requested but is not active. The 13 counts the control
-mode's instance, which is held by a wrapper backend. With the switch off,
-this line is not logged. This line, not the configuration dump at startup
-(which still shows the ini value of `rx_ldpc_fast`), is how to tell whether
-the environment variable took effect.
+The modem logs one INFO line immediately after `Initialized persistent mode
+pool`, naming the kernel and how many instances got it, for example
+`LDPC decoder: avx2 (13 instances)`. The 13 counts the control mode's
+instance, which is held by a wrapper backend.
+
+The stock decoder is gone from the library; it lives in
+`tests/modem/ldpc_stock_ref.c` only, as the reference `test_ldpc_flat`
+compares every kernel against.
 
 ## What it is
 
@@ -131,20 +129,19 @@ audio-s at both SNRs. For QAM16C2, stock/fast is 2.6x at 10 dB and 2.9x at
 0 dB; for DATAC17 it is 1.5x and 4.6x.
 
 With the 18-mode pool open, `mercury` idle on the null audio backend used
-60.3 % (stock) and 59.3 % (fast) of one core, unchanged by the switch; RSS was
+60.3 % (stock) and 59.3 % (fast) of one core, unchanged by the decoder; RSS was
 24320 kB -> 34328 kB (+10008 kB). The listening control (DATAC16, noise, 3
 alternating runs, minimum CPU per threshold) was about 19.9 % with either
 decoder at the stock threshold 0.40 (19.8 / 19.9 %); false syncs were
 identical (0 / 0 at 0.40, 0 / 0 at 0.35, 5 / 5 at 0.30 and 45 / 45 at 0.25).
 
-The run took 1420 s; reproduce it with `sh utils/ldpc_fast_measure.sh`.
+The run took 1420 s. It used an A/B script, `utils/ldpc_fast_measure.sh`, which went with the switch; the one decoder's cost is measured by `utils/ldpc_speed`, `utils/idle_cpu_probe` and `utils/modem_cpu_probe`.
 
 ## Memory
 
-With the switch on, each instance holds its decoder's tables for the life of
-the instance. Heap in use per instance, `mallinfo2()` taken around
-`freedv_set_ldpc_fast()` on a freshly opened instance (allocator overhead
-included), AVX2 kernel, x86-64, bytes:
+Each instance holds its decoder's tables for the life of the instance. Heap
+in use per instance, `mallinfo2()` taken around the decoder's build at open
+(allocator overhead included), AVX2 kernel, x86-64, bytes:
 
 | mode (code) | first version | now |
 |---|---|---|
@@ -161,7 +158,7 @@ The heap total above is not the resident memory used by a station. On x86-64
 with the AVX2 kernel, the heap figures from `ldpc_flat_bytes()` and the
 `mallinfo2()` measurement above compare with whole-process RSS as follows.
 RSS is for the whole `mercury` process on the null audio backend with the
-18-mode pool open, measured with `utils/ldpc_fast_measure.sh`:
+18-mode pool open:
 
 | measurement | result |
 |---|---|
@@ -226,7 +223,7 @@ changes the open path of `modem.c`, `modem_freedv.c`, `freedv_api.c` and
 ## Tests
 
 `tests/modem/test_ldpc_flat.c`, every kernel the CPU has against the stock
-decoder, `memcmp` on the decoded bits and on the input, equality of the
+reference in `tests/modem/ldpc_stock_ref.c`, `memcmp` on the decoded bits and on the input, equality of the
 iteration count and of `parityCheckCount`:
 
 - every code the OFDM modes use: noise, a codeword at the cliff and a clean
@@ -240,24 +237,23 @@ iteration count and of `parityCheckCount`:
   -100000 to 800000 in units of 2^-16, the float either side of each, and
   random bit patterns. 0 differ;
 - the kernel that is taken without a name is the first available of the
-  order above, a kernel asked for by name that the CPU lacks gives NULL, and
-  `ldpc_flat_attach()` on and off.
+  order above, and a kernel asked for by name that the CPU lacks gives NULL;
+- `ldpc_flat_attach()` builds an instance's decoder once and
+  `ldpc_flat_detach()` frees it; `run_ldpc_decoder()` without one decodes
+  nothing (a bug at open).
 
-`tests/modem/test_ldpc_fast_switch.c`: DATAC1 and DATAC16 bursts near their
-cliffs through `freedv_rawdatarx`, switch off and on: the same frames, bytes
-and statuses (DATAC1: 9 frames, 6 delivered, both ways; DATAC16: 16 and 15),
-off by default, and `MERCURY_RX_LDPC_FAST` read at open. Identical results
-cannot show which decoder ran, so each instance counts its fast decodes and
-both tests check the count.
+`tests/modem/test_ldpc_one_decoder.c`: every LDPC instance is opened with the
+decoder and reports a kernel this build has; a decode goes through it (the
+instance counts them); and DATAC1 and DATAC16 bursts near their cliffs through
+`freedv_rawdatarx` decode frame for frame.
 
-Each test was seen to fail on a broken build: `run_ldpc_decoder()` ignoring
-the fast decoder, one value of the phi table changed in its last bit, and
-one multiply by 1.000001 in the plain C loop.
+Each test was seen to fail on a broken build: an instance opened without its
+decoder, one value of the phi table changed in its last bit, and one multiply
+by 1.000001 in the plain C loop.
 
 Both pass on x86-64 (all four paths: plain C, SSE2, AVX2, AVX-512) and
 under ASan/UBSan and TSan (`test_ldpc_flat` took 63 s, about 200 s and
-about 110 s before the repetitions were cut, below). The integration suite passes with `MERCURY_RX_LDPC_FAST=1` in its
-environment as it does without.
+about 110 s before the repetitions were cut, below). The integration suite passes.
 
 With the second stop in (2026-12-04) these were run again: `make -C tests
 test` (66 suites, 966 tests, 0 failures), both tests on x86-64 with the four
@@ -312,12 +308,9 @@ kernel, that an instance holds one decoder's tables (Memory above).
   the SSE2 kernel, which every x86-64 Mac runs.
 - A CPU with no vector unit gets the plain C loop: 1.2-1.7x over stock on
   x86-64, 1.5-2.8x on the Cortex-A53.
-- The switch reaches the FreeDV OFDM modes only. The MFSK modes' decoder, the
-  FSK_LDPC mode (modem_freedv.c opens it before the setting is applied) and
-  the PSK modem (modem/psk/mpsk.c: psk3, psk6 and psk8 call
-  run_ldpc_decoder() on H_IRA_2172_1080, H_IRA_4164_2072 and H_IRA_5520_2752
-  and never attach a flat decoder) still run the stock decoder. Wiring the
-  PSK rungs and FSK_LDPC to the switch is a separate change.
+- Every LDPC instance now gets the flat decoder: the OFDM modes, FSK_LDPC,
+  the PSK rungs (modem/psk/mpsk.c) and the standalone FreeDV tools. The
+  MFSK modes use their own LDPC code and are unaffected.
 - The whole-modem Pi figures are from one run on a 3B+ held at 1.2 GHz, not
   its 1.4 GHz maximum, with the soft temperature limit active at both samples.
   The sticky since-boot flags for under-voltage, throttling and the soft

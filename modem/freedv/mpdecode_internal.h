@@ -1,7 +1,7 @@
 /*
   FILE...: mpdecode_internal.h
 
-  What mpdecode_core.c keeps to itself and the flat decoder (ldpc_flat.c,
+  What mpdecode_core.c keeps and the flat decoder (ldpc_flat.c,
   ldpc_simd_layout.c, the kernels) must agree with it on, in one place:
   the node structures init_c_v_nodes() fills, and the constants of the
   early-stop rule.  Not part of the decoder's interface (mpdecode_core.h).
@@ -56,8 +56,8 @@ void init_c_v_nodes(struct c_node *c_nodes, int shift, int NumberParityBits,
                     float *input);
 
 /* The early-stop rule's constants (the reasoning and the measurements are
- * with SumProductStall() in mpdecode_core.c).  The flat decoder and its
- * kernels stop on the same ones; test_ldpc_flat compares them with it on. */
+ * in tests/modem/ldpc_stock_ref.c).  The flat decoder and its kernels stop
+ * on the same ones; test_ldpc_flat compares them with it on. */
 #define STALL_MIN_ITERS 15
 #define STALL_ITERS 10
 #define STALL_FRAC 0.70f

@@ -4,8 +4,8 @@
  *
  * For every code the OFDM modes use: decodes of pure noise (never converges),
  * of a random codeword over BPSK AWGN near the cliff (Eb/N0 1.5 dB) and clean
- * (5 dB), each with early_stop off and on, through run_ldpc_decoder()
- * and ldpc_flat_decode() on copies of the same input.  out_char, the
+ * (5 dB), each with early_stop off and on, through the stock reference
+ * (ldpc_stock_ref.c) and ldpc_flat_decode() on copies of the same input.  out_char, the
  * iteration count and *parityCheckCount must match with memcmp; the
  * posterior, which the stock decoder does not give, must be the same from
  * every kernel as from the scalar loop.  One ldpc_flat is reused for all
@@ -34,6 +34,7 @@
 #include "fp_exact.h"
 #include "ldpc_codes.h"
 #include "ldpc_flat.h"
+#include "ldpc_stock_ref.h"
 #include "mpdecode_core.h"
 #include "phi0.h"
 
@@ -77,7 +78,7 @@ static void compare(struct LDPC *ldpc, float *llr, int use_post, const char *wha
     memset(p1, 0xA5, sizeof(float) * (size_t)n);
     int pc1 = -12345;
     ldpc->early_stop = es;
-    int it1 = run_ldpc_decoder(ldpc, o1, in1, &pc1);
+    int it1 = stock_run_ldpc_decoder(ldpc, o1, in1, &pc1);
     if (use_post) {   /* the reference posterior: the scalar loop's (kernel 0) */
         int pcs = 0;
         memcpy(in2, llr, sizeof(float) * (size_t)n);
@@ -234,8 +235,8 @@ static void test_identical_at_each_codes_cliff(void)
         const char *code = ldpc_codes[c].name;
         int n = ldpc.CodeLength, m = ldpc.NumberParityBits, k = n - m;
         struct ldpc_flat *probe = ldpc_flat_new_variant(&ldpc, "scalar");
-        if (!probe) {   /* the flat decoder declines this graph: the stock decoder serves it */
-            printf("# %-18s not built by the flat decoder (stock decoder used)\n", code);
+        if (!probe) {   /* the library now fails the open on this: nothing to compare */
+            printf("# %-18s not built by the flat decoder\n", code);
             declined++;
             continue;
         }
@@ -250,7 +251,7 @@ static void test_identical_at_each_codes_cliff(void)
         noisy_codeword(&ldpc, 60.0, llr, ib, pb, 0);
         ldpc.early_stop = 0;
         memcpy(in, llr, sizeof(float) * (size_t)n);
-        run_ldpc_decoder(&ldpc, out, in, &pc);
+        stock_run_ldpc_decoder(&ldpc, out, in, &pc);
         int zero = pc != m;
 
         struct ldpc_flat *quick = g_fl[g_nv - 1];
@@ -315,7 +316,7 @@ static void test_instance_holds_one_decoder(void)
         struct LDPC ldpc;
         ldpc_codes_setup(&ldpc, ldpc_codes[c].name);
         struct ldpc_flat *sc = ldpc_flat_new_variant(&ldpc, "scalar");
-        if (!sc) continue;   /* declined: the stock decoder serves it */
+        if (!sc) continue;   /* declined: nothing the library can open */
         size_t base = ldpc_flat_bytes(sc);
         ldpc_flat_free(sc);
         TEST_ASSERT_TRUE(base > 0);
@@ -420,39 +421,34 @@ static void test_variant_selection(void)
     for (int i = 0; i < nn; i++) printf(" %s", names[i]);
     printf("; auto takes %s\n", chosen);
 
-    /* the switch of an instance: attach builds it, detach frees it, and a
-     * decode goes through whichever is there with the same results */
+    /* the instance's decoder: attach builds it once, detach frees it, and a
+     * decode goes through it (the library has no other path) */
     TEST_ASSERT_NULL(ldpc.flat);
     int n = ldpc.CodeLength;
     float *llr = malloc(sizeof(float) * (size_t)n), *in = malloc(sizeof(float) * (size_t)n);
-    uint8_t *o0 = malloc((size_t)n), *o1 = malloc((size_t)n);
+    uint8_t *o0 = malloc((size_t)n);
     unsigned int r = 12345u;
     for (int i = 0; i < n; i++) {
         r = r * 1103515245u + 12345u;
         llr[i] = ((float)((r >> 8) & 0xffff) / 65536.0f - 0.5f) * 8.0f;
     }
-    int pc0 = 0, pc1 = 0;
     memcpy(in, llr, sizeof(float) * (size_t)n);
-    int it0 = run_ldpc_decoder(&ldpc, o0, in, &pc0);
-    TEST_ASSERT_EQUAL_INT(1, ldpc_flat_attach(&ldpc, 1));
+    int pc0 = 0;
+    TEST_ASSERT_EQUAL_INT(0, run_ldpc_decoder(&ldpc, o0, in, &pc0)); /* no decoder: a bug at open */
+    TEST_ASSERT_EQUAL_INT(1, ldpc_flat_attach(&ldpc));
     TEST_ASSERT_NOT_NULL(ldpc.flat);
     struct ldpc_flat *first = ldpc.flat;
-    TEST_ASSERT_EQUAL_INT(1, ldpc_flat_attach(&ldpc, 1));   /* again: the same one */
+    TEST_ASSERT_EQUAL_INT(1, ldpc_flat_attach(&ldpc));   /* again: the same one */
     TEST_ASSERT_TRUE(first == ldpc.flat);
-    memcpy(in, llr, sizeof(float) * (size_t)n);
     TEST_ASSERT_EQUAL_INT(0, (int)ldpc_flat_decodes(ldpc.flat));
-    int it1 = run_ldpc_decoder(&ldpc, o1, in, &pc1);
-    TEST_ASSERT_EQUAL_INT(1, (int)ldpc_flat_decodes(ldpc.flat)); /* run_ldpc_decoder() took it */
-    if (FP_EXACT) {
-        TEST_ASSERT_EQUAL_INT(it0, it1);
-        TEST_ASSERT_EQUAL_INT(pc0, pc1);
-        TEST_ASSERT_EQUAL_MEMORY(o0, o1, (size_t)n);
-    }
-    TEST_ASSERT_EQUAL_INT(0, ldpc_flat_attach(&ldpc, 0));
+    int it1 = run_ldpc_decoder(&ldpc, o0, in, &pc0);
+    TEST_ASSERT_EQUAL_INT(1, (int)ldpc_flat_decodes(ldpc.flat));
+    TEST_ASSERT_TRUE(it1 >= 1);
+    ldpc_flat_detach(&ldpc);
     TEST_ASSERT_NULL(ldpc.flat);
-    TEST_ASSERT_EQUAL_INT(0, ldpc_flat_attach(&ldpc, 0));   /* off twice: nothing */
-    TEST_ASSERT_EQUAL_INT(0, ldpc_flat_attach(NULL, 1));
-    free(llr); free(in); free(o0); free(o1);
+    ldpc_flat_detach(&ldpc);                             /* twice: nothing */
+    TEST_ASSERT_EQUAL_INT(0, ldpc_flat_attach(NULL));
+    free(llr); free(in); free(o0);
 }
 
 int main(void)
