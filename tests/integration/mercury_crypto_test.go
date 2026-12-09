@@ -474,13 +474,16 @@ func TestMercuryARQEncrypted(t *testing.T) {
 		}{{"A", l.connA, l.rwA}, {"B", l.connB, l.rwB}} {
 			_ = end.conn.SetReadDeadline(time.Now().Add(2 * time.Second))
 			for {
-				line, err := end.rw.Reader.ReadString('\n')
+				// Mercury ends a control line with \r alone (CONNECTED,
+				// ENCRYPTED LINK and UNENCRYPTED LINK alike), so split on \r;
+				// and look at the line before the error, because at the
+				// deadline ReadString returns what it read with the timeout.
+				line, err := end.rw.Reader.ReadString('\r')
+				if strings.Contains(line, "ENCRYPTED") {
+					l.failWithLogs("mode=off: %s saw %q after CONNECTED", end.name, strings.TrimSpace(line))
+				}
 				if err != nil {
 					break
-				}
-				line = strings.TrimRight(line, "\r\n")
-				if strings.Contains(line, "ENCRYPTED") {
-					l.failWithLogs("mode=off: %s saw %q after CONNECTED", end.name, line)
 				}
 			}
 			_ = end.conn.SetReadDeadline(time.Time{})
