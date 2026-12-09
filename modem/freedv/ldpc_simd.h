@@ -61,7 +61,7 @@ struct ldpc_simd_group {
   int ibase; /* variables: first index in gidx */
 };
 
-/* The stock decoder's second way to stop (mpdecode_core.c,
+/* The stock decoder's second way to stop (tests/modem/ldpc_stock_ref.c,
  * decisions_are_codeword): the hard decisions of this iteration satisfy
  * every parity check, whatever the count of satisfied checks (which is taken
  * from the messages into the checks and trails the decisions) says.  eq[e]
