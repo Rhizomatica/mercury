@@ -155,11 +155,13 @@ rxcost_bench: rxcost_bench.c
 # Idle-listen CPU per acquisition threshold (PR #455 merge condition): noise
 # in, CPU seconds / false syncs / decode attempts out, per audio second so a
 # Pi 4 and a desktop make directly comparable tables.
-idle_cpu_probe: idle_cpu_probe.c bench_common.c ../modem/freedv/libfreedvdata.a
-	$(CC) $(CFLAGS) -o $@ $(filter %.c %.a %.o,$^) ../modem/freedv/libfreedvdata.a $(LDFLAGS) -lm
+# This directory's -Wextra warns about modem_freedv.c intentionally leaving an
+# advanced-open struct field unset; suppress it only for these two rules.
+idle_cpu_probe: idle_cpu_probe.c bench_common.c ../modem/modem_freedv.c ../modem/freedv/libfreedvdata.a
+	$(CC) $(CFLAGS) -Wno-missing-field-initializers -I../modem -I../modem/freedv -o $@ $(filter %.c %.a %.o,$^) ../modem/freedv/libfreedvdata.a $(LDFLAGS) -lm
 
-modem_cpu_probe: modem_cpu_probe.c bench_common.c ../modem/freedv/libfreedvdata.a
-	$(CC) $(CFLAGS) -o $@ $(filter %.c %.a %.o,$^) ../modem/freedv/libfreedvdata.a $(LDFLAGS) -lm
+modem_cpu_probe: modem_cpu_probe.c bench_common.c ../modem/modem_freedv.c ../modem/freedv/libfreedvdata.a
+	$(CC) $(CFLAGS) -Wno-missing-field-initializers -I../modem -I../modem/freedv -o $@ $(filter %.c %.a %.o,$^) ../modem/freedv/libfreedvdata.a $(LDFLAGS) -lm
 
 # CPU per decode of each OFDM LDPC code, failing and converging: the stock
 # decoder against the fast one and each of its kernels (docs/LDPC-FAST-FINDINGS.md)
