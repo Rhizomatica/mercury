@@ -47,14 +47,16 @@
 #define GW_BEACON_HOST_HOLD_S        (2 * GW_BEACON_INTERVAL_MAX_S)
 
 /* Service codes, bits 2-7 of byte 13 (discussion #553, #760).  One a
- * beacon; 7-63 are free for the registry (docs/GATEWAY-BEACON.md). */
-#define GW_BEACON_SVC_NONE    0u   /* not said                  */
-#define GW_BEACON_SVC_RMS     1u   /* Winlink RMS gateway       */
-#define GW_BEACON_SVC_P2P     2u   /* Winlink peer to peer      */
-#define GW_BEACON_SVC_BBS     3u   /* BBS (BPQ32, LinBPQ, ...)  */
-#define GW_BEACON_SVC_HERMES  4u   /* HERMES / UUCP             */
-#define GW_BEACON_SVC_CHAT    5u   /* keyboard chat             */
-#define GW_BEACON_SVC_OTHER   6u   /* something else            */
+ * beacon; 9-63 are free for the registry (docs/GATEWAY-BEACON.md). */
+#define GW_BEACON_SVC_NONE    0u   /* not said                       */
+#define GW_BEACON_SVC_HERMES  1u   /* HERMES station, not UUCP/NNCP  */
+#define GW_BEACON_SVC_UUCP    2u   /* plain UUCP                     */
+#define GW_BEACON_SVC_NNCP    3u   /* NNCP                           */
+#define GW_BEACON_SVC_CHAT    4u   /* keyboard chat                  */
+#define GW_BEACON_SVC_RMS     5u   /* Winlink RMS gateway            */
+#define GW_BEACON_SVC_P2P     6u   /* Winlink peer to peer           */
+#define GW_BEACON_SVC_BBS     7u   /* BBS (BPQ32, LinBPQ, ...)       */
+#define GW_BEACON_SVC_OTHER   8u   /* something else                 */
 #define GW_BEACON_SVC_MAX     63u
 /* A set of codes, as [beacon] services lists them: bit c for code c. */
 #define GW_BEACON_SVC_BIT(c)  (1ull << (c))
@@ -82,7 +84,7 @@ int gw_beacon_parse(const uint8_t *buf, size_t len, gw_beacon_t *out);
 void gw_beacon_format(const gw_beacon_t *b, char *out, size_t out_size);
 
 /* Parse a comma- or space-separated list of service names (rms, p2p, bbs,
- * hermes, chat, other; case ignored) into a set of codes
+ * hermes, uucp, nncp, chat, rms, p2p, bbs, other; case ignored) into a set of codes
  * (GW_BEACON_SVC_BIT).  "" is the empty set.  Returns 0, or -1 at the first
  * unknown name (*set is then left unset). */
 int gw_beacon_services_parse(const char *list, uint64_t *set);
@@ -111,8 +113,12 @@ void gw_beacon_get_config(int *interval_s, char grid[5], uint32_t *frequency_hz,
 
 /* The service the next beacon names: the configured ones in turn, in code
  * order, starting over after the last; GW_BEACON_SVC_NONE when none is set.
- * Each call moves on to the next, so call it once a beacon. */
+ * It stays the same until gw_beacon_service_sent(). */
 uint8_t gw_beacon_next_service(void);
+
+/* A beacon naming `code` was queued: the next names the service after it.
+ * One that never got queued keeps its turn. */
+void gw_beacon_service_sent(uint8_t code);
 
 /* Called by the TX thread on each pass.  `idle` is true when Mercury listens
  * for calls with no session, carousel or station message under way.  Returns

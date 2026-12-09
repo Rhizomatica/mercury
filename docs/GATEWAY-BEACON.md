@@ -54,24 +54,34 @@ read as 14400.
 
 `services` lists what the station offers, separated by commas or spaces, in any
 case. Each beacon names one service, by its code. With several set, the beacons
-take turns: `services = rms,p2p` sends RMS, then P2P, then RMS again, one per
-interval. Stations usually offer one service per SSID, and the beacon carries
+take turns, in code order: `services = rms,p2p` sends RMS, then P2P, then RMS
+again, one per interval. Stations usually offer one service per SSID, and the beacon carries
 one callsign, so one code per beacon leaves room for 63 services rather than 6
 (#760, VA3NB).
 
 | Name | Code | Service |
 |---|---|---|
-| `rms` | 1 | Winlink RMS gateway |
-| `p2p` | 2 | Winlink peer to peer |
-| `bbs` | 3 | BBS (BPQ32, LinBPQ, ...) |
-| `hermes` | 4 | HERMES / UUCP |
-| `chat` | 5 | keyboard chat |
-| `other` | 6 | something else |
+| | 0 | not said: `services` empty, or a beacon from the first release |
+| `hermes` | 1 | HERMES station, serving other than UUCP or NNCP |
+| `uucp` | 2 | plain UUCP |
+| `nncp` | 3 | NNCP |
+| `chat` | 4 | keyboard chat |
+| `rms` | 5 | Winlink RMS gateway |
+| `p2p` | 6 | Winlink peer to peer |
+| `bbs` | 7 | BBS (BPQ32, LinBPQ, ...) |
+| `other` | 8 | something else |
 
-Codes 7-63 are free. A new one is added here and in hermes-radio-daemon's
-`docs/BEACON-FORMAT.md`, so that every decoder reads the same numbers. A
-listener running an older release shows a code it has no name for as its
-number (`SVC=7`).
+Codes 9-63 are free for services. A new one is added here and in
+hermes-radio-daemon's `docs/BEACON-FORMAT.md` together, so that every decoder
+reads the same numbers. A listener running an older release shows a code it
+has no name for as its number (`SVC=9`). Development builds of mercuryv2 from
+#760 until this table (never released) read the six bits as one flag per
+service, so they name the wrong services.
+
+A beacon that could not be queued keeps its service's turn. One dropped at
+keying on a busy channel (below) loses it: that service waits for its next
+turn. A listener that lists stations should collect each callsign's services
+across its beacons, since each beacon names one.
 
 A name Mercury doesn't know makes it send no service at all, and the log says
 so. The service takes no extra airtime: it uses spare bits of the frame.
@@ -137,8 +147,9 @@ HERMES position beacon (hermes-radio-daemon `docs/BEACON-FORMAT.md`). It is
    7       4   dial frequency, Hz; 0 = unknown
   11       2   grid: ((F1*18 + F2)*10 + D1)*10 + D2, plus 1; 0 = none
   13       1   bits 0-1: bandwidth (1 = 500, 2 = 2300, 3 = 2750 Hz, 0 = unknown);
-               bits 2-7: one service code (1 = RMS, 2 = P2P, 3 = BBS,
-               4 = HERMES, 5 = chat, 6 = other, 7-63 free); 0 = not said
+               bits 2-7: one service code (1 = HERMES, 2 = UUCP, 3 = NNCP,
+               4 = chat, 5 = RMS, 6 = P2P, 7 = BBS, 8 = other, 9-63 free);
+               0 = not said
 ```
 
 `F1` and `F2` are the field letters (`A` = 0 to `R` = 17), and `D1` and `D2` the

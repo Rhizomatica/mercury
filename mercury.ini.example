@@ -458,8 +458,9 @@ interval_s = 900
 ; radio (CAT through Hamlib, or -x hl2); without CAT, set it here.
 frequency_hz = 0
 
-; Services offered, any of: rms, p2p, bbs, hermes, chat, other (separated by
-; commas or spaces).  Each beacon names one; with several, they take turns.
+; Services offered, any of: hermes, uucp, nncp, chat, rms, p2p, bbs, other
+; (separated by commas or spaces).  Each beacon names one; with several, they
+; take turns.
 ; Empty (the default): the beacon doesn't say.
 ;services = rms,p2p
 

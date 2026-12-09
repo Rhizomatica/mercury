@@ -1318,7 +1318,10 @@ static void gw_beacon_tick(const arq_runtime_snapshot_t *snap, bool arq_tx_queue
     gw_beacon_format(&b, desc, sizeof(desc));
     int rc = modem_beacon_send(frame, sizeof(frame), FREEDV_MODE_DATAC16);
     if (rc == 0)
+    {
+        gw_beacon_service_sent(b.service);  /* not queued: it keeps its turn */
         HLOGI("modem", "Gateway beacon queued: %s", desc);
+    }
     else
         HLOGW("modem", "Gateway beacon not queued (%d): %s", rc, desc);
 }

@@ -126,11 +126,13 @@ static int bw_hz(uint8_t token)
 /* ---- services ---- */
 
 static const struct { const char *name; uint8_t code; } svc_names[] = {
+    { "HERMES", GW_BEACON_SVC_HERMES },
+    { "UUCP",   GW_BEACON_SVC_UUCP   },
+    { "NNCP",   GW_BEACON_SVC_NNCP   },
+    { "CHAT",   GW_BEACON_SVC_CHAT   },
     { "RMS",    GW_BEACON_SVC_RMS    },
     { "P2P",    GW_BEACON_SVC_P2P    },
     { "BBS",    GW_BEACON_SVC_BBS    },
-    { "HERMES", GW_BEACON_SVC_HERMES },
-    { "CHAT",   GW_BEACON_SVC_CHAT   },
     { "OTHER",  GW_BEACON_SVC_OTHER  },
 };
 #define SVC_N ((int)(sizeof(svc_names) / sizeof(svc_names[0])))
@@ -330,9 +332,15 @@ uint8_t gw_beacon_next_service(void)
         unsigned c = (g_last_service + i - 1) % GW_BEACON_SVC_MAX + 1;   /* after the last, wrapping */
         if (g_services & GW_BEACON_SVC_BIT(c)) { code = (uint8_t)c; break; }
     }
-    g_last_service = code;
     pthread_mutex_unlock(&g_lock);
     return code;
+}
+
+void gw_beacon_service_sent(uint8_t code)
+{
+    pthread_mutex_lock(&g_lock);
+    g_last_service = code;
+    pthread_mutex_unlock(&g_lock);
 }
 
 bool gw_beacon_due(uint64_t now_ms, bool idle)
