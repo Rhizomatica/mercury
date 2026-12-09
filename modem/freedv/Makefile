@@ -14,7 +14,7 @@ OBJS_COMMON = freedv_api.o ofdm.o freedv_fsk.o cohpsk.o fsk.o kiss_fft.o freedv_
               H_128_256_5.o H_2064_516_sparse.o H_4096_8192_3d.o H_16200_9720.o H_IRA_3072_2304.o H_IRA_3072_2048.o H_IRA_3072_1536.o H_IRA_2048_1024.o H_IRA_2172_1080.o H_IRA_648_128.o H_IRA_4164_2072.o H_IRA_5520_2752.o H_16200_6480.o H_16200_7200.o H_16200_10800.o H_16200_11880.o H_16200_12600.o H_1024_2048_4f.o \
               H_212_158.o phi0.o gp_interleaver.o modem_stats.o \
               ldpc_flat.o ldpc_phi0_lut.o ldpc_simd_layout.o ldpc_simd_sse2.o ldpc_simd_avx2.o \
-              ldpc_simd_avx512.o ldpc_simd_neon.o
+              ldpc_simd_avx512.o ldpc_simd_neon.o ldpc_simd_volk.o
 
 all: freedv_data_tx freedv_data_rx freedv_data_raw_tx freedv_data_raw_rx
 
@@ -254,7 +254,23 @@ phi0.o: phi0.c phi0.h
 # files compile to an empty kernel set
 # and ldpc_flat.c picks at run time among what exists.  NEON is built for
 # aarch64 only; 32-bit ARM runs the plain C loop (ldpc_simd_neon.c says why).
-LDPC_SIMD_DEPS = ldpc_simd.h ldpc_simd_kernel.h mpdecode_internal.h phi0.h
+LDPC_SIMD_DEPS = ldpc_simd.h ldpc_simd_kernel.h ldpc_simd_decode.h mpdecode_internal.h phi0.h
+
+# The optional backend changes the types and function table shared by these
+# objects. Rebuild them when switching VOLK installations or disabling VOLK.
+LDPC_VOLK_STAMP = .ldpc-volk-config
+.PHONY: force-ldpc-volk-config
+$(LDPC_VOLK_STAMP): force-ldpc-volk-config
+	@printf '%s\n' '$(LDPC_VOLK_PREFIX)' '$(LDPC_VOLK_MACHINE)' | cmp -s - $@ || \
+	    printf '%s\n' '$(LDPC_VOLK_PREFIX)' '$(LDPC_VOLK_MACHINE)' > $@
+
+ifneq ($(strip $(LDPC_VOLK_PREFIX)),)
+VOLK_LDPC_HEADERS = $(wildcard $(LDPC_VOLK_PREFIX)/include/volk/volk_ldpc*.h) \
+                   $(LDPC_VOLK_PREFIX)/include/volk/volk_dispatch.h
+endif
+ldpc_flat.o ldpc_phi0_lut.o ldpc_simd_layout.o ldpc_simd_sse2.o ldpc_simd_avx2.o \
+ldpc_simd_avx512.o ldpc_simd_neon.o ldpc_simd_volk.o: $(LDPC_VOLK_STAMP) $(VOLK_LDPC_HEADERS)
+
 LDPC_SIMD_X86 := $(and $(filter x86_64% i386% i486% i586% i686%,$(TARGET_MACHINE)),$(if $(findstring apple,$(TARGET_MACHINE)),,1))
 ifneq ($(LDPC_SIMD_X86),)
 LDPC_SSE2_FLAGS = -msse2
@@ -277,6 +293,9 @@ ldpc_simd_avx512.o: ldpc_simd_avx512.c $(LDPC_SIMD_DEPS)
 ldpc_simd_neon.o: ldpc_simd_neon.c $(LDPC_SIMD_DEPS)
 	$(CC) $(CFLAGS) -ffp-contract=off -c ldpc_simd_neon.c
 
+ldpc_simd_volk.o: ldpc_simd_volk.c ldpc_simd.h ldpc_simd_decode.h mpdecode_internal.h phi0.h
+	$(CC) $(CFLAGS) $(LDPC_VOLK_CFLAGS) -ffp-contract=off -c ldpc_simd_volk.c
+
 gp_interleaver.o: gp_interleaver.c gp_interleaver.h
 	$(CC) $(CFLAGS) -c gp_interleaver.c
 
@@ -288,7 +307,7 @@ octave.o: octave.c octave.h
 
 clean:
 	rm -f freedv_data_tx freedv_data_rx freedv_data_raw_tx freedv_data_raw_rx
-	rm -f *.o *.a *.d
+	rm -f *.o *.a *.d $(LDPC_VOLK_STAMP)
 
 .PHONY: all clean
 

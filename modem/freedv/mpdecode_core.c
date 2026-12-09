@@ -106,7 +106,7 @@ static float max_star0(float delta1, float delta2) {
     return (delta1 - AJIAN * (diff + TJIAN));
 }
 
-void init_c_v_nodes(struct c_node *c_nodes, int shift, int NumberParityBits,
+int init_c_v_nodes(struct c_node *c_nodes, int shift, int NumberParityBits,
                     int max_row_weight, uint16_t *H_rows, int H1,
                     int CodeLength, struct v_node *v_nodes, int NumberRowsHcols,
                     uint16_t *H_cols, int max_col_weight, int dec_type,
@@ -158,7 +158,7 @@ void init_c_v_nodes(struct c_node *c_nodes, int shift, int NumberParityBits,
       for (i = 0; i < NumberParityBits; i++) {
         // Allocate sub nodes
         c_nodes[i].subs = CALLOC(c_nodes[i].degree, sizeof(struct c_sub_node));
-        assert(c_nodes[i].subs);
+        if (!c_nodes[i].subs) return 0;
 
         // Populate sub nodes
         for (j = 0; j < c_nodes[i].degree - 2; j++) {
@@ -183,7 +183,7 @@ void init_c_v_nodes(struct c_node *c_nodes, int shift, int NumberParityBits,
           // Allocate sub nodes
           c_nodes[cnt].subs =
               CALLOC(c_nodes[cnt].degree, sizeof(struct c_sub_node));
-          assert(c_nodes[cnt].subs);
+          if (!c_nodes[cnt].subs) return 0;
 
           // Populate sub nodes
           for (j = 0; j < c_nodes[cnt].degree - 2; j++) {
@@ -214,7 +214,7 @@ void init_c_v_nodes(struct c_node *c_nodes, int shift, int NumberParityBits,
     for (i = 0; i < NumberParityBits; i++) {
       // Allocate sub nodes
       c_nodes[i].subs = CALLOC(c_nodes[i].degree, sizeof(struct c_sub_node));
-      assert(c_nodes[i].subs);
+      if (!c_nodes[i].subs) return 0;
 
       // Populate sub nodes
       for (j = 0; j < c_nodes[i].degree; j++) {
@@ -263,7 +263,7 @@ void init_c_v_nodes(struct c_node *c_nodes, int shift, int NumberParityBits,
   for (i = 0; i < CodeLength; i++) {
     // Allocate sub nodes
     v_nodes[i].subs = CALLOC(v_nodes[i].degree, sizeof(struct v_sub_node));
-    assert(v_nodes[i].subs);
+    if (!v_nodes[i].subs) return 0;
 
     // Populate sub nodes
 
@@ -314,6 +314,7 @@ void init_c_v_nodes(struct c_node *c_nodes, int shift, int NumberParityBits,
         }
     }
   }
+  return 1;
 }
 
 ///////////////////////////////////////

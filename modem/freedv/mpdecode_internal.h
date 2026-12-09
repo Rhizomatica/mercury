@@ -48,8 +48,9 @@ struct v_node {
 };
 
 /* Builds the graph (and the stock decoder's per-node arrays) of a code;
- * ldpc_flat.c calls it to get exactly the stock graph. */
-void init_c_v_nodes(struct c_node *c_nodes, int shift, int NumberParityBits,
+ * returns 0 on allocation failure. The caller frees any subnodes already
+ * allocated on failure. */
+int init_c_v_nodes(struct c_node *c_nodes, int shift, int NumberParityBits,
                     int max_row_weight, uint16_t *H_rows, int H1,
                     int CodeLength, struct v_node *v_nodes, int NumberRowsHcols,
                     uint16_t *H_cols, int max_col_weight, int dec_type,

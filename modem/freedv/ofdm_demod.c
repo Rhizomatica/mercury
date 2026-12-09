@@ -755,6 +755,7 @@ int main(int argc, char *argv[]) {
             ofdm->post, ofdm->uw_fails);
   }
 
+  if (ldpc_en) ldpc_flat_detach(&ldpc);
   ofdm_destroy(ofdm);
 
   return ret;

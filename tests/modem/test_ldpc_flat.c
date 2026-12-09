@@ -228,19 +228,11 @@ static void test_identical_at_each_codes_cliff(void)
      * (n <= 8000 (> 8000)).  Every code, kernel and early-stop setting is
      * still compared, and each code still shows failed and converged decodes
      * at its cliff.  What went is repetitions of the same comparison. */
-    int declined = 0;
     for (int c = 0; c < ldpc_codes_num(); c++) {
         struct LDPC ldpc;
         ldpc_codes_setup(&ldpc, ldpc_codes[c].name);
         const char *code = ldpc_codes[c].name;
         int n = ldpc.CodeLength, m = ldpc.NumberParityBits, k = n - m;
-        struct ldpc_flat *probe = ldpc_flat_new_variant(&ldpc, "scalar");
-        if (!probe) {   /* the library now fails the open on this: nothing to compare */
-            printf("# %-18s not built by the flat decoder\n", code);
-            declined++;
-            continue;
-        }
-        ldpc_flat_free(probe);
         open_variants(&ldpc);
         float *llr = malloc(sizeof(float) * (size_t)n), *in = malloc(sizeof(float) * (size_t)n);
         unsigned char *ib = malloc((size_t)k), *pb = malloc((size_t)m);
@@ -300,7 +292,6 @@ static void test_identical_at_each_codes_cliff(void)
         free(llr); free(in); free(ib); free(pb); free(out);
         close_variants();
     }
-    printf("# %d of %d codes of the table built by the flat decoder\n", ldpc_codes_num() - declined, ldpc_codes_num());
 }
 
 /* What an instance holds: with a kernel it keeps the kernel's own layout and
@@ -316,7 +307,7 @@ static void test_instance_holds_one_decoder(void)
         struct LDPC ldpc;
         ldpc_codes_setup(&ldpc, ldpc_codes[c].name);
         struct ldpc_flat *sc = ldpc_flat_new_variant(&ldpc, "scalar");
-        if (!sc) continue;   /* declined: nothing the library can open */
+        TEST_ASSERT_NOT_NULL_MESSAGE(sc, ldpc_codes[c].name);
         size_t base = ldpc_flat_bytes(sc);
         ldpc_flat_free(sc);
         TEST_ASSERT_TRUE(base > 0);
@@ -363,7 +354,7 @@ static void check_phi0(const char *name)
         while (pos < NB) in[pos++] = 1.0f;
         TEST_ASSERT_EQUAL_INT_MESSAGE(1, ldpc_flat_phi0_batch(name, in, out, NB), name);
         for (int i = 0; i < NB; i++) {
-            float f = in[i]; /* out-of-int32-range inputs included: the platform's own scalar answers */
+            float f = in[i]; /* Includes values outside the fixed-point range. */
             float ref = phi0(f);
             total++;
             if (memcmp(&ref, &out[i], 4) != 0) {
