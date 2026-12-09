@@ -94,6 +94,7 @@ void cfg_set_defaults(mercury_config *cfg)
     cfg->call_mfsk500                = ARQ_CALL_MFSK500_DEFAULT;
     cfg->answer_bw500                = ARQ_ANSWER_BW500_DEFAULT;
     cfg->rung7                       = false;
+    cfg->steady_climb                = false;
     cfg->removed_keys                = 0;
     cfg->mfsk_tx_only                = false;
     cfg->max_keydown_s               = 0;
@@ -518,6 +519,7 @@ static bool cfg_read_dict(mercury_config *cfg, dictionary *ini, const char *ini_
     cfg->answer_bw500 = (bool) iniparser_getboolean(ini, CFG_KEY_ARQ_ANSWER_BW500,
                                                     cfg->answer_bw500 ? 1 : 0);
     cfg->rung7 = (bool) iniparser_getboolean(ini, CFG_KEY_ARQ_RUNG7, cfg->rung7 ? 1 : 0);
+    cfg->steady_climb = (bool) iniparser_getboolean(ini, CFG_KEY_ARQ_STEADY_CLIMB, cfg->steady_climb ? 1 : 0);
 
     cfg->mfsk_tx_only = (bool) iniparser_getboolean(ini, CFG_KEY_ARQ_MFSK_TX_ONLY,
                                                     cfg->mfsk_tx_only ? 1 : 0);
@@ -803,6 +805,7 @@ bool cfg_write(const mercury_config *cfg, const char *ini_path)
     fprintf(f, "call_mfsk500 = %s\n", cfg->call_mfsk500 ? "true" : "false");
     fprintf(f, "answer_bw500 = %s\n", cfg->answer_bw500 ? "true" : "false");
     fprintf(f, "rung7 = %s\n", cfg->rung7 ? "true" : "false");
+    fprintf(f, "steady_climb = %s\n", cfg->steady_climb ? "true" : "false");
     fprintf(f, "mfsk_tx_only = %s\n", cfg->mfsk_tx_only ? "true" : "false");
     fprintf(f, "max_keydown_s = %d\n", cfg->max_keydown_s);
 
@@ -1000,6 +1003,7 @@ bool cfg_write_template(const char *ini_path)
     X(ARQ_CALL_MFSK500,    call_mfsk500,            CFG_BOOL,    CFG_AS_BOOL) \
     X(ARQ_ANSWER_BW500,    answer_bw500,            CFG_BOOL,    CFG_AS_BOOL) \
     X(ARQ_RUNG7,           rung7,                   CFG_BOOL,    CFG_AS_BOOL) \
+    X(ARQ_STEADY_CLIMB,    steady_climb,            CFG_BOOL,    CFG_AS_BOOL) \
     X(ARQ_MFSK_TX_ONLY,    mfsk_tx_only,            CFG_BOOL,    CFG_AS_BOOL) \
     X(ARQ_MAX_KEYDOWN_S,   max_keydown_s,           CFG_INT,     CFG_AS_INT) \
     X(BUSY_DETECT,         busy_detect,             CFG_BOOL,    CFG_AS_BOOL) \

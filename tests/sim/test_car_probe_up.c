@@ -116,6 +116,80 @@ void test_a_level_7_control_frame_is_dropped_on_bw500(void)
     TEST_ASSERT_FALSE(decode_ctl(&car, b, sizeof(b), &got));
 }
 
+/* [arq] steady_climb.  A first try of PSK3 after one MFSK2K frame read at
+ * db, whose in-frame spread was fade_db. */
+static int psk3_try_after_one_mfsk2k_frame(bool on, float db, float fade_db)
+{
+    car_set_steady_climb(on);
+    car.snr_ema = car.snr_last = db;
+    score(1, 1);
+    car_note_fade(&car, lmode(&car, 1), false, fade_db);
+    int lv = choose_level(&car, 10000);
+    car_set_steady_climb(false);
+    return lv;
+}
+/* Off, as before: half the gate under PSK3's -3.0, whatever the frame says. */
+void test_steady_climb_off_keeps_the_half_gate(void)
+{
+    TEST_ASSERT_EQUAL_INT(1, psk3_try_after_one_mfsk2k_frame(false, -5.0f, 0.3f));
+    TEST_ASSERT_EQUAL_INT(2, psk3_try_after_one_mfsk2k_frame(false, -4.0f, 0.3f));
+}
+/* On air (IONOS WGN -1 dB) MFSK2K's first reading was -4.6 to -5.1 dB and
+ * PSK3 then decoded every frame: on a frame that held steady, the whole gate. */
+void test_steady_climb_on_tries_psk3_within_the_whole_gate(void)
+{
+    TEST_ASSERT_EQUAL_INT(2, psk3_try_after_one_mfsk2k_frame(true, -5.0f, 0.3f));
+}
+void test_steady_climb_on_not_past_the_whole_gate(void)
+{
+    TEST_ASSERT_EQUAL_INT(1, psk3_try_after_one_mfsk2k_frame(true, -6.5f, 0.3f));
+}
+void test_steady_climb_on_not_on_a_frame_that_faded(void)
+{
+    TEST_ASSERT_EQUAL_INT(1, psk3_try_after_one_mfsk2k_frame(true, -5.0f, 1.6f));
+}
+
+/* Leaving the floor for MFSK2K: DATAC15's -7 dB as before; on a steady link
+ * with the switch on, -9 dB. */
+void test_steady_climb_floor_leave_line(void)
+{
+    car.fade_db = 0.3f;
+    TEST_ASSERT_FALSE(link_steady(&car));
+    TEST_ASSERT_EQUAL_FLOAT(ARQ_SNR_MIN_DATAC15_DB, floor_leave_db(&car, 1));
+    car_set_steady_climb(true);
+    TEST_ASSERT_TRUE(link_steady(&car));
+    TEST_ASSERT_EQUAL_FLOAT(FLOOR_LEAVE_STEADY_DB, floor_leave_db(&car, 1));
+    TEST_ASSERT_EQUAL_FLOAT(ARQ_SNR_MIN_DATAC15_DB, floor_leave_db(&car, 3));   /* an OFDM rung: as before */
+    car.fade_db = 1.6f;                                                          /* a frame that faded */
+    TEST_ASSERT_EQUAL_FLOAT(ARQ_SNR_MIN_DATAC15_DB, floor_leave_db(&car, 1));
+    car_set_steady_climb(false);
+}
+
+/* Without a spread, the readings between frames: two small moves say steady,
+ * a larger one does not. */
+void test_steady_climb_reads_the_moves_between_frames(void)
+{
+    car_set_steady_climb(true);
+    car.snr_moves = 1; car.snr_move = 0.2f;
+    TEST_ASSERT_FALSE(link_steady(&car));
+    car.snr_moves = 2;
+    TEST_ASSERT_TRUE(link_steady(&car));
+    car.snr_move = 0.7f;
+    TEST_ASSERT_FALSE(link_steady(&car));
+    car_set_steady_climb(false);
+}
+
+/* The spread is an MFSK data frame's: control and OFDM frames leave it. */
+void test_steady_climb_spread_only_from_mfsk_data_frames(void)
+{
+    car_note_fade(&car, FREEDV_MODE_DATAC3, false, 0.3f);
+    car_note_fade(&car, lmode(&car, 1), true, 0.3f);
+    car_note_fade(&car, lmode(&car, 1), false, 0.0f);
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, car.fade_db);
+    car_note_fade(&car, lmode(&car, 1), false, 0.4f);
+    TEST_ASSERT_EQUAL_FLOAT(0.4f, car.fade_db);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -126,5 +200,12 @@ int main(void)
     RUN_TEST(test_a_req_for_the_held_round_is_scored_by_the_req_alone);
     RUN_TEST(test_an_unmeasured_start_follows_a_higher_reading);
     RUN_TEST(test_a_level_7_control_frame_is_dropped_on_bw500);
+    RUN_TEST(test_steady_climb_off_keeps_the_half_gate);
+    RUN_TEST(test_steady_climb_on_tries_psk3_within_the_whole_gate);
+    RUN_TEST(test_steady_climb_on_not_past_the_whole_gate);
+    RUN_TEST(test_steady_climb_on_not_on_a_frame_that_faded);
+    RUN_TEST(test_steady_climb_floor_leave_line);
+    RUN_TEST(test_steady_climb_reads_the_moves_between_frames);
+    RUN_TEST(test_steady_climb_spread_only_from_mfsk_data_frames);
     return UNITY_END();
 }
