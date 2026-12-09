@@ -1513,13 +1513,15 @@ static float climb_allowance(const car_t *c, int from, int to)
 
 /* How well I must hear the peer to leave the floor for rung lv: DATAC15's
  * threshold, where my poll and the sender's control still reach across.
- * MFSK2K on a steady link (steady_climb): -9 dB, where it still carries
- * more than the floor.  Through the real modem on white noise MFSK2K
- * decodes 30/30 at -8 dB SNR3k and 25/30 at -9 (0 at -10), at twice the
- * floor's rate; under CCIR Moderate/Poor 13/20 at -6 and none at -8.  The
- * floor reads the burst's SNR3k as MFSK2K does, so the two are on one axis
- * here. */
-#define FLOOR_LEAVE_STEADY_DB -9.0f
+ * MFSK2K on a steady link (steady_climb): a channel of -9 dB, where it
+ * still carries more than the floor.  Through the real modem on white
+ * noise MFSK2K decodes 30/30 at -8 dB SNR3k and 25/30 at -9 (0 at -10), at
+ * twice the floor's rate; under CCIR Moderate/Poor 13/20 at -6 and none at
+ * -8.  The floor reads the burst's SNR3k as MFSK2K does, ~1.3 dB under the
+ * channel (test_mfsk_modem, snr_reads_the_channel), so the line is a
+ * reading of -10.3.  At -9.0 on air (IONOS WGN -6 dB) the floor read -9.1
+ * to -9.4 and never left. */
+#define FLOOR_LEAVE_STEADY_DB -10.3f
 static float floor_leave_db(const car_t *c, int lv)
 {
     if (mercury_mode_is_mfsk(lmode(c, lv)) && link_steady(c)) return FLOOR_LEAVE_STEADY_DB;
