@@ -282,7 +282,11 @@ int main(int argc, char *argv[]) {
   ldpc.max_col_weight = HRA_112_112_MAX_COL_WEIGHT;
   ldpc.H_rows = (uint16_t *)HRA_112_112_H_rows;
   ldpc.H_cols = (uint16_t *)HRA_112_112_H_cols;
-  if (!ldpc_flat_attach(&ldpc)) { fprintf(stderr, "cannot build the LDPC decoder\n"); return 1; }
+  if (ldpc_enable && !ldpc_flat_attach(&ldpc)) {
+    fprintf(stderr, "cannot build the LDPC decoder\n");
+    ofdm_destroy(ofdm);
+    return 1;
+  }
 
   /* Main Loop
    * ---------------------------------------------------------------------*/
@@ -329,8 +333,8 @@ int main(int argc, char *argv[]) {
       for (i = 0; i < ofdm_ntxtbits; i++) txt_bits[i] = 0;
 
       uint8_t tx_bits_char[ofdm_bitsperframe];
-      ofdm_assemble_qpsk_modem_packet(ofdm, tx_bits_char, payload_bits,
-                                      txt_bits);
+      ofdm_assemble_psk_modem_packet(ofdm, tx_bits_char, payload_bits,
+                                     txt_bits);
       for (i = 0; i < ofdm_bitsperframe; i++) tx_bits[i] = tx_bits_char[i];
     }
 
@@ -480,7 +484,8 @@ int main(int argc, char *argv[]) {
       float *ldpc_codeword_symbol_amps =
           &ofdm->rx_amp[(ofdm_nuwbits + ofdm_ntxtbits) / ofdm_bps];
 
-      Demod2D(symbol_likelihood, ldpc_codeword_symbols, S_matrix, EsNo,
+      Demod2D(symbol_likelihood, ldpc_codeword_symbols, S_matrix,
+              1 << ofdm_bps, EsNo,
               ldpc_codeword_symbol_amps, ofdm->mean_amp,
               CODED_BITSPERFRAME / ofdm_bps);
       Somap(bit_likelihood, symbol_likelihood, 1 << ofdm_bps, ofdm_bps,
@@ -625,6 +630,7 @@ int main(int argc, char *argv[]) {
   fclose(fin);
 #endif
 
+  ldpc_flat_detach(&ldpc);
   ofdm_destroy(ofdm);
 
   return 0;

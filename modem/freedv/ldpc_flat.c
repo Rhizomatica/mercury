@@ -63,7 +63,7 @@ void ldpc_flat_free(struct ldpc_flat *f) {
 
 static struct ldpc_flat *ldpc_flat_build(struct LDPC *ldpc);
 
-/* The SIMD variants this build has and this CPU can run, best first. */
+/* Look up a compiled backend whose CPU requirements are met. */
 static const struct ldpc_simd_ops *simd_variant(const char *name) {
   const struct ldpc_simd_ops *o = NULL;
   if (!strcmp(name, "avx512")) {
@@ -81,6 +81,13 @@ static const struct ldpc_simd_ops *simd_variant(const char *name) {
 #if defined(__x86_64__) || defined(__i386__)
     if (o && !__builtin_cpu_supports("sse2")) o = NULL;
 #endif
+  } else if (!strcmp(name, "volk")) {
+#if defined(MERCURY_LDPC_VOLK_AVX2)
+    if (!__builtin_cpu_supports("avx2") || !__builtin_cpu_supports("fma")) return NULL;
+#elif defined(MERCURY_LDPC_VOLK_SSE2)
+    if (!__builtin_cpu_supports("sse2")) return NULL;
+#endif
+    o = ldpc_simd_get_volk();
   } else if (!strcmp(name, "neon")) {
     /* aarch64 only (ldpc_simd_neon.c): Advanced SIMD is part of the base
      * architecture there, so there is nothing to ask the CPU. */
@@ -89,14 +96,14 @@ static const struct ldpc_simd_ops *simd_variant(const char *name) {
   return o;
 }
 
-/* The kernel "auto" takes: the first of these that this build has and this
- * CPU runs.  AVX2 comes before AVX-512 on purpose: AVX-512 was faster in the
+/* Auto uses VOLK when enabled and supported. Of the original kernels,
+ * AVX2 comes before AVX-512 on purpose: AVX-512 was faster in the
  * one place it was timed (an Intel VM, 15.5 against 17.5 ms on DATAC17,
  * docs/LDPC-FAST-FINDINGS.md), an 11 % gain that is not enough evidence to
  * take it on every CPU that has it (some AMD parts, and Intel parts that
  * lower the clock under 512-bit code, were not timed).  It stays selectable
  * by name.  No process-wide state: the choice is the same on every call. */
-static const char *const AUTO_ORDER[] = {"avx2", "avx512", "sse2", "neon"};
+static const char *const AUTO_ORDER[] = {"volk", "avx2", "avx512", "sse2", "neon"};
 
 static const struct ldpc_simd_ops *fixed_variant(void) {
   const struct ldpc_simd_ops *ops = NULL;
@@ -106,7 +113,7 @@ static const struct ldpc_simd_ops *fixed_variant(void) {
 }
 
 int ldpc_flat_variants(const char *names[], int max) {
-  static const char *const all[] = {"scalar", "sse2", "avx2", "avx512", "neon"};
+  static const char *const all[] = {"scalar", "sse2", "avx2", "avx512", "neon", "volk"};
   int n = 0;
   for (unsigned i = 0; i < sizeof(all) / sizeof(all[0]) && n < max; i++)
     if (i == 0 || simd_variant(all[i])) names[n++] = all[i];
@@ -209,9 +216,9 @@ static struct ldpc_flat *ldpc_flat_build(struct LDPC *ldpc) {
   struct ldpc_flat *f = CALLOC(1, sizeof(struct ldpc_flat));
   if (!c_nodes || !v_nodes || !zeros || !f) goto fail;
 
-  init_c_v_nodes(c_nodes, shift, M, ldpc->max_row_weight, ldpc->H_rows, H1, N,
-                 v_nodes, NumberRowsHcols, ldpc->H_cols, ldpc->max_col_weight,
-                 ldpc->dec_type, zeros);
+  if (!init_c_v_nodes(c_nodes, shift, M, ldpc->max_row_weight, ldpc->H_rows, H1,
+                      N, v_nodes, NumberRowsHcols, ldpc->H_cols,
+                      ldpc->max_col_weight, ldpc->dec_type, zeros)) goto fail;
 
   f->N = N;
   f->M = M;

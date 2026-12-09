@@ -123,7 +123,7 @@ struct ldpc_simd *ldpc_simd_create(const struct ldpc_graph *g, int W) {
   int ng = 0, pos = 0;
   for (int d = 1; d <= maxc; d++) {
     if (!ccnt[d]) continue;
-    struct ldpc_simd_group *gr = &s->cg[ng++];
+    ldpc_simd_group *gr = &s->cg[ng++];
     gr->deg = d;
     gr->nvec = (ccnt[d] + W - 1) / W;
     gr->nlast = ccnt[d] - (gr->nvec - 1) * W;
@@ -138,7 +138,7 @@ struct ldpc_simd *ldpc_simd_create(const struct ldpc_graph *g, int W) {
   for (int k = 0; k < s->ncg; k++) gofd[s->cg[k].deg] = k;
   for (int j = 0; j < g->M; j++) {
     int d = g->cstart[j + 1] - g->cstart[j];
-    struct ldpc_simd_group *gr = &s->cg[gofd[d]];
+    ldpc_simd_group *gr = &s->cg[gofd[d]];
     int n = cnext[d]++, v = n / W, l = n % W;
     for (int t = 0; t < d; t++)
       cpos[g->cstart[j] + t] = gr->pos + (v * d + t) * W + l;
@@ -150,7 +150,7 @@ struct ldpc_simd *ldpc_simd_create(const struct ldpc_graph *g, int W) {
   int qb = 0, ib = 0;
   for (int d = 0; d <= maxv; d++) {
     if (!vcnt[d]) continue;
-    struct ldpc_simd_group *gr = &s->vg[ng++];
+    ldpc_simd_group *gr = &s->vg[ng++];
     gr->deg = d;
     gr->nvec = (vcnt[d] + W - 1) / W;
     gr->nlast = vcnt[d] - (gr->nvec - 1) * W;
@@ -173,7 +173,7 @@ struct ldpc_simd *ldpc_simd_create(const struct ldpc_graph *g, int W) {
   for (int k = 0; k < s->nvg; k++) vgofd[s->vg[k].deg] = k;
   for (int i = 0; i < g->N; i++) {
     int d = g->vstart[i + 1] - g->vstart[i];
-    struct ldpc_simd_group *gr = &s->vg[vgofd[d]];
+    ldpc_simd_group *gr = &s->vg[vgofd[d]];
     int n = vnext[d]++, v = n / W, l = n % W;
     int q = gr->qbase + v * W + l;
     s->vperm[q] = i;
@@ -201,7 +201,7 @@ struct ldpc_simd *ldpc_simd_create(const struct ldpc_graph *g, int W) {
   s->cbuf = (float *)p;
   s->cw = ldpc_cw_create(g, s->vperm, s->P);
   if (!s->cw) goto fail;
-  s->bytes = sizeof(*s) + (size_t)(s->ncg + s->nvg) * sizeof(struct ldpc_simd_group) +
+  s->bytes = sizeof(*s) + (size_t)(s->ncg + s->nvg) * sizeof(ldpc_simd_group) +
              sizeof(int) * (size_t)s->P + s->gidx_bytes +
              sizeof(unsigned) * (size_t)(s->P / W + 1) + total + s->cw->bytes;
   free(ccnt); free(vcnt); free(cnext); free(vnext); free(cpos);

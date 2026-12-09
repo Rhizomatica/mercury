@@ -35,12 +35,25 @@
 #define LDPC_PHI0_ROWS 1280
 #define LDPC_PHI0_KEY_SHIFT 17
 #define LDPC_PHI0_KEY_BIAS (127 << 6)
-struct ldpc_phi0_row {
+#ifdef MERCURY_LDPC_VOLK
+#include <volk/volk_ldpc.h>
+typedef volk_ldpc_phi0_row ldpc_phi0_row;
+typedef volk_ldpc_group ldpc_simd_group;
+#else
+typedef struct {
   int32_t thr;
   float lo, hi;
   int32_t pad;
-};
-extern const struct ldpc_phi0_row ldpc_phi0_lut[LDPC_PHI0_ROWS];
+} ldpc_phi0_row;
+
+/* Positions are in check messages, permuted variables and edge indices. */
+typedef struct {
+  int deg, nvec, nlast;
+  int pos, qbase, ibase;
+} ldpc_simd_group;
+#endif
+
+extern const ldpc_phi0_row ldpc_phi0_lut[LDPC_PHI0_ROWS];
 
 /* The scalar flat decoder's graph (ldpc_flat.c). */
 struct ldpc_graph {
@@ -54,12 +67,6 @@ struct ldpc_graph {
  * nlast real lanes.  A check group's message of vector v, edge t, lane l is at
  * pos + (v * deg + t) * W + l; a variable group's lane l of vector v sits at
  * q (permuted index) qbase + v * W + l, its edge k at gidx[ibase + (v * deg + k) * W + l]. */
-struct ldpc_simd_group {
-  int deg, nvec, nlast;
-  int pos;   /* checks: first message position */
-  int qbase; /* variables: first permuted index */
-  int ibase; /* variables: first index in gidx */
-};
 
 /* The stock decoder's second way to stop (tests/modem/ldpc_stock_ref.c,
  * decisions_are_codeword): the hard decisions of this iteration satisfy
@@ -102,7 +109,7 @@ static inline int ldpc_cw_bits(const struct ldpc_cw *c, const uint8_t *bits) {
 struct ldpc_simd {
   int W, N, M, K, E;
   int ncg, nvg;
-  struct ldpc_simd_group *cg, *vg;
+  ldpc_simd_group *cg, *vg;
   int Ecp;          /* message positions, padding included; the dummy slot is Ecp */
   int P;            /* permuted variable count, padding included */
   int maxdv;
@@ -140,5 +147,6 @@ const struct ldpc_simd_ops *ldpc_simd_get_sse2(void);
 const struct ldpc_simd_ops *ldpc_simd_get_avx2(void);
 const struct ldpc_simd_ops *ldpc_simd_get_avx512(void);
 const struct ldpc_simd_ops *ldpc_simd_get_neon(void);
+const struct ldpc_simd_ops *ldpc_simd_get_volk(void);
 
 #endif

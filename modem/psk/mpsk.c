@@ -129,7 +129,6 @@ mpsk_t *mpsk_open(int level)
         if (!strcmp(ldpc_codes[i].name, l->code)) ci = i;
     if (ci < 0) { free(m); return NULL; }
     ldpc_codes_setup(&m->ldpc, (char *)l->code);
-    if (!ldpc_flat_attach(&m->ldpc)) { free(m); return NULL; }
     m->N = m->ldpc.CodeLength;
     m->K = m->N - m->ldpc.NumberParityBits;
     m->nbytes = m->K / 8;
@@ -161,6 +160,7 @@ mpsk_t *mpsk_open(int level)
         for (int c = 0; c < l->nc; c++)
             if (!m->pil[c][k]) m->cell[c][k] = m->ncell++;
     if (2 * m->ncell != m->N) { free(m); return NULL; }
+    if (!ldpc_flat_attach(&m->ldpc)) { free(m); return NULL; }
     m->perm = malloc(sizeof(int) * (size_t)m->N);
     if (!m->perm) { mpsk_close(m); return NULL; }
     /* A fixed pseudo-random permutation.  An arithmetic one (i p mod N) put a

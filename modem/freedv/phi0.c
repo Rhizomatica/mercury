@@ -11,6 +11,10 @@
 #define SI16(f) ((int32_t)(f * (1 << 16)))
 
 float phi0(float xf) {
+  /* Check the range before converting. This also defines NaN and infinity
+   * consistently for the scalar and SIMD implementations. */
+  if (xf >= 10.0f) return 0.0f;
+  if (!(xf > 0.0f)) return 10.0f;
   int32_t x = SI16(xf);
 
   if (x >= SI16(10.0f))

@@ -64,7 +64,7 @@ static inline void v_scatter(float *base, const int *i, V v) {
 
 static inline V v_phi0(V a) {
   int32x4_t xi = vcvtq_s32_f32(vmulq_f32(a, vdupq_n_f32(65536.0f)));
-  /* x >= SI16(10.0f), as integers (vcvtq saturates, as the scalar fcvtzs does) */
+  /* FCVTZS saturates large positive inputs and converts NaN to zero. */
   uint32x4_t big = vcgeq_s32(xi, vdupq_n_s32(655360));
   xi = vminq_s32(vmaxq_s32(xi, vdupq_n_s32(1)), vdupq_n_s32(655359));
   uint32x4_t key = vsubq_u32(vshrq_n_u32(u(vcvtq_f32_s32(xi)), LDPC_PHI0_KEY_SHIFT),

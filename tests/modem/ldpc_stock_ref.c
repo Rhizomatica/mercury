@@ -202,9 +202,10 @@ int stock_run_ldpc_decoder(struct LDPC *ldpc, uint8_t out_char[], float input[],
   v_nodes = CALLOC(CodeLength, sizeof(struct v_node));
   assert(v_nodes);
 
-  init_c_v_nodes(c_nodes, shift, NumberParityBits, max_row_weight, ldpc->H_rows,
-                 H1, CodeLength, v_nodes, NumberRowsHcols, ldpc->H_cols,
-                 max_col_weight, dec_type, input);
+  if (!init_c_v_nodes(c_nodes, shift, NumberParityBits, max_row_weight,
+                      ldpc->H_rows, H1, CodeLength, v_nodes, NumberRowsHcols,
+                      ldpc->H_cols, max_col_weight, dec_type, input))
+    abort();
 
   int DataLength = CodeLength - NumberParityBits;
   int *data_int = CALLOC(DataLength, sizeof(int));

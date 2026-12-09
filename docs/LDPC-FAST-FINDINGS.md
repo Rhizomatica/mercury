@@ -51,7 +51,7 @@ compares every kernel against.
   decision taken as `posterior < 0.0f` as the stock code does, leaving at
   the first check that fails. The timings below were taken before that stop
   existed, in either decoder, and have not been taken again.
-- The kernel is the first of AVX2, AVX-512, SSE2, NEON that the build has
+- Without VOLK, the kernel is the first of AVX2, AVX-512, SSE2, NEON that the build has
   and the CPU runs (`__builtin_cpu_supports` on x86; NEON is always there on
   aarch64), else the plain C loop. `ldpc_flat_new_variant()` takes a kernel by name:
   that is how the tests force each path.
@@ -59,6 +59,69 @@ compares every kernel against.
   `vgatherdps` was measured and left out: on a Ryzen 5 5600X it was 1.7x
   slower than the one here (and slower than SSE2), on the Intel machine
   below the two were within 4 %.
+
+
+## VOLK backend
+
+A VOLK build with the fused LDPC update and phi0 kernels can supply the
+same decoder loop. The check and variable phases run inside one VOLK
+operation per iteration. Mercury still builds the graph and handles
+initialization and convergence. The existing native kernels remain
+available for comparison and for builds without the VOLK extension.
+
+Build the patched VOLK checkout with static dispatch, then give Mercury
+the absolute install prefix. The static dispatch names are `avx2_64_mmx`
+on AVX2 x86-64, `sse2_64_mmx` on baseline x86-64, `neonv8` on AArch64,
+and `generic` for the portable path.
+
+```sh
+cmake -S /path/to/volk -B /tmp/volk-build \
+    -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/tmp/volk-ldpc \
+    -DVOLK_STATIC_DISPATCH=avx2_64_mmx -DVOLK_CPU_FEATURES=OFF -DENABLE_TESTING=OFF \
+    -DENABLE_UTILITY_APPS=OFF -DENABLE_MODTOOL=OFF
+cmake --build /tmp/volk-build -j4
+cmake --install /tmp/volk-build
+make -C modem/freedv LDPC_VOLK_PREFIX=/tmp/volk-ldpc LDPC_VOLK_MACHINE=avx2
+make -C tests LDPC_VOLK_PREFIX=/tmp/volk-ldpc LDPC_VOLK_MACHINE=avx2 test_ldpc_flat
+make -C utils ldpc_speed
+tests/test_ldpc_flat
+utils/ldpc_speed 2.5 1 avx2,volk
+utils/ldpc_speed 2.5 1 volk,avx2
+```
+
+For x86-64 SSE2, set `VOLK_STATIC_DISPATCH=sse2_64_mmx` and
+`LDPC_VOLK_MACHINE=sse2`, then compare `sse2` and `volk`.
+For a 32-bit x86 build, use the SSE2 machine listed by VOLK's configure
+step (`sse2_mmx` in the GCC multilib build tested here). Mercury checks
+SSE2 support at runtime. Under qemu-i386 the same binary selected scalar
+on the Pentium III model and VOLK with SSE2 enabled.
+On AArch64, use `neonv8` for both build settings and compare `neon` and
+`volk`. Use `generic` for both settings to test the portable fallback.
+The benchmark times failing and converging frames from the same
+deterministic inputs. The identity test compares decoded bits, parity,
+iterations, and posteriors across the available backends.
+
+On a Raspberry Pi 4 Model B Rev 1.5 (AArch64, GCC 14.2, `-O2
+-mcpu=cortex-a72`), the VOLK backend stayed within 3.5% of the original
+#765 NEON decoder across all seven failing-frame cases. Each run pinned
+one core and reversed the backend order on the repeat. The Pi reported
+no throttling. On an Intel Core i7-6700HQ, the fused VOLK backend stayed
+within 2% of Mercury's AVX2 backend in four paired runs from one binary.
+On the same Intel host, an x86-64 SSE2 build passed all five decoder tests.
+Across two runs in opposite backend orders, VOLK SSE2 used 1.0–5.4% less
+CPU time per failing frame than native SSE2 across the seven codes.
+
+| Host and failing frame | Native CPU ms | VOLK CPU ms |
+|---|---:|---:|
+| Pi 4, DATAC1 | 58.80 | 58.16 |
+| Pi 4, DATAC17 | 190.57 | 192.41 |
+| i7-6700HQ, DATAC1 | 15.37 | 15.16 |
+| i7-6700HQ, DATAC17 | 39.85 | 40.27 |
+| i7-6700HQ, SSE2, DATAC1 | 19.26 | 18.96 |
+| i7-6700HQ, SSE2, DATAC17 | 55.95 | 55.30 |
+
+These measurements cover individual LDPC decodes. They use the noise
+case that runs 100 iterations.
 
 ## Timings
 
@@ -274,12 +337,9 @@ kernel, that an instance holds one decoder's tables (Memory above).
 
 ## Caveats
 
-- **NEON was timed on one machine**, the Pi 3B+ above (aarch64), where an
-  earlier version of the identity test (noise, cliff and clean frames on the
-  OFDM modes' codes, and phi0) passed. The tests as they are now, the
-  every-code cliff test included, passed with the NEON kernel on Apple
-  Silicon in the macOS arm64 unit-test job of this branch (`# kernels here:
-  scalar neon; auto takes neon`); they have not been run on a Cortex-A.
+- **AArch64 NEON** was timed on the Pi 3B+ and on the Pi 4 described above.
+  The every-code cliff test passed on Apple Silicon with native NEON
+  and on the Pi 4 with both native and VOLK NEON.
   32-bit ARM does not get the NEON kernel and runs the plain C loop: ARMv7
   Advanced SIMD always flushes denormals to zero, while the scalar VFP code
   on Linux does not, so bit identity is not guaranteed there, and the

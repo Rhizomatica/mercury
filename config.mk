@@ -75,6 +75,25 @@ else
 INIPARSER_CFLAGS = -I$(MERCURY_TOP)/common/iniparser
 endif
 
+# Optional, statically dispatched VOLK with the fused LDPC kernels.
+# The installed headers supply the implementation. ISA flags are scoped to
+# ldpc_simd_volk.o, so the rest of the binary retains its CPU baseline.
+ifneq ($(strip $(LDPC_VOLK_PREFIX)),)
+COMMON_CFLAGS += -DMERCURY_LDPC_VOLK -isystem $(LDPC_VOLK_PREFIX)/include
+ifeq ($(LDPC_VOLK_MACHINE),avx2)
+COMMON_CFLAGS += -DMERCURY_LDPC_VOLK_AVX2
+LDPC_VOLK_CFLAGS := -mavx2 -mfma -DLV_HAVE_SSE=1 -DLV_HAVE_SSE2=1 -DLV_HAVE_AVX=1
+else ifeq ($(LDPC_VOLK_MACHINE),sse2)
+COMMON_CFLAGS += -DMERCURY_LDPC_VOLK_SSE2
+LDPC_VOLK_CFLAGS := -msse2 -DLV_HAVE_SSE=1
+else ifeq ($(LDPC_VOLK_MACHINE),neonv8)
+COMMON_CFLAGS += -DMERCURY_LDPC_VOLK_NEON
+LDPC_VOLK_CFLAGS := -DLV_HAVE_NEON=1 -DLV_HAVE_NEONV8=1
+else ifneq ($(LDPC_VOLK_MACHINE),generic)
+$(error LDPC_VOLK_MACHINE must match the installed headers: sse2, avx2, neonv8, or generic)
+endif
+endif
+
 # Header dependency tracking.
 #
 # Without this, editing a header does NOT rebuild the objects that include it,
