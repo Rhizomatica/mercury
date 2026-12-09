@@ -1,20 +1,41 @@
 /*
- * Shared decoder control loop for the native and VOLK SIMD kernels.
- * The including file provides KNAME(iterate) and LDPC_SIMD_WIDTH(s).
- *
  * Copyright (C) 2026 Rhizomatica
  * SPDX-License-Identifier: LGPL-2.1-or-later
  */
+/* Included once per ISA, with its VOLK implementation and lane count. */
 #include <math.h>
 #include <string.h>
 
 #include "mpdecode_internal.h"
 #include "phi0.h"
 
-static int KNAME(decode)(struct ldpc_simd *s, const struct LDPC *ldpc, uint8_t out_char[],
+#include <volk/volk_32f_ldpc_phi0_32f.h>
+#include <volk/volk_32f_ldpc_update_32f.h>
+
+static void volk_phi0_batch(const float *in, float *out, int n) {
+  VOLK_KERNEL(volk_32f_ldpc_phi0_32f)(out, in, ldpc_phi0_lut, (unsigned int)n);
+}
+
+static inline void volk_iterate(struct ldpc_simd *s, unsigned int *satisfied,
+                                unsigned int *negative_data) {
+  const volk_ldpc_layout layout = {
+      .check_groups = s->cg,
+      .variable_groups = s->vg,
+      .edge_indices = s->gidx,
+      .data_masks = s->databits,
+      .phi0 = ldpc_phi0_lut,
+      .ncheck_groups = s->ncg,
+      .nvariable_groups = s->nvg,
+      .lanes = VOLK_LDPC_LANES,
+  };
+  VOLK_KERNEL(volk_32f_ldpc_update_32f)(satisfied, negative_data, s->vm, s->cm, s->q,
+                                          s->cbuf, s->inp, &layout);
+}
+
+static int volk_decode(struct ldpc_simd *s, const struct LDPC *ldpc, uint8_t out_char[],
                          const float input[], int *parityCheckCount, float *posterior) {
   const int N = s->N, M = s->M;
-  const int width = LDPC_SIMD_WIDTH(s);
+  const int width = VOLK_LDPC_LANES;
   const int dec_type = ldpc->dec_type, max_iter = ldpc->max_iter;
   const int early_stop = ldpc->early_stop && ldpc->early_stop_code;
   float *vm = s->vm, *q = s->q, *inp = s->inp;
@@ -57,7 +78,7 @@ static int KNAME(decode)(struct ldpc_simd *s, const struct LDPC *ldpc, uint8_t o
   for (int iter = 0; iter < max_iter; iter++) {
     ran = 1;
     unsigned int ssum, bitAny;
-    KNAME(iterate)(s, &ssum, &bitAny);
+    volk_iterate(s, &ssum, &bitAny);
 
     if (bitAny == 0) {
       result = iter + 1;

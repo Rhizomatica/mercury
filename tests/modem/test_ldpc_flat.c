@@ -397,6 +397,15 @@ static void test_variant_selection(void)
     TEST_ASSERT_NOT_NULL(f);
     const char *chosen = ldpc_flat_variant(f);
     ldpc_flat_free(f);
+    /* The VOLK alias resolves to the same ISA as auto on SIMD targets. */
+    f = ldpc_flat_new_variant(&ldpc, "volk");
+    if (!strcmp(chosen, "scalar")) {
+        TEST_ASSERT_NULL(f);
+    } else {
+        TEST_ASSERT_NOT_NULL(f);
+        TEST_ASSERT_EQUAL_STRING(chosen, ldpc_flat_variant(f));
+        ldpc_flat_free(f);
+    }
     for (int i = 0; i < nn; i++) {
         f = ldpc_flat_new_variant(&ldpc, names[i]);
         TEST_ASSERT_NOT_NULL(f);

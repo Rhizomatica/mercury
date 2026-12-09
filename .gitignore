@@ -129,5 +129,3 @@ sailfish/.gl/
 
 # TLC state and output (make tla)
 specs/.tlc/
-
-/modem/freedv/.ldpc-volk-config

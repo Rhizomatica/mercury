@@ -67,27 +67,20 @@ static struct ldpc_flat *ldpc_flat_build(struct LDPC *ldpc);
 static const struct ldpc_simd_ops *simd_variant(const char *name) {
   const struct ldpc_simd_ops *o = NULL;
   if (!strcmp(name, "avx512")) {
+#if defined(__x86_64__) || defined(__i386__)
+    if (!__builtin_cpu_supports("avx512f")) return NULL;
+#endif
     o = ldpc_simd_get_avx512();
-#if defined(__x86_64__) || defined(__i386__)
-    if (o && !__builtin_cpu_supports("avx512f")) o = NULL;
-#endif
   } else if (!strcmp(name, "avx2")) {
+#if defined(__x86_64__) || defined(__i386__)
+    if (!__builtin_cpu_supports("avx2")) return NULL;
+#endif
     o = ldpc_simd_get_avx2();
-#if defined(__x86_64__) || defined(__i386__)
-    if (o && !__builtin_cpu_supports("avx2")) o = NULL;
-#endif
   } else if (!strcmp(name, "sse2")) {
-    o = ldpc_simd_get_sse2();
 #if defined(__x86_64__) || defined(__i386__)
-    if (o && !__builtin_cpu_supports("sse2")) o = NULL;
-#endif
-  } else if (!strcmp(name, "volk")) {
-#if defined(MERCURY_LDPC_VOLK_AVX2)
-    if (!__builtin_cpu_supports("avx2") || !__builtin_cpu_supports("fma")) return NULL;
-#elif defined(MERCURY_LDPC_VOLK_SSE2)
     if (!__builtin_cpu_supports("sse2")) return NULL;
 #endif
-    o = ldpc_simd_get_volk();
+    o = ldpc_simd_get_sse2();
   } else if (!strcmp(name, "neon")) {
     /* aarch64 only (ldpc_simd_neon.c): Advanced SIMD is part of the base
      * architecture there, so there is nothing to ask the CPU. */
@@ -96,14 +89,14 @@ static const struct ldpc_simd_ops *simd_variant(const char *name) {
   return o;
 }
 
-/* Auto uses VOLK when enabled and supported. Of the original kernels,
+/* All SIMD kernels come from the vendored VOLK tree.
  * AVX2 comes before AVX-512 on purpose: AVX-512 was faster in the
  * one place it was timed (an Intel VM, 15.5 against 17.5 ms on DATAC17,
  * docs/LDPC-FAST-FINDINGS.md), an 11 % gain that is not enough evidence to
  * take it on every CPU that has it (some AMD parts, and Intel parts that
  * lower the clock under 512-bit code, were not timed).  It stays selectable
  * by name.  No process-wide state: the choice is the same on every call. */
-static const char *const AUTO_ORDER[] = {"volk", "avx2", "avx512", "sse2", "neon"};
+static const char *const AUTO_ORDER[] = {"avx2", "avx512", "sse2", "neon"};
 
 static const struct ldpc_simd_ops *fixed_variant(void) {
   const struct ldpc_simd_ops *ops = NULL;
@@ -113,7 +106,7 @@ static const struct ldpc_simd_ops *fixed_variant(void) {
 }
 
 int ldpc_flat_variants(const char *names[], int max) {
-  static const char *const all[] = {"scalar", "sse2", "avx2", "avx512", "neon", "volk"};
+  static const char *const all[] = {"scalar", "sse2", "avx2", "avx512", "neon"};
   int n = 0;
   for (unsigned i = 0; i < sizeof(all) / sizeof(all[0]) && n < max; i++)
     if (i == 0 || simd_variant(all[i])) names[n++] = all[i];
@@ -125,7 +118,7 @@ int ldpc_flat_phi0_batch(const char *name, const float *in, float *out, int n) {
     for (int i = 0; i < n; i++) out[i] = phi0(in[i]);
     return 1;
   }
-  const struct ldpc_simd_ops *o = simd_variant(name);
+  const struct ldpc_simd_ops *o = !strcmp(name, "volk") ? fixed_variant() : simd_variant(name);
   if (!o) return 0;
   o->phi0_batch(in, out, n);
   return 1;
@@ -144,7 +137,7 @@ struct ldpc_flat *ldpc_flat_new_variant(struct LDPC *ldpc, const char *name) {
   if (want_auto) {
     ops = fixed_variant(); /* NULL: no kernel for this CPU, the scalar loop */
   } else if (!want_scalar) {
-    ops = simd_variant(name);
+    ops = !strcmp(name, "volk") ? fixed_variant() : simd_variant(name);
     if (!ops) return NULL; /* asked for by name and not here */
   }
 

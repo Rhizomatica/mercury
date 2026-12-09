@@ -31,9 +31,9 @@ compares every kernel against.
   index table for the variable side, and a plain C loop over them that adds
   each node's messages in the stock order. It is the fallback on any CPU and
   the reference the kernels are tested against.
-- `ldpc_simd_kernel.h`: one decoder body over a few vector primitives, and
-  one file per instruction set giving those primitives: `ldpc_simd_sse2.c`
-  (4 lanes), `_avx2.c` (8), `_avx512.c` (16, AVX512F only), `_neon.c` (4, aarch64 only).
+- `ldpc_simd_volk.h` runs the decoder control loop. The per-ISA source files
+  select the vendored VOLK implementations for SSE2 (4 lanes), AVX2 (8),
+  AVX-512F (16), and AArch64 NEON (4).
   Each is built with only its own `-m` flag and with `-ffp-contract=off`.
   Nodes are grouped by degree and processed one node per lane; a node's
   edges are added in the scalar order, no FMA, no reassociation. The last
@@ -51,7 +51,7 @@ compares every kernel against.
   decision taken as `posterior < 0.0f` as the stock code does, leaving at
   the first check that fails. The timings below were taken before that stop
   existed, in either decoder, and have not been taken again.
-- Without VOLK, the kernel is the first of AVX2, AVX-512, SSE2, NEON that the build has
+- The selected kernel is the first of AVX2, AVX-512, SSE2, NEON that the build has
   and the CPU runs (`__builtin_cpu_supports` on x86; NEON is always there on
   aarch64), else the plain C loop. `ldpc_flat_new_variant()` takes a kernel by name:
   that is how the tests force each path.
@@ -63,43 +63,23 @@ compares every kernel against.
 
 ## VOLK backend
 
-A VOLK build with the fused LDPC update and phi0 kernels can supply the
-same decoder loop. The check and variable phases run inside one VOLK
-operation per iteration. Mercury still builds the graph and handles
-initialization and convergence. The existing native kernels remain
-available for comparison and for builds without the VOLK extension.
-
-Build the patched VOLK checkout with static dispatch, then give Mercury
-the absolute install prefix. The static dispatch names are `avx2_64_mmx`
-on AVX2 x86-64, `sse2_64_mmx` on baseline x86-64, `neonv8` on AArch64,
-and `generic` for the portable path.
+Mercury builds the two LDPC kernels directly from `third_party/volk`.
+Each decoder iteration runs its check and variable phases in one call.
+Mercury owns graph construction, initialization, CPU selection and the
+convergence tests. The build uses the C compiler already selected for the
+target, including cross-compilation and Apple universal builds.
 
 ```sh
-cmake -S /path/to/volk -B /tmp/volk-build \
-    -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/tmp/volk-ldpc \
-    -DVOLK_STATIC_DISPATCH=avx2_64_mmx -DVOLK_CPU_FEATURES=OFF -DENABLE_TESTING=OFF \
-    -DENABLE_UTILITY_APPS=OFF -DENABLE_MODTOOL=OFF
-cmake --build /tmp/volk-build -j4
-cmake --install /tmp/volk-build
-make -C modem/freedv LDPC_VOLK_PREFIX=/tmp/volk-ldpc LDPC_VOLK_MACHINE=avx2
-make -C tests LDPC_VOLK_PREFIX=/tmp/volk-ldpc LDPC_VOLK_MACHINE=avx2 test_ldpc_flat
-make -C utils ldpc_speed
+make -C modem/freedv
+make -C tests test_ldpc_flat
 tests/test_ldpc_flat
-utils/ldpc_speed 2.5 1 avx2,volk
-utils/ldpc_speed 2.5 1 volk,avx2
+make -C utils ldpc_speed
+utils/ldpc_speed 2.5 1 all
 ```
 
-For x86-64 SSE2, set `VOLK_STATIC_DISPATCH=sse2_64_mmx` and
-`LDPC_VOLK_MACHINE=sse2`, then compare `sse2` and `volk`.
-For a 32-bit x86 build, use the SSE2 machine listed by VOLK's configure
-step (`sse2_mmx` in the GCC multilib build tested here). Mercury checks
-SSE2 support at runtime. Under qemu-i386 the same binary selected scalar
-on the Pentium III model and VOLK with SSE2 enabled.
-On AArch64, use `neonv8` for both build settings and compare `neon` and
-`volk`. Use `generic` for both settings to test the portable fallback.
-The benchmark times failing and converging frames from the same
-deterministic inputs. The identity test compares decoded bits, parity,
-iterations, and posteriors across the available backends.
+The timing comparisons below used the prototype with separately selectable
+original PR and VOLK kernels. The integrated build reports the selected ISA
+(`avx2`, `avx512`, `sse2` or `neon`); `scalar` selects Mercury's plain C loop.
 
 On a Raspberry Pi 4 Model B Rev 1.5 (AArch64, GCC 14.2, `-O2
 -mcpu=cortex-a72`), the VOLK backend stayed within 3.5% of the original
