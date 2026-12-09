@@ -61,6 +61,11 @@
 (* Past the bound, with M's idle cycle going on unsensed, no rule of S's  *)
 (* tells where M is in it: a caller that keeps re-polling is outside this *)
 (* model (#700 review).                                                   *)
+(* Mutant "lateabort" records that: S keys at any tick past the bound     *)
+(* where it senses nothing (an ABORT after the bound), an OFDM idle       *)
+(* keydown of M's is sensed from its first tick, and M does not key over  *)
+(* S's DISCONNECT.  NoOverlap is violated: M's idle keydown on PSK and    *)
+(* S's DISCONNECT start together, past the bound.                         *)
 (*                                                                        *)
 (* Safety: S's DISCONNECT never meets a keydown of M's (NoOverlap).       *)
 (* Mutant "pskblind": no PSK term (#628 before review; the sim keyed 2.8 s *)
@@ -140,8 +145,14 @@ Silence == Rm + Tg
 Bound  == IF ClearAt > Silence THEN ClearAt ELSE Silence
 
 \* S's decoder held sync at tt: the FSM's Sensed, at an arbitrary time.
-SensedAt(tt) == mStart # None /\ mKind = "ofdm"
-              /\ mStart + front + Acq <= tt /\ tt < MEnd
+SensedAt(tt) == \/ /\ mStart # None /\ mKind = "ofdm"
+                   /\ mStart + front + Acq <= tt /\ tt < MEnd
+                \* lateabort: S senses M's idle keydown too when it is OFDM,
+                \* from its first tick (no acquisition race), so that only
+                \* an unsensed idle keydown can meet the DISCONNECT.
+                \/ /\ Mutant = "lateabort"
+                   /\ m2Start # None /\ m2Kind = "ofdm"
+                   /\ m2Start <= tt /\ tt < M2End
 
 \* S keys at its first opportunity, as the FSM's defer loop does: at the
 \* bound, unless a decoder holds sync there, then at the first tick after a
@@ -151,6 +162,10 @@ SKey == /\ sKey = None
         /\ ~SensedAt(t)
         /\ IF Mutant = "stalesync"
            THEN t >= ClearAt
+           \* lateabort: the ABORT (or the key-by time) comes after the
+           \* bound, so S keys at any tick past it where it senses nothing.
+           ELSE IF Mutant = "lateabort"
+           THEN t >= Bound
            ELSE (\/ t = Bound
                  \/ /\ t > Bound
                     /\ t - 1 >= Bound
@@ -168,6 +183,8 @@ MKey == /\ mStart = None /\ mKind # "none" /\ t >= Tg /\ t <= Tg + W
 M2Anchor == IF mKind # "none" THEN MEnd ELSE Tg + W
 M2Key == /\ m2Start = None /\ m2Kind # "none"
          /\ t >= M2Anchor + Exch
+         \* lateabort: M hears S's DISCONNECT and does not key over it.
+         /\ ~(Mutant = "lateabort" /\ sKey # None /\ sKey <= t)
          /\ m2Start' = t
          /\ UNCHANGED <<t, asked, idle, hears, front, mKind, mLen, mStart, m2Kind, m2Len, sKey>>
 

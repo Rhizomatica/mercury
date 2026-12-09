@@ -374,7 +374,14 @@ is outside the model: none of its keydowns is spaced from anything the callee
 can count.  No clear-time rule of the callee's proves the channel clear
 against that; a poll the callee can sense is held (`peer_is_transmitting`),
 one it cannot is not.  The sweep pins count the two apart (`abort_fate`'s
-`both_sensed`, which must be 0, and `both_unsensed`).
+`both_sensed`, which must be 0, and `both_unsensed`).  The cases with any
+`both_unsensed` are a measured tripwire, not a guarantee
+(`ABORT_UNSENSED_CASES_MAX`, 0 today): #662's own rule puts one there at
+0 dB (case 31), and a change of round sizes can
+too (case 42 at 0 dB with the probe-scoring change).  The fix for that
+class is caller re-polls the callee can sense, not a bound.
+`ABORT_SWEEP=<moments>[,<spacing ms>] ./test_carousel_sim` prints the
+callee sweep at 0/3/6/10 dB, a line per case, with no asserts.
 
 - `AbortKey.cfg`: as above, with the caller's idle-timer keydown `m2`
   (unsensed, one exchange -- `Exch` -- past the caller's last activity;
@@ -386,6 +393,13 @@ one it cannot is not.  The sweep pins count the two apart (`abort_fate`'s
   showed it for real: case 31 of 60 ABORT moments at 0 dB keyed 3.55 s
   over the caller, before the fix
   (`test_car_callee_abort_keeps_off_an_unsensed_round`).
+- `Mut_lateabort.cfg` (H = 24): the ABORT past the bound.  S keys at any
+  tick past it where it senses nothing; an OFDM `m2` is sensed from its
+  first tick, and M does not key while the DISCONNECT is up, so only the
+  unsensed caller is left.  Violates `NoOverlap` (17 steps, TLC 2.19):
+  M answers on OFDM at 1, its idle keydown on PSK starts at 13, and S keys
+  at 13, past the bound (7) -- case 42's shape.  It records the residual
+  the way `Mut_pskcpoll` once recorded #695's.
 - `Mut_pskblind.cfg` and `Mut_pskcblind.cfg` still violate (32 903 and
   43 897 distinct states): the reply-window hazards of #628 and #629 are
   unaffected.

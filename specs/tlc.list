@@ -226,6 +226,7 @@ turns     Mut_nogrid                       CarouselTurns      NoOverlap         
 turns     Mut_nologdisc                    CarouselTurns      NoOverlap              quick
 turns     Mut_noreopen                     CarouselTurns      NoKnownContOverlap     quick
 turns     Mut_onecont                      CarouselTurns      NoOverlap              quick
+turns     Mut_lateabort                    AbortKey           NoOverlap              quick
 turns     Mut_pskblind                     AbortKey           NoOverlap              quick
 turns     Mut_pskcblind                    AbortKey           NoOverlap              quick
 turns     Mut_pskcpoll                     AbortKey           ok                     quick
