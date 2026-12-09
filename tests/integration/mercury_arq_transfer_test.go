@@ -313,8 +313,10 @@ func TestMercuryARQTransfer(t *testing.T) {
 		// ports, -m, and the bandwidth command on the control port -- wins
 		// over it; a body setting those measures nothing.  The hook cannot
 		// show whether its keys took effect (iniparser drops unknown keys
-		// without a word): pair it with MERCURY_TEST_EXPECT_LOG[_B] and a
-		// line the key makes mercury log.
+		// without a word), so the run fails if the station's startup config
+		// dump (#737) calls a key of it unknown or removed; to check a value
+		// took effect, pair it with MERCURY_TEST_EXPECT_LOG[_B] and that
+		// dump's "section:key = value" line.
 		//
 		// MERCURY_TEST_RUNG7=1: both stations ask for rung 7 (64-QAM,
 		// [arq] rung7, off by default).
@@ -338,11 +340,7 @@ func TestMercuryARQTransfer(t *testing.T) {
 			}
 		}
 		layered := false
-		bench := os.Getenv("MERCURY_TEST_INI_BODY_" + name)
-		if bench == "" {
-			bench = os.Getenv("MERCURY_TEST_INI_BODY")
-		}
-		if bench != "" {
+		if bench := benchIniBody(name); bench != "" {
 			layer(bench)
 			layered = true
 		}
@@ -601,6 +599,21 @@ func TestMercuryARQTransfer(t *testing.T) {
 		}
 		if !found {
 			failWithLogs("A's log never said %q", want)
+		}
+	}
+	// A bench body's keys were read: the startup config dump (#737) names
+	// every key it did not read, "(unknown: ...)" or "(removed: ignored)".
+	// A typo or a key mercury no longer has would otherwise measure the
+	// default config under the arm's name.
+	for _, name := range []string{"A", "B"} {
+		if benchIniBody(name) == "" {
+			continue
+		}
+		b, _ := os.ReadFile(timingLogs[name])
+		for _, line := range strings.Split(string(b), "\n") {
+			if strings.Contains(line, "(unknown: ") || strings.Contains(line, "(removed: ignored)") {
+				failWithLogs("%s: MERCURY_TEST_INI_BODY key not read: %s", name, strings.TrimSpace(line))
+			}
 		}
 	}
 	_ = connA.SetReadDeadline(time.Time{})
@@ -1075,4 +1088,13 @@ func TestMercuryARQTransfer(t *testing.T) {
 		engine = "ch"
 	}
 	t.Logf("ARQ transfer complete over %s (No=%.1f dB): %d bytes delivered", engine, params.No_dBHz, len(payload))
+}
+
+// benchIniBody is the station's MERCURY_TEST_INI_BODY: its own
+// (MERCURY_TEST_INI_BODY_A / _B) over the shared one.
+func benchIniBody(name string) string {
+	if b := os.Getenv("MERCURY_TEST_INI_BODY_" + name); b != "" {
+		return b
+	}
+	return os.Getenv("MERCURY_TEST_INI_BODY")
 }

@@ -86,10 +86,15 @@ conditions (all optional; default is codec2 `ch` on an effectively clean link):
 | `MERCURY_CH_NO` | AWGN noise density dBHz (`ch`/`watterson`; SNR3k ≈ −No − 14.82). For `pathsim`, carries its native `--snr` dB instead |
 | `MERCURY_CH_FADING` | fading profile — `ch`: `mpg`/`mpp`/`mpd`; `watterson`: any name from `utils/watterson_test --list-presets`, e.g. `ccir-poor` or `itur-mm` (standard), or the legacy `good`/`moderate`/`poor`/`flutter`/`mpg`/`mpp`/`mpd` (Butterworth taps; the watterson `mpg`/`mpp`/`mpd` are not `ch`'s profiles); `pathsim`: a preset name, e.g. `ccir-poor`, `midlat-dist-nvis` |
 | `MERCURY_CH_GAIN` | linear channel gain (default 1.0) |
+| `MERCURY_CH_SSBFILT` | `0`: the `ch`/`watterson` SSB passband filter (300–2700 Hz) off, `1`: on (the default); anything else fails, and so does setting it with `MERCURY_CH_ENGINE=pathsim`. With the filter off the bridge passes `--No` 3.01 dB lower, so `MERCURY_CH_NO` is the in-band-equivalent No and a filter-on and a filter-off run at one `MERCURY_CH_NO` carry the same in-band SNR |
 | `MERCURY_CH_NO_FWD` / `_REV` | per-direction noise override (asymmetric link: A→B forward data vs B→A reverse polls and patterns); both transports (FIFO and `-x sock`) |
 | `MERCURY_CH_FADING_FWD` / `_REV` | per-direction fading profile (`none` disables one direction) |
 | `MERCURY_TEST_PAYLOAD_KB` | transfer size in KB (default ~102 bytes = 3 DATAC15 frames) |
 | `MERCURY_TEST_RUNG7` | `1`: both stations of `TestMercuryARQTransfer` ask for rung 7, 64-QAM (`[arq] rung7`, off by default) |
+| `MERCURY_TEST_INI_BODY` / `_A` / `_B` | `TestMercuryARQTransfer`: an ini body for both stations, or one (the per-station one wins), layered over B's diversity ini and under `MERCURY_TEST_RUNG7` (a later key wins). The bench's own ports, `-m` and bandwidth win over it. A key the startup config dump calls unknown or removed fails the run |
+| `MERCURY_TEST_EXPECT_LOG` / `_B` | `TestMercuryARQTransfer`: text station A's (or B's) log must contain, e.g. the config dump's `audio:rx_early_stop = true` to show a body's value took effect |
+| `MERCURY_TEST_CRYPTO` | `TestMercuryARQEncrypted`: `off`, `optional` or `required` (the default); anything else fails. `off` runs with no `[crypto]` section, so it also runs on a build without libsodium. Each run logs a `CRYPTO-TIMING` line (connect and transfer) to pair the arms |
+| `MERCURY_TEST_CRYPTO_PAYLOAD_B` | `TestMercuryARQEncrypted`: A→B payload in bytes (default the 1 KiB probe) |
 | `MERCURY_TEST_LOGDIR` | directory to keep per-instance logs (default: temp, deleted) |
 | `MERCURY_TEST_SEED` | the channel's noise/fading seed: unset = fixed, `random` = a new one per test, a number = rerun that seed (see below) |
 | `MERCURY_TEST_SEED_LOG` | where the seed history goes (default `tests/integration/seed-history.log`) |
