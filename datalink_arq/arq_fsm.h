@@ -162,6 +162,9 @@ typedef struct
     float    rx_snr;
     /* RX_CAROUSEL: how long ago the frame ended when it was decoded. */
     uint32_t rx_age_ms;
+    /* RX_CAROUSEL: how far its SNR moved within it (dB), 0 when unknown
+     * (modem_backend_t.rx_fade_db). */
+    float    rx_fade_db;
 
     /* RX_RIVAL: an ACCEPT from car_called_crc to rival_caller_crc, or a CALL
      * to car_called_crc from rival_caller_crc (0: unknown), remote_call its
