@@ -38,19 +38,20 @@ presents the result to your application as an ordinary TCP connection.
 
 Mercury runs on Linux, Windows and macOS, including Raspberry Pi.
 
-**On-air compatibility.** 1.9.27 connects to 1.9.27 only: it puts a new
-mode, PSK3, at rung 2 (connect minor 3), so it refuses 1.9.26 and older, in
-either direction, and logs why.  Development builds of `mercuryv2` after
-1.9.27 wrap the connect minor to 0: they refuse 1.9.21 to 1.9.27, both ways,
-and log why; 1.9.20, also minor 0, is not told apart, so don't pair one with
-it.  Nor are two development builds told apart: one without rung 7 drops
-every rung-7 poll from one with `rung7` on, so a ladder change lands before
-2.0 is released.  1.9.26 and 1.9.25 connect to each other,
+**On-air compatibility.** 1.9.28 connects to 1.9.28 only: it wraps the
+connect minor to 0, so it refuses 1.9.21 to 1.9.27, both ways, and logs why;
+1.9.20, also minor 0, is not told apart, so don't pair one with it.  Nor are
+two development builds told apart: one without rung 7 drops every rung-7
+poll from one with `rung7` on, so a ladder change lands before 2.0 is
+released.  1.9.27 connects to 1.9.27 only: it puts a new mode, PSK3, at
+rung 2 (connect minor 3), so it refuses 1.9.26 and older, in either
+direction, and logs why.  1.9.26 and 1.9.25 connect to each other,
 and refuse 1.9.24 and older: their ladders' levels mean other modes.  1.9.20 to 1.9.24 (the "2.0" architecture)
 connect to each other, but not to 1.9.19 or older: their connect frames have
 a packet type of their own (and 1.9.18 and 1.9.19 did not connect to each
 other either).  A station with `mfsk_tx_only` set needs 1.9.21 or later at
 the other end.  See
+[docs/RELEASE-1.9.28.md](docs/RELEASE-1.9.28.md),
 [docs/RELEASE-1.9.27.md](docs/RELEASE-1.9.27.md),
 [docs/RELEASE-1.9.26.md](docs/RELEASE-1.9.26.md),
 [docs/RELEASE-1.9.25.md](docs/RELEASE-1.9.25.md),
