@@ -33,25 +33,9 @@
  * key = (float_bits((float)x) >> 17) - (127 << 6), phi0(xf) is
  * x >= row.thr ? row.hi : row.lo for xf < 10, and 0 for xf >= 10. */
 #define LDPC_PHI0_ROWS 1280
-#define LDPC_PHI0_KEY_SHIFT 17
-#define LDPC_PHI0_KEY_BIAS (127 << 6)
-#ifdef MERCURY_LDPC_VOLK
 #include <volk/volk_ldpc.h>
 typedef volk_ldpc_phi0_row ldpc_phi0_row;
 typedef volk_ldpc_group ldpc_simd_group;
-#else
-typedef struct {
-  int32_t thr;
-  float lo, hi;
-  int32_t pad;
-} ldpc_phi0_row;
-
-/* Positions are in check messages, permuted variables and edge indices. */
-typedef struct {
-  int deg, nvec, nlast;
-  int pos, qbase, ibase;
-} ldpc_simd_group;
-#endif
 
 extern const ldpc_phi0_row ldpc_phi0_lut[LDPC_PHI0_ROWS];
 
@@ -147,6 +131,5 @@ const struct ldpc_simd_ops *ldpc_simd_get_sse2(void);
 const struct ldpc_simd_ops *ldpc_simd_get_avx2(void);
 const struct ldpc_simd_ops *ldpc_simd_get_avx512(void);
 const struct ldpc_simd_ops *ldpc_simd_get_neon(void);
-const struct ldpc_simd_ops *ldpc_simd_get_volk(void);
 
 #endif
