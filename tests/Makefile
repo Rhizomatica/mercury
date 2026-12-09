@@ -187,7 +187,7 @@ test_gw_beacon: modem/test_gw_beacon.c $(UNITY_SRC) ../modem/gw_beacon.c
 
 # Station ID frame: the layout-3 station message (#754).
 test_station_id: modem/test_station_id.c $(UNITY_SRC) ../modem/station_id.c \
-                 ../modem/gw_beacon.c ../datalink_arq/arith.c
+                 ../modem/gw_beacon.c
 	$(CC) $(CFLAGS) -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS)
 
 # ARQ timing tests (instrumentation recording)

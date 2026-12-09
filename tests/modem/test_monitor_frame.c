@@ -163,12 +163,12 @@ void test_monitor_station_frames(void)
 void test_monitor_station_id(void)
 {
     uint8_t frame[STATION_ID_LEN];
-    TEST_ASSERT_EQUAL_INT(STATION_ID_LEN, station_id_build(frame, "PU2XYZ-10"));
+    TEST_ASSERT_EQUAL_INT(STATION_ID_LEN, station_id_build(frame, "VP2V/W1ABC-15"));
     run_frame(frame, sizeof(frame), FREEDV_MODE_DATAC16, 2.0f);
     TEST_ASSERT_EQUAL_STRING("STATION", cap_kind);
-    TEST_ASSERT_EQUAL_STRING("LAYOUT=3 CALL=PU2XYZ-10", cap_detail);
+    TEST_ASSERT_EQUAL_STRING("LAYOUT=3 CALL=VP2V/W1ABC-15", cap_detail);
 
-    frame[STATION_ID_LEN - 1] ^= 0x01;
+    frame[3] = ' ';                     /* outside the alphabet */
     run_frame(frame, sizeof(frame), FREEDV_MODE_DATAC16, 2.0f);
     TEST_ASSERT_EQUAL_STRING("LAYOUT=3", cap_detail);
     TEST_ASSERT_EQUAL_INT(2, cap_count);
