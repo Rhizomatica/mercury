@@ -190,6 +190,32 @@ void test_steady_climb_spread_only_from_mfsk_data_frames(void)
     TEST_ASSERT_EQUAL_FLOAT(0.4f, car.fade_db);
 }
 
+/* Off the floor to MFSK2K on a steady link (on air, IONOS WGN -6 dB: the
+ * floor read -9.1 to -9.5 and delivered every frame).  Off, as before: the
+ * floor stays. */
+static int after_one_steady_floor_frame(bool on, float db)
+{
+    car_set_steady_climb(on);
+    car.snr_ema = car.snr_last = db;
+    score(0, 1);
+    car_note_fade(&car, lmode(&car, 0), false, 0.3f);
+    int lv = choose_level(&car, 10000);
+    car_set_steady_climb(false);
+    return lv;
+}
+void test_steady_climb_off_keeps_the_floor_at_minus_9(void)
+{
+    TEST_ASSERT_EQUAL_INT(0, after_one_steady_floor_frame(false, -9.3f));
+}
+void test_steady_climb_on_tries_mfsk2k_from_the_floor_at_minus_9(void)
+{
+    TEST_ASSERT_EQUAL_INT(1, after_one_steady_floor_frame(true, -9.3f));
+}
+void test_steady_climb_on_not_under_the_floor_line(void)
+{
+    TEST_ASSERT_EQUAL_INT(0, after_one_steady_floor_frame(true, -10.8f));
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -207,5 +233,8 @@ int main(void)
     RUN_TEST(test_steady_climb_floor_leave_line);
     RUN_TEST(test_steady_climb_reads_the_moves_between_frames);
     RUN_TEST(test_steady_climb_spread_only_from_mfsk_data_frames);
+    RUN_TEST(test_steady_climb_off_keeps_the_floor_at_minus_9);
+    RUN_TEST(test_steady_climb_on_tries_mfsk2k_from_the_floor_at_minus_9);
+    RUN_TEST(test_steady_climb_on_not_under_the_floor_line);
     return UNITY_END();
 }

@@ -1232,6 +1232,10 @@ static float level_min_db(const car_t *c, int lv)
  * the application heard nothing.  The SNR only ever excludes: on NVIS it
  * reads 10 dB where fast rungs fail anyway, and measurement handles that. */
 #define SNR_GATE_DB 3.0f
+/* The reading from which MFSK2K is tried on a steady link (steady_climb,
+ * floor_leave_db). */
+#define FLOOR_LEAVE_STEADY_DB -10.3f
+static bool link_steady(const car_t *c);
 /* How long a data frame's reading keeps control-mode readings out of the rung
  * estimate (car_on_frame, #501). */
 #define CTL_READING_DATA_MS 120000
@@ -1270,7 +1274,14 @@ static bool level_marginal(const car_t *c, int lv)
 
 static bool level_gated(const car_t *c, int lv)
 {
-    return c->snr_valid && c->snr_ema < level_min_db(c, lv) - SNR_GATE_DB &&
+    float line = level_min_db(c, lv) - SNR_GATE_DB;
+    /* An MFSK rung on a steady link (steady_climb): gated only under the
+     * steady floor's line (floor_leave_db), where its -6.5 dB threshold
+     * less the gate ruled MFSK2K out below -9.5 and the floor stayed (on
+     * air, IONOS WGN -6 dB: the floor read -9.1 to -9.5). */
+    if (lv > 0 && mercury_mode_is_mfsk(lmode(c, lv)) && link_steady(c) && FLOOR_LEAVE_STEADY_DB < line)
+        line = FLOOR_LEAVE_STEADY_DB;
+    return c->snr_valid && c->snr_ema < line &&
            !(c->rung[lv].sent >= 3.0 && level_delivery(c, lv) >= 0.7);
 }
 
@@ -1508,6 +1519,12 @@ static float climb_allowance(const car_t *c, int from, int to)
 {
     if (mercury_mode_is_mfsk(lmode(c, from)) && lmode(c, to) == MERCURY_MODE_PSK3 && fade_says_steady(c))
         return SNR_GATE_DB;
+    /* Off the floor to an MFSK rung on a steady link: from the steady
+     * floor's line (floor_leave_db), where half of MFSK2K's gate wanted
+     * -8.0 dB and the floor stayed at -9.1 to -9.5 (IONOS WGN -6 dB). */
+    if (from == 0 && to > 0 && mercury_mode_is_mfsk(lmode(c, to)) && link_steady(c) &&
+        level_min_db(c, to) - FLOOR_LEAVE_STEADY_DB > SNR_GATE_DB / 2)
+        return level_min_db(c, to) - FLOOR_LEAVE_STEADY_DB;
     return SNR_GATE_DB / 2;
 }
 
@@ -1521,7 +1538,6 @@ static float climb_allowance(const car_t *c, int from, int to)
  * channel (test_mfsk_modem, snr_reads_the_channel), so the line is a
  * reading of -10.3.  At -9.0 on air (IONOS WGN -6 dB) the floor read -9.1
  * to -9.4 and never left. */
-#define FLOOR_LEAVE_STEADY_DB -10.3f
 static float floor_leave_db(const car_t *c, int lv)
 {
     if (mercury_mode_is_mfsk(lmode(c, lv)) && link_steady(c)) return FLOOR_LEAVE_STEADY_DB;
