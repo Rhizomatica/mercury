@@ -1287,7 +1287,8 @@ static void gw_beacon_tick(const arq_runtime_snapshot_t *snap, bool arq_tx_queue
     memcpy(b.call, call, call_len + 1);
 
     uint32_t frequency_hz = 0;
-    gw_beacon_get_config(NULL, b.grid, &frequency_hz, &b.services);
+    gw_beacon_get_config(NULL, b.grid, &frequency_hz, NULL);
+    b.service = gw_beacon_next_service();   /* one a beacon, in turn */
     if (frequency_hz == 0)
     {
         /* No [beacon] frequency_hz: the radio's dial, if Mercury reads it

@@ -459,7 +459,8 @@ interval_s = 900
 frequency_hz = 0
 
 ; Services offered, any of: rms, p2p, bbs, hermes, chat, other (separated by
-; commas or spaces).  Empty (the default): the beacon doesn't say.
+; commas or spaces).  Each beacon names one; with several, they take turns.
+; Empty (the default): the beacon doesn't say.
 ;services = rms,p2p
 
 [hl2]
