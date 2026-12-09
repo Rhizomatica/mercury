@@ -276,6 +276,9 @@ set(VOLK_INSTALL_HEADERS
     ${CMAKE_CURRENT_SOURCE_DIR}/include/volk/volk_alloc.hh
     ${CMAKE_CURRENT_SOURCE_DIR}/include/volk/volk_complex.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/volk/volk_common.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/volk/volk_ldpc.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/volk/volk_ldpc_impl.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/volk/volk_ldpc_iteration.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/volk/volk_mathematical_functions.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/volk/saturation_arithmetic.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/volk/volk_avx_intrinsics.h
