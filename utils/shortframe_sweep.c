@@ -38,6 +38,7 @@
 #include "mfsk.h"
 #include "mpdecode_core.h"
 #include "ldpc_codes.h"
+#include "ldpc_flat.h"
 
 #define NCAR     50
 #define MM       32
@@ -128,6 +129,11 @@ int main(int argc, char **argv)
         return 1;
     }
     ldpc_codes_setup(&ldpc, (char *)codename);
+    if (!ldpc_flat_attach(&ldpc))
+    {
+        fprintf(stderr, "cannot build the LDPC decoder for %s\n", codename);
+        return 1;
+    }
     int    K    = ldpc.NumberRowsHcols;
     int    N    = ldpc.CodeLength;
     double rate = (double)K / (double)N;
@@ -217,5 +223,6 @@ int main(int argc, char **argv)
     }
 
     free(sym); free(cbits); free(llr); free(acc); free(perm);
+    ldpc_flat_detach(&ldpc);
     return 0;
 }

@@ -14,6 +14,7 @@
 #include "freedv_api.h"                  /* freedv_gen_crc16 */
 #include "ldpc_codes.h"
 #include "mpdecode_core.h"
+#include "ldpc_flat.h"
 #include "kiss_fftr.h"
 
 /* Three layouts (carriers, symbols, markers, pulse) at 100 baud: 3 wide
@@ -128,6 +129,7 @@ mpsk_t *mpsk_open(int level)
         if (!strcmp(ldpc_codes[i].name, l->code)) ci = i;
     if (ci < 0) { free(m); return NULL; }
     ldpc_codes_setup(&m->ldpc, (char *)l->code);
+    if (!ldpc_flat_attach(&m->ldpc)) { free(m); return NULL; }
     m->N = m->ldpc.CodeLength;
     m->K = m->N - m->ldpc.NumberParityBits;
     m->nbytes = m->K / 8;
@@ -229,6 +231,7 @@ void mpsk_close(mpsk_t *m)
     free(m->llr); free(m->cw);
     tx_free(m);
     rx_free(m);
+    ldpc_flat_detach(&m->ldpc);
     free(m);
 }
 
