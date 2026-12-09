@@ -276,7 +276,6 @@ int main(int argc, char *argv[]) {
     // frame = 0;
     while (fread(&input_double[offset], sizeof(double), nread, fin) == nread) {
       // fprintf(stderr, "Frame %d\n", frame);
-      for (i = 0; i < CodeLength; i++) input_float[i] = (float)input_double[i];
       if (sdinput) {
         if (testframes) {
           char in_char;
@@ -295,7 +294,7 @@ int main(int argc, char *argv[]) {
             Tbits_raw++;
           }
         }
-        sd_to_llr(input_float, input_float, CodeLength);
+        sd_to_llr(input_float, input_double, CodeLength);
       }
 
       iter = run_ldpc_decoder(&ldpc, out_char, input_float, &parityCheckCount);
