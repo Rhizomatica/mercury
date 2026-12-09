@@ -4,7 +4,7 @@
  */
 #include "ldpc_simd.h"
 
-#if defined(__aarch64__)
+#if !defined(MERCURY_NO_SIMD) && defined(__aarch64__)
 #define LV_HAVE_NEONV8 1
 #define VOLK_LDPC_LANES 4
 #define VOLK_KERNEL(name) name##_a_neonv8

@@ -44,6 +44,15 @@ endif
 COMMON_CFLAGS ?= -Wall -O2 -std=gnu11 -pthread -D_GNU_SOURCE
 COMMON_CFLAGS += $(EXTRA_CPPFLAGS) $(EXTRA_CFLAGS)
 
+# Deterministic scalar-only build: no assembly/SIMD kernels anywhere (the
+# LDPC kernels, the VOLK dot, ofdm.c's float4 path). Results then come only
+# from the plain C loops, reproducible across compilers and CPUs. Enable
+# with:  make MERCURY_NO_SIMD=1 ...
+MERCURY_NO_SIMD ?= 0
+ifeq ($(MERCURY_NO_SIMD),1)
+COMMON_CFLAGS += -DMERCURY_NO_SIMD
+endif
+
 # Link flags for the binaries we ship: every link line puts them before its
 # objects and libraries, where order-sensitive flags such as -Wl,--as-needed
 # take effect.

@@ -4,7 +4,7 @@
  */
 #include "ldpc_simd.h"
 
-#if defined(__SSE2__)
+#if !defined(MERCURY_NO_SIMD) && defined(__SSE2__)
 #define LV_HAVE_SSE2 1
 #define VOLK_LDPC_LANES 4
 #define VOLK_KERNEL(name) name##_a_sse2

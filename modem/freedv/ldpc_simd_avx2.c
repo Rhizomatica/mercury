@@ -4,7 +4,7 @@
  */
 #include "ldpc_simd.h"
 
-#if defined(__AVX2__)
+#if !defined(MERCURY_NO_SIMD) && defined(__AVX2__)
 #define LV_HAVE_AVX2 1
 #define VOLK_LDPC_LANES 8
 #define VOLK_KERNEL(name) name##_a_avx2

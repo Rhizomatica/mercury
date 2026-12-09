@@ -258,6 +258,9 @@ phi0.o: phi0.c phi0.h
 LDPC_SIMD_DEPS = ldpc_simd.h ldpc_simd_volk.h mpdecode_internal.h phi0.h
 
 LDPC_SIMD_X86 := $(and $(filter x86_64% i386% i486% i586% i686%,$(TARGET_MACHINE)),$(if $(findstring apple,$(TARGET_MACHINE)),,1))
+ifeq ($(MERCURY_NO_SIMD),1)
+LDPC_SIMD_X86 :=
+endif
 ifneq ($(LDPC_SIMD_X86),)
 LDPC_SSE2_FLAGS = -msse2
 LDPC_AVX2_FLAGS = -mavx2
@@ -278,6 +281,7 @@ ldpc_simd_avx512.o: ldpc_simd_avx512.c $(LDPC_SIMD_DEPS)
 	$(CC) $(CFLAGS) $(LDPC_AVX512_FLAGS) -ffp-contract=off -c ldpc_simd_avx512.c
 ldpc_simd_neon.o: ldpc_simd_neon.c $(LDPC_SIMD_DEPS)
 	$(CC) $(CFLAGS) -ffp-contract=off -c ldpc_simd_neon.c
+
 
 gp_interleaver.o: gp_interleaver.c gp_interleaver.h
 	$(CC) $(CFLAGS) -c gp_interleaver.c
