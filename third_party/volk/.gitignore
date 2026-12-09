@@ -1,0 +1,7 @@
+*~
+*.pyc
+*.pyo
+*build*/
+bin/
+archives/
+bin/
