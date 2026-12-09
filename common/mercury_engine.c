@@ -217,7 +217,7 @@ int mercury_engine_init(const mercury_config *cfg,
                        (uint32_t)cfg->busy_hang_ms);
     modem_set_busy_detect_enabled(cfg->busy_detect);
     modem_set_busy_reseed_on_hop(cfg->busy_reseed_on_hop);
-    uint8_t beacon_services = 0;
+    uint64_t beacon_services = 0;
     bool beacon_services_ok =
         gw_beacon_services_parse(cfg->beacon_services, &beacon_services) == 0;
     gw_beacon_configure(cfg->beacon_enabled, cfg->beacon_interval_s,
@@ -458,11 +458,11 @@ int mercury_engine_init(const mercury_config *cfg,
                         "beacons go without one", cfg->beacon_grid);
     if (!beacon_services_ok)
         HLOGW("engine", "[beacon] services '%s' has a name Mercury doesn't know "
-                        "(rms, p2p, bbs, hermes, chat, other): beacons say no "
+                        "(hermes, uucp, nncp, chat, rms, p2p, bbs, other): beacons say no "
                         "service", cfg->beacon_services);
     if (cfg->beacon_enabled)
     {
-        int iv; char grid[5]; uint32_t hz; uint8_t svc;
+        int iv; char grid[5]; uint32_t hz; uint64_t svc;
         gw_beacon_get_config(&iv, grid, &hz, &svc);
         char svc_names[48];
         gw_beacon_services_format(svc, svc_names, sizeof(svc_names));
@@ -470,8 +470,9 @@ int mercury_engine_init(const mercury_config *cfg,
         if (hz) snprintf(freq, sizeof(freq), "%u Hz", (unsigned)hz);
         else    snprintf(freq, sizeof(freq), "read from the radio");
         HLOGI("engine", "Gateway beacon on: every %d s +/- 10 %% while listening, "
-                        "grid %s, frequency %s, services %s", iv, grid[0] ? grid : "none",
-              freq, svc_names[0] ? svc_names : "not said");
+                        "grid %s, frequency %s, services %s%s", iv, grid[0] ? grid : "none",
+              freq, svc_names[0] ? svc_names : "not said",
+              strchr(svc_names, ',') ? " (one a beacon, in turn)" : "");
     }
     HLOGI("engine", "Mercury engine initialised");
     return 0;

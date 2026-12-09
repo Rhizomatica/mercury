@@ -149,62 +149,118 @@ void test_format(void)
     TEST_ASSERT_EQUAL_STRING("CALL=K6ORJ FREQ=7102500 GRID=CM87 BW=2300", s);
 }
 
-/* ---- services (bits 2-7 of byte 13) ---- */
+/* ---- services (bits 2-7 of byte 13: one code a beacon) ---- */
 
-void test_services_wire_bits_and_round_trip(void)
+void test_service_code_on_the_wire_and_round_trip(void)
 {
     gw_beacon_t b = make("K6ORJ", 7102500, "CM87", 2300), out;
-    b.services = GW_BEACON_SVC_RMS | GW_BEACON_SVC_P2P;
+    b.service = GW_BEACON_SVC_P2P;
     uint8_t f[GW_BEACON_LEN];
     TEST_ASSERT_EQUAL_INT(GW_BEACON_LEN, gw_beacon_build(f, &b));
-    TEST_ASSERT_EQUAL_HEX8(0x0E, f[13]);          /* 2300 Hz (2) | RMS (4) | P2P (8) */
+    TEST_ASSERT_EQUAL_HEX8(0x1A, f[13]);          /* 2300 Hz (2) | P2P (6 << 2) */
     TEST_ASSERT_EQUAL_INT(0, gw_beacon_parse(f, sizeof(f), &out));
     TEST_ASSERT_EQUAL_INT(2300, out.bw_hz);
-    TEST_ASSERT_EQUAL_HEX8(GW_BEACON_SVC_RMS | GW_BEACON_SVC_P2P, out.services);
+    TEST_ASSERT_EQUAL_UINT8(GW_BEACON_SVC_P2P, out.service);
     char s[96];
     gw_beacon_format(&out, s, sizeof(s));
-    TEST_ASSERT_EQUAL_STRING("CALL=K6ORJ FREQ=7102500 GRID=CM87 BW=2300 SVC=RMS,P2P", s);
+    TEST_ASSERT_EQUAL_STRING("CALL=K6ORJ FREQ=7102500 GRID=CM87 BW=2300 SVC=P2P", s);
 }
 
 /* A beacon from the first release (bits 2-7 zero) reads as "not said". */
-void test_services_absent_in_first_release_frames(void)
+void test_service_absent_in_first_release_frames(void)
 {
     gw_beacon_t b = make("AB1", 14105000, "AA00", 500), out;
     uint8_t f[GW_BEACON_LEN];
     gw_beacon_build(f, &b);
     TEST_ASSERT_EQUAL_HEX8(0x01, f[13]);
     TEST_ASSERT_EQUAL_INT(0, gw_beacon_parse(f, sizeof(f), &out));
-    TEST_ASSERT_EQUAL_HEX8(0, out.services);
+    TEST_ASSERT_EQUAL_UINT8(GW_BEACON_SVC_NONE, out.service);
+    char s[96];
+    gw_beacon_format(&out, s, sizeof(s));
+    TEST_ASSERT_NULL(strstr(s, "SVC="));
 }
 
-void test_services_all_six(void)
+/* The highest code fills bits 2-7 and leaves the bandwidth alone; a code
+ * this release has no name for (a newer sender's) shows as its number. */
+void test_service_code_max_and_unknown(void)
 {
     gw_beacon_t b = make("K6ORJ", 0, "", 2750), out;
-    b.services = GW_BEACON_SVC_MASK;
+    b.service = GW_BEACON_SVC_MAX;
     uint8_t f[GW_BEACON_LEN];
     gw_beacon_build(f, &b);
     TEST_ASSERT_EQUAL_HEX8(0xFF, f[13]);
     TEST_ASSERT_EQUAL_INT(0, gw_beacon_parse(f, sizeof(f), &out));
     TEST_ASSERT_EQUAL_INT(2750, out.bw_hz);
+    TEST_ASSERT_EQUAL_UINT8(63, out.service);
+    TEST_ASSERT_NULL(gw_beacon_service_name(63));
     char s[64];
-    gw_beacon_services_format(out.services, s, sizeof(s));
-    TEST_ASSERT_EQUAL_STRING("RMS,P2P,BBS,HERMES,CHAT,OTHER", s);
+    gw_beacon_format(&out, s, sizeof(s));
+    TEST_ASSERT_EQUAL_STRING("CALL=K6ORJ BW=2750 SVC=63", s);
 }
 
 void test_services_parse(void)
 {
-    uint8_t m = 0xAA;
+    uint64_t m = 0xAA;
     TEST_ASSERT_EQUAL_INT(0, gw_beacon_services_parse("", &m));
-    TEST_ASSERT_EQUAL_HEX8(0, m);
+    TEST_ASSERT_EQUAL_UINT64(0, m);
     TEST_ASSERT_EQUAL_INT(0, gw_beacon_services_parse("rms,p2p", &m));
-    TEST_ASSERT_EQUAL_HEX8(GW_BEACON_SVC_RMS | GW_BEACON_SVC_P2P, m);
-    TEST_ASSERT_EQUAL_INT(0, gw_beacon_services_parse(" BBS , hermes chat,,Other ", &m));
-    TEST_ASSERT_EQUAL_HEX8(GW_BEACON_SVC_BBS | GW_BEACON_SVC_HERMES |
-                           GW_BEACON_SVC_CHAT | GW_BEACON_SVC_OTHER, m);
+    TEST_ASSERT_EQUAL_UINT64(GW_BEACON_SVC_BIT(GW_BEACON_SVC_RMS) |
+                             GW_BEACON_SVC_BIT(GW_BEACON_SVC_P2P), m);
+    TEST_ASSERT_EQUAL_INT(0, gw_beacon_services_parse(" BBS , hermes chat,,Other NNCP,uucp ", &m));
+    char s[64];
+    gw_beacon_services_format(m, s, sizeof(s));
+    TEST_ASSERT_EQUAL_STRING("HERMES,UUCP,NNCP,CHAT,BBS,OTHER", s);   /* code order */
     m = 0x55;
     TEST_ASSERT_EQUAL_INT(-1, gw_beacon_services_parse("rms,ardop", &m));
-    TEST_ASSERT_EQUAL_HEX8(0x55, m);                  /* left unset */
+    TEST_ASSERT_EQUAL_UINT64(0x55, m);                /* left unset */
     TEST_ASSERT_EQUAL_INT(-1, gw_beacon_services_parse("rmsx", &m));
+}
+
+/* The table's codes, as on the wire (#764; hermes-radio-daemon
+ * docs/BEACON-FORMAT.md has the same). */
+void test_service_codes(void)
+{
+    static const char *names[] = { NULL, "HERMES", "UUCP", "NNCP", "CHAT", "RMS", "P2P", "BBS", "OTHER", NULL };
+    for (uint8_t c = 0; c < sizeof(names) / sizeof(names[0]); c++)
+    {
+        const char *n = gw_beacon_service_name(c);
+        if (names[c]) TEST_ASSERT_EQUAL_STRING(names[c], n);
+        else          TEST_ASSERT_NULL(n);
+    }
+}
+
+/* Several services: one a beacon, in code order, starting over after the
+ * last; a beacon not queued keeps its turn; none set: "not said" every
+ * time; configuring starts over. */
+static uint8_t send_one(void)
+{
+    uint8_t c = gw_beacon_next_service();
+    gw_beacon_service_sent(c);
+    return c;
+}
+
+void test_services_take_turns(void)
+{
+    uint64_t set = 0;
+    TEST_ASSERT_EQUAL_INT(0, gw_beacon_services_parse("rms,chat,hermes", &set));
+    gw_beacon_configure(true, 900, "", 0, set);
+    static const uint8_t want[] = { GW_BEACON_SVC_HERMES, GW_BEACON_SVC_CHAT, GW_BEACON_SVC_RMS,
+                                    GW_BEACON_SVC_HERMES, GW_BEACON_SVC_CHAT };
+    for (size_t i = 0; i < sizeof(want); i++)
+        TEST_ASSERT_EQUAL_UINT8(want[i], send_one());
+    /* RMS's beacon never queued: RMS is still next */
+    TEST_ASSERT_EQUAL_UINT8(GW_BEACON_SVC_RMS, gw_beacon_next_service());
+    TEST_ASSERT_EQUAL_UINT8(GW_BEACON_SVC_RMS, send_one());
+    gw_beacon_configure(true, 900, "", 0, set);
+    TEST_ASSERT_EQUAL_UINT8(GW_BEACON_SVC_HERMES, send_one());
+
+    gw_beacon_configure(true, 900, "", 0, GW_BEACON_SVC_BIT(GW_BEACON_SVC_P2P));
+    TEST_ASSERT_EQUAL_UINT8(GW_BEACON_SVC_P2P, send_one());
+    TEST_ASSERT_EQUAL_UINT8(GW_BEACON_SVC_P2P, send_one());
+
+    gw_beacon_configure(true, 900, "", 0, 0);
+    TEST_ASSERT_EQUAL_UINT8(GW_BEACON_SVC_NONE, send_one());
+    TEST_ASSERT_EQUAL_UINT8(GW_BEACON_SVC_NONE, send_one());
 }
 
 /* ---- schedule ---- */
@@ -312,13 +368,14 @@ void test_host_beacons_hold_the_gateway_beacon(void)
 
 void test_interval_is_clamped(void)
 {
-    int iv; char g[5]; uint32_t hz; uint8_t svc;
-    gw_beacon_configure(true, 5, "cm87", 7102500, GW_BEACON_SVC_RMS | 0x03);
+    int iv; char g[5]; uint32_t hz; uint64_t svc;
+    gw_beacon_configure(true, 5, "cm87", 7102500,
+                        GW_BEACON_SVC_BIT(GW_BEACON_SVC_RMS) | GW_BEACON_SVC_BIT(0));
     gw_beacon_get_config(&iv, g, &hz, &svc);
     TEST_ASSERT_EQUAL_INT(GW_BEACON_INTERVAL_MIN_S, iv);
     TEST_ASSERT_EQUAL_STRING("CM87", g);
     TEST_ASSERT_EQUAL_UINT32(7102500, hz);
-    TEST_ASSERT_EQUAL_HEX8(GW_BEACON_SVC_RMS, svc);      /* bandwidth bits masked off */
+    TEST_ASSERT_EQUAL_UINT64(GW_BEACON_SVC_BIT(GW_BEACON_SVC_RMS), svc);   /* code 0 dropped */
     gw_beacon_configure(true, 999999, "bad", 0, 0);
     gw_beacon_get_config(&iv, g, &hz, &svc);
     TEST_ASSERT_EQUAL_INT(GW_BEACON_INTERVAL_MAX_S, iv);
@@ -337,10 +394,12 @@ int main(void)
     RUN_TEST(test_refuses_what_does_not_fit);
     RUN_TEST(test_parse_rejects_other_frames);
     RUN_TEST(test_format);
-    RUN_TEST(test_services_wire_bits_and_round_trip);
-    RUN_TEST(test_services_absent_in_first_release_frames);
-    RUN_TEST(test_services_all_six);
+    RUN_TEST(test_service_code_on_the_wire_and_round_trip);
+    RUN_TEST(test_service_absent_in_first_release_frames);
+    RUN_TEST(test_service_code_max_and_unknown);
     RUN_TEST(test_services_parse);
+    RUN_TEST(test_service_codes);
+    RUN_TEST(test_services_take_turns);
     RUN_TEST(test_off_by_default_never_due);
     RUN_TEST(test_first_beacon_within_30_to_150_s);
     RUN_TEST(test_interval_with_ten_percent_jitter);

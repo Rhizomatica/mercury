@@ -1266,7 +1266,8 @@ for broadcast frames, `STATION` for a station message (the beacon, detail
 - broadcast: `LEN=<n>`
 - `STATION`: `LAYOUT=<n>`; a gateway beacon (layout 2) adds what it says,
   `CALL=<call> FREQ=<dial Hz> GRID=<grid> BW=<bw> SVC=<services>` (each but
-  `CALL` only when known; `SVC=` is a comma list such as `RMS,P2P`); see
+  `CALL` only when known; `SVC=` is one service such as `RMS`, or a number
+  for a code the release has no name for); see
   [GATEWAY-BEACON.md](GATEWAY-BEACON.md)
 
 `SNR=` is the decoder's signal-to-noise estimate in dB at the moment the frame
