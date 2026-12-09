@@ -1,7 +1,7 @@
 /* ldpc_speed -- CPU time of the OFDM modes' LDPC decoder, per code.
  *
- * The instrument behind docs/LDPC-FAST-FINDINGS.md: the stock decoder against
- * the fast one ([audio] rx_ldpc_fast) and each of its kernels, first on the
+ * The instrument behind docs/LDPC-FAST-FINDINGS.md: the library's one
+ * decoder (the flat-array one) and each of its kernels, first on the
  * smallest target class (a Cortex-A53: Raspberry Pi Zero 2 W, Pi 3).  For
  * each code it times
  *   - a decode of pure noise, which never converges and runs max_iter
@@ -15,11 +15,11 @@
  *   reps_scale multiplies the number of decodes per code (default 1;
  *              use 0.2 for a quick look, 3 for a steadier figure)
  *   mode       what to time, same inputs for all of them:
- *                stock                          run_ldpc_decoder() (default)
  *                flat | scalar                  ldpc_flat_decode(), the plain C loop
+ *                simd                           the kernel ldpc_flat_new() picks (default)
  *                sse2 | avx2 | avx512 | neon    ldpc_flat_decode(), that SIMD kernel
  *                simd                           the kernel ldpc_flat_new() picks
- *                a comma list (stock,flat,sse2,avx2,avx512) or "all": every
+ *                a comma list (flat,sse2,avx2,avx512) or "all": every
  *                  one on the same inputs in turn, three rounds each, the
  *                  fastest round counted, side by side
  *
@@ -82,9 +82,8 @@ int main(int argc, char **argv)
   double ebn0_db = argc > 1 ? atof(argv[1]) : 2.5;
   double scale = argc > 2 ? atof(argv[2]) : 1.0;
   if (scale <= 0.0) scale = 1.0;
-  char *modearg = strdup(argc > 3 ? argv[3] : "stock");
+  char *modearg = strdup(argc > 3 ? argv[3] : "simd");
   if (!strcmp(modearg, "all")) {
-    add_mode("stock");
     add_mode("flat");
     const char *v[8];
     int nv = ldpc_flat_variants(v, 8);
@@ -92,7 +91,7 @@ int main(int argc, char **argv)
   } else {
     for (char *t = strtok(modearg, ","); t; t = strtok(NULL, ",")) add_mode(t);
   }
-  if (g_nm == 0) add_mode("stock");
+  if (g_nm == 0) add_mode("simd");
   const int multi = g_nm > 1;
   const int rounds = multi ? 3 : 1;
 
@@ -129,14 +128,10 @@ int main(int argc, char **argv)
     int okc[MAXMODE];
     for (int m = 0; m < g_nm; m++) {
       const char *mode = g_modes[m];
-      struct ldpc_flat *fl = NULL;
-      int stock = !strcmp(mode, "stock");
-      if (!stock) {
-        fl = ldpc_flat_new_variant(&ldpc, !strcmp(mode, "flat") ? "scalar" : !strcmp(mode, "simd") ? "auto" : mode);
-        if (!fl) {
-          fprintf(stderr, "ldpc_speed: no kernel '%s' here\n", mode);
-          return 1;
-        }
+      struct ldpc_flat *fl = ldpc_flat_new_variant(&ldpc, !strcmp(mode, "flat") ? "scalar" : !strcmp(mode, "simd") ? "auto" : mode);
+      if (!fl) {
+        fprintf(stderr, "ldpc_speed: no kernel '%s' here\n", mode);
+        return 1;
       }
       t_fail[m] = t_conv[m] = 1e30;
       for (int rd = 0; rd < rounds; rd++) {
@@ -144,7 +139,7 @@ int main(int argc, char **argv)
         double t0 = now_cpu();
         for (int r = 0; r < reps; r++) {
           memcpy(llr, fail_in + (size_t)r * N, sizeof(float) * (size_t)N);
-          itsum += stock ? run_ldpc_decoder(&ldpc, out, llr, &pcc) : ldpc_flat_decode(fl, &ldpc, out, llr, &pcc, NULL);
+          itsum += ldpc_flat_decode(fl, &ldpc, out, llr, &pcc, NULL);
         }
         double tf = (now_cpu() - t0) / reps;
         if (tf < t_fail[m]) t_fail[m] = tf;
@@ -154,7 +149,7 @@ int main(int argc, char **argv)
         t0 = now_cpu();
         for (int r = 0; r < reps; r++) {
           memcpy(llr, conv_in + (size_t)r * N, sizeof(float) * (size_t)N);
-          itsum += stock ? run_ldpc_decoder(&ldpc, out, llr, &pcc) : ldpc_flat_decode(fl, &ldpc, out, llr, &pcc, NULL);
+          itsum += ldpc_flat_decode(fl, &ldpc, out, llr, &pcc, NULL);
           ok += pcc == M;
         }
         double tc = (now_cpu() - t0) / reps;

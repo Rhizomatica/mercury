@@ -34,16 +34,6 @@
 #define DEFAULT_SNR 10.0
 #define GAP_SAMPLES (FS / 10) /* 0.1 s of noise between bursts */
 
-/* The receiver's LDPC decoder, as in Mercury: MERCURY_RX_LDPC_FAST=1 switches on
- * the flat decoder (modem_freedv.c reads the same variable), so one binary
- * times both on the same inputs.  A probe, not a receive path.  This rule
- * must match ldpc_fast_setting() in modem/modem_freedv.c so the probe measures
- * the decoder the modem would run. */
-static int ldpc_fast_wanted(void) {
-  const char *e = getenv("MERCURY_RX_LDPC_FAST");
-  return e && *e && e[0] == '1';
-}
-
 static double now_cpu_s(void) {
   struct timespec ts;
   clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts);
@@ -69,9 +59,17 @@ int main(int argc, char **argv) {
     return 1;
   }
 
+  char ldpc_kernel[32] = "none";
+  {
+    struct freedv *probe = freedv_open(FREEDV_MODE_DATAC16);
+    if (probe != NULL) {
+      const char *k = freedv_get_ldpc_kernel(probe);
+      if (k != NULL) snprintf(ldpc_kernel, sizeof(ldpc_kernel), "%s", k);
+      freedv_close(probe);
+    }
+  }
   printf("modem_cpu_probe: %d frames per mode, decode at %+.1f dB SNR3k awgn, "
-         "sync held across frames, LDPC decoder %s\n", frames, snr,
-         ldpc_fast_wanted() ? "fast (MERCURY_RX_LDPC_FAST=1)" : "stock");
+         "sync held across frames, LDPC decoder %s\n", frames, snr, ldpc_kernel);
   printf("CPU s per audio s (CPU%% of one core); tx = raw-data encode per burst "
          "second, rx = rawdatarx in sync per audio second (gap included)\n\n");
   printf("%-8s %8s %9s %8s %8s %8s %10s\n",
@@ -85,7 +83,6 @@ int main(int argc, char **argv) {
     if (!tx || !rx) { fprintf(stderr, "freedv_open(%s) failed\n", MODES[i].name); return 1; }
     freedv_set_frames_per_burst(tx, 1);
     freedv_set_frames_per_burst(rx, 1);
-    freedv_set_ldpc_fast(rx, ldpc_fast_wanted());
 
     int nbytes = freedv_get_bits_per_modem_frame(tx) / 8;
     int npre   = freedv_get_n_tx_preamble_modem_samples(tx);

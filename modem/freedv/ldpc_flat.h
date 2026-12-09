@@ -26,8 +26,17 @@ struct ldpc_flat;
 /* Build the decoder's graph and workspace for this LDPC instance (the graph
  * is derived with the stock init_c_v_nodes(), so it is the stock graph).
  * Returns NULL if the graph is not one the flat layout reproduces exactly
- * (or on allocation failure); the caller then keeps the stock decoder. */
+ * (or on allocation failure); the caller then fails the open: there is no
+ * second decoder. */
 struct ldpc_flat *ldpc_flat_new(struct LDPC *ldpc);
+
+/* Build the instance's decoder, once, at open: ldpc->flat = ldpc_flat_new().
+ * Returns 1 when the instance can decode, 0 when the graph cannot be built
+ * or memory ran out (the caller then fails the open: there is no second
+ * decoder to fall back to).  Calling it again returns the same decoder. */
+int ldpc_flat_attach(struct LDPC *ldpc);
+/* Free the instance's decoder (the instance is going away). */
+void ldpc_flat_detach(struct LDPC *ldpc);
 
 /* The same, with the kernel named: "scalar" (the plain C loop, on every
  * CPU), "sse2", "avx2", "avx512", "neon" (aarch64 only), or "auto" (NULL =

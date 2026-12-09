@@ -33,6 +33,7 @@
 #include "unity.h"
 #include "freedv_api.h"
 #include "interldpc.h"
+#include "ldpc_flat.h"
 #include "ldpc_codes.h"
 #include "modem_freedv.h"
 #include "mpdecode_core.h"
@@ -74,6 +75,13 @@ static double gauss(void)
 
 /* The codes of DATAC1/DATAC3 and of DATAC17/QAM16C2. */
 static const char *CODES[] = { "H_4096_8192_3d", "H_1024_2048_4f", "H_16200_9720" };
+
+/* The decoder is built at open; the library has no other path. */
+static void setup_decoder(struct LDPC *ldpc, const char *name)
+{
+    ldpc_codes_setup(ldpc, (char *)name);
+    TEST_ASSERT_TRUE_MESSAGE(ldpc_flat_attach(ldpc), name);
+}
 
 static void test_off_by_default(void)
 {
@@ -141,7 +149,7 @@ static void test_noise_stops_early_only_when_on(void)
 {
     for (unsigned c = 0; c < sizeof(CODES) / sizeof(CODES[0]); c++) {
         struct LDPC ldpc;
-        ldpc_codes_setup(&ldpc, (char *)CODES[c]);
+        setup_decoder(&ldpc, CODES[c]);
         int n = ldpc.CodeLength;
         float *llr = malloc(sizeof(float) * (size_t)n);
         uint8_t *out = malloc((size_t)n);
@@ -167,6 +175,7 @@ static void test_noise_stops_early_only_when_on(void)
         }
         free(llr);
         free(out);
+        ldpc_flat_detach(&ldpc);
     }
 }
 
@@ -176,7 +185,7 @@ static void test_converging_decode_is_the_same(void)
 {
     for (unsigned c = 0; c < sizeof(CODES) / sizeof(CODES[0]); c++) {
         struct LDPC ldpc;
-        ldpc_codes_setup(&ldpc, (char *)CODES[c]);
+        setup_decoder(&ldpc, CODES[c]);
         int n = ldpc.CodeLength;
         float *llr = malloc(sizeof(float) * (size_t)n);
         uint8_t *a = malloc((size_t)n), *b = malloc((size_t)n);
@@ -204,6 +213,7 @@ static void test_converging_decode_is_the_same(void)
         free(llr);
         free(a);
         free(b);
+        ldpc_flat_detach(&ldpc);
     }
 }
 
@@ -237,7 +247,7 @@ static void cliff_frame(struct LDPC *ldpc, uint64_t seed, int64_t aq, int64_t bq
 static void late_frame_is_the_same(const char *code, int ndata, uint64_t seed, int64_t aq, int64_t bq, int min_iter)
 {
     struct LDPC ldpc;
-    ldpc_codes_setup(&ldpc, (char *)code);
+    setup_decoder(&ldpc, code);
     set_data_bits_per_frame(&ldpc, ndata);
     unsigned char *data = malloc((size_t)ndata);
     float *llr = malloc(sizeof(float) * (size_t)ldpc.coded_bits_per_frame);
@@ -267,6 +277,7 @@ static void late_frame_is_the_same(const char *code, int ndata, uint64_t seed, i
     free(llr);
     free(a);
     free(b);
+    ldpc_flat_detach(&ldpc);
 }
 
 /* DATAC17's code as DATAC17 uses it (9488 data bits, the rest of the 9720

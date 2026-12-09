@@ -22,6 +22,7 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "ldpc_flat.h"
 #include "mpdecode_core.h"
 #include "H_256_768_22.h"
 
@@ -54,8 +55,9 @@ void setUp(void)
     ldpc.data_bits_per_frame = KDATA;
     ldpc.coded_bits_per_frame = NCODE;
     ldpc.protection_mode = 0; /* EQUAL — run_ldpc_decoder called directly */
+    TEST_ASSERT_TRUE(ldpc_flat_attach(&ldpc));
 }
-void tearDown(void) {}
+void tearDown(void) { ldpc_flat_detach(&ldpc); }
 
 /* Fixed-seed PCG32 + Box-Muller so the tests are fully deterministic. */
 static uint64_t rng_s, rng_inc;

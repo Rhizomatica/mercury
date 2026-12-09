@@ -1,10 +1,10 @@
 /*
   FILE...: ldpc_flat.c
 
-  See ldpc_flat.h.  Every float operation below is the one run_ldpc_decoder()
-  / init_c_v_nodes() / SumProductStall() does, in the same order and with
-  the same types, so the results are bit for bit the stock ones; the test is
-  tests/modem/test_ldpc_flat.c.
+  See ldpc_flat.h.  Every float operation below is the one the stock decoder
+  (tests/modem/ldpc_stock_ref.c) and init_c_v_nodes() do, in the same order
+  and with the same types, so the results are bit for bit the stock ones; the
+  test is tests/modem/test_ldpc_flat.c.
 
   Copyright (C) 2026 Rhizomatica
   SPDX-License-Identifier: LGPL-2.1-or-later
@@ -22,7 +22,7 @@
 #include "mpdecode_internal.h"
 #include "phi0.h"
 
-/* The early-stop rule of SumProductStall() applies only where
+/* The early-stop rule (tests/modem/ldpc_stock_ref.c has the stock copy) applies only where
  * ldpc->early_stop_code is set: DATAC1's code.  Its constants are
  * mpdecode_internal.h's (the identity tests in tests/modem/test_ldpc_flat.c
  * compare the two decoders with it on). */
@@ -179,6 +179,19 @@ struct ldpc_flat *ldpc_flat_new_variant(struct LDPC *ldpc, const char *name) {
 }
 
 struct ldpc_flat *ldpc_flat_new(struct LDPC *ldpc) { return ldpc_flat_new_variant(ldpc, NULL); }
+
+int ldpc_flat_attach(struct LDPC *ldpc) {
+  if (ldpc == NULL) return 0;
+  if (ldpc->flat == NULL)
+    ldpc->flat = ldpc_flat_new_variant(ldpc, NULL);
+  return ldpc->flat != NULL;
+}
+
+void ldpc_flat_detach(struct LDPC *ldpc) {
+  if (ldpc == NULL) return;
+  ldpc_flat_free(ldpc->flat);
+  ldpc->flat = NULL;
+}
 
 static struct ldpc_flat *ldpc_flat_build(struct LDPC *ldpc) {
   int N = ldpc->CodeLength, M = ldpc->NumberParityBits;
@@ -345,7 +358,7 @@ int ldpc_flat_decode(struct ldpc_flat *f, struct LDPC *ldpc, uint8_t out_char[],
       result = iter + 1;
       break;
     }
-    /* the stock decoder's second stop (mpdecode_core.c,
+    /* the stock decoder's second stop (tests/modem/ldpc_stock_ref.c,
      * decisions_are_codeword): this iteration's decisions are a codeword */
     if (ldpc_cw_bits(f->cw, out_char)) {
       *parityCheckCount = M;
