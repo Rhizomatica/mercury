@@ -1,7 +1,8 @@
 # Plan: station ID during and after an ARQ session (#754)
 
-Status: step 1 (the frame) in progress on `feature/station-id-frame`; the
-rest is a draft.  Base: `mercuryv2` at c08ef72a.  Reply on the issue:
+Status: step 1 (the frame) on `feature/station-id-frame` (#759); the rest
+is a draft.  Unparked 2026-12-09: station ID is legally required for
+amateur use, and Mercury sends none.  Base: `mercuryv2` at c08ef72a.  Reply on the issue:
 https://github.com/Rhizomatica/mercury/issues/754#issuecomment-7519412628
 
 ## The problem
@@ -10,8 +11,13 @@ Today only a CALL or a CQ puts a callsign on the air.  The callee never sends
 its own (an ACCEPT carries CRC16s, rounds and DISCONNECT carry the session
 id), and `CWID ON` is answered `OK` and does nothing
 (`data_interfaces/tcp_interfaces.c`, `docs/TNC.md` "CWID").  US 47 CFR
-§97.119(a) asks for an ID every 10 minutes during a communication and at its
-end, and ITU RR 25.9 asks for one "at short intervals".  The host can't fill
+§97.119(a) asks for the callsign "at the end of each communication, and at
+least every 10 minutes during a communication"; ITU RR 25.9 asks for it "at
+short intervals".  For data emissions §97.119(b)(3) asks for the ID "by a
+RTTY emission using a specified digital code", and §97.309(a) lists those
+codes (Baudot, AMTOR, ASCII), plus any publicly documented technique that
+uses one of them (CLOVER, G-TOR, PacTOR).  Brazil's current rule is
+unconfirmed (Resolução 697/2018 is revoked and had no ID clause).  The host can't fill
 the gap: broadcasts and the gateway beacon give way to ARQ, and audio the host
 plays itself would land on Mercury's turns.
 
@@ -39,10 +45,20 @@ the control mode:
 
     offset size field
       0     1   0xE3  (PACKET_TYPE_STATION << 5 | 3)
-      1    13   arithmetic_encode(callsign), as the CQ frame encodes it
+      1    13   the callsign, 7-bit ASCII (A-Z 0-9 '-' '/'), NUL-padded
 
-- arith coding rather than base 40: base 40 holds 9 characters, the CQ
-  encoder about 14, and an ID must fit every callsign that can CALL.
+- ASCII, not the CQ frame's arithmetic code: ASCII is a specified code
+  (§97.309(a)), carried in a publicly documented modem, the PacTOR case
+  §97.309(a)(4) names.  A 38-symbol arithmetic code isn't a specified code,
+  so read strictly an ID coded with it might not count.  The CALL stays
+  arithmetic-coded: changing it is a protocol break, and the ID frame is
+  what satisfies §97.119.
+- Thirteen characters cover any callsign with an SSID or a portable prefix
+  (`VP2V/W1ABC-15`).  `CALLSIGN_MAX_SIZE` allows 15: with ID on, a 14- or
+  15-character MYCALL is refused at startup with a clear log line (step 2),
+  not split over two frames.  Nobody has one.
+- The parser takes only the alphabet followed by NULs, so a corrupt frame
+  never names a station; the modem's CRC guards the rest.
 - Not a CQ frame: a CQ invites a call, and hosts and monitors would report
   it as one.
 - Never encrypted: station messages sit outside the session's AEAD.
@@ -50,8 +66,8 @@ the control mode:
   `broadcast_rx_frame()` at any mode (`modem/modem.c`, `PACKET_TYPE_STATION`)
   and `monitor_frame.c` names them.  Extend both to show layout 3 as
   `STATION LAYOUT=3 CALL=<call>`.
-- **Open:** check that layout 3 is free in hermes-radio-daemon
-  `docs/BEACON-FORMAT.md` before taking it.
+- Layout 3 is registered in hermes-radio-daemon `docs/BEACON-FORMAT.md`
+  (hermes-radio-daemon #192, open).
 
 Mode: DATAC16 (3.74 s).  That's about 0.7 % of airtime at one ID per 540 s.
 At the MFSK floor the peer can't decode DATAC16, but the ID's job is to be
@@ -59,8 +75,8 @@ on the air, and third parties with a better path can still hear it.
 Send it on PSKC (1.42 s) only if every listener can decode PSKC; otherwise
 DATAC16.
 
-CW (the US form nobody disputes) is phase 3: the same scheduling with a
-different frame, see below.
+CW (§97.119(b)(1), the form nobody disputes) is the last step: the same
+scheduling with a different frame, see below.
 
 ### Where the ID goes in a session: first in a keydown
 
@@ -127,16 +143,22 @@ the pattern decoder already measures.  Check that in `car_on_pattern`.
 Clean teardown (`CAROUSEL-TURNS.md` §8 "Teardown"): one end sends
 DISCONNECT and the other answers with an ACK pattern.
 
-- **The DISCONNECT sender** puts the ID first in its first DISCONNECT
-  keydown.  Not in retries: one ID at the end is enough.  For M the
-  DISCONNECT is keyed clear of S's slots, and L includes the ID.  For S the
-  DISCONNECT goes in a slot, which needs `id-ok`, so M marks the keydown that
-  answers S's end request (`car_request_end` → slot).  Without room, S sends
-  the ID after the session as below.
-- **The answerer** sends its ACK pattern as today, then its ID **after the
-  session is over**, through the idle TX path, at least
-  `retry_interval_s(DATAC16)` after the pattern.  The peer's DISCONNECT retry
-  can then land in that wait without colliding.
+Both stations send their end-of-session ID **after the session, through
+the idle TX path**, with no change to the carousel (step 2):
+
+- **The DISCONNECT sender** sends its ID once its session has ended (the
+  peer's ACK pattern heard, or its retries spent).
+- **The answerer** sends its ACK pattern as today, then waits before its
+  ID, so the ID can't land on a DISCONNECT retry if the pattern was lost.
+  The plan's wait is `retry_interval_s(DATAC16)` after the pattern,
+  restarted by each DISCONNECT it answers.  `specs/teardown` gets this
+  extra keydown after the end and must show it never overlaps a retry or
+  the sender's own ID.  If it can, the wait grows to whatever the model
+  says.
+- Later option (with step 3, not step 2): the DISCONNECT sender puts its ID
+  first in its first DISCONNECT keydown instead.  That saves one keydown,
+  but it changes the carousel's teardown and needs the teardown model with
+  mutants.
 - **Any other end** (lost-peer watchdog, ABORT, DISCONNECT with nothing heard
   for 120 s, link loss): queue one ID through the idle TX path.
 
@@ -175,49 +197,59 @@ ID has ended (`car_on_tx_done`).
   a `docs/STATION-ID.md` that says what is and isn't covered, as
   `GATEWAY-BEACON.md` does.
 
-### Phase 3: CW
+### Step 4: CW
 
 A pseudo-mode `MERCURY_MODE_CWID` in the modem: the frame's bytes are the
 callsign, and the modem renders "DE <call>" as a keyed tone (raised-cosine
 edges, a few ms, to keep the spectrum clean) at the audio centre frequency,
 default 20 WPM.  Its airtime is fixed for a given callsign, so R1 and the
-FreeFor bounds work as for any frame.  CW is long ("DE PU2XYZ" is about
-5-6 s at 20 WPM, against 3.74 s of DATAC16), so it costs more airtime.  The
+FreeFor bounds work as for any frame.  CW is long: at 20 WPM "DE W1AW" is
+4.0 s, "DE PU2XYZ" 6.1 s, "DE PU2XYZ-10" 9.7 s, "DE VP2V/W1ABC-15" 12.2 s,
+against 3.74 s of DATAC16.  The
 same `id_frame()` callback returns a CW frame when `station_id = cw`.  Nobody
 decodes it, so there is no `IDHEARD` for CW.
 
 ## Steps
 
-1. **Frame.**  `modem/station_id.[ch]`: build/parse/format layout 3, with
-   unit tests modelled on `tests/modem/test_gw_beacon.c`, and the MONITOR
-   line (`STATION LAYOUT=3 CALL=<call>`).  The RX path → `IDHEARD` goes
-   with the other control-port lines in step 5.  The same PR makes the
-   arithmetic model a constant table: `init_model()` rewrote a shared
-   `cum_freq` while the monitor decoders (#758) and the ARQ thread code
-   callsigns in parallel.  Before merge: the layout-3 entry in
-   hermes-radio-daemon `docs/BEACON-FORMAT.md`, where 3-30 are reserved
-   today.  That PR also makes radiod decode and show layouts 2 and 3, not
-   drop them (#760).
-2. **End-of-session ID through the idle path.**  This needs no carousel
-   change and covers "at the end" plus the callee's missing ID.  It can
-   ship on its own and is the smallest useful PR.  The station-message path
-   holds the gateway beacon for 8 hours after any host station frame
-   (#760).  Layout 3 is exempt (`gw_beacon_frame_holds()`, in step 1), so
-   an ID after each session does not silence the beacon.  Keep it that way
-   if the ID moves to another TX path.
-3. **M in-session.**  The ID goes first in M's keydown when due, counted in
-   FreeFor and `max_keydown_ms`.  Model first (Verification, TLA+).
-4. **S in-session.**  The `id-ok` grant (a spare bit, or a new field or
-   frame type: there is no minor revision left), S putting its ID first, M
-   closing the grant when it hears it.  Model first, with mutants.
-5. **Control port and config.**  `CWID`, ini keys, `IDSENT`/`IDHEARD`,
-   docs.
-6. **CW mode** (phase 3).
+Each step goes through TLA+ with mutants before its code, where it changes
+who keys and when (Verification).
+
+1. **Frame** (#759).  `modem/station_id.[ch]`: build/parse/format layout 3,
+   the callsign in ASCII, with unit tests and the MONITOR line
+   (`STATION LAYOUT=3 CALL=<call>`).  The same PR exempts layout 3 from the
+   gateway beacon's 8-hour hold after host station frames (#760,
+   `gw_beacon_frame_holds()`), and makes the arithmetic model a constant
+   table (`init_model()` rewrote a shared `cum_freq` while the monitor
+   decoders, #758, and the ARQ thread code callsigns in parallel).  Before
+   merge: the layout-3 entry in hermes-radio-daemon `docs/BEACON-FORMAT.md`
+   (#192), which also makes radiod decode and show layouts 2 and 3.
+2. **End-of-session ID, both stations**, through the idle TX path after the
+   session ("End of session" above).  This covers the callee, which today
+   never identifies, and the "end of each communication" rule, with no
+   carousel change.  `specs/teardown` gets the extra keydown after the end.
+   Also in this step, since it turns the ID on:
+   - the switch: `CWID ON|OFF` and `[arq] station_id = off|frame`;
+   - refusing a 14- or 15-character MYCALL at startup when the ID is on,
+     with a clear log line;
+   - `IDSENT`/`IDHEARD` on the control port, and the docs.
+   Keep layout 3 exempt from the beacon hold if the ID moves to another TX
+   path.
+3. **In-session ID every `station_id_interval_s`** (default 540 s).  It
+   matters only for sessions over 10 minutes.  M puts its ID first in its
+   keydown when due, counted in FreeFor and `max_keydown_ms`; S gets room
+   through the `id-ok` grant, which needs a place on the wire (a spare bit,
+   or a new field or frame type: there is no minor revision left) and its
+   own TLA+ model.
+4. **Optional CW ID** (§97.119(b)(1), the form nobody disputes), to make
+   `CWID ON` key real CW: `station_id = cw`.  4-12 s of air per ID at
+   20 WPM, depending on the callsign.
 
 ## Verification
 
-- Unit (done in step 1): the layout-3 round trip, callsigns of 1-15 characters, refusal of
-  ones that don't fit.
+- Unit (done in step 1): the exact wire bytes, the round trip for 1-13
+  characters including `/` and `-`, refusal of 14-15 characters and of
+  characters outside the alphabet, and parser rejection of anything but
+  the alphabet followed by NULs.
 - `tests/sim/carousel_bench.c` with ID on at a short interval (60 s) across
   the channel set: `car_overruns` and `car_slot_reserved` stay 0, sessions
   complete, and throughput loss is about the ID airtime share.
