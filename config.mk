@@ -332,9 +332,12 @@ endif
 # sysroot: the host's fftw3f.pc would offer the host library to a foreign
 # linker.  A sysroot given via PKG_CONFIG_LIBDIR/PKG_CONFIG_PATH (as CI
 # sets for its cross jobs) counts as safe, as the multiarch .pc intends.
-HOST_ARCH := $(shell uname -m 2>/dev/null)
-TARGET_ARCH := $(firstword $(subst -, ,$(CC_MACHINE)))
-ifneq ($(HOST_ARCH),$(TARGET_ARCH))
+# NB: not HOST_ARCH/TARGET_ARCH -- TARGET_ARCH is a predefined implicit-rule
+# variable (make's builtin COMPILE.c appends $(TARGET_ARCH)), so defining
+# it here would inject the arch name into every builtin-rule compile.
+FFTW_HOST_ARCH := $(shell uname -m 2>/dev/null)
+FFTW_TARGET_ARCH := $(firstword $(subst -, ,$(CC_MACHINE)))
+ifneq ($(FFTW_HOST_ARCH),$(FFTW_TARGET_ARCH))
 ifeq ($(PKG_CONFIG_LIBDIR)$(PKG_CONFIG_PATH),)
   FREEDV_FFTW_CROSS_SAFE := 0
 endif
