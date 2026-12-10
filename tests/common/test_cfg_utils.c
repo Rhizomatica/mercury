@@ -1067,7 +1067,9 @@ void test_tcp_port_range_keeps_the_value_and_the_edges_are_pinned(void)
     TEST_ASSERT_FALSE(cfg_port_ok(0, CFG_PORT_ARQ_BASE));
     TEST_ASSERT_FALSE(cfg_port_ok(65535, CFG_PORT_ARQ_BASE));
     TEST_ASSERT_FALSE(cfg_port_ok(-1, CFG_PORT_ARQ_BASE));
-    TEST_ASSERT_FALSE(cfg_port_ok(4294975596, CFG_PORT_ARQ_BASE));   /* 8300 + 2^32 */
+    /* No 8300 + 2^32 case here: where long is 32 bits (i386, Windows) the
+     * literal is cut to 8300 on its way into cfg_port_ok.  The file case
+     * below (4295007296) goes through the real path on every platform. */
     TEST_ASSERT_TRUE(cfg_port_ok(1, CFG_PORT_BROADCAST));
     TEST_ASSERT_TRUE(cfg_port_ok(65535, CFG_PORT_BROADCAST));
     TEST_ASSERT_FALSE(cfg_port_ok(0, CFG_PORT_BROADCAST));

@@ -322,10 +322,6 @@ static bool cfg_read_dict(mercury_config *cfg, dictionary *ini, const char *ini_
      * iniparser_getint has already cut the text to an int, and a multiple
      * of 2^32 lands inside the range once cut (4294967296 read as 0, which
      * is the default). */
-    /* 0 is "the default" (mercury_engine_init); anything past 65535 used
-     * to wrap through the uint16_t, so 99999 listened on 34463.  Out of
-     * range keeps the value before, said here and by the startup dump
-     * ("reads as"), as -U refuses it on the command line. */
     cfg->ui_port = (uint16_t) cfg_read_port(ini, CFG_KEY_UI_PORT, cfg->ui_port,
                                             CFG_PORT_UI, "0..65535, 0 for the default",
                                             ini_path);

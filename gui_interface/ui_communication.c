@@ -595,9 +595,10 @@ void ui_comm_get_saved_tcp_ports(int *arq_base_port, int *broadcast_port)
 const char *ui_comm_tcp_ports_problem(long arq_base_port, long broadcast_port,
                                       int ui_port)
 {
-    if (arq_base_port < 1 || arq_base_port > 65534)
+    /* The ranges are cfg_port_ok's, as the file and the -p/-b flags check. */
+    if (!cfg_port_ok(arq_base_port, CFG_PORT_ARQ_BASE))
         return "the ARQ base port must be 1-65534 (its data port is base + 1)";
-    if (broadcast_port < 1 || broadcast_port > 65535)
+    if (!cfg_port_ok(broadcast_port, CFG_PORT_BROADCAST))
         return "the broadcast port must be 1-65535";
     if (broadcast_port == arq_base_port || broadcast_port == arq_base_port + 1)
         return "the broadcast port must not be the ARQ control or data port";
