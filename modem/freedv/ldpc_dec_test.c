@@ -31,6 +31,7 @@
 #include <string.h>
 
 #include "mpdecode_core_test.h"
+#include "ldpc_flat.h"
 #include "ofdm_internal.h"
 
 /* Machine generated consts, H_rows, H_cols, test input/output data to
@@ -123,6 +124,8 @@ int main(int argc, char *argv[]) {
 
   /* default Wenet High Alitiude Balloon rate 0.8 code */
 
+  /* zeroed: run_ldpc_decoder() reads fields not set below (flat, early_stop) */
+  memset(&ldpc, 0, sizeof(ldpc));
   ldpc.max_iter = MAX_ITER;
   ldpc.dec_type = 0;
   ldpc.q_scale_factor = 1;
@@ -162,6 +165,8 @@ int main(int argc, char *argv[]) {
     ldpc.max_iter = atoi(argv[i + 1]);
     fprintf(stderr, "max_iter: %d\n", ldpc.max_iter);
   }
+
+  if (!ldpc_flat_attach(&ldpc)) { fprintf(stderr, "cannot build the LDPC decoder\n"); exit(1); }
 
   CodeLength = ldpc.CodeLength; /* length of entire codeword */
   NumberParityBits = ldpc.NumberParityBits;

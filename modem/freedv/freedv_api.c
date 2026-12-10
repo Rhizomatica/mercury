@@ -53,6 +53,7 @@
 #include "fsk.h"
 #include "gp_interleaver.h"
 #include "interldpc.h"
+#include "ldpc_flat.h"
 #include "mpdecode_core.h"
 #include "ofdm_internal.h"
 #include "varicode.h"
@@ -199,6 +200,15 @@ struct freedv *freedv_open_advanced(int mode, struct freedv_advanced *adv) {
   if (FDV_MODE_ACTIVE(FREEDV_MODE_DATA_CUSTOM, mode))
     freedv_ofdm_data_open(f, adv);
 
+  /* Every LDPC instance decodes with the flat-array decoder and its SIMD
+   * kernels (docs/LDPC-FAST-FINDINGS.md); there is no second decoder.  If it
+   * cannot be built, the open fails rather than running without one. */
+  if (f->ldpc != NULL && !ldpc_flat_attach(f->ldpc)) {
+    fprintf(stderr, "freedv_open: cannot build the LDPC decoder for %s\n", f->ldpc->name);
+    freedv_close(f);
+    return NULL;
+  }
+
   varicode_decode_init(&f->varicode_dec_states, 1);
 
   return f;
@@ -216,6 +226,9 @@ struct freedv *freedv_open_advanced(int mode, struct freedv_advanced *adv) {
 
 void freedv_close(struct freedv *freedv) {
   assert(freedv != NULL);
+
+  /* the instance's LDPC decoder, built by freedv_open_advanced() */
+  if (freedv->ldpc != NULL) ldpc_flat_detach(freedv->ldpc);
 
   FREE(freedv->tx_payload_bits);
   FREE(freedv->rx_payload_bits);
@@ -1785,6 +1798,17 @@ void freedv_set_ldpc_early_stop(struct freedv *f, int on) {
 
 int freedv_get_ldpc_early_stop(struct freedv *f) {
   return (f != NULL && f->ldpc != NULL) ? f->ldpc->early_stop : 0;
+}
+
+/* The instance's decoder: the flat-array one with its SIMD kernels, built
+ * at open (docs/LDPC-FAST-FINDINGS.md). */
+const char *freedv_get_ldpc_kernel(struct freedv *f) {
+  if (f == NULL || f->ldpc == NULL || f->ldpc->flat == NULL) return NULL;
+  return ldpc_flat_variant(f->ldpc->flat);
+}
+
+long freedv_get_ldpc_decodes(struct freedv *f) {
+  return (f != NULL && f->ldpc != NULL) ? ldpc_flat_decodes(f->ldpc->flat) : 0;
 }
 
 void freedv_set_acq_fft_enable(struct freedv *f, bool val) {
