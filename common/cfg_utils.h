@@ -196,8 +196,9 @@ typedef struct {
                                          * receiving.  Default false; a peer
                                          * that asks is still sent it.       */
     bool     steady_climb;              /* ARQ: on a steady link, climb sooner
-                                         * (floor to MFSK2K from -9 dB, MFSK
-                                         * to PSK3 within the whole gate).
+                                         * (floor to MFSK2K from -8.5 dB as
+                                         * read, MFSK to PSK3 within the
+                                         * whole gate).
                                          * Default false.                    */
     bool     deaf_mfsk_keep;            /* ARQ: a receiver that hears the
                                          * peer's control only on MFSK keeps

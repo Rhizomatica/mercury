@@ -322,9 +322,9 @@ rung7 = false
 
 ; On a link that holds steady (white noise, not fading), climb sooner as a
 ; receiver (default: false): off the slowest MFSK rung to the 2 kHz one from
-; -9 dB, and from MFSK to PSK3 3 dB under its threshold.  Steady is read from
-; how an MFSK frame's SNR moves within it and from frame to frame.  Receiver
-; only: the peer need not have it.
+; an SNR of -8.5 dB as read, and from MFSK to PSK3 3 dB under its threshold.
+; Steady is read from how an MFSK frame's SNR moves within it and from frame
+; to frame.  Receiver only: the peer need not have it.
 steady_climb = false
 
 ; A receiver that hears the peer's control only on MFSK keeps an MFSK rung
