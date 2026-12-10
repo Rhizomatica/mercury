@@ -17,6 +17,13 @@ float phi0(float xf) {
    * and fall through to the smallest-x branch (10.0) instead of 0. */
   if (xf >= 10.0f)
     return (0.0f);
+  /* NaN, -inf and anything at the int32 floor would overflow the cast
+   * below (undefined behaviour).  The old code landed on 10.0 there --
+   * x86 wraps the cast negative into the smallest-x branch, ARM
+   * saturates likewise -- and the SIMD kernels clamp to the same row,
+   * so return it directly. */
+  if (!(xf > -32768.0f))
+    return (10.0f);
   int32_t x = SI16(xf);
 
   if (x >= SI16(10.0f))

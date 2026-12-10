@@ -463,15 +463,22 @@ static void test_phi0_cutoff(void)
     TEST_ASSERT_FLOAT_WITHIN(0.0f, 0.0f, phi0(32768.0f));
     TEST_ASSERT_FLOAT_WITHIN(0.0f, 0.0f, phi0(1.0e6f));
     TEST_ASSERT_FLOAT_WITHIN(0.0f, 0.0f, phi0(INFINITY));
+    TEST_ASSERT_FLOAT_WITHIN(0.0f, 10.0f, phi0(NAN));
+    TEST_ASSERT_FLOAT_WITHIN(0.0f, 10.0f, phi0(-INFINITY));
+    TEST_ASSERT_FLOAT_WITHIN(0.0f, 10.0f, phi0(-32768.0f));
+    TEST_ASSERT_FLOAT_WITHIN(0.0f, 10.0f, phi0(-1.0e6f));
     const char *names[MAXV];
     int nn = ldpc_flat_variants(names, MAXV);
     for (int i = 1; i < nn; i++) {
         float in[16] __attribute__((aligned(64))), out[16] __attribute__((aligned(64)));
         for (int k = 0; k < 16; k++) in[k] = 1.0f;
         in[0] = 32767.0f; in[1] = 32768.0f; in[2] = 1.0e6f; in[3] = INFINITY;
+        in[4] = NAN; in[5] = -INFINITY; in[6] = -32768.0f; in[7] = -1.0e6f;
         TEST_ASSERT_EQUAL_INT_MESSAGE(1, ldpc_flat_phi0_batch(names[i], in, out, 16), names[i]);
         for (int k = 0; k < 4; k++)
             TEST_ASSERT_FLOAT_WITHIN_MESSAGE(0.0f, 0.0f, out[k], names[i]);
+        for (int k = 4; k < 8; k++)
+            TEST_ASSERT_FLOAT_WITHIN_MESSAGE(0.0f, 10.0f, out[k], names[i]);
     }
 }
 
