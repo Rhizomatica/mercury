@@ -435,7 +435,6 @@ void car_set_nav_ms(uint32_t ms);
 void car_set_short_rung(bool on);   /* small backlogs on the shortest rung (default on) */
 void car_set_rung7(bool on);        /* ask for rung 7, 64-QAM ([arq] rung7, default off) */
 void car_set_steady_climb(bool on); /* rx: climbs on a steady link ([arq] steady_climb, default off) */
-bool car_steady_climb(void);
 /* The in-frame SNR spread of the frame car_on_frame is about to take
  * (modem_backend_t.rx_fade_db; 0 unknown). */
 void car_note_fade(car_t *c, int mode, bool control, float fade_db);

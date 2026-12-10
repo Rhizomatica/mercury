@@ -28,7 +28,7 @@ void setUp(void)
     for (int lv = 1; lv <= car.max_level; lv++)
         if (mercury_mode_is_mfsk(lmode(&car, lv))) { mfsk_lv = lv; break; }
 }
-void tearDown(void) { car_set_deaf_mfsk_keep(false); }
+void tearDown(void) { car_set_deaf_mfsk_keep(false); car_set_steady_climb(false); }
 
 /* The rung's record: sent frames, of which lost. */
 static void record(int lv, double sent, double lost)
@@ -94,6 +94,58 @@ void test_on_neither_the_master_nor_an_ofdm_rung(void)
     TEST_ASSERT_EQUAL_INT(0, deaf_rung(&car, ofdm));
 }
 
+/* With data of my own: deaf by the reading, the floor; deaf by evidence,
+ * the rung that delivered (a rule for these too cost 37-117 s both ways in
+ * the sim and fixed nothing). */
+void test_data_of_my_own_snr_deaf_floor_hard_deaf_keeps(void)
+{
+    car_set_deaf_mfsk_keep(true);
+    record(mfsk_lv, 4, 0);
+    car.nsb = 1;
+    TEST_ASSERT_TRUE(has_data(&car));
+    car.ctl_deaf = CAR_DEAF_SNR;
+    TEST_ASSERT_FALSE(deaf_mfsk_keeps(&car, mfsk_lv));
+    car.ctl_deaf = CAR_DEAF_HARD;
+    TEST_ASSERT_TRUE(deaf_mfsk_keeps(&car, mfsk_lv));
+    car.ctl_deaf = CAR_DEAF_LOSS;
+    TEST_ASSERT_TRUE(deaf_mfsk_keeps(&car, mfsk_lv));
+}
+
+/* Both ways after a connect that got through only on MFSK, the receiver
+ * deaf by evidence with data of its own (sim, asym:-9:3, 1 KB each way):
+ * with both switches on, delivered intact both ways. */
+void test_both_ways_asym_after_an_mfsk_connect_is_delivered(void)
+{
+    car_sim_result_t r;
+    setenv("CAR_MFSK_CONNECT", "1", 1);
+    setenv("CAR_DEAF_MFSK_KEEP", "1", 1);
+    setenv("CAR_STEADY_CLIMB", "1", 1);
+    carousel_sim_run(1, "asym:-9:3", true, 3600000, &r);
+    unsetenv("CAR_STEADY_CLIMB");
+    unsetenv("CAR_DEAF_MFSK_KEEP");
+    unsetenv("CAR_MFSK_CONNECT");
+    car_set_deaf_mfsk_keep(false);
+    car_set_steady_climb(false);
+    TEST_ASSERT_TRUE(r.intact);
+    TEST_ASSERT_TRUE(r.done_ms > 0);
+}
+
+/* steady_climb's own deaf rule asks deaf_mfsk_keep's bar: a rung at its
+ * cliff, one frame of two delivered, is not kept; one that delivers is. */
+void test_steady_climb_deaf_rule_asks_the_same_bar(void)
+{
+    car_set_steady_climb(true);
+    car_note_fade(&car, lmode(&car, mfsk_lv), false, 0.3f);
+    car.snr_moves = 2; car.snr_move = 0.2f;
+    TEST_ASSERT_TRUE(link_steady(&car));
+    car.ctl_deaf = CAR_DEAF_SNR;
+    record(mfsk_lv, 2, 1);
+    TEST_ASSERT_TRUE(level_earned(&car, mfsk_lv) > 1);
+    TEST_ASSERT_EQUAL_INT(0, deaf_rung(&car, mfsk_lv));
+    record(mfsk_lv, 2, 0);
+    TEST_ASSERT_EQUAL_INT(mfsk_lv, deaf_rung(&car, mfsk_lv));
+}
+
 /* Not deaf: the switch changes nothing. */
 void test_not_deaf_unchanged(void)
 {
@@ -136,6 +188,9 @@ int main(void)
     RUN_TEST(test_snr_deaf_one_frame_off_floor_on_keeps);
     RUN_TEST(test_snr_deaf_poor_or_untried_rung_goes_to_the_floor);
     RUN_TEST(test_on_neither_the_master_nor_an_ofdm_rung);
+    RUN_TEST(test_data_of_my_own_snr_deaf_floor_hard_deaf_keeps);
+    RUN_TEST(test_both_ways_asym_after_an_mfsk_connect_is_delivered);
+    RUN_TEST(test_steady_climb_deaf_rule_asks_the_same_bar);
     RUN_TEST(test_not_deaf_unchanged);
     RUN_TEST(test_mfsk_connect_session_is_sooner_on);
     return UNITY_END();

@@ -154,6 +154,7 @@ void test_steady_climb_on_not_on_a_frame_that_faded(void)
 void test_steady_climb_floor_leave_line(void)
 {
     car.fade_db = 0.3f;
+    car.snr_moves = 2; car.snr_move = 0.2f;
     TEST_ASSERT_FALSE(link_steady(&car));
     TEST_ASSERT_EQUAL_FLOAT(ARQ_SNR_MIN_DATAC15_DB, floor_leave_db(&car, 1));
     car_set_steady_climb(true);
@@ -197,6 +198,7 @@ static int after_one_steady_floor_frame(bool on, float db)
 {
     car_set_steady_climb(on);
     car.snr_ema = car.snr_last = db;
+    car.snr_moves = 2; car.snr_move = 0.2f;
     score(0, 1);
     car_note_fade(&car, lmode(&car, 0), false, 0.3f);
     int lv = choose_level(&car, 10000);
@@ -237,6 +239,56 @@ void test_steady_climb_on_a_whole_probe_earns_full_rounds(void)
     TEST_ASSERT_EQUAL_INT(keydown_cap(&car, 1), earned_after_a_whole_mfsk2k_probe(true));
 }
 
+/* The steady floor line wants two moves of the reading, not one frame's
+ * spread alone. */
+void test_steady_climb_floor_line_needs_two_moves(void)
+{
+    car_set_steady_climb(true);
+    car.fade_db = 0.3f;
+    car.snr_moves = 1; car.snr_move = 0.0f;
+    TEST_ASSERT_TRUE(link_steady(&car));
+    TEST_ASSERT_EQUAL_FLOAT(ARQ_SNR_MIN_DATAC15_DB, floor_leave_db(&car, 1));
+    car.snr_moves = 2; car.snr_move = 0.2f;
+    TEST_ASSERT_EQUAL_FLOAT(FLOOR_LEAVE_STEADY_DB, floor_leave_db(&car, 1));
+    car_set_steady_climb(false);
+}
+
+/* ...and only on the 1 kHz floor where it was measured: a deep ladder's
+ * MFSK_N32 floor keeps DATAC15's line. */
+void test_steady_climb_floor_line_not_on_the_deep_floor(void)
+{
+    car_set_bandwidth(&car, 2300, MERCURY_MODE_MFSK_N32);
+    TEST_ASSERT_TRUE(lmode(&car, 0) != MERCURY_MODE_MFSK);
+    int lv = 1;
+    while (lv <= car.max_level && !mercury_mode_is_mfsk(lmode(&car, lv))) lv++;
+    TEST_ASSERT_TRUE(lv <= car.max_level);
+    car_set_steady_climb(true);
+    car.fade_db = 0.3f;
+    car.snr_moves = 2; car.snr_move = 0.2f;
+    TEST_ASSERT_TRUE(link_steady(&car));
+    TEST_ASSERT_EQUAL_FLOAT(ARQ_SNR_MIN_DATAC15_DB, floor_leave_db(&car, lv));
+    car_set_steady_climb(false);
+}
+
+/* Full rounds on a steady link are an MFSK rung's: a whole probe of a
+ * marginal OFDM rung earns them as before, on or off. */
+void test_steady_climb_full_rounds_not_for_a_marginal_ofdm_rung(void)
+{
+    int lv = 3;
+    TEST_ASSERT_FALSE(mercury_mode_is_mfsk(lmode(&car, lv)));
+    car.snr_ema = car.snr_last = level_min_db(&car, lv) + 0.5f;
+    TEST_ASSERT_TRUE(level_marginal(&car, lv));
+    score(lv, 1);
+    car_note_fade(&car, lmode(&car, 1), false, 0.3f);
+    car.snr_moves = 2; car.snr_move = 0.2f;
+    int off = level_earned(&car, lv);
+    car_set_steady_climb(true);
+    TEST_ASSERT_TRUE(link_steady(&car));
+    TEST_ASSERT_EQUAL_INT(off, level_earned(&car, lv));
+    TEST_ASSERT_TRUE(off < keydown_cap(&car, lv));
+    car_set_steady_climb(false);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -259,5 +311,8 @@ int main(void)
     RUN_TEST(test_steady_climb_on_not_under_the_floor_line);
     RUN_TEST(test_steady_climb_off_a_whole_probe_earns_as_before);
     RUN_TEST(test_steady_climb_on_a_whole_probe_earns_full_rounds);
+    RUN_TEST(test_steady_climb_floor_line_needs_two_moves);
+    RUN_TEST(test_steady_climb_floor_line_not_on_the_deep_floor);
+    RUN_TEST(test_steady_climb_full_rounds_not_for_a_marginal_ofdm_rung);
     return UNITY_END();
 }

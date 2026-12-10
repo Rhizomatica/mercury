@@ -1160,6 +1160,7 @@ static int mfsk_try_payload(mfsk_modem_t *h, int payoff, int ref, int pre_payoff
      * outage here (issue #223 lineage), so it is deliberate.  The copy summed
      * is the one read at the best sample ratio found (llr_di, dm_*).
      */
+    int single = pass;              /* decoded from this burst alone */
     if (h->harq_on)
     {
         /* Bound what may be summed together.
@@ -1217,7 +1218,9 @@ static int mfsk_try_payload(mfsk_modem_t *h, int payoff, int ref, int pre_payoff
         double lin = h->dm_snr_n > 0.0 ? h->dm_snr_s / h->dm_snr_n * h->m.nStreams : 0.0;
         if (lin < 1e-4) lin = 1e-4;
         h->last_snr = (float)(10.0 * log10(lin) + h->snr_bin_to_3k_db + MFSK_SNR_CAL_DB);
-        h->last_fade = (float)(h->dm_fade > 0.0 ? h->dm_fade : 0.01);   /* 0 means unknown */
+        /* 0 means unknown: so for a frame that needed Chase combining, whose
+         * spread is the last copy's alone. */
+        h->last_fade = !single ? 0.0f : (float)(h->dm_fade > 0.0 ? h->dm_fade : 0.01);
     }
     /* The next burst is read at this one's ratio first.  The offset is
      * reported as it reached us: in the receiver's own samples, of the burst's
