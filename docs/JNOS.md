@@ -172,8 +172,17 @@ callsign.
 ### Connection timeout (`vara timeout connection`)
 
 JNOS gives up on an outgoing connection after `vara timeout connection`
-seconds. `vara timeout` takes `connection`, `startup`, `transmit` or `session`.
+seconds. `vara timeout` takes `connection`, `startup`, `transmit` or
+`session`.
 The default for the connection timeout is 60 seconds.
+
+The connection timeout is a **deadline, not an idle timer**: it starts
+when the `CONNECT` goes to the modem and stops at `CONNECTED` or
+`DISCONNECTED` -- nothing received in between resets it, so Mercury's
+`BITRATE` progress lines during CALLING (there for BPQ32's idle timer)
+do not extend it. When it fires, JNOS sends the modem `ABORT` and drops
+the connect (JNOS 2.0q `varamodem.c`, `varacli.c`; #771).
+
 
 Since 1.9.25 Mercury does not give up after the wide MFSK attempt. It goes on
 to the 500 Hz MFSK fallback. With the 60 second default, JNOS cuts the call
