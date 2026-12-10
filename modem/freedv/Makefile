@@ -256,6 +256,14 @@ phi0.o: phi0.c phi0.h
 # aarch64 only; 32-bit ARM runs the plain C loop (ldpc_simd_neon.c says why).
 LDPC_SIMD_DEPS = ldpc_simd.h ldpc_simd_kernel.h mpdecode_internal.h phi0.h
 LDPC_SIMD_X86 := $(and $(filter x86_64% i386% i486% i586% i686%,$(TARGET_MACHINE)),$(if $(findstring apple,$(TARGET_MACHINE)),,1))
+# A Windows build whose compiler reports a non-x86 or Apple triple (e.g.
+# MINGW_CC resolving to plain clang on a Mac) would compile the x86 kernels
+# empty and ship a scalar-only decoder, with no diagnostic.  Fail loudly.
+ifeq ($(OS),Windows_NT)
+ifeq ($(LDPC_SIMD_X86),)
+$(error Windows build but TARGET_MACHINE='$(TARGET_MACHINE)' is not an x86 non-Apple triple: the LDPC x86 kernels would compile empty. Check MINGW_CC)
+endif
+endif
 ifneq ($(LDPC_SIMD_X86),)
 LDPC_SSE2_FLAGS = -msse2
 LDPC_AVX2_FLAGS = -mavx2

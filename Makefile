@@ -405,7 +405,8 @@ endif
 
 windows:
 	$(MAKE) clean OS=Windows_NT CC=$(MINGW_CC) AR=$(MINGW_AR)
-	$(MAKE) -j$$(nproc) OS=Windows_NT CC=$(MINGW_CC) AR=$(MINGW_AR)
+	JOBS=$$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4); \
+	$(MAKE) -j$$JOBS OS=Windows_NT CC=$(MINGW_CC) AR=$(MINGW_AR)
 
 MERCURY_VERSION ?= $(shell grep 'define MERCURY_VERSION "' common/mercury_version.h | head -1 | sed 's/.*"\(.*\)".*/\1/')
 WINDOWS_DIR = mercury-$(MERCURY_VERSION)
