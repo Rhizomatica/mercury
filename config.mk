@@ -308,12 +308,9 @@ COMMON_CFLAGS += $(CRYPTO_CFLAGS)
 
 # --- Optional FFTW3 float FFTs (acquisition) ---
 #
-# Where pkg-config finds fftw3f, the FFT-accelerated acquisition search uses
-# it (several times faster than the vendored kiss_fft); without it kiss_fft
-# runs as always. Cross builds skip it unless FREEDV_FFTW is given on the
-# command line (pkg-config there answers for the host), exactly as for
-# crypto above.
-#   FREEDV_FFTW=0   never use FFTW
+# Use FFTW when the target compiler can compile and link against fftw3f.
+# Windows, iOS and Android opt in with FREEDV_FFTW=1. FREEDV_FFTW=0
+# always uses the vendored kiss_fft.
 FREEDV_FFTW ?= 1
 FFTW3F_CFLAGS :=
 FFTW3F_LDFLAGS :=
@@ -328,26 +325,24 @@ ifneq ($(origin FREEDV_FFTW),command line)
   FREEDV_FFTW_CROSS_SAFE := 0
 endif
 endif
-# Generic cross (e.g. armhf from x86_64) without an explicit pkg-config
-# sysroot: the host's fftw3f.pc would offer the host library to a foreign
-# linker.  A sysroot given via PKG_CONFIG_LIBDIR/PKG_CONFIG_PATH (as CI
-# sets for its cross jobs) counts as safe, as the multiarch .pc intends.
-# NB: not HOST_ARCH/TARGET_ARCH -- TARGET_ARCH is a predefined implicit-rule
-# variable (make's builtin COMPILE.c appends $(TARGET_ARCH)), so defining
-# it here would inject the arch name into every builtin-rule compile.
-FFTW_HOST_ARCH := $(shell uname -m 2>/dev/null)
-FFTW_TARGET_ARCH := $(firstword $(subst -, ,$(CC_MACHINE)))
-ifneq ($(FFTW_HOST_ARCH),$(FFTW_TARGET_ARCH))
-ifeq ($(PKG_CONFIG_LIBDIR)$(PKG_CONFIG_PATH),)
-  FREEDV_FFTW_CROSS_SAFE := 0
-endif
-endif
 ifeq ($(FREEDV_FFTW),1)
 ifeq ($(FREEDV_FFTW_CROSS_SAFE),1)
-  HAVE_FFTW3F := $(shell pkg-config --exists fftw3f 2>/dev/null && echo 1)
-  ifeq ($(HAVE_FFTW3F),1)
-    FFTW3F_CFLAGS := -DHAVE_FFTW3F $(shell pkg-config --cflags fftw3f)
-    FFTW3F_LDFLAGS := $(shell pkg-config --libs fftw3f)
+  PKG_CONFIG ?= pkg-config
+  ifeq ($(shell $(PKG_CONFIG) --exists fftw3f 2>/dev/null && echo yes),yes)
+    FFTW_PC_CFLAGS := $(shell $(PKG_CONFIG) --cflags fftw3f)
+    FFTW_PC_LIBS := $(shell $(PKG_CONFIG) --libs fftw3f)
+    # PKG_CONFIG_PATH augments the host search path. Even a valid .pc file
+    # can describe a different ABI. Link a probe with the target compiler;
+    # the executable is never run, so this also works with a cross sysroot.
+    HAVE_FFTW3F := $(shell dir=$$(mktemp -d) || exit 1; \
+      printf '%s\n' 'int main(void) { fftwf_free(fftwf_malloc(1)); return 0; }' | \
+      $(CC) $(filter-out -MMD -MP,$(COMMON_CFLAGS)) $(FFTW_PC_CFLAGS) \
+        $(COMMON_LDFLAGS) -include fftw3.h -x c - -x none $(FFTW_PC_LIBS) -lm \
+        -o "$$dir/probe" >/dev/null 2>&1 && echo 1; rm -rf "$$dir")
+    ifeq ($(HAVE_FFTW3F),1)
+      FFTW3F_CFLAGS := -DHAVE_FFTW3F $(FFTW_PC_CFLAGS)
+      FFTW3F_LDFLAGS := $(FFTW_PC_LIBS)
+    endif
   endif
 endif
 endif

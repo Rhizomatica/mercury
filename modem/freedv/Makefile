@@ -56,9 +56,9 @@ freedv_api.o: freedv_api.c freedv_api.h
 # The stamp's content changes only when the resolved backend changes.
 FREEDV_BACKEND := $(if $(HAVE_FFTW3F),fftw3f,kiss)
 fftw_backend.stamp: FORCE
-	@printf '%s\n' '$(FREEDV_BACKEND)' > $@.tmp
-	@cmp -s $@.tmp $@ 2>/dev/null || mv $@.tmp $@
-	@rm -f $@.tmp
+	@if [ "$$(cat $@ 2>/dev/null)" != "$(FREEDV_BACKEND)" ]; then \
+		tmp="$@.$$$$"; printf '%s\n' '$(FREEDV_BACKEND)' > "$$tmp" && mv "$$tmp" "$@"; \
+	fi
 
 FORCE:
 
