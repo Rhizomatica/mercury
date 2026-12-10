@@ -439,6 +439,7 @@ bool car_steady_climb(void);
 /* The in-frame SNR spread of the frame car_on_frame is about to take
  * (modem_backend_t.rx_fade_db; 0 unknown). */
 void car_note_fade(car_t *c, int mode, bool control, float fade_db);
+void car_set_deaf_mfsk_keep(bool on); /* a deaf receiver keeps an MFSK rung that delivers ([arq] deaf_mfsk_keep, off) */
 /* The longest keydown this station keys, in ms (0: the protocol's 30 s
  * round); rounds it accepts stay at 30 s (arq:max_keydown_s, #445).  A
  * session takes it at car_init unless its car_io_t sets one. */

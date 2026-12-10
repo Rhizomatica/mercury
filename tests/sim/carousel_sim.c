@@ -771,6 +771,8 @@ void carousel_sim_run(uint64_t seed, const char *chan, bool bidir, uint64_t limi
     car_set_nav_ms(nav_air);
     car_set_short_rung(!(getenv("CAR_SHORT") && !strcmp(getenv("CAR_SHORT"), "0")));   /* A/B */
     car_set_rung7(getenv("CAR_RUNG7") && strcmp(getenv("CAR_RUNG7"), "0"));   /* [arq] rung7, off */
+    /* [arq] deaf_mfsk_keep, off */
+    car_set_deaf_mfsk_keep(getenv("CAR_DEAF_MFSK_KEEP") && strcmp(getenv("CAR_DEAF_MFSK_KEEP"), "0"));
     car_set_nav_below_db(getenv("CAR_NAV_BELOW") ? (float)atof(getenv("CAR_NAV_BELOW")) : 99.0f);
     car_set_nav_loss(getenv("CAR_NAV_LOSS") ? atof(getenv("CAR_NAV_LOSS")) : 0.3);
     snr_biased = getenv("CAR_SNR_BIAS") != NULL;

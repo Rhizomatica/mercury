@@ -201,6 +201,7 @@ int mercury_engine_init(const mercury_config *cfg,
     arq_protocol_set_answer_bw500(cfg->answer_bw500);
     car_set_rung7(cfg->rung7);
     car_set_steady_climb(cfg->steady_climb);
+    car_set_deaf_mfsk_keep(cfg->deaf_mfsk_keep);
     arq_set_tx_mfsk_only(cfg->mfsk_tx_only);
     arq_set_max_keydown_s(cfg->max_keydown_s);
     modem_set_tx_gain(powf(10.0f, cfg->tx_gain_db / 20.0f));

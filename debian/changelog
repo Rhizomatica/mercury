@@ -1,3 +1,55 @@
+mercury (1.9.28-1) unstable; urgency=medium
+
+  * Release 1.9.28.
+  * specs, Makefile: make tla and make tla-quick run TLC and check every result.
+  * README: the Sailfish build at 1.9.27.
+  * ci: install libgpiod-dev, so the GPIO PTT backend compiles for real.
+  * Add Raspberry Pi GPIO PTT backend and Web UI support.
+  * debian: the package descriptions name the current ladder.
+  * docs: EFFICIENCY-FINDINGS gets the 1.9.27 rerun of the throughput grid.
+  * tests: the watchdog's DISCONNECT waits out the answer to the keydown it cut.
+  * docs: README says where mercury.ini lives on Windows.
+  * freedv: QAM16C2/W and DATAC17/W estimate the channel per data cell (receive only).
+  * freedv: the LDPC decoder stops when its decisions are a codeword.
+  * gui: add GitHub Sponsors option to the Help menu.
+  * gui: set the TNC TCP ports from Settings > TCP Ports (#722).
+  * tcp: VERSION's second line names Mercury, not VARA (#721).
+  * tnc: CRYPTO PUBKEY and PEER LIST/ADD/DEL for host programs (#732).
+  * ui: say which mercury.ini the engine read.
+  * modem: opt-in gateway beacon (discussion #553).
+  * arq: answer_bw500 = false leaves 500 Hz callers unanswered.
+  * carousel: a receiver deaf to the sender's control listens at the floor after its last ack, and the sender follows.
+  * config: the startup dump -- what the file set, one line a key.
+  * config: fix mercuryv2 -- the startup dump's key table gets answer_bw500 and [beacon].
+  * config: the startup dump names keys set at startup that the file doesn't write; ui_port no longer wraps.
+  * mfsk: the SNR's noise is the stream's own off-tone bins, not the bins outside the band.
+  * common: fix SHM error-path leaks and name buffer overflow in ring_buffer_posix.
+  * arq: a callee's teardown ends on a caller silent 120 s, not at the 180 s end wait.
+  * common: bound the Windows mutex/event names in circular_buf_init_shm.
+  * tnc: a control command ends at CR or LF, so a CR LF host is read.
+  * carousel: after an MFSK connect at a good SNR, the receiver probes the rung its reading starts on.
+  * modem: impulse noise blanker before the decoders, off by default ([audio] rx_blanker).
+  * ci: run a subset of the unit tests for Windows x64 under Wine.
+  * tests: printf for the test target's banners.
+  * cfg: ui_port out of range keeps the value before, whatever its size (#739 follow-up).
+  * docs: several receivers (receive-side MIMO), a design proposal.
+  * arq: a connect frame decoded on the control mode puts control on MFSK at the carousel's own line (-7.5 dB).
+  * Receive diversity: a second receiver (discussion #532).
+  * tests: test_arq_fsm builds on mingw (setenv/unsetenv over _putenv_s, #711 follow-up).
+  * arq: a callee the caller hung up on does not wait 240 s for a lost DISCONNECT.
+  * arq: the connect minor wraps to 0 for 2.0.
+  * modem: monitor decoders in parallel (#753).
+  * arq: the caller polls a control-deaf callee on the rung it listens on.
+  * modem: gateway beacon says its services; a 5-minute floor on the interval.
+  * carousel: 64-QAM as rung 7 on BW2300 and BW2750.
+  * ui: the status's peer_snr is how the peer says it hears us.
+  * audioio: say what a capture stall was (#762).
+  * arq: the ABORT's out-of-turn DISCONNECT keys on a provably clear channel (#662).
+  * tests: bench hooks — the integration bench can run a config, the channel's passband is a knob, the crypto bench pairs modes and takes a payload.
+  * gw_beacon: one service code a beacon, in turn (#760 follow-up).
+
+ -- Rafael Diniz <rafael@riseup.net>  Wed, 09 Dec 2026 19:28:09 +0000
+
 mercury (1.9.27-1) unstable; urgency=medium
 
   * Release 1.9.27.

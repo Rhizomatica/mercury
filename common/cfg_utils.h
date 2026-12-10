@@ -88,6 +88,7 @@
 #define CFG_KEY_ARQ_ANSWER_BW500              "arq:answer_bw500"
 #define CFG_KEY_ARQ_RUNG7                     "arq:rung7"
 #define CFG_KEY_ARQ_STEADY_CLIMB              "arq:steady_climb"
+#define CFG_KEY_ARQ_DEAF_MFSK_KEEP            "arq:deaf_mfsk_keep"
 #define CFG_KEY_ARQ_MFSK_TX_ONLY              "arq:mfsk_tx_only"
 #define CFG_KEY_ARQ_MAX_KEYDOWN_S             "arq:max_keydown_s"
 #define CFG_KEY_BUSY_DETECT                   "channel:busy_detect"
@@ -198,6 +199,10 @@ typedef struct {
                                          * (floor to MFSK2K from -9 dB, MFSK
                                          * to PSK3 within the whole gate).
                                          * Default false.                    */
+    bool     deaf_mfsk_keep;            /* ARQ: a receiver that hears the
+                                         * peer's control only on MFSK keeps
+                                         * an MFSK rung above the floor that
+                                         * delivers.  Default false.         */
     bool     mfsk_tx_only;              /* ARQ: transmit MFSK only (FSK-only
                                          * radios).  Default false.          */
     int      max_keydown_s;             /* ARQ: longest carousel round asked
