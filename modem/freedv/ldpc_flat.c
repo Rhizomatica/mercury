@@ -351,6 +351,7 @@ int ldpc_flat_decode(struct ldpc_flat *f, struct LDPC *ldpc, uint8_t out_char[],
     for (int i = 0; i < K; i++)
       if (out_char[i]) { bitErrors = 1; break; }
     if (bitErrors == 0) {
+      *parityCheckCount = ldpc_cw_count_bits(f->cw, out_char);
       result = iter + 1;
       break;
     }

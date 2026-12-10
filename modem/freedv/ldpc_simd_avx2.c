@@ -50,9 +50,9 @@ static inline void v_scatter(float *base, const int *i, V v) {
 
 static inline V v_phi0(V a) {
   __m256i xi = _mm256_cvttps_epi32(_mm256_mul_ps(a, _mm256_set1_ps(65536.0f)));
-  /* x >= SI16(10.0f) = 655360 and the clamp to 1..655359: see v_phi0 in
-   * ldpc_simd_sse2.c */
-  __m256 big = _mm256_castsi256_ps(_mm256_cmpgt_epi32(xi, _mm256_set1_epi32(655359)));
+  /* x >= SI16(10.0f) = 655360, marked in the float domain, and the clamp
+   * to 1..655359: see v_phi0 in ldpc_simd_sse2.c */
+  __m256 big = _mm256_cmp_ps(a, _mm256_set1_ps(10.0f), _CMP_GE_OQ);
   xi = _mm256_min_epi32(_mm256_max_epi32(xi, _mm256_set1_epi32(1)), _mm256_set1_epi32(655359));
   __m256i key = _mm256_sub_epi32(
       _mm256_srli_epi32(_mm256_castps_si256(_mm256_cvtepi32_ps(xi)), LDPC_PHI0_KEY_SHIFT),

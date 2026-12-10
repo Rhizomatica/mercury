@@ -452,6 +452,63 @@ static void test_variant_selection(void)
     free(llr); free(in); free(o0);
 }
 
+/* phi0's cutoff, in expected values: the exhaustive check takes phi0()
+ * itself as the oracle, which cannot catch phi0() being wrong past the
+ * int32 range of x = (int32)(xf * 65536) (xf >= 32768).  Above the cutoff
+ * of 10 the answer is 0, at any size. */
+static void test_phi0_cutoff(void)
+{
+    TEST_ASSERT_FLOAT_WITHIN(0.0f, 0.0f, phi0(10.0f));
+    TEST_ASSERT_FLOAT_WITHIN(0.0f, 0.0f, phi0(32767.0f));
+    TEST_ASSERT_FLOAT_WITHIN(0.0f, 0.0f, phi0(32768.0f));
+    TEST_ASSERT_FLOAT_WITHIN(0.0f, 0.0f, phi0(1.0e6f));
+    TEST_ASSERT_FLOAT_WITHIN(0.0f, 0.0f, phi0(INFINITY));
+    const char *names[MAXV];
+    int nn = ldpc_flat_variants(names, MAXV);
+    for (int i = 1; i < nn; i++) {
+        float in[16] __attribute__((aligned(64))), out[16] __attribute__((aligned(64)));
+        for (int k = 0; k < 16; k++) in[k] = 1.0f;
+        in[0] = 32767.0f; in[1] = 32768.0f; in[2] = 1.0e6f; in[3] = INFINITY;
+        TEST_ASSERT_EQUAL_INT_MESSAGE(1, ldpc_flat_phi0_batch(names[i], in, out, 16), names[i]);
+        for (int k = 0; k < 4; k++)
+            TEST_ASSERT_FLOAT_WITHIN_MESSAGE(0.0f, 0.0f, out[k], names[i]);
+    }
+}
+
+/* The all-zero shortcut: a clean all-zero codeword stops at iteration 1
+ * and must report every check satisfied by its decisions, not the
+ * cleared 0 (the voice receiver flags the frame erroneous on the count).
+ * Every kernel here, and the public decoder. */
+static void test_allzero_parity_count(void)
+{
+    struct LDPC ldpc;
+    ldpc_codes_setup(&ldpc, "HRA_112_112");
+    const int n = ldpc.CodeLength;
+    float *llr = malloc(sizeof(float) * (size_t)n);
+    uint8_t *out = malloc((size_t)n);
+    for (int i = 0; i < n; i++) llr[i] = 2.0f;   /* clean positive LLRs: the zero codeword */
+    const char *names[MAXV];
+    int nn = ldpc_flat_variants(names, MAXV);
+    for (int i = 0; i < nn; i++) {
+        struct ldpc_flat *f = ldpc_flat_new_variant(&ldpc, names[i]);
+        TEST_ASSERT_NOT_NULL_MESSAGE(f, names[i]);
+        int pc = -7;
+        int it = ldpc_flat_decode(f, &ldpc, out, llr, &pc, NULL);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(1, it, names[i]);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(ldpc.NumberParityBits, pc, names[i]);
+        for (int k = 0; k < n; k++) TEST_ASSERT_EQUAL_INT(0, out[k]);
+        ldpc_flat_free(f);
+    }
+    TEST_ASSERT_EQUAL_INT(1, ldpc_flat_attach(&ldpc));
+    int pc = -7;
+    int it = run_ldpc_decoder(&ldpc, out, llr, &pc);
+    TEST_ASSERT_EQUAL_INT(1, it);
+    TEST_ASSERT_EQUAL_INT(ldpc.NumberParityBits, pc);
+    for (int k = 0; k < n; k++) TEST_ASSERT_EQUAL_INT(0, out[k]);
+    ldpc_flat_detach(&ldpc);
+    free(llr); free(out);
+}
+
 /* dec_type 1 (initial messages are |LLR|, not phi0(|LLR|)): no table code
  * selects it, so set it by hand and compare every kernel with the stock
  * reference, which reads the same flag. */
@@ -487,6 +544,8 @@ int main(void)
     RUN_TEST(test_variant_selection);
     RUN_TEST(test_instance_holds_one_decoder);
     RUN_TEST(test_phi0_exhaustive);
+    RUN_TEST(test_phi0_cutoff);
+    RUN_TEST(test_allzero_parity_count);
     RUN_TEST(test_identical_to_stock);
     RUN_TEST(test_identical_at_each_codes_cliff);
     RUN_TEST(test_dec_type_one);

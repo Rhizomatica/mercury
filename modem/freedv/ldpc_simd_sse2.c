@@ -50,12 +50,14 @@ static inline void v_scatter(float *base, const int *i, V v) {
 
 static inline V v_phi0(V a) {
   __m128i xi = _mm_cvttps_epi32(_mm_mul_ps(a, _mm_set1_ps(65536.0f)));
-  /* phi0() is 0 for x >= SI16(10.0f) = 655360, with x = (int32)(a * 65536):
-   * `big` marks x > 655359; x is then held to 1..655359 for the table, so a
-   * NaN or out of range input (which cvttps turns into 0x80000000) looks up
-   * a valid row.  test_ldpc_flat checks every kernel's phi0 against phi0()
-   * over every x, the floats beside each, and random bit patterns. */
-  __m128 big = _mm_castsi128_ps(_mm_cmpgt_epi32(xi, _mm_set1_epi32(655359)));
+  /* phi0() is 0 for x >= SI16(10.0f) = 655360, with x = (int32)(a * 65536).
+   * `big` marks a >= 10, in the float domain: a * 65536 overflows int32 at
+   * a >= 32768, where cvttps saturates to 0x80000000 and an integer
+   * compare would miss the cutoff.  x is then held to 1..655359 for the
+   * table, so a NaN or negative input looks up a valid row.
+   * test_ldpc_flat checks every kernel's phi0 against phi0() over every
+   * x, the floats beside each, and random bit patterns. */
+  __m128 big = _mm_cmpge_ps(a, _mm_set1_ps(10.0f));
   __m128i one = _mm_set1_epi32(1), top = _mm_set1_epi32(655359);
   __m128i pos = _mm_cmpgt_epi32(xi, _mm_setzero_si128());
   xi = _mm_or_si128(_mm_and_si128(pos, xi), _mm_andnot_si128(pos, one));

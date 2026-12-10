@@ -127,6 +127,7 @@ static int KNAME(decode)(struct ldpc_simd *s, const struct LDPC *ldpc, uint8_t o
     }
 
     if (bitAny == 0) {
+      *parityCheckCount = ldpc_cw_count_q(s->cw, q, sizeof(float));
       result = iter + 1;
       break;
     }

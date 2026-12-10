@@ -98,6 +98,30 @@ static inline int ldpc_cw_bits(const struct ldpc_cw *c, const uint8_t *bits) {
   }
   return 1;
 }
+/* Satisfied checks of the given decisions: what the all-zero shortcut
+ * reports, so a valid all-zero codeword counts every check instead of
+ * the cleared 0 the caller started from. */
+static inline int ldpc_cw_count_bits(const struct ldpc_cw *c, const uint8_t *bits) {
+  const int *cs = c->cstart, *eq = c->eq;
+  int n = 0;
+  for (int j = 0; j < c->M; j++) {
+    int par = 0;
+    for (int e = cs[j]; e < cs[j + 1]; e++) par ^= bits[eq[e]];
+    n += par == 0;
+  }
+  return n;
+}
+static inline int ldpc_cw_count_q(const struct ldpc_cw *c, const float *q, size_t stride) {
+  const int *cs = c->cstart, *eq = c->eq;
+  int n = 0;
+  for (int j = 0; j < c->M; j++) {
+    int par = 0;
+    for (int e = cs[j]; e < cs[j + 1]; e++)
+      par ^= *(const float *)((const char *)q + stride * (size_t)eq[e]) < 0.0f;
+    n += par == 0;
+  }
+  return n;
+}
 
 struct ldpc_simd {
   int W, N, M, K, E;
