@@ -1048,6 +1048,71 @@ void test_config_without_tcp_ports_keeps_the_defaults(void)
     TEST_ASSERT_EQUAL_INT(8100, r.broadcast_tcp_port);
 }
 
+/* The three TCP ports on one range check (the #746 review's helper), so
+ * the file and the -U/-p/-b flags refuse the same values: the edges are
+ * pinned here -- the base tops at 65534 (its data port is base+1), the
+ * broadcast and the UI at 65535, ui_port's 0 the default.  Out of range
+ * the file keeps the value before, and the startup dump says what the
+ * line reads as.  Read as a long: an int had already cut the text, and
+ * 4295007296 landed at 40000, a port nobody asked for. */
+void test_tcp_port_range_keeps_the_value_and_the_edges_are_pinned(void)
+{
+    TEST_ASSERT_TRUE(cfg_port_ok(0, CFG_PORT_UI));
+    TEST_ASSERT_TRUE(cfg_port_ok(1, CFG_PORT_UI));
+    TEST_ASSERT_TRUE(cfg_port_ok(65535, CFG_PORT_UI));
+    TEST_ASSERT_FALSE(cfg_port_ok(-1, CFG_PORT_UI));
+    TEST_ASSERT_FALSE(cfg_port_ok(65536, CFG_PORT_UI));
+    TEST_ASSERT_TRUE(cfg_port_ok(1, CFG_PORT_ARQ_BASE));
+    TEST_ASSERT_TRUE(cfg_port_ok(65534, CFG_PORT_ARQ_BASE));
+    TEST_ASSERT_FALSE(cfg_port_ok(0, CFG_PORT_ARQ_BASE));
+    TEST_ASSERT_FALSE(cfg_port_ok(65535, CFG_PORT_ARQ_BASE));
+    TEST_ASSERT_FALSE(cfg_port_ok(-1, CFG_PORT_ARQ_BASE));
+    TEST_ASSERT_FALSE(cfg_port_ok(4294975596, CFG_PORT_ARQ_BASE));   /* 8300 + 2^32 */
+    TEST_ASSERT_TRUE(cfg_port_ok(1, CFG_PORT_BROADCAST));
+    TEST_ASSERT_TRUE(cfg_port_ok(65535, CFG_PORT_BROADCAST));
+    TEST_ASSERT_FALSE(cfg_port_ok(0, CFG_PORT_BROADCAST));
+    TEST_ASSERT_FALSE(cfg_port_ok(65536, CFG_PORT_BROADCAST));
+
+    static const char *INI = "test_cfg_ports_range.ini";
+    unlink(INI);
+    FILE *f = fopen(INI, "w");
+    TEST_ASSERT_NOT_NULL(f);
+    fputs("[main]\n"
+          "arq_tcp_base_port = 4295007296\n"     /* 40000 + 2^32: read as 40000 once cut */
+          "broadcast_tcp_port = 0\n"
+          "ui_port = 99999\n",
+          f);
+    fclose(f);
+
+    mercury_config eff;
+    cfg_from_file(&eff, INI);
+    TEST_ASSERT_EQUAL_INT(8300, eff.arq_tcp_base_port);
+    TEST_ASSERT_EQUAL_INT(8100, eff.broadcast_tcp_port);
+    TEST_ASSERT_EQUAL_UINT(10000, eff.ui_port);
+
+    static char buf[8192];
+    dump_to_buf_as(INI, &eff, HERMES_LOG_LEVEL_INFO, buf, sizeof buf);
+    TEST_ASSERT_NOT_NULL(strstr(buf, "main:arq_tcp_base_port = 4295007296 (reads as: 8300)"));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "main:broadcast_tcp_port = 0 (reads as: 8100)"));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "main:ui_port = 99999 (reads as: 10000)"));
+
+    /* And the edges pass: the file takes what a flag may say. */
+    f = fopen(INI, "w");
+    TEST_ASSERT_NOT_NULL(f);
+    fputs("[main]\n"
+          "arq_tcp_base_port = 65534\n"
+          "broadcast_tcp_port = 65535\n"
+          "ui_port = 0\n",
+          f);
+    fclose(f);
+
+    cfg_from_file(&eff, INI);
+    TEST_ASSERT_EQUAL_INT(65534, eff.arq_tcp_base_port);
+    TEST_ASSERT_EQUAL_INT(65535, eff.broadcast_tcp_port);
+    TEST_ASSERT_EQUAL_UINT(0, eff.ui_port);
+    unlink(INI);
+}
+
 /* A write that fails after the open (a full disk) is a failure, not
  * "saved": /dev/full opens for writing and fails every write. */
 void test_cfg_write_reports_a_failed_write(void)
@@ -1270,6 +1335,7 @@ int main(void)
     RUN_TEST(test_log_max_mb_roundtrips);
     RUN_TEST(test_tcp_ports_default_and_roundtrip);
     RUN_TEST(test_config_without_tcp_ports_keeps_the_defaults);
+    RUN_TEST(test_tcp_port_range_keeps_the_value_and_the_edges_are_pinned);
     RUN_TEST(test_cfg_write_reports_a_failed_write);
     RUN_TEST(test_cfg_write_reports_an_unopenable_path);
     RUN_TEST(test_defaults_match_constants);
