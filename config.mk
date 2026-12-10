@@ -328,6 +328,17 @@ ifneq ($(origin FREEDV_FFTW),command line)
   FREEDV_FFTW_CROSS_SAFE := 0
 endif
 endif
+# Generic cross (e.g. armhf from x86_64) without an explicit pkg-config
+# sysroot: the host's fftw3f.pc would offer the host library to a foreign
+# linker.  A sysroot given via PKG_CONFIG_LIBDIR/PKG_CONFIG_PATH (as CI
+# sets for its cross jobs) counts as safe, as the multiarch .pc intends.
+HOST_ARCH := $(shell uname -m 2>/dev/null)
+TARGET_ARCH := $(firstword $(subst -, ,$(CC_MACHINE)))
+ifneq ($(HOST_ARCH),$(TARGET_ARCH))
+ifeq ($(PKG_CONFIG_LIBDIR)$(PKG_CONFIG_PATH),)
+  FREEDV_FFTW_CROSS_SAFE := 0
+endif
+endif
 ifeq ($(FREEDV_FFTW),1)
 ifeq ($(FREEDV_FFTW_CROSS_SAFE),1)
   HAVE_FFTW3F := $(shell pkg-config --exists fftw3f 2>/dev/null && echo 1)
