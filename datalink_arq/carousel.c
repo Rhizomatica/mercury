@@ -1233,8 +1233,14 @@ static float level_min_db(const car_t *c, int lv)
  * reads 10 dB where fast rungs fail anyway, and measurement handles that. */
 #define SNR_GATE_DB 3.0f
 /* The reading from which MFSK2K is tried on a steady link (steady_climb,
- * floor_leave_db). */
-#define FLOOR_LEAVE_STEADY_DB -10.3f
+ * floor_leave_db).  On air (IONOS bridge, white noise, 3 runs per build):
+ * at WGN -3 dB the floor read -6.9 to -7.6, climbed, and the session
+ * finished (119-148 s against 870-939 B on the floor); at WGN -6 dB it read
+ * -9.3 to -10.6, and from a line of -10.3 it climbed there too: the MFSK2K
+ * probe ran at 4 B/s against the floor's 5-6, the session fell back a round
+ * later and delivered 548 B against the floor's 870 in all five runs that
+ * connected.  -8.5 lies between the two. */
+#define FLOOR_LEAVE_STEADY_DB -8.5f
 static bool link_steady(const car_t *c);
 /* How long a data frame's reading keeps control-mode readings out of the rung
  * estimate (car_on_frame, #501). */
@@ -1276,9 +1282,9 @@ static bool level_gated(const car_t *c, int lv)
 {
     float line = level_min_db(c, lv) - SNR_GATE_DB;
     /* An MFSK rung on a steady link (steady_climb): gated only under the
-     * steady floor's line (floor_leave_db), where its -6.5 dB threshold
-     * less the gate ruled MFSK2K out below -9.5 and the floor stayed (on
-     * air, IONOS WGN -6 dB: the floor read -9.1 to -9.5). */
+     * steady floor's line (floor_leave_db) when that line lies under its
+     * own threshold less the gate (MFSK2K: -9.5, above FLOOR_LEAVE_STEADY_DB
+     * since the line moved to -8.5, so as before for MFSK2K). */
     if (lv > 0 && mercury_mode_is_mfsk(lmode(c, lv)) && link_steady(c) && FLOOR_LEAVE_STEADY_DB < line)
         line = FLOOR_LEAVE_STEADY_DB;
     return c->snr_valid && c->snr_ema < line &&
@@ -1530,8 +1536,9 @@ static float climb_allowance(const car_t *c, int from, int to)
     if (mercury_mode_is_mfsk(lmode(c, from)) && lmode(c, to) == MERCURY_MODE_PSK3 && fade_says_steady(c))
         return SNR_GATE_DB;
     /* Off the floor to an MFSK rung on a steady link: from the steady
-     * floor's line (floor_leave_db), where half of MFSK2K's gate wanted
-     * -8.0 dB and the floor stayed at -9.1 to -9.5 (IONOS WGN -6 dB). */
+     * floor's line (floor_leave_db), under the -8.0 dB that half of
+     * MFSK2K's gate asks (on air, IONOS WGN -3 dB: the floor read -6.9 to
+     * -7.6). */
     if (from == 0 && to > 0 && mercury_mode_is_mfsk(lmode(c, to)) && link_steady(c) &&
         level_min_db(c, to) - FLOOR_LEAVE_STEADY_DB > SNR_GATE_DB / 2)
         return level_min_db(c, to) - FLOOR_LEAVE_STEADY_DB;
@@ -1540,14 +1547,12 @@ static float climb_allowance(const car_t *c, int from, int to)
 
 /* How well I must hear the peer to leave the floor for rung lv: DATAC15's
  * threshold, where my poll and the sender's control still reach across.
- * MFSK2K on a steady link (steady_climb): a channel of -9 dB, where it
- * still carries more than the floor.  Through the real modem on white
- * noise MFSK2K decodes 30/30 at -8 dB SNR3k and 25/30 at -9 (0 at -10), at
- * twice the floor's rate; under CCIR Moderate/Poor 13/20 at -6 and none at
- * -8.  The floor reads the burst's SNR3k as MFSK2K does, ~1.3 dB under the
- * channel (test_mfsk_modem, snr_reads_the_channel), so the line is a
- * reading of -10.3.  At -9.0 on air (IONOS WGN -6 dB) the floor read -9.1
- * to -9.4 and never left. */
+ * MFSK2K on a steady link (steady_climb): FLOOR_LEAVE_STEADY_DB, a reading
+ * of -8.5.  Through the real modem on white noise MFSK2K decodes 30/30 at
+ * -8 dB SNR3k and 25/30 at -9 (0 at -10); the floor reads ~1.3 dB under
+ * the channel (test_mfsk_modem, snr_reads_the_channel).  A line of -10.3
+ * (a -9 dB channel) climbed on air at WGN -6 dB and lost there: what
+ * MFSK2K decodes at -9 does not pay for the probe and the round back. */
 static float floor_leave_db(const car_t *c, int lv)
 {
     if (mercury_mode_is_mfsk(lmode(c, lv)) && link_steady(c)) return FLOOR_LEAVE_STEADY_DB;

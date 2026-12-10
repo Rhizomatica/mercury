@@ -150,7 +150,7 @@ void test_steady_climb_on_not_on_a_frame_that_faded(void)
 }
 
 /* Leaving the floor for MFSK2K: DATAC15's -7 dB as before; on a steady link
- * with the switch on, -9 dB. */
+ * with the switch on, the steady line (a reading of -8.5). */
 void test_steady_climb_floor_leave_line(void)
 {
     car.fade_db = 0.3f;
@@ -190,9 +190,9 @@ void test_steady_climb_spread_only_from_mfsk_data_frames(void)
     TEST_ASSERT_EQUAL_FLOAT(0.4f, car.fade_db);
 }
 
-/* Off the floor to MFSK2K on a steady link (on air, IONOS WGN -6 dB: the
- * floor read -9.1 to -9.5 and delivered every frame).  Off, as before: the
- * floor stays. */
+/* Off the floor to MFSK2K on a steady link (on air, IONOS WGN -3 dB: the
+ * floor read -6.9 to -7.6, under DATAC15's line).  Off, as before: the floor
+ * stays.  At WGN -6 dB (the floor read -9.3 to -10.6) it stays on too. */
 static int after_one_steady_floor_frame(bool on, float db)
 {
     car_set_steady_climb(on);
@@ -203,17 +203,17 @@ static int after_one_steady_floor_frame(bool on, float db)
     car_set_steady_climb(false);
     return lv;
 }
-void test_steady_climb_off_keeps_the_floor_at_minus_9(void)
+void test_steady_climb_off_keeps_the_floor_at_minus_8(void)
 {
-    TEST_ASSERT_EQUAL_INT(0, after_one_steady_floor_frame(false, -9.3f));
+    TEST_ASSERT_EQUAL_INT(0, after_one_steady_floor_frame(false, -8.2f));
 }
-void test_steady_climb_on_tries_mfsk2k_from_the_floor_at_minus_9(void)
+void test_steady_climb_on_tries_mfsk2k_from_the_floor_at_minus_8(void)
 {
-    TEST_ASSERT_EQUAL_INT(1, after_one_steady_floor_frame(true, -9.3f));
+    TEST_ASSERT_EQUAL_INT(1, after_one_steady_floor_frame(true, -8.2f));
 }
 void test_steady_climb_on_not_under_the_floor_line(void)
 {
-    TEST_ASSERT_EQUAL_INT(0, after_one_steady_floor_frame(true, -10.8f));
+    TEST_ASSERT_EQUAL_INT(0, after_one_steady_floor_frame(true, -9.3f));
 }
 
 /* [arq] steady_climb: an MFSK2K probe that came whole on a steady link
@@ -254,8 +254,8 @@ int main(void)
     RUN_TEST(test_steady_climb_floor_leave_line);
     RUN_TEST(test_steady_climb_reads_the_moves_between_frames);
     RUN_TEST(test_steady_climb_spread_only_from_mfsk_data_frames);
-    RUN_TEST(test_steady_climb_off_keeps_the_floor_at_minus_9);
-    RUN_TEST(test_steady_climb_on_tries_mfsk2k_from_the_floor_at_minus_9);
+    RUN_TEST(test_steady_climb_off_keeps_the_floor_at_minus_8);
+    RUN_TEST(test_steady_climb_on_tries_mfsk2k_from_the_floor_at_minus_8);
     RUN_TEST(test_steady_climb_on_not_under_the_floor_line);
     RUN_TEST(test_steady_climb_off_a_whole_probe_earns_as_before);
     RUN_TEST(test_steady_climb_on_a_whole_probe_earns_full_rounds);
