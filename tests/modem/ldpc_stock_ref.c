@@ -118,6 +118,18 @@ static int SumProductStall(int *parityCheckCount, char DecodedBits[],
 
     /* Halt if zero errors */
     if (bitErrors == 0) {
+      /* Report the parity of these decisions, as the flat decoder does
+       * (ldpc_cw_count_bits): one meaning for "the count" in both.  Both
+       * differ from 1.9.28 here, whose count was left unwritten on this
+       * stop. */
+      int satisfied = 0;
+      for (j = 0; j < NumberParityBits; j++) {
+        int par = 0;
+        for (i = 0; i < c_nodes[j].degree; i++)
+          par ^= DecodedBits[c_nodes[j].subs[i].index];
+        satisfied += par == 0;
+      }
+      *parityCheckCount = satisfied;
       result = iter + 1;
       break;
     }

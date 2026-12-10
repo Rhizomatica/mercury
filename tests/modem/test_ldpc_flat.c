@@ -506,6 +506,11 @@ static void test_allzero_parity_count(void)
     TEST_ASSERT_EQUAL_INT(ldpc.NumberParityBits, pc);
     for (int k = 0; k < n; k++) TEST_ASSERT_EQUAL_INT(0, out[k]);
     ldpc_flat_detach(&ldpc);
+    /* the stock reference follows the same rule on this stop */
+    int pcs = -7;
+    int its = stock_run_ldpc_decoder(&ldpc, out, llr, &pcs);
+    TEST_ASSERT_EQUAL_INT(1, its);
+    TEST_ASSERT_EQUAL_INT(ldpc.NumberParityBits, pcs);
     free(llr); free(out);
 }
 

@@ -25,6 +25,13 @@ The stock decoder is gone from the library; it lives in
 `tests/modem/ldpc_stock_ref.c` only, as the reference `test_ldpc_flat`
 compares every kernel against.
 
+Bit for bit with what shipped in 1.9.28, with two deliberate exceptions:
+phi0 for x >= 32768 on x86 (the old fixed-point cast overflowed int32
+there and returned 10 instead of 0; ARM's saturating convert already
+gave 0), and the parity count on the all-zero stop, which now reports
+the decisions' satisfied checks instead of the cleared 0. The stock
+reference follows both, so "the reference" keeps one meaning.
+
 ## What it is
 
 - `ldpc_flat.c`: the graph as contiguous arrays in check order, with an
