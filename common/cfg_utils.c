@@ -289,11 +289,16 @@ static long cfg_read_port(dictionary *ini, const char *key, long current,
                           cfg_port_which which, const char *range_text,
                           const char *ini_path)
 {
-    long port = iniparser_getlongint(ini, key, current);
-    if (cfg_port_ok(port, which))
+    const char *text = iniparser_getstring(ini, key, NULL);
+    if (text == NULL)
+        return current;
+
+    char *end;
+    long port = strtol(text, &end, 0);  /* preserve the ini's octal and hex syntax */
+    if (end != text && *end == '\0' && cfg_port_ok(port, which))
         return port;
-    fprintf(stderr, "cfg_read: %s %ld in %s is out of range (%s); keeping %ld\n",
-            key, port, ini_path, range_text, current);
+    fprintf(stderr, "cfg_read: invalid %s '%s' in %s (expected %s); keeping %ld\n",
+            key, text, ini_path, range_text, current);
     return current;
 }
 

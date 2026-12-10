@@ -1098,6 +1098,21 @@ void test_tcp_port_range_keeps_the_value_and_the_edges_are_pinned(void)
     TEST_ASSERT_NOT_NULL(strstr(buf, "main:broadcast_tcp_port = 0 (reads as: 8100)"));
     TEST_ASSERT_NOT_NULL(strstr(buf, "main:ui_port = 99999 (reads as: 10000)"));
 
+    /* A numeric prefix, a non-number, and an empty value must all keep
+     * the previous port, even for ui_port where zero is valid. */
+    f = fopen(INI, "w");
+    TEST_ASSERT_NOT_NULL(f);
+    fputs("[main]\narq_tcp_base_port = 1234junk\nbroadcast_tcp_port =\nui_port = nope\n", f);
+    fclose(f);
+    cfg_set_defaults(&eff);
+    eff.arq_tcp_base_port = 9001;
+    eff.broadcast_tcp_port = 9002;
+    eff.ui_port = 9003;
+    TEST_ASSERT_TRUE(cfg_read(&eff, INI));
+    TEST_ASSERT_EQUAL_INT(9001, eff.arq_tcp_base_port);
+    TEST_ASSERT_EQUAL_INT(9002, eff.broadcast_tcp_port);
+    TEST_ASSERT_EQUAL_UINT(9003, eff.ui_port);
+
     /* And the edges pass: the file takes what a flag may say. */
     f = fopen(INI, "w");
     TEST_ASSERT_NOT_NULL(f);
