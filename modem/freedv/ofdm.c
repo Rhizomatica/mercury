@@ -674,6 +674,14 @@ static void deallocate_rx_bpf(struct OFDM *ofdm) {
   ofdm->rx_bpf = NULL;
 }
 
+#ifdef HAVE_FFTW3F
+/* FFTW's planner is global state: plan creation and destruction must be
+ * serialised across demod threads. Execution needs no lock (each OFDM
+ * has its own plans). fftwf_make_planner_thread_safe() would do it too,
+ * but Debian ships that in libfftw3f_threads, not libfftw3f. */
+static pthread_mutex_t acq_plan_lock = PTHREAD_MUTEX_INITIALIZER;
+#endif
+
 void ofdm_destroy(struct OFDM *ofdm) {
   int i;
 
@@ -688,9 +696,11 @@ void ofdm_destroy(struct OFDM *ofdm) {
     deallocate_rx_bpf(ofdm);
   }
 #ifdef HAVE_FFTW3F
+  pthread_mutex_lock(&acq_plan_lock);
   if (ofdm->acq_fwd) fftwf_destroy_plan(ofdm->acq_fwd);
   if (ofdm->acq_fwd2) fftwf_destroy_plan(ofdm->acq_fwd2);
   if (ofdm->acq_inv) fftwf_destroy_plan(ofdm->acq_inv);
+  pthread_mutex_unlock(&acq_plan_lock);
   if (ofdm->acq_buf) fftwf_free(ofdm->acq_buf);
 #else
   if (ofdm->acq_fwd) KISS_FFT_FREE(ofdm->acq_fwd);
@@ -1446,9 +1456,11 @@ static bool acq_fft_prepare(struct OFDM *ofdm, int nfft) {
   if (ofdm->acq_nfft == nfft && ofdm->acq_fwd && ofdm->acq_fwd2 && ofdm->acq_inv && ofdm->acq_buf)
     return true;
 
+  pthread_mutex_lock(&acq_plan_lock);
   if (ofdm->acq_fwd) { fftwf_destroy_plan(ofdm->acq_fwd); ofdm->acq_fwd = NULL; }
   if (ofdm->acq_fwd2) { fftwf_destroy_plan(ofdm->acq_fwd2); ofdm->acq_fwd2 = NULL; }
   if (ofdm->acq_inv) { fftwf_destroy_plan(ofdm->acq_inv); ofdm->acq_inv = NULL; }
+  pthread_mutex_unlock(&acq_plan_lock);
   if (ofdm->acq_buf) { fftwf_free(ofdm->acq_buf); ofdm->acq_buf = NULL; }
   ofdm->acq_nfft = 0;
 
@@ -1456,23 +1468,24 @@ static bool acq_fft_prepare(struct OFDM *ofdm, int nfft) {
   if (!buf)
     return false;                       /* caller falls back to brute force */
   fftwf_complex *a = buf, *A = a + nfft, *b = A + nfft, *B = b + nfft, *C = B + nfft, *c = C + nfft;
-  /* MEASURE plans (and runs transforms on these buffers); serialise it:
-   * FFTW's planner is global state, and several demod threads can reach
-   * here together at startup. Plans are cached per length thereafter. */
-  static pthread_mutex_t acq_plan_lock = PTHREAD_MUTEX_INITIALIZER;
+  /* ESTIMATE, not MEASURE: planning is ~1 ms instead of ~0.3 s per size,
+   * the choice is deterministic (the same input cannot sync differently
+   * run to run), and execution keeps most of the win. Two forward plans
+   * (one per array pair): a plan must not be executed concurrently. */
   pthread_mutex_lock(&acq_plan_lock);
-  fftwf_plan fwd_rx = fftwf_plan_dft_1d(nfft, a, A, FFTW_FORWARD, FFTW_MEASURE);
-  fftwf_plan fwd_kn = fftwf_plan_dft_1d(nfft, b, B, FFTW_FORWARD, FFTW_MEASURE);
-  fftwf_plan inv = fftwf_plan_dft_1d(nfft, C, c, FFTW_BACKWARD, FFTW_MEASURE);
-  pthread_mutex_unlock(&acq_plan_lock);
-  if (!fwd_rx || !fwd_kn || !inv) {
-    if (fwd_rx) fftwf_destroy_plan(fwd_rx);
+  fftwf_plan fwd = fftwf_plan_dft_1d(nfft, a, A, FFTW_FORWARD, FFTW_ESTIMATE);
+  fftwf_plan fwd_kn = fftwf_plan_dft_1d(nfft, b, B, FFTW_FORWARD, FFTW_ESTIMATE);
+  fftwf_plan inv = fftwf_plan_dft_1d(nfft, C, c, FFTW_BACKWARD, FFTW_ESTIMATE);
+  if (!fwd || !fwd_kn || !inv) {
+    if (fwd) fftwf_destroy_plan(fwd);
     if (fwd_kn) fftwf_destroy_plan(fwd_kn);
     if (inv) fftwf_destroy_plan(inv);
+    pthread_mutex_unlock(&acq_plan_lock);
     fftwf_free(buf);
     return false;                       /* caller falls back to brute force */
   }
-  ofdm->acq_fwd = fwd_rx;
+  pthread_mutex_unlock(&acq_plan_lock);
+  ofdm->acq_fwd = fwd;
   ofdm->acq_fwd2 = fwd_kn;
   ofdm->acq_inv = inv;
   ofdm->acq_buf = buf;
@@ -1523,6 +1536,8 @@ static bool est_timing_and_freq_fft(struct OFDM *ofdm, int *t_est,
   if (!acq_fft_len(ofdm, Nrx, fstep, &nfft)) return false;
   if (!acq_fft_prepare(ofdm, nfft)) return false;
 
+  /* kiss_fft_cpx and fftwf_complex are both two floats; the buffers are
+   * filled through kiss_fft_cpx * in either build. */
   kiss_fft_cpx *a = (kiss_fft_cpx *)ofdm->acq_buf;
   kiss_fft_cpx *A = a + nfft;
   kiss_fft_cpx *b = A + nfft;
