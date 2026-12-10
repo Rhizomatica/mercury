@@ -14,7 +14,7 @@
 */
 #include "ldpc_simd.h"
 
-#if defined(__AVX512F__)
+#if !defined(MERCURY_NO_SIMD) && defined(__AVX512F__)
 #include <immintrin.h>
 
 #define W 16

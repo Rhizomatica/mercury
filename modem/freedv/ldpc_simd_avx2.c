@@ -13,7 +13,7 @@
 */
 #include "ldpc_simd.h"
 
-#if defined(__AVX2__)
+#if !defined(MERCURY_NO_SIMD) && defined(__AVX2__)
 #include <immintrin.h>
 
 #define W 8

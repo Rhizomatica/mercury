@@ -776,14 +776,14 @@ static complex float vector_sum(complex float *a, int num_elements) {
 /* Determine if we can use vector ops below. Only for non-embedded platforms
    as double can be significantly slower on those.  */
 #ifndef __EMBEDDED__
-#if __GNUC__ > 4 ||   \
+#if !defined(MERCURY_NO_SIMD) && (__GNUC__ > 4 ||   \
     (__GNUC__ == 4 && \
-     (__GNUC_MINOR__ > 6 || (__GNUC_MINOR__ == 6 && __GNUC_PATCHLEVEL__ > 0)))
+     (__GNUC_MINOR__ > 6 || (__GNUC_MINOR__ == 6 && __GNUC_PATCHLEVEL__ > 0))))
 #define USE_VECTOR_OPS 1
-#elif __clang_major__ > 3 || \
+#elif !defined(MERCURY_NO_SIMD) && (__clang_major__ > 3 || \
     (__clang_minor__ == 3 && \
      (__clang_minor__ > 7 || \
-      (__clang_minor__ == 7 && __clang_patchlevel__ > 0)))
+      (__clang_minor__ == 7 && __clang_patchlevel__ > 0))))
 #define USE_VECTOR_OPS 1
 #endif
 #else
