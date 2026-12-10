@@ -272,7 +272,7 @@ ldpc_phi0_lut.o: ldpc_phi0_lut.c ldpc_simd.h
 ldpc_simd_layout.o: ldpc_simd_layout.c ldpc_simd.h
 	$(CC) $(CFLAGS) -c ldpc_simd_layout.c
 ldpc_simd_simde.o: ldpc_simd_simde.c $(LDPC_SIMD_DEPS)
-	$(CC) $(CFLAGS) -ffp-contract=off -c ldpc_simd_simde.c
+	$(CC) $(CFLAGS) $(LDPC_SSE2_FLAGS) -ffp-contract=off -c ldpc_simd_simde.c
 ldpc_simd_avx2.o: ldpc_simd_avx2.c $(LDPC_SIMD_DEPS)
 	$(CC) $(CFLAGS) $(LDPC_AVX2_FLAGS) -ffp-contract=off -c ldpc_simd_avx2.c
 ldpc_simd_avx512.o: ldpc_simd_avx512.c $(LDPC_SIMD_DEPS)

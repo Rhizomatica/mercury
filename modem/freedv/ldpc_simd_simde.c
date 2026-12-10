@@ -24,8 +24,8 @@
 #define KNAME(x) simde128_##x
 typedef simde__m128 V;
 
-static inline V v_load(const float *p) { return simde_mm_load_ps(p); }
-static inline void v_store(float *p, V v) { simde_mm_store_ps(p, v); }
+static inline V v_load(const float *p) { return simde_mm_loadu_ps(p); }
+static inline void v_store(float *p, V v) { simde_mm_storeu_ps(p, v); }
 static inline V v_add(V a, V b) { return simde_mm_add_ps(a, b); }
 static inline V v_sub(V a, V b) { return simde_mm_sub_ps(a, b); }
 static inline V v_xor(V a, V b) { return simde_mm_xor_ps(a, b); }
@@ -42,18 +42,14 @@ static inline unsigned v_lt0bits(V a) { return (unsigned)simde_mm_movemask_ps(si
 static inline V v_ngt0sign(V a) { return simde_mm_andnot_ps(simde_mm_cmpgt_ps(a, simde_mm_setzero_ps()), v_sign()); }
 
 static inline V v_gather(const float *base, const int *i) {
-  simde__m128 l0 = simde_mm_load_ss(base + i[0]);
-  simde__m128 l1 = simde_mm_load_ss(base + i[1]);
-  simde__m128 l2 = simde_mm_load_ss(base + i[2]);
-  simde__m128 l3 = simde_mm_load_ss(base + i[3]);
-  return simde_mm_movelh_ps(simde_mm_unpacklo_ps(l0, l1), simde_mm_unpacklo_ps(l2, l3));
+  float t[W];
+  for (int l = 0; l < W; l++) t[l] = base[i[l]];
+  return v_load(t);
 }
 static inline void v_scatter(float *base, const int *i, V v) {
-  simde__m128 hi = simde_mm_movehl_ps(v, v);
-  simde_mm_store_ss(base + i[0], v);
-  simde_mm_store_ss(base + i[1], simde_mm_shuffle_ps(v, v, SIMDE_MM_SHUFFLE(1, 1, 1, 1)));
-  simde_mm_store_ss(base + i[2], hi);
-  simde_mm_store_ss(base + i[3], simde_mm_shuffle_ps(hi, hi, SIMDE_MM_SHUFFLE(1, 1, 1, 1)));
+  float t[W];
+  v_store(t, v);
+  for (int l = 0; l < W; l++) base[i[l]] = t[l];
 }
 
 /* phi0 by scalar table lookup, one lane at a time. The x86 transpose form
@@ -65,6 +61,9 @@ static inline V v_phi0(V a) {
   float in[W], out[W];
   v_store(in, a);
   for (int l = 0; l < W; l++) {
+    /* cutoff in floating point first: the cast overflows int32 at
+     * 32768 and would wrap onto the smallest-x row instead of 0 */
+    if (in[l] >= 10.0f) { out[l] = 0.0f; continue; }
     int32_t x = (int32_t)(in[l] * 65536.0f);
     if (x >= 655360) { out[l] = 0.0f; continue; }
     if (x < 1) x = 1;
