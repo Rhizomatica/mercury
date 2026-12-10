@@ -1416,6 +1416,16 @@ static int level_earned(const car_t *c, int lv)
      * earns them as before: NVIS reads 10 dB where DATAC3 loses most frames,
      * and on the SNR alone it asked for 7-frame rounds at 67-93 % loss. */
     if (!level_marginal(c, lv) && c->snr_valid && got >= 0.5 && c->rung[lv].lost < 0.05) return keydown_cap(c, lv);
+    /* On a steady link (link_steady, [arq] steady_climb) a probe that came
+     * whole earns full rounds too: there the next frame decodes as the last
+     * one did.  On air (IONOS WGN -6 dB) the floor climbed to MFSK2K, which
+     * decoded every frame, but its rounds grew 1, 2, 4, each growth a poll on
+     * the floor (13.6 s and two turnarounds, ~22 s), and the transfer ended a
+     * frame short: 939 B of 1,024 in 180 s; and (IONOS MPP -3 dB 4244, PR
+     * deaf_mfsk_keep alone) 1, 2, 4, 4 frames: 893 B.  Sim, 1 KB in 180 s,
+     * 30 seeds: cliff:-8 and cliff:-9 22 -> 25 done, stepa:0:-9:30:12
+     * 14 -> 15 (151 -> 139 s), step:0:-10:60 25 -> 26; fading unchanged. */
+    if (got >= 0.5 && c->rung[lv].lost < 0.05 && link_steady(c)) return keydown_cap(c, lv);
     return 1 + (int)((level_marginal(c, lv) || !c->snr_valid) && !proven ? got : 2.0 * got);
 }
 /* What a measured rung delivers per second, in the rounds it has earned. */

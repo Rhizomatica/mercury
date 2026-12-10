@@ -216,6 +216,27 @@ void test_steady_climb_on_not_under_the_floor_line(void)
     TEST_ASSERT_EQUAL_INT(0, after_one_steady_floor_frame(true, -10.8f));
 }
 
+/* [arq] steady_climb: an MFSK2K probe that came whole on a steady link
+ * earns full rounds at once; off, it earns them as before (1 + 2 x got). */
+static int earned_after_a_whole_mfsk2k_probe(bool on)
+{
+    car_set_steady_climb(on);
+    car.snr_ema = car.snr_last = -6.0f;
+    score(1, 1);
+    car_note_fade(&car, lmode(&car, 1), false, 0.3f);
+    int n = level_earned(&car, 1);
+    car_set_steady_climb(false);
+    return n;
+}
+void test_steady_climb_off_a_whole_probe_earns_as_before(void)
+{
+    TEST_ASSERT_TRUE(earned_after_a_whole_mfsk2k_probe(false) < keydown_cap(&car, 1));
+}
+void test_steady_climb_on_a_whole_probe_earns_full_rounds(void)
+{
+    TEST_ASSERT_EQUAL_INT(keydown_cap(&car, 1), earned_after_a_whole_mfsk2k_probe(true));
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -236,5 +257,7 @@ int main(void)
     RUN_TEST(test_steady_climb_off_keeps_the_floor_at_minus_9);
     RUN_TEST(test_steady_climb_on_tries_mfsk2k_from_the_floor_at_minus_9);
     RUN_TEST(test_steady_climb_on_not_under_the_floor_line);
+    RUN_TEST(test_steady_climb_off_a_whole_probe_earns_as_before);
+    RUN_TEST(test_steady_climb_on_a_whole_probe_earns_full_rounds);
     return UNITY_END();
 }
