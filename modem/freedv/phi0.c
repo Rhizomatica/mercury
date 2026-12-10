@@ -17,11 +17,14 @@ float phi0(float xf) {
    * and fall through to the smallest-x branch (10.0) instead of 0. */
   if (xf >= 10.0f)
     return (0.0f);
-  /* NaN, -inf and anything at the int32 floor would overflow the cast
-   * below (undefined behaviour).  The old code landed on 10.0 there --
-   * x86 wraps the cast negative into the smallest-x branch, ARM
-   * saturates likewise -- and the SIMD kernels clamp to the same row,
-   * so return it directly. */
+  /* NaN, -inf and anything below -32768 would overflow the cast below
+   * (undefined behaviour).  The old code landed on 10.0 for all of
+   * these -- x86 wraps the cast negative into the smallest-x branch,
+   * ARM saturates -inf and turns NaN into 0, which takes the same
+   * branch -- and the SIMD kernels clamp to the same row, so return
+   * it directly.  (-32768.0 * 65536 is exactly INT32_MIN, so the cast
+   * would be defined there and land on 10.0 through the branches; the
+   * guard returns the same value.) */
   if (!(xf > -32768.0f))
     return (10.0f);
   int32_t x = SI16(xf);
