@@ -55,6 +55,7 @@ static double now_wall_s(void) {
   return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
 }
 
+
 int main(int argc, char **argv) {
   const char *modename = (argc > 1) ? argv[1] : "DATAC16";
   double audio_seconds = (argc > 2) ? atof(argv[2]) : 600.0;
@@ -96,6 +97,11 @@ int main(int argc, char **argv) {
   if (!probe) return 1;
   freedv_set_frames_per_burst(probe, 1);
   float stock_thresh = freedv_get_timing_mx_thresh(probe);
+  char ldpc_kernel[32] = "none";
+  {
+    const char *k = freedv_get_ldpc_kernel(probe);
+    if (k != NULL) snprintf(ldpc_kernel, sizeof(ldpc_kernel), "%s", k);
+  }
   freedv_close(probe);
 
   if (nthresh == 0) {
@@ -117,6 +123,7 @@ int main(int argc, char **argv) {
   if (step_hz > 0.0)
     printf("coarse grid step %.1f Hz (stock 5), fine window +-%.1f Hz\n",
            step_hz, fine_hz > 0.0 ? fine_hz : 3.0);
+  printf("LDPC decoder %s\n", ldpc_kernel);
   printf("  thresh  CPU%%   cpu s   syncs   syncs/h  frames  frames/h\n");
 
   for (int it = 0; it < nthresh; it++) {

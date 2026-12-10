@@ -68,6 +68,8 @@ int main(int argc, char *argv[]) {
 
   /* set up LDPC code from include file constants */
 
+  memset(&ldpc, 0, sizeof(ldpc)); /* no field left uninitialised (flat, early_stop) */
+
   if ((codename = opt_exists(argv, argc, "--code")) != 0) {
     /* short rate 1/2 code for FreeDV HF digital voice */
 

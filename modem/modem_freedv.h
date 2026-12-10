@@ -20,4 +20,8 @@ extern const modem_backend_t modem_backend_freedv;
  * MERCURY_RX_EARLY_STOP when that is set. */
 void modem_freedv_set_early_stop(int on);
 
+/* The instance's LDPC decoder kernel name (the flat-array decoder, built at
+ * open), or NULL when this backend context has no LDPC decoder. */
+const char *modem_freedv_ldpc_kernel(void *ctx);
+
 #endif /* MERCURY_MODEM_FREEDV_H */

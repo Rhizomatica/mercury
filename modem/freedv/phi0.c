@@ -11,6 +11,12 @@
 #define SI16(f) ((int32_t)(f * (1 << 16)))
 
 float phi0(float xf) {
+  /* The cutoff in floating point, first: (int32)(xf * 65536) overflows
+   * int32 for xf >= 32768, where the cast is undefined behaviour and
+   * wraps negative on x86 -- the value would then miss the cutoff below
+   * and fall through to the smallest-x branch (10.0) instead of 0. */
+  if (xf >= 10.0f)
+    return (0.0f);
   int32_t x = SI16(xf);
 
   if (x >= SI16(10.0f))

@@ -17,6 +17,7 @@
 
 #include "ldpc_codes.h"
 #include "mpdecode_core.h"
+#include "ldpc_flat.h"
 #include "ofdm_internal.h"
 
 int opt_exists(char *argv[], int argc, char opt[]) {
@@ -94,6 +95,10 @@ int main(int argc, char *argv[]) {
   if ((codename = opt_exists(argv, argc, "--code")) != 0)
     code_index = ldpc_codes_find(argv[codename + 1]);
   memcpy(&ldpc, &ldpc_codes[code_index], sizeof(struct LDPC));
+  if (!ldpc_flat_attach(&ldpc)) {
+    fprintf(stderr, "cannot build the LDPC decoder\n");
+    exit(1);
+  }
   fprintf(stderr, "Using: %s\n", ldpc.name);
 
   CodeLength = ldpc.CodeLength; /* length of entire codeword */
@@ -243,6 +248,7 @@ int main(int argc, char *argv[]) {
   }
 
   free(input_float);
+  ldpc_flat_detach(&ldpc);
   if (fin != NULL) fclose(fin);
   if (fout != NULL) fclose(fout);
 

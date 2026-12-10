@@ -14,6 +14,7 @@
 #include "freedv_api.h"                  /* freedv_gen_crc16 */
 #include "ldpc_codes.h"
 #include "mpdecode_core.h"
+#include "ldpc_flat.h"
 #include "kiss_fftr.h"
 
 /* Three layouts (carriers, symbols, markers, pulse) at 100 baud: 3 wide
@@ -128,6 +129,7 @@ mpsk_t *mpsk_open(int level)
         if (!strcmp(ldpc_codes[i].name, l->code)) ci = i;
     if (ci < 0) { free(m); return NULL; }
     ldpc_codes_setup(&m->ldpc, (char *)l->code);
+    if (!ldpc_flat_attach(&m->ldpc)) { free(m); return NULL; }
     m->N = m->ldpc.CodeLength;
     m->K = m->N - m->ldpc.NumberParityBits;
     m->nbytes = m->K / 8;
@@ -158,7 +160,7 @@ mpsk_t *mpsk_open(int level)
     for (int k = 1; k < l->nsym; k++)
         for (int c = 0; c < l->nc; c++)
             if (!m->pil[c][k]) m->cell[c][k] = m->ncell++;
-    if (2 * m->ncell != m->N) { free(m); return NULL; }
+    if (2 * m->ncell != m->N) { mpsk_close(m); return NULL; }
     m->perm = malloc(sizeof(int) * (size_t)m->N);
     if (!m->perm) { mpsk_close(m); return NULL; }
     /* A fixed pseudo-random permutation.  An arithmetic one (i p mod N) put a
@@ -229,6 +231,7 @@ void mpsk_close(mpsk_t *m)
     free(m->llr); free(m->cw);
     tx_free(m);
     rx_free(m);
+    ldpc_flat_detach(&m->ldpc);
     free(m);
 }
 

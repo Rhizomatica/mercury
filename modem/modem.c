@@ -1494,6 +1494,33 @@ try_shm_connect2:
         HLOGI("modem", "Initialized persistent mode pool (%d modes: %s), frames per burst: %d",
               modem_mode_pool_n, names, frames_per_burst);
     }
+    /* Every LDPC instance decodes with the flat-array decoder and its SIMD
+     * kernels; say which one the modem pool picked. */
+    {
+        const char *kernel = NULL;
+        int instances = 0;
+
+        for (int i = 0; i < modem_mode_pool_n; i++)
+        {
+            modem_codec_t *codec = &modem_mode_pool[i].codec;
+            const char *candidate = NULL;
+
+            if (codec->be == &modem_backend_freedv)
+                candidate = modem_freedv_ldpc_kernel(codec->ctx);
+            else if (codec->be == &modem_backend_ctl)
+                candidate = modem_freedv_ldpc_kernel(modem_ctl_freedv_ctx(codec->ctx));
+            else
+                continue;
+            if (candidate == NULL)
+                continue;
+            instances++;
+            if (kernel == NULL)
+                kernel = candidate;
+        }
+
+        if (kernel != NULL)
+            HLOGI("modem", "LDPC decoder: %s (%d instances)", kernel, instances);
+    }
     HLOGI("modem", "Active FreeDV mode at startup: %d (%s), verbosity: %d", mode, mode_name_from_enum(mode), freedv_verbosity);
     HLOGI("modem", "Modem expects sample rate: %d Hz", modem_sample_rate);
     HLOGI("modem", "Modem payload bytes per frame: %zu", payload_bytes_per_modem_frame);

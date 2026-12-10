@@ -38,6 +38,14 @@ static int early_stop_setting(void)
     return e[0] == '1';
 }
 
+/* The instance's decoder (the flat-array one, built at open) for the
+ * startup log: its kernel name, or NULL when the instance has no LDPC. */
+const char *modem_freedv_ldpc_kernel(void *ctx)
+{
+    struct freedv *f = FDV(ctx);
+    return f ? freedv_get_ldpc_kernel(f) : NULL;
+}
+
 static void *fdv_open(int mode)
 {
     /* FSK_LDPC needs an advanced open (was open_freedv_mode_locked in modem.c).
