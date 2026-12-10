@@ -2535,9 +2535,44 @@ static size_t s_peer_expect(const car_t *c)
  * ladder's backoff (reprobe_due); without the probe a connect that went to
  * MFSK stayed on it to the end (Go harness, itur-mq at 15 dB with the callee
  * late: 1820 s for 8 KB, 175 s without the late callee's MFSK). */
+/* [arq] deaf_mfsk_keep (car_set_deaf_mfsk_keep, off): a deaf receiver keeps,
+ * for whole rounds, an MFSK rung above the floor that has delivered.  There
+ * the sender's control comes on the rung itself (my_ctl_mode: s_prev_lv, my
+ * poll's rung), which my payload decoder hears, so a lost poll of mine does
+ * not leave me where its asks cannot reach.  Without it a probe that came
+ * whole earned a full round, the one-frame rule refused it, and the session
+ * went back to the floor for good: on air (IONOS MPP -3 dB 4244 and WGN -3,
+ * after a connect on MFSK) MFSK2K delivered its probe at -4.8 dB, 7 B/s
+ * against the floor's 5, and the transfer ended on the floor at 548 B of
+ * 1,024 in all four trials.  Receiver only. */
+static bool g_deaf_mfsk_keep = false;
+void car_set_deaf_mfsk_keep(bool on) { g_deaf_mfsk_keep = on; }
+/* A rung that delivers DEAF_KEEP_P_OK of what it sends is kept, deaf by the
+ * reading alone too: on air (IONOS MPP -6 dB, 4243) MFSK2K delivered 9 of 10
+ * at 8 B/s, one round lost its tail, and the receiver asked for the floor at
+ * 6 B/s: 778 B of 1,024. */
+#define DEAF_KEEP_P_OK 0.6
+static bool deaf_mfsk_keeps(const car_t *c, int lv)
+{
+    if (!g_deaf_mfsk_keep || c->master || lv <= 0 || !mercury_mode_is_mfsk(lmode(c, lv))) return false;
+    double sent = c->rung[lv].sent, got = sent - c->rung[lv].lost;
+    /* Deaf by evidence (CAR_DEAF_HARD, _LOSS): any frame it delivered. */
+    if (c->ctl_deaf == CAR_DEAF_HARD || c->ctl_deaf == CAR_DEAF_LOSS) return got >= 0.5;
+    /* Deaf by the reading alone (CAR_DEAF_SNR): a rung whose record says it
+     * delivers, from its first frame -- on air (IONOS MPP -6 dB, 4243) the
+     * MFSK2K probe came whole at -4.8 dB, its reading made me deaf in the
+     * same instant, and the session stayed on the floor to the end (548 B).
+     * Not with data of my own: turns that go both ways left my decoder on
+     * the floor while the sender's rounds came on MFSK2K, and neither end
+     * heard the other again (sim, asym:-9:3 both ways: 5,400 B of 8,192 in
+     * 8 h). */
+    return c->ctl_deaf == CAR_DEAF_SNR && !has_data(c) && sent >= 1.0 && got >= DEAF_KEEP_P_OK * sent;
+}
+
 static int deaf_rung(const car_t *c, int lv)
 {
     if (!c->ctl_deaf || !c->io.pattern) return lv;
+    if (deaf_mfsk_keeps(c, lv)) return lv;
     return (c->ctl_deaf == CAR_DEAF_HARD || c->ctl_deaf == CAR_DEAF_LOSS) && lv > 0 && level_earned(c, lv) <= 1
          ? lv : 0;
 }

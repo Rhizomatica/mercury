@@ -427,6 +427,7 @@ bool car_slot_reserved(const car_t *m, uint64_t start, uint64_t end);
 void car_set_nav_ms(uint32_t ms);
 void car_set_short_rung(bool on);   /* small backlogs on the shortest rung (default on) */
 void car_set_rung7(bool on);        /* ask for rung 7, 64-QAM ([arq] rung7, default off) */
+void car_set_deaf_mfsk_keep(bool on); /* a deaf receiver keeps an MFSK rung that delivers ([arq] deaf_mfsk_keep, off) */
 /* The longest keydown this station keys, in ms (0: the protocol's 30 s
  * round); rounds it accepts stay at 30 s (arq:max_keydown_s, #445).  A
  * session takes it at car_init unless its car_io_t sets one. */
