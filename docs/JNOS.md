@@ -172,8 +172,7 @@ callsign.
 ### Connection timeout (`vara timeout connection`)
 
 JNOS gives up on an outgoing connection after `vara timeout connection`
-seconds. `vara timeout` takes `connection`, `startup`, `transmit` or
-`session`.
+seconds. `vara timeout` takes `connection`, `startup`, `transmit` or `session`.
 The default for the connection timeout is 60 seconds.
 
 The connection timeout is a **deadline, not an idle timer**: it starts
@@ -183,6 +182,11 @@ when the `CONNECT` goes to the modem and stops at `CONNECTED` or
 do not extend it. When it fires, JNOS sends the modem `ABORT` and drops
 the connect (JNOS 2.0q `varamodem.c`, `varacli.c`; #771).
 
+With `[crypto] mode` set to `optional` or `required`, an encrypted session
+reports `CONNECTED` only once the encryption handshake has completed (see
+docs/TNC.md), so the handshake counts against this window too: one more
+exchange, 48-57 s on the MFSK floor and a few seconds on a good channel.
+The table below assumes encryption off, the default.
 
 Since 1.9.25 Mercury does not give up after the wide MFSK attempt. It goes on
 to the 500 Hz MFSK fallback. With the 60 second default, JNOS cuts the call
