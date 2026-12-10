@@ -40,6 +40,10 @@
 #include "debug_alloc.h"
 #include "filter.h"
 #include "kiss_fft.h"
+#ifdef HAVE_FFTW3F
+#include <fftw3.h>
+#include <pthread.h>
+#endif
 #include "machdep.h"
 #include "ofdm_internal.h"
 #include "wval.h"
@@ -683,9 +687,16 @@ void ofdm_destroy(struct OFDM *ofdm) {
   if (ofdm->rx_bpf) {
     deallocate_rx_bpf(ofdm);
   }
+#ifdef HAVE_FFTW3F
+  if (ofdm->acq_fwd) fftwf_destroy_plan(ofdm->acq_fwd);
+  if (ofdm->acq_fwd2) fftwf_destroy_plan(ofdm->acq_fwd2);
+  if (ofdm->acq_inv) fftwf_destroy_plan(ofdm->acq_inv);
+  if (ofdm->acq_buf) fftwf_free(ofdm->acq_buf);
+#else
   if (ofdm->acq_fwd) KISS_FFT_FREE(ofdm->acq_fwd);
   if (ofdm->acq_inv) KISS_FFT_FREE(ofdm->acq_inv);
   if (ofdm->acq_buf) FREE(ofdm->acq_buf);
+#endif
 
   FREE(ofdm->pilot_samples);
   FREE(ofdm->rxbuf);
@@ -1431,6 +1442,43 @@ static bool acq_fft_len(struct OFDM *ofdm, int Nrx, float fstep, int *nfft_out) 
 }
 
 static bool acq_fft_prepare(struct OFDM *ofdm, int nfft) {
+#ifdef HAVE_FFTW3F
+  if (ofdm->acq_nfft == nfft && ofdm->acq_fwd && ofdm->acq_fwd2 && ofdm->acq_inv && ofdm->acq_buf)
+    return true;
+
+  if (ofdm->acq_fwd) { fftwf_destroy_plan(ofdm->acq_fwd); ofdm->acq_fwd = NULL; }
+  if (ofdm->acq_fwd2) { fftwf_destroy_plan(ofdm->acq_fwd2); ofdm->acq_fwd2 = NULL; }
+  if (ofdm->acq_inv) { fftwf_destroy_plan(ofdm->acq_inv); ofdm->acq_inv = NULL; }
+  if (ofdm->acq_buf) { fftwf_free(ofdm->acq_buf); ofdm->acq_buf = NULL; }
+  ofdm->acq_nfft = 0;
+
+  fftwf_complex *buf = fftwf_malloc(sizeof(fftwf_complex) * 6 * nfft);
+  if (!buf)
+    return false;                       /* caller falls back to brute force */
+  fftwf_complex *a = buf, *A = a + nfft, *b = A + nfft, *B = b + nfft, *C = B + nfft, *c = C + nfft;
+  /* MEASURE plans (and runs transforms on these buffers); serialise it:
+   * FFTW's planner is global state, and several demod threads can reach
+   * here together at startup. Plans are cached per length thereafter. */
+  static pthread_mutex_t acq_plan_lock = PTHREAD_MUTEX_INITIALIZER;
+  pthread_mutex_lock(&acq_plan_lock);
+  fftwf_plan fwd_rx = fftwf_plan_dft_1d(nfft, a, A, FFTW_FORWARD, FFTW_MEASURE);
+  fftwf_plan fwd_kn = fftwf_plan_dft_1d(nfft, b, B, FFTW_FORWARD, FFTW_MEASURE);
+  fftwf_plan inv = fftwf_plan_dft_1d(nfft, C, c, FFTW_BACKWARD, FFTW_MEASURE);
+  pthread_mutex_unlock(&acq_plan_lock);
+  if (!fwd_rx || !fwd_kn || !inv) {
+    if (fwd_rx) fftwf_destroy_plan(fwd_rx);
+    if (fwd_kn) fftwf_destroy_plan(fwd_kn);
+    if (inv) fftwf_destroy_plan(inv);
+    fftwf_free(buf);
+    return false;                       /* caller falls back to brute force */
+  }
+  ofdm->acq_fwd = fwd_rx;
+  ofdm->acq_fwd2 = fwd_kn;
+  ofdm->acq_inv = inv;
+  ofdm->acq_buf = buf;
+  ofdm->acq_nfft = nfft;
+  return true;
+#else
   if (ofdm->acq_nfft == nfft && ofdm->acq_fwd && ofdm->acq_inv && ofdm->acq_buf)
     return true;
 
@@ -1453,6 +1501,7 @@ static bool acq_fft_prepare(struct OFDM *ofdm, int nfft) {
   ofdm->acq_buf = buf;
   ofdm->acq_nfft = nfft;
   return true;
+#endif
 }
 
 static bool est_timing_and_freq_fft(struct OFDM *ofdm, int *t_est,
@@ -1491,8 +1540,13 @@ static bool est_timing_and_freq_fft(struct OFDM *ofdm, int *t_est,
     b[i].r = crealf(known_samples[i]);
     b[i].i = cimagf(known_samples[i]);
   }
+#ifdef HAVE_FFTW3F
+  fftwf_execute((fftwf_plan)ofdm->acq_fwd);
+  fftwf_execute((fftwf_plan)ofdm->acq_fwd2);
+#else
   kiss_fft((kiss_fft_cfg)ofdm->acq_fwd, a, A);
   kiss_fft((kiss_fft_cfg)ofdm->acq_fwd, b, B);
+#endif
 
   float max_corr_sq = 0.0f;
   *t_est = 0;
@@ -1508,7 +1562,11 @@ static bool est_timing_and_freq_fft(struct OFDM *ofdm, int *t_est,
       C[k].r = A[k].r * br + A[k].i * bi;
       C[k].i = A[k].i * br - A[k].r * bi;
     }
+#ifdef HAVE_FFTW3F
+    fftwf_execute((fftwf_plan)ofdm->acq_inv);
+#else
     kiss_fft((kiss_fft_cfg)ofdm->acq_inv, C, c);
+#endif
 
     /* Compare on magnitude SQUARED: monotonic in |corr|, so the argmax is the
      * same one the brute-force loop finds, without a sqrt per candidate. */

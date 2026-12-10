@@ -306,6 +306,39 @@ endif
 endif
 COMMON_CFLAGS += $(CRYPTO_CFLAGS)
 
+# --- Optional FFTW3 float FFTs (acquisition) ---
+#
+# Where pkg-config finds fftw3f, the FFT-accelerated acquisition search uses
+# it (several times faster than the vendored kiss_fft); without it kiss_fft
+# runs as always. Cross builds skip it unless FREEDV_FFTW is given on the
+# command line (pkg-config there answers for the host), exactly as for
+# crypto above.
+#   FREEDV_FFTW=0   never use FFTW
+FREEDV_FFTW ?= 1
+FFTW3F_CFLAGS :=
+FFTW3F_LDFLAGS :=
+FREEDV_FFTW_CROSS_SAFE := 1
+ifeq ($(OS),Windows_NT)
+ifneq ($(origin FREEDV_FFTW),command line)
+  FREEDV_FFTW_CROSS_SAFE := 0
+endif
+endif
+ifneq ($(TARGET_IOS)$(TARGET_ANDROID),)
+ifneq ($(origin FREEDV_FFTW),command line)
+  FREEDV_FFTW_CROSS_SAFE := 0
+endif
+endif
+ifeq ($(FREEDV_FFTW),1)
+ifeq ($(FREEDV_FFTW_CROSS_SAFE),1)
+  HAVE_FFTW3F := $(shell pkg-config --exists fftw3f 2>/dev/null && echo 1)
+  ifeq ($(HAVE_FFTW3F),1)
+    FFTW3F_CFLAGS := -DHAVE_FFTW3F $(shell pkg-config --cflags fftw3f)
+    FFTW3F_LDFLAGS := $(shell pkg-config --libs fftw3f)
+  endif
+endif
+endif
+COMMON_CFLAGS += $(FFTW3F_CFLAGS)
+
 # The commit the build is from.  A source archive (GitHub's "Download ZIP" of a
 # branch, a release's tarball) has no .git, and a build from one said
 # "unknown000"; git archive writes the commit into .git_archive_hash

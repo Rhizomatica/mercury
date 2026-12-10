@@ -266,8 +266,11 @@ struct OFDM {
    * dominated idle RX CPU (measured 90 % of it).  Done by FFT instead; these
    * are allocated lazily on first use and sized to acq_nfft.  NULL/0 means the
    * brute-force path is in use, which is always a valid fallback. */
-  void *acq_fwd;              /* kiss_fft_cfg, forward                    */
-  void *acq_inv;              /* kiss_fft_cfg, inverse                    */
+  void *acq_fwd;              /* forward plan: kiss_fft_cfg, or fftwf_plan (rx)   */
+#ifdef HAVE_FFTW3F
+  void *acq_fwd2;             /* fftwf_plan, forward (known samples)      */
+#endif
+  void *acq_inv;              /* kiss_fft_cfg / fftwf_plan, inverse       */
   int   acq_nfft;             /* transform length, 0 = not initialised    */
   void *acq_buf;              /* one block: a, A, b, B, C, c (6 * nfft)   */
   bool  acq_fft_en;           /* false forces the brute-force search      */
