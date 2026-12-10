@@ -66,7 +66,8 @@ int ldpc_early_stop_applies(const char *code_name);
 void encode(struct LDPC *ldpc, unsigned char ibits[], unsigned char pbits[]);
 
 /* The one decoder: the flat-array decoder the instance was opened with.
- * Same contract as before; an instance without one (a bug at open) decodes
+ * Not reentrant on one instance (its workspace is shared): decode on one
+ * instance per thread. An instance without one (a bug at open) decodes
  * nothing and returns 0. */
 int run_ldpc_decoder(struct LDPC *ldpc, uint8_t out_char[], float input[],
                      int *parityCheckCount);

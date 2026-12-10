@@ -40,7 +40,6 @@
 #include "codec2_ofdm.h"
 #include "comp_prim.h"
 #include "mpdecode_core.h"
-#include "ldpc_flat.h"
 #include "octave.h"
 #include "ofdm_internal.h"
 #include "test_bits_ofdm.h"
@@ -266,10 +265,7 @@ int main(int argc, char *argv[]) {
 
   /* set up LDPC code */
 
-  /* zeroed: run_ldpc_decoder() reads the fields that are not set below
-   * (flat, early_stop, early_stop_code), and flat is dereferenced when set */
   struct LDPC ldpc;
-  memset(&ldpc, 0, sizeof(ldpc));
 
   ldpc.max_iter = HRA_112_112_MAX_ITER;
   ldpc.dec_type = 0;
@@ -282,7 +278,6 @@ int main(int argc, char *argv[]) {
   ldpc.max_col_weight = HRA_112_112_MAX_COL_WEIGHT;
   ldpc.H_rows = (uint16_t *)HRA_112_112_H_rows;
   ldpc.H_cols = (uint16_t *)HRA_112_112_H_cols;
-  if (!ldpc_flat_attach(&ldpc)) { fprintf(stderr, "cannot build the LDPC decoder\n"); return 1; }
 
   /* Main Loop
    * ---------------------------------------------------------------------*/

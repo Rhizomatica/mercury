@@ -209,9 +209,9 @@ static struct ldpc_flat *ldpc_flat_build(struct LDPC *ldpc) {
   struct ldpc_flat *f = CALLOC(1, sizeof(struct ldpc_flat));
   if (!c_nodes || !v_nodes || !zeros || !f) goto fail;
 
-  init_c_v_nodes(c_nodes, shift, M, ldpc->max_row_weight, ldpc->H_rows, H1, N,
-                 v_nodes, NumberRowsHcols, ldpc->H_cols, ldpc->max_col_weight,
-                 ldpc->dec_type, zeros);
+  if (!init_c_v_nodes(c_nodes, shift, M, ldpc->max_row_weight, ldpc->H_rows, H1, N,
+                      v_nodes, NumberRowsHcols, ldpc->H_cols, ldpc->max_col_weight,
+                      ldpc->dec_type, zeros)) goto fail;
 
   f->N = N;
   f->M = M;
@@ -222,6 +222,8 @@ static struct ldpc_flat *ldpc_flat_build(struct LDPC *ldpc) {
   for (int i = 0; i < N; i++) f->vstart[i + 1] = f->vstart[i] + v_nodes[i].degree;
   int E = f->cstart[M];
   if (f->vstart[N] != E) goto fail;
+  for (int j = 0; j < M; j++)
+    if (c_nodes[j].degree < 1) goto fail;   /* an empty check has no edges to read */
   f->E = E;
   f->vedge = CALLOC(E, sizeof(int));
   uint8_t *seen = CALLOC(E, 1);

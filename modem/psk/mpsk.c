@@ -160,7 +160,7 @@ mpsk_t *mpsk_open(int level)
     for (int k = 1; k < l->nsym; k++)
         for (int c = 0; c < l->nc; c++)
             if (!m->pil[c][k]) m->cell[c][k] = m->ncell++;
-    if (2 * m->ncell != m->N) { free(m); return NULL; }
+    if (2 * m->ncell != m->N) { mpsk_close(m); return NULL; }
     m->perm = malloc(sizeof(int) * (size_t)m->N);
     if (!m->perm) { mpsk_close(m); return NULL; }
     /* A fixed pseudo-random permutation.  An arithmetic one (i p mod N) put a

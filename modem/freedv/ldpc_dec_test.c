@@ -31,6 +31,7 @@
 #include <string.h>
 
 #include "mpdecode_core_test.h"
+#include "ldpc_flat.h"
 #include "ofdm_internal.h"
 
 /* Machine generated consts, H_rows, H_cols, test input/output data to
@@ -136,7 +137,6 @@ int main(int argc, char *argv[]) {
   ldpc.max_col_weight = MAX_COL_WEIGHT;
   ldpc.H_rows = H_rows;
   ldpc.H_cols = H_cols;
-  if (!ldpc_flat_attach(&ldpc)) { fprintf(stderr, "cannot build the LDPC decoder\n"); exit(1); }
   ainput = input;
   adetected_data = detected_data;
 
@@ -165,6 +165,8 @@ int main(int argc, char *argv[]) {
     ldpc.max_iter = atoi(argv[i + 1]);
     fprintf(stderr, "max_iter: %d\n", ldpc.max_iter);
   }
+
+  if (!ldpc_flat_attach(&ldpc)) { fprintf(stderr, "cannot build the LDPC decoder\n"); exit(1); }
 
   CodeLength = ldpc.CodeLength; /* length of entire codeword */
   NumberParityBits = ldpc.NumberParityBits;

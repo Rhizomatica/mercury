@@ -300,6 +300,7 @@ static void test_identical_at_each_codes_cliff(void)
         free(llr); free(in); free(ib); free(pb); free(out);
         close_variants();
     }
+    TEST_ASSERT_EQUAL_INT(0, declined);
     printf("# %d of %d codes of the table built by the flat decoder\n", ldpc_codes_num() - declined, ldpc_codes_num());
 }
 
@@ -316,7 +317,7 @@ static void test_instance_holds_one_decoder(void)
         struct LDPC ldpc;
         ldpc_codes_setup(&ldpc, ldpc_codes[c].name);
         struct ldpc_flat *sc = ldpc_flat_new_variant(&ldpc, "scalar");
-        if (!sc) continue;   /* declined: nothing the library can open */
+        TEST_ASSERT_NOT_NULL_MESSAGE(sc, ldpc_codes[c].name);
         size_t base = ldpc_flat_bytes(sc);
         ldpc_flat_free(sc);
         TEST_ASSERT_TRUE(base > 0);
@@ -451,6 +452,35 @@ static void test_variant_selection(void)
     free(llr); free(in); free(o0);
 }
 
+/* dec_type 1 (initial messages are |LLR|, not phi0(|LLR|)): no table code
+ * selects it, so set it by hand and compare every kernel with the stock
+ * reference, which reads the same flag. */
+static void test_dec_type_one(void)
+{
+    struct LDPC ldpc;
+    ldpc_codes_setup(&ldpc, "H_256_768_22");
+    ldpc.dec_type = 1;
+    int n = ldpc.CodeLength, k = n - ldpc.NumberParityBits;
+    open_variants(&ldpc);
+    float *llr = malloc(sizeof(float) * (size_t)n);
+    unsigned char *ib = malloc((size_t)k), *pb = malloc((size_t)ldpc.NumberParityBits);
+    for (int i = 0; i < k; i++) ib[i] = uni() < 0.5;
+    encode(&ldpc, ib, pb);
+    double rate = (double)k / n;
+    for (int t = 0; t < 4; t++) {
+        double ebn0 = t ? 5.0 : 1.5;
+        double sig = sqrt(1.0 / (2.0 * rate * pow(10.0, ebn0 / 10.0)));
+        for (int i = 0; i < n; i++) {
+            int b = i < k ? ib[i] : pb[i - k];
+            double y = (b ? -1.0 : 1.0) + sig * gauss();
+            llr[i] = (float)(2.0 * y / (sig * sig));
+        }
+        compare(&ldpc, llr, 1, t ? "clean" : "cliff", "H_256_768_22-dec1", 0);
+    }
+    free(llr); free(ib); free(pb);
+    close_variants();
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -459,5 +489,6 @@ int main(void)
     RUN_TEST(test_phi0_exhaustive);
     RUN_TEST(test_identical_to_stock);
     RUN_TEST(test_identical_at_each_codes_cliff);
+    RUN_TEST(test_dec_type_one);
     return UNITY_END();
 }

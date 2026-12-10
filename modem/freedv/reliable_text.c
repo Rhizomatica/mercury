@@ -32,7 +32,6 @@
 #include "freedv_api_internal.h"
 #include "gp_interleaver.h"
 #include "ldpc_codes.h"
-#include "ldpc_flat.h"
 #include "ofdm_internal.h"
 
 #define LDPC_TOTAL_SIZE_BITS (112)
@@ -356,10 +355,6 @@ reliable_text_t reliable_text_create() {
   // Load LDPC code into memory.
   int code_index = ldpc_codes_find("HRA_56_56");
   memcpy(&ret->ldpc, &ldpc_codes[code_index], sizeof(struct LDPC));
-  if (!ldpc_flat_attach(&ret->ldpc)) {
-    free(ret);
-    return NULL;
-  }
 
   return (reliable_text_t)ret;
 }
@@ -368,7 +363,6 @@ void reliable_text_destroy(reliable_text_t ptr) {
   assert(ptr != NULL);
 
   reliable_text_unlink_from_freedv(ptr);
-  ldpc_flat_detach(&((reliable_text_impl_t *)ptr)->ldpc);
   free(ptr);
 }
 

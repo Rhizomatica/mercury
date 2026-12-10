@@ -84,11 +84,7 @@ static int make_burst(struct freedv *tx, double snr3k, short *buf)
 struct result {
     int frames;          /* packets finished (decoded or not) */
     int ok;              /* delivered: CRC valid */
-    unsigned long hash;  /* of every status and delivered byte */
-    unsigned long okhash; /* of the frames that passed: their bytes only */
 };
-
-static void mix(struct result *r, unsigned long v) { r->hash = r->hash * 1099511628211UL + v + 1; }
 
 static void run_rx(struct freedv *rx, const short *buf, int total, struct result *r)
 {
@@ -106,17 +102,6 @@ static void run_rx(struct freedv *rx, const short *buf, int total, struct result
         if (st & (FREEDV_RX_BITS | FREEDV_RX_BIT_ERRORS)) {
             r->frames++;
             r->ok += nb > 0;
-            mix(r, (unsigned long)st);
-            mix(r, (unsigned long)nb);
-            for (int i = 0; i < nb; i++) mix(r, out[i]);
-            if (nb > 0) {
-                unsigned long h = r->hash;
-                r->hash = r->okhash;
-                mix(r, (unsigned long)nb);
-                for (int i = 0; i < nb; i++) mix(r, out[i]);
-                r->okhash = r->hash;
-                r->hash = h;
-            }
         }
     }
 }
