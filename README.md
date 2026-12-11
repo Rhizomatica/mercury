@@ -171,7 +171,7 @@ Transmit level and power notes:
 
 1. Install the dependencies:
     ```bash
-    sudo apt-get update && sudo apt-get install build-essential pkg-config libasound2-dev libpulse-dev libhamlib-dev make git
+    sudo apt-get update && sudo apt-get install build-essential pkg-config libasound2-dev libpulse-dev libhamlib-dev libfftw3-dev make git
     ```
 
 2. Clone Mercury GitHub repository:

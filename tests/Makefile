@@ -52,9 +52,9 @@ PROJECT_INC = -I../common -I../modem -I../modem/mfsk -I../datalink_arq -I../data
 CFLAGS = $(filter-out -MMD -MP,$(COMMON_CFLAGS)) $(UNITY_CFLAGS) $(UNITY_INC) $(PROJECT_INC)
 UNAME_S := $(shell uname -s)
 ifeq ($(UNAME_S),Darwin)
-LDFLAGS = -lpthread -lm $(SAN_LDFLAGS) $(CRYPTO_LDFLAGS)
+LDFLAGS = -lpthread -lm $(SAN_LDFLAGS) $(CRYPTO_LDFLAGS) $(FFTW3F_LDFLAGS)
 else
-LDFLAGS = -lpthread -lrt -lm $(SAN_LDFLAGS) $(ATOMIC_LDFLAGS) $(CRYPTO_LDFLAGS)
+LDFLAGS = -lpthread -lrt -lm $(SAN_LDFLAGS) $(ATOMIC_LDFLAGS) $(CRYPTO_LDFLAGS) $(FFTW3F_LDFLAGS)
 endif
 
 # ARQ session encryption.  Its tests need the libsodium backend (config.mk);

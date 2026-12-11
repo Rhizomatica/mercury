@@ -40,6 +40,10 @@
 #include "debug_alloc.h"
 #include "filter.h"
 #include "kiss_fft.h"
+#ifdef HAVE_FFTW3F
+#include <fftw3.h>
+#include <pthread.h>
+#endif
 #include "machdep.h"
 #include "ofdm_internal.h"
 #include "wval.h"
@@ -691,6 +695,14 @@ static void deallocate_rx_bpf(struct OFDM *ofdm) {
   ofdm->rx_bpf = NULL;
 }
 
+#ifdef HAVE_FFTW3F
+/* FFTW's planner is global state: plan creation and destruction must be
+ * serialised across demod threads. Execution needs no lock (each OFDM
+ * has its own plans). fftwf_make_planner_thread_safe() would do it too,
+ * but Debian ships that in libfftw3f_threads, not libfftw3f. */
+static pthread_mutex_t acq_plan_lock = PTHREAD_MUTEX_INITIALIZER;
+#endif
+
 void ofdm_destroy(struct OFDM *ofdm) {
   int i;
 
@@ -704,9 +716,18 @@ void ofdm_destroy(struct OFDM *ofdm) {
   if (ofdm->rx_bpf) {
     deallocate_rx_bpf(ofdm);
   }
+#ifdef HAVE_FFTW3F
+  pthread_mutex_lock(&acq_plan_lock);
+  if (ofdm->acq_fwd) fftwf_destroy_plan(ofdm->acq_fwd);
+  if (ofdm->acq_fwd2) fftwf_destroy_plan(ofdm->acq_fwd2);
+  if (ofdm->acq_inv) fftwf_destroy_plan(ofdm->acq_inv);
+  pthread_mutex_unlock(&acq_plan_lock);
+  if (ofdm->acq_buf) fftwf_free(ofdm->acq_buf);
+#else
   if (ofdm->acq_fwd) KISS_FFT_FREE(ofdm->acq_fwd);
   if (ofdm->acq_inv) KISS_FFT_FREE(ofdm->acq_inv);
   if (ofdm->acq_buf) FREE(ofdm->acq_buf);
+#endif
   if (ofdm->acq_fold_inv) KISS_FFT_FREE(ofdm->acq_fold_inv);
   if (ofdm->acq_fold_buf) FREE(ofdm->acq_fold_buf);
 
@@ -1493,6 +1514,51 @@ static bool acq_fft_len(struct OFDM *ofdm, int Nrx, float fstep, int *nfft_out) 
 
 static bool acq_fft_prepare_inner(struct OFDM *ofdm, int nfft,
                                   bool fold_setup) {
+#ifdef HAVE_FFTW3F
+  if (ofdm->acq_nfft == nfft && ofdm->acq_fwd && ofdm->acq_fwd2 && ofdm->acq_inv && ofdm->acq_buf)
+    return true;
+
+  pthread_mutex_lock(&acq_plan_lock);
+  if (ofdm->acq_fwd) { fftwf_destroy_plan(ofdm->acq_fwd); ofdm->acq_fwd = NULL; }
+  if (ofdm->acq_fwd2) { fftwf_destroy_plan(ofdm->acq_fwd2); ofdm->acq_fwd2 = NULL; }
+  if (ofdm->acq_inv) { fftwf_destroy_plan(ofdm->acq_inv); ofdm->acq_inv = NULL; }
+  pthread_mutex_unlock(&acq_plan_lock);
+  if (ofdm->acq_buf) { fftwf_free(ofdm->acq_buf); ofdm->acq_buf = NULL; }
+  ofdm->acq_nfft = 0;
+
+  if (fold_setup && !acq_fold_test_alloc_ok(ofdm)) return false;
+  fftwf_complex *buf = fftwf_malloc(sizeof(fftwf_complex) * 6 * nfft);
+  if (!buf)
+    return false;                       /* caller falls back to brute force */
+  fftwf_complex *a = buf, *A = a + nfft, *b = A + nfft, *B = b + nfft, *C = B + nfft, *c = C + nfft;
+  /* ESTIMATE, not MEASURE: planning is ~1 ms instead of ~0.3 s per size,
+   * the choice is deterministic (the same input cannot sync differently
+   * run to run), and execution keeps most of the win. Two forward plans
+   * (one per array pair): a plan must not be executed concurrently. */
+  pthread_mutex_lock(&acq_plan_lock);
+  fftwf_plan fwd = NULL, fwd_kn = NULL, inv = NULL;
+  if (!fold_setup || acq_fold_test_alloc_ok(ofdm))
+    fwd = fftwf_plan_dft_1d(nfft, a, A, FFTW_FORWARD, FFTW_ESTIMATE);
+  if (fwd && (!fold_setup || acq_fold_test_alloc_ok(ofdm)))
+    fwd_kn = fftwf_plan_dft_1d(nfft, b, B, FFTW_FORWARD, FFTW_ESTIMATE);
+  if (fwd_kn && (!fold_setup || acq_fold_test_alloc_ok(ofdm)))
+    inv = fftwf_plan_dft_1d(nfft, C, c, FFTW_BACKWARD, FFTW_ESTIMATE);
+  if (!fwd || !fwd_kn || !inv) {
+    if (fwd) fftwf_destroy_plan(fwd);
+    if (fwd_kn) fftwf_destroy_plan(fwd_kn);
+    if (inv) fftwf_destroy_plan(inv);
+    pthread_mutex_unlock(&acq_plan_lock);
+    fftwf_free(buf);
+    return false;                       /* caller falls back to brute force */
+  }
+  pthread_mutex_unlock(&acq_plan_lock);
+  ofdm->acq_fwd = fwd;
+  ofdm->acq_fwd2 = fwd_kn;
+  ofdm->acq_inv = inv;
+  ofdm->acq_buf = buf;
+  ofdm->acq_nfft = nfft;
+  return true;
+#else
   if (ofdm->acq_nfft == nfft && ofdm->acq_fwd && ofdm->acq_inv && ofdm->acq_buf)
     return true;
 
@@ -1521,10 +1587,34 @@ static bool acq_fft_prepare_inner(struct OFDM *ofdm, int nfft,
   ofdm->acq_buf = buf;
   ofdm->acq_nfft = nfft;
   return true;
+#endif
 }
 
 static bool acq_fft_prepare(struct OFDM *ofdm, int nfft) {
   return acq_fft_prepare_inner(ofdm, nfft, false);
+}
+
+/* FFTW plans bind to the six-array acquisition workspace at creation.
+ * The folded search caches a template spectrum outside that workspace. */
+static void acq_fft_forward_rx(struct OFDM *ofdm) {
+#ifdef HAVE_FFTW3F
+  fftwf_execute((fftwf_plan)ofdm->acq_fwd);
+#else
+  kiss_fft_cpx *a = ofdm->acq_buf;
+  kiss_fft((kiss_fft_cfg)ofdm->acq_fwd, a, a + ofdm->acq_nfft);
+#endif
+}
+
+static void acq_fft_forward_template(struct OFDM *ofdm, kiss_fft_cpx *dst) {
+  int nfft = ofdm->acq_nfft;
+  kiss_fft_cpx *b = (kiss_fft_cpx *)ofdm->acq_buf + 2 * nfft;
+#ifdef HAVE_FFTW3F
+  kiss_fft_cpx *B = b + nfft;
+  fftwf_execute((fftwf_plan)ofdm->acq_fwd2);
+  if (dst != B) memcpy(dst, B, (size_t)nfft * sizeof(*B));
+#else
+  kiss_fft((kiss_fft_cfg)ofdm->acq_fwd, b, dst);
+#endif
 }
 
 static bool est_timing_and_freq_fft(struct OFDM *ofdm, int *t_est,
@@ -1546,6 +1636,8 @@ static bool est_timing_and_freq_fft(struct OFDM *ofdm, int *t_est,
   if (!acq_fft_len(ofdm, Nrx, fstep, &nfft)) return false;
   if (!acq_fft_prepare(ofdm, nfft)) return false;
 
+  /* kiss_fft_cpx and fftwf_complex are both two floats; the buffers are
+   * filled through kiss_fft_cpx * in either build. */
   kiss_fft_cpx *a = (kiss_fft_cpx *)ofdm->acq_buf;
   kiss_fft_cpx *A = a + nfft;
   kiss_fft_cpx *b = A + nfft;
@@ -1563,8 +1655,8 @@ static bool est_timing_and_freq_fft(struct OFDM *ofdm, int *t_est,
     b[i].r = crealf(known_samples[i]);
     b[i].i = cimagf(known_samples[i]);
   }
-  kiss_fft((kiss_fft_cfg)ofdm->acq_fwd, a, A);
-  kiss_fft((kiss_fft_cfg)ofdm->acq_fwd, b, B);
+  acq_fft_forward_rx(ofdm);
+  acq_fft_forward_template(ofdm, B);
 
   float max_corr_sq = 0.0f;
   *t_est = 0;
@@ -1580,7 +1672,11 @@ static bool est_timing_and_freq_fft(struct OFDM *ofdm, int *t_est,
       C[k].r = A[k].r * br + A[k].i * bi;
       C[k].i = A[k].i * br - A[k].r * bi;
     }
+#ifdef HAVE_FFTW3F
+    fftwf_execute((fftwf_plan)ofdm->acq_inv);
+#else
     kiss_fft((kiss_fft_cfg)ofdm->acq_inv, C, c);
+#endif
 
     /* Compare on magnitude SQUARED: monotonic in |corr|, so the argmax is the
      * same one the brute-force loop finds, without a sqrt per candidate. */
@@ -1843,13 +1939,13 @@ static void acq_fold_ensure_template(struct OFDM *ofdm,
     return;
   }
 
-  kiss_fft_cpx *b = (kiss_fft_cpx *)ofdm->acq_buf;
+  kiss_fft_cpx *b = (kiss_fft_cpx *)ofdm->acq_buf + 2 * nfft;
   memset(b, 0, sizeof(kiss_fft_cpx) * (size_t)nfft);
   for (int i = 0; i < Npsam; i++) {
     b[i].r = known_samples[i].real;
     b[i].i = known_samples[i].imag;
   }
-  kiss_fft((kiss_fft_cfg)ofdm->acq_fwd, b, B_dst);
+  acq_fft_forward_template(ofdm, B_dst);
 
   cache->src = (const void *)known_samples;
   cache->npsam = Npsam;
@@ -1967,7 +2063,7 @@ static bool acq_fold_search_burst(struct OFDM *ofdm, int st, int *pre_ct_out,
     a[i].r = crealf(rx_win[i]);
     a[i].i = cimagf(rx_win[i]);
   }
-  kiss_fft((kiss_fft_cfg)ofdm->acq_fwd, a, A);
+  acq_fft_forward_rx(ofdm);
 
   int pre_ct = 0;
   float pre_foff = 0.0f;

@@ -274,12 +274,11 @@ struct OFDM {
    * window against the frequency-shifted preamble, and doing it by brute force
    * dominated idle RX CPU (measured 90 % of it).  Done by FFT instead; these
    * are allocated lazily on first use and sized to acq_nfft.  NULL/0 means the
-   * brute-force path is in use, which is always a valid fallback.  The folded
-   * coarse pass (ofdm_set_acq_fold_enable) shares acq_fwd and acq_buf scratch
-   * space; it does not allocate them itself, the first search does, exactly
-   * when the stock path would. */
-  void *acq_fwd;              /* kiss_fft_cfg, forward (shared by fold)   */
-  void *acq_inv;              /* kiss_fft_cfg, inverse                    */
+   * brute-force path is in use, which is always a valid fallback. The folded
+   * search shares the forward plans and workspace with the stock search. */
+  void *acq_fwd;              /* forward plan for receive samples */
+  void *acq_fwd2;             /* FFTW forward plan for the known template */
+  void *acq_inv;              /* full-length inverse plan */
   int   acq_nfft;             /* transform length, 0 = not initialised    */
   void *acq_buf;              /* one block: a, A, b, B, C, c (6 * nfft); fold shares scratch */
   bool  acq_fft_en;           /* false forces brute force (and no fold)   */

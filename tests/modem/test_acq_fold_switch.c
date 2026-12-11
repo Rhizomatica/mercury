@@ -318,10 +318,15 @@ static void test_alloc_failure(void)
     }
 
     /* Stock transforms are allocated lazily on the first search; a failure at
-     * any of those three allocations must decline that search to the stock
+     * any of those allocations must decline that search to the stock
      * fallback with identical results, then recover once the seam is spent. */
     short chunk[32768];
-    for (int fail_at = 1; fail_at <= 3; fail_at++) {
+#ifdef HAVE_FFTW3F
+    const int stock_allocations = 4; /* workspace and three bound plans */
+#else
+    const int stock_allocations = 3; /* two plans and workspace */
+#endif
+    for (int fail_at = 1; fail_at <= stock_allocations; fail_at++) {
         struct freedv *f_on = freedv_open(FREEDV_MODE_DATAC16);
         struct freedv *f_off = freedv_open(FREEDV_MODE_DATAC16);
         TEST_ASSERT_NOT_NULL(f_on);

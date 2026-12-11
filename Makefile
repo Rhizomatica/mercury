@@ -290,7 +290,7 @@ else
 BINARY = mercury
 endif
 
-LDFLAGS=$(FFAUDIO_LINKFLAGS) -lm $(HAMLIB_LDFLAGS) $(HIDAPI_LDFLAGS) $(ATOMIC_LDFLAGS) $(WS_TLS_LDFLAGS) $(CRYPTO_LDFLAGS) $(LIBGPIOD_LDFLAGS)
+LDFLAGS=$(FFAUDIO_LINKFLAGS) -lm $(HAMLIB_LDFLAGS) $(HIDAPI_LDFLAGS) $(ATOMIC_LDFLAGS) $(WS_TLS_LDFLAGS) $(CRYPTO_LDFLAGS) $(FFTW3F_LDFLAGS) $(LIBGPIOD_LDFLAGS)
 
 # The modules a host program can replace, one implementation per build
 # (MERCURY_HOST, config.mk).  Each has one interface: audioio/audioio.h,
@@ -541,7 +541,7 @@ endif
 # Makefile, so the two never disagree:
 #   $(shell $(MAKE) -s -C vendor/mercury host-ldflags MERCURY_HOST=daemon)
 host-ldflags:
-	@echo $(CRYPTO_LDFLAGS)
+	@echo $(CRYPTO_LDFLAGS) $(FFTW3F_LDFLAGS)
 
 # Links every object of libmercury_host.a into a program, with what a host
 # supplies (iniparser, the hermes_shm rings) taken from our own copies: a
@@ -551,7 +551,7 @@ check-host-link: libmercury_host.a
 	echo 'int main(void) { return 0; }' > .check_host_link.c
 	$(CC) -o .check_host_link .check_host_link.c -Wl,--whole-archive libmercury_host.a -Wl,--no-whole-archive \
 		modem/freedv/libfreedvdata.a common/iniparser/iniparser.o common/iniparser/dictionary.o \
-		common/ring_buffer_posix.o common/shm_posix.o -lm -lpthread $(ATOMIC_LDFLAGS) $(CRYPTO_LDFLAGS)
+		common/ring_buffer_posix.o common/shm_posix.o -lm -lpthread $(ATOMIC_LDFLAGS) $(CRYPTO_LDFLAGS) $(FFTW3F_LDFLAGS)
 	rm -f .check_host_link .check_host_link.c
 
 # The OS=Windows_NT internal_deps sub-make compiles cm108_ptt.o with
@@ -594,12 +594,14 @@ libmercury_core_w64.a: $(HIDAPI_W64_OBJ)
 # (sailfish/build-mercury-ui.sh does the rest of the setup).
 FYNE_UI_TAGS ?=
 comma := ,
+FYNE_NATIVE_LDFLAGS = $(COMMON_LDFLAGS) $(HIDAPI_LDFLAGS) $(WS_TLS_LDFLAGS) $(CRYPTO_LDFLAGS) $(FFTW3F_LDFLAGS) $(LIBGPIOD_LDFLAGS)
+
 fyne-ui: libmercury_core.a
 	@echo "Building Mercury UI (native: Linux or macOS)..."
 	cd $(FYNE_UI_DIR) && CGO_ENABLED=1 \
 		CGO_CPPFLAGS="$(EXTRA_CPPFLAGS)" \
 		CGO_CFLAGS="$(or $(strip $(EXTRA_CFLAGS)),-g -O2)" \
-		CGO_LDFLAGS="$(COMMON_LDFLAGS) $(HIDAPI_LDFLAGS) $(WS_TLS_LDFLAGS) $(CRYPTO_LDFLAGS) $(LIBGPIOD_LDFLAGS)" \
+		CGO_LDFLAGS="$(FYNE_NATIVE_LDFLAGS)" \
 		go build -buildmode=pie -tags mercury_embedded$(if $(FYNE_UI_TAGS),$(comma)$(FYNE_UI_TAGS)) \
 		-ldflags "-X main.coreBuildID=$$(cksum $(abspath libmercury_core.a) | cut -d' ' -f1)" \
 		-o $(abspath mercury-ui) .
@@ -620,7 +622,7 @@ fyne-ui-macos: libmercury_core.a
 		echo "  go install fyne.io/tools/cmd/fyne@latest"; \
 		exit 1; }
 	@echo "Packaging $(MACOS_APP_NAME).app (macOS)..."
-	cd $(FYNE_UI_DIR) && $(FYNE) package -os darwin -tags mercury_embedded \
+	cd $(FYNE_UI_DIR) && CGO_LDFLAGS="$(FYNE_NATIVE_LDFLAGS)" $(FYNE) package -os darwin -tags mercury_embedded \
 		-name $(MACOS_APP_NAME) -appID $(MACOS_APP_ID) -icon mercury-ui.png
 	$(PLIST_BUDDY) -c "Add :NSMicrophoneUsageDescription string 'Mercury needs access to the radio audio to listen for data signals'" $(FYNE_UI_DIR)/$(MACOS_APP_NAME).app/Contents/Info.plist
 	@echo "  -> $(FYNE_UI_DIR)/$(MACOS_APP_NAME).app"
@@ -939,8 +941,8 @@ fyne-ui-macos-dmg: fyne-ui-macos
 # for one architecture, so the slice that does not match fails to link, and a
 # universal binary that only builds on half the Macs is worse than one without
 # wss://.  A single-arch `make fyne-ui-macos` still picks up OpenSSL if the
-# system has it.  libsodium the same (ARQ_CRYPTO=0): Homebrew's is one
-# architecture too.
+# system has it.  libsodium (ARQ_CRYPTO=0) and FFTW3 (FREEDV_FFTW=0) the
+# same: Homebrew's are one architecture too.
 
 # The oldest macOS the universal builds run on: the vendored Hamlib and libusb
 # (radio_io/hamlib-macos) are built for 15.0.  Without a deployment target
@@ -954,8 +956,8 @@ macos-universal:
 	@for A in x86_64 arm64; do \
 		echo "== building mercury slice: $$A =="; \
 		$(MAKE) clean >/dev/null; \
-		$(MAKE) internal_deps CC="clang -arch $$A" WS_TLS=0 ARQ_CRYPTO=0 || exit 1; \
-		$(MAKE) $(BINARY) CC="clang -arch $$A" WS_TLS=0 ARQ_CRYPTO=0 || exit 1; \
+		$(MAKE) internal_deps CC="clang -arch $$A" WS_TLS=0 ARQ_CRYPTO=0 FREEDV_FFTW=0 || exit 1; \
+		$(MAKE) $(BINARY) CC="clang -arch $$A" WS_TLS=0 ARQ_CRYPTO=0 FREEDV_FFTW=0 || exit 1; \
 		mv $(BINARY) mercury-$$A || exit 1; \
 	done
 	lipo -create mercury-x86_64 mercury-arm64 -output $(BINARY)
@@ -974,7 +976,7 @@ fyne-ui-macos-universal:
 		case $$A in x86_64) GOA=amd64;; arm64) GOA=arm64;; esac; \
 		echo "== building mercury-ui slice: $$A =="; \
 		$(MAKE) clean >/dev/null; \
-		$(MAKE) libmercury_core.a CC="clang -arch $$A" WS_TLS=0 ARQ_CRYPTO=0 || exit 1; \
+		$(MAKE) libmercury_core.a CC="clang -arch $$A" WS_TLS=0 ARQ_CRYPTO=0 FREEDV_FFTW=0 || exit 1; \
 		( cd $(FYNE_UI_DIR) && CGO_ENABLED=1 GOOS=darwin GOARCH=$$GOA CC="clang -arch $$A" \
 			go build -tags mercury_embedded \
 			-ldflags "-X main.coreBuildID=$$(cksum $(abspath libmercury_core.a) | cut -d' ' -f1)" \

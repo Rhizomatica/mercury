@@ -43,6 +43,7 @@ jobs:
             libasound2-dev \
             libhamlib-dev \
             libsodium-dev \
+            libfftw3-dev \
             pkg-config
 
       - name: Checkout
@@ -100,7 +101,7 @@ jobs:
               apt-get update
               apt-get install -y --no-install-recommends \
                 ca-certificates build-essential git pkg-config \
-                libpulse-dev libasound2-dev libhamlib-dev libsodium-dev
+                libpulse-dev libasound2-dev libhamlib-dev libsodium-dev libfftw3-dev
               git config --global --add safe.directory /src
               echo "compiler target: $(gcc -dumpmachine), uname -m: $(uname -m)"
               make test

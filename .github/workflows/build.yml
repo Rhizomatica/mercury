@@ -94,6 +94,7 @@ jobs:
             libhamlib-dev \
             libssl-dev \
             libsodium-dev \
+            libfftw3-dev \
             libiniparser-dev \
             libgpiod-dev \
             pkg-config
@@ -161,6 +162,7 @@ jobs:
             libhamlib-dev:arm64 \
             libssl-dev:arm64 \
             libsodium-dev:arm64 \
+            libfftw3-dev:arm64 \
             libgpiod-dev:arm64
 
       - name: Checkout
@@ -223,6 +225,7 @@ jobs:
             libhamlib-dev:armhf \
             libssl-dev:armhf \
             libsodium-dev:armhf \
+            libfftw3-dev:armhf \
             libgpiod-dev:armhf
 
       - name: Checkout
@@ -405,6 +408,7 @@ jobs:
             libhamlib-dev \
             libssl-dev \
             libsodium-dev \
+            libfftw3-dev \
             libhidapi-dev \
             libgpiod-dev \
             libgl1-mesa-dev \
