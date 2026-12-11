@@ -740,6 +740,7 @@ endif
 	$(MAKE) libmercury_core.a
 	mkdir -p $(IOS_UI_APP)
 	cd $(FYNE_UI_DIR) && CGO_ENABLED=1 GOOS=ios GOARCH=$(TARGET_GOARCH) CC="$(CC)" CXX="$(CC)" \
+		CGO_LDFLAGS="$(strip $(CGO_LDFLAGS) $(FFTW3F_LDFLAGS))" \
 		go build -tags mercury_embedded \
 		-ldflags "-X main.coreBuildID=$$(cksum $(abspath libmercury_core.a) | cut -d' ' -f1)" \
 		-o $(abspath $(IOS_UI_APP))/Mercury .
@@ -810,8 +811,8 @@ endif
 	sed -e 's/@VERSION@/$(MERCURY_VERSION)/' -e 's/@BUILD@/$(ANDROID_BUILD)/' \
 		-e 's/@DEBUG@/$(if $(filter 1,$(ANDROID_RELEASE)),false,true)/' \
 		android/AndroidManifest.xml.in > $(FYNE_UI_DIR)/AndroidManifest.xml
-	printf '//go:build android\n\npackage main\n\n// #cgo LDFLAGS: -L%s\nimport "C"\n' \
-		"$(ANDROID_SYSROOT_LIB)" > $(ANDROID_LINK_GO)
+	printf '//go:build android\n\npackage main\n\n// #cgo LDFLAGS: -L%s %s\nimport "C"\n' \
+		"$(ANDROID_SYSROOT_LIB)" "$(FFTW3F_LDFLAGS)" > $(ANDROID_LINK_GO)
 
 fyne-ui-android: android-prep
 	cd $(FYNE_UI_DIR) && $(CURDIR)/$(FYNE_ANDROID) package -os android/$(TARGET_GOARCH) -tags mercury_embedded \
@@ -1317,8 +1318,13 @@ windows-zip: windows fyne-ui-windows
 WINDOWS_INSTALLER_DIR = windows-installer
 
 fyne-ui-windows: libmercury_core_w64.a
+	$(MAKE) fyne-ui-windows-link OS=Windows_NT CC="$(MINGW_CC)"
+
+# Detect optional libraries with the compiler that built the Windows core.
+.PHONY: fyne-ui-windows-link
+fyne-ui-windows-link:
 	@echo "Building single-binary Mercury UI for Windows..."
-	cd $(FYNE_UI_DIR) && \
+	cd $(FYNE_UI_DIR) && CGO_LDFLAGS="$(strip $(CGO_LDFLAGS) $(FFTW3F_LDFLAGS))" \
 		CGO_ENABLED=1 GOOS=windows GOARCH=amd64 CC=$(MINGW_GO_CC) \
 		go build -tags mercury_embedded -buildvcs=false -ldflags="-s -w -H windowsgui -X main.coreBuildID=$$(cksum $(abspath libmercury_core_w64.a) | cut -d' ' -f1)" -o $(abspath $(WINDOWS_INSTALLER_DIR)/$(FYNE_UI_BIN)) .
 	@echo "  -> $(WINDOWS_INSTALLER_DIR)/$(FYNE_UI_BIN)"
