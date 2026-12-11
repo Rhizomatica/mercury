@@ -608,23 +608,22 @@ fyne-ui: libmercury_core.a
 		-o $(abspath mercury-ui) .
 	@echo "  -> mercury-ui"
 
-# macOS .app bundle.  Fyne's packaging tool builds the binary (with the
-# mercury_embedded tag, so it links via mercury_link_darwin.go) and wraps it
-# in Mercury.app (Info.plist + .icns from the icon).  Run on macOS.
+# Package the native executable in Mercury.app with its Info.plist and icon.
 # Requires the tool:  go install fyne.io/tools/cmd/fyne@latest
 PLIST_BUDDY    ?= /usr/libexec/PlistBuddy
 FYNE           ?= fyne
 MACOS_APP_NAME ?= Mercury
 MACOS_APP_ID   ?= org.rhizomatica.mercury
 
-fyne-ui-macos: libmercury_core.a
+fyne-ui-macos: fyne-ui
 	@command -v $(FYNE) >/dev/null 2>&1 || { \
 		echo "error: '$(FYNE)' not found — install it with:"; \
 		echo "  go install fyne.io/tools/cmd/fyne@latest"; \
 		exit 1; }
 	@echo "Packaging $(MACOS_APP_NAME).app (macOS)..."
-	cd $(FYNE_UI_DIR) && CGO_LDFLAGS="$(FYNE_NATIVE_LDFLAGS)" $(FYNE) package -os darwin -tags mercury_embedded \
-		-name $(MACOS_APP_NAME) -appID $(MACOS_APP_ID) -icon mercury-ui.png
+	cd $(FYNE_UI_DIR) && $(FYNE) package -os darwin -tags mercury_embedded \
+		-name $(MACOS_APP_NAME) -appID $(MACOS_APP_ID) -icon mercury-ui.png \
+		-executable $(abspath mercury-ui)
 	$(PLIST_BUDDY) -c "Add :NSMicrophoneUsageDescription string 'Mercury needs access to the radio audio to listen for data signals'" $(FYNE_UI_DIR)/$(MACOS_APP_NAME).app/Contents/Info.plist
 	@echo "  -> $(FYNE_UI_DIR)/$(MACOS_APP_NAME).app"
 
