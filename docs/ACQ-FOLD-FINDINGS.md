@@ -343,11 +343,33 @@ first and last readings and 900 MHz at the one between the two halves. An
 earlier run of the kiss_fft half alone gave 57.55 and 34.60 for the idle
 program.
 
+### Raspberry Pi 4 Model B (measured by the reviewer)
+
+The pull request's reviewer measured a Raspberry Pi 4 Model B (arm64) with
+`idle_cpu_probe DATAC16 60 0.40`: three alternating fold-off and fold-on
+pairs for each backend, each run 60 s of noise, mean acquisition CPU as a
+percentage of one core. All 12 runs reported zero false syncs. These are the
+reviewer's figures, not a run of this branch's tools; the commands and the
+tree used are in the pull request discussion.
+
+| Transforms | Off | On | On, relative to off |
+|---|---:|---:|---:|
+| FFTW | 3.7 % | 2.4 % | 0.65 |
+| kiss_fft | 6.3 % | 2.5 % | 0.40 |
+
+The picture matches the Pi 3B+ above: the fold takes the acquisition search
+down by about a third with FFTW and by about 60 % with kiss_fft, and with it
+on the two backends land within 0.1 point of each other (2.4 and 2.5). The
+reviewer also rebuilt the library and the paired tool for each backend on
+x86-64: 71 targeted tests passed per backend, and over the nine cases and
+25243 windows per backend the stock and folded searches made identical
+decisions with both FFTW and kiss_fft.
+
 ## Limits
 
-ThreadSanitizer was not run; the fold adds no thread. Any other board
-remains unmeasured, and so does where the rest of the idle CPU goes once the
-search is folded.
+ThreadSanitizer was not run; the fold adds no thread. The Raspberry Pi 4
+figures are the reviewer's; any other board remains unmeasured, and so does
+where the rest of the idle CPU goes once the search is folded.
 
 ## How to reproduce
 
