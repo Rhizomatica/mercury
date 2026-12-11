@@ -220,7 +220,7 @@ void test_services_parse(void)
  * docs/BEACON-FORMAT.md has the same). */
 void test_service_codes(void)
 {
-    static const char *names[] = { NULL, "HERMES", "UUCP", "NNCP", "CHAT", "RMS", "P2P", "BBS", "OTHER", NULL };
+    static const char *names[] = { NULL, "HERMES", "UUCP", "NNCP", "CHAT", "RMS", "P2P", "BBS", "OTHER", "DTN", NULL };
     for (uint8_t c = 0; c < sizeof(names) / sizeof(names[0]); c++)
     {
         const char *n = gw_beacon_service_name(c);

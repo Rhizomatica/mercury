@@ -458,7 +458,7 @@ int mercury_engine_init(const mercury_config *cfg,
                         "beacons go without one", cfg->beacon_grid);
     if (!beacon_services_ok)
         HLOGW("engine", "[beacon] services '%s' has a name Mercury doesn't know "
-                        "(hermes, uucp, nncp, chat, rms, p2p, bbs, other): beacons say no "
+                        "(hermes, uucp, nncp, chat, rms, p2p, bbs, other, dtn): beacons say no "
                         "service", cfg->beacon_services);
     if (cfg->beacon_enabled)
     {
