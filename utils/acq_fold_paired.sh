@@ -16,7 +16,6 @@ set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/.." && pwd)
 TOOL="$HERE/acq_fold_paired"
-LIB="$ROOT/modem/freedv/libfreedvdata.a"
 
 usage() {
     echo "usage: $0 [--quick] [--jobs N]" >&2
@@ -56,10 +55,15 @@ if [ "$JOBS" -lt 1 ]; then
     exit 2
 fi
 
-# Build only missing prerequisites; the tool's Makefile rule supplies the
-# internal OFDM include paths and links the same data-modem archive.
-[ -f "$LIB" ] || make -C "$ROOT/modem/freedv" libfreedvdata.a >/dev/null || exit 1
-[ -x "$TOOL" ] || make -C "$HERE" acq_fold_paired >/dev/null || exit 1
+# Always run make: both Makefiles know when a target is out of date, and the
+# library's knows which FFT backend (FFTW or kiss_fft) it was built with.  A
+# "build only if the file is missing" test skips that check, so after a switch
+# of FREEDV_FFTW the old tool, still linked to the other backend, would run
+# and both comparisons would exercise the same implementation.  The tool's
+# Makefile rule supplies the internal OFDM include paths and links the same
+# data-modem archive.
+make -C "$ROOT/modem/freedv" libfreedvdata.a >/dev/null || exit 1
+make -C "$HERE" acq_fold_paired >/dev/null || exit 1
 
 CASES=(
     "DATAC16 20000 3000 101"
@@ -93,20 +97,28 @@ run_case() {
     return 0
 }
 
-# Keep a sliding pool, but do not print a case until every output file is ready.
-# Thus --jobs changes wall time, never the order of the report.
+# Keep at most JOBS workers running, but do not print a case until every
+# output file is ready.  Thus --jobs changes wall time, never the order of the
+# report.  Each worker's PID is kept and waited on by name ("wait -n" is
+# missing from bash 3.2, the /bin/bash of macOS), oldest first: the pool never
+# exceeds JOBS, and the second loop joins every worker, so no result file is
+# read before its worker has finished writing it.
+pids=()
 i=0
-running=0
-while [ "$i" -lt "$N_CASES" ] || [ "$running" -gt 0 ]; do
-    while [ "$running" -lt "$JOBS" ] && [ "$i" -lt "$N_CASES" ]; do
-        run_case "$i" &
-        i=$((i + 1))
-        running=$((running + 1))
-    done
-    if [ "$running" -gt 0 ]; then
-        wait -n
-        running=$((running - 1))
+head=0
+while [ "$i" -lt "$N_CASES" ]; do
+    if [ $((i - head)) -ge "$JOBS" ]; then
+        wait "${pids[$head]}"
+        head=$((head + 1))
+        continue
     fi
+    run_case "$i" &
+    pids[$i]=$!
+    i=$((i + 1))
+done
+while [ "$head" -lt "$N_CASES" ]; do
+    wait "${pids[$head]}"
+    head=$((head + 1))
 done
 
 paired_field() {
