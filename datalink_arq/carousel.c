@@ -1515,11 +1515,14 @@ static bool link_steady(const car_t *c)
 
 /* The floor whose line FLOOR_LEAVE_STEADY_DB is (floor_leave_db): the
  * 1 kHz MFSK floor, where it was measured -- not the deep ladders' MFSK_N32,
- * whose reading may sit differently under the channel -- on a link steady
- * over two moves of the reading at least, not on one frame's spread. */
+ * whose reading may sit differently under the channel -- on a steady link
+ * as link_steady reads it: one steady frame's spread until there are moves
+ * to read.  Waiting for two moves (three floor frames) held HF WGN -3 on the
+ * floor one or two 30 s rounds longer: 985 B/985 B/151 s against 119 s x3
+ * leaving after the first frame. */
 static bool steady_floor(const car_t *c)
 {
-    return lmode(c, 0) == MERCURY_MODE_MFSK && c->snr_moves >= 2 && link_steady(c);
+    return lmode(c, 0) == MERCURY_MODE_MFSK && link_steady(c);
 }
 
 /* Whether the last MFSK frame itself held steady. */

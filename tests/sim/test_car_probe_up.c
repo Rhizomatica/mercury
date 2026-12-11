@@ -239,17 +239,20 @@ void test_steady_climb_on_a_whole_probe_earns_full_rounds(void)
     TEST_ASSERT_EQUAL_INT(keydown_cap(&car, 1), earned_after_a_whole_mfsk2k_probe(true));
 }
 
-/* The steady floor line wants two moves of the reading, not one frame's
- * spread alone. */
-void test_steady_climb_floor_line_needs_two_moves(void)
+/* The steady floor line takes one steady floor frame's spread before there
+ * are moves to read; a frame that faded within it, or moves that say the
+ * link fades, keep DATAC15's line. */
+void test_steady_climb_floor_line_on_one_steady_frame(void)
 {
     car_set_steady_climb(true);
     car.fade_db = 0.3f;
-    car.snr_moves = 1; car.snr_move = 0.0f;
-    TEST_ASSERT_TRUE(link_steady(&car));
-    TEST_ASSERT_EQUAL_FLOAT(ARQ_SNR_MIN_DATAC15_DB, floor_leave_db(&car, 1));
-    car.snr_moves = 2; car.snr_move = 0.2f;
+    car.snr_moves = 0; car.snr_move = 0.0f;
     TEST_ASSERT_EQUAL_FLOAT(FLOOR_LEAVE_STEADY_DB, floor_leave_db(&car, 1));
+    car.fade_db = 1.5f;
+    TEST_ASSERT_EQUAL_FLOAT(ARQ_SNR_MIN_DATAC15_DB, floor_leave_db(&car, 1));
+    car.fade_db = 0.3f;
+    car.snr_moves = 2; car.snr_move = 0.7f;
+    TEST_ASSERT_EQUAL_FLOAT(ARQ_SNR_MIN_DATAC15_DB, floor_leave_db(&car, 1));
     car_set_steady_climb(false);
 }
 
@@ -311,7 +314,7 @@ int main(void)
     RUN_TEST(test_steady_climb_on_not_under_the_floor_line);
     RUN_TEST(test_steady_climb_off_a_whole_probe_earns_as_before);
     RUN_TEST(test_steady_climb_on_a_whole_probe_earns_full_rounds);
-    RUN_TEST(test_steady_climb_floor_line_needs_two_moves);
+    RUN_TEST(test_steady_climb_floor_line_on_one_steady_frame);
     RUN_TEST(test_steady_climb_floor_line_not_on_the_deep_floor);
     RUN_TEST(test_steady_climb_full_rounds_not_for_a_marginal_ofdm_rung);
     return UNITY_END();
