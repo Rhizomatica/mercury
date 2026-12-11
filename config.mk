@@ -306,6 +306,48 @@ endif
 endif
 COMMON_CFLAGS += $(CRYPTO_CFLAGS)
 
+# --- Optional FFTW3 float FFTs (acquisition) ---
+#
+# Use FFTW when the target compiler can compile and link against fftw3f.
+# Windows, iOS and Android opt in with FREEDV_FFTW=1. FREEDV_FFTW=0
+# always uses the vendored kiss_fft.
+FREEDV_FFTW ?= 1
+FFTW3F_CFLAGS :=
+FFTW3F_LDFLAGS :=
+FREEDV_FFTW_CROSS_SAFE := 1
+ifeq ($(OS),Windows_NT)
+ifneq ($(origin FREEDV_FFTW),command line)
+  FREEDV_FFTW_CROSS_SAFE := 0
+endif
+endif
+ifneq ($(TARGET_IOS)$(TARGET_ANDROID),)
+ifneq ($(origin FREEDV_FFTW),command line)
+  FREEDV_FFTW_CROSS_SAFE := 0
+endif
+endif
+ifeq ($(FREEDV_FFTW),1)
+ifeq ($(FREEDV_FFTW_CROSS_SAFE),1)
+  PKG_CONFIG ?= pkg-config
+  ifeq ($(shell $(PKG_CONFIG) --exists fftw3f 2>/dev/null && echo yes),yes)
+    FFTW_PC_CFLAGS := $(shell $(PKG_CONFIG) --cflags fftw3f)
+    FFTW_PC_LIBS := $(shell $(PKG_CONFIG) --libs fftw3f)
+    # PKG_CONFIG_PATH augments the host search path. Even a valid .pc file
+    # can describe a different ABI. Link a probe with the target compiler;
+    # the executable is never run, so this also works with a cross sysroot.
+    HAVE_FFTW3F := $(shell dir=$$(mktemp -d) || exit 1; \
+      printf '%s\n' 'int main(void) { fftwf_free(fftwf_malloc(1)); return 0; }' | \
+      $(CC) $(filter-out -MMD -MP,$(COMMON_CFLAGS)) $(FFTW_PC_CFLAGS) \
+        $(COMMON_LDFLAGS) -include fftw3.h -x c - -x none $(FFTW_PC_LIBS) -lm \
+        -o "$$dir/probe" >/dev/null 2>&1 && echo 1; rm -rf "$$dir")
+    ifeq ($(HAVE_FFTW3F),1)
+      FFTW3F_CFLAGS := -DHAVE_FFTW3F $(FFTW_PC_CFLAGS)
+      FFTW3F_LDFLAGS := $(FFTW_PC_LIBS)
+    endif
+  endif
+endif
+endif
+COMMON_CFLAGS += $(FFTW3F_CFLAGS)
+
 # The commit the build is from.  A source archive (GitHub's "Download ZIP" of a
 # branch, a release's tarball) has no .git, and a build from one said
 # "unknown000"; git archive writes the commit into .git_archive_hash

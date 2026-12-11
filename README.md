@@ -171,7 +171,7 @@ Transmit level and power notes:
 
 1. Install the dependencies:
     ```bash
-    sudo apt-get update && sudo apt-get install build-essential pkg-config libasound2-dev libpulse-dev libhamlib-dev make git
+    sudo apt-get update && sudo apt-get install build-essential pkg-config libasound2-dev libpulse-dev libhamlib-dev libfftw3-dev make git
     ```
 
 2. Clone Mercury GitHub repository:
@@ -227,6 +227,12 @@ Passed on the `make` command line, e.g. `make HAVE_HAMLIB=0`.
 
 Both are auto-detected with `pkg-config` when not set, so the default build
 picks them up if they are installed. Set them to `0` to opt out.
+
+OFDM acquisition uses the single-precision FFTW library when the target
+compiler can link it. Set `FREEDV_FFTW=0` to use the bundled kiss_fft.
+Windows, iOS and Android builds opt in with `FREEDV_FFTW=1`. Point
+`PKG_CONFIG_LIBDIR` at the target's `fftw3f.pc`; use a static FFTW build
+for a self-contained application package.
 
 **If the build fails on `hamlib/rig.h: No such file or directory`** while
 `libhamlib-dev` is installed, the package's headers are missing or broken —

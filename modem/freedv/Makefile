@@ -23,16 +23,16 @@ $(LIBNAME): $(OBJS_COMMON)
 
 
 freedv_data_tx: freedv_data_tx.o $(LIBNAME)
-	$(CC) $(CFLAGS) -o $@ freedv_data_tx.o $(LIBNAME) -lm
+	$(CC) $(CFLAGS) -o $@ freedv_data_tx.o $(LIBNAME) -lm $(FFTW3F_LDFLAGS)
 
 freedv_data_rx: freedv_data_rx.o $(LIBNAME)
-	$(CC) $(CFLAGS) -o $@ freedv_data_rx.o $(LIBNAME) -lm
+	$(CC) $(CFLAGS) -o $@ freedv_data_rx.o $(LIBNAME) -lm $(FFTW3F_LDFLAGS)
 
 freedv_data_raw_tx: freedv_data_raw_tx.o modem_stats.o $(LIBNAME)
-	$(CC) $(CFLAGS) -o $@ freedv_data_raw_tx.o modem_stats.o $(LIBNAME) -lm
+	$(CC) $(CFLAGS) -o $@ freedv_data_raw_tx.o modem_stats.o $(LIBNAME) -lm $(FFTW3F_LDFLAGS)
 
 freedv_data_raw_rx: freedv_data_raw_rx.o modem_stats.o octave.o $(LIBNAME)
-	$(CC) $(CFLAGS) -o $@ freedv_data_raw_rx.o modem_stats.o octave.o $(LIBNAME) -lm
+	$(CC) $(CFLAGS) -o $@ freedv_data_raw_rx.o modem_stats.o octave.o $(LIBNAME) -lm $(FFTW3F_LDFLAGS)
 
 
 freedv_data_tx.o: freedv_data_tx.c freedv_api.h
@@ -50,7 +50,21 @@ freedv_data_raw_rx.o: freedv_data_raw_rx.c freedv_api.h
 freedv_api.o: freedv_api.c freedv_api.h
 	$(CC) $(CFLAGS) -c freedv_api.c
 
-ofdm.o: ofdm.c
+# ofdm.o carries the FFTW-or-kiss choice in a -D flag, which make cannot
+# see: toggling FREEDV_FFTW without this stamp leaves a stale object and
+# the next link fails on fftwf_* (or silently runs the wrong backend).
+# The stamp's content changes only when the resolved backend changes.
+FREEDV_BACKEND := $(if $(HAVE_FFTW3F),fftw3f,kiss)
+fftw_backend.stamp: FORCE
+	@if [ "$$(cat $@ 2>/dev/null)" != "$(FREEDV_BACKEND)" ]; then \
+		tmp="$@.$$$$"; printf '%s\n' '$(FREEDV_BACKEND)' > "$$tmp" && mv "$$tmp" "$@"; \
+	fi
+
+FORCE:
+
+.PHONY: FORCE
+
+ofdm.o: ofdm.c fftw_backend.stamp
 	$(CC) $(CFLAGS) -c ofdm.c
 
 freedv_fsk.o: freedv_fsk.c freedv_api.h
@@ -288,7 +302,7 @@ octave.o: octave.c octave.h
 
 clean:
 	rm -f freedv_data_tx freedv_data_rx freedv_data_raw_tx freedv_data_raw_rx
-	rm -f *.o *.a *.d
+	rm -f *.o *.a *.d fftw_backend.stamp*
 
 .PHONY: all clean
 
