@@ -1,0 +1,39 @@
+1
+00:00:00,000 --> 00:00:11,050
+Using a DigiRig Mobile or AIOC cable? Set method = serial (RTS for DigiRig, or both + invert=rts for AIOC).
+
+2
+00:00:11,050 --> 00:00:23,800
+For USB audio dongles or AIOC without serial ports, set method = cm108 — Mercury auto-detects the HID chip and keys GPIO 3!
+
+3
+00:00:23,800 --> 00:00:37,690
+Got a CAT radio like an IC-7300 or FT-710? Use method = hamlib (serial, rigctld, or driverless Direct USB on Android &amp; Sailfish).
+
+4
+00:00:37,690 --> 00:00:52,840
+Own a Hermes-Lite 2 network SDR? Run mercury -x hl2 -i auto -F 7074000 — zero soundcard, zero CAT cable, zero PTT wire!
+
+5
+00:00:52,840 --> 00:01:05,840
+Mercury does the USB modulation/demodulation itself over UDP port 1024. Safety rule: if -F is 0, it receives only and never transmits!
+
+6
+00:01:05,840 --> 00:01:15,430
+Because Mercury speaks VARA-compatible TNC on ports 8300 &amp; 8301, existing ham software works out of the box.
+
+7
+00:01:15,430 --> 00:01:31,780
+Winlink via Pat, VarAC, vARIM, and scanning BPQ32 / LinBPQ gateways work cleanly — v1.9.27 sends early PENDING and supports call_mfsk500 = false!
+
+8
+00:01:31,780 --> 00:01:42,750
+Even JNOS 2.0 runs BBS-to-BBS mail and Linux telnet over HF through Mercury (remember to request BW2300 for full speed).
+
+9
+00:01:42,750 --> 00:01:52,020
+Want an encrypted off-grid mesh? Connect Reticulum (rnsd) directly to Mercury's KISS broadcast port 8100!
+
+10
+00:01:52,020 --> 00:02:07,947
+Crucial tip: Reticulum needs a 500-byte MTU, so start Mercury with -m 0 (DATAC1), DATAC17, or QAM16C2 — NOT default DATAC3!

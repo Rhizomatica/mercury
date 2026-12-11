@@ -1,0 +1,189 @@
+{
+  "title": "Mercury HF Modem (v1.9.27 / Carousel 2.0) — Diátaxis Curriculum Mindmap",
+  "version": "1.9.27",
+  "protocol": "Mercury 2.0 (CALL2 minor 3, Carousel ARQ)",
+  "audience": "Millennials & Worldwide Ham Radio Operators (mixed technical backgrounds)",
+  "framework": "Diátaxis (Tutorials, How-To Guides, Explanation, Reference)",
+  "quadrants": [
+    {
+      "id": "tutorials",
+      "name": "Tutorials",
+      "tagline": "Learning-Oriented · Hands-On First Steps",
+      "color": "#4ADE80",
+      "accentBg": "#0F2E1E",
+      "episodes": ["ep01", "ep02"],
+      "branches": [
+        {
+          "title": "Meet Mercury & Off-Grid HF",
+          "episode": "ep01",
+          "topics": [
+            "What Mercury is: turning any SSB radio into a resilient TCP data link",
+            "Why HERMES & Rhizomatica built it (no internet, no cell towers, no grid)",
+            "All supported platforms: Linux/Pi, Windows, macOS, iOS, Android, Sailfish OS",
+            "3 first-class UIs: built-in Fyne GUI (mercury-ui), Web PWA, CLI + Qt"
+          ]
+        },
+        {
+          "title": "Your First Mercury Station",
+          "episode": "ep02",
+          "topics": [
+            "Single-binary mercury-ui vs headless CLI daemon",
+            "Picking capture/playback soundcards (ALSA, WASAPI, CoreAudio, Pulse, AAudio)",
+            "Setting up PTT & testing with -Q (1-second key test) and TUNE (1 kHz carrier)",
+            "Reading the live 1500 Hz waterfall, SNR, and carrier offset",
+            "Your first live session: MYCALL → LISTEN ON → CONNECT → chat & file delivery"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "explanation",
+      "name": "Explanation",
+      "tagline": "Understanding-Oriented · How & Why It Works",
+      "color": "#FF7A1A",
+      "accentBg": "#331A0A",
+      "episodes": ["ep03", "ep04", "ep05", "ep07", "ep08"],
+      "branches": [
+        {
+          "title": "Why HF Radio Breaks Normal Internet",
+          "episode": "ep03",
+          "topics": [
+            "Ionosphere multipath, NVIS 7 ms echoes, Rayleigh fading & static (QRM/QRN)",
+            "Half-duplex physics: you cannot talk and listen at the same time",
+            "Why classic TCP and stop-and-wait ARQ stall when ACKs vanish"
+          ]
+        },
+        {
+          "title": "The 7-Rung Adaptive Speed Ladder",
+          "episode": "ep03",
+          "topics": [
+            "All modes centered on 1500 Hz audio — one radio passband fits all",
+            "Rung 0 (MFSK / MFSK500: −14 dB) up to Rung 6 (QAM16C2W: 3.9 kbps on BW2750)",
+            "Per-bandwidth 7-rung ladders: BW500 (up to QAM16N2), BW2300 (MFSK2K/PSK3..QAM16C2), BW2750 (+W)",
+            "Control plane: DATAC16 (200 Hz, connects/weak) + fast PSKC (1.42 s above +3 dB)",
+            "Tuning tolerance (±50 Hz OFDM vs ±100 Hz MFSK) & +4 dB louder TX (clipped QAM16C2)"
+          ]
+        },
+        {
+          "title": "Inside the Erasure-Coded Carousel ARQ",
+          "episode": "ep04",
+          "topics": [
+            "Reed-Solomon GF(256) 'Magic Puzzle Pieces': any K of N rebuilds the block",
+            "Fixed 23/24-byte pieces survive mid-transfer speed changes with zero re-encoding",
+            "Receiver-driven POLLs: no sequence numbers, no per-frame ACKs, up to 8 open blocks",
+            "Measured goodput adaptation & fast drop after 4 losses (or 2 dark rounds)",
+            "Session-seeded CRC-16 + keyed CRC-32 block integrity (fail-closed safety)"
+          ]
+        },
+        {
+          "title": "Zero Collisions in the Fog: Turns & Tones",
+          "episode": "ep05",
+          "topics": [
+            "Caller = sole Timing Master (M); Callee = Responder (S) in anchored slots",
+            "0 collisions across 960 simulated deep-fade runs — no NAV headers needed",
+            "0.64 s Welch-Costas tone-pattern ACKs & BREAKs reaching −14 dB AWGN",
+            "Cross-bandwidth CALL escalation (fast DATAC16 then MFSK floor)",
+            "Formal verification with TLA+ / TLAPS (823 proof obligations) & car_explore"
+          ]
+        },
+        {
+          "title": "RaptorQ Fountain Coding & Empirical Lab",
+          "episode": "ep07",
+          "topics": [
+            "One-way 'Water Fountain' math: catch any symbols in any order to rebuild a file",
+            "Fixed 41-byte symbols, self-describing OTI frames, Z=1 single block, 1.44 MB cap",
+            "Calibrated ITU-R F.1487 Watterson channel bench & paired A/B testing",
+            "Optional encryption (v1.9.27, OFF by default): Noise_KK ARQ & XChaCha20 broadcast files",
+            "Opt-in rx_notch / rx_early_stop + experimental RX lab (rx_chanest, rx_cp_recycle, rx_profile_track, blanker, DD, known_bits)"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "howto",
+      "name": "How-To Guides",
+      "tagline": "Task-Oriented · Real-World Operator Recipes",
+      "color": "#38BDF8",
+      "accentBg": "#0C2438",
+      "episodes": ["ep06", "ep07", "ep08"],
+      "branches": [
+        {
+          "title": "Wiring Your Radio, Interface & SDR",
+          "episode": "ep06",
+          "topics": [
+            "DigiRig Mobile (serial RTS) & AIOC (serial both+invert or CM108 GPIO 3)",
+            "Hamlib CAT PTT (rigctld, serial, and Android/Sailfish driverless Direct USB)",
+            "sBitx (hermes_shm / -S) & leaving PTT to the host app (method = none)",
+            "Cable-free Hermes-Lite 2 SDR (-x hl2, Ethernet I/Q, -F RX-only safety lock)"
+          ]
+        },
+        {
+          "title": "Connecting Everyday Apps & Networks",
+          "episode": "ep06",
+          "topics": [
+            "VARA-compatible TNC (TCP 8300 ctrl / 8301 data): Winlink/Pat, VarAC, vARIM, UUCP",
+            "Scanning gateways (BPQ32 / LinBPQ): PENDING renewal, hop flush, RETRIES=20, call_max_s",
+            "JNOS 2.0 BBS-to-BBS & Linux telnet over HF (via jnostun, no IP on air)",
+            "Reticulum (RNS) off-grid mesh over KISS TCP 8100 (must use -m 0 DATAC1+ for 500 B MTU)"
+          ]
+        },
+        {
+          "title": "Broadcasting Files, Beacons & Remote Ops",
+          "episode": "ep07",
+          "topics": [
+            "Sending & receiving files via GUI Broadcast File panel or utils/bcast_file_tool",
+            "Matching modes on both ends (DATAC4..QAM16C2) & sizing carousel cycles",
+            "HERMES position beacons (packet type 0x07, BEACONMODE DATAC16/MFSK)",
+            "Headless Raspberry Pi at the antenna + WebSocket (-G, port 10000) + Browser PWA"
+          ]
+        },
+        {
+          "title": "Field Tuning & Troubleshooting",
+          "episode": "ep08",
+          "topics": [
+            "Fixing mistuned signals (>±50 Hz offset) & setting clean TX drive without ALC",
+            "FSK-only radios (QDX, AFSK III): enabling [arq] mfsk_tx_only = true",
+            "Older vARIM (<1.13) keydown limit: setting [arq] max_keydown_s = 16",
+            "Using MONITOR ON, BUSYDETECT (why OFF by default), and JSONL/rotating logs (-v -d -L -J)"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "reference",
+      "name": "Reference",
+      "tagline": "Information-Oriented · Exact Specs & Cheat Sheets",
+      "color": "#C084FC",
+      "accentBg": "#241438",
+      "episodes": ["ep08"],
+      "branches": [
+        {
+          "title": "Complete 21-Mode Specification Table",
+          "episode": "ep08",
+          "topics": [
+            "Indices 0..20 (DATAC1..QAM16C2W, DATAN1/QAM16N1/N2, MFSK/500/2K, PSK3, PSKC): BW, payload, bps",
+            "Capability matrix: per-BW ARQ ladders vs Broadcast File (≥53 B) vs Reticulum (≥500 B)"
+          ]
+        },
+        {
+          "title": "Ports, Wire Protocol & TNC Cheat Sheet",
+          "episode": "ep08",
+          "topics": [
+            "Default ports: 8300 (ARQ ctrl), 8301 (ARQ data), 8100 (Broadcast KISS), 10000 (WS/HTTP), UDP 1024 (HL2)",
+            "Framer packet types 0x0..0x7 & on-air compatibility (1.9.27 minor 3 connects only to 1.9.27)",
+            "Essential TNC commands & async notifications (MYCALL, CONNECT, MODE, TUNE, DRIVELEVEL, MONITOR, ENCRYPT, DISCONNECT/ABORT)"
+          ]
+        },
+        {
+          "title": "CLI Flags, mercury.ini & Experimental Switches",
+          "episode": "ep08",
+          "topics": [
+            "Config file search order (./mercury.ini → ~/.config/mercury/ → /etc/mercury/)",
+            "Verified defaults (Windows WASAPI, Linux ALSA, PTT none, busy_detect false, call_max_s 300)",
+            "Experimental opt-in RX switches: rx_chanest (off), rx_cp_recycle (0), rx_profile_track (false)"
+          ]
+        }
+      ]
+    }
+  ]
+}

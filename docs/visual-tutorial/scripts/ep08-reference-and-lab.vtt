@@ -1,0 +1,37 @@
+WEBVTT
+
+1
+00:00:00.000 --> 00:00:08.750
+Here is your pause-and-bookmark reference: all 21 Mercury modes (indices 0–20), verified directly from mercury -l.
+
+2
+00:00:08.750 --> 00:00:21.610
+On-air rule: v1.9.27 (protocol minor 3) connects only to 1.9.27 — upgrade both stations and gateways together!
+
+3
+00:00:21.610 --> 00:00:38.160
+Essential TNC commands on port 8300: MYCALL, LISTEN, BW500/2300/2750, CONNECT, DISCONNECT (clean drain), and ABORT (instant).
+
+4
+00:00:38.160 --> 00:00:49.050
+Operator power tools: MONITOR ON (9 passive decoders, ~4× CPU), TUNE (60 s cap), MODE, and BUSYDETECT.
+
+5
+00:00:49.050 --> 00:01:03.320
+Field fixes: FSK-only radio like a QDX? Set mfsk_tx_only = true. Older vARIM (max_keydown_s = 16.
+
+6
+00:01:03.320 --> 00:01:15.160
+Why is busy_detect OFF by default? False triggers on static or narrow filters (<1.8 kHz) strand queued mail in BPQ32 and Winlink!
+
+7
+00:01:15.160 --> 00:01:32.810
+Debugging an on-air link? Run mercury -v -d -L session.log -J for rotating 20 MB JSONL logs (add log_utc = true to match BPQ32).
+
+8
+00:01:32.810 --> 00:01:44.760
+Every change in Mercury is measured on an ITU-R F.1487 Watterson fading simulator — 26 of 26 checks validated against MATLAB!
+
+9
+00:01:44.760 --> 00:01:58.527
+Finally, v1.9.27 adds optional Noise_KK encryption and rx_notch carrier removal — plus this fork's opt-in RX lab (all OFF by default)!
