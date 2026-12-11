@@ -266,6 +266,42 @@ const char *cfg_removed_key_name(int k)
     return cfg_removed_keys[k] + strlen("arq:");
 }
 
+/* The TCP ports' usable ranges in one place, so the file (cfg_read) and
+ * the flags (-U, -p, -b) refuse the same values (the #746 review's
+ * helper).  The ARQ base tops at 65534: its data port is base+1. */
+bool cfg_port_ok(long port, cfg_port_which which)
+{
+    switch (which) {
+    case CFG_PORT_UI:        return port >= 0 && port <= 65535;
+    case CFG_PORT_ARQ_BASE:  return port >= 1 && port <= 65534;
+    case CFG_PORT_BROADCAST: return port >= 1 && port <= 65535;
+    }
+    return false;
+}
+
+/* One reader for the three TCP-port keys.  Read as a long:
+ * iniparser_getint has already cut the text to an int, and a multiple of
+ * 2^32 lands inside the range once cut (4294975596 read as 8300 and was
+ * used; 4295007296 read as 40000, a port nobody asked for).  Out of range
+ * keeps the value before, said here and by the startup dump ("reads
+ * as"), as the flag refuses it outright. */
+static long cfg_read_port(dictionary *ini, const char *key, long current,
+                          cfg_port_which which, const char *range_text,
+                          const char *ini_path)
+{
+    const char *text = iniparser_getstring(ini, key, NULL);
+    if (text == NULL)
+        return current;
+
+    char *end;
+    long port = strtol(text, &end, 0);  /* preserve the ini's octal and hex syntax */
+    if (end != text && *end == '\0' && cfg_port_ok(port, which))
+        return port;
+    fprintf(stderr, "cfg_read: invalid %s '%s' in %s (expected %s); keeping %ld\n",
+            key, text, ini_path, range_text, current);
+    return current;
+}
+
 /* Read |ini| over |cfg|, whose fields already hold the defaults.  The
  * dictionary is the caller's: cfg_read loads it, the startup dump hands over
  * the one it loaded itself.  False when a value is refused, the reason on
@@ -291,12 +327,9 @@ static bool cfg_read_dict(mercury_config *cfg, dictionary *ini, const char *ini_
      * iniparser_getint has already cut the text to an int, and a multiple
      * of 2^32 lands inside the range once cut (4294967296 read as 0, which
      * is the default). */
-    long port = iniparser_getlongint(ini, CFG_KEY_UI_PORT, cfg->ui_port);
-    if (port >= 0 && port <= 65535)
-        cfg->ui_port = (uint16_t) port;
-    else
-        fprintf(stderr, "cfg_read: ui_port %ld in %s is out of range (1..65535, "
-                "0 for the default); keeping %u\n", port, ini_path, (unsigned)cfg->ui_port);
+    cfg->ui_port = (uint16_t) cfg_read_port(ini, CFG_KEY_UI_PORT, cfg->ui_port,
+                                            CFG_PORT_UI, "0..65535, 0 for the default",
+                                            ini_path);
 
     s = iniparser_getstring(ini, CFG_KEY_UI_PROTOCOL, cfg->tls_enabled ? "wss" : "ws");
     cfg->tls_enabled = (s && !strcmp(s, "wss"));
@@ -454,11 +487,18 @@ static bool cfg_read_dict(mercury_config *cfg, dictionary *ini, const char *ini_
     if (s)
         cfg->sound_system = cfg_sound_system_parse(s);
 
-    i = iniparser_getint(ini, CFG_KEY_ARQ_TCP_BASE_PORT, cfg->arq_tcp_base_port);
-    cfg->arq_tcp_base_port = i;
+    /* Out of range keeps the value before, as the engine substitutes and
+     * -p/-b refuse: read as ints, 4295007296 landed at 40000 and was
+     * used -- a port nobody asked for (#746 review). */
+    cfg->arq_tcp_base_port = (int) cfg_read_port(ini, CFG_KEY_ARQ_TCP_BASE_PORT,
+                                                 cfg->arq_tcp_base_port,
+                                                 CFG_PORT_ARQ_BASE, "1..65534",
+                                                 ini_path);
 
-    i = iniparser_getint(ini, CFG_KEY_BROADCAST_TCP_PORT, cfg->broadcast_tcp_port);
-    cfg->broadcast_tcp_port = i;
+    cfg->broadcast_tcp_port = (int) cfg_read_port(ini, CFG_KEY_BROADCAST_TCP_PORT,
+                                                  cfg->broadcast_tcp_port,
+                                                  CFG_PORT_BROADCAST, "1..65535",
+                                                  ini_path);
 
     s = iniparser_getstring(ini, CFG_KEY_CALLSIGN, NULL);
     if (s) {

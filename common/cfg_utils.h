@@ -300,6 +300,19 @@ typedef struct {
  * Returns true on success, false if the file cannot be parsed. */
 bool cfg_read(mercury_config *cfg, const char *ini_path);
 
+/* The three TCP ports' usable ranges, in one place, so the file (cfg_read)
+ * and the flags (-U, -p, -b) refuse the same values (the #746 review's
+ * helper): ui_port takes 0 as "the default"; the ARQ base tops at 65534
+ * because its data port is base+1. */
+typedef enum {
+    CFG_PORT_UI,         /* 0..65535 */
+    CFG_PORT_ARQ_BASE,   /* 1..65534 */
+    CFG_PORT_BROADCAST   /* 1..65535 */
+} cfg_port_which;
+
+/* In range for |which|? */
+bool cfg_port_ok(long port, cfg_port_which which);
+
 /* Log, one line a key, what the file at |ini_path| sets, and how that differs
  * from what the daemon runs with (|cfg|: the defaults, the file, then the
  * command line).  A key at its built-in default logs at DEBUG, the others at
