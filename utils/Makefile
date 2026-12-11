@@ -20,7 +20,7 @@ include ../config.mk
 # recipe stays as a guard in case a .d ever reappears.
 
 CFLAGS = $(filter-out -MMD -MP,$(COMMON_CFLAGS)) -Wextra -I../common -I../modem -I../modem/mfsk -I.. -I../modem/freedv
-LDFLAGS = -pthread
+LDFLAGS = -pthread $(FFTW3F_LDFLAGS)
 
 ifeq ($(OS),Windows_NT)
 LDFLAGS += -lws2_32
