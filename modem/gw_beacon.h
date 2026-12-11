@@ -57,6 +57,7 @@
 #define GW_BEACON_SVC_P2P     6u   /* Winlink peer to peer           */
 #define GW_BEACON_SVC_BBS     7u   /* BBS (BPQ32, LinBPQ, ...)       */
 #define GW_BEACON_SVC_OTHER   8u   /* something else                 */
+#define GW_BEACON_SVC_DTN     9u   /* delay-tolerant networking      */
 #define GW_BEACON_SVC_MAX     63u
 /* A set of codes, as [beacon] services lists them: bit c for code c. */
 #define GW_BEACON_SVC_BIT(c)  (1ull << (c))

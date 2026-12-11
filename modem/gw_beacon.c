@@ -134,6 +134,7 @@ static const struct { const char *name; uint8_t code; } svc_names[] = {
     { "P2P",    GW_BEACON_SVC_P2P    },
     { "BBS",    GW_BEACON_SVC_BBS    },
     { "OTHER",  GW_BEACON_SVC_OTHER  },
+    { "DTN",    GW_BEACON_SVC_DTN    },
 };
 #define SVC_N ((int)(sizeof(svc_names) / sizeof(svc_names[0])))
 #define SVC_SHIFT 2
