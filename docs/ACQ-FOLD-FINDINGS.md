@@ -295,10 +295,59 @@ For DATAC16, CPU was 2.0 / 2.1 / 2.2 % of one core off and 0.8 % on.
 The machine had 4 virtual cores, an Intel Xeon at 2.10 GHz and gcc 13.3;
 nothing else was running. The Pi figures were not re-measured on this tree.
 
+### With FFTW and with kiss_fft
+
+The tree can do the acquisition transforms with FFTW or with kiss_fft
+(`FREEDV_FFTW=0` at build time forces kiss_fft). The fold shares the FFTW
+forward plans; its 800-point inverse transform is kiss_fft in both builds.
+Both builds were measured with the fold off and on. In both, the paired
+comparison of the folded search against the stock one gave 25243 windows
+and none differing.
+
+x86-64 (4 virtual cores, Intel Xeon at 2.30 GHz, gcc 13.3), `idle_cpu_probe`,
+DATAC16, 600 s of noise, CPU seconds, three runs each, no false sync:
+
+| Transforms | Off, CPU seconds | On, CPU seconds |
+|---|---:|---:|
+| kiss_fft | 9.4 / 9.3 / 9.3 | 4.1 / 4.0 / 3.9 |
+| FFTW | 4.8 / 4.7 / 4.8 | 4.1 / 3.8 / 3.8 |
+
+Raspberry Pi 3 Model B Plus (aarch64, gcc 14.2, FFTW 3.3.10), percent of one
+core. The probe fed 300 s of noise a run, three alternating pairs for
+DATAC16 and one pair for the others; the idle program (`./mercury -x null`)
+had three alternating pairs of 90 s windows.
+
+| Measure | kiss_fft off | kiss_fft on | FFTW off | FFTW on |
+|---|---:|---:|---:|---:|
+| Idle program | 57.82 | 33.54 | 43.23 | 33.99 |
+| Probe, DATAC16 | 19.20 | 8.93 | 12.10 | 8.71 |
+| Probe, DATAC15 | 19.20 | 8.97 | 12.13 | 8.80 |
+| Probe, DATAC1 | 18.07 | 7.80 | 10.83 | 7.53 |
+| Probe, DATAC17 | 13.03 | 6.10 | 8.20 | 5.90 |
+| Probe, DATAC4 | 19.63 | 9.10 | 12.43 | 8.77 |
+
+The two gains do not add. With the fold off, FFTW takes the probe to about
+half on x86-64 and to about 0.63 on the Pi, and the idle program on the Pi
+to 0.75. With the fold on, FFTW changes the Pi's idle program by less than
+the spread between runs (33.54 and 33.99) and the x86-64 probe by a few
+percent. With FFTW on, the fold still takes about 18 % off the x86-64 probe
+and 21 % off the Pi's idle program. About 34 % of one core remains on the
+Pi with both, of which the search is under 9; the rest was not profiled.
+
+On the Pi the two builds ran one after the other, kiss_fft first, so the
+comparison between them is weaker than off against on, which alternate
+inside each build. The board read 50.5 C before the first build, 53.7 C
+after the kiss_fft half and 53.2 C at the end, with `throttled=0xd0000` at
+all three (no limit active at a reading). The clock read 1.4 GHz at the
+first and last readings and 900 MHz at the one between the two halves. An
+earlier run of the kiss_fft half alone gave 57.55 and 34.60 for the idle
+program.
+
 ## Limits
 
-ThreadSanitizer was not run; the fold adds no thread. The Pi at its full
-clock, cooled, and any other board remain unmeasured.
+ThreadSanitizer was not run; the fold adds no thread. Any other board
+remains unmeasured, and so does where the rest of the idle CPU goes once the
+search is folded.
 
 ## How to reproduce
 
