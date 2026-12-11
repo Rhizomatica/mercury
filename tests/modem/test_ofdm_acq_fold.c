@@ -35,8 +35,8 @@
  * prints the table (one line per mode: window count and hash) instead of
  * testing; paste it over acq_fold_golden[].  The hash is FNV-1a 64 over the
  * four fields of each window as four little-endian bytes.  Comparison is done
- * only on x86-64 with SSE arithmetic, without fused multiply-add and without
- * fast-math; elsewhere it prints a SKIP line.
+ * only for the Linux x86-64 kiss_fft build with SSE arithmetic, without FMA or
+ * fast-math; other builds compare two independent switch-off runs.
  */
 
 #include <math.h>
@@ -637,6 +637,9 @@ static void print_golden_table(unsigned n_modes, const mode_case_t *cases,
 /* Computed from the window records of the unmodified library, which the
  * switch-off path must reproduce bit for bit.  Valid only under the platform
  * guard in verify_off_against_golden below (different FP rounding elsewhere). */
+#if defined(__linux__) && defined(__x86_64__) && defined(__SSE2_MATH__) && \
+    !defined(__FMA__) && !defined(__FAST_MATH__) && !defined(HAVE_FFTW3F)
+#define CHECK_KISS_GOLDEN
 static const struct { unsigned n_wins; uint64_t hash; } acq_fold_golden[] = {
     { 3243, 0x617894b4f1cc3d65ULL },  /* DATAC16 */
     { 2465, 0x29fb5ce0866bfa9fULL },  /* DATAC15 */
@@ -648,6 +651,8 @@ static const struct { unsigned n_wins; uint64_t hash; } acq_fold_golden[] = {
     {   69, 0xd3a66f56b2ef151bULL },  /* DATAC16_FSTEP7 */
 };
 
+#endif
+
 static void verify_off_against_golden(const mode_case_t *cases, unsigned n_modes,
                                       short *const *audios,
                                       const int *audio_lens,
@@ -655,7 +660,7 @@ static void verify_off_against_golden(const mode_case_t *cases, unsigned n_modes
                                       win_rec_t *const *off_recs,
                                       unsigned total_windows)
 {
-#if defined(__x86_64__) && !defined(__FMA__) && !defined(__FAST_MATH__) && defined(__SSE2_MATH__)
+#ifdef CHECK_KISS_GOLDEN
     (void)audios;
     (void)audio_lens;
     TEST_ASSERT_EQUAL_UINT(
@@ -683,20 +688,9 @@ static void verify_off_against_golden(const mode_case_t *cases, unsigned n_modes
     printf("(1) golden comparison (switch off): %u/%u windows bitwise identical\n",
            checked, total_windows);
 #else
-    /* Builds without x86-64 SSE2 semantics, or with FMA / fast-math enabled,
-     * round differently from the build that recorded acq_fold_golden[]. */
-#if !defined(__x86_64__)
-    const char *skip_reason = "not x86_64";
-#elif defined(__FMA__)
-    const char *skip_reason =
-        "built with fused multiply-add (__FMA__): the table was recorded without it";
-#elif defined(__FAST_MATH__)
-    const char *skip_reason = "built with fast-math (__FAST_MATH__)";
-#elif !defined(__SSE2_MATH__)
-    const char *skip_reason =
-        "not built with SSE arithmetic (x87 excess precision)";
-#endif
-    printf("SKIP golden comparison: %s\n", skip_reason);
+    /* The receiver and the generated channel samples may round differently
+     * from the Linux kiss_fft reference. Check repeatability on this build. */
+    printf("Checking two switch-off runs on this platform and FFT backend\n");
     unsigned checked = 0;
     for (unsigned m = 0; m < n_modes; m++) {
         run_meta_t meta2;
