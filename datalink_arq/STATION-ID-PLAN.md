@@ -182,11 +182,15 @@ ID has ended (`car_on_tx_done`).
 
 ### Configuration and control port
 
-- `CWID ON|OFF` turns it on and off for the run.  Pat sends `CWID ON` at
-  every start, so Pat users get ID with no changes.
-- `mercury.ini`, `[arq]`: `station_id = off|frame|cw` (default `off`; the
-  open question is whether the default should become `frame`) and
+- `mercury.ini`, `[arq]`: `station_id = off|frame|cw`, default `off`.  ID
+  is a national rule (the US requires it, Brazil does not), so the operator
+  turns it on where it applies.  And
   `station_id_interval_s = 540` (clamped to 60..600).
+- `CWID ON|OFF` from the host cannot turn ID on.  Pat sends `CWID ON` at
+  every start, so honouring it would turn ID on for every Pat user,
+  wherever they are.  With `station_id = off`, `CWID ON` is still answered
+  `OK` and does nothing.  With ID on, `CWID OFF` turns it off for the run
+  and `CWID ON` turns it back on.
 - Control port, async:
   - `IDSENT <call>`: this station's ID has left the radio (on TX-complete).
   - `IDHEARD <call> <snr>`: a layout-3 station message from another station,
@@ -228,7 +232,8 @@ who keys and when (Verification).
    never identifies, and the "end of each communication" rule, with no
    carousel change.  `specs/teardown` gets the extra keydown after the end.
    Also in this step, since it turns the ID on:
-   - the switch: `CWID ON|OFF` and `[arq] station_id = off|frame`;
+   - the switch: `[arq] station_id = off|frame`, default `off`, with
+     `CWID ON|OFF` acting only while it is on;
    - refusing a 14- or 15-character MYCALL at startup when the ID is on,
      with a clear log line;
    - `IDSENT`/`IDHEARD` on the control port, and the docs.
@@ -241,7 +246,7 @@ who keys and when (Verification).
    or a new field or frame type: there is no minor revision left) and its
    own TLA+ model.
 4. **Optional CW ID** (§97.119(b)(1), the form nobody disputes), to make
-   `CWID ON` key real CW: `station_id = cw`.  4-12 s of air per ID at
+   ID key real CW: `station_id = cw`.  4-12 s of air per ID at
    20 WPM, depending on the callsign.
 
 ## Verification
@@ -274,6 +279,4 @@ who keys and when (Verification).
   reserved, none assigned), together with radiod decoding layouts 2 and 3.
 - Is there a spare `id-ok` bit that older stations ignore, or does it need
   a new field or frame type?  (No minor revision is left.)
-- Default on or off?  Off is safe for existing deployments, but regulators
-  expect ID whatever the settings.
 - PSKC instead of DATAC16 on a good link: does every listener decode PSKC?
