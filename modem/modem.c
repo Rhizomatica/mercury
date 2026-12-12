@@ -697,6 +697,29 @@ void modem_set_busy_cfg(float threshold_db, float hysteresis_db,
     pthread_mutex_unlock(&g_busy_cfg_lock);
 }
 
+/* One busy setting while running.  The RX worker copies g_busy_cfg at each
+ * classification, so a new value applies from the next one: no restart, and
+ * no new noise floor. */
+#define BUSY_CFG_FIELD(type, field, set, get)              \
+    void set(type v)                                       \
+    {                                                      \
+        pthread_mutex_lock(&g_busy_cfg_lock);              \
+        g_busy_cfg.field = v;                              \
+        pthread_mutex_unlock(&g_busy_cfg_lock);            \
+    }                                                      \
+    type get(void)                                         \
+    {                                                      \
+        pthread_mutex_lock(&g_busy_cfg_lock);              \
+        type v = g_busy_cfg.field;                         \
+        pthread_mutex_unlock(&g_busy_cfg_lock);            \
+        return v;                                          \
+    }
+BUSY_CFG_FIELD(float,    threshold_db,  modem_set_busy_threshold_db,  modem_get_busy_threshold_db)
+BUSY_CFG_FIELD(float,    hysteresis_db, modem_set_busy_hysteresis_db, modem_get_busy_hysteresis_db)
+BUSY_CFG_FIELD(uint32_t, on_debounce_ms, modem_set_busy_on_debounce_ms, modem_get_busy_on_debounce_ms)
+BUSY_CFG_FIELD(uint32_t, hang_ms,       modem_set_busy_hang_ms,       modem_get_busy_hang_ms)
+#undef BUSY_CFG_FIELD
+
 bool modem_channel_busy(void)
 {
     return atomic_load_explicit(&g_channel_busy, memory_order_relaxed);

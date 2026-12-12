@@ -911,8 +911,86 @@ bare query answers `BUSYDETECT ON\r` or `BUSYDETECT OFF\r`.
 
 Switched off while it reports the channel busy, the detector sends
 `BUSY OFF\r` first, so the host is not left holding a BUSY.  Switched on again,
-it measures a new noise floor.  The thresholds stay the ones the ini set.  See
-[BUSY ON / BUSY OFF](#busy-on--busy-off).
+it measures a new noise floor.  The threshold, the hysteresis and the hang
+time and the debounce can be changed with [`BUSYTHRESHOLD`](#busythreshold),
+[`BUSYHYSTERESIS`](#busyhysteresis), [`BUSYHANG`](#busyhang) and
+[`BUSYDEBOUNCE`](#busydebounce).  See [BUSY ON / BUSY OFF](#busy-on--busy-off).
+
+---
+
+### BUSYTHRESHOLD
+
+Set the busy detector's threshold while Mercury runs: how far, in whole dB,
+the passband peak must rise above the noise floor before the channel reads
+busy.  It starts as `busy_threshold_db` in `mercury.ini` sets it (10 by
+default); the command does not save the change.
+
+```
+BUSYTHRESHOLD 14\r
+BUSYTHRESHOLD\r
+```
+
+**Response:** `OK\r` on success.  `WRONG\r` for anything but a whole number
+from 3 to 40, the ini's range; the threshold then stays as it was.  The bare
+query answers `BUSYTHRESHOLD <dB>\r`.
+
+The new threshold applies from the detector's next look at the channel, with
+no restart and no new noise floor.  The release level stays the threshold
+less the hysteresis.  It can be set whether the detector is on or off.
+
+---
+
+### BUSYHYSTERESIS
+
+Set how far, in whole dB, the passband peak must fall under the threshold
+before a busy channel can clear.  It starts as `busy_hysteresis_db` in
+`mercury.ini` sets it (3 by default); the command does not save the change.
+
+```
+BUSYHYSTERESIS 5\r
+BUSYHYSTERESIS\r
+```
+
+**Response:** `OK\r` on success.  `WRONG\r` for anything but a whole number
+from 0 to 20, the ini's range; the hysteresis then stays as it was.  The bare
+query answers `BUSYHYSTERESIS <dB>\r`.  As with `BUSYTHRESHOLD`, it applies
+from the detector's next look at the channel.
+
+---
+
+### BUSYDEBOUNCE
+
+Set how long, in milliseconds, the peak must stay over the threshold before
+the channel reads busy.  It starts as `busy_on_debounce_ms` in `mercury.ini`
+sets it (300 by default); the command does not save the change.
+
+```
+BUSYDEBOUNCE 500\r
+BUSYDEBOUNCE\r
+```
+
+**Response:** `OK\r` on success.  `WRONG\r` for anything but a whole number
+from 0 to 5000, the ini's range; the debounce then stays as it was.  The bare
+query answers `BUSYDEBOUNCE <ms>\r`.  As with `BUSYTHRESHOLD`, it applies from
+the detector's next look at the channel.
+
+---
+
+### BUSYHANG
+
+Set how long, in milliseconds, the peak must stay under the release level
+before a busy channel reads clear.  It starts as `busy_hang_ms` in
+`mercury.ini` sets it (1500 by default); the command does not save the change.
+
+```
+BUSYHANG 3000\r
+BUSYHANG\r
+```
+
+**Response:** `OK\r` on success.  `WRONG\r` for anything but a whole number
+from 0 to 10000, the ini's range; the hang time then stays as it was.  The bare
+query answers `BUSYHANG <ms>\r`.  As with `BUSYTHRESHOLD`, it applies from the
+detector's next look at the channel.
 
 ---
 

@@ -61,6 +61,7 @@
 #include "modem.h"
 #include "message_store.h"
 #include "mercury_version.h"
+#include "cfg_utils.h"          /* the busy settings' ranges */
 
 static pthread_t tid[7];
 static bool tid_started[7];
@@ -496,6 +497,18 @@ static const char *command_args(const char *buffer, const char *name)
     return buffer + n;
 }
 
+/* The busy detector's settings as BUSYTHRESHOLD, BUSYHYSTERESIS,
+ * BUSYDEBOUNCE and BUSYHANG take them: whole numbers, already checked against
+ * the ini's ranges. */
+static void busy_set_threshold(long db)  { modem_set_busy_threshold_db((float)db); }
+static long busy_get_threshold(void)     { return lrintf(modem_get_busy_threshold_db()); }
+static void busy_set_hysteresis(long db) { modem_set_busy_hysteresis_db((float)db); }
+static long busy_get_hysteresis(void)    { return lrintf(modem_get_busy_hysteresis_db()); }
+static void busy_set_debounce(long ms)   { modem_set_busy_on_debounce_ms((uint32_t)ms); }
+static long busy_get_debounce(void)      { return (long)modem_get_busy_on_debounce_ms(); }
+static void busy_set_hang(long ms)       { modem_set_busy_hang_ms((uint32_t)ms); }
+static long busy_get_hang(void)          { return (long)modem_get_busy_hang_ms(); }
+
 #define CMD_MAX_WORDS 8
 
 /* Split LINE into at most CMD_MAX_WORDS words of fewer than
@@ -904,6 +917,60 @@ static void execute_control_command(char *buffer)
                 int rn = snprintf(reply, sizeof(reply), "%s %s\r", busy_switches[k].name,
                                   busy_switches[k].get() ? "ON" : "OFF");
                 tcp_write(CTL_TCP_PORT, (uint8_t *)reply, (size_t)rn);
+            }
+            else
+                reply_wrong(received);
+            return;
+        }
+    }
+
+    /* BUSYTHRESHOLD <dB>   -- the busy detector's threshold (ini
+     *                         busy_threshold_db);
+     * BUSYHYSTERESIS <dB>  -- how far under it the channel must fall to clear
+     *                         (ini busy_hysteresis_db);
+     * BUSYDEBOUNCE <ms>    -- how long the peak must stay over the threshold
+     *                         to read busy (ini busy_on_debounce_ms);
+     * BUSYHANG <ms>        -- how long under the release level to clear (ini
+     *                         busy_hang_ms).
+     * Whole numbers in the ini's ranges; bare, each reports its value.  Not
+     * saved, as BUSYDETECT: the ini sets them again at the next start. */
+    {
+        static const struct {
+            const char *name;
+            long        min, max;
+            void      (*set)(long);
+            long      (*get)(void);
+        } busy_values[] = {
+            { "BUSYTHRESHOLD",  CFG_BUSY_THRESHOLD_DB_MIN,  CFG_BUSY_THRESHOLD_DB_MAX,
+              busy_set_threshold,  busy_get_threshold  },
+            { "BUSYHYSTERESIS", CFG_BUSY_HYSTERESIS_DB_MIN, CFG_BUSY_HYSTERESIS_DB_MAX,
+              busy_set_hysteresis, busy_get_hysteresis },
+            { "BUSYDEBOUNCE",   CFG_BUSY_ON_DEBOUNCE_MS_MIN, CFG_BUSY_ON_DEBOUNCE_MS_MAX,
+              busy_set_debounce,   busy_get_debounce   },
+            { "BUSYHANG",       CFG_BUSY_HANG_MS_MIN,       CFG_BUSY_HANG_MS_MAX,
+              busy_set_hang,       busy_get_hang       },
+        };
+        for (size_t k = 0; k < sizeof(busy_values) / sizeof(busy_values[0]); k++)
+        {
+            if (!command_args(buffer, busy_values[k].name))
+                continue;
+            char words[CMD_MAX_WORDS][ARQ_EVENT_TEXT_MAX];
+            int n = split_words(buffer, words);
+            if (n == 1)
+            {
+                char reply[40];
+                int rn = snprintf(reply, sizeof(reply), "%s %ld\r", busy_values[k].name,
+                                  busy_values[k].get());
+                tcp_write(CTL_TCP_PORT, (uint8_t *)reply, (size_t)rn);
+                return;
+            }
+            char *end = NULL;
+            long v = n == 2 ? strtol(words[1], &end, 10) : 0;
+            if (n == 2 && end != words[1] && *end == '\0' &&
+                v >= busy_values[k].min && v <= busy_values[k].max)
+            {
+                busy_values[k].set(v);
+                tcp_write(CTL_TCP_PORT, (uint8_t *)"OK\r", 3);
             }
             else
                 reply_wrong(received);

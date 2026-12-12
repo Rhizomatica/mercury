@@ -92,6 +92,17 @@
 #define CFG_KEY_ARQ_MAX_KEYDOWN_S             "arq:max_keydown_s"
 #define CFG_KEY_BUSY_DETECT                   "channel:busy_detect"
 #define CFG_KEY_BUSY_THRESHOLD_DB             "channel:busy_threshold_db"
+/* The busy detector's ranges, whole units: the ini's and those of the
+ * commands that set them while running (BUSYTHRESHOLD, BUSYHYSTERESIS,
+ * BUSYDEBOUNCE, BUSYHANG). */
+#define CFG_BUSY_THRESHOLD_DB_MIN             3
+#define CFG_BUSY_THRESHOLD_DB_MAX             40
+#define CFG_BUSY_HYSTERESIS_DB_MIN            0
+#define CFG_BUSY_HYSTERESIS_DB_MAX            20
+#define CFG_BUSY_ON_DEBOUNCE_MS_MIN           0
+#define CFG_BUSY_ON_DEBOUNCE_MS_MAX           5000
+#define CFG_BUSY_HANG_MS_MIN                  0
+#define CFG_BUSY_HANG_MS_MAX                  10000
 #define CFG_KEY_BUSY_HYSTERESIS_DB            "channel:busy_hysteresis_db"
 #define CFG_KEY_BUSY_ON_DEBOUNCE_MS           "channel:busy_on_debounce_ms"
 #define CFG_KEY_BUSY_HANG_MS                  "channel:busy_hang_ms"
