@@ -46,8 +46,8 @@
  * alongside a host that beacons, whatever the two intervals. */
 #define GW_BEACON_HOST_HOLD_S        (2 * GW_BEACON_INTERVAL_MAX_S)
 
-/* Service codes, bits 2-7 of byte 13 (discussion #553, #760).  One a
- * beacon; 9-63 are free for the registry (docs/GATEWAY-BEACON.md). */
+/* Bits 2-7 of byte 13 carry one service code per beacon (discussion #553,
+ * #760). See docs/GATEWAY-BEACON.md for the service registry. */
 #define GW_BEACON_SVC_NONE    0u   /* not said                       */
 #define GW_BEACON_SVC_HERMES  1u   /* HERMES station, not UUCP/NNCP  */
 #define GW_BEACON_SVC_UUCP    2u   /* plain UUCP                     */
@@ -57,6 +57,7 @@
 #define GW_BEACON_SVC_P2P     6u   /* Winlink peer to peer           */
 #define GW_BEACON_SVC_BBS     7u   /* BBS (BPQ32, LinBPQ, ...)       */
 #define GW_BEACON_SVC_OTHER   8u   /* something else                 */
+#define GW_BEACON_SVC_DTN     9u   /* delay-tolerant networking      */
 #define GW_BEACON_SVC_MAX     63u
 /* A set of codes, as [beacon] services lists them: bit c for code c. */
 #define GW_BEACON_SVC_BIT(c)  (1ull << (c))
@@ -83,10 +84,10 @@ int gw_beacon_parse(const uint8_t *buf, size_t len, gw_beacon_t *out);
  * omitted when unknown), for MONITOR lines and the log. */
 void gw_beacon_format(const gw_beacon_t *b, char *out, size_t out_size);
 
-/* Parse a comma- or space-separated list of service names (rms, p2p, bbs,
- * hermes, uucp, nncp, chat, rms, p2p, bbs, other; case ignored) into a set of codes
- * (GW_BEACON_SVC_BIT).  "" is the empty set.  Returns 0, or -1 at the first
- * unknown name (*set is then left unset). */
+/* Parse comma- or space-separated service names from the registry into a set
+ * of GW_BEACON_SVC_BIT values. Names are case-insensitive. An empty string
+ * gives an empty set. Returns 0 on success or -1 on an unknown name, leaving
+ * *set untouched on error. */
 int gw_beacon_services_parse(const char *list, uint64_t *set);
 
 /* The name of a code ("RMS"), or NULL for 0 and for a code this release
@@ -132,8 +133,14 @@ void gw_beacon_service_sent(uint8_t code);
  * hold ends. */
 bool gw_beacon_due(uint64_t now_ms, bool idle);
 
-/* A host's station frame (any layout but GW_BEACON_LAYOUT) just went on the
- * air: hold the gateway beacon for GW_BEACON_HOST_HOLD_S from now_ms.
+/* Does sending this station frame (its header byte) hold the gateway beacon?
+ * True for a host's beacons; false for Mercury's own layouts, the gateway
+ * beacon (2) and the station ID (3, #754): a station ID after each session
+ * must not silence the beacon for GW_BEACON_HOST_HOLD_S. */
+bool gw_beacon_frame_holds(uint8_t header);
+
+/* A host's station frame (gw_beacon_frame_holds) just went on the air: hold
+ * the gateway beacon for GW_BEACON_HOST_HOLD_S from now_ms.
  * Returns true when this starts a hold (none was running), for a log line. */
 bool gw_beacon_host_sent(uint64_t now_ms);
 

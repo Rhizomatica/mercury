@@ -334,7 +334,7 @@ MERCURY_LINK_INPUTS = \
 	datalink_broadcast/broadcast.o datalink_broadcast/kiss.o modem/modem.o \
 	modem/modem_freedv.o modem/modem_mfsk.o modem/mfsk/mfsk.o modem/mfsk/mfsk_ofdm.o modem/mfsk/mfsk_sync.o \
 	modem/mfsk/mfsk_ldpc.o modem/mfsk/mfsk_ldpc_1_16.o modem/mfsk/mfsk_ldpc_2_16.o modem/mfsk/mfsk_ldpc_3_16.o \
-	modem/mfsk/mfsk_ldpc_5_16.o modem/mfsk/mfsk_ldpc_8_16.o modem/modem_psk.o modem/modem_ctl.o modem/psk/mpsk.o modem/framer.o modem/channel_busy.o modem/monitor_frame.o modem/rx_notch.o modem/rx_blanker.o modem/rx_diversity.o modem/gw_beacon.o modem/freedv/libfreedvdata.a \
+	modem/mfsk/mfsk_ldpc_5_16.o modem/mfsk/mfsk_ldpc_8_16.o modem/modem_psk.o modem/modem_ctl.o modem/psk/mpsk.o modem/framer.o modem/channel_busy.o modem/monitor_frame.o modem/rx_notch.o modem/rx_blanker.o modem/rx_diversity.o modem/gw_beacon.o modem/station_id.o modem/freedv/libfreedvdata.a \
 	$(HOST_AUDIO_OBJS) common/os_interop.o $(HOST_SHM_OBJS) common/crc6.o common/hermes_log.o common/virtual_clock.o \
 	common/chan.o common/queue.o common/mercury_engine.o common/mercury_cli.o common/mercury_modes.o common/message_store.o data_interfaces/tcp_interfaces.o data_interfaces/net.o \
 	gui_interface/ui_communication.o gui_interface/ui_status.o gui_interface/ui_devices.o gui_interface/ui_history.o \
@@ -477,7 +477,7 @@ MERCURY_CORE_OBJS = \
 	datalink_broadcast/broadcast.o datalink_broadcast/kiss.o \
 	modem/modem.o modem/modem_freedv.o modem/modem_mfsk.o modem/mfsk/mfsk.o modem/mfsk/mfsk_ofdm.o modem/mfsk/mfsk_sync.o \
 	modem/mfsk/mfsk_ldpc.o modem/mfsk/mfsk_ldpc_1_16.o modem/mfsk/mfsk_ldpc_2_16.o modem/mfsk/mfsk_ldpc_3_16.o \
-	modem/mfsk/mfsk_ldpc_5_16.o modem/mfsk/mfsk_ldpc_8_16.o modem/modem_psk.o modem/modem_ctl.o modem/psk/mpsk.o modem/framer.o modem/channel_busy.o modem/monitor_frame.o modem/rx_notch.o modem/rx_blanker.o modem/rx_diversity.o modem/gw_beacon.o \
+	modem/mfsk/mfsk_ldpc_5_16.o modem/mfsk/mfsk_ldpc_8_16.o modem/modem_psk.o modem/modem_ctl.o modem/psk/mpsk.o modem/framer.o modem/channel_busy.o modem/monitor_frame.o modem/rx_notch.o modem/rx_blanker.o modem/rx_diversity.o modem/gw_beacon.o modem/station_id.o \
 	common/os_interop.o $(HOST_SHM_OBJS) common/crc6.o common/hermes_log.o common/virtual_clock.o \
 	common/chan.o common/queue.o common/mercury_engine.o common/mercury_cli.o common/mercury_modes.o common/message_store.o \
 	data_interfaces/tcp_interfaces.o data_interfaces/net.o \
@@ -608,23 +608,22 @@ fyne-ui: libmercury_core.a
 		-o $(abspath mercury-ui) .
 	@echo "  -> mercury-ui"
 
-# macOS .app bundle.  Fyne's packaging tool builds the binary (with the
-# mercury_embedded tag, so it links via mercury_link_darwin.go) and wraps it
-# in Mercury.app (Info.plist + .icns from the icon).  Run on macOS.
+# Package the native executable in Mercury.app with its Info.plist and icon.
 # Requires the tool:  go install fyne.io/tools/cmd/fyne@latest
 PLIST_BUDDY    ?= /usr/libexec/PlistBuddy
 FYNE           ?= fyne
 MACOS_APP_NAME ?= Mercury
 MACOS_APP_ID   ?= org.rhizomatica.mercury
 
-fyne-ui-macos: libmercury_core.a
+fyne-ui-macos: fyne-ui
 	@command -v $(FYNE) >/dev/null 2>&1 || { \
 		echo "error: '$(FYNE)' not found — install it with:"; \
 		echo "  go install fyne.io/tools/cmd/fyne@latest"; \
 		exit 1; }
 	@echo "Packaging $(MACOS_APP_NAME).app (macOS)..."
-	cd $(FYNE_UI_DIR) && CGO_LDFLAGS="$(FYNE_NATIVE_LDFLAGS)" $(FYNE) package -os darwin -tags mercury_embedded \
-		-name $(MACOS_APP_NAME) -appID $(MACOS_APP_ID) -icon mercury-ui.png
+	cd $(FYNE_UI_DIR) && $(FYNE) package -os darwin -tags mercury_embedded \
+		-name $(MACOS_APP_NAME) -appID $(MACOS_APP_ID) -icon mercury-ui.png \
+		-executable $(abspath mercury-ui)
 	$(PLIST_BUDDY) -c "Add :NSMicrophoneUsageDescription string 'Mercury needs access to the radio audio to listen for data signals'" $(FYNE_UI_DIR)/$(MACOS_APP_NAME).app/Contents/Info.plist
 	@echo "  -> $(FYNE_UI_DIR)/$(MACOS_APP_NAME).app"
 

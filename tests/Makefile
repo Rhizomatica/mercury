@@ -70,11 +70,11 @@ TEST_BINS = test_ring_buffer test_arq_protocol test_mode_table test_arq_timing t
             test_arq_conn test_cfg_utils test_arq_tnc test_channel_busy \
             test_freedv_harq test_sock_wire test_rtp_wire test_rx_extra test_hl2_wire test_hl2_dsp test_virtual_clock test_watterson \
             test_mercury_prng test_bcast_file test_car_short_msg test_car_deaf_ack \
-            test_ofdm_acq test_rx_notch test_rx_blanker test_rx_filters_ladder test_ldpc_early_stop test_ldpc_flat test_ldpc_one_decoder test_qam64 test_tx_bpf test_crc_seed test_ui_status test_ui_devices test_ui_ptt_persist test_tx_pacing test_radio_port test_net_probe \
+            test_ofdm_acq test_ofdm_acq_fold test_acq_fold_switch test_rx_notch test_rx_blanker test_rx_filters_ladder test_ldpc_early_stop test_ldpc_flat test_ldpc_one_decoder test_qam64 test_tx_bpf test_crc_seed test_ui_status test_ui_devices test_ui_ptt_persist test_tx_pacing test_radio_port test_net_probe \
             test_radio_io_frequency test_mfsk test_rs_erasure test_carousel test_carousel_sim test_car_explore test_car_poll_size test_car_pattern_late test_car_probe_up test_car_rung7 test_car_deaf_mfsk_keep \
             test_mfsk_harq test_mfsk_modem test_psk_modem test_ctl_modem test_rx_inflight test_pattern_ack_detection \
             test_message_store test_ui_history test_ws_protocol \
-            test_monitor_frame test_rx_diversity test_gw_beacon test_hermes_log test_host test_api_host test_bcast_carousel test_bcast_rx_host
+            test_monitor_frame test_rx_diversity test_gw_beacon test_station_id test_hermes_log test_host test_api_host test_bcast_carousel test_bcast_rx_host
 ifneq ($(strip $(CRYPTO_CFLAGS)),)
 TEST_BINS += test_noise_kk test_arq_crypto test_bcast_aead
 endif
@@ -108,7 +108,7 @@ WIN_TEST_BINS = test_ring_buffer test_arq_protocol test_arq_timing test_arq_fsm 
                 test_carousel_sim test_car_poll_size test_car_probe_up test_mfsk test_mfsk_harq test_rs_erasure \
                 test_rx_inflight test_tx_pacing test_radio_port test_radio_io_frequency test_ui_status \
                 test_ui_devices test_ui_ptt_persist test_ui_history test_ws_protocol test_message_store \
-                test_monitor_frame test_gw_beacon test_api_host
+                test_monitor_frame test_gw_beacon test_station_id test_api_host
 
 .PHONY: all test test-windows clean
 
@@ -184,11 +184,16 @@ test_mode_table: datalink_arq/test_mode_table.c $(UNITY_SRC) ../common/virtual_c
 # line out.  Shares the protocol/framer stubs with the ARQ tests above.
 test_monitor_frame: modem/test_monitor_frame.c $(UNITY_SRC) $(ARQ_STUBS) \
                     ../common/virtual_clock.c ../datalink_arq/arq_protocol.c ../datalink_arq/arith.c \
-                    ../modem/monitor_frame.c ../modem/gw_beacon.c
+                    ../modem/monitor_frame.c ../modem/gw_beacon.c ../modem/station_id.c
 	$(CC) $(CFLAGS) -I../modem/freedv -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS)
 
 # Gateway beacon: frame layout and schedule (discussion #553).
 test_gw_beacon: modem/test_gw_beacon.c $(UNITY_SRC) ../modem/gw_beacon.c
+	$(CC) $(CFLAGS) -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS)
+
+# Station ID frame: the layout-3 station message (#754).
+test_station_id: modem/test_station_id.c $(UNITY_SRC) ../modem/station_id.c \
+                 ../modem/gw_beacon.c
 	$(CC) $(CFLAGS) -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS)
 
 # ARQ timing tests (instrumentation recording)
@@ -475,6 +480,9 @@ test_freedv_harq: modem/test_freedv_harq.c $(UNITY_SRC) $(FREEDV_LIB)
 test_ofdm_acq: modem/test_ofdm_acq.c $(UNITY_SRC) $(FREEDV_LIB)
 	$(CC) $(CFLAGS) -I../modem/freedv -o $@ modem/test_ofdm_acq.c $(UNITY_SRC) $(FREEDV_LIB) $(LDFLAGS) -lm
 
+test_ofdm_acq_fold: modem/test_ofdm_acq_fold.c $(UNITY_SRC) $(FREEDV_LIB)
+	$(CC) $(CFLAGS) -I../modem/freedv -o $@ modem/test_ofdm_acq_fold.c $(UNITY_SRC) $(FREEDV_LIB) $(LDFLAGS) -lm
+
 # The automatic carrier notch (modem/rx_notch.c).
 test_rx_notch: modem/test_rx_notch.c ../modem/rx_notch.c ../modem/rx_notch.h $(UNITY_SRC) $(FREEDV_LIB)
 	$(CC) $(CFLAGS) -I../modem -I../modem/freedv -o $@ $(filter %.c %.a,$^) $(LDFLAGS) -lm
@@ -485,6 +493,9 @@ test_rx_blanker: modem/test_rx_blanker.c ../modem/rx_blanker.c ../modem/rx_blank
 
 test_ldpc_early_stop: modem/test_ldpc_early_stop.c ../modem/modem_freedv.c $(UNITY_SRC) $(FREEDV_LIB)
 	$(CC) $(CFLAGS) -I../modem/freedv -o $@ modem/test_ldpc_early_stop.c ../modem/modem_freedv.c $(UNITY_SRC) $(FREEDV_LIB) $(LDFLAGS) -lm
+
+test_acq_fold_switch: modem/test_acq_fold_switch.c ../modem/modem_freedv.c $(UNITY_SRC) $(FREEDV_LIB)
+	$(CC) $(CFLAGS) -I../modem -I../modem/freedv -o $@ modem/test_acq_fold_switch.c ../modem/modem_freedv.c $(UNITY_SRC) $(FREEDV_LIB) $(LDFLAGS) -lm
 
 test_qam64: modem/test_qam64.c $(UNITY_SRC) $(FREEDV_LIB)
 	$(CC) $(CFLAGS) -I../modem/freedv -o $@ modem/test_qam64.c $(UNITY_SRC) $(FREEDV_LIB) $(LDFLAGS) -lm

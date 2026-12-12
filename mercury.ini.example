@@ -233,6 +233,20 @@ rx_blanker = false
 ; MERCURY_RX_EARLY_STOP in the environment overrides it (1 = on).
 rx_early_stop = false
 
+; Cheaper burst acquisition search for the OFDM modes, to lower the CPU of an
+; idle receiver (default: false).  The receive window is transformed once for
+; preamble and postamble, the spectra of the two known sequences are cached,
+; and the coarse pass uses a shorter inverse transform.  Receiver only:
+; nothing transmitted changes.  It takes the same decisions as the stock
+; search except where two coarse candidates tie to within floating-point
+; rounding, which is why it is off by default.  An instance whose search grid
+; does not fit keeps the stock search, and the start-up log line counts it as
+; declined.  It does not apply to the MFSK and PSK modes.  It costs 70664
+; bytes of heap per OFDM receiver instance.  docs/ACQ-FOLD-FINDINGS.md.
+; MERCURY_RX_ACQ_FOLD in the environment overrides it (1 = on, any other
+; value off).
+rx_acq_fold = false
+
 [arq]
 
 ; Older files may still set no_progress_timeout_s, data_retry_slots,
@@ -471,9 +485,9 @@ interval_s = 900
 ; radio (CAT through Hamlib, or -x hl2); without CAT, set it here.
 frequency_hz = 0
 
-; Services offered, any of: hermes, uucp, nncp, chat, rms, p2p, bbs, other
-; (separated by commas or spaces).  Each beacon names one; with several, they
-; take turns.
+; Services offered, any of: hermes, uucp, nncp, chat, rms, p2p, bbs, other,
+; dtn (separated by commas or spaces).  Each beacon names one; with several,
+; they take turns.
 ; Empty (the default): the beacon doesn't say.
 ;services = rms,p2p
 

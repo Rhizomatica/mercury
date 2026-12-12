@@ -25,6 +25,9 @@
  * same setters/getters as the acquisition sweep; stock values come from the
  * opened modem, so the "stock" row is always what this build would do.
  *
+ * MERCURY_RX_ACQ_FOLD=1 in the environment runs the tool with acquisition
+ * fold on; the tool prints which fold state it ran with.
+ *
  * CPU instruments are Linux/macOS only (see utils/Makefile).
  *
  * Copyright (C) 2026 Rhizomatica
@@ -38,6 +41,7 @@
 #include <math.h>
 
 #include "freedv_api.h"
+#include "modem_freedv.h"
 #include "bench_common.h"
 
 #define FS 8000
@@ -114,6 +118,8 @@ int main(int argc, char **argv) {
   int nbytes = 0;
   long total_samples = (long)(audio_seconds * FS);
   bench_rng rng = {1357911131517ULL + 2};
+  int fold_requested = modem_freedv_acq_fold_setting();
+  int first_fold_enabled = 0;
 
   printf("%s idle, %.0f s of noise per setting (sigma %.0f); CPU is process\n"
          "time, CPU%% is that per real-time audio second on one core\n\n",
@@ -124,7 +130,6 @@ int main(int argc, char **argv) {
     printf("coarse grid step %.1f Hz (stock 5), fine window +-%.1f Hz\n",
            step_hz, fine_hz > 0.0 ? fine_hz : 3.0);
   printf("LDPC decoder %s\n", ldpc_kernel);
-  printf("  thresh  CPU%%   cpu s   syncs   syncs/h  frames  frames/h\n");
 
   for (int it = 0; it < nthresh; it++) {
     struct freedv *rx = freedv_open(mode);
@@ -135,6 +140,21 @@ int main(int argc, char **argv) {
       freedv_set_freq_search_range(rx, (float)-span, (float)span);
     if (step_hz > 0.0) freedv_set_freq_search_step(rx, (float)step_hz);
     if (fine_hz > 0.0) freedv_set_freq_search_fine(rx, (float)fine_hz);
+    int fold_enabled =
+        fold_requested ? freedv_set_acq_fold_enable(rx, 1) : 0;
+    if (it == 0) {
+      const char *fold_status =
+          !fold_requested ? "off" :
+          fold_enabled ? "on" : "requested, declined by the receiver";
+      first_fold_enabled = fold_enabled;
+      printf("acquisition fold: %s\n", fold_status);
+      printf("  thresh  CPU%%   cpu s   syncs   syncs/h  frames  frames/h\n");
+    } else if (fold_enabled != first_fold_enabled) {
+      fprintf(stderr,
+              "warning: receiver %d (thresh %.2f) has acquisition fold %s; first receiver had it %s\n",
+              it, (double)thresh_list[it], fold_enabled ? "on" : "off",
+              first_fold_enabled ? "on" : "off");
+    }
 
     double cpu0 = now_cpu_s(), wall0 = now_wall_s();
     long fed = 0, sync_edges = 0, frames = 0;

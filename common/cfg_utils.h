@@ -78,6 +78,7 @@
 #define CFG_KEY_RX_NOTCH            "audio:rx_notch"
 #define CFG_KEY_RX_BLANKER          "audio:rx_blanker"
 #define CFG_KEY_RX_EARLY_STOP       "audio:rx_early_stop"
+#define CFG_KEY_RX_ACQ_FOLD         "audio:rx_acq_fold"
 #define CFG_KEY_TNC_KEEPALIVE_S     "tnc:keepalive_s"
 #define CFG_KEY_TNC_BUFFER_REPORT_MS "tnc:buffer_report_ms"
 #define CFG_KEY_TNC_ABSORB_IDLE_DISCONNECT_S "tnc:absorb_idle_disconnect_s"
@@ -233,6 +234,12 @@ typedef struct {
                                     * nowhere (DATAC1 only).  false
                                     * (default) runs every decode to its
                                     * limit, as always. */
+    bool     rx_acq_fold;           /* Cheaper OFDM burst acquisition search
+                                    * (docs/ACQ-FOLD-FINDINGS.md): the same
+                                    * decisions as the stock search except
+                                    * where two candidates tie to within
+                                    * floating-point rounding.  false
+                                    * (default): the stock search. */
     int      tnc_keepalive_s;       /* IAMALIVE interval on the TNC control
                                     * port. Default 60, clamped 5..600.   */
     int      tnc_buffer_report_ms;  /* BUFFER report interval on the TNC

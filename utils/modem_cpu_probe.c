@@ -14,6 +14,9 @@
  * CPU of a decoder that never commits a frame.  The MFSK floor is a
  * different modem here (see pattern_probe's cpu mode for its detector).
  *
+ * MERCURY_RX_ACQ_FOLD=1 in the environment runs the tool with acquisition
+ * fold on; the tool prints which fold state it ran with.
+ *
  * CPU instruments are Linux/macOS only (see utils/Makefile).
  *
  * Copyright (C) 2026 Rhizomatica
@@ -27,6 +30,7 @@
 #include <time.h>
 
 #include "freedv_api.h"
+#include "modem_freedv.h"
 #include "bench_common.h"
 
 #define FS 8000
@@ -72,9 +76,9 @@ int main(int argc, char **argv) {
          "sync held across frames, LDPC decoder %s\n", frames, snr, ldpc_kernel);
   printf("CPU s per audio s (CPU%% of one core); tx = raw-data encode per burst "
          "second, rx = rawdatarx in sync per audio second (gap included)\n\n");
-  printf("%-8s %8s %9s %8s %8s %8s %10s\n",
-         "mode", "bytes/fr", "air_s/fr", "tx_cpu/x", "rx_cpu/x", "tx+rx/x", "delivered");
 
+  int fold_requested = modem_freedv_acq_fold_setting();
+  int first_fold_enabled = 0;
   bench_rng rng;
   for (unsigned i = 0; i < sizeof(MODES) / sizeof(MODES[0]); i++) {
     int mode = MODES[i].mode;
@@ -83,6 +87,22 @@ int main(int argc, char **argv) {
     if (!tx || !rx) { fprintf(stderr, "freedv_open(%s) failed\n", MODES[i].name); return 1; }
     freedv_set_frames_per_burst(tx, 1);
     freedv_set_frames_per_burst(rx, 1);
+    int fold_enabled =
+        fold_requested ? freedv_set_acq_fold_enable(rx, 1) : 0;
+    if (i == 0) {
+      const char *fold_status =
+          !fold_requested ? "off" :
+          fold_enabled ? "on" : "requested, declined by the receiver";
+      first_fold_enabled = fold_enabled;
+      printf("acquisition fold: %s\n", fold_status);
+      printf("%-8s %8s %9s %8s %8s %8s %10s\n",
+             "mode", "bytes/fr", "air_s/fr", "tx_cpu/x", "rx_cpu/x", "tx+rx/x", "delivered");
+    } else if (fold_enabled != first_fold_enabled) {
+      fprintf(stderr,
+              "warning: %s has acquisition fold %s; first mode had it %s\n",
+              MODES[i].name, fold_enabled ? "on" : "off",
+              first_fold_enabled ? "on" : "off");
+    }
 
     int nbytes = freedv_get_bits_per_modem_frame(tx) / 8;
     int npre   = freedv_get_n_tx_preamble_modem_samples(tx);

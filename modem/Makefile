@@ -4,7 +4,7 @@ CFLAGS = $(COMMON_CFLAGS) -Wno-strict-overflow -fPIC -I. -I../common -I../modem 
 
 .PHONY: all freedv 
 
-all: freedv modem.o framer.o channel_busy.o monitor_frame.o rx_notch.o rx_blanker.o rx_diversity.o gw_beacon.o
+all: freedv modem.o framer.o channel_busy.o monitor_frame.o rx_notch.o rx_blanker.o rx_diversity.o gw_beacon.o station_id.o
 
 freedv:
 	$(MAKE) -C freedv
@@ -32,6 +32,9 @@ rx_blanker.o: rx_blanker.c rx_blanker.h
 
 gw_beacon.o: gw_beacon.c gw_beacon.h
 	$(CC) $(CFLAGS) -c gw_beacon.c
+
+station_id.o: station_id.c station_id.h
+	$(CC) $(CFLAGS) -c station_id.c
 
 clean:
 	$(MAKE) -C freedv clean

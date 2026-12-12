@@ -299,6 +299,10 @@ unsigned short freedv_gen_crc16(unsigned char *bytes, int nbytes);
  * timing/frequency search (default enabled).  Both paths select the same
  * argmax; exposed so the two can be compared and so a station can fall back. */
 void freedv_set_acq_fft_enable(struct freedv *freedv, bool val);
+int freedv_set_acq_fold_enable(struct freedv *freedv, int on);
+int freedv_get_acq_fold_enable(struct freedv *freedv);
+unsigned long freedv_get_acq_fold_declined(struct freedv *freedv);
+size_t freedv_get_acq_fold_bytes(struct freedv *freedv);
 /* Acquisition tuning knobs for bench sweeps (utils/acq_tuning_sweep.c):
  * the preamble-correlation acceptance threshold and the unique-word error
  * budget.  Per-mode defaults are in ofdm_mode.c; changing them at runtime

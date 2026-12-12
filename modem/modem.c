@@ -899,6 +899,23 @@ static int init_mode_pool_locked(int frames_per_burst, int freedv_verbosity)
     return 0;
 }
 
+/* Fill ctx (MODEM_POOL_MAX entries) by iterating the pool: the counts belong
+ * to the pool, not to a counter.  Caller holds modem_pool_lock. */
+static int pool_acq_fold_contexts_locked(void **ctx)
+{
+    int n = 0;
+
+    for (int i = 0; i < modem_mode_pool_n; i++)
+    {
+        const modem_pool_slot_t *s = &modem_mode_pool[i];
+        if (s->codec.be == &modem_backend_freedv)
+            ctx[n++] = s->codec.ctx;
+        else if (s->codec.be == &modem_backend_ctl)
+            ctx[n++] = modem_ctl_freedv_ctx(s->codec.ctx);
+    }
+    return n;
+}
+
 /* Which per-instance lock guards this codec context.  Pool slots are filled
  * once in init_modem and never move, so this needs no lock of its own: the
  * pointers it compares against are stable for the life of the process. */
@@ -1443,6 +1460,17 @@ try_shm_connect2:
         pthread_mutex_unlock(&modem_pool_lock);
         HLOGE("modem", "Failed to initialize persistent FreeDV pool");
         return -1;
+    }
+    if (modem_freedv_acq_fold_setting())
+    {
+        void *contexts[MODEM_POOL_MAX];
+        char line[256];
+        int n = pool_acq_fold_contexts_locked(contexts);
+        int declined = modem_freedv_acq_fold_log_line(contexts, n, line, sizeof(line));
+        if (declined > 0)
+            HLOGW("modem", "%s", line);
+        else
+            HLOGI("modem", "%s", line);
     }
 
     size_t payload_bytes_per_modem_frame = 0;
@@ -3734,8 +3762,9 @@ void *tx_thread(void *g_modem)
                     if (send_modulated_data_with_cq_status(modem, data, 1) < 0)
                         HLOGW("modem-tx", "Failed to send station message");
                     /* One beacon per station: a host that sends station
-                     * frames (radiod's position beacon) holds ours. */
-                    else if (frame_header_extension(b.frame[0]) != GW_BEACON_LAYOUT &&
+                     * frames (radiod's position beacon) holds ours; a
+                     * station ID (layout 3) does not. */
+                    else if (gw_beacon_frame_holds(b.frame[0]) &&
                              gw_beacon_host_sent(now) && gw_beacon_enabled())
                         HLOGI("modem-tx", "A host sends station beacons: gateway beacon held "
                                           "(until %d h after its last one)",

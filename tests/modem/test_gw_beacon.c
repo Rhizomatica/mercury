@@ -220,7 +220,7 @@ void test_services_parse(void)
  * docs/BEACON-FORMAT.md has the same). */
 void test_service_codes(void)
 {
-    static const char *names[] = { NULL, "HERMES", "UUCP", "NNCP", "CHAT", "RMS", "P2P", "BBS", "OTHER", NULL };
+    static const char *names[] = { NULL, "HERMES", "UUCP", "NNCP", "CHAT", "RMS", "P2P", "BBS", "OTHER", "DTN", NULL };
     for (uint8_t c = 0; c < sizeof(names) / sizeof(names[0]); c++)
     {
         const char *n = gw_beacon_service_name(c);
@@ -366,6 +366,20 @@ void test_host_beacons_hold_the_gateway_beacon(void)
     TEST_ASSERT_TRUE(gw_beacon_host_sent(n + 1000));      /* after it ended: a new hold */
 }
 
+/* Which station frames hold the gateway beacon: a host's beacons (radiod's
+ * layouts 0/1, the escape 31), not Mercury's own gateway beacon or station
+ * ID (#754), and nothing that isn't a station message. */
+void test_which_frames_hold(void)
+{
+    TEST_ASSERT_TRUE(gw_beacon_frame_holds(0xE0));    /* compact position beacon */
+    TEST_ASSERT_TRUE(gw_beacon_frame_holds(0xE1));    /* full position beacon */
+    TEST_ASSERT_TRUE(gw_beacon_frame_holds(0xFF));    /* escape, layout 31 */
+    TEST_ASSERT_FALSE(gw_beacon_frame_holds(0xE2));   /* gateway beacon */
+    TEST_ASSERT_FALSE(gw_beacon_frame_holds(0xE3));   /* station ID */
+    TEST_ASSERT_FALSE(gw_beacon_frame_holds(0x03));   /* not a station message */
+    TEST_ASSERT_FALSE(gw_beacon_frame_holds((uint8_t)(PACKET_TYPE_ARQ_CQ << PACKET_TYPE_SHIFT)));
+}
+
 void test_interval_is_clamped(void)
 {
     int iv; char g[5]; uint32_t hz; uint64_t svc;
@@ -406,6 +420,7 @@ int main(void)
     RUN_TEST(test_busy_defers_30_to_90_s);
     RUN_TEST(test_jitter_never_under_the_floor);
     RUN_TEST(test_host_beacons_hold_the_gateway_beacon);
+    RUN_TEST(test_which_frames_hold);
     RUN_TEST(test_interval_is_clamped);
     return UNITY_END();
 }

@@ -70,11 +70,12 @@ one callsign, so one code per beacon leaves room for 63 services rather than 6
 | `p2p` | 6 | Winlink peer to peer |
 | `bbs` | 7 | BBS (BPQ32, LinBPQ, ...) |
 | `other` | 8 | something else |
+| `dtn` | 9 | delay-tolerant networking (VA3NB, F4JXQ) |
 
-Codes 9-63 are free for services. A new one is added here and in
+Codes 10-63 are free for services. A new one is added here and in
 hermes-radio-daemon's `docs/BEACON-FORMAT.md` together, so that every decoder
 reads the same numbers. A listener running an older release shows a code it
-has no name for as its number (`SVC=9`). Development builds of mercuryv2 from
+has no name for as its number: 1.9.28 shows `dtn` as `SVC=9`. Development builds of mercuryv2 from
 #760 until this table (never released) read the six bits as one flag per
 service, so they name the wrong services.
 
@@ -111,7 +112,8 @@ that channel.
   time.
 - **One beacon per station:** if a host sends its own station beacon through
   Mercury (radiod's position beacon on a HERMES station), the gateway beacon
-  stays off. Each station frame a host sends holds it for 8 hours, and the
+  stays off. Each station frame a host sends holds it for 8 hours (a station
+  ID, layout 3, does not: Mercury's own IDs must not silence it), and the
   log says so once ("A host sends station beacons: gateway beacon held"). It
   comes back 30 to 150 s after the host's last beacon plus those 8 hours.
   No setting is needed on either side.
@@ -148,7 +150,7 @@ HERMES position beacon (hermes-radio-daemon `docs/BEACON-FORMAT.md`). It is
   11       2   grid: ((F1*18 + F2)*10 + D1)*10 + D2, plus 1; 0 = none
   13       1   bits 0-1: bandwidth (1 = 500, 2 = 2300, 3 = 2750 Hz, 0 = unknown);
                bits 2-7: one service code (1 = HERMES, 2 = UUCP, 3 = NNCP,
-               4 = chat, 5 = RMS, 6 = P2P, 7 = BBS, 8 = other, 9-63 free);
+               4 = chat, 5 = RMS, 6 = P2P, 7 = BBS, 8 = other, 9 = DTN, 10-63 free);
                0 = not said
 ```
 
