@@ -911,8 +911,31 @@ bare query answers `BUSYDETECT ON\r` or `BUSYDETECT OFF\r`.
 
 Switched off while it reports the channel busy, the detector sends
 `BUSY OFF\r` first, so the host is not left holding a BUSY.  Switched on again,
-it measures a new noise floor.  The thresholds stay the ones the ini set.  See
-[BUSY ON / BUSY OFF](#busy-on--busy-off).
+it measures a new noise floor.  The threshold can be changed with
+[`BUSYTHRESHOLD`](#busythreshold); the other settings stay the ones the ini
+set.  See [BUSY ON / BUSY OFF](#busy-on--busy-off).
+
+---
+
+### BUSYTHRESHOLD
+
+Set the busy detector's threshold while Mercury runs: how far, in whole dB,
+the passband peak must rise above the noise floor before the channel reads
+busy.  It starts as `busy_threshold_db` in `mercury.ini` sets it (10 by
+default); the command does not save the change.
+
+```
+BUSYTHRESHOLD 14\r
+BUSYTHRESHOLD\r
+```
+
+**Response:** `OK\r` on success.  `WRONG\r` for anything but a whole number
+from 3 to 40, the ini's range; the threshold then stays as it was.  The bare
+query answers `BUSYTHRESHOLD <dB>\r`.
+
+The new threshold applies from the detector's next look at the channel, with
+no restart and no new noise floor.  The release level stays the threshold
+less `busy_hysteresis_db`.  It can be set whether the detector is on or off.
 
 ---
 
