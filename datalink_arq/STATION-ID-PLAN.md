@@ -75,9 +75,6 @@ on the air, and third parties with a better path can still hear it.
 Send it on PSKC (1.42 s) only if every listener can decode PSKC; otherwise
 DATAC16.
 
-CW (§97.119(b)(1), the form nobody disputes) is the last step: the same
-scheduling with a different frame, see below.
-
 ### Where the ID goes in a session: first in a keydown
 
 `docs/CAROUSEL-TURNS.md` R1: each carousel frame states how many frames
@@ -182,20 +179,19 @@ ID has ended (`car_on_tx_done`).
 
 ### Configuration and control port
 
-- `mercury.ini`, `[arq]`: `station_id = disabled|allow|frame|cw`, default
+- `mercury.ini`, `[arq]`: `station_id = disabled|allow|always_on`, default
   `disabled`.  ID is a national rule (the US requires it, Brazil does not),
   so the operator turns it on where it applies:
   - `disabled`: never sends an ID, and the host's `CWID ON` is ignored.
   - `allow`: the host decides.  ID is on after `CWID ON` and off after
     `CWID OFF`, starting off.  Pat sends `CWID ON` at every start, so a US
     Pat user needs only this line.
-  - `frame`: always sends the ID frame, whatever the host says.
-  - `cw`: always sends the ID in CW (step 4).
+  - `always_on`: always sends the ID, whatever the host says.
   and
   `station_id_interval_s = 540` (clamped to 60..600).
 - `CWID ON|OFF` acts only under `allow`.  The default can't be `allow`:
   Pat sends `CWID ON` at every start, so ID would be on for every Pat user,
-  wherever they are.  Under `disabled`, `frame` and `cw`, `CWID ON|OFF` is
+  wherever they are.  Under `disabled` and `always_on`, `CWID ON|OFF` is
   answered `OK` and changes nothing.
 - Control port, async:
   - `IDSENT <call>`: this station's ID has left the radio (on TX-complete).
@@ -206,18 +202,6 @@ ID has ended (`car_on_tx_done`).
 - Update `docs/TNC.md` "CWID", `mercury.1`, `mercury.ini.example`, and add
   a `docs/STATION-ID.md` that says what is and isn't covered, as
   `GATEWAY-BEACON.md` does.
-
-### Step 4: CW
-
-A pseudo-mode `MERCURY_MODE_CWID` in the modem: the frame's bytes are the
-callsign, and the modem renders "DE <call>" as a keyed tone (raised-cosine
-edges, a few ms, to keep the spectrum clean) at the audio centre frequency,
-default 20 WPM.  Its airtime is fixed for a given callsign, so R1 and the
-FreeFor bounds work as for any frame.  CW is long: at 20 WPM "DE W1AW" is
-4.0 s, "DE PU2XYZ" 6.1 s, "DE PU2XYZ-10" 9.7 s, "DE VP2V/W1ABC-15" 12.2 s,
-against 3.74 s of DATAC16.  The
-same `id_frame()` callback returns a CW frame when `station_id = cw`.  Nobody
-decodes it, so there is no `IDHEARD` for CW.
 
 ## Steps
 
@@ -238,7 +222,7 @@ who keys and when (Verification).
    never identifies, and the "end of each communication" rule, with no
    carousel change.  `specs/teardown` gets the extra keydown after the end.
    Also in this step, since it turns the ID on:
-   - the switch: `[arq] station_id = disabled|allow|frame`, default
+   - the switch: `[arq] station_id = disabled|allow|always_on`, default
      `disabled`, with `CWID ON|OFF` acting only under `allow`;
    - refusing a 14- or 15-character MYCALL at startup when the ID is on,
      with a clear log line;
@@ -251,9 +235,6 @@ who keys and when (Verification).
    through the `id-ok` grant, which needs a place on the wire (a spare bit,
    or a new field or frame type: there is no minor revision left) and its
    own TLA+ model.
-4. **Optional CW ID** (§97.119(b)(1), the form nobody disputes), to make
-   ID key real CW: `station_id = cw`.  4-12 s of air per ID at
-   20 WPM, depending on the callsign.
 
 ## Verification
 
