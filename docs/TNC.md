@@ -167,15 +167,17 @@ BW2750\r
 
 **Response:** `OK\r` on success, `WRONG\r` on error.
 
-- **BW2300** — Full bandwidth: MFSK, MFSK2K, DATAC4, DATAC3, DATAC1,
-  DATAC17 and QAM16C2.  If the ACCEPT goes on the 500 Hz MFSK (the deep
-  floor), the session keeps MFSK500 as rung 0.
+- **BW2300** — Full bandwidth: MFSK, MFSK2K, PSK3, DATAC3, DATAC1,
+  DATAC17, QAM16C2 and QAM64C2.  If the ACCEPT goes on the 500 Hz MFSK (the deep
+  floor), the session keeps MFSK500 as rung 0.  Rung 7 (QAM64C2, and QAM64C2W
+  at BW2750) is asked for only by a station with `[arq] rung7 = true` (off by
+  default); a station with it off still sends rung 7 to a peer that asks.
 - **BW500** — Narrow bandwidth: the 500 Hz MFSK floor (MFSK500), DATAC15,
   DATAC4, DATAC3 and the 9-carrier DATAN1, QAM16N1 and QAM16N2.  The
   wideband rungs are not used.
 - **BW2750** — Accepted for VARA compatibility, negotiated and reported as
   `2750`: the BW2300 ladder, deep floor included, with the 44-carrier
-  DATAC17W and QAM16C2W as rungs 5 and 6.
+  DATAC17W, QAM16C2W and QAM64C2W as rungs 5, 6 and 7.
 
 The per-rung table is in [MODES.md](MODES.md).
 
@@ -523,8 +525,17 @@ long: if none comes in time to be on the air and done within 15 s of the
 as it sends `ABORT` (see [Scanning hosts](#scanning-hosts-bpq32)).  The one
 DISCONNECT is never keyed over a station Mercury hears on the air, as it is
 not retried and the peer could not hear it: the caller's keeps to the
-callee's slots, and the callee's out-of-turn one waits for a clear channel
-(the slot after the caller's keydown carries it).  A keydown of Mercury's
+callee's slots, and the callee's out-of-turn one waits for a channel that
+is provably clear -- the slots its keydown asked for past, and one whole
+keydown of the peer's gone by since its own keydown's end (a lock gone
+stale is not witness: at 0 dB the peer keys again on its own timer,
+unsensed, and a DISCONNECT keyed 3.55 s into that round is lost for good,
+#662).  Held, it gives up after two of the peer's keydowns -- the bound
+can clear while a keydown of the caller's straddles it, and the hold waits
+that one out too.  At the floor the
+wait is the price of the proof: near it the peer is told up to ~33 s after
+the `ABORT` instead of ~28, every time, rather than mostly and lost
+occasionally.  A keydown of Mercury's
 already on the air at the `ABORT` still runs to its end first.
 `DISCONNECTED\r` is sent on the control port at once, and it is the
 session's only one: the end of the teardown that follows sends no second
@@ -645,7 +656,8 @@ BITRATE\r
 **Response:** `BITRATE (<code>) <bps> BPS\r` on the control port.  `<code>`
 names the mode on the air: 1 DATAC1, 3 DATAC3, 4 DATAC4, 15 DATAC15,
 16 DATAC16 (the control mode, while calling only), 17 DATAC17, 25 QAM16C2,
-26 DATAC17W, 27 QAM16C2W, 28 DATAN1, 29 QAM16N1, 30 QAM16N2, 100 MFSK,
+26 DATAC17W, 27 QAM16C2W, 28 DATAN1, 29 QAM16N1, 30 QAM16N2, 31 QAM64C2,
+32 QAM64C2W, 100 MFSK,
 103 MFSK at 500 Hz (MFSK500), 104 MFSK at 2 kHz (MFSK2K), 110 PSK3.
 
 Mercury also sends the line unprompted: in a session, for each frame on a
@@ -1254,7 +1266,8 @@ for broadcast frames, `STATION` for a station message (the beacon, detail
 - broadcast: `LEN=<n>`
 - `STATION`: `LAYOUT=<n>`; a gateway beacon (layout 2) adds what it says,
   `CALL=<call> FREQ=<dial Hz> GRID=<grid> BW=<bw> SVC=<services>` (each but
-  `CALL` only when known; `SVC=` is a comma list such as `RMS,P2P`); see
+  `CALL` only when known; `SVC=` is one service such as `RMS`, or a number
+  for a code the release has no name for); see
   [GATEWAY-BEACON.md](GATEWAY-BEACON.md).  A station ID (layout 3) adds
   `CALL=<call>`.  Mercury does not send station IDs yet (#754); the monitor
   names them already.

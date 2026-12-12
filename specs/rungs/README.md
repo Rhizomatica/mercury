@@ -1,7 +1,15 @@
 # specs/rungs
 
 Rung agreement: the caller's rounds go on the rung the callee's payload
-decoder listens on, under any loss.  `docs/CAROUSEL-SPEC.md` §3.2 has the
+decoder listens on, under any loss.  The rung count is a parameter of every model here
+(`Rungs`), and none of the rules depends on which rung is the top: 2.0's
+rung 7 (64-QAM, BW2300 and BW2750 only, `CAR_NLEVELS` 8) adds no rule.  Both
+ends take the session's top from the bandwidth the connect agreed, as
+before; a frame naming a level over it is dropped like any corrupt frame.
+`[arq] rung7` (off by default) adds none either: off, a receiver never
+names rung 7 in its polls, which is one of the runs the models already
+have (a sized poll names any rung, `\E l \in Rungs`), and the sender's
+cap stays the session's top, so a peer with it on is still sent rung 7.  `docs/CAROUSEL-SPEC.md` §3.2 has the
 wire fields (a poll's `level`, and the ack-only poll that names a rung, #386).
 
     java -cp /opt/TLA+Toolbox/tla2tools.jar tlc2.TLC -workers 4 \

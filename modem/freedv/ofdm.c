@@ -40,6 +40,10 @@
 #include "debug_alloc.h"
 #include "filter.h"
 #include "kiss_fft.h"
+#ifdef HAVE_FFTW3F
+#include <fftw3.h>
+#include <pthread.h>
+#endif
 #include "machdep.h"
 #include "ofdm_internal.h"
 #include "wval.h"
@@ -153,6 +157,48 @@ void qam16_demod(complex float symbol, int *bits, float amp_est) {
   bits[1] = (row >> 1) & 1;
   bits[2] = (row >> 2) & 1;
   bits[3] = (row >> 3) & 1;
+}
+
+/*
+ * 64-QAM, square and Gray-labelled on each axis: bits 5..3 of the symbol's
+ * index pick the in-phase level, bits 2..0 the quadrature one (bits[5] is
+ * the first bit sent, as in qam16_mod()).  Levels {+-1, +-3, +-5, +-7} /
+ * sqrt(42), unit average energy, indexed by their 3-bit Gray label: label
+ * g sits at position p = 0..7 (level 2p - 7) where g = p ^ (p >> 1).  Its
+ * soft demapper's table (mpdecode_core.c, S_matrix_qam64) is this one in
+ * index order.
+ */
+#define QAM64_NORM 0.15430335f /* 1 / sqrt(42) */
+static const float qam64_level[8] = {-7 * QAM64_NORM, -5 * QAM64_NORM, -1 * QAM64_NORM, -3 * QAM64_NORM,
+                                     7 * QAM64_NORM,  5 * QAM64_NORM,  1 * QAM64_NORM,  3 * QAM64_NORM};
+
+complex float qam64_mod(int *bits) {
+  int i = (bits[5] << 2) | (bits[4] << 1) | bits[3];
+  int q = (bits[2] << 2) | (bits[1] << 1) | bits[0];
+  return qam64_level[i] + qam64_level[q] * I;
+}
+
+/* The nearest level's position on one axis, 0..7, for a value on the
+ * constellation's scale (clamped before the cast: a NaN lands on 0). */
+static int qam64_slice(float x) {
+  float p = floorf((x / QAM64_NORM + 8.0f) * 0.5f);
+  return !(p >= 0.0f) ? 0 : p > 7.0f ? 7 : (int)p;
+}
+
+/* The nearest point, sliced per axis: the square grid's nearest point is
+ * the nearest level on each axis. */
+static complex float qam64_nearest(complex float z) {
+  int pi = qam64_slice(crealf(z)), pq = qam64_slice(cimagf(z));
+  return (2 * pi - 7) * QAM64_NORM + (2 * pq - 7) * QAM64_NORM * I;
+}
+
+void qam64_demod(complex float symbol, int *bits, float amp_est) {
+  amp_est += 1E-12;  // prevent /0 errors
+  symbol /= amp_est;
+  int pi = qam64_slice(crealf(symbol)), pq = qam64_slice(cimagf(symbol));
+  int gi = pi ^ (pi >> 1), gq = pq ^ (pq >> 1);
+  int row = (gi << 3) | gq;
+  for (int b = 0; b < 6; b++) bits[b] = (row >> b) & 1;
 }
 
 /*
@@ -500,6 +546,7 @@ struct OFDM *ofdm_create(const struct OFDM_CONFIG *config) {
       bits[ofdm->bps - 1 - i] = ofdm->tx_uw[b + i];
     if (ofdm->bps == 2) ofdm->tx_uw_syms[s] = qpsk_mod(bits);
     if (ofdm->bps == 4) ofdm->tx_uw_syms[s] = qam16_mod(bits);
+    if (ofdm->bps == 6) ofdm->tx_uw_syms[s] = qam64_mod(bits);
   }
 
   /* sync state machine */
@@ -627,6 +674,14 @@ static void deallocate_rx_bpf(struct OFDM *ofdm) {
   ofdm->rx_bpf = NULL;
 }
 
+#ifdef HAVE_FFTW3F
+/* FFTW's planner is global state: plan creation and destruction must be
+ * serialised across demod threads. Execution needs no lock (each OFDM
+ * has its own plans). fftwf_make_planner_thread_safe() would do it too,
+ * but Debian ships that in libfftw3f_threads, not libfftw3f. */
+static pthread_mutex_t acq_plan_lock = PTHREAD_MUTEX_INITIALIZER;
+#endif
+
 void ofdm_destroy(struct OFDM *ofdm) {
   int i;
 
@@ -640,9 +695,18 @@ void ofdm_destroy(struct OFDM *ofdm) {
   if (ofdm->rx_bpf) {
     deallocate_rx_bpf(ofdm);
   }
+#ifdef HAVE_FFTW3F
+  pthread_mutex_lock(&acq_plan_lock);
+  if (ofdm->acq_fwd) fftwf_destroy_plan(ofdm->acq_fwd);
+  if (ofdm->acq_fwd2) fftwf_destroy_plan(ofdm->acq_fwd2);
+  if (ofdm->acq_inv) fftwf_destroy_plan(ofdm->acq_inv);
+  pthread_mutex_unlock(&acq_plan_lock);
+  if (ofdm->acq_buf) fftwf_free(ofdm->acq_buf);
+#else
   if (ofdm->acq_fwd) KISS_FFT_FREE(ofdm->acq_fwd);
   if (ofdm->acq_inv) KISS_FFT_FREE(ofdm->acq_inv);
   if (ofdm->acq_buf) FREE(ofdm->acq_buf);
+#endif
 
   FREE(ofdm->pilot_samples);
   FREE(ofdm->rxbuf);
@@ -1278,13 +1342,14 @@ void ofdm_mod(struct OFDM *ofdm, COMP *result, const int *tx_bits) {
       (complex float *)result;  // complex has same memory layout
   complex float tx_sym_lin[length];
 
-  assert((ofdm->bps == 2) || (ofdm->bps == 4));
+  assert((ofdm->bps == 2) || (ofdm->bps == 4) || (ofdm->bps == 6));
   for (int b = 0, s = 0; b < ofdm->bitsperpacket; b += ofdm->bps, s++) {
     int bits[ofdm->bps];
     for (int i = 0; i < ofdm->bps; i++)
       bits[ofdm->bps - 1 - i] = tx_bits[b + i] & 0x1;
     if (ofdm->bps == 2) tx_sym_lin[s] = qpsk_mod(bits);
     if (ofdm->bps == 4) tx_sym_lin[s] = qam16_mod(bits);
+    if (ofdm->bps == 6) tx_sym_lin[s] = qam64_mod(bits);
   }
 
   ofdm_txframe(ofdm, tx, tx_sym_lin);
@@ -1387,6 +1452,46 @@ static bool acq_fft_len(struct OFDM *ofdm, int Nrx, float fstep, int *nfft_out) 
 }
 
 static bool acq_fft_prepare(struct OFDM *ofdm, int nfft) {
+#ifdef HAVE_FFTW3F
+  if (ofdm->acq_nfft == nfft && ofdm->acq_fwd && ofdm->acq_fwd2 && ofdm->acq_inv && ofdm->acq_buf)
+    return true;
+
+  pthread_mutex_lock(&acq_plan_lock);
+  if (ofdm->acq_fwd) { fftwf_destroy_plan(ofdm->acq_fwd); ofdm->acq_fwd = NULL; }
+  if (ofdm->acq_fwd2) { fftwf_destroy_plan(ofdm->acq_fwd2); ofdm->acq_fwd2 = NULL; }
+  if (ofdm->acq_inv) { fftwf_destroy_plan(ofdm->acq_inv); ofdm->acq_inv = NULL; }
+  pthread_mutex_unlock(&acq_plan_lock);
+  if (ofdm->acq_buf) { fftwf_free(ofdm->acq_buf); ofdm->acq_buf = NULL; }
+  ofdm->acq_nfft = 0;
+
+  fftwf_complex *buf = fftwf_malloc(sizeof(fftwf_complex) * 6 * nfft);
+  if (!buf)
+    return false;                       /* caller falls back to brute force */
+  fftwf_complex *a = buf, *A = a + nfft, *b = A + nfft, *B = b + nfft, *C = B + nfft, *c = C + nfft;
+  /* ESTIMATE, not MEASURE: planning is ~1 ms instead of ~0.3 s per size,
+   * the choice is deterministic (the same input cannot sync differently
+   * run to run), and execution keeps most of the win. Two forward plans
+   * (one per array pair): a plan must not be executed concurrently. */
+  pthread_mutex_lock(&acq_plan_lock);
+  fftwf_plan fwd = fftwf_plan_dft_1d(nfft, a, A, FFTW_FORWARD, FFTW_ESTIMATE);
+  fftwf_plan fwd_kn = fftwf_plan_dft_1d(nfft, b, B, FFTW_FORWARD, FFTW_ESTIMATE);
+  fftwf_plan inv = fftwf_plan_dft_1d(nfft, C, c, FFTW_BACKWARD, FFTW_ESTIMATE);
+  if (!fwd || !fwd_kn || !inv) {
+    if (fwd) fftwf_destroy_plan(fwd);
+    if (fwd_kn) fftwf_destroy_plan(fwd_kn);
+    if (inv) fftwf_destroy_plan(inv);
+    pthread_mutex_unlock(&acq_plan_lock);
+    fftwf_free(buf);
+    return false;                       /* caller falls back to brute force */
+  }
+  pthread_mutex_unlock(&acq_plan_lock);
+  ofdm->acq_fwd = fwd;
+  ofdm->acq_fwd2 = fwd_kn;
+  ofdm->acq_inv = inv;
+  ofdm->acq_buf = buf;
+  ofdm->acq_nfft = nfft;
+  return true;
+#else
   if (ofdm->acq_nfft == nfft && ofdm->acq_fwd && ofdm->acq_inv && ofdm->acq_buf)
     return true;
 
@@ -1409,6 +1514,7 @@ static bool acq_fft_prepare(struct OFDM *ofdm, int nfft) {
   ofdm->acq_buf = buf;
   ofdm->acq_nfft = nfft;
   return true;
+#endif
 }
 
 static bool est_timing_and_freq_fft(struct OFDM *ofdm, int *t_est,
@@ -1430,6 +1536,8 @@ static bool est_timing_and_freq_fft(struct OFDM *ofdm, int *t_est,
   if (!acq_fft_len(ofdm, Nrx, fstep, &nfft)) return false;
   if (!acq_fft_prepare(ofdm, nfft)) return false;
 
+  /* kiss_fft_cpx and fftwf_complex are both two floats; the buffers are
+   * filled through kiss_fft_cpx * in either build. */
   kiss_fft_cpx *a = (kiss_fft_cpx *)ofdm->acq_buf;
   kiss_fft_cpx *A = a + nfft;
   kiss_fft_cpx *b = A + nfft;
@@ -1447,8 +1555,13 @@ static bool est_timing_and_freq_fft(struct OFDM *ofdm, int *t_est,
     b[i].r = crealf(known_samples[i]);
     b[i].i = cimagf(known_samples[i]);
   }
+#ifdef HAVE_FFTW3F
+  fftwf_execute((fftwf_plan)ofdm->acq_fwd);
+  fftwf_execute((fftwf_plan)ofdm->acq_fwd2);
+#else
   kiss_fft((kiss_fft_cfg)ofdm->acq_fwd, a, A);
   kiss_fft((kiss_fft_cfg)ofdm->acq_fwd, b, B);
+#endif
 
   float max_corr_sq = 0.0f;
   *t_est = 0;
@@ -1464,7 +1577,11 @@ static bool est_timing_and_freq_fft(struct OFDM *ofdm, int *t_est,
       C[k].r = A[k].r * br + A[k].i * bi;
       C[k].i = A[k].i * br - A[k].r * bi;
     }
+#ifdef HAVE_FFTW3F
+    fftwf_execute((fftwf_plan)ofdm->acq_inv);
+#else
     kiss_fft((kiss_fft_cfg)ofdm->acq_inv, C, c);
+#endif
 
     /* Compare on magnitude SQUARED: monotonic in |corr|, so the argmax is the
      * same one the brute-force loop finds, without a sqrt per candidate. */
@@ -2239,6 +2356,7 @@ static void ofdm_demod_core(struct OFDM *ofdm, int *rx_bits) {
 
       if (ofdm->bps == 2) qpsk_demod(rx_corr, abit);
       if (ofdm->bps == 4) qam16_demod(rx_corr, abit, amp);
+      if (ofdm->bps == 6) qam64_demod(rx_corr, abit, amp);
       for (int i = 0; i < ofdm->bps; i++)
         rx_bits[bit_index++] = abit[ofdm->bps - 1 - i];
     }
@@ -2653,11 +2771,12 @@ void ofdm_set_sync(struct OFDM *ofdm, int sync_cmd) {
 /*
  * Es/No in dB, decision-directed: noise is the distance from each symbol to
  * the nearest constellation point, scaled by the symbol's own amplitude
- * estimate (as qam16_demod() decides it); signal is the received power.
- * For 16-QAM, where ofdm_esno_est_calc() counts the constellation's own
- * amplitude levels as noise.  Not for QPSK: its amplitude estimates are not
- * on the constellation's scale (qpsk_demod() never uses them), and on the ch
- * reference this read lower than ofdm_esno_est_calc() (DATAC3: 8.5 dB at 22).
+ * estimate (as qam16_demod() and qam64_demod() decide it); signal is the
+ * received power.  For 16-QAM and 64-QAM, where ofdm_esno_est_calc() counts
+ * the constellation's own amplitude levels as noise.  Not for QPSK: its
+ * amplitude estimates are not on the constellation's scale (qpsk_demod()
+ * never uses them), and on the ch reference this read lower than
+ * ofdm_esno_est_calc() (DATAC3: 8.5 dB at 22).
  */
 float ofdm_esno_est_dd(int bps, complex float *rx_sym, float *rx_amp, int nsym) {
   const complex float *pts = bps == 4 ? qam16 : qpsk;
@@ -2667,9 +2786,13 @@ float ofdm_esno_est_dd(int bps, complex float *rx_sym, float *rx_amp, int nsym) 
     float amp = rx_amp[i] + 1E-12f;
     complex float z = rx_sym[i] / amp;
     float best = 1E12f;
-    for (int k = 0; k < npts; k++) {
-      float d = cnormf(z - pts[k]);
-      if (d < best) best = d;
+    if (bps == 6) {
+      best = cnormf(z - qam64_nearest(z));
+    } else {
+      for (int k = 0; k < npts; k++) {
+        float d = cnormf(z - pts[k]);
+        if (d < best) best = d;
+      }
     }
     sig_var += cnormf(rx_sym[i]);
     noise_var += best * amp * amp;
@@ -2833,6 +2956,7 @@ void ofdm_disassemble_psk_modem_packet(struct OFDM *ofdm,
   for (t = 0; s < Nsymsperpacket; s++, t += ofdm->bps) {
     if (ofdm->bps == 2) qpsk_demod(rx_syms[s], bits);
     if (ofdm->bps == 4) qam16_demod(rx_syms[s], bits, rx_amps[s]);
+    if (ofdm->bps == 6) qam64_demod(rx_syms[s], bits, rx_amps[s]);
 
     for (int i = 0; i < ofdm->bps; i++)
       txt_bits[t + i] = bits[ofdm->bps - 1 - i];
@@ -2879,6 +3003,7 @@ void ofdm_disassemble_psk_modem_packet_with_text_amps(
   for (t = 0; s < Nsymsperpacket; s++, t += ofdm->bps) {
     if (ofdm->bps == 2) qpsk_demod(rx_syms[s], bits);
     if (ofdm->bps == 4) qam16_demod(rx_syms[s], bits, rx_amps[s]);
+    if (ofdm->bps == 6) qam64_demod(rx_syms[s], bits, rx_amps[s]);
 
     for (int i = 0; i < ofdm->bps; i++)
       txt_bits[t + i] = bits[ofdm->bps - 1 - i];
@@ -2901,6 +3026,7 @@ void ofdm_extract_uw(struct OFDM *ofdm, complex float rx_syms[],
       int bits[ofdm->bps];
       if (ofdm->bps == 2) qpsk_demod(rx_syms[s], bits);
       if (ofdm->bps == 4) qam16_demod(rx_syms[s], bits, rx_amps[s]);
+      if (ofdm->bps == 6) qam64_demod(rx_syms[s], bits, rx_amps[s]);
       for (int i = 0; i < ofdm->bps; i++)
         rx_uw[ofdm->bps * u + i] = bits[ofdm->bps - 1 - i];
       u++;

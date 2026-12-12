@@ -1975,7 +1975,7 @@ bool arq_handle_incoming_connect_frame(uint8_t *data, size_t frame_size, float r
          * checks it against the station it called. */
         ev.car_level      = acc.start_level;
         ev.car_ctl_deaf   = acc.ctl_deaf;
-        ev.car_call_snr   = isnan(acc.call_snr_db) ? 0.0f : acc.call_snr_db;
+        ev.car_call_snr   = acc.call_snr_db;   /* NAN: none (0 dB is a report) */
         ev.car_nonce      = acc.nonce;
         ev.car_called_crc = acc.called_crc;
     }
@@ -2574,6 +2574,16 @@ bool arq_get_runtime_snapshot(arq_runtime_snapshot_t *snapshot)
     snapshot->car_tx_mode   = car_up ? car_ui_tx_mode(g_sess.car) : -1;
     snapshot->car_rx_mode   = car_up ? car_ui_rx_mode(g_sess.car) : -1;
     snapshot->car_peer_mode = car_up ? car_ui_peer_mode(g_sess.car) : -1;
+    snapshot->car_peer_snr_db = 0.0f;
+    snapshot->car_peer_snr_age_ms = 0;
+    uint64_t peer_snr_at = 0;
+    snapshot->car_peer_snr_valid = car_up && car_ui_peer_snr(g_sess.car, &snapshot->car_peer_snr_db, &peer_snr_at);
+    if (snapshot->car_peer_snr_valid) {
+        /* The connect's report: as old as the session (the ACCEPT). */
+        uint64_t at = peer_snr_at ? peer_snr_at : g_sess.state_enter_ms;
+        uint64_t now = time_now_ms();
+        snapshot->car_peer_snr_age_ms = now > at ? now - at : 0;
+    }
     pthread_mutex_unlock(&g_sess_lock);
     return true;
 }

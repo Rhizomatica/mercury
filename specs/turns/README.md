@@ -305,6 +305,119 @@ idle timer.  `NoOverlap`: the DISCONNECT never meets the caller's keydown.
   the sim found it at -2/-1 dB, 2 of 60 ABORT moments each, before the fix
   (`test_car_caller_abort_keeps_off_a_psk_round`, #628 review).
 
+## One whole keydown of silence (`AbortKey.tla`, #662)
+
+The residual risk above is what keyed #662: at 0 dB the callee's decoder
+locked the caller's round before the ABORT, the lock went stale
+(`ARQ_CHANNEL_SYNC_HOLD_MS`, 250 ms), and the caller keyed again on its
+own idle timer -- 24.5 s after the callee's last keydown ended, and its
+next round again 6.9 s after that one ended -- and the callee keyed its
+DISCONNECT 3.55 s into the second round.  Every clear-time term read
+clear, because the only witness of the first round was a lock that had
+expired.
+
+The rule now: the out-of-turn key waits out one whole keydown of the
+caller's (`car_peer_keydown_max_ms`, the longest the session's bandwidth
+allows) past the callee's own keydown's end (`channel_provably_clear`).
+Had the caller keyed within that silence, a decoder would have locked it.
+The first draft of this PR also recorded the modem's 1->0 sync edge
+(`last_rx_unsync_ms`) and released on it -- one guard past the unsync of
+the round the callee heard, where the caller listens for our reply, and
+the DISCONNECT keys there when it fits the window.  **That release never
+fired and is gone**: the window is 1.9 s and the shortest frame 2.70 s
+(the session's control frame 3.74 s), so across the review's sweep and
+both scenarios the branch was evaluated 607 times and fired 0.  The blind
+bound does all the work, and with the release gone nothing reads the
+unsync -- so `last_rx_unsync_ms`, `rx_in_sync` and the edge recording came
+out, and the PR adds no member to `arq_session_t` (#670 review, the
+project's rule; #662 review, Rafael's).
+
+Two bounds the first review of this PR starved, fixed here:
+
+- the hold's give-up is a count of defers (`defer_count`, the `uint8_t`
+  the other deferrals already use) that measures **two keydowns of the
+  peer's** from our own keydown's end --
+  `(2 * car_peer_keydown_max_ms + ARQ_CHANNEL_GUARD_MS + ARQ_ABORT_MARGIN_MS)
+  / ARQ_CHANNEL_DEFER_MS + 1`, 132 steps at 2500 Hz, far inside the
+  `uint8_t`.  One keydown keyed only 35 of 40: the bound can clear while a
+  *sensed* keydown of the caller's straddles it, and the hold waits that
+  one out too (`test_car_callee_abort_keys_after_its_own_keydown`,
+  `test_car_callee_abort_keys_off_a_sensed_poller`);
+- the unsync no longer waits a whole rung cap -- which ran longer than
+  the caller's polling cycle, so each sensed keydown pushed the bound out
+  again and 22 of 40 were never keyed against a caller that is heard but
+  not decoded.  The blind bound is what that fix left, and it is what
+  keys the DISCONNECT now (`test_car_callee_abort_keys_off_a_sensed_poller`).
+
+The model gains the idle-timer keydown (`m2`): unsensed, as at the floor,
+beginning one exchange of the caller's past its last activity -- the end
+of its keydown, or the reply window it owed if it keyed nothing, plus
+`Exch` (the round it may invite, S's decode of it, a control frame of S's
+and the guards: `slot_period` without S's frame decode).  That spacing is
+the turn rules' own, taken as given here; `CarouselTurns` is what derives
+it.  The safety claim rests on it: the bound and the exchange both count
+from the same activity, and the exchange is the longer -- by at least the
+DISCONNECT's airtime: `NoOverlap` needs `Ld <= Acq + C + Tg` between the
+bound and `m2`'s start (#662 review: `Ld = 4` and `Ld = 5` violate; the
+code keeps more slack than that -- `r_cap` is the maximum over all rungs,
+and the copies drop to 1 once the DISCONNECT is held past the key-by --
+so no overlap is claimed in the sim).
+
+**What the proof covers** (#700 review).  `NoOverlap` is proved for a caller
+that keys one idle-timer keydown, and for an ABORT that comes before the bound
+has expired: the callee keys at the bound, between the caller's answer and
+that idle keydown.  The code keys at the later of the bound and the key-by
+time (`abort_must_key`), and an ABORT can come at any moment of the session.
+Once the bound has expired the callee keys wherever the caller's idle cycle
+happens to be, and a caller that keeps re-polling on its own timer, unsensed,
+is outside the model: none of its keydowns is spaced from anything the callee
+can count.  No clear-time rule of the callee's proves the channel clear
+against that; a poll the callee can sense is held (`peer_is_transmitting`),
+one it cannot is not.  The sweep pins count the two apart (`abort_fate`'s
+`both_sensed`, which must be 0, and `both_unsensed`).  The cases with any
+`both_unsensed` are a measured tripwire, not a guarantee
+(`ABORT_UNSENSED_CASES_MAX`, 0 today): #662's own rule puts one there at
+0 dB (case 31), and a change of round sizes can
+too (case 42 at 0 dB with the probe-scoring change).  The fix for that
+class is caller re-polls the callee can sense, not a bound.
+`ABORT_SWEEP=<moments>[,<spacing ms>] ./test_carousel_sim` prints the
+callee sweep at 0/3/6/10 dB, a line per case, with no asserts.
+
+- `AbortKey.cfg`: as above, with the caller's idle-timer keydown `m2`
+  (unsensed, one exchange -- `Exch` -- past the caller's last activity;
+  S keys at its first clear opportunity, as the FSM's defer loop does).
+  No error, 109 536 distinct states (TLC 1.8.0, 24 workers).
+- `Mut_stalesync.cfg`: the rule before #662, at any tick its wrong clear
+  time had passed.  Violates `NoOverlap` (166 776 distinct states): the
+  caller's idle-timer keydown begins inside the DISCONNECT.  The sim
+  showed it for real: case 31 of 60 ABORT moments at 0 dB keyed 3.55 s
+  over the caller, before the fix
+  (`test_car_callee_abort_keeps_off_an_unsensed_round`).
+- `Mut_lateabort.cfg` (H = 24): the ABORT past the bound.  S keys at any
+  tick past it where it senses nothing; an OFDM `m2` is sensed from its
+  first tick, and M does not key while the DISCONNECT is up, so only the
+  unsensed caller is left.  Violates `NoOverlap` (17 steps, TLC 2.19):
+  M answers on OFDM at 1, its idle keydown on PSK starts at 13, and S keys
+  at 13, past the bound (7) -- case 42's shape.  It records the residual
+  the way `Mut_pskcpoll` once recorded #695's.
+- `Mut_pskblind.cfg` and `Mut_pskcblind.cfg` still violate (32 903 and
+  43 897 distinct states): the reply-window hazards of #628 and #629 are
+  unaffected.
+- `Mut_pskcpoll.cfg` does not violate, and now cannot: in this model the
+  hold's bound was already longer than the short-frame term, and the
+  blind bound is longer still.  The term stays
+  in the code as defense in depth, and the sim pin
+  (`test_car_callee_abort_keeps_off_a_short_control_frame`) carries the
+  regression.
+- The cost is the hop race: at 0 dB the sweep's worst tell-time moved
+  from a lost DISCONNECT (keyed over the caller, told at 29.6 s only via
+  the caller's own watchdog) to 33.3 s, every caller told, none keyed
+  over; at +1 dB 32.95 s, from 27.6 s.  The 12-moment bound at 6 dB
+  (`test_car_callee_abort_disconnect_before_the_hop`, 15 s, BPQ32's scan)
+  still holds, and the review's 16 cells are clean end to end
+  (`test_car_callee_abort_sweep_clean_at_every_snr`, -2 to +15 dB, worst
+  tell-time 35.5 s at +12 dB).
+
 ## A callee that left the session (`LINGER`, #679)
 
 A callee whose DISCONNECT went unanswered lingers (`arq_fsm.c`,

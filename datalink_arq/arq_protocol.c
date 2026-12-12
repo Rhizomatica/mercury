@@ -78,6 +78,12 @@ const arq_mode_timing_t arq_mode_table[] = {
     {  FREEDV_MODE_DATAN1,    4.60f,     12.0f,          243  },
     {  FREEDV_MODE_QAM16N1,   2.70f,     12.0f,          179  },
     {  FREEDV_MODE_QAM16N2,   2.70f,     12.0f,          242  },
+    /* Rung 7 on BW2300 and BW2750: 64-QAM on QAM16C2's and QAM16C2W's
+     * geometries, the burst (1.92 and 1.60 s: a 1.60 / 1.28 s frame and
+     * 0.16 s of preamble and postamble each) and the same ~0.45 s margin.
+     * test_mode_table holds every OFDM row to the modem's own counts. */
+    {  FREEDV_MODE_QAM64C2,   2.37f,     12.0f,          1192 },
+    {  FREEDV_MODE_QAM64C2W,  2.05f,     12.0f,          1150 },
     /* The MFSK fringe rung: non-coherent 32-MFSK, a ~13.5 s burst of 98
      * payload bytes, below DATAC15 (50 % FER at -11.2 dB AWGN against
      * DATAC15's -10.3, docs/MFSK-PORT.md).  Its row also sets the
@@ -710,7 +716,8 @@ int arq_protocol_parse_accept(const uint8_t *buf, size_t buf_len, arq_accept_t *
     /* The rung (3 bits), the deaf bit and the encryption answer
      * (arq_protocol_connect_crypto), the rest of byte 8 and bytes 10-13
      * zero: a frame that passed its CRC with any of them set is not an
-     * ACCEPT.  Rung 7 is off the ladder. */
+     * ACCEPT.  The start rung is at most 6
+     * (rung 7, 64-QAM, is reached only by probing), so 7 here is no ACCEPT. */
     uint8_t lv = buf[ARQ_ACCEPT_LEVEL_IDX];
     if (lv & ~(ARQ_ACCEPT_LEVEL_MASK | ARQ_ACCEPT_CTL_DEAF_BIT | ARQ_ACCEPT_CRYPTO_BIT) ||
         (lv & ARQ_ACCEPT_LEVEL_MASK) == 7)

@@ -21,6 +21,7 @@ int ui_status_to_json(const ui_status_t *st, char *buf, size_t buflen)
     char foff[32];
     char foff_age[32];
     char hl2[128];
+    char peer_age[32];
     if (st->radio_frequency_valid)
     {
         snprintf(frequency, sizeof(frequency), "%llu",
@@ -45,6 +46,10 @@ int ui_status_to_json(const ui_status_t *st, char *buf, size_t buflen)
         snprintf(foff_age, sizeof(foff_age), "null");
     }
 
+    if (st->peer_snr_valid)
+        snprintf(peer_age, sizeof(peer_age), "%llu", (unsigned long long)st->peer_snr_age_ms);
+    else
+        snprintf(peer_age, sizeof(peer_age), "null");
     if (st->hl2_valid)
         snprintf(hl2, sizeof(hl2),
                  "{\"frequency_hz\":%llu,\"rx_gain_db\":%d,\"tx_drive\":%d,\"pa\":%s}",
@@ -84,7 +89,8 @@ int ui_status_to_json(const ui_status_t *st, char *buf, size_t buflen)
         "\"listen_mode_name\":\"%s\","
         "\"busy\":\"%s\","
         "\"broadcast\":{\"state\":\"%s\",\"cycle\":%d,\"cycles_total\":%d,\"frames_sent\":%llu},"
-        "\"hl2\":%s}",
+        "\"hl2\":%s,"
+        "\"peer_snr_age_ms\":%s}",
         st->bitrate_bps,
         st->snr_db,
         st->user_callsign,
@@ -115,7 +121,8 @@ int ui_status_to_json(const ui_status_t *st, char *buf, size_t buflen)
         st->bcast_cycle,
         st->bcast_cycles_total,
         (unsigned long long)st->bcast_frames_sent,
-        hl2);
+        hl2,
+        peer_age);
 
     if (n < 0 || (size_t)n >= buflen)
         return -1;

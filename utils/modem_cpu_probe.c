@@ -59,8 +59,17 @@ int main(int argc, char **argv) {
     return 1;
   }
 
+  char ldpc_kernel[32] = "none";
+  {
+    struct freedv *probe = freedv_open(FREEDV_MODE_DATAC16);
+    if (probe != NULL) {
+      const char *k = freedv_get_ldpc_kernel(probe);
+      if (k != NULL) snprintf(ldpc_kernel, sizeof(ldpc_kernel), "%s", k);
+      freedv_close(probe);
+    }
+  }
   printf("modem_cpu_probe: %d frames per mode, decode at %+.1f dB SNR3k awgn, "
-         "sync held across frames\n", frames, snr);
+         "sync held across frames, LDPC decoder %s\n", frames, snr, ldpc_kernel);
   printf("CPU s per audio s (CPU%% of one core); tx = raw-data encode per burst "
          "second, rx = rawdatarx in sync per audio second (gap included)\n\n");
   printf("%-8s %8s %9s %8s %8s %8s %10s\n",

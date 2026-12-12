@@ -52,9 +52,9 @@ PROJECT_INC = -I../common -I../modem -I../modem/mfsk -I../datalink_arq -I../data
 CFLAGS = $(filter-out -MMD -MP,$(COMMON_CFLAGS)) $(UNITY_CFLAGS) $(UNITY_INC) $(PROJECT_INC)
 UNAME_S := $(shell uname -s)
 ifeq ($(UNAME_S),Darwin)
-LDFLAGS = -lpthread -lm $(SAN_LDFLAGS) $(CRYPTO_LDFLAGS)
+LDFLAGS = -lpthread -lm $(SAN_LDFLAGS) $(CRYPTO_LDFLAGS) $(FFTW3F_LDFLAGS)
 else
-LDFLAGS = -lpthread -lrt -lm $(SAN_LDFLAGS) $(ATOMIC_LDFLAGS) $(CRYPTO_LDFLAGS)
+LDFLAGS = -lpthread -lrt -lm $(SAN_LDFLAGS) $(ATOMIC_LDFLAGS) $(CRYPTO_LDFLAGS) $(FFTW3F_LDFLAGS)
 endif
 
 # ARQ session encryption.  Its tests need the libsodium backend (config.mk);
@@ -65,13 +65,13 @@ ARQ_CRYPTO_SRC = ../datalink_arq/arq_crypto.c ../common/noise_kk.c
 ARQ_STUBS = datalink_arq/arq_test_stubs.c
 
 # Test executables
-TEST_BINS = test_ring_buffer test_arq_protocol test_arq_timing test_arq_fsm test_arq_reactor_lock \
+TEST_BINS = test_ring_buffer test_arq_protocol test_mode_table test_arq_timing test_arq_fsm test_arq_reactor_lock \
             test_tcp_interfaces test_resampler test_pcm24 test_cap_recover test_play_recover test_arq_sim \
             test_arq_conn test_cfg_utils test_arq_tnc test_channel_busy \
             test_freedv_harq test_sock_wire test_rtp_wire test_rx_extra test_hl2_wire test_hl2_dsp test_virtual_clock test_watterson \
             test_mercury_prng test_bcast_file test_car_short_msg test_car_deaf_ack \
-            test_ofdm_acq test_rx_notch test_rx_blanker test_rx_filters_ladder test_ldpc_early_stop test_tx_bpf test_crc_seed test_ui_status test_ui_devices test_ui_ptt_persist test_tx_pacing test_radio_port test_net_probe \
-            test_radio_io_frequency test_mfsk test_rs_erasure test_carousel test_carousel_sim test_car_explore test_car_poll_size test_car_pattern_late test_car_probe_up \
+            test_ofdm_acq test_rx_notch test_rx_blanker test_rx_filters_ladder test_ldpc_early_stop test_ldpc_flat test_ldpc_one_decoder test_qam64 test_tx_bpf test_crc_seed test_ui_status test_ui_devices test_ui_ptt_persist test_tx_pacing test_radio_port test_net_probe \
+            test_radio_io_frequency test_mfsk test_rs_erasure test_carousel test_carousel_sim test_car_explore test_car_poll_size test_car_pattern_late test_car_probe_up test_car_rung7 \
             test_mfsk_harq test_mfsk_modem test_psk_modem test_ctl_modem test_rx_inflight test_pattern_ack_detection \
             test_message_store test_ui_history test_ws_protocol \
             test_monitor_frame test_rx_diversity test_gw_beacon test_station_id test_hermes_log test_host test_api_host test_bcast_carousel test_bcast_rx_host
@@ -173,6 +173,12 @@ test_pcm24: audioio/test_pcm24.c $(UNITY_SRC)
 test_arq_protocol: datalink_arq/test_arq_protocol.c $(UNITY_SRC) $(ARQ_STUBS) \
                    ../common/virtual_clock.c ../datalink_arq/arq_protocol.c ../datalink_arq/arith.c
 	$(CC) $(CFLAGS) -I../modem/freedv -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS)
+
+# arq_mode_table against the modem's own sample counts and the broadcast path
+test_mode_table: datalink_arq/test_mode_table.c $(UNITY_SRC) ../common/virtual_clock.c \
+                 ../datalink_arq/arq_protocol.c ../datalink_arq/arith.c ../modem/framer.c \
+                 ../modem/freedv/libfreedvdata.a
+	$(CC) $(CFLAGS) -I../modem/freedv -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS) -lm
 
 # Monitor-mode frame reporter: a real CALL/CQ/broadcast frame in, the MONITOR
 # line out.  Shares the protocol/framer stubs with the ARQ tests above.
@@ -295,6 +301,9 @@ test_car_poll_size: sim/test_car_poll_size.c ../datalink_arq/carousel.c $(filter
 test_car_probe_up: sim/test_car_probe_up.c ../datalink_arq/carousel.c $(filter-out sim/carousel_sim.c ../datalink_arq/carousel.c,$(CAROUSEL_SIM_SRC)) $(UNITY_SRC)
 	$(CC) $(CFLAGS) -Isim -I../datalink_arq -I../modem/freedv -o $@ $(filter-out ../datalink_arq/carousel.c,$(filter %.c %.a %.o,$^)) $(LDFLAGS)
 
+test_car_rung7: sim/test_car_rung7.c ../datalink_arq/carousel.c $(filter-out sim/carousel_sim.c ../datalink_arq/carousel.c,$(CAROUSEL_SIM_SRC)) $(UNITY_SRC)
+	$(CC) $(CFLAGS) -Isim -I../datalink_arq -I../modem/freedv -o $@ $(filter-out ../datalink_arq/carousel.c,$(filter %.c %.a %.o,$^)) $(LDFLAGS)
+
 # Two-FSM ARQ simulation harness
 SIM_SRC = sim/sim_clock.c sim/sim_channel.c sim/sim_endpoint.c \
           sim/sim_translate.c sim/sim_core.c sim/sim_props.c
@@ -373,11 +382,6 @@ test_arq_tnc: datalink_arq/test_arq_tnc.c $(UNITY_SRC) ../datalink_arq/arq_tnc.c
 test_channel_busy: modem/test_channel_busy.c $(UNITY_SRC) ../modem/channel_busy.c
 	$(CC) $(CFLAGS) -I../modem -I../modem/mfsk -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS) -lm
 
-# HARQ combined-decode acceptance gate (drives the real DATAC15 LDPC decoder)
-test_freedv_harq: modem/test_freedv_harq.c $(UNITY_SRC) \
-                  ../modem/freedv/mpdecode_core.c ../modem/freedv/phi0.c \
-                  ../modem/freedv/H_256_768_22.c
-	$(CC) $(CFLAGS) -I../modem/freedv -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS) -lm
 # -x sock wire codec: byte-exact pin of the lockstep frame layout
 test_sock_wire: audioio/test_sock_wire.c $(UNITY_SRC)
 	$(CC) $(CFLAGS) -I../audioio -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS)
@@ -460,6 +464,15 @@ FREEDV_LIB = ../modem/freedv/libfreedvdata.a
 $(FREEDV_LIB):
 	$(MAKE) -C ../modem/freedv
 
+# HARQ combined-decode acceptance gate (drives the real DATAC15 LDPC decoder)
+# Linked as the other freedv tests are: the test, Unity and the library, which
+# holds mpdecode_core, phi0 and the code tables.  (The rule used to compile
+# mpdecode_core.c, phi0.c and a code table next to the library, which links
+# only while no library member needing a symbol that only the archive's own
+# copy defines is pulled in: it now has ldpc_flat.o behind mpdecode_core.o.)
+test_freedv_harq: modem/test_freedv_harq.c $(UNITY_SRC) $(FREEDV_LIB)
+	$(CC) $(CFLAGS) -I../modem/freedv -o $@ modem/test_freedv_harq.c $(UNITY_SRC) $(FREEDV_LIB) $(LDFLAGS) -lm
+
 test_ofdm_acq: modem/test_ofdm_acq.c $(UNITY_SRC) $(FREEDV_LIB)
 	$(CC) $(CFLAGS) -I../modem/freedv -o $@ modem/test_ofdm_acq.c $(UNITY_SRC) $(FREEDV_LIB) $(LDFLAGS) -lm
 
@@ -473,6 +486,17 @@ test_rx_blanker: modem/test_rx_blanker.c ../modem/rx_blanker.c ../modem/rx_blank
 
 test_ldpc_early_stop: modem/test_ldpc_early_stop.c ../modem/modem_freedv.c $(UNITY_SRC) $(FREEDV_LIB)
 	$(CC) $(CFLAGS) -I../modem/freedv -o $@ modem/test_ldpc_early_stop.c ../modem/modem_freedv.c $(UNITY_SRC) $(FREEDV_LIB) $(LDFLAGS) -lm
+
+test_qam64: modem/test_qam64.c $(UNITY_SRC) $(FREEDV_LIB)
+	$(CC) $(CFLAGS) -I../modem/freedv -o $@ modem/test_qam64.c $(UNITY_SRC) $(FREEDV_LIB) $(LDFLAGS) -lm
+
+# The flat LDPC decoder: every kernel this CPU runs against the stock decoder,
+# bit for bit, on every code; and the decoder behind its switch on real bursts.
+test_ldpc_flat: modem/test_ldpc_flat.c modem/fp_exact.h modem/ldpc_stock_ref.c modem/ldpc_stock_ref.h $(UNITY_SRC) $(FREEDV_LIB)
+	$(CC) $(CFLAGS) -I../modem/freedv -o $@ modem/test_ldpc_flat.c modem/ldpc_stock_ref.c $(UNITY_SRC) $(FREEDV_LIB) $(LDFLAGS) -lm
+
+test_ldpc_one_decoder: modem/test_ldpc_one_decoder.c ../modem/modem_freedv.c $(UNITY_SRC) $(FREEDV_LIB)
+	$(CC) $(CFLAGS) -I../modem -I../modem/freedv -o $@ modem/test_ldpc_one_decoder.c ../modem/modem_freedv.c $(UNITY_SRC) $(FREEDV_LIB) $(LDFLAGS) -lm
 
 test_tx_bpf: modem/test_tx_bpf.c $(UNITY_SRC) $(FREEDV_LIB)
 	$(CC) $(CFLAGS) -I../modem/freedv -o $@ modem/test_tx_bpf.c $(UNITY_SRC) $(FREEDV_LIB) $(LDFLAGS) -lm

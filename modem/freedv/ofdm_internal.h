@@ -266,8 +266,9 @@ struct OFDM {
    * dominated idle RX CPU (measured 90 % of it).  Done by FFT instead; these
    * are allocated lazily on first use and sized to acq_nfft.  NULL/0 means the
    * brute-force path is in use, which is always a valid fallback. */
-  void *acq_fwd;              /* kiss_fft_cfg, forward                    */
-  void *acq_inv;              /* kiss_fft_cfg, inverse                    */
+  void *acq_fwd;              /* forward plan (rx): kiss_fft_cfg / fftwf_plan */
+  void *acq_fwd2;             /* fftwf forward plan (known samples), FFTW only  */
+  void *acq_inv;              /* inverse plan, same alternatives                */
   int   acq_nfft;             /* transform length, 0 = not initialised    */
   void *acq_buf;              /* one block: a, A, b, B, C, c (6 * nfft)   */
   bool  acq_fft_en;           /* false forces the brute-force search      */
@@ -277,8 +278,10 @@ struct OFDM {
 
 complex float qpsk_mod(int *);
 complex float qam16_mod(int *);
+complex float qam64_mod(int *);
 void qpsk_demod(complex float, int *);
 void qam16_demod(complex float, int *, float);
+void qam64_demod(complex float, int *, float);
 void ofdm_txframe(struct OFDM *, complex float *, complex float[]);
 void ofdm_assemble_psk_modem_packet(struct OFDM *, uint8_t[], uint8_t[],
                                     uint8_t[]);

@@ -51,6 +51,58 @@ void test_no_hint_keeps_the_poll(void)
     TEST_ASSERT_EQUAL_INT(7, n);
 }
 
+/* How the peer hears me rides in each of its polls, in whole dB, and the UI
+ * reads it back (car_ui_peer_snr: the status JSON's peer_snr). */
+void test_poll_carries_the_peers_snr_to_the_ui(void)
+{
+    float db = 99.0f;
+    uint64_t at = 99;
+    TEST_ASSERT_FALSE(car_ui_peer_snr(&car, &db, &at));    /* nothing said yet */
+
+    msg_t m, k;
+    uint8_t b[CAR_POLL_BYTES];
+    memset(&m, 0, sizeof(m));
+    m.type = M_POLL; m.level = 3; m.n = 1; m.snr_db = 7.4f;
+    encode_ctl(&m, b);
+    TEST_ASSERT_TRUE(decode_ctl(&car, b, sizeof(b), &k));
+    take_peer_snr(&car, 1000, &k);
+    TEST_ASSERT_TRUE(car_ui_peer_snr(&car, &db, &at));
+    TEST_ASSERT_EQUAL_FLOAT(7.0f, db);
+    TEST_ASSERT_EQUAL_UINT64(1000, at);               /* when it said it */
+
+    m.snr_db = -30.0f;                                /* below the code's range */
+    encode_ctl(&m, b);
+    TEST_ASSERT_TRUE(decode_ctl(&car, b, sizeof(b), &k));
+    take_peer_snr(&car, 2000, &k);
+    TEST_ASSERT_TRUE(car_ui_peer_snr(&car, &db, &at));
+    TEST_ASSERT_EQUAL_FLOAT(-24.0f, db);              /* the code's floor: -24 or worse */
+
+    car.peer_snr_ms = 1;                              /* the connect's (car_seed_snr) */
+    TEST_ASSERT_TRUE(car_ui_peer_snr(&car, &db, &at));
+    TEST_ASSERT_EQUAL_UINT64(0, at);
+}
+
+/* The caller's seed from the ACCEPT: a 0 dB report is a report, with or
+ * without a reading of its own (#761 review); NAN is none. */
+void test_connect_report_of_0_db_is_kept(void)
+{
+    float db = 99.0f;
+    uint64_t at = 99;
+    car_seed_snr(&car, NAN, NAN);                     /* no report */
+    TEST_ASSERT_FALSE(car_ui_peer_snr(&car, &db, &at));
+
+    car_seed_snr(&car, NAN, 0.0f);                    /* 0 dB, no reading of mine */
+    TEST_ASSERT_TRUE(car_ui_peer_snr(&car, &db, &at));
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, db);
+    TEST_ASSERT_EQUAL_UINT64(0, at);                  /* the connect's */
+    TEST_ASSERT_TRUE(isnan(peer_hears_me_db(&car)));  /* raw until the peer reports again */
+
+    car_seed_snr(&car, 5.0f, -3.0f);                  /* with a reading of mine */
+    TEST_ASSERT_TRUE(car_ui_peer_snr(&car, &db, &at));
+    TEST_ASSERT_EQUAL_FLOAT(-3.0f, db);
+    TEST_ASSERT_EQUAL_FLOAT(5.0f, car.peer_snr_mine);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -58,5 +110,7 @@ int main(void)
     RUN_TEST(test_medium_answer_shrinks_the_poll);
     RUN_TEST(test_hint_does_not_grow_the_poll);
     RUN_TEST(test_no_hint_keeps_the_poll);
+    RUN_TEST(test_poll_carries_the_peers_snr_to_the_ui);
+    RUN_TEST(test_connect_report_of_0_db_is_kept);
     return UNITY_END();
 }

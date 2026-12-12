@@ -65,7 +65,7 @@ And two ceilings protocol work cannot move:
 | C | clipped QAM16C2 (2.0/1.0) | modem config, TX-only | fading crossover vs DATAC17 ~3 dB earlier | done: #575, merged 2026-11-17 (on air, 58 of 64 frames against none) |
 | D | trim the connect handshake | protocol | ~4 s a session | small, touches the connect FSM |
 | E | a short control burst | upstream codec2 | much of the 23–69 % control share on message traffic | large: a new waveform |
-| F | rungs above 16-QAM | upstream codec2 | closes the VARA gap above ~21 dB (AWGN) | large: a new waveform; #599's QAM16C2W raised the 16-QAM ceiling on BW2750, not the order |
+| F | rungs above 16-QAM | modem config + ladder | closes the VARA gap above ~21 dB (AWGN) | done: 64-QAM rung 7 on BW2300/BW2750 (QAM64C2/W), off by default (`[arq] rung7`); Go harness, rung7 on against off: 0.79 of the time on white noise, 0.80 on CCIR Good, 1.04 on CCIR Poor ([MODES.md](MODES.md)) |
 | G | the empty response slot after each keydown | protocol, turns timing | the largest single silence item on air: ~7 s per keydown (#495) | in flight: #603 (Pedro's `proto/early-slot-release` prototype) |
 
 ### A. Per-peer rung memory

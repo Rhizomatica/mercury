@@ -63,7 +63,7 @@ bool sim_translate_frame(const uint8_t *frame, size_t frame_size, float rx_snr,
         if (is_accept) {
             out_ev->car_level      = acc.start_level;
             out_ev->car_ctl_deaf   = acc.ctl_deaf;
-            out_ev->car_call_snr   = isnan(acc.call_snr_db) ? 0.0f : acc.call_snr_db;
+            out_ev->car_call_snr   = acc.call_snr_db;   /* as arq.c: NAN, none */
             out_ev->car_nonce      = acc.nonce;
             out_ev->car_called_crc = acc.called_crc;
         }

@@ -182,6 +182,28 @@ func TestMercuryARQTransfer(t *testing.T) {
 	if err != nil {
 		t.Skipf("channel simulator unavailable: %v", err)
 	}
+	// MERCURY_CH_SSBFILT=0: the engine's SSB passband filter (300-2700 Hz)
+	// off -- the wide-TX-radio arm of the BW2750 check.  Pairing: with the
+	// filter off, real output carries the full complex noise, 3.01 dB more
+	// in-band at the same No; args() takes that off the --No it passes, so
+	// this arm and a filter-on arm at the same MERCURY_CH_NO carry the same
+	// in-band SNR.  pathsim has no such flag: refuse the mix rather than
+	// silently measure the default passband.  1 is the filter on (the
+	// default), and anything else fails: before, only 0 acted and
+	// MERCURY_CH_SSBFILT=off passed no --ssbfilt at all (the #717 review).
+	if v := os.Getenv("MERCURY_CH_SSBFILT"); v != "" {
+		if params.Engine == "pathsim" {
+			t.Fatalf("MERCURY_CH_SSBFILT with MERCURY_CH_ENGINE=pathsim: pathsim takes no --ssbfilt")
+		}
+		switch v {
+		case "0":
+			params.SSBFiltOff = true
+		case "1":
+			// the default: the filter stays on
+		default:
+			t.Fatalf("MERCURY_CH_SSBFILT=%q: 0 turns the SSB passband filter off, 1 leaves it on", v)
+		}
+	}
 
 	if v := os.Getenv("MERCURY_CH_NO"); v != "" {
 		no, err := strconv.ParseFloat(v, 64)
@@ -277,16 +299,67 @@ func TestMercuryARQTransfer(t *testing.T) {
 			transport = []string{"-x", "sock", "-i", rxPath}
 		}
 		args := append([]string{"-L", timing}, transport...)
+		// The station's ini, in layers: B's diversity ini (if any), then the
+		// bench body, then MERCURY_TEST_RUNG7's [arq] rung7.  A later layer's
+		// key wins over an earlier one's (iniparser keeps the last value of a
+		// repeated key).  With none of them, the station runs with a
+		// deliberately-missing ini.
+		//
+		// MERCURY_TEST_INI_BODY[_A|_B]: the bench body -- the hook for
+		// ini-gated features (audio:rx_early_stop, the notch) measured end
+		// to end.  Per-station variants win over the shared one (only B with
+		// the notch, only A with early stop).  Precedence: mercury reads the
+		// ini once at startup, and what this bench passes another way -- the
+		// ports, -m, and the bandwidth command on the control port -- wins
+		// over it; a body setting those measures nothing.  The hook cannot
+		// show whether its keys took effect (iniparser drops unknown keys
+		// without a word), so the run fails if the station's startup config
+		// dump (#737) calls a key of it unknown or removed; to check a value
+		// took effect, pair it with MERCURY_TEST_EXPECT_LOG[_B] and that
+		// dump's "section:key = value" line.
+		//
+		// MERCURY_TEST_RUNG7=1: both stations ask for rung 7 (64-QAM,
+		// [arq] rung7, off by default).
+		ini := filepath.Join(t.TempDir(), "missing-mercury.ini")
+		var body []byte
+		if name == "B" && divIni != "" {
+			ini = divIni
+			b, err := os.ReadFile(divIni)
+			if err != nil {
+				t.Fatalf("read %s: %v", divIni, err)
+			}
+			body = b
+		}
+		layer := func(text string) {
+			if len(body) > 0 && body[len(body)-1] != '\n' {
+				body = append(body, '\n')
+			}
+			body = append(body, text...)
+			if text[len(text)-1] != '\n' {
+				body = append(body, '\n')
+			}
+		}
+		layered := false
+		if bench := benchIniBody(name); bench != "" {
+			layer(bench)
+			layered = true
+		}
+		if os.Getenv("MERCURY_TEST_RUNG7") != "" {
+			layer("[arq]\nrung7 = true\n")
+			layered = true
+		}
+		if layered {
+			ini = filepath.Join(t.TempDir(), "mercury-"+name+".ini")
+			if err := os.WriteFile(ini, body, 0600); err != nil {
+				t.Fatalf("write %s: %v", ini, err)
+			}
+		}
 		args = append(args,
 			"-p", fmt.Sprint(port),
 			"-b", fmt.Sprint(bcastPort),
 			"-m", "1",
+			"-C", ini,
 		)
-		if name == "B" && divIni != "" {
-			args = append(args, "-C", divIni)
-		} else {
-			args = append(args, "-C", filepath.Join(t.TempDir(), "missing-mercury.ini"))
-		}
 		// MERCURY_TEST_VERBOSE=1: -v on both stations, for diagnosis (it
 		// perturbs timing, see -L above).
 		if os.Getenv("MERCURY_TEST_VERBOSE") != "" {
@@ -513,6 +586,34 @@ func TestMercuryARQTransfer(t *testing.T) {
 		}
 		if !found {
 			failWithLogs("B's log never said %q", want)
+		}
+	}
+	// MERCURY_TEST_EXPECT_LOG=<text>: A's log must say it -- the check that
+	// an MERCURY_TEST_INI_BODY key took effect (the keys' lines land in the
+	// TIMING log; iniparser drops unknown keys silently).
+	if want := os.Getenv("MERCURY_TEST_EXPECT_LOG"); want != "" {
+		found := false
+		for end := time.Now().Add(2 * time.Second); time.Now().Before(end) && !found; time.Sleep(100 * time.Millisecond) {
+			b, _ := os.ReadFile(timingLogs["A"])
+			found = strings.Contains(string(b), want)
+		}
+		if !found {
+			failWithLogs("A's log never said %q", want)
+		}
+	}
+	// A bench body's keys were read: the startup config dump (#737) names
+	// every key it did not read, "(unknown: ...)" or "(removed: ignored)".
+	// A typo or a key mercury no longer has would otherwise measure the
+	// default config under the arm's name.
+	for _, name := range []string{"A", "B"} {
+		if benchIniBody(name) == "" {
+			continue
+		}
+		b, _ := os.ReadFile(timingLogs[name])
+		for _, line := range strings.Split(string(b), "\n") {
+			if strings.Contains(line, "(unknown: ") || strings.Contains(line, "(removed: ignored)") {
+				failWithLogs("%s: MERCURY_TEST_INI_BODY key not read: %s", name, strings.TrimSpace(line))
+			}
 		}
 	}
 	_ = connA.SetReadDeadline(time.Time{})
@@ -987,4 +1088,13 @@ func TestMercuryARQTransfer(t *testing.T) {
 		engine = "ch"
 	}
 	t.Logf("ARQ transfer complete over %s (No=%.1f dB): %d bytes delivered", engine, params.No_dBHz, len(payload))
+}
+
+// benchIniBody is the station's MERCURY_TEST_INI_BODY: its own
+// (MERCURY_TEST_INI_BODY_A / _B) over the shared one.
+func benchIniBody(name string) string {
+	if b := os.Getenv("MERCURY_TEST_INI_BODY_" + name); b != "" {
+		return b
+	}
+	return os.Getenv("MERCURY_TEST_INI_BODY")
 }

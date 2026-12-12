@@ -23,6 +23,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <limits.h>
 #include <math.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -93,6 +94,7 @@ void cfg_set_defaults(mercury_config *cfg)
     cfg->call_max_s                  = ARQ_CALL_MAX_S_DEFAULT;
     cfg->call_mfsk500                = ARQ_CALL_MFSK500_DEFAULT;
     cfg->answer_bw500                = ARQ_ANSWER_BW500_DEFAULT;
+    cfg->rung7                       = false;
     cfg->removed_keys                = 0;
     cfg->mfsk_tx_only                = false;
     cfg->max_keydown_s               = 0;
@@ -265,6 +267,70 @@ const char *cfg_removed_key_name(int k)
     return cfg_removed_keys[k] + strlen("arq:");
 }
 
+/* The TCP ports' usable ranges in one place, so the file (cfg_read) and
+ * the flags (-U, -p, -b) refuse the same values (the #746 review's
+ * helper).  The ARQ base tops at 65534: its data port is base+1. */
+bool cfg_port_ok(long port, cfg_port_which which)
+{
+    switch (which) {
+    case CFG_PORT_UI:        return port >= 0 && port <= 65535;
+    case CFG_PORT_ARQ_BASE:  return port >= 1 && port <= 65534;
+    case CFG_PORT_BROADCAST: return port >= 1 && port <= 65535;
+    }
+    return false;
+}
+
+/* One reader for the three TCP-port keys.  Read as a long:
+ * iniparser_getint has already cut the text to an int, and a multiple of
+ * 2^32 lands inside the range once cut (4294975596 read as 8300 and was
+ * used; 4295007296 read as 40000, a port nobody asked for).  Out of range
+ * keeps the value before, said here and by the startup dump ("reads
+ * as"), as the flag refuses it outright. */
+static long cfg_read_port(dictionary *ini, const char *key, long current,
+                          cfg_port_which which, const char *range_text,
+                          const char *ini_path)
+{
+    const char *text = iniparser_getstring(ini, key, NULL);
+    if (text == NULL)
+        return current;
+
+    char *end;
+    long port = strtol(text, &end, 0);  /* preserve the ini's octal and hex syntax */
+    if (end != text && *end == '\0' && cfg_port_ok(port, which))
+        return port;
+    fprintf(stderr, "cfg_read: invalid %s '%s' in %s (expected %s); keeping %ld\n",
+            key, text, ini_path, range_text, current);
+    return current;
+}
+
+/* One reader for the integer keys, as strict as their flags (-f, -H) and
+ * as cfg_read_port: true, |*out| set, when the key is there and its text is
+ * a whole number that fits an int -- decimal, or 0x hex and 0 octal as
+ * iniparser reads them.  When it is there and is not ("2junk", "abc", empty,
+ * past an int), false with a note on stderr, and the caller keeps the value
+ * before; iniparser_getint read the numeric prefix, or 0, and a value past
+ * an int wrapped.  Absent: false, silently.  |*out| is untouched when false;
+ * the range is the caller's check. */
+static bool cfg_get_int(dictionary *ini, const char *key, int *out,
+                        const char *ini_path)
+{
+    const char *text = iniparser_getstring(ini, key, NULL);
+    if (text == NULL)
+        return false;
+
+    char *end;
+    errno = 0;
+    long v = strtol(text, &end, 0);
+    if (end == text || *end != '\0' || errno == ERANGE ||
+        v < INT_MIN || v > INT_MAX) {
+        fprintf(stderr, "cfg_read: invalid %s '%s' in %s (not a whole number); "
+                "keeping the value before\n", key, text, ini_path);
+        return false;
+    }
+    *out = (int) v;
+    return true;
+}
+
 /* Read |ini| over |cfg|, whose fields already hold the defaults.  The
  * dictionary is the caller's: cfg_read loads it, the startup dump hands over
  * the one it loaded itself.  False when a value is refused, the reason on
@@ -290,12 +356,9 @@ static bool cfg_read_dict(mercury_config *cfg, dictionary *ini, const char *ini_
      * iniparser_getint has already cut the text to an int, and a multiple
      * of 2^32 lands inside the range once cut (4294967296 read as 0, which
      * is the default). */
-    long port = iniparser_getlongint(ini, CFG_KEY_UI_PORT, cfg->ui_port);
-    if (port >= 0 && port <= 65535)
-        cfg->ui_port = (uint16_t) port;
-    else
-        fprintf(stderr, "cfg_read: ui_port %ld in %s is out of range (1..65535, "
-                "0 for the default); keeping %u\n", port, ini_path, (unsigned)cfg->ui_port);
+    cfg->ui_port = (uint16_t) cfg_read_port(ini, CFG_KEY_UI_PORT, cfg->ui_port,
+                                            CFG_PORT_UI, "0..65535, 0 for the default",
+                                            ini_path);
 
     s = iniparser_getstring(ini, CFG_KEY_UI_PROTOCOL, cfg->tls_enabled ? "wss" : "ws");
     cfg->tls_enabled = (s && !strcmp(s, "wss"));
@@ -317,9 +380,7 @@ static bool cfg_read_dict(mercury_config *cfg, dictionary *ini, const char *ini_
     /* Read the legacy radio-oriented keys first, then let an explicit [ptt]
      * section override them.  This supports old files as well as a simple
      * migration where only ptt.method was added by hand. */
-    s = iniparser_getstring(ini, CFG_KEY_RADIO_MODEL, NULL);
-    if (s) {
-        i = iniparser_getint(ini, CFG_KEY_RADIO_MODEL, cfg->ptt.hamlib_model);
+    if (cfg_get_int(ini, CFG_KEY_RADIO_MODEL, &i, ini_path)) {
         if (i == RADIO_TYPE_SHM)
         {
             cfg->ptt.method = PTT_METHOD_HERMES_SHM;
@@ -343,14 +404,12 @@ static bool cfg_read_dict(mercury_config *cfg, dictionary *ini, const char *ini_
         cfg->ptt.device[sizeof(cfg->ptt.device) - 1] = '\0';
     }
 
-    i = iniparser_getint(ini, CFG_KEY_HAMLIB_LOG_LEVEL,
-                         cfg->ptt.hamlib_log_level);
-    if (i >= 0 && i <= 6)
+    if (cfg_get_int(ini, CFG_KEY_HAMLIB_LOG_LEVEL, &i, ini_path) &&
+        i >= 0 && i <= 6)
         cfg->ptt.hamlib_log_level = i;
 
-    i = iniparser_getint(ini, CFG_KEY_RADIO_SERIAL_SPEED,
-                         cfg->ptt.hamlib_serial_speed);
-    if (i >= 0)
+    if (cfg_get_int(ini, CFG_KEY_RADIO_SERIAL_SPEED, &i, ini_path) &&
+        i >= 0)
         cfg->ptt.hamlib_serial_speed = i;
 
     s = iniparser_getstring(ini, CFG_KEY_PTT_DEVICE, NULL);
@@ -382,8 +441,8 @@ static bool cfg_read_dict(mercury_config *cfg, dictionary *ini, const char *ini_
         return false;
     }
 
-    i = iniparser_getint(ini, CFG_KEY_PTT_CM108_GPIO, cfg->ptt.cm108_gpio);
-    if (i >= 1 && i <= 4)
+    if (cfg_get_int(ini, CFG_KEY_PTT_CM108_GPIO, &i, ini_path) &&
+        i >= 1 && i <= 4)
         cfg->ptt.cm108_gpio = i;
 
     s = iniparser_getstring(ini, CFG_KEY_PTT_GPIO_CHIP, NULL);
@@ -405,18 +464,15 @@ static bool cfg_read_dict(mercury_config *cfg, dictionary *ini, const char *ini_
                              cfg->ptt.gpio_invert ? 1 : 0);
     cfg->ptt.gpio_invert = (bool)b;
 
-    i = iniparser_getint(ini, CFG_KEY_PTT_HAMLIB_MODEL,
-                         cfg->ptt.hamlib_model);
-    cfg->ptt.hamlib_model = i;
+    if (cfg_get_int(ini, CFG_KEY_PTT_HAMLIB_MODEL, &i, ini_path))
+        cfg->ptt.hamlib_model = i;
 
-    i = iniparser_getint(ini, CFG_KEY_PTT_HAMLIB_LOG,
-                         cfg->ptt.hamlib_log_level);
-    if (i >= 0 && i <= 6)
+    if (cfg_get_int(ini, CFG_KEY_PTT_HAMLIB_LOG, &i, ini_path) &&
+        i >= 0 && i <= 6)
         cfg->ptt.hamlib_log_level = i;
 
-    i = iniparser_getint(ini, CFG_KEY_PTT_HAMLIB_SPEED,
-                         cfg->ptt.hamlib_serial_speed);
-    if (i >= 0)
+    if (cfg_get_int(ini, CFG_KEY_PTT_HAMLIB_SPEED, &i, ini_path) &&
+        i >= 0)
         cfg->ptt.hamlib_serial_speed = i;
 
     s = iniparser_getstring(ini, CFG_KEY_PTT_HAMLIB_CONF, NULL);
@@ -453,11 +509,18 @@ static bool cfg_read_dict(mercury_config *cfg, dictionary *ini, const char *ini_
     if (s)
         cfg->sound_system = cfg_sound_system_parse(s);
 
-    i = iniparser_getint(ini, CFG_KEY_ARQ_TCP_BASE_PORT, cfg->arq_tcp_base_port);
-    cfg->arq_tcp_base_port = i;
+    /* Out of range keeps the value before, as the engine substitutes and
+     * -p/-b refuse: read as ints, 4295007296 landed at 40000 and was
+     * used -- a port nobody asked for (#746 review). */
+    cfg->arq_tcp_base_port = (int) cfg_read_port(ini, CFG_KEY_ARQ_TCP_BASE_PORT,
+                                                 cfg->arq_tcp_base_port,
+                                                 CFG_PORT_ARQ_BASE, "1..65534",
+                                                 ini_path);
 
-    i = iniparser_getint(ini, CFG_KEY_BROADCAST_TCP_PORT, cfg->broadcast_tcp_port);
-    cfg->broadcast_tcp_port = i;
+    cfg->broadcast_tcp_port = (int) cfg_read_port(ini, CFG_KEY_BROADCAST_TCP_PORT,
+                                                  cfg->broadcast_tcp_port,
+                                                  CFG_PORT_BROADCAST, "1..65535",
+                                                  ini_path);
 
     s = iniparser_getstring(ini, CFG_KEY_CALLSIGN, NULL);
     if (s) {
@@ -476,39 +539,39 @@ static bool cfg_read_dict(mercury_config *cfg, dictionary *ini, const char *ini_
     b = iniparser_getboolean(ini, CFG_KEY_LOG_UTC, cfg->log_utc ? 1 : 0);
     cfg->log_utc = (bool) b;
 
-    i = iniparser_getint(ini, CFG_KEY_LOG_MAX_MB, cfg->log_max_mb);
-    if (i >= 0 && i <= CFG_LOG_MAX_MB_MAX)
+    if (cfg_get_int(ini, CFG_KEY_LOG_MAX_MB, &i, ini_path) &&
+        i >= 0 && i <= CFG_LOG_MAX_MB_MAX)
         cfg->log_max_mb = i;
 
-    i = iniparser_getint(ini, CFG_KEY_FREEDV_VERBOSITY, cfg->freedv_verbosity);
-    if (i >= 0 && i <= 3)
+    if (cfg_get_int(ini, CFG_KEY_FREEDV_VERBOSITY, &i, ini_path) &&
+        i >= 0 && i <= 3)
         cfg->freedv_verbosity = i;
 
-    i = iniparser_getint(ini, CFG_KEY_DISCONNECT_DRAIN_TIMEOUT_S, cfg->disconnect_drain_timeout_s);
-    if (i > 0)
+    if (cfg_get_int(ini, CFG_KEY_DISCONNECT_DRAIN_TIMEOUT_S, &i, ini_path) &&
+        i > 0)
         cfg->disconnect_drain_timeout_s = i;
 
-    i = iniparser_getint(ini, CFG_KEY_TNC_KEEPALIVE_S, cfg->tnc_keepalive_s);
-    if (i >= 5 && i <= 600)
+    if (cfg_get_int(ini, CFG_KEY_TNC_KEEPALIVE_S, &i, ini_path) &&
+        i >= 5 && i <= 600)
         cfg->tnc_keepalive_s = i;
 
-    i = iniparser_getint(ini, CFG_KEY_TNC_BUFFER_REPORT_MS, cfg->tnc_buffer_report_ms);
-    if (i >= 100 && i <= 10000)
+    if (cfg_get_int(ini, CFG_KEY_TNC_BUFFER_REPORT_MS, &i, ini_path) &&
+        i >= 100 && i <= 10000)
         cfg->tnc_buffer_report_ms = i;
 
-    i = iniparser_getint(ini, CFG_KEY_TNC_ABSORB_IDLE_DISCONNECT_S, cfg->tnc_absorb_idle_disconnect_s);
-    if (i == 0 || (i >= TNC_ABSORB_IDLE_DISCONNECT_S_MIN && i <= TNC_ABSORB_IDLE_DISCONNECT_S_MAX))
+    if (cfg_get_int(ini, CFG_KEY_TNC_ABSORB_IDLE_DISCONNECT_S, &i, ini_path) &&
+        (i == 0 || (i >= TNC_ABSORB_IDLE_DISCONNECT_S_MIN && i <= TNC_ABSORB_IDLE_DISCONNECT_S_MAX)))
         cfg->tnc_absorb_idle_disconnect_s = i;
 
-    i = iniparser_getint(ini, CFG_KEY_ARQ_RETRY_STAGGER_MS, cfg->retry_stagger_ms);
-    if (i >= 0 && i <= ARQ_RETRY_STAGGER_MS_MAX) cfg->retry_stagger_ms = i;
+    if (cfg_get_int(ini, CFG_KEY_ARQ_RETRY_STAGGER_MS, &i, ini_path) &&
+        i >= 0 && i <= ARQ_RETRY_STAGGER_MS_MAX) cfg->retry_stagger_ms = i;
 
-    i = iniparser_getint(ini, CFG_KEY_ARQ_SILENCE_FALLBACK_S, cfg->silence_fallback_s);
-    if (i >= ARQ_SILENCE_FALLBACK_S_MIN && i <= ARQ_SILENCE_FALLBACK_S_MAX)
+    if (cfg_get_int(ini, CFG_KEY_ARQ_SILENCE_FALLBACK_S, &i, ini_path) &&
+        i >= ARQ_SILENCE_FALLBACK_S_MIN && i <= ARQ_SILENCE_FALLBACK_S_MAX)
         cfg->silence_fallback_s = i;
 
-    i = iniparser_getint(ini, CFG_KEY_ARQ_CALL_MAX_S, cfg->call_max_s);
-    if (i >= 0 && i <= ARQ_CALL_MAX_S_MAX)
+    if (cfg_get_int(ini, CFG_KEY_ARQ_CALL_MAX_S, &i, ini_path) &&
+        i >= 0 && i <= ARQ_CALL_MAX_S_MAX)
         cfg->call_max_s = i;
 
     cfg->call_mfsk500 = (bool) iniparser_getboolean(ini, CFG_KEY_ARQ_CALL_MFSK500,
@@ -516,27 +579,28 @@ static bool cfg_read_dict(mercury_config *cfg, dictionary *ini, const char *ini_
 
     cfg->answer_bw500 = (bool) iniparser_getboolean(ini, CFG_KEY_ARQ_ANSWER_BW500,
                                                     cfg->answer_bw500 ? 1 : 0);
+    cfg->rung7 = (bool) iniparser_getboolean(ini, CFG_KEY_ARQ_RUNG7, cfg->rung7 ? 1 : 0);
 
     cfg->mfsk_tx_only = (bool) iniparser_getboolean(ini, CFG_KEY_ARQ_MFSK_TX_ONLY,
                                                     cfg->mfsk_tx_only ? 1 : 0);
 
-    i = iniparser_getint(ini, CFG_KEY_ARQ_MAX_KEYDOWN_S, cfg->max_keydown_s);
-    if (i == 0 || (i >= 5 && i <= 30)) cfg->max_keydown_s = i;
+    if (cfg_get_int(ini, CFG_KEY_ARQ_MAX_KEYDOWN_S, &i, ini_path) &&
+        (i == 0 || (i >= 5 && i <= 30))) cfg->max_keydown_s = i;
 
     cfg->busy_detect = (bool) iniparser_getboolean(ini, CFG_KEY_BUSY_DETECT,
                                                    cfg->busy_detect ? 1 : 0);
 
-    i = iniparser_getint(ini, CFG_KEY_BUSY_THRESHOLD_DB, cfg->busy_threshold_db);
-    if (i >= 3 && i <= 40)      cfg->busy_threshold_db = i;
+    if (cfg_get_int(ini, CFG_KEY_BUSY_THRESHOLD_DB, &i, ini_path) &&
+        i >= 3 && i <= 40)      cfg->busy_threshold_db = i;
 
-    i = iniparser_getint(ini, CFG_KEY_BUSY_HYSTERESIS_DB, cfg->busy_hysteresis_db);
-    if (i >= 0 && i <= 20)      cfg->busy_hysteresis_db = i;
+    if (cfg_get_int(ini, CFG_KEY_BUSY_HYSTERESIS_DB, &i, ini_path) &&
+        i >= 0 && i <= 20)      cfg->busy_hysteresis_db = i;
 
-    i = iniparser_getint(ini, CFG_KEY_BUSY_ON_DEBOUNCE_MS, cfg->busy_on_debounce_ms);
-    if (i >= 0 && i <= 5000)    cfg->busy_on_debounce_ms = i;
+    if (cfg_get_int(ini, CFG_KEY_BUSY_ON_DEBOUNCE_MS, &i, ini_path) &&
+        i >= 0 && i <= 5000)    cfg->busy_on_debounce_ms = i;
 
-    i = iniparser_getint(ini, CFG_KEY_BUSY_HANG_MS, cfg->busy_hang_ms);
-    if (i >= 0 && i <= 10000)   cfg->busy_hang_ms = i;
+    if (cfg_get_int(ini, CFG_KEY_BUSY_HANG_MS, &i, ini_path) &&
+        i >= 0 && i <= 10000)   cfg->busy_hang_ms = i;
 
     cfg->busy_reseed_on_hop = (bool) iniparser_getboolean(ini, CFG_KEY_BUSY_RESEED_ON_HOP,
                                                           cfg->busy_reseed_on_hop ? 1 : 0);
@@ -547,8 +611,8 @@ static bool cfg_read_dict(mercury_config *cfg, dictionary *ini, const char *ini_
     if (d >  20.0) d =  20.0;
     cfg->tx_gain_db = (float)d;
 
-    i = iniparser_getint(ini, CFG_KEY_TX_DELAY_MS, cfg->tx_delay_ms);
-    if (i >= 0 && i <= 2000) cfg->tx_delay_ms = i;
+    if (cfg_get_int(ini, CFG_KEY_TX_DELAY_MS, &i, ini_path) &&
+        i >= 0 && i <= 2000) cfg->tx_delay_ms = i;
     cfg->pulse_keepalive = (bool) iniparser_getboolean(ini, CFG_KEY_PULSE_KEEPALIVE,
                                                        cfg->pulse_keepalive ? 1 : 0);
     cfg->rx_notch = (bool) iniparser_getboolean(ini, CFG_KEY_RX_NOTCH,
@@ -567,14 +631,15 @@ static bool cfg_read_dict(mercury_config *cfg, dictionary *ini, const char *ini_
         cfg->store_path[sizeof(cfg->store_path) - 1] = '\0';
     }
 
-    i = iniparser_getint(ini, CFG_KEY_STORE_MAX_MESSAGES, cfg->store_max_messages);
-    if (i >= 1 && i <= 10000) cfg->store_max_messages = i;
+    if (cfg_get_int(ini, CFG_KEY_STORE_MAX_MESSAGES, &i, ini_path) &&
+        i >= 1 && i <= 10000) cfg->store_max_messages = i;
 
     cfg->beacon_enabled = (bool) iniparser_getboolean(ini, CFG_KEY_BEACON_ENABLE,
                                                       cfg->beacon_enabled ? 1 : 0);
     /* The floor is enforced, not refused: a shorter interval sends at the
      * floor (discussion #553: "the minimum should be locked"). */
-    i = iniparser_getint(ini, CFG_KEY_BEACON_INTERVAL_S, cfg->beacon_interval_s);
+    i = cfg->beacon_interval_s;
+    (void) cfg_get_int(ini, CFG_KEY_BEACON_INTERVAL_S, &i, ini_path);
     if (i < CFG_BEACON_INTERVAL_MIN_S) {
         fprintf(stderr, "cfg_read: [beacon] interval_s %d is below the floor: %d\n",
                 i, CFG_BEACON_INTERVAL_MIN_S);
@@ -590,38 +655,38 @@ static bool cfg_read_dict(mercury_config *cfg, dictionary *ini, const char *ini_
         else
             fprintf(stderr, "cfg_read: [beacon] grid '%s' ignored (4 or 6 characters)\n", s);
     }
-    i = iniparser_getint(ini, CFG_KEY_BEACON_FREQUENCY_HZ, (int) cfg->beacon_frequency_hz);
-    if (i >= 0 && i <= 2000000000) cfg->beacon_frequency_hz = (uint32_t) i;
+    if (cfg_get_int(ini, CFG_KEY_BEACON_FREQUENCY_HZ, &i, ini_path) &&
+        i >= 0 && i <= 2000000000) cfg->beacon_frequency_hz = (uint32_t) i;
     s = iniparser_getstring(ini, CFG_KEY_BEACON_SERVICES, NULL);
     if (s)
         snprintf(cfg->beacon_services, sizeof(cfg->beacon_services), "%s", s);
 
-    i = iniparser_getint(ini, CFG_KEY_HL2_FREQUENCY_HZ, (int) cfg->hl2_frequency_hz);
-    if (i >= 0 && i <= 60000000) cfg->hl2_frequency_hz = (uint32_t) i;
+    if (cfg_get_int(ini, CFG_KEY_HL2_FREQUENCY_HZ, &i, ini_path) &&
+        i >= 0 && i <= 60000000) cfg->hl2_frequency_hz = (uint32_t) i;
 
-    i = iniparser_getint(ini, CFG_KEY_HL2_RX_GAIN_DB, cfg->hl2_rx_gain_db);
-    if (i >= -12 && i <= 48) cfg->hl2_rx_gain_db = i;
+    if (cfg_get_int(ini, CFG_KEY_HL2_RX_GAIN_DB, &i, ini_path) &&
+        i >= -12 && i <= 48) cfg->hl2_rx_gain_db = i;
 
-    i = iniparser_getint(ini, CFG_KEY_HL2_TX_DRIVE, cfg->hl2_tx_drive);
-    if (i >= 0 && i <= 255) cfg->hl2_tx_drive = i;
+    if (cfg_get_int(ini, CFG_KEY_HL2_TX_DRIVE, &i, ini_path) &&
+        i >= 0 && i <= 255) cfg->hl2_tx_drive = i;
 
     cfg->hl2_pa = (bool) iniparser_getboolean(ini, CFG_KEY_HL2_PA, cfg->hl2_pa ? 1 : 0);
 
     cfg->div_enabled = (bool) iniparser_getboolean(ini, CFG_KEY_DIV_ENABLED,
                                                    cfg->div_enabled ? 1 : 0);
-    i = iniparser_getint(ini, CFG_KEY_DIV_UDP_PORT, cfg->div_udp_port);
-    if (i >= 1 && i <= 65535) cfg->div_udp_port = i;
+    if (cfg_get_int(ini, CFG_KEY_DIV_UDP_PORT, &i, ini_path) &&
+        i >= 1 && i <= 65535) cfg->div_udp_port = i;
     s = iniparser_getstring(ini, CFG_KEY_DIV_UDP_BIND, NULL);
     if (s) {
         strncpy(cfg->div_udp_bind, s, sizeof(cfg->div_udp_bind) - 1);
         cfg->div_udp_bind[sizeof(cfg->div_udp_bind) - 1] = '\0';
     }
-    i = iniparser_getint(ini, CFG_KEY_DIV_RATE, cfg->div_rate);
-    if (i >= 8000 && i <= 384000) cfg->div_rate = i;
-    i = iniparser_getint(ini, CFG_KEY_DIV_CHANNELS, cfg->div_channels);
-    if (i == 1 || i == 2) cfg->div_channels = i;
-    i = iniparser_getint(ini, CFG_KEY_DIV_DELAY_MS, cfg->div_delay_ms);
-    if (i >= 0 && i <= 5000) cfg->div_delay_ms = i;
+    if (cfg_get_int(ini, CFG_KEY_DIV_RATE, &i, ini_path) &&
+        i >= 8000 && i <= 384000) cfg->div_rate = i;
+    if (cfg_get_int(ini, CFG_KEY_DIV_CHANNELS, &i, ini_path) &&
+        (i == 1 || i == 2)) cfg->div_channels = i;
+    if (cfg_get_int(ini, CFG_KEY_DIV_DELAY_MS, &i, ini_path) &&
+        i >= 0 && i <= 5000) cfg->div_delay_ms = i;
     s = iniparser_getstring(ini, CFG_KEY_DIV_INPUT, NULL);
     if (s) {
         if (!strcmp(s, "udp") || !strcmp(s, "rtp"))
@@ -634,8 +699,8 @@ static bool cfg_read_dict(mercury_config *cfg, dictionary *ini, const char *ini_
     if (s) snprintf(cfg->div_rtp_group, sizeof(cfg->div_rtp_group), "%s", s);
     s = iniparser_getstring(ini, CFG_KEY_DIV_RTP_IFACE, NULL);
     if (s) snprintf(cfg->div_rtp_iface, sizeof(cfg->div_rtp_iface), "%s", s);
-    i = iniparser_getint(ini, CFG_KEY_DIV_RTP_PORT, cfg->div_rtp_port);
-    if (i >= 1 && i <= 65535) cfg->div_rtp_port = i;
+    if (cfg_get_int(ini, CFG_KEY_DIV_RTP_PORT, &i, ini_path) &&
+        i >= 1 && i <= 65535) cfg->div_rtp_port = i;
     s = iniparser_getstring(ini, CFG_KEY_DIV_RTP_SSRC, NULL);
     if (s) {
         char *end;
@@ -800,6 +865,7 @@ bool cfg_write(const mercury_config *cfg, const char *ini_path)
     fprintf(f, "call_max_s = %d\n", cfg->call_max_s);
     fprintf(f, "call_mfsk500 = %s\n", cfg->call_mfsk500 ? "true" : "false");
     fprintf(f, "answer_bw500 = %s\n", cfg->answer_bw500 ? "true" : "false");
+    fprintf(f, "rung7 = %s\n", cfg->rung7 ? "true" : "false");
     fprintf(f, "mfsk_tx_only = %s\n", cfg->mfsk_tx_only ? "true" : "false");
     fprintf(f, "max_keydown_s = %d\n", cfg->max_keydown_s);
 
@@ -996,6 +1062,7 @@ bool cfg_write_template(const char *ini_path)
     X(ARQ_CALL_MAX_S,      call_max_s,              CFG_INT,     CFG_AS_INT) \
     X(ARQ_CALL_MFSK500,    call_mfsk500,            CFG_BOOL,    CFG_AS_BOOL) \
     X(ARQ_ANSWER_BW500,    answer_bw500,            CFG_BOOL,    CFG_AS_BOOL) \
+    X(ARQ_RUNG7,           rung7,                   CFG_BOOL,    CFG_AS_BOOL) \
     X(ARQ_MFSK_TX_ONLY,    mfsk_tx_only,            CFG_BOOL,    CFG_AS_BOOL) \
     X(ARQ_MAX_KEYDOWN_S,   max_keydown_s,           CFG_INT,     CFG_AS_INT) \
     X(BUSY_DETECT,         busy_detect,             CFG_BOOL,    CFG_AS_BOOL) \

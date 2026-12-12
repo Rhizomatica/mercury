@@ -48,7 +48,7 @@
 #define CAR_PIECE_FLOOR  23
 #define CAR_MAX_K        96     /* data pieces per block (see carousel.c)        */
 #define CAR_WIN          8      /* open blocks at once                           */
-#define CAR_NLEVELS      7      /* the payload mode ladder (3 bits on the wire) */
+#define CAR_NLEVELS      8      /* the payload mode ladder (3 bits on the wire) */
 #define CAR_FRAME_MAX    1280   /* largest payload-mode frame, bytes             */
 #define CAR_POLL_BYTES   14     /* a poll fills one control-mode (DATAC16) frame */
 #define CAR_KEYDOWN_MAX  16     /* frames in one keydown (a round)               */
@@ -357,9 +357,9 @@ enum { CAR_DEAF_SNR = 1, CAR_DEAF_HARD = 2, CAR_DEAF_MFSK_TX = 3, CAR_DEAF_LOSS 
  * control mode (CAR_DEAF_*; see ctl_on_floor in carousel.c).  Frames keep
  * both current, all but MFSK_TX. */
 void car_seed_ctl_deaf(car_t *c, uint8_t mine, uint8_t peers);
-/* The connect's SNRs (0: unknown): mine, the reading of the peer's connect
+/* The connect's SNRs: mine (0: unknown), the reading of the peer's connect
  * frame -- the carousel's first, so its first control frame reports one --
- * and the peer's of mine (the caller has it from the ACCEPT). */
+ * and the peer's of mine (NAN: unknown; the caller has it from the ACCEPT). */
 void car_seed_snr(car_t *c, float mine, float peers);
 /* The peer hears us below the control mode, as it last reported: our control
  * frames go on MFSK.  The session's own control frames follow the same rule. */
@@ -405,6 +405,10 @@ int  car_piece(const car_t *c);
 int  car_ui_tx_mode(const car_t *c);
 int  car_ui_rx_mode(const car_t *c);
 int  car_ui_peer_mode(const car_t *c);
+/* ...and how the peer last said it hears me, in dB (its control frames, or
+ * the connect's report), and when it said it (*at_ms; 0: in the connect):
+ * false while it has said nothing. */
+bool car_ui_peer_snr(const car_t *c, float *db, uint64_t *at_ms);
 bool car_is_idle(const car_t *c);
 bool car_is_drained(const car_t *c);   /* delivered both ways (a DISCONNECT may go) */
 bool car_rx_verified(const car_t *c);  /* every block heard of has passed its check */
@@ -422,6 +426,7 @@ bool car_slot_reserved(const car_t *m, uint64_t start, uint64_t end);
  * car_wants_nav() says the peer may not sense it otherwise (car_set_nav_below_db). */
 void car_set_nav_ms(uint32_t ms);
 void car_set_short_rung(bool on);   /* small backlogs on the shortest rung (default on) */
+void car_set_rung7(bool on);        /* ask for rung 7, 64-QAM ([arq] rung7, default off) */
 /* The longest keydown this station keys, in ms (0: the protocol's 30 s
  * round); rounds it accepts stay at 30 s (arq:max_keydown_s, #445).  A
  * session takes it at car_init unless its car_io_t sets one. */
@@ -500,6 +505,13 @@ uint64_t car_answer_due_ms(const car_t *c, uint64_t keyed_by);
  * frame the callee's keyed over the caller in 4-12 of 60 at 3-12 dB (#629
  * review). */
 uint32_t car_unsensed_round_ms(const car_t *c);
+/* The longest keydown the peer can make, at any rung of this session's
+ * bandwidth (lead, round and tail included).  The blind bound of the
+ * ABORT's out-of-turn key: at the floor nothing
+ * senses the peer's next round -- it keys on its own timer, unasked
+ * (#662) -- so only that keydown's worth of silence proves the channel
+ * clear. */
+uint32_t car_peer_keydown_max_ms(const car_t *c);
 /* The caller: the time by which my silence has moved my control to the
  * floor and a floor poll of mine has had a chance to reach a callee that
  * heard my last frame before the move, and falls back to the floor only

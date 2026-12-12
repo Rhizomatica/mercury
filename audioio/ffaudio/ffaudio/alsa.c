@@ -165,6 +165,7 @@ struct ffaudio_buf {
 	snd_pcm_uframes_t mmap_off;
 
 	int retcode;
+	ffuint xruns; // overruns/underruns recovered by snd_pcm_prepare() (mercury #762)
 	const char *errfunc; // libALSA function name
 	int err; // libALSA error code
 	char *errmsg; // prepared error message
@@ -384,6 +385,7 @@ static int alsa_handle_error(ffaudio_buf *b, int r)
 		// fallthrough
 
 	case -EPIPE:
+		b->xruns++;
 		if (0 > (r = snd_pcm_prepare(b->pcm)))
 			return r;
 		return 0;
@@ -611,6 +613,14 @@ int ffalsa_read(ffaudio_buf *b, const void **data)
 	if (b->err == -ENODEV)
 		return -FFAUDIO_EDEV_OFFLINE;
 	return -FFAUDIO_ERROR;
+}
+
+/* Mercury #762: what a stalled capture was doing, for its watchdog's log line.
+ * The xruns are recovered silently in ffalsa_read(); the count is since open. */
+void ffalsa_diag(ffaudio_buf *b, unsigned *xruns, const char **state)
+{
+	*xruns = b->xruns;
+	*state = b->pcm ? snd_pcm_state_name(snd_pcm_state(b->pcm)) : "closed";
 }
 
 const char* ffalsa_error(ffaudio_buf *b)

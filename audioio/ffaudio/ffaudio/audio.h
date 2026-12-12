@@ -315,6 +315,8 @@ FF_EXTERN const ffaudio_interface ffwasapi;
 FF_EXTERN const ffaudio_interface ffdsound;
 FF_EXTERN const ffaudio_interface ffcoreaudio;
 FF_EXTERN const ffaudio_interface ffoss;
+/** ALSA only: overruns recovered since open, and the PCM state (mercury #762). */
+FF_EXTERN void ffalsa_diag(ffaudio_buf *b, unsigned *xruns, const char **state);
 
 #ifndef FFAUDIO_INTERFACE_DEFAULT_PTR
 	#define FFAUDIO_INTERFACE_DEFAULT_PTR  NULL

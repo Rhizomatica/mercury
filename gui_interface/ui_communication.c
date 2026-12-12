@@ -126,6 +126,8 @@ static const char *ui_arq_mode_name(int mode)
     case FREEDV_MODE_DATAN1: return "DATAN1";
     case FREEDV_MODE_QAM16N1: return "QAM16N1";
     case FREEDV_MODE_QAM16N2: return "QAM16N2";
+    case FREEDV_MODE_QAM64C2: return "QAM64C2";
+    case FREEDV_MODE_QAM64C2W: return "QAM64C2W";
     case MERCURY_MODE_MFSK: return "MFSK";
     case MERCURY_MODE_MFSK_N32: return "MFSK500";
     case MERCURY_MODE_MFSK_W2:  return "MFSK2K";
@@ -593,9 +595,10 @@ void ui_comm_get_saved_tcp_ports(int *arq_base_port, int *broadcast_port)
 const char *ui_comm_tcp_ports_problem(long arq_base_port, long broadcast_port,
                                       int ui_port)
 {
-    if (arq_base_port < 1 || arq_base_port > 65534)
+    /* The ranges are cfg_port_ok's, as the file and the -p/-b flags check. */
+    if (!cfg_port_ok(arq_base_port, CFG_PORT_ARQ_BASE))
         return "the ARQ base port must be 1-65534 (its data port is base + 1)";
-    if (broadcast_port < 1 || broadcast_port > 65535)
+    if (!cfg_port_ok(broadcast_port, CFG_PORT_BROADCAST))
         return "the broadcast port must be 1-65535";
     if (broadcast_port == arq_base_port || broadcast_port == arq_base_port + 1)
         return "the broadcast port must not be the ARQ control or data port";
@@ -799,8 +802,8 @@ static void ui_gather_status(ui_ctx_t *ctx, ui_status_t *out)
 
     out->bitrate_bps = (int)tnc_get_last_bitrate_bps();
     out->snr_db      = (double)tnc_get_last_snr();
-    /* The carousel reports no dB value for our signal, only the rung the
-     * peer hears us on (peer_hears_mode, below). */
+    /* How the peer hears us: its last report in a carousel session (below),
+     * with the rung it hears us on (peer_hears_mode). */
     out->peer_snr_valid = false;
     out->peer_snr_db    = UI_SNR_UNKNOWN_DB;
 
@@ -820,6 +823,12 @@ static void ui_gather_status(ui_ctx_t *ctx, ui_status_t *out)
         if (snap.in_carousel)
             snprintf(out->peer_hears_mode, sizeof(out->peer_hears_mode), "%s",
                      ui_arq_mode_name(snap.car_peer_mode));
+        if (snap.in_carousel && snap.car_peer_snr_valid)
+        {
+            out->peer_snr_valid  = true;
+            out->peer_snr_db     = (double)snap.car_peer_snr_db;
+            out->peer_snr_age_ms = snap.car_peer_snr_age_ms;
+        }
     }
 
     int ctl_status  = net_get_status(CTL_TCP_PORT);

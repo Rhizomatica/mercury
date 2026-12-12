@@ -305,5 +305,7 @@ int bench_mode_from_name(const char *s) {
   if (!strcmp(s, "DATAN1") || !strcmp(s, "datan1")) return FREEDV_MODE_DATAN1;
   if (!strcmp(s, "QAM16N1") || !strcmp(s, "qam16n1")) return FREEDV_MODE_QAM16N1;
   if (!strcmp(s, "QAM16N2") || !strcmp(s, "qam16n2")) return FREEDV_MODE_QAM16N2;
+  if (!strcmp(s, "QAM64C2") || !strcmp(s, "qam64c2")) return FREEDV_MODE_QAM64C2;
+  if (!strcmp(s, "QAM64C2W") || !strcmp(s, "qam64c2w")) return FREEDV_MODE_QAM64C2W;
   return -1;
 }

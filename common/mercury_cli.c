@@ -60,7 +60,7 @@ void mercury_cli_print_usage(const char *prog)
     printf(" -F [frequency_hz]          Hermes-Lite 2 (-x hl2) dial frequency in Hz, upper sideband. Without one it receives but never transmits.\n");
     printf(" -p [arq_tcp_base_port]     Sets the ARQ TCP base port (control is base_port, data is base_port + 1). Default is 8300.\n");
     printf(" -b [broadcast_tcp_port]    Sets the broadcast TCP port. Default is 8100.\n");
-    printf(" -U [ui_port]               Sets the UI port (WebSocket port). Default is 10000. Requires -G.\n");
+    printf(" -U [ui_port]               Sets the UI port (WebSocket port). Default is 10000; 0 means the default. Requires -G.\n");
     printf(" -W                         Disable waterfall/spectrum data sent to the UI (used to spare CPU). Requires -G.\n");
     printf(" -G                         Enable UI communication (WebSocket server for mercury-qt). Off by default.\n");
     printf(" -T                         Use WSS (WebSocket Secure/TLS) for UI communication. Requires -G. Default uses plain WS (no TLS).\n");
@@ -209,9 +209,9 @@ int mercury_cli_parse(int argc, char **argv,
             {
                 char *endptr = NULL;
                 long value = strtol(optarg, &endptr, 10);
-                if (endptr == optarg || *endptr != '\0' || value <= 0 || value > 65535)
+                if (endptr == optarg || *endptr != '\0' || !cfg_port_ok(value, CFG_PORT_UI))
                 {
-                    fprintf(stderr, "Invalid UI port '%s'. Valid range is 1..65535.\n", optarg);
+                    fprintf(stderr, "Invalid UI port '%s'. Valid range is 0..65535, 0 for the default.\n", optarg);
                     return -1;
                 }
                 out->cfg.ui_port = (uint16_t)value;
@@ -295,9 +295,9 @@ int mercury_cli_parse(int argc, char **argv,
             {
                 char *endptr = NULL;
                 long value = strtol(optarg, &endptr, 10);
-                if (endptr == optarg || *endptr != '\0' || value <= 0 || value > 65535)
+                if (endptr == optarg || *endptr != '\0' || !cfg_port_ok(value, CFG_PORT_ARQ_BASE))
                 {
-                    fprintf(stderr, "Invalid ARQ TCP base port '%s'. Valid range is 1..65535.\n", optarg);
+                    fprintf(stderr, "Invalid ARQ TCP base port '%s'. Valid range is 1..65534 (the data port is base+1).\n", optarg);
                     return -1;
                 }
                 out->cfg.arq_tcp_base_port = (int)value;
@@ -308,7 +308,7 @@ int mercury_cli_parse(int argc, char **argv,
             {
                 char *endptr = NULL;
                 long value = strtol(optarg, &endptr, 10);
-                if (endptr == optarg || *endptr != '\0' || value <= 0 || value > 65535)
+                if (endptr == optarg || *endptr != '\0' || !cfg_port_ok(value, CFG_PORT_BROADCAST))
                 {
                     fprintf(stderr, "Invalid broadcast TCP port '%s'. Valid range is 1..65535.\n", optarg);
                     return -1;

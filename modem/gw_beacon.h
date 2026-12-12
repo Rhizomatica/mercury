@@ -16,8 +16,9 @@
  *     7     4   dial frequency in Hz, 0 = unknown
  *    11     2   grid: ((F1*18 + F2)*10 + D1)*10 + D2, plus 1; 0 = none
  *    13     1   bits 0-1 bandwidth (1 = 500, 2 = 2300, 3 = 2750 Hz, 0 =
- *               unknown); bits 2-7 the services offered (GW_BEACON_SVC_*),
- *               any number of them, all zero = not said
+ *               unknown); bits 2-7 one service code (GW_BEACON_SVC_*),
+ *               0 = not said.  A station offering several sends them in
+ *               turn, one a beacon (#760, VA3NB: services go by SSID).
  *
  * The build/parse half is pure, for unit tests; the scheduler keeps its
  * state here and is driven by the modem's TX thread (gw_beacon_due).
@@ -45,14 +46,21 @@
  * alongside a host that beacons, whatever the two intervals. */
 #define GW_BEACON_HOST_HOLD_S        (2 * GW_BEACON_INTERVAL_MAX_S)
 
-/* Services, bits 2-7 of byte 13 (discussion #553). */
-#define GW_BEACON_SVC_RMS     (1u << 2)   /* Winlink RMS gateway       */
-#define GW_BEACON_SVC_P2P     (1u << 3)   /* Winlink peer to peer      */
-#define GW_BEACON_SVC_BBS     (1u << 4)   /* BBS (BPQ32, LinBPQ, ...)  */
-#define GW_BEACON_SVC_HERMES  (1u << 5)   /* HERMES / UUCP             */
-#define GW_BEACON_SVC_CHAT    (1u << 6)   /* keyboard chat             */
-#define GW_BEACON_SVC_OTHER   (1u << 7)   /* something else            */
-#define GW_BEACON_SVC_MASK    0xFCu
+/* Bits 2-7 of byte 13 carry one service code per beacon (discussion #553,
+ * #760). See docs/GATEWAY-BEACON.md for the service registry. */
+#define GW_BEACON_SVC_NONE    0u   /* not said                       */
+#define GW_BEACON_SVC_HERMES  1u   /* HERMES station, not UUCP/NNCP  */
+#define GW_BEACON_SVC_UUCP    2u   /* plain UUCP                     */
+#define GW_BEACON_SVC_NNCP    3u   /* NNCP                           */
+#define GW_BEACON_SVC_CHAT    4u   /* keyboard chat                  */
+#define GW_BEACON_SVC_RMS     5u   /* Winlink RMS gateway            */
+#define GW_BEACON_SVC_P2P     6u   /* Winlink peer to peer           */
+#define GW_BEACON_SVC_BBS     7u   /* BBS (BPQ32, LinBPQ, ...)       */
+#define GW_BEACON_SVC_OTHER   8u   /* something else                 */
+#define GW_BEACON_SVC_DTN     9u   /* delay-tolerant networking      */
+#define GW_BEACON_SVC_MAX     63u
+/* A set of codes, as [beacon] services lists them: bit c for code c. */
+#define GW_BEACON_SVC_BIT(c)  (1ull << (c))
 
 typedef struct {
     char     call[GW_BEACON_CALL_MAX + 1];
@@ -60,7 +68,7 @@ typedef struct {
     char     grid[7];        /* 4 characters (6 accepted, the first 4 sent),
                               * "" = none */
     int      bw_hz;          /* 500, 2300, 2750; 0 = unknown */
-    uint8_t  services;       /* GW_BEACON_SVC_* bits; 0 = not said */
+    uint8_t  service;        /* a GW_BEACON_SVC_* code; 0 = not said */
 } gw_beacon_t;
 
 /* Build the 14-byte frame.  Returns GW_BEACON_LEN, or -1 for a callsign that
@@ -72,17 +80,22 @@ int gw_beacon_build(uint8_t out[GW_BEACON_LEN], const gw_beacon_t *b);
  * not a layout-2 station message or a field is out of range. */
 int gw_beacon_parse(const uint8_t *buf, size_t len, gw_beacon_t *out);
 
-/* "CALL=K6ORJ FREQ=7102500 GRID=CM87 BW=2300 SVC=RMS,P2P" (FREQ/GRID/BW/SVC
+/* "CALL=K6ORJ FREQ=7102500 GRID=CM87 BW=2300 SVC=RMS" (FREQ/GRID/BW/SVC
  * omitted when unknown), for MONITOR lines and the log. */
 void gw_beacon_format(const gw_beacon_t *b, char *out, size_t out_size);
 
-/* Parse a comma- or space-separated list of service names (rms, p2p, bbs,
- * hermes, chat, other; case ignored) into GW_BEACON_SVC_* bits.  "" is 0.
- * Returns 0, or -1 at the first unknown name (*mask is then left unset). */
-int gw_beacon_services_parse(const char *list, uint8_t *mask);
+/* Parse comma- or space-separated service names from the registry into a set
+ * of GW_BEACON_SVC_BIT values. Names are case-insensitive. An empty string
+ * gives an empty set. Returns 0 on success or -1 on an unknown name, leaving
+ * *set untouched on error. */
+int gw_beacon_services_parse(const char *list, uint64_t *set);
 
-/* The names of the bits set, "RMS,P2P" style; "" for none. */
-void gw_beacon_services_format(uint8_t mask, char *out, size_t out_size);
+/* The name of a code ("RMS"), or NULL for 0 and for a code this release
+ * doesn't know. */
+const char *gw_beacon_service_name(uint8_t code);
+
+/* The names in a set, "RMS,P2P" style, in code order; "" for none. */
+void gw_beacon_services_format(uint64_t set, char *out, size_t out_size);
 
 /* True for a Maidenhead locator of 4 or 6 characters (AA00 or AA00aa). */
 bool gw_beacon_grid_valid(const char *grid);
@@ -91,12 +104,22 @@ bool gw_beacon_grid_valid(const char *grid);
 
 /* Set from [beacon] at start.  interval_s is clamped to
  * GW_BEACON_INTERVAL_MIN_S..MAX_S; frequency_hz 0 reads the radio;
- * services is GW_BEACON_SVC_* bits. */
+ * services is a set of codes (GW_BEACON_SVC_BIT; code 0 and codes over
+ * GW_BEACON_SVC_MAX are dropped). */
 void gw_beacon_configure(bool enabled, int interval_s, const char *grid,
-                         uint32_t frequency_hz, uint8_t services);
+                         uint32_t frequency_hz, uint64_t services);
 bool gw_beacon_enabled(void);
 void gw_beacon_get_config(int *interval_s, char grid[5], uint32_t *frequency_hz,
-                          uint8_t *services);
+                          uint64_t *services);
+
+/* The service the next beacon names: the configured ones in turn, in code
+ * order, starting over after the last; GW_BEACON_SVC_NONE when none is set.
+ * It stays the same until gw_beacon_service_sent(). */
+uint8_t gw_beacon_next_service(void);
+
+/* A beacon naming `code` was queued: the next names the service after it.
+ * One that never got queued keeps its turn. */
+void gw_beacon_service_sent(uint8_t code);
 
 /* Called by the TX thread on each pass.  `idle` is true when Mercury listens
  * for calls with no session, carousel or station message under way.  Returns

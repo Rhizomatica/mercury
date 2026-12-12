@@ -45,6 +45,8 @@ const char *mode_name_from_enum(int mode)
     case FREEDV_MODE_DATAN1: return "DATAN1";
     case FREEDV_MODE_QAM16N1: return "QAM16N1";
     case FREEDV_MODE_QAM16N2: return "QAM16N2";
+    case FREEDV_MODE_QAM64C2: return "QAM64C2";
+    case FREEDV_MODE_QAM64C2W: return "QAM64C2W";
     case FREEDV_MODE_FSK_LDPC: return "FSK_LDPC";
     case MERCURY_MODE_MFSK: return "MFSK";
     case MERCURY_MODE_MFSK_N32: return "MFSK500";

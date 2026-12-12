@@ -30,7 +30,7 @@ waveform, the error correction, the retransmissions and the radio keying, and
 presents the result to your application as an ordinary TCP connection.
 
 - **ARQ data link for point-to-point sessions** — a connect/accept handshake, an erasure-coded "carousel" that the receiver drives (Reed-Solomon blocks, so a lost frame is replaced by any other frame of the block rather than resent), and a controlled disconnect, so a file either arrives intact or you are told it did not.
-- **Adaptive speed** — each direction runs on one of seven rungs of its bandwidth's ladder; at BW2300, from the 32-tone MFSK floor through MFSK2K, DATAC4, DATAC3, DATAC1 and DATAC17 up to QAM16C2 (BW500 and BW2750 ladders: [docs/MODES.md](docs/MODES.md)). It starts on the rung the connect's SNR supports and moves on measured delivery. Control frames ride DATAC16 (and MFSK, or tone patterns, at the floor), so signalling survives when payload cannot.
+- **Adaptive speed** — each direction runs on one of the rungs of its bandwidth's ladder; at BW2300, eight, from the 32-tone MFSK floor through MFSK2K, PSK3, DATAC3, DATAC1, DATAC17 and QAM16C2 up to the 64-QAM QAM64C2, which a station asks for only with `[arq] rung7` on (off by default; it still sends rung 7 to a peer that asks; BW500 and BW2750 ladders: [docs/MODES.md](docs/MODES.md)). It starts on the rung the connect's SNR supports and moves on measured delivery. Control frames ride DATAC16 (and MFSK, or tone patterns, at the floor), so signalling survives when payload cannot.
 - **Broadcast mode** alongside ARQ, with its own framing and TCP ingress port — used for one-to-many traffic and for [Reticulum](#reticulum) mesh networking.
 - **VARA-style TCP TNC interface** on two sockets (control on the base port, data on base+1), speaking `MYCALL`, `LISTEN`, `CONNECT`, `BUFFER`, `SN`, `BITRATE`, `TUNE` (a 1 kHz ATU tuning carrier with a hard 60 s unkey timer) and `MONITOR` (a passive VARA-style monitor that decodes every mode). Existing VARA-aware software can generally talk to Mercury unchanged.
 - **Runs on the audio hardware you have** — `alsa`, `pulse`, `oss`, `coreaudio`, `aaudio`, `dsound`, `wasapi`, `rtp` (to hermes-radio-daemon), `hl2` (a [Hermes-Lite 2](docs/HERMES-LITE-2.md) on the network, with no sound card or CAT), plus `shm`, `null`, `fifo` and `sock` for embedded and test use.
@@ -38,19 +38,20 @@ presents the result to your application as an ordinary TCP connection.
 
 Mercury runs on Linux, Windows and macOS, including Raspberry Pi.
 
-**On-air compatibility.** 1.9.27 connects to 1.9.27 only: it puts a new
-mode, PSK3, at rung 2 (connect minor 3), so it refuses 1.9.26 and older, in
-either direction, and logs why.  Development builds of `mercuryv2` after
-1.9.27 wrap the connect minor to 0: they refuse 1.9.21 to 1.9.27, both ways,
-and log why; 1.9.20, also minor 0, is not told apart, so don't pair one with
-it.  Nor are two development builds told apart: one without rung 7 drops
-every rung-7 poll from one with `rung7` on, so a ladder change lands before
-2.0 is released.  1.9.26 and 1.9.25 connect to each other,
+**On-air compatibility.** 1.9.28 connects to 1.9.28 only: it wraps the
+connect minor to 0, so it refuses 1.9.21 to 1.9.27, both ways, and logs why;
+1.9.20, also minor 0, is not told apart, so don't pair one with it.  Nor are
+two development builds told apart: one without rung 7 drops every rung-7
+poll from one with `rung7` on, so a ladder change lands before 2.0 is
+released.  1.9.27 connects to 1.9.27 only: it puts a new mode, PSK3, at
+rung 2 (connect minor 3), so it refuses 1.9.26 and older, in either
+direction, and logs why.  1.9.26 and 1.9.25 connect to each other,
 and refuse 1.9.24 and older: their ladders' levels mean other modes.  1.9.20 to 1.9.24 (the "2.0" architecture)
 connect to each other, but not to 1.9.19 or older: their connect frames have
 a packet type of their own (and 1.9.18 and 1.9.19 did not connect to each
 other either).  A station with `mfsk_tx_only` set needs 1.9.21 or later at
 the other end.  See
+[docs/RELEASE-1.9.28.md](docs/RELEASE-1.9.28.md),
 [docs/RELEASE-1.9.27.md](docs/RELEASE-1.9.27.md),
 [docs/RELEASE-1.9.26.md](docs/RELEASE-1.9.26.md),
 [docs/RELEASE-1.9.25.md](docs/RELEASE-1.9.25.md),
@@ -125,14 +126,16 @@ Mode behavior notes:
   affect an ARQ session.  `mercury -l` lists the indices: 0 DATAC1, 1 DATAC3,
   2 DATAC0, 3 DATAC4, 4 DATAC13, 5 DATAC14, 6 FSK_LDPC, 7 DATAC15, 8 DATAC16,
   9 DATAC17, 10 QAM16C2, 11 MFSK, 12 MFSK500, 13 DATAC17W, 14 QAM16C2W,
-  15 DATAN1, 16 QAM16N1, 17 QAM16N2, 18 MFSK2K.
+  15 DATAN1, 16 QAM16N1, 17 QAM16N2, 18 MFSK2K, 19 PSK3, 20 PSKC,
+  21 QAM64C2, 22 QAM64C2W.
 - During an ARQ session, control frames normally use DATAC16, and each direction's
   payload runs on the rungs of the session's bandwidth: at BW2300 MFSK
-  (MFSK500 on the deep floor), MFSK2K, DATAC4, DATAC3, DATAC1, DATAC17, QAM16C2; the BW500 and BW2750
+  (MFSK500 on the deep floor), MFSK2K, PSK3, DATAC3, DATAC1, DATAC17, QAM16C2, QAM64C2; the BW500 and BW2750
   ladders are in [docs/MODES.md](docs/MODES.md).  The start rung comes from
   the SNR measured on the connect; see [docs/CAROUSEL-ARQ.md](docs/CAROUSEL-ARQ.md).
 - VARA `BW500` keeps the link narrow.  The negotiated bandwidth selects one
-  of the three seven-rung payload ladders.
+  of the three payload ladders (seven rungs on BW500, eight on BW2300 and
+  BW2750).
 - `CALL` advertises the local BW token and `ACCEPT` returns the negotiated
   session token. If either side uses `BW500`, the link stays narrow; `BW2750`
   is preserved in `CONNECTED ... BW` only when both peers advertise it.
@@ -168,7 +171,7 @@ Transmit level and power notes:
 
 1. Install the dependencies:
     ```bash
-    sudo apt-get update && sudo apt-get install build-essential pkg-config libasound2-dev libpulse-dev libhamlib-dev make git
+    sudo apt-get update && sudo apt-get install build-essential pkg-config libasound2-dev libpulse-dev libhamlib-dev libfftw3-dev make git
     ```
 
 2. Clone Mercury GitHub repository:
@@ -224,6 +227,12 @@ Passed on the `make` command line, e.g. `make HAVE_HAMLIB=0`.
 
 Both are auto-detected with `pkg-config` when not set, so the default build
 picks them up if they are installed. Set them to `0` to opt out.
+
+OFDM acquisition uses the single-precision FFTW library when the target
+compiler can link it. Set `FREEDV_FFTW=0` to use the bundled kiss_fft.
+Windows, iOS and Android builds opt in with `FREEDV_FFTW=1`. Point
+`PKG_CONFIG_LIBDIR` at the target's `fftw3f.pc`; use a static FFTW build
+for a self-contained application package.
 
 **If the build fails on `hamlib/rig.h: No such file or directory`** while
 `libhamlib-dev` is installed, the package's headers are missing or broken —
@@ -726,6 +735,7 @@ measured thresholds: [docs/MODES.md](docs/MODES.md)):
 | **DATAC17** | 2250 Hz | 1184 B | Intermediate SNR, roughly 2× the goodput of DATAC1 |
 | **QAM16C2** | 2250 Hz | 1183 B | Good channels, roughly 2.9× DATAC1 |
 | **DATAC17W**, **QAM16C2W** | 2750 Hz | 1170 B, 1169 B | BW2750's rungs 5 and 6: DATAC17 and QAM16C2 on 44 carriers |
+| **QAM64C2**, **QAM64C2W** | 2250 Hz, 2750 Hz | 1192 B, 1150 B | Rung 7 of BW2300 and BW2750: 64-QAM on QAM16C2's and QAM16C2W's carriers, 1.5× their rate, for strong channels; asked for only with `[arq] rung7` on (off by default) |
 | **DATAN1**, **QAM16N1**, **QAM16N2** | 562 Hz | 243 B, 179 B, 242 B | BW500's rungs 4-6, on 9 carriers |
 | **MFSK** | 1000 Hz | 98 B | The deepest fringe: non-coherent 32-tone MFSK (50 % frame loss at −11.2 dB on AWGN, DATAC15 −10.3 dB; [measured](docs/MFSK-PORT.md)); the carousel's floor rung, and the carrier of CALLs and tone-pattern ACKs there |
 | **MFSK500** | 500 Hz | 98 B | The same frame in half the bandwidth (~26.2 s): the floor of a BW500 session, and of a wider one whose ACCEPT went on it (the deep floor) |

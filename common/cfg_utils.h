@@ -86,6 +86,7 @@
 #define CFG_KEY_ARQ_CALL_MAX_S                "arq:call_max_s"
 #define CFG_KEY_ARQ_CALL_MFSK500              "arq:call_mfsk500"
 #define CFG_KEY_ARQ_ANSWER_BW500              "arq:answer_bw500"
+#define CFG_KEY_ARQ_RUNG7                     "arq:rung7"
 #define CFG_KEY_ARQ_MFSK_TX_ONLY              "arq:mfsk_tx_only"
 #define CFG_KEY_ARQ_MAX_KEYDOWN_S             "arq:max_keydown_s"
 #define CFG_KEY_BUSY_DETECT                   "channel:busy_detect"
@@ -189,6 +190,9 @@ typedef struct {
     bool     answer_bw500;              /* ARQ: answer CALLs that advertise
                                          * 500 Hz.  Default true; false for
                                          * stations in the US ACDS segments. */
+    bool     rung7;                     /* ARQ: ask for rung 7 (64-QAM) when
+                                         * receiving.  Default false; a peer
+                                         * that asks is still sent it.       */
     bool     mfsk_tx_only;              /* ARQ: transmit MFSK only (FSK-only
                                          * radios).  Default false.          */
     int      max_keydown_s;             /* ARQ: longest carousel round asked
@@ -295,6 +299,19 @@ typedef struct {
  * defaults installed by cfg_set_defaults()).
  * Returns true on success, false if the file cannot be parsed. */
 bool cfg_read(mercury_config *cfg, const char *ini_path);
+
+/* The three TCP ports' usable ranges, in one place, so the file (cfg_read)
+ * and the flags (-U, -p, -b) refuse the same values (the #746 review's
+ * helper): ui_port takes 0 as "the default"; the ARQ base tops at 65534
+ * because its data port is base+1. */
+typedef enum {
+    CFG_PORT_UI,         /* 0..65535 */
+    CFG_PORT_ARQ_BASE,   /* 1..65534 */
+    CFG_PORT_BROADCAST   /* 1..65535 */
+} cfg_port_which;
+
+/* In range for |which|? */
+bool cfg_port_ok(long port, cfg_port_which which);
 
 /* Log, one line a key, what the file at |ini_path| sets, and how that differs
  * from what the daemon runs with (|cfg|: the defaults, the file, then the
