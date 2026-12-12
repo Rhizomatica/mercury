@@ -1815,6 +1815,23 @@ void freedv_set_acq_fft_enable(struct freedv *f, bool val) {
   if (f != NULL && f->ofdm != NULL) ofdm_set_acq_fft_enable(f->ofdm, val);
 }
 
+int freedv_set_acq_fold_enable(struct freedv *f, int on) {
+  if (f == NULL || f->ofdm == NULL) return 0;
+  return ofdm_set_acq_fold_enable(f->ofdm, on != 0) ? 1 : 0;
+}
+
+int freedv_get_acq_fold_enable(struct freedv *f) {
+  return (f != NULL && f->ofdm != NULL) ? (f->ofdm->acq_fold_en ? 1 : 0) : 0;
+}
+
+unsigned long freedv_get_acq_fold_declined(struct freedv *f) {
+  return (f != NULL && f->ofdm != NULL) ? f->ofdm->acq_fold_declined : 0;
+}
+
+size_t freedv_get_acq_fold_bytes(struct freedv *f) {
+  return (f != NULL && f->ofdm != NULL) ? ofdm_acq_fold_bytes(f->ofdm) : 0;
+}
+
 void freedv_set_timing_mx_thresh(struct freedv *f, float val) {
   if (f != NULL && f->ofdm != NULL) ofdm_set_timing_mx_thresh(f->ofdm, val);
 }

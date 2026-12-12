@@ -114,6 +114,15 @@ struct OFDM_CONFIG {
   float EsNodB; /* EsNo est used for LDPC decoder */
 };
 
+/* Metadata for one cached template spectrum (preamble or postamble) in the
+ * folded acquisition path; checked on every search before reuse. */
+struct ofdm_acq_cache {
+  const void *src;
+  int npsam;
+  int nfft;
+  bool valid;
+};
+
 struct OFDM {
   struct OFDM_CONFIG config;
 
@@ -265,13 +274,40 @@ struct OFDM {
    * window against the frequency-shifted preamble, and doing it by brute force
    * dominated idle RX CPU (measured 90 % of it).  Done by FFT instead; these
    * are allocated lazily on first use and sized to acq_nfft.  NULL/0 means the
-   * brute-force path is in use, which is always a valid fallback. */
-  void *acq_fwd;              /* forward plan (rx): kiss_fft_cfg / fftwf_plan */
-  void *acq_fwd2;             /* fftwf forward plan (known samples), FFTW only  */
-  void *acq_inv;              /* inverse plan, same alternatives                */
+   * brute-force path is in use, which is always a valid fallback. The folded
+   * search shares the forward plans and workspace with the stock search. */
+  void *acq_fwd;              /* forward plan for receive samples */
+  void *acq_fwd2;             /* FFTW forward plan for the known template */
+  void *acq_inv;              /* full-length inverse plan */
   int   acq_nfft;             /* transform length, 0 = not initialised    */
-  void *acq_buf;              /* one block: a, A, b, B, C, c (6 * nfft)   */
-  bool  acq_fft_en;           /* false forces the brute-force search      */
+  void *acq_buf;              /* one block: a, A, b, B, C, c (6 * nfft); fold shares scratch */
+  bool  acq_fft_en;           /* false forces brute force (and no fold)   */
+
+  /* Folded-spectrum burst acquisition search (off by default), owned solely by
+   * this instance.  ofdm_set_acq_fold_enable allocates only the fold's own
+   * inverse transform (acq_fold_inv) and buffer (acq_fold_buf); the stock
+   * transforms are allocated by the first search, and the fold is resized on
+   * search if grid parameters later change. */
+  bool  acq_fold_en;
+  /* Cumulative completions; diagnostic only, never used for sync decisions. */
+  unsigned long acq_fold_used;
+  /* Cumulative declines; diagnostic only, never used for sync decisions. */
+  unsigned long acq_fold_declined;
+  int   acq_fold_test_fail_alloc_after;
+  /* Diagnostics of the last folded search: index 0 is the preamble and index 1
+   * the postamble.  Written by acq_fold_search_burst(), never read by the
+   * receiver, and meaningful only when acq_fold_used advanced on that search. */
+  int   acq_fold_coarse_t[2];
+  float acq_fold_coarse_f[2];
+  float acq_fold_coarse_mx[2];
+  void *acq_fold_inv;         /* kiss_fft_cfg, inverse of length nfft/tstep */
+  void *acq_fold_buf;         /* B_pre, B_post, C_fold, c_dec               */
+  int   acq_fold_nfft;
+  int   acq_fold_tstep;
+  size_t acq_fold_inv_bytes;
+  size_t acq_fold_buf_bytes;
+  struct ofdm_acq_cache acq_cache_pre;
+  struct ofdm_acq_cache acq_cache_post;
 };
 
 /* Prototypes */
@@ -309,6 +345,18 @@ float ofdm_esno_est_dd(int bps, complex float *rx_sym, float *rx_amp, int nsym);
 float ofdm_snr_from_esno(struct OFDM *ofdm, float EsNodB);
 void ofdm_get_demod_stats(struct OFDM *ofdm, struct MODEM_STATS *stats,
                           complex float *rx_syms, int Nsymsperpacket);
+
+/* Heap bytes held by this instance for the folded path that stock code would
+ * not allocate: the fold's inverse transform and fold buffer, allocated by
+ * ofdm_set_acq_fold_enable; it does not include acq_fwd/acq_inv/acq_buf, which
+ * stock allocates lazily on the first search and which the folded search then
+ * shares; so this is exactly what turning the switch on adds. */
+size_t ofdm_acq_fold_bytes(const struct OFDM *ofdm);
+/* Test seam: 0 = never fail; n > 0 = fail the n-th allocation in fold setup.
+ * n counts the allocations of the folded path in the order made: 1-2 in the
+ * setter (fold transform, fold buffer), then 1-3 in the first search after a
+ * successful setter (acq_fwd, acq_inv, acq_buf). */
+void ofdm_acq_fold_test_fail_alloc(struct OFDM *ofdm, int n);
 
 #ifdef __cplusplus
 }

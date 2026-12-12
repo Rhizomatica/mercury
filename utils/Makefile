@@ -34,7 +34,7 @@ endif
 # for profiling the RX path, so there is nothing to gain from porting them to
 # the Windows build -- just exclude them and keep the cross-compile green.
 ifneq ($(OS),Windows_NT)
-OUT += resampler_bench rxcost_bench idle_cpu_probe modem_cpu_probe ldpc_speed
+OUT += resampler_bench rxcost_bench idle_cpu_probe modem_cpu_probe ldpc_speed acq_fold_paired
 
 # bcast_file_tool talks to Mercury's broadcast port with BSD sockets
 # (<arpa/inet.h>, <netinet/tcp.h>, unistd read/write), which mingw-w64 does not
@@ -155,11 +155,13 @@ rxcost_bench: rxcost_bench.c
 # Idle-listen CPU per acquisition threshold (PR #455 merge condition): noise
 # in, CPU seconds / false syncs / decode attempts out, per audio second so a
 # Pi 4 and a desktop make directly comparable tables.
-idle_cpu_probe: idle_cpu_probe.c bench_common.c ../modem/freedv/libfreedvdata.a
-	$(CC) $(CFLAGS) -o $@ $(filter %.c %.a %.o,$^) ../modem/freedv/libfreedvdata.a $(LDFLAGS) -lm
+# This directory's -Wextra warns about modem_freedv.c intentionally leaving an
+# advanced-open struct field unset; suppress it only for these two rules.
+idle_cpu_probe: idle_cpu_probe.c bench_common.c ../modem/modem_freedv.c ../modem/freedv/libfreedvdata.a
+	$(CC) $(CFLAGS) -Wno-missing-field-initializers -I../modem -I../modem/freedv -o $@ $(filter %.c %.a %.o,$^) ../modem/freedv/libfreedvdata.a $(LDFLAGS) -lm
 
-modem_cpu_probe: modem_cpu_probe.c bench_common.c ../modem/freedv/libfreedvdata.a
-	$(CC) $(CFLAGS) -o $@ $(filter %.c %.a %.o,$^) ../modem/freedv/libfreedvdata.a $(LDFLAGS) -lm
+modem_cpu_probe: modem_cpu_probe.c bench_common.c ../modem/modem_freedv.c ../modem/freedv/libfreedvdata.a
+	$(CC) $(CFLAGS) -Wno-missing-field-initializers -I../modem -I../modem/freedv -o $@ $(filter %.c %.a %.o,$^) ../modem/freedv/libfreedvdata.a $(LDFLAGS) -lm
 
 # CPU per decode of each OFDM LDPC code, failing and converging: the stock
 # decoder against the fast one and each of its kernels (docs/LDPC-FAST-FINDINGS.md)
@@ -170,6 +172,11 @@ ldpc_speed: ldpc_speed.c ../modem/freedv/libfreedvdata.a
 #   make -C utils gen_phi0_lut && utils/gen_phi0_lut > modem/freedv/ldpc_phi0_lut.c
 gen_phi0_lut: gen_phi0_lut.c ../modem/freedv/phi0.c
 	$(CC) $(CFLAGS) -I../modem/freedv -o $@ $^
+
+# Feeds one generated stream to a fold-off and a fold-on receiver and
+# compares them window by window.
+acq_fold_paired: acq_fold_paired.c ../modem/freedv/libfreedvdata.a
+	$(CC) $(CFLAGS) -I../modem/freedv -o $@ $(filter %.c %.a %.o,$^) ../modem/freedv/libfreedvdata.a $(LDFLAGS) -lm
 
 .PHONY: all clean run
 
