@@ -182,15 +182,21 @@ ID has ended (`car_on_tx_done`).
 
 ### Configuration and control port
 
-- `mercury.ini`, `[arq]`: `station_id = off|frame|cw`, default `off`.  ID
-  is a national rule (the US requires it, Brazil does not), so the operator
-  turns it on where it applies.  And
+- `mercury.ini`, `[arq]`: `station_id = disabled|allow|frame|cw`, default
+  `disabled`.  ID is a national rule (the US requires it, Brazil does not),
+  so the operator turns it on where it applies:
+  - `disabled`: never sends an ID, and the host's `CWID ON` is ignored.
+  - `allow`: the host decides.  ID is on after `CWID ON` and off after
+    `CWID OFF`, starting off.  Pat sends `CWID ON` at every start, so a US
+    Pat user needs only this line.
+  - `frame`: always sends the ID frame, whatever the host says.
+  - `cw`: always sends the ID in CW (step 4).
+  and
   `station_id_interval_s = 540` (clamped to 60..600).
-- `CWID ON|OFF` from the host cannot turn ID on.  Pat sends `CWID ON` at
-  every start, so honouring it would turn ID on for every Pat user,
-  wherever they are.  With `station_id = off`, `CWID ON` is still answered
-  `OK` and does nothing.  With ID on, `CWID OFF` turns it off for the run
-  and `CWID ON` turns it back on.
+- `CWID ON|OFF` acts only under `allow`.  The default can't be `allow`:
+  Pat sends `CWID ON` at every start, so ID would be on for every Pat user,
+  wherever they are.  Under `disabled`, `frame` and `cw`, `CWID ON|OFF` is
+  answered `OK` and changes nothing.
 - Control port, async:
   - `IDSENT <call>`: this station's ID has left the radio (on TX-complete).
   - `IDHEARD <call> <snr>`: a layout-3 station message from another station,
@@ -232,8 +238,8 @@ who keys and when (Verification).
    never identifies, and the "end of each communication" rule, with no
    carousel change.  `specs/teardown` gets the extra keydown after the end.
    Also in this step, since it turns the ID on:
-   - the switch: `[arq] station_id = off|frame`, default `off`, with
-     `CWID ON|OFF` acting only while it is on;
+   - the switch: `[arq] station_id = disabled|allow|frame`, default
+     `disabled`, with `CWID ON|OFF` acting only under `allow`;
    - refusing a 14- or 15-character MYCALL at startup when the ID is on,
      with a clear log line;
    - `IDSENT`/`IDHEARD` on the control port, and the docs.
