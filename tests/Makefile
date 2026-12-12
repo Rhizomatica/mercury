@@ -69,7 +69,7 @@ TEST_BINS = test_ring_buffer test_arq_protocol test_mode_table test_arq_timing t
             test_tcp_interfaces test_resampler test_pcm24 test_cap_recover test_play_recover test_arq_sim \
             test_arq_conn test_cfg_utils test_arq_tnc test_channel_busy \
             test_freedv_harq test_sock_wire test_rtp_wire test_rx_extra test_hl2_wire test_hl2_dsp test_virtual_clock test_watterson \
-            test_mercury_prng test_bcast_file test_car_short_msg test_car_deaf_ack \
+            test_mercury_prng test_bcast_file test_car_short_msg test_car_deaf_ack test_car_floor_mark \
             test_ofdm_acq test_ofdm_acq_fold test_acq_fold_switch test_rx_notch test_rx_blanker test_rx_filters_ladder test_ldpc_early_stop test_ldpc_flat test_ldpc_one_decoder test_qam64 test_tx_bpf test_crc_seed test_ui_status test_ui_devices test_ui_ptt_persist test_tx_pacing test_radio_port test_net_probe \
             test_radio_io_frequency test_mfsk test_rs_erasure test_carousel test_carousel_sim test_car_explore test_car_poll_size test_car_pattern_late test_car_probe_up test_car_rung7 \
             test_mfsk_harq test_mfsk_modem test_psk_modem test_ctl_modem test_rx_inflight test_pattern_ack_detection \
@@ -104,7 +104,7 @@ WINE ?= wine
 WIN_TEST_BINS = test_ring_buffer test_arq_protocol test_arq_timing test_arq_fsm test_arq_sim test_arq_conn \
                 test_arq_tnc test_cfg_utils test_channel_busy test_cap_recover test_play_recover test_pcm24 \
                 test_resampler test_freedv_harq test_sock_wire test_rtp_wire test_hl2_wire test_hl2_dsp \
-                test_virtual_clock test_watterson test_mercury_prng test_car_short_msg test_car_deaf_ack \
+                test_virtual_clock test_watterson test_mercury_prng test_car_short_msg test_car_deaf_ack test_car_floor_mark \
                 test_carousel_sim test_car_poll_size test_car_probe_up test_mfsk test_mfsk_harq test_rs_erasure \
                 test_rx_inflight test_tx_pacing test_radio_port test_radio_io_frequency test_ui_status \
                 test_ui_devices test_ui_ptt_persist test_ui_history test_ws_protocol test_message_store \
@@ -259,6 +259,9 @@ test_car_short_msg: sim/test_car_short_msg.c ../datalink_arq/carousel.c $(filter
 	$(CC) $(CFLAGS) -Isim -I../datalink_arq -I../modem/freedv -o $@ $(filter-out ../datalink_arq/carousel.c,$(filter %.c %.a %.o,$^)) $(LDFLAGS)
 
 test_car_deaf_ack: sim/test_car_deaf_ack.c ../datalink_arq/carousel.c $(filter-out sim/carousel_sim.c ../datalink_arq/carousel.c,$(CAROUSEL_SIM_SRC)) $(UNITY_SRC)
+	$(CC) $(CFLAGS) -Isim -I../datalink_arq -I../modem/freedv -o $@ $(filter-out ../datalink_arq/carousel.c,$(filter %.c %.a %.o,$^)) $(LDFLAGS)
+
+test_car_floor_mark: sim/test_car_floor_mark.c ../datalink_arq/carousel.c $(filter-out sim/carousel_sim.c ../datalink_arq/carousel.c,$(CAROUSEL_SIM_SRC)) $(UNITY_SRC)
 	$(CC) $(CFLAGS) -Isim -I../datalink_arq -I../modem/freedv -o $@ $(filter-out ../datalink_arq/carousel.c,$(filter %.c %.a %.o,$^)) $(LDFLAGS)
 
 # Every loss and sensing-failure pattern up to k on a short transfer
