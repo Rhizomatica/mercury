@@ -286,6 +286,15 @@ void modem_set_busy_reseed_on_hop(bool enabled)
 }
 bool modem_get_busy_reseed_on_hop(void) { return mock_busy_reseed; }
 
+static float mock_busy_threshold = 10.0f;
+static int   mock_busy_threshold_set_calls = 0;
+void modem_set_busy_threshold_db(float threshold_db)
+{
+    mock_busy_threshold = threshold_db;
+    mock_busy_threshold_set_calls++;
+}
+float modem_get_busy_threshold_db(void) { return mock_busy_threshold; }
+
 /* ---- in-flight frame stub (LISTEN OFF diagnostic) ---- */
 
 static bool mock_inflight = false;
@@ -468,6 +477,8 @@ void setUp(void)
     mock_busy_detect_set_calls = 0;
     mock_busy_reseed           = false;
     mock_busy_reseed_set_calls = 0;
+    mock_busy_threshold        = 10.0f;
+    mock_busy_threshold_set_calls = 0;
     mock_busy_channel_changed_calls = 0;
 }
 
@@ -1291,6 +1302,57 @@ void test_cmd_busy_switches_reject_bad_input(void)
 
     TEST_ASSERT_EQUAL_INT(0, mock_busy_detect_set_calls);
     TEST_ASSERT_EQUAL_INT(0, mock_busy_reseed_set_calls);
+}
+
+/* ---- BUSYTHRESHOLD: the busy detector's threshold while running ---- */
+
+void test_cmd_busythreshold_set_and_query(void)
+{
+    char query[] = "BUSYTHRESHOLD";
+    execute_control_command(query);
+    TEST_ASSERT_EQUAL(1, tcp_write_call_count);
+    TEST_ASSERT_EQUAL_STRING_LEN("BUSYTHRESHOLD 10\r", (char *)last_tcp_write_buf, 17);
+
+    tcp_write_call_count = 0;
+    char set[] = "BUSYTHRESHOLD 14";
+    execute_control_command(set);
+    assert_ok_response();
+    TEST_ASSERT_EQUAL_FLOAT(14.0f, mock_busy_threshold);
+
+    tcp_write_call_count = 0;
+    execute_control_command(query);
+    TEST_ASSERT_EQUAL_STRING_LEN("BUSYTHRESHOLD 14\r", (char *)last_tcp_write_buf, 17);
+
+    tcp_write_call_count = 0;
+    char low[] = "BUSYTHRESHOLD 3";            /* the ini's range, both ends */
+    execute_control_command(low);
+    assert_ok_response();
+    tcp_write_call_count = 0;
+    char high[] = "BUSYTHRESHOLD 40";
+    execute_control_command(high);
+    assert_ok_response();
+    TEST_ASSERT_EQUAL_FLOAT(40.0f, mock_busy_threshold);
+    TEST_ASSERT_EQUAL_INT(3, mock_busy_threshold_set_calls);   /* the queries set nothing */
+}
+
+/* Out of the ini's range, not a whole number, extra words, or the name run
+ * into its argument: WRONG, and the threshold stays. */
+void test_cmd_busythreshold_rejects_bad_input(void)
+{
+    static const char *bad[] = {
+        "BUSYTHRESHOLD 2", "BUSYTHRESHOLD 41", "BUSYTHRESHOLD -5",
+        "BUSYTHRESHOLD 12.5", "BUSYTHRESHOLD 12dB", "BUSYTHRESHOLD HIGH",
+        "BUSYTHRESHOLD 12 14", "BUSYTHRESHOLD12",
+    };
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        char cmd[64];
+        snprintf(cmd, sizeof(cmd), "%s", bad[i]);
+        tcp_write_call_count = 0;
+        execute_control_command(cmd);
+        assert_wrong_response();
+    }
+    TEST_ASSERT_EQUAL_INT(0, mock_busy_threshold_set_calls);
+    TEST_ASSERT_EQUAL_FLOAT(10.0f, mock_busy_threshold);
 }
 
 /* ---- MONITOR: the passive all-modes decoder (VARA-monitor style) ---- */
@@ -3266,6 +3328,8 @@ int main(void)
     RUN_TEST(test_cmd_beaconmode_sets_reports_and_refuses);
     RUN_TEST(test_cmd_busydetect_on_off_and_query);
     RUN_TEST(test_cmd_busyreseed_on_off_and_query);
+    RUN_TEST(test_cmd_busythreshold_set_and_query);
+    RUN_TEST(test_cmd_busythreshold_rejects_bad_input);
     RUN_TEST(test_cmd_busy_switches_reject_bad_input);
     RUN_TEST(test_cmd_monitor_on);
     RUN_TEST(test_cmd_monitor_off);

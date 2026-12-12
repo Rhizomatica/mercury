@@ -697,6 +697,23 @@ void modem_set_busy_cfg(float threshold_db, float hysteresis_db,
     pthread_mutex_unlock(&g_busy_cfg_lock);
 }
 
+/* The RX worker copies g_busy_cfg at each classification, so a new threshold
+ * applies from the next one: no restart, and no new noise floor. */
+void modem_set_busy_threshold_db(float threshold_db)
+{
+    pthread_mutex_lock(&g_busy_cfg_lock);
+    g_busy_cfg.threshold_db = threshold_db;
+    pthread_mutex_unlock(&g_busy_cfg_lock);
+}
+
+float modem_get_busy_threshold_db(void)
+{
+    pthread_mutex_lock(&g_busy_cfg_lock);
+    float db = g_busy_cfg.threshold_db;
+    pthread_mutex_unlock(&g_busy_cfg_lock);
+    return db;
+}
+
 bool modem_channel_busy(void)
 {
     return atomic_load_explicit(&g_channel_busy, memory_order_relaxed);

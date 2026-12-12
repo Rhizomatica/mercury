@@ -61,6 +61,7 @@
 #include "modem.h"
 #include "message_store.h"
 #include "mercury_version.h"
+#include "cfg_utils.h"          /* CFG_BUSY_THRESHOLD_DB_MIN/_MAX */
 
 static pthread_t tid[7];
 static bool tid_started[7];
@@ -909,6 +910,34 @@ static void execute_control_command(char *buffer)
                 reply_wrong(received);
             return;
         }
+    }
+
+    /* BUSYTHRESHOLD <dB>  -- the busy detector's threshold (ini
+     * busy_threshold_db), whole dB in the ini's range.  Bare, it reports it.
+     * Not saved, as BUSYDETECT: the ini sets it again at the next start. */
+    if (command_args(buffer, "BUSYTHRESHOLD"))
+    {
+        char words[CMD_MAX_WORDS][ARQ_EVENT_TEXT_MAX];
+        int n = split_words(buffer, words);
+        if (n == 1)
+        {
+            char reply[32];
+            int rn = snprintf(reply, sizeof(reply), "BUSYTHRESHOLD %d\r",
+                              (int)lrintf(modem_get_busy_threshold_db()));
+            tcp_write(CTL_TCP_PORT, (uint8_t *)reply, (size_t)rn);
+            return;
+        }
+        char *end = NULL;
+        long db = n == 2 ? strtol(words[1], &end, 10) : 0;
+        if (n == 2 && end != words[1] && *end == '\0' &&
+            db >= CFG_BUSY_THRESHOLD_DB_MIN && db <= CFG_BUSY_THRESHOLD_DB_MAX)
+        {
+            modem_set_busy_threshold_db((float)db);
+            tcp_write(CTL_TCP_PORT, (uint8_t *)"OK\r", 3);
+        }
+        else
+            reply_wrong(received);
+        return;
     }
 
     if (command_args(buffer, "PUBLIC"))

@@ -592,7 +592,8 @@ static bool cfg_read_dict(mercury_config *cfg, dictionary *ini, const char *ini_
                                                    cfg->busy_detect ? 1 : 0);
 
     if (cfg_get_int(ini, CFG_KEY_BUSY_THRESHOLD_DB, &i, ini_path) &&
-        i >= 3 && i <= 40)      cfg->busy_threshold_db = i;
+        i >= CFG_BUSY_THRESHOLD_DB_MIN && i <= CFG_BUSY_THRESHOLD_DB_MAX)
+        cfg->busy_threshold_db = i;
 
     if (cfg_get_int(ini, CFG_KEY_BUSY_HYSTERESIS_DB, &i, ini_path) &&
         i >= 0 && i <= 20)      cfg->busy_hysteresis_db = i;
