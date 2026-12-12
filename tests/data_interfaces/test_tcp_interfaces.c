@@ -295,6 +295,29 @@ void modem_set_busy_threshold_db(float threshold_db)
 }
 float modem_get_busy_threshold_db(void) { return mock_busy_threshold; }
 
+static float    mock_busy_hysteresis = 3.0f;
+static uint32_t mock_busy_hang       = 1500;
+static int      mock_busy_hyst_hang_set_calls = 0;   /* hysteresis, hang, debounce */
+void modem_set_busy_hysteresis_db(float hysteresis_db)
+{
+    mock_busy_hysteresis = hysteresis_db;
+    mock_busy_hyst_hang_set_calls++;
+}
+float modem_get_busy_hysteresis_db(void) { return mock_busy_hysteresis; }
+void modem_set_busy_hang_ms(uint32_t hang_ms)
+{
+    mock_busy_hang = hang_ms;
+    mock_busy_hyst_hang_set_calls++;
+}
+uint32_t modem_get_busy_hang_ms(void) { return mock_busy_hang; }
+static uint32_t mock_busy_debounce = 300;
+void modem_set_busy_on_debounce_ms(uint32_t on_debounce_ms)
+{
+    mock_busy_debounce = on_debounce_ms;
+    mock_busy_hyst_hang_set_calls++;
+}
+uint32_t modem_get_busy_on_debounce_ms(void) { return mock_busy_debounce; }
+
 /* ---- in-flight frame stub (LISTEN OFF diagnostic) ---- */
 
 static bool mock_inflight = false;
@@ -479,6 +502,10 @@ void setUp(void)
     mock_busy_reseed_set_calls = 0;
     mock_busy_threshold        = 10.0f;
     mock_busy_threshold_set_calls = 0;
+    mock_busy_hysteresis       = 3.0f;
+    mock_busy_hang             = 1500;
+    mock_busy_debounce         = 300;
+    mock_busy_hyst_hang_set_calls = 0;
     mock_busy_channel_changed_calls = 0;
 }
 
@@ -1353,6 +1380,73 @@ void test_cmd_busythreshold_rejects_bad_input(void)
     }
     TEST_ASSERT_EQUAL_INT(0, mock_busy_threshold_set_calls);
     TEST_ASSERT_EQUAL_FLOAT(10.0f, mock_busy_threshold);
+}
+
+/* BUSYHYSTERESIS, BUSYHANG and BUSYDEBOUNCE: the same, each in its ini
+ * range, and each leaves the other settings alone. */
+void test_cmd_busy_timing_and_hysteresis_set_and_query(void)
+{
+    char hq[] = "BUSYHYSTERESIS";
+    execute_control_command(hq);
+    TEST_ASSERT_EQUAL_STRING_LEN("BUSYHYSTERESIS 3\r", (char *)last_tcp_write_buf, 17);
+
+    tcp_write_call_count = 0;
+    char hset[] = "BUSYHYSTERESIS 0";          /* 0 is in the ini's range */
+    execute_control_command(hset);
+    assert_ok_response();
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, mock_busy_hysteresis);
+    tcp_write_call_count = 0;
+    char hmax[] = "BUSYHYSTERESIS 20";
+    execute_control_command(hmax);
+    assert_ok_response();
+    TEST_ASSERT_EQUAL_FLOAT(20.0f, mock_busy_hysteresis);
+
+    tcp_write_call_count = 0;
+    char gq[] = "BUSYHANG";
+    execute_control_command(gq);
+    TEST_ASSERT_EQUAL_STRING_LEN("BUSYHANG 1500\r", (char *)last_tcp_write_buf, 14);
+    tcp_write_call_count = 0;
+    char gset[] = "BUSYHANG 10000";
+    execute_control_command(gset);
+    assert_ok_response();
+    TEST_ASSERT_EQUAL_UINT32(10000, mock_busy_hang);
+    tcp_write_call_count = 0;
+    execute_control_command(gq);
+    TEST_ASSERT_EQUAL_STRING_LEN("BUSYHANG 10000\r", (char *)last_tcp_write_buf, 15);
+
+    tcp_write_call_count = 0;
+    char dq[] = "BUSYDEBOUNCE";
+    execute_control_command(dq);
+    TEST_ASSERT_EQUAL_STRING_LEN("BUSYDEBOUNCE 300\r", (char *)last_tcp_write_buf, 17);
+    tcp_write_call_count = 0;
+    char dset[] = "BUSYDEBOUNCE 5000";
+    execute_control_command(dset);
+    assert_ok_response();
+    TEST_ASSERT_EQUAL_UINT32(5000, mock_busy_debounce);
+    TEST_ASSERT_EQUAL_UINT32(10000, mock_busy_hang);           /* the hang stays */
+
+    TEST_ASSERT_EQUAL_INT(4, mock_busy_hyst_hang_set_calls);   /* the queries set nothing */
+    TEST_ASSERT_EQUAL_INT(0, mock_busy_threshold_set_calls);
+}
+
+void test_cmd_busy_timing_and_hysteresis_reject_bad_input(void)
+{
+    static const char *bad[] = {
+        "BUSYHYSTERESIS 21", "BUSYHYSTERESIS -1", "BUSYHYSTERESIS 1.5",
+        "BUSYHANG 10001", "BUSYHANG -1", "BUSYHANG 1500ms", "BUSYHANG 1 2",
+        "BUSYHANG1500", "BUSYDEBOUNCE 5001", "BUSYDEBOUNCE -1", "BUSYDEBOUNCE 0.3",
+    };
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        char cmd[64];
+        snprintf(cmd, sizeof(cmd), "%s", bad[i]);
+        tcp_write_call_count = 0;
+        execute_control_command(cmd);
+        assert_wrong_response();
+    }
+    TEST_ASSERT_EQUAL_INT(0, mock_busy_hyst_hang_set_calls);
+    TEST_ASSERT_EQUAL_FLOAT(3.0f, mock_busy_hysteresis);
+    TEST_ASSERT_EQUAL_UINT32(1500, mock_busy_hang);
+    TEST_ASSERT_EQUAL_UINT32(300, mock_busy_debounce);
 }
 
 /* ---- MONITOR: the passive all-modes decoder (VARA-monitor style) ---- */
@@ -3330,6 +3424,8 @@ int main(void)
     RUN_TEST(test_cmd_busyreseed_on_off_and_query);
     RUN_TEST(test_cmd_busythreshold_set_and_query);
     RUN_TEST(test_cmd_busythreshold_rejects_bad_input);
+    RUN_TEST(test_cmd_busy_timing_and_hysteresis_set_and_query);
+    RUN_TEST(test_cmd_busy_timing_and_hysteresis_reject_bad_input);
     RUN_TEST(test_cmd_busy_switches_reject_bad_input);
     RUN_TEST(test_cmd_monitor_on);
     RUN_TEST(test_cmd_monitor_off);

@@ -596,13 +596,16 @@ static bool cfg_read_dict(mercury_config *cfg, dictionary *ini, const char *ini_
         cfg->busy_threshold_db = i;
 
     if (cfg_get_int(ini, CFG_KEY_BUSY_HYSTERESIS_DB, &i, ini_path) &&
-        i >= 0 && i <= 20)      cfg->busy_hysteresis_db = i;
+        i >= CFG_BUSY_HYSTERESIS_DB_MIN && i <= CFG_BUSY_HYSTERESIS_DB_MAX)
+        cfg->busy_hysteresis_db = i;
 
     if (cfg_get_int(ini, CFG_KEY_BUSY_ON_DEBOUNCE_MS, &i, ini_path) &&
-        i >= 0 && i <= 5000)    cfg->busy_on_debounce_ms = i;
+        i >= CFG_BUSY_ON_DEBOUNCE_MS_MIN && i <= CFG_BUSY_ON_DEBOUNCE_MS_MAX)
+        cfg->busy_on_debounce_ms = i;
 
     if (cfg_get_int(ini, CFG_KEY_BUSY_HANG_MS, &i, ini_path) &&
-        i >= 0 && i <= 10000)   cfg->busy_hang_ms = i;
+        i >= CFG_BUSY_HANG_MS_MIN && i <= CFG_BUSY_HANG_MS_MAX)
+        cfg->busy_hang_ms = i;
 
     cfg->busy_reseed_on_hop = (bool) iniparser_getboolean(ini, CFG_KEY_BUSY_RESEED_ON_HOP,
                                                           cfg->busy_reseed_on_hop ? 1 : 0);
