@@ -1221,6 +1221,65 @@ static float snr_reading_mean(int mode, double snr_db, rx_chain_t chain, int see
     return n ? (float)(sum / n) : NAN;
 }
 
+/* One frame of `mode` at snr_db on white noise, its second half step_db
+ * weaker (a fade inside the frame); the decoder's in-frame spread
+ * (rx_fade_db), NAN if the frame did not decode. */
+static float fade_reading(int mode, double snr_db, double step_db, uint64_t seed)
+{
+    be->close(ctx); ctx = be->open(mode);
+    s_rng = seed;
+    int bytes = be->bits_per_frame(ctx) / 8, ndata = be->n_tx_samples(ctx), fs = be->sample_rate(ctx);
+    uint8_t *frame = malloc(bytes);
+    for (int i = 0; i < bytes - 2; i++) frame[i] = (uint8_t)(i * 13 + (int)seed);
+    uint16_t crc = freedv_gen_crc16(frame, bytes - 2);
+    frame[bytes - 2] = crc >> 8; frame[bytes - 1] = crc & 0xff;
+    int cap = ndata * 2 + 40000;
+    int16_t *pre = calloc(cap, 2), *dat = calloc(cap, 2), *post = calloc(cap, 2);
+    int np = be->preamble_tx(ctx, pre), nd = be->rawdata_tx(ctx, dat, frame), ns = be->postamble_tx(ctx, post);
+    int lead = fs, blen = np + nd + ns, total = lead + blen + fs;
+    double *x = calloc((size_t)total, sizeof(double)), ps = 0.0, g = pow(10.0, -step_db / 20.0);
+    for (int k = 0; k < blen; k++) {
+        double v = k < np ? pre[k] : k < np + nd ? dat[k - np] : post[k - np - nd];
+        ps += v * v;
+        if (k >= np + nd / 2) v *= g;
+        x[lead + k] = v;
+    }
+    ps /= blen;
+    double sigma = sqrt(ps * (fs / 2.0) / (3000.0 * pow(10.0, snr_db / 10.0)));
+    for (int k = 0; k < total; k++) x[k] += sigma * gauss();
+    int16_t *pb = malloc((size_t)total * 2);
+    for (int k = 0; k < total; k++) pb[k] = (int16_t)(x[k] > 32767 ? 32767 : x[k] < -32768 ? -32768 : x[k]);
+    uint8_t *out = calloc(bytes, 1);
+    float r = NAN;
+    int nin = be->nin(ctx);
+    for (int off = 0; off + nin <= total; off += nin) {
+        int n = be->rawdata_rx(ctx, out, &pb[off]);
+        if (n > 0 && !memcmp(out, frame, bytes)) { r = be->rx_fade_db(ctx); break; }
+    }
+    free(frame); free(pre); free(dat); free(post); free(x); free(pb); free(out);
+    return r;
+}
+
+/* The in-frame spread a receiver reads a steady link from ([arq]
+ * steady_climb): a frame on white noise holds within 0.6 dB, one whose
+ * second half fell 6 dB does not. */
+void test_mfsk_modem_in_frame_spread(void)
+{
+    const int modes[] = { MERCURY_MODE_MFSK, MERCURY_MODE_MFSK_W2 };
+    for (int m = 0; m < 2; m++) {
+        for (int s = 1; s <= 2; s++) {
+            uint64_t seed = 0x2545F4914F6CDD1DULL + 104729ULL * (uint64_t)s;
+            float steady = fade_reading(modes[m], 3.0, 0.0, seed);
+            float faded = fade_reading(modes[m], 3.0, 6.0, seed);
+            char msg[128];
+            snprintf(msg, sizeof msg, "mode %d seed %d: steady %.2f dB, faded %.2f dB", modes[m], s, steady, faded);
+            TEST_ASSERT_FALSE_MESSAGE(isnan(steady) || isnan(faded), msg);
+            TEST_ASSERT_TRUE_MESSAGE(steady > 0.0f && steady <= 0.6f, msg);
+            TEST_ASSERT_TRUE_MESSAGE(faded > 0.6f, msg);
+        }
+    }
+}
+
 /* The reading is the channel's, whatever the receiver passes or adds outside
  * the tones, and the same at every geometry.  On air the 2 kHz MFSK read
  * 6.6-7.3 dB over DATAC16 at K7EK and KG9NI and 12.3 dB under at VE4KLM, in
@@ -1614,5 +1673,6 @@ int main(void)
     RUN_TEST(test_mfsk_pattern_heard_at_the_offset_its_frames_measured);
     RUN_TEST(test_mfsk_pattern_heard_at_the_offset_every_geometry_measured);
     RUN_TEST(test_mfsk_modem_snr_reads_the_channel_at_every_geometry);
+    RUN_TEST(test_mfsk_modem_in_frame_spread);
     return UNITY_END();
 }

@@ -334,6 +334,19 @@ answer_bw500 = true
 ; two ends need not agree.  docs/MODES.md.
 rung7 = false
 
+; On a link that holds steady (white noise, not fading), climb sooner as a
+; receiver (default: false): off the slowest MFSK rung to the 2 kHz one from
+; an SNR of -8.5 dB as read, and from MFSK to PSK3 3 dB under its threshold.
+; Steady is read from how an MFSK frame's SNR moves within it and from frame
+; to frame.  Receiver only: the peer need not have it.
+steady_climb = false
+
+; A receiver that hears the peer's control only on MFSK keeps an MFSK rung
+; above the floor (MFSK2K) once it delivers, rather than asking for the
+; floor after each probe (default: false).  The sender's control then comes
+; on that rung.  Receiver only: the peer need not have it.
+deaf_mfsk_keep = false
+
 ; Transmit MFSK only (default: false).  For radios that can only transmit FSK
 ; (not PSK/QAM) — the QRP Labs QDX, QRPguys AFSK III and similar — which can
 ; key constant-envelope MFSK but not the OFDM/QAM payload modes.  When set,

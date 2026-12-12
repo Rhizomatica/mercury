@@ -70,6 +70,10 @@ struct modem_backend {
     int   (*nin)(void *ctx);
     int   (*rawdata_rx)(void *ctx, uint8_t *bytes_out, const int16_t *demod_in);
     void  (*get_stats)(void *ctx, int *sync, float *snr);
+    /* How far the SNR of the frame rawdata_rx last returned moved within it:
+     * the spread of its segments' readings (dB), 0 when unknown (optional;
+     * null-checked).  The carousel reads a steady link from it (MFSK). */
+    float (*rx_fade_db)(void *ctx);
     int   (*get_rx_status)(void *ctx);
     /* The mode of the frame rawdata_rx last returned, for a codec that
      * decodes more than one (optional; null-checked, the worker's mode

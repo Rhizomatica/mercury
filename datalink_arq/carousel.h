@@ -176,6 +176,13 @@ typedef struct {
     float    snr_last;              /* ...and its latest reading */
     uint64_t snr_ms;                /* ...and when it came */
     bool     snr_valid;
+    float    snr_move;              /* how far a data frame's reading moves
+                                     * from the one before, smoothed (dB) */
+    float    snr_data_last;         /* ...the reading before, */
+    int      snr_data_mode;         /* ...its mode (-1: none) */
+    uint8_t  snr_moves;             /* ...and how many moves it has seen */
+    float    fade_db;               /* the last MFSK data frame's in-frame SNR
+                                     * spread (dB), 0 unknown (car_note_fade) */
     uint64_t deadline[CAR_NTIMERS]; /* 0 = disarmed */
     uint64_t last_carrier_ms;       /* the peer was last heard on the air */
     uint64_t heard_ms;              /* ...last decoded: a frame or a pattern */
@@ -427,6 +434,11 @@ bool car_slot_reserved(const car_t *m, uint64_t start, uint64_t end);
 void car_set_nav_ms(uint32_t ms);
 void car_set_short_rung(bool on);   /* small backlogs on the shortest rung (default on) */
 void car_set_rung7(bool on);        /* ask for rung 7, 64-QAM ([arq] rung7, default off) */
+void car_set_steady_climb(bool on); /* rx: climbs on a steady link ([arq] steady_climb, default off) */
+/* The in-frame SNR spread of the frame car_on_frame is about to take
+ * (modem_backend_t.rx_fade_db; 0 unknown). */
+void car_note_fade(car_t *c, int mode, bool control, float fade_db);
+void car_set_deaf_mfsk_keep(bool on); /* a deaf receiver keeps an MFSK rung that delivers ([arq] deaf_mfsk_keep, off) */
 /* The longest keydown this station keys, in ms (0: the protocol's 30 s
  * round); rounds it accepts stay at 30 s (arq:max_keydown_s, #445).  A
  * session takes it at car_init unless its car_io_t sets one. */

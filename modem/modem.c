@@ -2714,7 +2714,8 @@ static void process_received_frame(const uint8_t *data,
                                    float snr_est,
                                    int mode,
                                    bool seeded,
-                                   uint32_t age_ms)
+                                   uint32_t age_ms,
+                                   float fade_db)
 {
     size_t payload_nbytes;
     int frame_type;
@@ -2733,7 +2734,7 @@ static void process_received_frame(const uint8_t *data,
     {
         if (arq_policy_ready)
             arq_handle_carousel_frame(data, payload_nbytes, mode,
-                                      ARQ_MODE_IS_CONTROL(mode), snr_est, age_ms);
+                                      ARQ_MODE_IS_CONTROL(mode), snr_est, age_ms, fade_db);
         return;
     }
 
@@ -3392,6 +3393,7 @@ static void rx_decoder_consume_chunk(rx_decoder_state_t *state,
         nbytes_out = (size_t)be->rawdata_rx(ctx, state->bytes_out, state->demod_in);
         /* The mode the frame came on: the control codec decodes two. */
         int fmode = nbytes_out > 0 && be->rx_mode ? be->rx_mode(ctx) : state->mode;
+        float fade_db = nbytes_out > 0 && be->rx_fade_db ? be->rx_fade_db(ctx) : 0.0f;
         /* The main radio's frames set the link's telemetry; an extra
          * receiver's decoders, like the monitors, only deliver frames. */
         bool main_path = !monitor && state->branch == 0;
@@ -3530,7 +3532,8 @@ static void rx_decoder_consume_chunk(rx_decoder_state_t *state,
                                        snr_est,
                                        fmode,
                                        seeded,
-                                       age_ms);
+                                       age_ms,
+                                       fade_db);
         }
 next_step:
 

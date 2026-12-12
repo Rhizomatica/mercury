@@ -1232,6 +1232,16 @@ static float level_min_db(const car_t *c, int lv)
  * the application heard nothing.  The SNR only ever excludes: on NVIS it
  * reads 10 dB where fast rungs fail anyway, and measurement handles that. */
 #define SNR_GATE_DB 3.0f
+/* The reading from which MFSK2K is tried on a steady link (steady_climb,
+ * floor_leave_db).  On air (IONOS bridge, white noise, 3 runs per build):
+ * at WGN -3 dB the floor read -6.9 to -7.6, climbed, and the session
+ * finished (119-148 s against 870-939 B on the floor); at WGN -6 dB it read
+ * -9.3 to -10.6, and from a line of -10.3 it climbed there too: the MFSK2K
+ * probe ran at 4 B/s against the floor's 5-6, the session fell back a round
+ * later and delivered 548 B against the floor's 870 in all five runs that
+ * connected.  -8.5 lies between the two. */
+#define FLOOR_LEAVE_STEADY_DB -8.5f
+static bool link_steady(const car_t *c);
 /* How long a data frame's reading keeps control-mode readings out of the rung
  * estimate (car_on_frame, #501). */
 #define CTL_READING_DATA_MS 120000
@@ -1270,7 +1280,8 @@ static bool level_marginal(const car_t *c, int lv)
 
 static bool level_gated(const car_t *c, int lv)
 {
-    return c->snr_valid && c->snr_ema < level_min_db(c, lv) - SNR_GATE_DB &&
+    float line = level_min_db(c, lv) - SNR_GATE_DB;
+    return c->snr_valid && c->snr_ema < line &&
            !(c->rung[lv].sent >= 3.0 && level_delivery(c, lv) >= 0.7);
 }
 
@@ -1405,6 +1416,19 @@ static int level_earned(const car_t *c, int lv)
      * earns them as before: NVIS reads 10 dB where DATAC3 loses most frames,
      * and on the SNR alone it asked for 7-frame rounds at 67-93 % loss. */
     if (!level_marginal(c, lv) && c->snr_valid && got >= 0.5 && c->rung[lv].lost < 0.05) return keydown_cap(c, lv);
+    /* On a steady link (link_steady, [arq] steady_climb) a probe that came
+     * whole earns full rounds too: there the next frame decodes as the last
+     * one did.  On air (IONOS WGN -6 dB) the floor climbed to MFSK2K, which
+     * decoded every frame, but its rounds grew 1, 2, 4, each growth a poll on
+     * the floor (13.6 s and two turnarounds, ~22 s), and the transfer ended a
+     * frame short: 939 B of 1,024 in 180 s; and (IONOS MPP -3 dB 4244, PR
+     * deaf_mfsk_keep alone) 1, 2, 4, 4 frames: 893 B.  Sim, 1 KB in 180 s,
+     * 30 seeds: cliff:-8 and cliff:-9 22 -> 25 done, stepa:0:-9:30:12
+     * 14 -> 15 (151 -> 139 s), step:0:-10:60 25 -> 26; fading unchanged.
+     * MFSK rungs only: the steadiness is read from MFSK frames (fade_db) and
+     * the measurements are MFSK2K's; an OFDM probe keeps the rule above. */
+    if (got >= 0.5 && c->rung[lv].lost < 0.05 && mercury_mode_is_mfsk(lmode(c, lv)) && link_steady(c))
+        return keydown_cap(c, lv);
     return 1 + (int)((level_marginal(c, lv) || !c->snr_valid) && !proven ? got : 2.0 * got);
 }
 /* What a measured rung delivers per second, in the rounds it has earned. */
@@ -1449,6 +1473,98 @@ static int cap_level(const car_t *c, int lv) { return lv > c->max_level ? c->max
  * no car_t member.  The start rung is at most 6 either way (START). */
 static bool g_rung7 = false;
 void car_set_rung7(bool on) { g_rung7 = on; }
+
+/* [arq] steady_climb (off by default): on a link that holds steady the
+ * receiver climbs sooner -- off the floor to MFSK2K from a reading of -8.5 dB
+ * (floor_leave_db), and from MFSK to PSK3 within the whole gate
+ * (climb_allowance).  Off, link_steady is never true and nothing changes.
+ * On air (IONOS WGN, against the reference modem): at -6 dB the floor read
+ * -8.4 dB, delivered every frame, and the transfer stayed there, 870-912 B
+ * of 1,024 in 180 s; at 0 dB the first MFSK2K frame read -4.7 dB, just past
+ * the half gate under PSK3's -3.0, and a 2-frame MFSK2K round came first. */
+static bool g_steady_climb = false;
+void car_set_steady_climb(bool on) { g_steady_climb = on; }
+
+/* Whether the link holds steady.  By how far one data frame's reading moves
+ * from the one before (car_on_frame): on the IONOS route the floor's
+ * readings moved 0.14-0.27 dB a frame on white noise at -6 dB and 0.46-0.74
+ * on MPP; MFSK2K's 0.15-0.43 and 0.68-1.33.  And by the last MFSK frame's
+ * in-frame spread (car_note_fade): through the real modem white noise
+ * spread 0.09-0.48 dB from +3 to -11 dB (316 frames of 316 under 0.6),
+ * Watterson poor, moderate and good under 0.6 in 7 frames of 595.  One
+ * steady frame is enough; a frame that faded within it, or moves that say
+ * the link fades, say no. */
+#define SNR_MOVE_STEADY_DB 0.4f
+#define SNR_MOVE_CAP_DB    1.5f
+#define FADE_STEADY_DB     0.6f
+/* steady_climb acts on the 1 kHz MFSK floor's ladders only, where every
+ * figure behind it was measured: not the deep ladders' MFSK_N32 floor, whose
+ * reading may sit differently under the channel, nor the 500 Hz ladder.
+ * One steady frame's spread is enough until there are moves to read:
+ * waiting for two moves (three floor frames) held HF WGN -3 on the floor one
+ * or two 30 s rounds longer, 985 B/985 B/151 s against 119 s x3 leaving
+ * after the first frame. */
+static bool steady_ladder(const car_t *c)
+{
+    return g_steady_climb && lmode(c, 0) == MERCURY_MODE_MFSK;
+}
+static bool link_steady(const car_t *c)
+{
+    if (!steady_ladder(c)) return false;
+    bool moves = c->snr_moves >= 2 && c->snr_move <= SNR_MOVE_STEADY_DB;
+    if (c->fade_db <= 0.0f) return moves;
+    if (c->fade_db > FADE_STEADY_DB) return false;
+    return c->snr_moves >= 2 ? moves : true;
+}
+
+/* Whether the last MFSK frame itself held steady. */
+static bool fade_says_steady(const car_t *c)
+{
+    return steady_ladder(c) && c->fade_db > 0.0f && c->fade_db <= FADE_STEADY_DB;
+}
+
+void car_note_fade(car_t *c, int mode, bool control, float fade_db)
+{
+    if (!c || control || !mercury_mode_is_mfsk(mode) || fade_db <= 0.0f) return;
+    c->fade_db = fade_db;
+    car_trace(c, "rx: in-frame spread %.2f dB", fade_db);
+}
+
+/* How far under a rung's threshold its first try may start: half the gate.
+ * From MFSK to PSK3, when the last MFSK frame held steady, the whole gate
+ * (steady_climb): PSK3 decodes 90 % at -4.5 dB on white noise, 1.5 dB under
+ * its -3.0 threshold, which carries a fading margin (+1.6 dB CCIR
+ * Moderate).  On air (IONOS WGN -1 dB) MFSK2K's first reading was -4.6 to
+ * -5.1 dB, past the half gate, and PSK3 then decoded every frame at -1.8 to
+ * -3.1; WGN -1/-2/-3 dB, 4 runs each: 89.5 -> 61.3 s, 112.9 -> 71.0 s,
+ * 119.2 -> 85.9 s, PSK3 107 frames of 107. */
+static float climb_allowance(const car_t *c, int from, int to)
+{
+    if (mercury_mode_is_mfsk(lmode(c, from)) && lmode(c, to) == MERCURY_MODE_PSK3 && fade_says_steady(c))
+        return SNR_GATE_DB;
+    /* Off the floor to an MFSK rung on a steady link: from the steady
+     * floor's line (floor_leave_db), under the -8.0 dB that half of
+     * MFSK2K's gate asks (on air, IONOS WGN -3 dB: the floor read -6.9 to
+     * -7.6). */
+    if (from == 0 && to > 0 && mercury_mode_is_mfsk(lmode(c, to)) && link_steady(c) &&
+        level_min_db(c, to) - FLOOR_LEAVE_STEADY_DB > SNR_GATE_DB / 2)
+        return level_min_db(c, to) - FLOOR_LEAVE_STEADY_DB;
+    return SNR_GATE_DB / 2;
+}
+
+/* How well I must hear the peer to leave the floor for rung lv: DATAC15's
+ * threshold, where my poll and the sender's control still reach across.
+ * MFSK2K on a steady link (steady_climb): FLOOR_LEAVE_STEADY_DB, a reading
+ * of -8.5.  Through the real modem on white noise MFSK2K decodes 30/30 at
+ * -8 dB SNR3k and 25/30 at -9 (0 at -10); the floor reads ~1.3 dB under
+ * the channel (test_mfsk_modem, snr_reads_the_channel).  A line of -10.3
+ * (a -9 dB channel) climbed on air at WGN -6 dB and lost there: what
+ * MFSK2K decodes at -9 does not pay for the probe and the round back. */
+static float floor_leave_db(const car_t *c, int lv)
+{
+    if (lv > 0 && mercury_mode_is_mfsk(lmode(c, lv)) && link_steady(c)) return FLOOR_LEAVE_STEADY_DB;
+    return ARQ_SNR_MIN_DATAC15_DB;
+}
 static int rx_top(const car_t *c) { return !g_rung7 && c->max_level > 6 ? 6 : c->max_level; }
 /* ...and for my rounds: the floor while I transmit only MFSK.  The peer names
  * the floor for them anyway (deaf to me for good: CAR_DEAF_MFSK_TX). */
@@ -1642,7 +1758,8 @@ static int choose_level(const car_t *c, uint64_t now)
          * at 6.1-6.8 dB, DATAC17 (7 dB) was never tried, and the session
          * stayed on DATAC1; the build before reached DATAC17 there, and it
          * delivered. */
-        if (!c->rung[up].rounds && c->snr_valid && c->snr_ema < level_min_db(c, up) - SNR_GATE_DB / 2) break;
+        if (!c->rung[up].rounds && c->snr_valid &&
+            c->snr_ema < level_min_db(c, up) - climb_allowance(c, best, up)) break;
         if (!level_allowed(c, up)) {
             if (!reprobe_due(c, up, now)) break;
         } else if (c->rung[up].rounds && c->polls - c->rung[up].round_at < probe_every(c, up)) {
@@ -2535,9 +2652,62 @@ static size_t s_peer_expect(const car_t *c)
  * ladder's backoff (reprobe_due); without the probe a connect that went to
  * MFSK stayed on it to the end (Go harness, itur-mq at 15 dB with the callee
  * late: 1820 s for 8 KB, 175 s without the late callee's MFSK). */
+/* [arq] deaf_mfsk_keep (car_set_deaf_mfsk_keep, off): a deaf receiver keeps,
+ * for whole rounds, an MFSK rung above the floor that has delivered.  There
+ * the sender's control comes on the rung itself (my_ctl_mode: s_prev_lv, my
+ * poll's rung), which my payload decoder hears, so a lost poll of mine does
+ * not leave me where its asks cannot reach.  Without it a probe that came
+ * whole earned a full round, the one-frame rule refused it, and the session
+ * went back to the floor for good: on air (IONOS MPP -3 dB 4244 and WGN -3,
+ * after a connect on MFSK) MFSK2K delivered its probe at -4.8 dB, 7 B/s
+ * against the floor's 5, and the transfer ended on the floor at 548 B of
+ * 1,024 in all four trials.  Receiver only. */
+static bool g_deaf_mfsk_keep = false;
+void car_set_deaf_mfsk_keep(bool on) { g_deaf_mfsk_keep = on; }
+/* A rung that delivers DEAF_KEEP_P_OK of what it sends is kept, deaf by the
+ * reading alone too: on air (IONOS MPP -6 dB, 4243) MFSK2K delivered 9 of 10
+ * at 8 B/s, one round lost its tail, and the receiver asked for the floor at
+ * 6 B/s: 778 B of 1,024. */
+#define DEAF_KEEP_P_OK 0.6
+static bool deaf_mfsk_keeps(const car_t *c, int lv)
+{
+    if (!g_deaf_mfsk_keep || c->master || lv <= 0 || !mercury_mode_is_mfsk(lmode(c, lv))) return false;
+    double sent = c->rung[lv].sent, got = sent - c->rung[lv].lost;
+    /* Deaf by evidence (CAR_DEAF_HARD, _LOSS): any frame it delivered, data
+     * of my own or not.  The rule below for data of my own costs here: sim,
+     * 1 KB both ways after an MFSK connect, 20 seeds, with it for these
+     * too: asym:-6:3 349 -> 459 s, cliff:-6 550 -> 623 s, fade:-5:1
+     * 610 -> 647 s; asym:-9:3 8 KB both ways 10/10 intact either way. */
+    if (c->ctl_deaf == CAR_DEAF_HARD || c->ctl_deaf == CAR_DEAF_LOSS) return got >= 0.5;
+    /* Deaf by the reading alone (CAR_DEAF_SNR): a rung whose record says it
+     * delivers, from its first frame -- on air (IONOS MPP -6 dB, 4243) the
+     * MFSK2K probe came whole at -4.8 dB, its reading made me deaf in the
+     * same instant, and the session stayed on the floor to the end (548 B).
+     * Not with data of my own: turns that go both ways left my decoder on
+     * the floor while the sender's rounds came on MFSK2K, and neither end
+     * heard the other again (sim, asym:-9:3 both ways: 5,400 B of 8,192 in
+     * 8 h). */
+    return c->ctl_deaf == CAR_DEAF_SNR && !has_data(c) && sent >= 1.0 && got >= DEAF_KEEP_P_OK * sent;
+}
+
 static int deaf_rung(const car_t *c, int lv)
 {
     if (!c->ctl_deaf || !c->io.pattern) return lv;
+    if (deaf_mfsk_keeps(c, lv)) return lv;
+    /* Deaf by the reading alone, an MFSK rung above the floor on a steady
+     * link (floor_leave_db, steady_climb): the sender's control to me goes
+     * on the rung my poll named (my_ctl_mode), which my payload decoder
+     * hears; a probe, then whole rounds while it delivers DEAF_KEEP_P_OK of
+     * what it sends, the bar deaf_mfsk_keep's rule asks too: one frame
+     * delivered does not keep a rung at its cliff.  Not with data of my own:
+     * turns that go both ways left my decoder on the floor while the sender's
+     * rounds came on MFSK2K, and neither end heard the other again (sim,
+     * asym:-9:3 both ways: 5,400 B of 8,192 in 8 h). */
+    if (c->ctl_deaf == CAR_DEAF_SNR && lv > 0 && mercury_mode_is_mfsk(lmode(c, lv)) && link_steady(c) &&
+        !has_data(c)) {
+        double sent = c->rung[lv].sent, got = sent - c->rung[lv].lost;
+        return level_earned(c, lv) <= 1 || (sent >= 1.0 && got >= DEAF_KEEP_P_OK * sent) ? lv : 0;
+    }
     return (c->ctl_deaf == CAR_DEAF_HARD || c->ctl_deaf == CAR_DEAF_LOSS) && lv > 0 && level_earned(c, lv) <= 1
          ? lv : 0;
 }
@@ -2589,7 +2759,7 @@ static int rx_next(car_t *c, uint64_t now, int *plv, int *pn)
     /* Leave the floor only when a poll can reach the sender: asking for
      * another rung re-binds my decoder to it at once.  And a receiver that
      * hears the peer's control only on MFSK stays there (deaf_rung). */
-    if (floor && lv > 0 && !(c->snr_valid && c->snr_ema >= ARQ_SNR_MIN_DATAC15_DB)) lv = 0;
+    if (floor && lv > 0 && !(c->snr_valid && c->snr_ema >= floor_leave_db(c, lv))) lv = 0;
     lv = deaf_rung(c, lv);
     /* A pattern answers a sender that is streaming the floor: one of its
      * floor rounds has come since my last poll. */
@@ -3680,6 +3850,7 @@ void car_init(car_t *c, const car_io_t *io, int rx_level, int tx_level)
     c->tx_level = -1;
     c->s_prev_lv = c->ok_lv = -1;
     c->rx_data_lv = -1;
+    c->snr_data_mode = -1;
     c->max_level = CAR_NLEVELS - 1;
     c->ladder = NULL;
     c->io.max_keydown_ms = io->max_keydown_ms ? clamp_keydown_ms(io->max_keydown_ms) : g_max_keydown_ms;
@@ -3886,6 +4057,18 @@ bool car_on_frame(car_t *c, uint64_t now, const uint8_t *bytes, size_t len, int 
         }
         if (!ctl_only) {
             c->snr_ema = ema;
+            /* How far a data frame's reading moves from the last one of its
+             * mode (link_steady); a step of the channel is one move, not
+             * fading: capped. */
+            if (!control) {
+                if (c->snr_data_mode == mode) {
+                    float d = fminf(fabsf(snr_db - c->snr_data_last), SNR_MOVE_CAP_DB);
+                    c->snr_move = c->snr_moves ? 0.7f * c->snr_move + 0.3f * d : d;
+                    if (c->snr_moves < 255) c->snr_moves++;
+                }
+                c->snr_data_last = snr_db;
+                c->snr_data_mode = mode;
+            }
             /* Two readings in a row more than SNR_GATE_DB to one side of the
              * smoothed one move it to the nearer of them: smoothing is for a
              * noisy estimate, not for a channel that has moved.  In the sim,

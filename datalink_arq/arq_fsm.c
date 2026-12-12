@@ -2243,6 +2243,7 @@ static void car_connect_callee(arq_session_t *sess, const arq_event_t *ev)
     uint64_t now = time_now_ms();
     car_start(sess, false, now);
     if (g_timing) g_timing->frames_rx++;
+    car_note_fade(sess->car, ev->mode, ev->from_control, ev->rx_fade_db);
     car_on_frame(sess->car, now, ev->payload, ev->payload_len, ev->mode, ev->from_control, ev->rx_snr,
                      ev->rx_age_ms);
     car_fail_closed(sess, now);
@@ -2628,6 +2629,7 @@ static void fsm_disconnecting(arq_session_t *sess, const arq_event_t *ev)
         {
         case ARQ_EV_RX_CAROUSEL:
             sess->car_last_rx_ms = now;      /* the caller is there: callee_quiet_end_at */
+            car_note_fade(sess->car, ev->mode, ev->from_control, ev->rx_fade_db);
             car_on_frame(sess->car, now, ev->payload, ev->payload_len, ev->mode, ev->from_control, ev->rx_snr,
                      ev->rx_age_ms);
             return;
@@ -2928,6 +2930,7 @@ static bool fsm_connected_carousel(arq_session_t *sess, const arq_event_t *ev)
     case ARQ_EV_RX_CAROUSEL:
         sess->car_last_rx_ms = now;
         if (g_timing) g_timing->frames_rx++;
+        car_note_fade(sess->car, ev->mode, ev->from_control, ev->rx_fade_db);
         peer_end = car_on_frame(sess->car, now, ev->payload, ev->payload_len, ev->mode, ev->from_control,
                                 ev->rx_snr, ev->rx_age_ms);
         if (car_fail_closed(sess, now)) return true;
