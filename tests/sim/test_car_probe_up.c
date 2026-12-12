@@ -256,20 +256,31 @@ void test_steady_climb_floor_line_on_one_steady_frame(void)
     car_set_steady_climb(false);
 }
 
-/* ...and only on the 1 kHz floor where it was measured: a deep ladder's
- * MFSK_N32 floor keeps DATAC15's line. */
-void test_steady_climb_floor_line_not_on_the_deep_floor(void)
+/* ...and only on the 1 kHz floor's ladders, where it was measured: on a
+ * deep ladder's MFSK_N32 floor nothing of steady_climb applies -- the floor
+ * line, full rounds for a whole MFSK probe, PSK3 within the whole gate. */
+void test_steady_climb_not_on_the_deep_floor(void)
 {
     car_set_bandwidth(&car, 2300, MERCURY_MODE_MFSK_N32);
     TEST_ASSERT_TRUE(lmode(&car, 0) != MERCURY_MODE_MFSK);
     int lv = 1;
     while (lv <= car.max_level && !mercury_mode_is_mfsk(lmode(&car, lv))) lv++;
     TEST_ASSERT_TRUE(lv <= car.max_level);
-    car_set_steady_climb(true);
+    int psk3 = lv + 1;
+    TEST_ASSERT_EQUAL_INT(MERCURY_MODE_PSK3, lmode(&car, psk3));
+    car.snr_ema = car.snr_last = level_min_db(&car, lv) + 0.5f;
+    TEST_ASSERT_TRUE(level_marginal(&car, lv));
+    score(lv, 1);
     car.fade_db = 0.3f;
     car.snr_moves = 2; car.snr_move = 0.2f;
-    TEST_ASSERT_TRUE(link_steady(&car));
+    int off = level_earned(&car, lv);
+    TEST_ASSERT_TRUE(off < keydown_cap(&car, lv));
+    car_set_steady_climb(true);
+    TEST_ASSERT_FALSE(link_steady(&car));
+    TEST_ASSERT_FALSE(fade_says_steady(&car));
     TEST_ASSERT_EQUAL_FLOAT(ARQ_SNR_MIN_DATAC15_DB, floor_leave_db(&car, lv));
+    TEST_ASSERT_EQUAL_INT(off, level_earned(&car, lv));
+    TEST_ASSERT_EQUAL_FLOAT(SNR_GATE_DB / 2, climb_allowance(&car, lv, psk3));
     car_set_steady_climb(false);
 }
 
@@ -315,7 +326,7 @@ int main(void)
     RUN_TEST(test_steady_climb_off_a_whole_probe_earns_as_before);
     RUN_TEST(test_steady_climb_on_a_whole_probe_earns_full_rounds);
     RUN_TEST(test_steady_climb_floor_line_on_one_steady_frame);
-    RUN_TEST(test_steady_climb_floor_line_not_on_the_deep_floor);
+    RUN_TEST(test_steady_climb_not_on_the_deep_floor);
     RUN_TEST(test_steady_climb_full_rounds_not_for_a_marginal_ofdm_rung);
     return UNITY_END();
 }

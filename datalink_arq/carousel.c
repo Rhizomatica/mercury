@@ -1242,7 +1242,6 @@ static float level_min_db(const car_t *c, int lv)
  * connected.  -8.5 lies between the two. */
 #define FLOOR_LEAVE_STEADY_DB -8.5f
 static bool link_steady(const car_t *c);
-static bool steady_floor(const car_t *c);
 /* How long a data frame's reading keeps control-mode readings out of the rung
  * estimate (car_on_frame, #501). */
 #define CTL_READING_DATA_MS 120000
@@ -1282,12 +1281,6 @@ static bool level_marginal(const car_t *c, int lv)
 static bool level_gated(const car_t *c, int lv)
 {
     float line = level_min_db(c, lv) - SNR_GATE_DB;
-    /* An MFSK rung on a steady link (steady_climb): gated only under the
-     * steady floor's line (floor_leave_db) when that line lies under its
-     * own threshold less the gate (MFSK2K: -9.5, above FLOOR_LEAVE_STEADY_DB
-     * since the line moved to -8.5, so as before for MFSK2K). */
-    if (lv > 0 && mercury_mode_is_mfsk(lmode(c, lv)) && steady_floor(c) && FLOOR_LEAVE_STEADY_DB < line)
-        line = FLOOR_LEAVE_STEADY_DB;
     return c->snr_valid && c->snr_ema < line &&
            !(c->rung[lv].sent >= 3.0 && level_delivery(c, lv) >= 0.7);
 }
@@ -1482,7 +1475,7 @@ static bool g_rung7 = false;
 void car_set_rung7(bool on) { g_rung7 = on; }
 
 /* [arq] steady_climb (off by default): on a link that holds steady the
- * receiver climbs sooner -- off the floor to MFSK2K from -9 dB
+ * receiver climbs sooner -- off the floor to MFSK2K from a reading of -8.5 dB
  * (floor_leave_db), and from MFSK to PSK3 within the whole gate
  * (climb_allowance).  Off, link_steady is never true and nothing changes.
  * On air (IONOS WGN, against the reference modem): at -6 dB the floor read
@@ -1504,31 +1497,30 @@ void car_set_steady_climb(bool on) { g_steady_climb = on; }
 #define SNR_MOVE_STEADY_DB 0.4f
 #define SNR_MOVE_CAP_DB    1.5f
 #define FADE_STEADY_DB     0.6f
+/* steady_climb acts on the 1 kHz MFSK floor's ladders only, where every
+ * figure behind it was measured: not the deep ladders' MFSK_N32 floor, whose
+ * reading may sit differently under the channel, nor the 500 Hz ladder.
+ * One steady frame's spread is enough until there are moves to read:
+ * waiting for two moves (three floor frames) held HF WGN -3 on the floor one
+ * or two 30 s rounds longer, 985 B/985 B/151 s against 119 s x3 leaving
+ * after the first frame. */
+static bool steady_ladder(const car_t *c)
+{
+    return g_steady_climb && lmode(c, 0) == MERCURY_MODE_MFSK;
+}
 static bool link_steady(const car_t *c)
 {
-    if (!g_steady_climb) return false;
+    if (!steady_ladder(c)) return false;
     bool moves = c->snr_moves >= 2 && c->snr_move <= SNR_MOVE_STEADY_DB;
     if (c->fade_db <= 0.0f) return moves;
     if (c->fade_db > FADE_STEADY_DB) return false;
     return c->snr_moves >= 2 ? moves : true;
 }
 
-/* The floor whose line FLOOR_LEAVE_STEADY_DB is (floor_leave_db): the
- * 1 kHz MFSK floor, where it was measured -- not the deep ladders' MFSK_N32,
- * whose reading may sit differently under the channel -- on a steady link
- * as link_steady reads it: one steady frame's spread until there are moves
- * to read.  Waiting for two moves (three floor frames) held HF WGN -3 on the
- * floor one or two 30 s rounds longer: 985 B/985 B/151 s against 119 s x3
- * leaving after the first frame. */
-static bool steady_floor(const car_t *c)
-{
-    return lmode(c, 0) == MERCURY_MODE_MFSK && link_steady(c);
-}
-
 /* Whether the last MFSK frame itself held steady. */
 static bool fade_says_steady(const car_t *c)
 {
-    return g_steady_climb && c->fade_db > 0.0f && c->fade_db <= FADE_STEADY_DB;
+    return steady_ladder(c) && c->fade_db > 0.0f && c->fade_db <= FADE_STEADY_DB;
 }
 
 void car_note_fade(car_t *c, int mode, bool control, float fade_db)
@@ -1554,7 +1546,7 @@ static float climb_allowance(const car_t *c, int from, int to)
      * floor's line (floor_leave_db), under the -8.0 dB that half of
      * MFSK2K's gate asks (on air, IONOS WGN -3 dB: the floor read -6.9 to
      * -7.6). */
-    if (from == 0 && to > 0 && mercury_mode_is_mfsk(lmode(c, to)) && steady_floor(c) &&
+    if (from == 0 && to > 0 && mercury_mode_is_mfsk(lmode(c, to)) && link_steady(c) &&
         level_min_db(c, to) - FLOOR_LEAVE_STEADY_DB > SNR_GATE_DB / 2)
         return level_min_db(c, to) - FLOOR_LEAVE_STEADY_DB;
     return SNR_GATE_DB / 2;
@@ -1570,7 +1562,7 @@ static float climb_allowance(const car_t *c, int from, int to)
  * MFSK2K decodes at -9 does not pay for the probe and the round back. */
 static float floor_leave_db(const car_t *c, int lv)
 {
-    if (lv > 0 && mercury_mode_is_mfsk(lmode(c, lv)) && steady_floor(c)) return FLOOR_LEAVE_STEADY_DB;
+    if (lv > 0 && mercury_mode_is_mfsk(lmode(c, lv)) && link_steady(c)) return FLOOR_LEAVE_STEADY_DB;
     return ARQ_SNR_MIN_DATAC15_DB;
 }
 static int rx_top(const car_t *c) { return !g_rung7 && c->max_level > 6 ? 6 : c->max_level; }
