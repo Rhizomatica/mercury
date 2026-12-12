@@ -3759,8 +3759,9 @@ void *tx_thread(void *g_modem)
                     if (send_modulated_data_with_cq_status(modem, data, 1) < 0)
                         HLOGW("modem-tx", "Failed to send station message");
                     /* One beacon per station: a host that sends station
-                     * frames (radiod's position beacon) holds ours. */
-                    else if (frame_header_extension(b.frame[0]) != GW_BEACON_LAYOUT &&
+                     * frames (radiod's position beacon) holds ours; a
+                     * station ID (layout 3) does not. */
+                    else if (gw_beacon_frame_holds(b.frame[0]) &&
                              gw_beacon_host_sent(now) && gw_beacon_enabled())
                         HLOGI("modem-tx", "A host sends station beacons: gateway beacon held "
                                           "(until %d h after its last one)",

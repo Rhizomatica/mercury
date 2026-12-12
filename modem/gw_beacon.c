@@ -13,6 +13,7 @@
 
 #include "gw_beacon.h"
 #include "framer.h"
+#include "station_id.h"   /* STATION_ID_LAYOUT */
 
 #define GW_BEACON_HEADER ((uint8_t)((PACKET_TYPE_STATION << PACKET_TYPE_SHIFT) | GW_BEACON_LAYOUT))
 
@@ -377,6 +378,14 @@ bool gw_beacon_due(uint64_t now_ms, bool idle)
     }
     pthread_mutex_unlock(&g_lock);
     return due;
+}
+
+bool gw_beacon_frame_holds(uint8_t header)
+{
+    if (frame_header_packet_type(header) != PACKET_TYPE_STATION)
+        return false;
+    uint8_t layout = frame_header_extension(header);
+    return layout != GW_BEACON_LAYOUT && layout != STATION_ID_LAYOUT;
 }
 
 bool gw_beacon_host_sent(uint64_t now_ms)

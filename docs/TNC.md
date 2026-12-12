@@ -1268,7 +1268,9 @@ for broadcast frames, `STATION` for a station message (the beacon, detail
   `CALL=<call> FREQ=<dial Hz> GRID=<grid> BW=<bw> SVC=<services>` (each but
   `CALL` only when known; `SVC=` is one service such as `RMS`, or a number
   for a code the release has no name for); see
-  [GATEWAY-BEACON.md](GATEWAY-BEACON.md)
+  [GATEWAY-BEACON.md](GATEWAY-BEACON.md).  A station ID (layout 3) adds
+  `CALL=<call>`.  Mercury does not send station IDs yet (#754); the monitor
+  names them already.
 
 `SNR=` is the decoder's signal-to-noise estimate in dB at the moment the frame
 was read (may be `0.0` when unknown).  These lines are display-only telemetry:

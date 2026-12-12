@@ -24,6 +24,7 @@
 
 #include "monitor_frame.h"
 #include "gw_beacon.h"
+#include "station_id.h"
 
 const char *mode_name_from_enum(int mode)
 {
@@ -147,8 +148,10 @@ void process_monitor_frame(const uint8_t *data, size_t nbytes_out,
         break;
     case PACKET_TYPE_STATION:
     {
-        /* A gateway beacon (layout 2) is Mercury's own: name what it says. */
+        /* A gateway beacon (layout 2) and a station ID (layout 3) are
+         * Mercury's own: name what they say. */
         gw_beacon_t gw;
+        char id_call[STATION_ID_CALL_MAX + 1];
         int n = snprintf(detail, sizeof(detail), "LAYOUT=%u",
                          (unsigned)frame_header_extension(data[0]));
         if (frame_header_extension(data[0]) == GW_BEACON_LAYOUT &&
@@ -157,6 +160,13 @@ void process_monitor_frame(const uint8_t *data, size_t nbytes_out,
         {
             detail[n] = ' ';
             gw_beacon_format(&gw, detail + n + 1, sizeof(detail) - (size_t)n - 1);
+        }
+        else if (frame_header_extension(data[0]) == STATION_ID_LAYOUT &&
+                 station_id_parse(data, payload_nbytes, id_call) == 0 &&
+                 n > 0 && (size_t)n + 1 < sizeof(detail))
+        {
+            detail[n] = ' ';
+            station_id_format(id_call, detail + n + 1, sizeof(detail) - (size_t)n - 1);
         }
         tnc_send_monitor(mode_name, "STATION", detail, snr_est);
         break;

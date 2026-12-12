@@ -133,8 +133,14 @@ void gw_beacon_service_sent(uint8_t code);
  * hold ends. */
 bool gw_beacon_due(uint64_t now_ms, bool idle);
 
-/* A host's station frame (any layout but GW_BEACON_LAYOUT) just went on the
- * air: hold the gateway beacon for GW_BEACON_HOST_HOLD_S from now_ms.
+/* Does sending this station frame (its header byte) hold the gateway beacon?
+ * True for a host's beacons; false for Mercury's own layouts, the gateway
+ * beacon (2) and the station ID (3, #754): a station ID after each session
+ * must not silence the beacon for GW_BEACON_HOST_HOLD_S. */
+bool gw_beacon_frame_holds(uint8_t header);
+
+/* A host's station frame (gw_beacon_frame_holds) just went on the air: hold
+ * the gateway beacon for GW_BEACON_HOST_HOLD_S from now_ms.
  * Returns true when this starts a hold (none was running), for a log line. */
 bool gw_beacon_host_sent(uint64_t now_ms);
 
