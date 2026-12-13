@@ -4,9 +4,19 @@ Signing the Windows binaries through the [SignPath](https://signpath.io) open
 source program: no cloud-cert login gymnastics, no secrets beyond one API
 token, and the certificate itself never leaves SignPath's HSM.
 
-Status: **trial** — the workflow signs with the self-signed *test* certificate
-the OSS organization provides. The Certum SimplySign release flow
-(`release.yml`, `code-signing/sign.sh`) is untouched while this is validated.
+Status: **production.** SignPath Foundation issued the release certificate
+(December 2026). `release.yml` signs with SignPath by default (signing policy
+`release-signing`); every signing request waits for a maintainer's approval
+in the SignPath portal. The Certum SimplySign flow (`code-signing/sign.sh`)
+stays as the fallback: run the release with *signer* = `certum`.
+`signpath-test.yml` still signs with the test certificate (policy
+`test-signing`), to try changes without a release.
+
+The artifact configurations restrict the product name to `Mercury HF Modem`.
+The Makefile stamps that name and the release version into `mercury.exe`
+and `mercury-ui.exe` (`windows-installer/version.rc.in`), and
+`installer.iss` into the installer, so all three carry the same product name
+and version.
 
 ```
 artifact-configs/mercury-windows.xml   artifact configuration: ZIP with mercury.exe + mercury-ui.exe
@@ -57,15 +67,20 @@ artifact-configs/mercury-setup.xml     artifact configuration: ZIP with mercury-
   artifacts whose signatures verify with `osslsigncode`. Chain validation
   will fail for the self-signed test cert — that is expected.
 
-## Production certificate
+## Production certificate (portal, once)
 
-After SignPath reviews the setup (origin verification), they import the real
-release certificate into the organization. At that point:
+1. Create the signing policy `release-signing` in project `mercury`, using
+   the production certificate, with manual approval and the approvers named
+   in the README's *Code signing policy* section (MFA on for everyone).
+2. Link it to the *GitHub.com* trusted build system, like `test-signing`.
+3. Update the two artifact configurations with the XML in
+   `artifact-configs/` (it now restricts the product name).
+4. Make sure the `SIGNPATH_API_TOKEN` user may submit to `release-signing`.
 
-1. Point the release signing policy at the production certificate.
-2. Port the `sign` / `sign-setup` jobs from `signpath-test.yml` into
-   `.github/workflows/release.yml`, replacing the Certum jobs.
-3. Keep `code-signing/sign.sh` + the Certum secrets as a manual fallback.
+The release workflow's *Sign Windows binaries (SignPath)* job then submits
+the two programs, waits for the approval, re-packs the zip, builds the
+installer from the signed programs and submits it for a second approval.
+Each wait is up to two hours.
 
 See [SignPath docs](https://about.signpath.io/documentation/) — the GitHub
 integration page and the artifact-configuration reference.

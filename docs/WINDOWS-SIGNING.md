@@ -1,5 +1,11 @@
 # Windows code signing (Authenticode)
 
+**Releases are signed through SignPath** (free for open source; certificate
+by SignPath Foundation), with a maintainer approving each request: see
+`code-signing/signpath/README.md` and the README's *Code signing policy*.
+The Certum SimplySign path below is the fallback (`release.yml` input
+*signer* = `certum`) and the way to sign by hand.
+
 Mercury's Windows binaries and installer can be Authenticode-signed. Three
 approaches:
 
