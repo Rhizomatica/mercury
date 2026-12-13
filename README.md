@@ -798,6 +798,28 @@ Mercury was first written in C++. That original implementation is kept, for
 history, in the [mercuryv1](https://github.com/Rhizomatica/mercury/tree/mercuryv1)
 branch.
 
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io/),
+certificate by [SignPath Foundation](https://signpath.org/).
+
+The Windows programs (`mercury.exe`, `mercury-ui.exe`) and the Windows
+installer attached to each [release](https://github.com/Rhizomatica/mercury/releases)
+are signed this way. Only files that this repository's GitHub Actions
+release workflow builds from its own source are signed, and a maintainer
+approves each signing request. The hamlib and libusb libraries in the zip
+and the installer are upstream builds and are not signed by us.
+
+- Committers and reviewers: [Rhizomatica members](https://github.com/orgs/Rhizomatica/people)
+  with write access to this repository. Every pull request from anyone else
+  is reviewed by one of them before it is merged.
+- Approvers: Rafael Diniz ([@rafael2k](https://github.com/rafael2k)) and
+  Pedro Messetti ([@pedromessetti](https://github.com/pedromessetti)).
+
+Privacy: this program will not transfer any information to other networked
+systems unless specifically requested by the user or the person installing
+or operating it. See the [privacy policy](docs/PRIVACY.md).
+
 ## LICENSE
 
 Mercury is free software, licensed under the **GNU General Public License,

@@ -129,3 +129,4 @@ sailfish/.gl/
 
 # TLC state and output (make tla)
 specs/.tlc/
+*.syso

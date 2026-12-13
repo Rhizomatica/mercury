@@ -8,10 +8,10 @@
 -->
 <artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
   <zip-file>
-    <pe-file path="mercury.exe">
+    <pe-file path="mercury.exe" product-name="Mercury HF Modem">
       <authenticode-sign hash-algorithm="sha256" />
     </pe-file>
-    <pe-file path="mercury-ui.exe">
+    <pe-file path="mercury-ui.exe" product-name="Mercury HF Modem">
       <authenticode-sign hash-algorithm="sha256" />
     </pe-file>
   </zip-file>

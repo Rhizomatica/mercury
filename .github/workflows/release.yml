@@ -5,7 +5,9 @@
 # Steps:
 #   1. Bump version strings + changelog, commit, push
 #   2. Build unsigned Windows zip (debian container, mingw cross-compile)
-#   3. Authenticode-sign the binaries (certum-signer container, jsign + SimplySign)
+#   3. Authenticode-sign the binaries and the installer: SignPath (default;
+#      each request waits for a maintainer's approval in the SignPath portal),
+#      or Certum SimplySign as the fallback (signer: certum)
 #   4. Build the Android .apk, signed with the release key (secrets); with
 #      publish_play, also the .aab, signed with the Play upload key, and
 #      release it on a Google Play track
@@ -21,6 +23,12 @@ on:
         description: 'Release version (e.g. 1.9.9)'
         required: true
         type: string
+      signer:
+        description: 'Windows code signing: SignPath (approve each request in the portal) or the Certum fallback'
+        required: false
+        default: signpath
+        type: choice
+        options: [signpath, certum]
       build_installer:
         description: 'Build+sign the Windows installer (untick to ship the zip only)'
         required: false
@@ -52,6 +60,14 @@ on:
         default: internal
         type: choice
         options: [internal, alpha, beta, production]
+
+# SignPath: the release certificate stays in SignPath's HSM; CI sends the
+# files and gets them back signed.  code-signing/signpath/README.md.
+env:
+  SIGNPATH_ORG_ID: d1c3b645-94b2-48ac-95fa-b72a652f3578
+  SIGNPATH_PROJECT: mercury
+  SIGNPATH_POLICY: release-signing
+  SIGNPATH_ROOT: code-signing/signpath/globalsign-code-signing-root-r45.pem
 
 jobs:
   # ---- Version bump + commit ----
@@ -139,6 +155,8 @@ jobs:
     runs-on: ubuntu-latest
     container: debian:trixie
     timeout-minutes: 20
+    outputs:
+      signpath-artifact-id: ${{ steps.upload-signpath.outputs.artifact-id }}
     steps:
       - name: Install deps
         run: |
@@ -164,10 +182,164 @@ jobs:
             windows-installer/mercury-ui.exe
             mercury-${{ inputs.version }}-w64-*.zip
 
-  # ---- Sign Windows binaries (Certum SimplySign) ----
+      # SignPath takes a GitHub artifact whose layout matches the artifact
+      # configuration (code-signing/signpath/artifact-configs/mercury-windows.xml):
+      # the two programs at the root.
+      - name: Stage the programs for SignPath
+        run: mkdir -p signpath && cp mercury.exe windows-installer/mercury-ui.exe signpath/
+
+      - name: Upload the programs for SignPath
+        id: upload-signpath
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-signpath-unsigned
+          path: |
+            signpath/mercury.exe
+            signpath/mercury-ui.exe
+
+  # ---- Sign Windows binaries (SignPath, the default) ----
+  # Each signing request waits until a maintainer approves it in the SignPath
+  # portal (the OSS program signs nothing unattended): one approval for the
+  # two programs, one for the installer.
   sign:
-    name: Sign Windows binaries
+    name: Sign Windows binaries (SignPath)
     needs: build
+    if: ${{ inputs.signer == 'signpath' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      # Full checkout: the installer needs installer.iss, LICENSE, the icon,
+      # mercury.ini.example and the vendored hamlib DLLs.
+      - uses: actions/checkout@v4
+        with: { ref: mercuryv2 }
+
+      - name: Download unsigned binaries
+        uses: actions/download-artifact@v4
+        with: { name: windows-unsigned }
+
+      - name: Sign the programs (waits for approval)
+        uses: signpath/github-action-submit-signing-request@v2
+        with:
+          api-token: '${{ secrets.SIGNPATH_API_TOKEN }}'
+          organization-id: '${{ env.SIGNPATH_ORG_ID }}'
+          project-slug: '${{ env.SIGNPATH_PROJECT }}'
+          signing-policy-slug: '${{ env.SIGNPATH_POLICY }}'
+          artifact-configuration-slug: 'mercury-windows'
+          github-artifact-id: '${{ needs.build.outputs.signpath-artifact-id }}'
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 7200
+          output-artifact-directory: signed
+
+      - name: Verify signatures
+        run: |
+          set -eu
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends osslsigncode
+          # The chain ends at GlobalSign's code-signing root, which Debian's
+          # TLS bundle lacks: verify against the pinned copy in the repo.
+          for f in mercury.exe mercury-ui.exe; do
+            osslsigncode verify -in "signed/$f" -CAfile "$SIGNPATH_ROOT" \
+              -TSA-CAfile /etc/ssl/certs/ca-certificates.crt || {
+              echo "::error::Signature verification failed for $f"; exit 1; }
+          done
+          cp signed/mercury.exe mercury.exe
+          cp signed/mercury-ui.exe windows-installer/mercury-ui.exe
+
+      # The zip is banked before the installer is attempted, as in the Certum
+      # job: a failed installer still leaves a signed zip to release by hand.
+      - name: Re-pack signed zip
+        run: |
+          ZIP=$(ls mercury-${{ inputs.version }}-w64-*.zip | head -1)
+          mkdir -p dist/mercury-${{ inputs.version }}
+          cp mercury.exe dist/mercury-${{ inputs.version }}/
+          cp windows-installer/mercury-ui.exe dist/mercury-${{ inputs.version }}/
+          cp mercury.ini.example dist/mercury-${{ inputs.version }}/
+          cd dist && zip -9r "../${ZIP}" "mercury-${{ inputs.version }}" && cd ..
+          rm -rf dist
+
+      - name: Upload signed zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-signed
+          path: mercury-${{ inputs.version }}-w64-*.zip
+
+      # ---- Installer: pack the SIGNED payloads, then sign the installer ----
+      - name: Install Inno Setup (Wine)
+        if: ${{ inputs.build_installer }}
+        env:
+          INNO_URL:    https://wiki.hermes.radio/reports/inno-setup-6.7.3-wine.tar.gz
+          INNO_SHA256: 4c9c92249663f201a33bf194c0cd37e01c60540e299c771f3626411ef463c884
+        run: |
+          set -eu
+          # ISCC.exe is 32-bit: wine32 needs the i386 architecture.
+          sudo dpkg --add-architecture i386
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends wine wine32:i386 ca-certificates curl
+          curl -fsSLo /tmp/inno.tar.gz "$INNO_URL"
+          echo "${INNO_SHA256}  /tmp/inno.tar.gz" | sha256sum -c -
+          wineboot -i
+          PF="$HOME/.wine/drive_c/Program Files (x86)"
+          mkdir -p "$PF"
+          tar xzf /tmp/inno.tar.gz -C "$PF/"
+          ISCC_PATH="$PF/Inno Setup 6/ISCC.exe"
+          [ -f "$ISCC_PATH" ] || { echo "::error::Inno Setup tree missing ISCC.exe"; exit 1; }
+          echo "ISCC_PATH=$ISCC_PATH" >> "$GITHUB_ENV"
+
+      - name: Build the installer
+        if: ${{ inputs.build_installer }}
+        run: |
+          set -eu
+          make windows-installer-stage
+          wine "$ISCC_PATH" windows-installer/installer.iss
+          SETUP=$(ls Mercury_*_Setup.exe | head -1)
+          [ -n "$SETUP" ] || { echo "::error::ISCC produced no installer"; exit 1; }
+          # A fixed name for SignPath's artifact configuration (mercury-setup.xml).
+          mkdir -p setup-unsigned && cp "$SETUP" setup-unsigned/mercury-setup.exe
+          echo "SETUP_EXE=$SETUP" >> "$GITHUB_ENV"
+
+      - name: Upload the installer for SignPath
+        if: ${{ inputs.build_installer }}
+        id: upload-setup
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer-unsigned
+          path: setup-unsigned/mercury-setup.exe
+
+      - name: Sign the installer (waits for approval)
+        if: ${{ inputs.build_installer }}
+        uses: signpath/github-action-submit-signing-request@v2
+        with:
+          api-token: '${{ secrets.SIGNPATH_API_TOKEN }}'
+          organization-id: '${{ env.SIGNPATH_ORG_ID }}'
+          project-slug: '${{ env.SIGNPATH_PROJECT }}'
+          signing-policy-slug: '${{ env.SIGNPATH_POLICY }}'
+          artifact-configuration-slug: 'mercury-setup'
+          github-artifact-id: '${{ steps.upload-setup.outputs.artifact-id }}'
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 7200
+          output-artifact-directory: signed-setup
+
+      - name: Verify the installer signature
+        if: ${{ inputs.build_installer }}
+        run: |
+          set -eu
+          osslsigncode verify -in signed-setup/mercury-setup.exe -CAfile "$SIGNPATH_ROOT" \
+            -TSA-CAfile /etc/ssl/certs/ca-certificates.crt || {
+            echo "::error::Installer signature verification failed"; exit 1; }
+          cp signed-setup/mercury-setup.exe "$SETUP_EXE"
+
+      - name: Upload signed installer
+        if: ${{ inputs.build_installer }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer-signed
+          path: Mercury_*_Setup.exe
+
+  # ---- Sign Windows binaries (Certum SimplySign, the fallback) ----
+  sign-certum:
+    name: Sign Windows binaries (Certum)
+    needs: build
+    if: ${{ inputs.signer == 'certum' }}
     # Pinned, not ubuntu-latest: on the ubuntu-26.04 host, wineserver inside
     # the signer container fails at startup ("wineserver: socket: Function not
     # implemented"), so the Inno Setup step dies.  Same container and Wine
@@ -548,10 +720,10 @@ jobs:
   # ---- Create GitHub release ----
   release:
     name: Create GitHub release
-    needs: [sign, macos, android, ios]
+    needs: [sign, sign-certum, macos, android, ios]
     # The macOS and Android jobs are opt-in; without this the whole release is
     # skipped when one is, because a skipped dependency skips its dependents.
-    if: ${{ always() && needs.sign.result == 'success' && needs.macos.result != 'failure' && needs.android.result != 'failure' && needs.ios.result != 'failure' }}
+    if: ${{ always() && (needs.sign.result == 'success' || needs.sign-certum.result == 'success') && needs.macos.result != 'failure' && needs.android.result != 'failure' && needs.ios.result != 'failure' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -598,6 +770,11 @@ jobs:
           if [ -n "$APK" ]; then ASSETS="$ASSETS ./${APK}"; fi
           IPA=$(ls Mercury-*-ios-sideload.ipa 2>/dev/null | head -1 || true)
           if [ -n "$IPA" ]; then ASSETS="$ASSETS ./${IPA}"; fi
+          # SignPath's terms ask for the code signing policy on the download page.
+          NOTES=""
+          if [ "${{ inputs.signer }}" = signpath ]; then
+            NOTES="Windows programs and installer: [code signing policy](https://github.com/Rhizomatica/mercury#code-signing-policy). Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/)."
+          fi
           gh release create "v${{ inputs.version }}" $ASSETS \
             --repo Rhizomatica/mercury --target mercuryv2 --generate-notes \
-            --title "Mercury ${{ inputs.version }}"
+            --notes "$NOTES" --title "Mercury ${{ inputs.version }}"

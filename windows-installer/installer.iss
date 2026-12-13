@@ -52,6 +52,13 @@ WizardStyle=modern
 PrivilegesRequired=admin
 ChangesEnvironment=yes
 ArchitecturesInstallIn64BitMode=x64
+; Version information of Setup.exe: the same product name and version as
+; mercury.exe and mercury-ui.exe (Makefile win_version_res), which the
+; code-signing service checks.
+VersionInfoVersion={#MyAppVersion}
+VersionInfoProductName={#MyAppName}
+VersionInfoProductVersion={#MyAppVersion}
+VersionInfoCompany=Rhizomatica
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
