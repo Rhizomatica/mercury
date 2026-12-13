@@ -67,6 +67,7 @@ env:
   SIGNPATH_ORG_ID: d1c3b645-94b2-48ac-95fa-b72a652f3578
   SIGNPATH_PROJECT: mercury
   SIGNPATH_POLICY: release-signing
+  SIGNPATH_ROOT: code-signing/signpath/globalsign-code-signing-root-r45.pem
 
 jobs:
   # ---- Version bump + commit ----
@@ -234,8 +235,12 @@ jobs:
           set -eu
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends osslsigncode
+          # The chain ends at GlobalSign's code-signing root, which Debian's
+          # TLS bundle lacks: verify against the pinned copy in the repo.
           for f in mercury.exe mercury-ui.exe; do
-            osslsigncode verify "signed/$f" || { echo "::error::Signature verification failed for $f"; exit 1; }
+            osslsigncode verify -in "signed/$f" -CAfile "$SIGNPATH_ROOT" \
+              -TSA-CAfile /etc/ssl/certs/ca-certificates.crt || {
+              echo "::error::Signature verification failed for $f"; exit 1; }
           done
           cp signed/mercury.exe mercury.exe
           cp signed/mercury-ui.exe windows-installer/mercury-ui.exe
@@ -318,7 +323,8 @@ jobs:
         if: ${{ inputs.build_installer }}
         run: |
           set -eu
-          osslsigncode verify signed-setup/mercury-setup.exe || {
+          osslsigncode verify -in signed-setup/mercury-setup.exe -CAfile "$SIGNPATH_ROOT" \
+            -TSA-CAfile /etc/ssl/certs/ca-certificates.crt || {
             echo "::error::Installer signature verification failed"; exit 1; }
           cp signed-setup/mercury-setup.exe "$SETUP_EXE"
 
