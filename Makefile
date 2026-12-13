@@ -341,6 +341,25 @@ MERCURY_LINK_INPUTS = \
 	gui_interface/websocket/ws_json.o $(HOST_UI_OBJS) \
 	$(HOST_RADIO_OBJS)
 
+# Windows version information (product name and version, shown in the file's
+# Properties and checked by the code-signing service's metadata rules).
+# mercury.exe links it as an object; the Go UI picks up a .syso placed in its
+# package directory.  Same product name and version in both programs and in
+# the installer (installer.iss MyAppName/MyAppVersion).
+MINGW_WINDRES ?= x86_64-w64-mingw32-windres
+WIN_PRODUCT    = Mercury HF Modem
+WIN_VERNUM     = $(subst .,$(comma),$(MERCURY_VERSION))$(comma)0
+WIN_VERSION_RES = mercury_version_w64.o
+WIN_UI_VERSION_RES = $(FYNE_UI_DIR)/rsrc_windows_amd64.syso
+# win_version_res <file name> <description> <output>
+win_version_res = sed -e 's/@VERSION@/$(MERCURY_VERSION)/g' -e 's/@VERNUM@/$(WIN_VERNUM)/g' \
+	-e 's/@PRODUCT@/$(WIN_PRODUCT)/g' -e 's/@NAME@/$(1)/g' -e 's/@DESC@/$(2)/g' \
+	windows-installer/version.rc.in > $(3).rc && \
+	$(MINGW_WINDRES) -O coff -i $(3).rc -o $(3) && rm -f $(3).rc
+ifeq ($(OS),Windows_NT)
+MERCURY_LINK_INPUTS += $(WIN_VERSION_RES)
+endif
+
 all: internal_deps utils
 ifeq ($(HAVE_HAMLIB),1)
 	@echo "HAMLIB support: enabled"
@@ -1317,7 +1336,13 @@ windows-zip: windows fyne-ui-windows
 
 WINDOWS_INSTALLER_DIR = windows-installer
 
-fyne-ui-windows: libmercury_core_w64.a
+$(WIN_VERSION_RES): windows-installer/version.rc.in common/mercury_version.h
+	$(call win_version_res,mercury.exe,Mercury HF modem,$@)
+
+$(WIN_UI_VERSION_RES): windows-installer/version.rc.in common/mercury_version.h
+	$(call win_version_res,mercury-ui.exe,Mercury HF modem user interface,$@)
+
+fyne-ui-windows: libmercury_core_w64.a $(WIN_UI_VERSION_RES)
 	$(MAKE) fyne-ui-windows-link OS=Windows_NT CC="$(MINGW_CC)"
 
 # Detect optional libraries with the compiler that built the Windows core.
@@ -1373,6 +1398,7 @@ clean:
 	rm -rf mercury-[0-9]*
 	rm -f $(WINDOWS_INSTALLER_DIR)/$(FYNE_UI_BIN)
 	rm -f $(FYNE_UI_DIR)/engine/mercury_bridge.o $(FYNE_UI_DIR)/engine/mercury_bridge_w64.o
+	rm -f $(WIN_UI_VERSION_RES)
 	rm -f $(FYNE_UI_DIR)/engine/mercury_bridge.d $(FYNE_UI_DIR)/engine/mercury_bridge_w64.d
 	rm -f mercury-ui $(FYNE_UI_DIR)/mercury-ui $(FYNE_UI_DIR)/mercury-fyne-ui
 	rm -f $(MACOS_DMG) $(FYNE_UI_DIR)/$(MACOS_DMG)
