@@ -1201,7 +1201,29 @@ static void measure_level(car_t *c, int lv, int frames, double loss, uint64_t no
  * 25 % flat loss a lightly probed DATAC4 was declared dead by chance, and the
  * ceiling then locked out a DATAC3 and a DATAC1 that were delivering.
  * Evidence of delivery beats the inference. */
-/* The SNR a rung needs (ARQ_SNR_MIN_*). */
+/* How much higher a frame of this mode reads than a control frame of the
+ * same signal: each estimator reads its own burst's S/N, and a peak-limited
+ * transmitter sends PSK3 and MFSK nearer its peak than the OFDM modes (under
+ * a steady carrier: DATAC16 3.2 dB, the OFDM rungs 3.2-4.2, PSK3 1.4 --
+ * utils/rung_sweep, psk_sweep; MFSK read 1.6 dB over DATAC16 on air, sBitx
+ * bench 2026-12-13, where PSK3 read 2.0 over it).  Every reading goes on the
+ * control mode's scale as it comes in (car_on_frame), and so do these rungs'
+ * thresholds (level_min_db): compared raw, a control reading put PSK3 1.8 dB
+ * out of reach, and on air a link whose PSK3 frames all decoded started and
+ * stayed on the 13.5 s floor for UUCP's short messages (314 s for 2 KB where
+ * a modem reading it right took 152).  The OFDM rungs are within 1 dB of the
+ * control mode, inside a reading's own spread: they stay as they read. */
+static float read_over_ctl_db(int mode)
+{
+    switch (mode) {
+    case MERCURY_MODE_MFSK: case MERCURY_MODE_MFSK_W2:
+    case MERCURY_MODE_MFSK_N16: case MERCURY_MODE_MFSK_N32: return 1.6f;
+    case MERCURY_MODE_PSK3: return 1.8f;
+    default: return 0.0f;
+    }
+}
+
+/* The SNR a rung needs (ARQ_SNR_MIN_*), on the control mode's scale. */
 static float level_min_db(const car_t *c, int lv)
 {
     switch (c ? lmode(c, lv) : LADDER[lv]) {
@@ -1218,8 +1240,8 @@ static float level_min_db(const car_t *c, int lv)
     case FREEDV_MODE_DATAC3:  return ARQ_SNR_MIN_DATAC3_DB;
     case FREEDV_MODE_DATAC4:  return ARQ_SNR_MIN_DATAC4_DB;
     case FREEDV_MODE_DATAC15: return ARQ_SNR_MIN_DATAC15_DB;
-    case MERCURY_MODE_MFSK_W2: return ARQ_SNR_MIN_MFSK_W2_DB;
-    case MERCURY_MODE_PSK3:    return ARQ_SNR_MIN_PSK3_DB;
+    case MERCURY_MODE_MFSK_W2: return ARQ_SNR_MIN_MFSK_W2_DB - read_over_ctl_db(MERCURY_MODE_MFSK_W2);
+    case MERCURY_MODE_PSK3:    return ARQ_SNR_MIN_PSK3_DB - read_over_ctl_db(MERCURY_MODE_PSK3);
     default:                  return -99.0f;          /* the MFSK floor */
     }
 }
@@ -3407,7 +3429,13 @@ static void s_heard_m(car_t *c, uint64_t now)
 static int s_idle_rung(car_t *c, uint64_t now)
 {
     if (!g_short_rung || !c->peer_short) return 0;
-    if (c->io.pattern && (c->ctl_deaf || c->poll_level == 0)) return 0;
+    /* Hearing M below the control mode, the floor: M's control comes there.
+     * Above it, though M's rounds came on the floor, a rung over it may
+     * carry M's next short message: each of UUCP's handshake messages was a
+     * 13.5 s MFSK frame on a link whose PSK3 frames all decoded (sBitx bench,
+     * 2026-12-13), an exchange 37 s long where the climb reached PSK3 only
+     * once the file's rounds probed it. */
+    if (c->io.pattern && c->ctl_deaf) return 0;
     /* From the rung M's rounds last came on, not a probe: an ack is no place
      * to try a rung out.  But no lower than where my reading would start a
      * session: one misread SNR at the connect kept a session on MFSK2K, every
@@ -3422,8 +3450,8 @@ static int s_idle_rung(car_t *c, uint64_t now)
         if (start > lv && level_allowed(c, start)) lv = start;
     }
     size_t guess = peer_next_guess(c);
-    if (lv <= 1 || !guess) return 0;
-    return short_rung(c, lv, guess, &n);
+    if (lv < 1 || !guess) return 0;
+    return short_rung(c, lv, guess, &n);   /* MFSK2K, half the floor's frame, from lv 1 */
 }
 
 /* S answers M's round (or its REQ about one) as its receiver. */
@@ -3847,6 +3875,7 @@ void car_seed_snr(car_t *c, float mine, float peers)
 bool car_on_frame(car_t *c, uint64_t now, const uint8_t *bytes, size_t len, int mode, bool control,
                   float snr_db, uint32_t age_ms)
 {
+    if (snr_db != 0.0f && !control) snr_db -= read_over_ctl_db(mode);   /* the control mode's scale */
     msg_t m;
     c->last_carrier_ms = now;
     /* Times below are the frame's own: when it ended, not when it decoded. */
