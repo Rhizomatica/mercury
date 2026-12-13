@@ -140,7 +140,7 @@ release. The rules below are what make that safe.
    | Submitted by | `CI builds` |
    | Status | *Waiting for approval* |
    | Source code | `https://github.com/Rhizomatica/mercury.git`, the run's branch and commit (`headSha`) |
-   | Build | this run's URL (`.../actions/runs/$RUN`) |
+   | Build | GitHub, `.github/workflows/release.yml`; its details link to this run (`.../actions/runs/$RUN`) |
    | SHA-256 | the GitHub artifact's `digest` from step 1, without the `sha256:` prefix |
 
    The page's text can be read in one go instead of from a screenshot, for
