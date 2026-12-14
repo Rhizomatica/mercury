@@ -1,6 +1,7 @@
 /* tests/sim/test_car_drop_rung.c -- a round that loses more than half of its
  * frames sends the next one a rung lower (rx_next), the frames lost before
- * the last one heard counted (rx_round_sent).  Includes carousel.c for its
+ * the last one heard counted (rx_round_size), in its score and in the
+ * answer too.  Includes carousel.c for its
  * statics.
  *
  * On air, N3JXB <- K7EK, 80 m, 2026-12-10 05:42-05:45Z: DATAC1 asked for
@@ -41,10 +42,11 @@ void setUp(void)
     car.s_tx_end = T0;
 }
 void tearDown(void) {}
+static void no_pattern(void *ctx, int kind) { (void)ctx; (void)kind; }
 
 /* A round of `sent` frames starting as my poll ends, the ones in `heard` (bit
- * i: frame i) decoded.  Returns the rung of the poll that answers it. */
-static int round_then_poll(int sent, unsigned heard)
+ * i: frame i) decoded.  Returns its end. */
+static uint64_t feed_round(int sent, unsigned heard)
 {
     uint64_t gap = burst_gap_ms(&car, LV), per = level_air(&car, LV) + gap, start = T0 + 1000;
     for (int i = 0; i < sent; i++) {
@@ -56,6 +58,13 @@ static int round_then_poll(int sent, unsigned heard)
     }
     uint64_t end = start + (uint64_t)sent * per - gap;
     car.anc.on = true; car.anc.kind = ANC_ROUND; car.anc.eh = end + TAIL_MS;
+    return end;
+}
+
+/* ...and the rung of the poll that answers it. */
+static int round_then_poll(int sent, unsigned heard)
+{
+    uint64_t end = feed_round(sent, heard);
     TEST_ASSERT_EQUAL_INT_MESSAGE(LV, choose_level(&car, end), "the ladder alone stays on the rung");
     int lv = -1, n = 0;
     int kind = rx_next(&car, end, &lv, &n);
@@ -105,12 +114,50 @@ void test_nothing_heard_stays(void)
     TEST_ASSERT_EQUAL_INT(LV, round_then_poll(5, 0));
 }
 
-/* The rung's score takes the round as before: the ladder is tuned to it. */
-void test_the_score_is_unchanged(void)
+/* One frame of five, the last: 1 of 5 in the rung's score, not 1 of 1. */
+void test_the_score_counts_the_frames_lost_before_the_last(void)
 {
-    round_then_poll(5, 0x11);
-    TEST_ASSERT_EQUAL_INT(2, rx_round_size(&car, car.anc.eh));
-    TEST_ASSERT_EQUAL_INT(5, rx_round_sent(&car, car.anc.eh));
+    round_then_poll(5, 0x10);
+    double sent = car.rung[LV].sent, lost = car.rung[LV].lost;
+    rx_measure(&car, LV, car.anc.eh);
+    TEST_ASSERT_EQUAL_FLOAT(LV_DECAY * sent + 5, car.rung[LV].sent);
+    TEST_ASSERT_EQUAL_FLOAT(LV_DECAY * lost + 4, car.rung[LV].lost);
+}
+
+/* A round that lost one of its frames, no more than the last poll told: the
+ * pattern that answers it is a BREAK, not the ACK of a whole round. */
+static int answer(int sent, unsigned heard)
+{
+    car.io.pattern = no_pattern;
+    car.polled_loss = 0.3;
+    feed_round(sent, heard);
+    int lv, n;
+    car.poll_n = poll_size(&car, LV, car.anc.eh);      /* the same again */
+    return rx_next(&car, car.anc.eh, &lv, &n);
+}
+
+void test_a_round_that_lost_its_first_frame_is_no_ack(void)
+{
+    int n = poll_size(&car, LV, T0);
+    TEST_ASSERT_EQUAL_INT(KD_PATTERN_BREAK, answer(n, (1u << n) - 2));
+}
+
+void test_a_round_heard_whole_is_an_ack(void)
+{
+    int n = poll_size(&car, LV, T0);
+    TEST_ASSERT_EQUAL_INT(KD_PATTERN_ACK, answer(n, (1u << n) - 1));
+}
+
+/* The sender goes on after a BREAK as after an ACK. */
+void test_a_break_is_credited_as_an_ack(void)
+{
+    static const int kind[] = { CAR_PATTERN_ACK, CAR_PATTERN_BREAK };
+    for (int i = 0; i < 2; i++) {
+        car.nsb = 1; car.sb[0].need = 20; car.sb[0].round_sent = 12;
+        car.tx_loss = 0.5; car.pat_waiting = true;
+        TEST_ASSERT_TRUE(tx_on_pattern(&car, kind[i]));
+        TEST_ASSERT_EQUAL_INT(8, car.sb[0].need);
+    }
 }
 
 int main(void)
@@ -123,6 +170,9 @@ int main(void)
     RUN_TEST(test_half_lost_stays);
     RUN_TEST(test_a_round_of_two_is_too_short_to_judge);
     RUN_TEST(test_nothing_heard_stays);
-    RUN_TEST(test_the_score_is_unchanged);
+    RUN_TEST(test_the_score_counts_the_frames_lost_before_the_last);
+    RUN_TEST(test_a_round_that_lost_its_first_frame_is_no_ack);
+    RUN_TEST(test_a_round_heard_whole_is_an_ack);
+    RUN_TEST(test_a_break_is_credited_as_an_ack);
     return UNITY_END();
 }
