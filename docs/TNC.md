@@ -1010,6 +1010,12 @@ from 0 to 10000, the ini's range; the hang time then stays as it was.  The bare
 query answers `BUSYHANG <ms>\r`.  As with `BUSYTHRESHOLD`, it applies from the
 detector's next look at the channel.
 
+A longer hang needs a higher release level.  The peak must stay under the
+release level for the whole hang, and on plain noise that gets harder the
+longer the hang: in simulation, a 6 dB release level cleared within seconds at
+the default 1500 ms but sometimes not at all at 10000 ms, while about 9 dB
+cleared promptly at every hang.  Raise `BUSYTHRESHOLD` with a long hang.
+
 ---
 
 ### BUSYRESEED

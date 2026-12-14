@@ -62,7 +62,6 @@ void test_defaults_match_constants(void)
     TEST_ASSERT_TRUE(c.answer_bw500);   /* BW500 callers answered unless asked */
 }
 
-/* Set non-default values, write, read back, assert preserved. */
 /* The busy detector clears at threshold less hysteresis over the floor; on
  * plain noise the loudest band sits about 4 dB over it, so a pair must leave
  * at least CFG_BUSY_RELEASE_DB_MIN (6 dB), or BUSY may never clear. */
@@ -79,6 +78,7 @@ void test_busy_release_level_floor(void)
     TEST_ASSERT_FALSE(cfg_busy_release_ok(3, 0));    /* the lowest threshold needs no less than 6 */
 }
 
+/* Set non-default values, write, read back, assert preserved. */
 void test_arq_tunables_roundtrip(void)
 {
     mercury_config w;
