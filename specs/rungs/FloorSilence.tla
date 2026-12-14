@@ -82,6 +82,9 @@ CONSTANTS N,      \* messages M sends
                   \*   "soldmark":  S's watchdog at SLOST alone, as before
                   \*   "floorgate": M's mark past LOST only once its control is on the
                   \*                floor, as #623 had it
+                  \*   "anycarrier": after the silence a carrier in S's slot, anyone's, puts M's
+                  \*                control back on DATAC16 (#653's first version)
+                  \* or "alternate": sound, not the code's: M's control then alternates
 
 Floor == 0
 Fast  == 1
@@ -104,10 +107,14 @@ VARIABLES
     mQuiet,    \* M: exchanges since it last heard S, for its watchdog (0 without one)
     lossT,     \* keydowns lost so far (0 without a budget)
     sQuiet,    \* S: exchanges since it last decoded M, for its watchdog (0 without one)
-    sLate      \* S: its last answer ended an exchange after its last decode (0 or 1)
+    sLate,     \* S: its last answer ended an exchange after its last decode (0 or 1)
+    tick       \* flips every exchange, so that one which changes nothing else is still
+               \* a step: without it a session stuck repeating the same exchange was a
+               \* stutter, and the fairness below, which asks for steps that change
+               \* vars, ruled the stuck session out instead of reporting it
 
 vars == <<up, mRung, mCtl, mSilent, mSent, mDone, sBind, sPrev, sArmed, sSilent, sFell, sHave,
-          lossM, lossS, mQuiet, lossT, sQuiet, sLate>>
+          lossM, lossS, mQuiet, lossT, sQuiet, sLate, tick>>
 
 Lossy(lr, clean) == IF clean \/ lr >= L \/ (LT > 0 /\ (lossT >= LT \/ ~up)) THEN {FALSE} ELSE BOOLEAN
 Spent(lost) == IF LT > 0 /\ lost THEN 1 ELSE 0
@@ -132,7 +139,7 @@ Init ==
     /\ up = TRUE /\ mRung = Fast /\ sBind = Fast /\ sPrev = Fast
     /\ mCtl = "c16" /\ mSilent = 0 /\ mSent = 1 /\ mDone = FALSE
     /\ sArmed = FALSE /\ sSilent = 0 /\ sFell = FALSE /\ sHave = 0 /\ lossM = 0 /\ lossS = 0
-    /\ mQuiet = 0 /\ lossT = 0 /\ sQuiet = 0 /\ sLate = 0
+    /\ mQuiet = 0 /\ lossT = 0 /\ sQuiet = 0 /\ sLate = 0 /\ tick = 0
 
 \* S decoded nothing of M's keydown: its silence grows, and its timers fire.
 \* The round timer runs to the end of the round S asked for, which may come
@@ -149,12 +156,18 @@ SDeaf ==
         ELSE UNCHANGED <<sBind, sArmed, sFell, sPrev>>
     /\ UNCHANGED sHave
 
+\* Where M's control goes once its silence is up: the floor.  The other two
+\* guard the model itself (README, "Two flaws that hid a stuck session").
+AfterSilence == CASE Mutant = "anycarrier" -> {"floor", "c16"}
+                  [] Mutant = "alternate"  -> {IF mCtl = "floor" THEN "c16" ELSE "floor"}
+                  [] OTHER                 -> {"floor"}
+
 \* M heard nothing back: its silence grows; at FM, the floor.
 MDeaf ==
     /\ mSilent' = IF mSilent < FM THEN mSilent + 1 ELSE FM
     /\ mQuiet' = IF LOST > 0 /\ mQuiet < MaxMark THEN mQuiet + 1 ELSE mQuiet
     /\ IF mSilent + 1 >= FM /\ Mutant # "nosilence"
-       THEN mCtl' = "floor" /\ mRung' = Floor
+       THEN mCtl' \in AfterSilence /\ mRung' = Floor
        ELSE UNCHANGED <<mCtl, mRung>>
     /\ UNCHANGED mDone
 
@@ -162,6 +175,7 @@ MDeaf ==
 \* Only while M has a message S has not acknowledged.
 Exchange(clean) ==
     /\ ~mDone /\ ~Lost
+    /\ tick' = 1 - tick
     /\ up' \in (IF up THEN BOOLEAN ELSE {FALSE})
     /\ \E lostM \in Lossy(lossM, clean), lostS \in Lossy(lossS, clean),
           n \in (IF up \/ Mutant = "noread" THEN Rungs ELSE {Floor}) :
@@ -171,7 +185,11 @@ Exchange(clean) ==
                        (IF round \/ mCtl = "floor" THEN sBind = onRung ELSE TRUE)
             heardM  == ~lostS /\ Decodes(SCtl)       \* S's answer, on its control mode
         IN
-        /\ lossM' = IF lostM THEN lossM + 1 ELSE 0
+        \* L bounds a run of the keydowns the channel could have carried.  One
+        \* it could not (DATAC16 with the channel down) came through no more
+        \* than a lost one, so it leaves the run as it is: resetting it let
+        \* the keydowns on either side of it be lost without bound.
+        /\ lossM' = IF lostM THEN lossM + 1 ELSE IF Decodes(onRung) THEN 0 ELSE lossM
         \* S's answer is a keydown only when S decoded M's
         /\ lossT + Spent(lostM) + Spent(heardS /\ lostS) <= Max(LT, 0)
         /\ lossT' = lossT + Spent(lostM) + Spent(heardS /\ lostS)
@@ -185,7 +203,7 @@ Exchange(clean) ==
               /\ sHave' = IF round THEN Max(sHave, mSent) ELSE sHave
               /\ sBind' = n /\ sPrev' = IF round THEN mRung ELSE sPrev
               /\ sArmed' = (n # (IF round THEN mRung ELSE sPrev))
-              /\ lossS' = IF lostS THEN lossS + 1 ELSE 0
+              /\ lossS' = IF lostS THEN lossS + 1 ELSE IF Decodes(SCtl) THEN 0 ELSE lossS
               /\ IF heardM THEN
                     /\ mSilent' = 0 /\ mQuiet' = 0 /\ mRung' = n
                     /\ mDone' = (sHave' >= mSent)
@@ -198,7 +216,7 @@ Exchange(clean) ==
 NextMsg ==
     /\ mDone /\ mSent < N
     /\ mSent' = mSent + 1 /\ mDone' = FALSE
-    /\ UNCHANGED <<up, mRung, mCtl, mSilent, sBind, sPrev, sArmed, sSilent, sFell, sHave, lossM, lossS, mQuiet, lossT, sQuiet, sLate>>
+    /\ UNCHANGED <<up, mRung, mCtl, mSilent, sBind, sPrev, sArmed, sSilent, sFell, sHave, lossM, lossS, mQuiet, lossT, sQuiet, sLate, tick>>
 
 Finished == mDone /\ mSent = N
 Step(clean) == ~Finished /\ (NextMsg \/ Exchange(clean))
@@ -217,6 +235,7 @@ TypeOK ==
     /\ mCtl \in {"c16", "floor"} /\ mSilent \in 0 .. FM /\ sSilent \in 0 .. FS
     /\ mSent \in 1 .. N /\ sHave \in 0 .. N /\ lossM \in 0 .. L /\ lossS \in 0 .. L
     /\ mQuiet \in 0 .. MaxMark /\ lossT \in 0 .. Max(LT, 0) /\ sQuiet \in 0 .. SMaxMark /\ sLate \in {0, 1}
+    /\ tick \in {0, 1}
 Delivered == <>Finished
 FloorHolds == [][~up /\ mCtl = "floor" => mCtl' = "floor"]_vars
 =============================================================================

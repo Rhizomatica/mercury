@@ -213,8 +213,7 @@ fallback) does not take a fallen-back S off the floor.
         -metadir /tmp/tlc-floor -config FloorSilence.cfg FloorSilence.tla
 
 - `FloorSilence.cfg`: the code's rules.  `Delivered` and `FloorHolds`
-  hold: no error, 696 distinct states; also for every `FM`, `FS` in 1..3
-  (436-1184 states).
+  hold: no error, 1360 distinct states.
 - `arq:silence_fallback_s` (#442) sets `SILENT_MS`, 110..600 s, and
   `S_FALLBACK_MS` follows at 60 %.  The model counts both in exchanges, so
   the range has to map to whole exchanges:
@@ -232,7 +231,10 @@ fallback) does not take a fallen-back S off the floor.
     control keydowns and the guards, ~9.7 s (on air ~10 s, #442).  600 s is
     then at most `FM` = 62 and `FS` (360 s) = 37.
   - Checked: `Delivered` and `FloorHolds` hold for **every** `FM` in 1..62
-    and `FS` in 1..37 (2294 runs, 436-31415 distinct states).  The four
+    and `FS` in 1..37 (2294 runs, before the corrections of "Two flaws that
+    hid a stuck session").  Rerun with them on 163 of those pairs, all
+    holding (833-61896 distinct states): every `FM`, `FS` in 1..8, `FS` = 60 %
+    of `FM` (rounded either way) up to `FM` = 62, and the corners.  The four
     mutants still fail at `FM` = 62, `FS` = 37 (`nosilence`, `nostay`,
     `noread`: `Delivered`; `lagread`: `FloorHolds`), so the large counts do
     not make the properties hold vacuously.
@@ -243,7 +245,7 @@ fallback) does not take a fallen-back S off the floor.
     back to `sPrev`, or leave it where it is.  So S staying at the floor it
     asked for while it reads M below the control mode (`car_on_time`,
     `CAR_T_W`, #548) is among the behaviours checked, and the result is
-    unchanged: no error, 696 distinct states.  Only taking a fallen-back S
+    unchanged: no error, 1360 distinct states.  Only taking a fallen-back S
     off the floor is excluded (`Mut_fs_nostay`).
   - Not modelled: M's shortcut after two unanswered REQs
     (`car_on_tx_done`: `reqs >= 2 ? S_FALLBACK_MS : SILENT_MS`), which takes
@@ -265,11 +267,44 @@ fallback) does not take a fallen-back S off the floor.
   rung the latest reading would start a session on.
 - `Mut_fs_lagread.cfg`: S's answer to M's floor control says it hears M
   above the control mode, and M's control goes back to DATAC16.  Violates
-  `FloorHolds` (`Delivered` alone still holds: 696 states, no error; the
+  `FloorHolds` (`Delivered` alone still holds: 1369 states, no error; the
   floor rounds deliver, a silence later).  The code did this until #431:
   S judged its deafness by the smoothed SNR, so one -9 dB MFSK reading
   after 0 dB read -2.7, and a Winlink client's 74 bytes took 311 s in the
   sim.  An MFSK frame's reading now decides alone.
+
+### Two flaws that hid a stuck session (#653)
+
+Both were found by modelling a rule that puts M's control back on DATAC16
+after the silence.  Corrected, they change no result above or below, only
+the state counts: today's rules leave M's control on the floor.  A rule that
+does not would have been judged wrongly.
+
+- **A session stuck repeating one exchange was not reported.**  Once the
+  counters are full, an exchange that gets nothing through can leave every
+  variable as it was.  To TLA+ that is a stutter, and the fairness asks for
+  steps that change `vars`, so the stuck session was ruled out as unfair
+  instead of violating `Delivered`.  `tick` flips every exchange, so it is
+  a step like any other.
+- **An undecodable keydown reset the run of losses.**  `L` bounds the
+  keydowns lost in a row.  DATAC16 with the channel down never decodes, but
+  counted as "not lost", and so let the floor keydowns on either side of it
+  all be lost.  `lossM` now leaves the run as it is for a keydown the
+  channel could not carry, and `lossS` the same for S's answer.
+
+Two configurations guard `tick` and `lossM`.  Each verdict turns on one of
+the two, at every `FM`, `FS` in 1..4.  Nothing guards `lossS`: it is right by
+symmetry with `lossM`, but no configuration needs it yet, and all of them
+still pass or fail as expected with only its reset undone.
+
+- `FloorSilence_Alternate.cfg`: M's control alternates between the floor and
+  DATAC16 after the silence.  Not the code's rule, but a sound one: S hears
+  every second control.  `Delivered` holds: no error, 1925 distinct states.
+  With an undecodable keydown of M's resetting the run it is violated.
+- `Mut_fs_anycarrier.cfg`: a carrier in S's slot, anyone's, puts M's control
+  back on DATAC16 (#653's first version).  Violates `Delivered`: down for
+  good, a carrier that is not S's holds M there for ever.  Without `tick` it
+  passes.
 
 ### M's lost-peer watchdog (#623)
 
@@ -279,7 +314,7 @@ S's heard (`car_lost_at`, `ARQ_CAR_PEER_LOST_MS`), and not before
 M's last DATAC16 control before the move while its own answers are lost, and
 then listens at the floor only `FS` exchanges after it.  M's next floor
 exchange is the first one S can hear.  `LOST` = 0 is no watchdog, which is
-how the checks above run (`LOST = 0  LT = 0`: 696 states, as before).
+how the checks above run (`LOST = 0  LT = 0`: 1360 states).
 
 A watchdog ends any session whose losses outlast it, so with `L` alone no
 finite mark keeps `Delivered`.  The question here is the race, not that.
@@ -293,14 +328,14 @@ clean floor after the drop.
 - `FloorSilence_Lost.cfg`: the defaults in exchanges of ~34 s (M keyed
   every ~34 s in silence in the sim, nvis): `FM` = 5 (150 s), `FS` = 3
   (90 s), `LOST` = 7 (240 s), `L` = `LT` = 5.  `Delivered` and `FloorHolds`
-  hold: no error, 4831 distinct states.
+  hold: no error, 8744 distinct states.
 - `Mut_fs_oldmark.cfg`: the mark at `LOST` alone, as before #623.  Violates
-  `Delivered` (4759 states).  The trace is the one in the issue: S decodes
+  `Delivered` (8672 states).  The trace is the one in the issue: S decodes
   M's control at the fourth silent exchange with its answers lost, M moves
   to the floor at the fifth, S falls back at the seventh, and M's watchdog
   ends the session there.
 - Checked for `FM` in 1..6, `FS` in 1..4, `LOST` in `FM + 1` ..
-  `FM + FS + 2`, `L` = `LT` = `FM`, `N` = 2 (108 runs, 76-5454 distinct
+  `FM + FS + 2`, `L` = `LT` = `FM`, `N` = 2 (108 runs, 94-10393 distinct
   states).  The code's mark holds in all 108.  The old mark violates
   `Delivered` in 60 of them: exactly those with `LOST` <= `FM + FS`.  At
   `FM` = `FS` = 3 (M's shortcut after two unanswered REQs, `S_FALLBACK_MS`)
@@ -438,9 +473,9 @@ tried.  The mark now holds whether the move has come or not.
 
 - `FloorSilence_Late.cfg`: ~260 s in exchanges of ~34 s, `FM` = 8, `FS` =
   5 (156 s), `LOST` = `SLOST` = 7 (240 s), `L` = `LT` = 3, `N` = 2.
-  `Delivered` and `FloorHolds` hold: no error, 2219 distinct states.
+  `Delivered` and `FloorHolds` hold: no error, 3933 distinct states.
 - `Mut_fs_floorgate.cfg`: the same with the mark held back until the move.
-  Violates `Delivered` (1991 states).
+  Violates `Delivered` (3476 states).
 - Checked for `FM` in 1..7, `FS` in 1..4, `LOST` in 2 .. `FM + 2`, `SLOST`
   = 0, `L` = `LT` = `FM`, `N` = 2 (140 runs).  The code's mark holds in all
   140.  `floorgate` violates `Delivered` in 60: exactly those with `LOST` <
@@ -462,7 +497,7 @@ S's last keydown (`car_recover_by_ms`, the callee's branch).  S's watchdog
 counts from the last frame it decoded, but M's silence counts from S's
 answer to it, which may end up to an exchange later (`sLate`: at BW500 a
 27 s MFSK keydown).  `SLOST = 0` is no watchdog on S, which is how every
-check above runs (696, 4831 and 4759 states, as before).
+check above runs.
 
     java -cp /opt/TLA+Toolbox/tla2tools.jar tlc2.TLC -workers 4 \
         -metadir /tmp/tlc-floor -config FloorSilence_SLost.cfg FloorSilence.tla
@@ -470,9 +505,9 @@ check above runs (696, 4831 and 4759 states, as before).
 - `FloorSilence_SLost.cfg`: BW500 at the defaults in exchanges of ~64 s
   (the floor exchange there): `FM` = 3 (150 s), `FS` = 2 (90 s), `LOST` =
   `SLOST` = 4 (240 s), `L` = `LT` = 3, both watchdogs on.  `Delivered` and
-  `FloorHolds` hold: no error, 2197 distinct states.
+  `FloorHolds` hold: no error, 3452 distinct states.
 - `Mut_fs_soldmark.cfg`: S's mark at `SLOST` alone, as before.  Violates
-  `Delivered` (2197 states).  The trace is the sim's: S decodes M's message
+  `Delivered`.  The trace is the sim's: S decodes M's message
   and its answer ends late, the channel goes down, S falls back to the
   floor, M's silence moves its control there, and S's watchdog ends the
   session as M's first floor exchange comes.
