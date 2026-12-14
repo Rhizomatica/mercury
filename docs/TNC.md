@@ -931,12 +931,27 @@ BUSYTHRESHOLD\r
 ```
 
 **Response:** `OK\r` on success.  `WRONG\r` for anything but a whole number
-from 3 to 40, the ini's range; the threshold then stays as it was.  The bare
+from 3 to 40, the ini's range, or for a threshold that would leave the release
+level under 6 dB (see below); the threshold then stays as it was.  The bare
 query answers `BUSYTHRESHOLD <dB>\r`.
 
 The new threshold applies from the detector's next look at the channel, with
-no restart and no new noise floor.  The release level stays the threshold
-less the hysteresis.  It can be set whether the detector is on or off.
+no restart and no new noise floor.  It can be set whether the detector is on
+or off.
+
+**The release level.**  A busy channel clears when the peak falls under the
+threshold less the hysteresis, over the noise floor.  That level must stay
+above the noise's own spread: on plain noise the loudest band already sits
+about 4 dB over the floor, so a release level near or under it is hardly ever
+reached and `BUSY OFF` never comes.  `BUSYTHRESHOLD` and `BUSYHYSTERESIS`
+therefore refuse a value that would leave the threshold less the hysteresis
+under 6 dB, checked against the other setting's current value.  So the order
+matters: to lower both, send `BUSYHYSTERESIS` first; to raise both, send
+`BUSYTHRESHOLD` first.  From the defaults (10 and 3), `BUSYTHRESHOLD 8` is
+refused, while `BUSYHYSTERESIS 2` and then `BUSYTHRESHOLD 8` are accepted.
+6 dB is a floor, not a recommendation: a noisier channel needs more, and the
+defaults leave 7.  `mercury.ini` can still set a pair under the floor; Mercury
+then warns at start.
 
 ---
 
@@ -947,14 +962,17 @@ before a busy channel can clear.  It starts as `busy_hysteresis_db` in
 `mercury.ini` sets it (3 by default); the command does not save the change.
 
 ```
-BUSYHYSTERESIS 5\r
+BUSYHYSTERESIS 4\r
 BUSYHYSTERESIS\r
 ```
 
 **Response:** `OK\r` on success.  `WRONG\r` for anything but a whole number
-from 0 to 20, the ini's range; the hysteresis then stays as it was.  The bare
+from 0 to 20, the ini's range, or for a hysteresis that would leave the
+threshold less the hysteresis under 6 dB; the hysteresis then stays as it
+was.  With the default threshold of 10, the most it takes is 4.  The bare
 query answers `BUSYHYSTERESIS <dB>\r`.  As with `BUSYTHRESHOLD`, it applies
-from the detector's next look at the channel.
+from the detector's next look at the channel; see
+[the release level](#busythreshold) there for the order to send the two in.
 
 ---
 
