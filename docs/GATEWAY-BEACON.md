@@ -130,8 +130,9 @@ that channel.
   DATAC16, whatever its listen mode.
 - **Scanning hosts nearby:** a listening Mercury that hears a beacon start
   can't yet tell it from a CALL. So it sends `PENDING` to its host for
-  about 3 s, then releases it ("no CALL for us"). A scanning host such as
-  RMS Trimode or BPQ32 then pauses its scan on that channel briefly. Any
+  about 3 s, then releases it ("No CALL to answer was decoded"). A scanning
+  host such as RMS Trimode or BPQ32 then pauses its scan on that channel
+  briefly. Any
   DATAC16 frame does this, but a beacon does it every `interval_s`. Keep
   the interval long (the default 900 s) where other gateways scan the
   frequency.
