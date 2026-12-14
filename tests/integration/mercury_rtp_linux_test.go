@@ -175,3 +175,39 @@ func TestMercuryARQTransferRTP(t *testing.T) {
 	}
 	t.Logf("ARQ transfer over RTP complete: %d bytes", len(payload))
 }
+
+// From the command line, an audio path that fails to start ends Mercury with a
+// non-zero exit and the reason (#505), here an RTP group that is no multicast
+// address.  The GUI runs the engine in-process and keeps running instead.
+func TestMercuryCLIExitsWhenAudioFails(t *testing.T) {
+	repoRoot := mustRepoRoot(t)
+	bin := locateOrBuildMercury(t, repoRoot)
+	port := freePortPair(t)
+	stdout, stderr := tempLogFilesNamed(t, "audiofail")
+	cmd := exec.Command(bin, "-x", "rtp", "-i", "notagroup", "-o", "notagroup",
+		"-p", fmt.Sprint(port), "-b", fmt.Sprint(port+100),
+		"-C", filepath.Join(t.TempDir(), "missing-mercury.ini"))
+	cmd.Dir = repoRoot
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+	if err := startChild(cmd); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	proc := waitForProcess(cmd)
+	select {
+	case <-proc.done:
+	case <-time.After(30 * time.Second):
+		_ = cmd.Process.Kill()
+		<-proc.done
+		printLogs(t, stdout.Name(), stderr.Name())
+		t.Fatalf("Mercury kept running with no audio")
+	}
+	if proc.err == nil {
+		printLogs(t, stdout.Name(), stderr.Name())
+		t.Fatalf("Mercury exited 0 with no audio")
+	}
+	if !logContains([]string{stdout.Name(), stderr.Name()}, "Audio failed to start (capture: bad RTP group)", time.Second) {
+		printLogs(t, stdout.Name(), stderr.Name())
+		t.Fatalf("the exit did not say why")
+	}
+}

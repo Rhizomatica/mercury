@@ -159,6 +159,12 @@ Default is 0.
 .B \-l
 List all available modulation/coding modes with their parameters and exit.
 .TP
+.B \-N
+Keep running when the sound card or radio fails to start, as the graphical
+interface does, so that another device can be set from the UI.
+By default Mercury exits with an error 10 seconds after starting
+(see EXIT STATUS).
+.TP
 .B \-t
 Test TX (transmit) mode.
 .TP
@@ -852,6 +858,20 @@ mercury \-K
 Graceful shutdown.
 Mercury releases audio devices, closes TCP connections, and shuts down
 the radio control interface before exiting.
+.SH EXIT STATUS
+Mercury exits with a non-zero status if its sound card or radio does not
+start: a device that does not open, a sound system that does not start, an
+RTP group that is not a multicast address, or a Hermes-Lite 2 that did not
+answer within 10 seconds.
+It waits 10 seconds after starting for both directions, then logs why and
+exits, so that a supervisor such as systemd sees the failure rather than a
+modem that answers on its TNC ports but neither hears nor transmits.
+RTP with no radio streaming yet is not a failure.
+The graphical interface keeps running instead, so that another device can be
+picked there, and so does
+.B mercury
+with
+.BR \-N .
 .SH FILES
 .TP
 .B ./mercury.ini

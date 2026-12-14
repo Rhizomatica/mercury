@@ -70,10 +70,12 @@ void audioio_deinit_buffers(void);
 
 /* --- Audio path health -------------------------------------------------
  *
- * A bad device choice must NOT take the process down: the operator may well be
- * about to pick a different card (audioio_restart, or the UI device list), and
- * a mercury that exits leaves them nothing to pick with.  So the capture and
- * playback threads report their state here instead, and the UI surfaces it.
+ * A bad device choice does not take the GUI's engine down: the operator may
+ * well be about to pick a different card (audioio_restart, or the UI device
+ * list), and a mercury that exits leaves them nothing to pick with.  So the
+ * capture and playback threads report their state here, and the UI surfaces
+ * it.  From the command line, main.c reads it once after start and exits on a
+ * path that FAILED (#505).
  *
  * Without this the failure is invisible: the thread logs, returns, and the
  * status the UI publishes still describes a perfectly healthy mercury while

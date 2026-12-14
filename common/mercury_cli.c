@@ -89,6 +89,7 @@ void mercury_cli_print_usage(const char *prog)
 #endif
     printf(" -K                         List HAMLIB supported radio models.\n");
     printf(" -Q                         Test PTT: key the configured backend for one second, release it, and exit.\n");
+    printf(" -N                         Keep running when the sound card or radio fails to start (as the GUI does), so another device can be set from the UI. Default: exit with an error after 10 s.\n");
     printf(" -t                         Test TX mode.\n");
     printf(" -r                         Test RX mode.\n");
     printf(" -V                         Print version information and exit.\n");
@@ -128,7 +129,7 @@ int mercury_cli_parse(int argc, char **argv,
         return -1;
 
     const int mode_count = mercury_cli_mode_count();
-    const char *optstring = "hc:s:m:f:H:k:li:o:x:p:b:zvtrL:JP:R:U:A:C:SKWGQTVdF:";
+    const char *optstring = "hc:s:m:f:H:k:li:o:x:p:b:zvtrL:JP:R:U:A:C:SKWGQTVdF:N";
 
     memset(out, 0, sizeof(*out));
     cfg_set_defaults(&out->cfg);
@@ -391,6 +392,9 @@ int mercury_cli_parse(int argc, char **argv,
             break;
         case 'J':
             out->log_file_jsonl = true;
+            break;
+        case 'N':
+            out->keep_on_audio_fail = true;
             break;
         case 'R':
             if (optarg)

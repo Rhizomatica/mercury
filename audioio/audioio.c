@@ -124,8 +124,8 @@ static int s_buffers_initialized = 0;
 static volatile bool audio_shutdown_ = false;  // local stop flag for audio threads
 
 /* Audio path health, reported to the UI so a bad device choice is visible.
- * Deliberately does NOT stop the process: the operator needs mercury alive to
- * pick a different card.  See audioio.h. */
+ * Does not stop the process itself: the GUI needs mercury alive to pick a
+ * different card; the command line's main.c exits on it.  See audioio.h. */
 static pthread_mutex_t s_health_lock = PTHREAD_MUTEX_INITIALIZER;
 static audio_health_t  s_cap_health  = AUDIO_HEALTH_STOPPED;
 static audio_health_t  s_play_health = AUDIO_HEALTH_STOPPED;
@@ -1513,6 +1513,7 @@ void *radio_playback_thread(void *device_ptr)
         if (aconf.error == NULL || strcmp(aconf.error, "already initialized") != 0)
         {
             HLOGE("audio-play", "Error in audio->init(): %s", aconf.error ? aconf.error : "unknown");
+            audio_health_set(false, AUDIO_HEALTH_FAILED, aconf.error ? aconf.error : "cannot start the sound system");
             goto finish_play;
         }
         // "already initialized" is fine - another thread owns the context
@@ -2099,6 +2100,7 @@ void *radio_capture_thread(void *device_ptr)
         if (aconf.error == NULL || strcmp(aconf.error, "already initialized") != 0)
         {
             HLOGE("audio-cap", "Error in audio->init(): %s", aconf.error ? aconf.error : "unknown");
+            audio_health_set(true, AUDIO_HEALTH_FAILED, aconf.error ? aconf.error : "cannot start the sound system");
             goto finish_cap;
         }
         // "already initialized" is fine - another thread owns the context

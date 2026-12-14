@@ -97,6 +97,9 @@ static volatile sig_atomic_t g_stop_requested = 0;
 
 #define DUPLICATE_WINDOW_MS 1000
 #define FORCED_EXIT_GRACE_S 10
+/* How long after start an audio path that FAILED still ends Mercury (#505):
+ * longer than any backend takes to open its device or find its radio. */
+#define AUDIO_START_CHECK_MS 10000
 
 static int                   g_force_exit_pipe[2] = { -1, -1 };
 static struct timespec       g_first_signal_ts;
@@ -337,8 +340,35 @@ int main(int argc, char *argv[])
     }
 
     g_engine_up = 1;
+    /* From the command line, an audio path that fails to start ends Mercury
+     * with a non-zero exit (#505): otherwise the TNC answers every command
+     * but neither hears nor transmits, and a supervisor sees it healthy.  The
+     * GUI runs the engine in-process, not through here, and keeps running so
+     * the operator can pick another device.  Judged once, at the end of
+     * AUDIO_START_CHECK_MS, unless both paths run before: the Hermes-Lite 2
+     * backend reports FAILED while it goes on looking for a radio being
+     * switched on.  Only a path that FAILED counts: one not up yet (RTP before
+     * the radio streams, the test backends, which report nothing) is not a
+     * failure.  -N keeps it running, as the GUI does. */
+    int exit_code = 0;
+    int audio_checks = cli.keep_on_audio_fail ? 0 : AUDIO_START_CHECK_MS / 500;
     while (!mercury_stop && !g_stop_requested)
     {
+        if (audio_checks > 0)
+        {
+            audio_health_t c = audioio_capture_health(), p = audioio_playback_health();
+            audio_checks = c == AUDIO_HEALTH_RUNNING && p == AUDIO_HEALTH_RUNNING ? 0 : audio_checks - 1;
+            if (audio_checks == 0 && (c == AUDIO_HEALTH_FAILED || p == AUDIO_HEALTH_FAILED))
+            {
+                char why[192];
+                audioio_health_reason(why, sizeof(why));
+                HLOGE("main", "Audio failed to start (%s): exiting.  Set the sound card with -i/-o, "
+                      "or input_device/output_device in mercury.ini (mercury -z lists them); "
+                      "-N keeps Mercury running", why);
+                exit_code = EXIT_FAILURE;
+                break;
+            }
+        }
         radio_io_service();         /* e.g. a PTT OFF lost while rigctld was down */
         msleep(500);
     }
@@ -360,5 +390,5 @@ int main(int argc, char *argv[])
     mercury_engine_shutdown();
     hermes_log_shutdown();          /* ours: started above, before the engine */
 
-    return 0;
+    return exit_code;
 }
