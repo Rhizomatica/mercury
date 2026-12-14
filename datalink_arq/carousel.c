@@ -1201,29 +1201,7 @@ static void measure_level(car_t *c, int lv, int frames, double loss, uint64_t no
  * 25 % flat loss a lightly probed DATAC4 was declared dead by chance, and the
  * ceiling then locked out a DATAC3 and a DATAC1 that were delivering.
  * Evidence of delivery beats the inference. */
-/* How much higher a frame of this mode reads than a control frame of the
- * same signal: each estimator reads its own burst's S/N, and a peak-limited
- * transmitter sends PSK3 and MFSK nearer its peak than the OFDM modes (under
- * a steady carrier: DATAC16 3.2 dB, the OFDM rungs 3.2-4.2, PSK3 1.4 --
- * utils/rung_sweep, psk_sweep; MFSK read 1.6 dB over DATAC16 on air, sBitx
- * bench 2026-12-13, where PSK3 read 2.0 over it).  Every reading goes on the
- * control mode's scale as it comes in (car_on_frame), and so do these rungs'
- * thresholds (level_min_db): compared raw, a control reading put PSK3 1.8 dB
- * out of reach, and on air a link whose PSK3 frames all decoded started and
- * stayed on the 13.5 s floor for UUCP's short messages (314 s for 2 KB where
- * a modem reading it right took 152).  The OFDM rungs are within 1 dB of the
- * control mode, inside a reading's own spread: they stay as they read. */
-static float read_over_ctl_db(int mode)
-{
-    switch (mode) {
-    case MERCURY_MODE_MFSK: case MERCURY_MODE_MFSK_W2:
-    case MERCURY_MODE_MFSK_N16: case MERCURY_MODE_MFSK_N32: return 1.6f;
-    case MERCURY_MODE_PSK3: return 1.8f;
-    default: return 0.0f;
-    }
-}
-
-/* The SNR a rung needs (ARQ_SNR_MIN_*), on the control mode's scale. */
+/* The SNR a rung needs (ARQ_SNR_MIN_*). */
 static float level_min_db(const car_t *c, int lv)
 {
     switch (c ? lmode(c, lv) : LADDER[lv]) {
@@ -1240,8 +1218,8 @@ static float level_min_db(const car_t *c, int lv)
     case FREEDV_MODE_DATAC3:  return ARQ_SNR_MIN_DATAC3_DB;
     case FREEDV_MODE_DATAC4:  return ARQ_SNR_MIN_DATAC4_DB;
     case FREEDV_MODE_DATAC15: return ARQ_SNR_MIN_DATAC15_DB;
-    case MERCURY_MODE_MFSK_W2: return ARQ_SNR_MIN_MFSK_W2_DB - read_over_ctl_db(MERCURY_MODE_MFSK_W2);
-    case MERCURY_MODE_PSK3:    return ARQ_SNR_MIN_PSK3_DB - read_over_ctl_db(MERCURY_MODE_PSK3);
+    case MERCURY_MODE_MFSK_W2: return ARQ_SNR_MIN_MFSK_W2_DB;
+    case MERCURY_MODE_PSK3:    return ARQ_SNR_MIN_PSK3_DB;
     default:                  return -99.0f;          /* the MFSK floor */
     }
 }
@@ -2246,10 +2224,19 @@ static int send_poll_ex(car_t *c, int lv, int n, uint8_t id, bool with_round, bo
     if (n) { c->poll_level = lv; c->poll_n = n; bind_rx(c, lv); }
     else if (c->name_lv > 0) {                /* an ack saying where I listen next */
         m.level = c->name_lv;
-        c->poll_level = c->name_lv; bind_rx(c, c->name_lv);
+        /* From the floor, as my poll there: M keeps its fall-back at the
+         * floor (m_on_ctl), and so do I, armed (CAR_T_W, s_slot) for M's next
+         * turn; anything of M's I decode disarms it (s_heard_m).  This ack
+         * lost, M sends its next round on the floor, which I could not
+         * decode on this rung nor sense; without the fallback I came back
+         * only after S_FALLBACK_MS (specs/rungs/FloorFallback.tla, WastedF). */
+        bool floor = c->rx_level == 0;
+        c->poll_level = c->name_lv;
+        if (c->rx_level != c->name_lv) bind_rx(c, c->name_lv);
         /* ...the rung M's rounds come on now, as M takes it (its ok_lv): a
          * later poll's fallback (CAR_T_W) comes back here, where M's does */
-        c->s_prev_lv = c->name_lv;
+        c->s_prev_lv = floor ? 0 : c->name_lv;
+        if (floor) c->s_asked_new = true;
     } else if (!c->master && c->io.pattern && c->ctl_deaf && c->rx_level > 0) {
         /* ...or, hearing M below the control mode, the floor: my ack carries
          * ctl_deaf, so M's next poll comes there (ctl_on_floor), and
@@ -3359,7 +3346,8 @@ static void m_on_ctl(car_t *c, uint64_t now, const msg_t *m)
             int nl = cap_tx(c, m->level);
             if (nl != c->tx_level) c->tx_n = 1;   /* the size it asked for was another rung's */
             c->tx_level = nl;
-            c->ok_lv = c->tx_level;
+            /* ...from the floor, my fall-back stays there, where S's does */
+            if (c->last_lv != 0) c->ok_lv = c->tx_level;
         } else if (!m->level && c->io.pattern && c->peer_ctl_deaf && c->tx_level > 0) {
             /* A deaf S's ack names nothing and listens at the floor (send_poll_ex),
              * where my control goes too: my next round goes there.  Kept on the
@@ -3875,7 +3863,6 @@ void car_seed_snr(car_t *c, float mine, float peers)
 bool car_on_frame(car_t *c, uint64_t now, const uint8_t *bytes, size_t len, int mode, bool control,
                   float snr_db, uint32_t age_ms)
 {
-    if (snr_db != 0.0f && !control) snr_db -= read_over_ctl_db(mode);   /* the control mode's scale */
     msg_t m;
     c->last_carrier_ms = now;
     /* Times below are the frame's own: when it ended, not when it decoded. */
@@ -4174,7 +4161,10 @@ void car_on_time(car_t *c, uint64_t now)
                  * poll may be what was lost, and one lost frame there scores
                  * the rung at half its rate for the rest of the session.
                  * probe_at marks it held (it is 0 until a rung is measured). */
-                if (!c->rung[c->poll_level].rounds && !c->rung[c->poll_level].probe_at &&
+                if (c->poll_n <= 0) {
+                    /* after an ack (send_poll_ex, from the floor): M may have
+                     * had nothing to send -- no probe to score */
+                } else if (!c->rung[c->poll_level].rounds && !c->rung[c->poll_level].probe_at &&
                     !level_marginal(c, c->poll_level)) {
                     c->rung[c->poll_level].probe_at = now ? now : 1;   /* 0 would read as unmeasured */
                 } else {

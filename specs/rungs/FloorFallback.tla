@@ -8,9 +8,10 @@
 (*   to ok_lv in m_decide_send and m_decide_recv, the REQ, S binding      *)
 (*   where it says it listens and its CAR_T_W fallback to s_prev_lv),     *)
 (*   with the floor as one of the rungs (Floor).  At the floor S answers  *)
-(*   a round with a pattern (an ack naming nothing: s_idle_rung returns 0 *)
-(*   there) or, every FLOOR_POLL_EVERY rounds, a poll naming the next     *)
-(*   rung, which leaves M's ok_lv at the floor (m_on_ctl).                *)
+(*   a round with a pattern, an ack (naming a rung for M's next short    *)
+(*   message, or nothing: s_idle_rung, nothing only for a deaf S) or,     *)
+(*   every FLOOR_POLL_EVERY rounds, a poll naming the next rung, which    *)
+(*   leaves M's ok_lv at the floor (m_on_ctl).                            *)
 (*                                                                         *)
 (*   At the floor, silence means "keep going" (m_decide_send): a round on *)
 (*   the floor that drew nothing is followed by another, while the count  *)
@@ -117,10 +118,11 @@ FsCap == FMax + 1                  \* so does floor_silent
 ACap  == A + 1                     \* and wa
 Lossy(lr, clean) == IF clean \/ lr >= L THEN {FALSE} ELSE BOOLEAN
 Names == All \cup {None}
-\* What an ack may name: nothing while S polls at the floor or is deaf
-\* (s_idle_rung returns 0 there: io.pattern and poll_level 0 or ctl_deaf), any
-\* rung otherwise.
-AckNames(r) == IF r = Floor \/ Deaf THEN {None} ELSE Names
+\* What an ack may name: nothing while S is deaf (s_idle_rung returns 0
+\* there: io.pattern and ctl_deaf), any rung otherwise -- at the floor too,
+\* for M's next short message (2026-12-13: before, nothing at the floor
+\* either, and UUCP's handshake went on 13.5 s MFSK frames where PSK3 decoded).
+AckNames(r) == IF Deaf THEN {None} ELSE Names
 \* Where S listens after an ack: the rung it names; naming nothing, the floor
 \* if it is deaf (AckRule "s" or "both"), else where it was.
 BindAck(n) == IF n # None THEN n ELSE IF Deaf /\ AckRule # "old" THEN Floor ELSE sBind
@@ -197,10 +199,14 @@ Round(k, r, fb, kind, fs, cf, clean) ==
            ELSE
               /\ SHeard
               /\ sHave' = Max(sHave, k)
-              /\ \/ \* an ack (a pattern at the floor), naming a rung or not
-                    /\ wArmed' = FALSE /\ SKeys(TRUE)
+              /\ \/ \* an ack (a pattern at the floor), naming a rung or not.  At the
+                    \* floor, as its poll there: S keeps its fall-back at the floor and
+                    \* arms CAR_T_W for a rung it names, and M keeps ok_lv there.
+                    /\ SKeys(TRUE)
                     /\ \E n \in AckNames(r), lostS \in Lossy(lossS, clean) :
-                         /\ sBind' = BindAck(n) /\ sPrev' = PrevAck(n, r)
+                         /\ sBind' = BindAck(n)
+                         /\ sPrev' = IF r = Floor THEN r ELSE PrevAck(n, r)
+                         /\ wArmed' = (r = Floor /\ n # None /\ n # r)
                          /\ lossS' = IF lostS THEN lossS + 1 ELSE 0
                          /\ IF lostS THEN
                                /\ wf' = 0 /\ mDone' = FALSE /\ mHeard' = FALSE
@@ -209,7 +215,8 @@ Round(k, r, fb, kind, fs, cf, clean) ==
                             ELSE
                                /\ wf' = Bw /\ mDone' = TRUE /\ mHeard' = TRUE /\ fellBack' = FALSE
                                /\ MHeard
-                               /\ okLv' = MAck(n, r) /\ mTx' = MAck(n, r)
+                               /\ okLv' = IF r = Floor THEN r ELSE MAck(n, r)
+                               /\ mTx' = MAck(n, r)
                  \/ \* at the floor, S's poll (FLOOR_POLL_EVERY) naming the next rung l:
                     \* M's ok_lv is the floor, the rung of the round it answers
                     \* (m_on_ctl: pat_waiting or floor_waiting), and S, asking for
