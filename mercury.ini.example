@@ -105,6 +105,18 @@ log_utc = false
 ; which at verbose = true is 60 000+ lines a day.
 log_max_mb = 20
 
+; A log file per UTC day (default: false).  The first line after 0000Z moves
+; the file to the name of the day it holds (mercury_engine.log to
+; mercury_engine-2026-12-13.log) and starts a new one, so one day's log can be
+; sent on its own.  Timestamps are then in UTC, whatever log_utc says.  A day
+; past log_max_mb goes on in mercury_engine-2026-12-13.2.log and so on:
+; log_max_mb then caps each file, not the total.
+log_daily = false
+
+; With log_daily, how many finished days to keep (default: 30; 0: all).  The
+; files of older days are deleted.
+log_keep_days = 30
+
 ; FreeDV modem verbosity level, 0 to 3 (default: 0)
 freedv_verbosity = 0
 

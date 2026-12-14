@@ -14,6 +14,8 @@
 #define localtime_r(timep, result) localtime_s((result), (timep))
 #endif
 
+#include <ctype.h>
+#include <dirent.h>
 #include <errno.h>
 #include <pthread.h>
 #include <stdarg.h>
@@ -23,6 +25,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 
 #define HERMES_LOG_DEFAULT_CAPACITY  1024
@@ -31,6 +34,9 @@
 #define HERMES_LOG_COMP_TABLE_MAX    16
 #define HERMES_LOG_STATUS_MAX        512
 #define HERMES_LOG_PATH_MAX          1024
+#define HERMES_LOG_DAY_PATH_MAX      (HERMES_LOG_PATH_MAX + 32)  /* plus "-YYYY-MM-DD.NN" */
+#define HERMES_LOG_DAY_PARTS_MAX     99   /* files one day may be split into by the cap */
+#define SECONDS_PER_DAY              86400
 
 /* Per-entry routing flags are stored with the entry so the worker thread
  * needs no further access to shared state when printing. */
@@ -80,6 +86,8 @@ typedef struct
     char               file_status[HERMES_LOG_STATUS_MAX]; /* last set_file outcome */
     char               file_path[HERMES_LOG_PATH_MAX];     /* the sink's path, for rotation */
     bool               rotate_failed;     /* a rename failed: stop trying, once said */
+    int64_t            file_day;          /* UTC day of the file's lines, -1 while empty */
+    char               build[128];        /* first line of each daily file */
 
     hermes_log_comp_t  comp_table[HERMES_LOG_COMP_TABLE_MAX];
     int                comp_table_size;
@@ -102,11 +110,30 @@ static atomic_ullong g_log_max_bytes = 0;
 
 void hermes_log_set_max_bytes(unsigned long long bytes) { atomic_store(&g_log_max_bytes, bytes); }
 
+/* One file per UTC day (main:log_daily), and how many finished days to keep
+ * (main:log_keep_days), 0 for all. */
+static atomic_bool g_log_daily = false;
+static atomic_int  g_log_keep_days = 0;
+
+void hermes_log_set_daily(bool daily, int keep_days)
+{
+    atomic_store(&g_log_keep_days, keep_days > 0 ? keep_days : 0);
+    atomic_store(&g_log_daily, daily);
+}
+
+void hermes_log_set_build(const char *build)
+{
+    pthread_mutex_lock(&g_log.lock);
+    snprintf(g_log.build, sizeof(g_log.build), "%s", build ? build : "");
+    pthread_mutex_unlock(&g_log.lock);
+}
+
 /* A sink lost when its reopen failed after a rotation: entries queued before
  * it was lost still hold it, and are skipped.  Set by the worker; cleared by
  * set_file should a new fopen return the same address. */
 static FILE *_Atomic g_dead_fp = NULL;
-bool hermes_log_utc(void) { return atomic_load(&g_log_utc); }
+/* A file that runs from 0000Z to 2359Z is stamped in UTC. */
+bool hermes_log_utc(void) { return atomic_load(&g_log_utc) || atomic_load(&g_log_daily); }
 
 /* "YYYY-MM-DD hh:mm:ss.mmm", and a Z when UTC. */
 static void format_stamp(char *buf, size_t len, const struct timespec *ts)
@@ -228,13 +255,252 @@ static void note_file(FILE *fp, const hermes_log_entry_t *like, hermes_log_level
     format_entry_file(fp, &note);
 }
 
+/* ---- daily files (main:log_daily) ---- */
+
+/* Where the file name starts in a path. */
+static const char *path_name(const char *path)
+{
+    const char *name = path;
+    for (const char *p = path; *p; p++)
+        if (*p == '/'
+#ifdef _WIN32
+            || *p == '\\' || *p == ':'
+#endif
+        )
+            name = p + 1;
+    return name;
+}
+
+/* The extension of a file name, dot included; "" when it has none. */
+static const char *name_ext(const char *name)
+{
+    const char *dot = strrchr(name, '.');
+    return dot && dot != name ? dot : name + strlen(name);
+}
+
+/* Where a finished day's file goes: dir/mercury.log gives
+ * dir/mercury-2026-12-13.log, then mercury-2026-12-13.2.log and on when
+ * main:log_max_mb split the day.  Past the last number, that one is replaced. */
+static void day_path(char *out, size_t len, const char *path, int64_t day)
+{
+    const char *ext = name_ext(path_name(path));
+    time_t sec = (time_t)(day * SECONDS_PER_DAY);
+    struct tm tmv;
+    gmtime_r(&sec, &tmv);
+
+    char date[48];
+    snprintf(date, sizeof(date), "%04d-%02d-%02d",
+             tmv.tm_year + 1900, tmv.tm_mon + 1, tmv.tm_mday);
+    struct stat st;
+    snprintf(out, len, "%.*s-%s%s", (int)(ext - path), path, date, ext);
+    for (int part = 2; part <= HERMES_LOG_DAY_PARTS_MAX && stat(out, &st) == 0; part++)
+        snprintf(out, len, "%.*s-%s.%d%s", (int)(ext - path), path, date, part, ext);
+}
+
+/* The date, as YYYYMMDD, of a name day_path() gives for the log `name`; 0 for
+ * any other.  Strict: what matches may be deleted. */
+static int day_file_date(const char *name, const char *file)
+{
+    const char *ext  = name_ext(name);
+    size_t      stem = (size_t)(ext - name);
+    if (strncmp(file, name, stem) != 0 || file[stem] != '-')
+        return 0;
+    const char *p = file + stem + 1;
+    int date = 0;
+    for (int i = 0; i < 10; i++, p++)
+    {
+        if (i == 4 || i == 7)
+        {
+            if (*p != '-')
+                return 0;
+        }
+        else if (isdigit((unsigned char)*p))
+            date = date * 10 + (*p - '0');
+        else
+            return 0;
+    }
+    if (strcmp(p, ext) == 0)
+        return date;
+    if (*p++ != '.' || !isdigit((unsigned char)*p))
+        return 0;
+    while (isdigit((unsigned char)*p))
+        p++;
+    return strcmp(p, ext) == 0 ? date : 0;
+}
+
+static int newest_first(const void *a, const void *b)
+{
+    int x = *(const int *)a, y = *(const int *)b;
+    return (x < y) - (x > y);
+}
+
+/* Delete all but the newest `keep` days' files.  Days that have files are
+ * counted, not days back from today: a clock that jumps ahead, or a station
+ * off for months, loses nothing. */
+static void prune_days(const char *path, int keep)
+{
+    const char *name = path_name(path);
+    char dir[HERMES_LOG_PATH_MAX];
+    snprintf(dir, sizeof(dir), "%.*s", (int)(name - path), path);
+
+    DIR *d = opendir(dir[0] ? dir : ".");
+    if (!d)
+        return;
+
+    int    *dates = NULL;
+    size_t  n = 0, room = 0;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL)
+    {
+        int date = day_file_date(name, e->d_name);
+        if (!date)
+            continue;
+        if (n == room)
+        {
+            room = room ? room * 2 : 64;
+            int *more = realloc(dates, room * sizeof(*dates));
+            if (!more)
+                goto out;
+            dates = more;
+        }
+        dates[n++] = date;
+    }
+    if (n == 0)
+        goto out;
+
+    qsort(dates, n, sizeof(*dates), newest_first);
+    int oldest_kept = dates[0];
+    int days = 1;
+    for (size_t i = 1; i < n && days < keep; i++)
+        if (dates[i] != oldest_kept)
+        {
+            oldest_kept = dates[i];
+            days++;
+        }
+
+    rewinddir(d);
+    while ((e = readdir(d)) != NULL)
+    {
+        int date = day_file_date(name, e->d_name);
+        if (!date || date >= oldest_kept)
+            continue;
+        char old[HERMES_LOG_PATH_MAX + sizeof(e->d_name)];
+        snprintf(old, sizeof(old), "%s%s", dir, e->d_name);
+        remove(old);
+    }
+out:
+    free(dates);
+    closedir(d);
+}
+
+/* Move the file to `old` and start a new one at its path.  Call with
+ * g_log.lock held and fp the current sink.  False when the new one could not
+ * be opened: the sink is lost, and file logging off.  *err is 0, or why the
+ * file could not be moved (it then goes on as it was).
+ *
+ * The FILE stays the same (freopen): queued entries hold it, so none is lost
+ * or written through a closed one.  Worker thread only. */
+static bool move_file_locked(FILE *fp, const char *old, int *err)
+{
+    /* A sink replaced earlier: everything queued for it has been written (the
+     * queue is in order, and this entry is for the current one).  Closed, so
+     * nothing else holds the file open (Windows will not rename it then). */
+    if (g_log.file_fp_to_close && g_log.file_fp_to_close != fp)
+    {
+        fclose(g_log.file_fp_to_close);
+        g_log.file_fp_to_close = NULL;
+    }
+
+    remove(old);
+#ifdef _WIN32
+    /* Windows renames no file that is open: let go of it first. */
+    if (!freopen("NUL", "a", fp))
+        goto lost;
+#endif
+    *err = rename(g_log.file_path, old) == 0 ? 0 : errno;
+    if (freopen(g_log.file_path, "a", fp))
+        return true;
+
+#ifdef _WIN32
+lost:
+#endif
+    atomic_store(&g_dead_fp, fp);
+    g_log.file_fp = NULL;
+    snprintf(g_log.file_status, sizeof(g_log.file_status),
+             "cannot reopen log file '%.400s' after rotating it: %s; file logging disabled",
+             g_log.file_path, strerror(errno));
+    fprintf(stderr, "hermes_log: %s\n", g_log.file_status);
+    update_effective_min_locked();
+    return false;
+}
+
+/* With main:log_daily, the first entry of a new UTC day moves the file to the
+ * name of the day it holds and starts a new one, before it is written.  That
+ * day is the file's last write when it was there at startup, so a station that
+ * was off at 0000Z has its file moved too.
+ *
+ * Only forward: entries are stamped before they are queued, so one of the old
+ * day may come after one of the new, and a clock set back starts no file. */
+static void maybe_start_day(FILE *fp, const hermes_log_entry_t *entry)
+{
+    if (!atomic_load(&g_log_daily))
+        return;
+    int64_t day = (int64_t)entry->ts.tv_sec / SECONDS_PER_DAY;
+
+    pthread_mutex_lock(&g_log.lock);
+    int64_t file_day = g_log.file_day;
+    if (fp != g_log.file_fp || !g_log.file_path[0] || day <= file_day)
+    {
+        pthread_mutex_unlock(&g_log.lock);
+        return;
+    }
+    g_log.file_day = day;
+    if (file_day < 0)            /* a new file: its first line */
+    {
+        pthread_mutex_unlock(&g_log.lock);
+        return;
+    }
+
+    char path[HERMES_LOG_PATH_MAX];
+    char build[sizeof(g_log.build)];
+    char old[HERMES_LOG_DAY_PATH_MAX];
+    int  err = 0;
+    snprintf(path, sizeof(path), "%s", g_log.file_path);
+    snprintf(build, sizeof(build), "%s", g_log.build);
+    day_path(old, sizeof(old), path, file_day);
+    bool open = move_file_locked(fp, old, &err);
+    if (open && err == 0)
+        g_log.rotate_failed = false;
+    pthread_mutex_unlock(&g_log.lock);
+    if (!open)
+        return;
+
+    char msg[HERMES_LOG_DAY_PATH_MAX + 128];
+    if (err)                     /* tried again at the next day's first line */
+    {
+        snprintf(msg, sizeof(msg), "cannot move the log to %s: %s; this day goes on in the same file",
+                 old, strerror(err));
+        note_file(fp, entry, HERMES_LOG_LEVEL_WARN, msg);
+        return;
+    }
+    /* A day's file is sent on its own: it says which build wrote it. */
+    if (build[0])
+        note_file(fp, entry, HERMES_LOG_LEVEL_INFO, build);
+    snprintf(msg, sizeof(msg), "new UTC day (main:log_daily): earlier lines are in %s", old);
+    note_file(fp, entry, HERMES_LOG_LEVEL_INFO, msg);
+
+    int keep = atomic_load(&g_log_keep_days);
+    if (keep > 0)
+        prune_days(path, keep);
+}
+
 /* Past main:log_max_mb, the file moves to <path>.1 (replacing the one before)
  * and a new one starts at <path>: at most twice the cap on disk.  An operator
  * running a scanning host (BPQ32: a LISTEN OFF/ON every ~11 s, 8 lines at
  * DEBUG) had a log of 170 556 lines, deleted by hand.
  *
- * The FILE stays the same (freopen): queued entries hold it, so none is lost
- * or written through a closed one.  Worker thread only. */
+ * With main:log_daily it moves to the day's name instead, and none of the day
+ * is replaced (day_path).  Worker thread only. */
 static void maybe_rotate(FILE *fp, const hermes_log_entry_t *entry)
 {
     unsigned long long max = atomic_load(&g_log_max_bytes);
@@ -250,33 +516,23 @@ static void maybe_rotate(FILE *fp, const hermes_log_entry_t *entry)
         pthread_mutex_unlock(&g_log.lock);
         return;
     }
-    /* A sink replaced earlier: everything queued for it has been written (the
-     * queue is in order, and this entry is for the current one).  Closed, so
-     * nothing else holds the file open (Windows will not rename it then). */
-    if (g_log.file_fp_to_close && g_log.file_fp_to_close != fp)
-    {
-        fclose(g_log.file_fp_to_close);
-        g_log.file_fp_to_close = NULL;
-    }
-
-    char old[HERMES_LOG_PATH_MAX + 2];
-    snprintf(old, sizeof(old), "%s.1", g_log.file_path);
-    char msg[HERMES_LOG_PATH_MAX + 128];
+    char old[HERMES_LOG_DAY_PATH_MAX];
+    if (atomic_load(&g_log_daily) && g_log.file_day >= 0)
+        day_path(old, sizeof(old), g_log.file_path, g_log.file_day);
+    else
+        snprintf(old, sizeof(old), "%s.1", g_log.file_path);
+    char msg[HERMES_LOG_DAY_PATH_MAX + 128];
     snprintf(msg, sizeof(msg), "log past %llu MB (main:log_max_mb): continued in %s",
              max / (1024ULL * 1024ULL), g_log.file_path);
     note_file(fp, entry, HERMES_LOG_LEVEL_INFO, msg);
 
-    remove(old);
-#ifdef _WIN32
-    /* Windows renames no file that is open: let go of it first. */
-    if (!freopen("NUL", "a", fp))
-        goto lost;
-#endif
-    bool moved = rename(g_log.file_path, old) == 0;
-    int  err   = errno;
-    if (!freopen(g_log.file_path, "a", fp))
-        goto lost;
-    if (moved)
+    int err = 0;
+    if (!move_file_locked(fp, old, &err))
+    {
+        pthread_mutex_unlock(&g_log.lock);
+        return;
+    }
+    if (err == 0)
         snprintf(msg, sizeof(msg), "log past %llu MB (main:log_max_mb): earlier lines are in %s",
                  max / (1024ULL * 1024ULL), old);
     else
@@ -286,24 +542,16 @@ static void maybe_rotate(FILE *fp, const hermes_log_entry_t *entry)
                  old, strerror(err));
     }
     pthread_mutex_unlock(&g_log.lock);
-    note_file(fp, entry, moved ? HERMES_LOG_LEVEL_INFO : HERMES_LOG_LEVEL_WARN, msg);
-    return;
-
-lost:
-    atomic_store(&g_dead_fp, fp);
-    g_log.file_fp = NULL;
-    snprintf(g_log.file_status, sizeof(g_log.file_status),
-             "cannot reopen log file '%.400s' after rotating it: %s; file logging disabled",
-             g_log.file_path, strerror(errno));
-    fprintf(stderr, "hermes_log: %s\n", g_log.file_status);
-    update_effective_min_locked();
-    pthread_mutex_unlock(&g_log.lock);
+    note_file(fp, entry, err == 0 ? HERMES_LOG_LEVEL_INFO : HERMES_LOG_LEVEL_WARN, msg);
 }
 
 static void write_entry_file(const hermes_log_entry_t *entry)
 {
     FILE *fp = entry->file_fp;
     if (!fp || fp == atomic_load(&g_dead_fp))
+        return;
+    maybe_start_day(fp, entry);
+    if (fp == atomic_load(&g_dead_fp))
         return;
     format_entry_file(fp, entry);
     maybe_rotate(fp, entry);
@@ -512,6 +760,11 @@ int hermes_log_set_file(const char *path, hermes_log_level_t min_level, bool jso
     if (!path)
         return -1;
 
+    /* The day a file already there was last written, for main:log_daily. */
+    struct stat st;
+    int64_t file_day = stat(path, &st) == 0 && st.st_size > 0
+                           ? (int64_t)st.st_mtime / SECONDS_PER_DAY : -1;
+
     FILE *fp = fopen(path, "a");
     if (!fp)
     {
@@ -562,6 +815,7 @@ int hermes_log_set_file(const char *path, hermes_log_level_t min_level, bool jso
     else
         g_log.file_path[0] = '\0';
     g_log.rotate_failed  = false;
+    g_log.file_day       = file_day;
     if (atomic_load(&g_dead_fp) == fp)
         atomic_store(&g_dead_fp, NULL);
     g_log.file_min_level = min_level;

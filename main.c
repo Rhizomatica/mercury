@@ -307,6 +307,10 @@ int main(int argc, char *argv[])
      * the engine's own startup logs share one destination. */
     hermes_log_set_utc(cli.cfg.log_utc);
     hermes_log_set_max_bytes((unsigned long long)cli.cfg.log_max_mb * 1024ULL * 1024ULL);
+    hermes_log_set_daily(cli.cfg.log_daily, cli.cfg.log_keep_days);
+    char build[64];
+    snprintf(build, sizeof(build), "Mercury %s (git %.8s)", MERCURY_VERSION, GIT_HASH);
+    hermes_log_set_build(build);
     if (hermes_log_init(1024) == 0)
     {
         hermes_log_level_t min_level = cli.cfg.trace ? HERMES_LOG_LEVEL_TRACE
@@ -321,7 +325,7 @@ int main(int argc, char *argv[])
                                 cli.log_file_jsonl);
         HLOGI("main", "Async logger initialized (min_level=%s)",
               cli.cfg.trace ? "TRACE" : cli.cfg.verbose ? "DEBUG" : "INFO");
-        HLOGI("main", "Mercury %s (git %.8s)", MERCURY_VERSION, GIT_HASH);
+        HLOGI("main", "%s", build);
     }
     else
     {
