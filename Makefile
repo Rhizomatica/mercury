@@ -269,7 +269,7 @@ FYNE_UI_BIN   = mercury-ui.exe
 MINGW_GO_CC   = x86_64-w64-mingw32-gcc
 
 .PHONY: check-host-link host-ldflags ios-app fyne-ui-ios fyne-ui-ios-ipa fyne-ui-android fyne-ui-android-aab android-prep
-.PHONY: all install internal_deps utils clean doxygen doxygen-clean windows windows-zip windows-installer-signed windows-installer-stage check-installer-names fyne-ui fyne-ui-macos fyne-ui-macos-dmg macos-universal fyne-ui-macos-universal fyne-ui-macos-universal-dmg fyne-ui-macos-appstore-pkg sign-macos-bin macos-notarize-dmg fyne-ui-windows windows-installer test integration-test integration-test-random tla tla-quick FORCE
+.PHONY: all install internal_deps utils clean doxygen doxygen-clean windows windows-zip windows-installer-signed windows-installer-stage check-installer-names fyne-ui fyne-ui-appimage fyne-ui-macos fyne-ui-macos-dmg macos-universal fyne-ui-macos-universal fyne-ui-macos-universal-dmg fyne-ui-macos-appstore-pkg sign-macos-bin macos-notarize-dmg fyne-ui-windows windows-installer test integration-test integration-test-random tla tla-quick FORCE
 
 prefix ?= /usr
 bindir ?= $(prefix)/bin
@@ -626,6 +626,11 @@ fyne-ui: libmercury_core.a
 		-ldflags "-X main.coreBuildID=$$(cksum $(abspath libmercury_core.a) | cut -d' ' -f1)" \
 		-o $(abspath mercury-ui) .
 	@echo "  -> mercury-ui"
+
+# Linux AppImage bundle (x86_64 or aarch64).  Bundles mercury-ui and its
+# non-system shared libraries into Mercury-<version>-<arch>.AppImage.
+fyne-ui-appimage: fyne-ui
+	packaging/appimage/build-appimage.sh
 
 # Package the native executable in Mercury.app with its Info.plist and icon.
 # Requires the tool:  go install fyne.io/tools/cmd/fyne@latest
@@ -1409,6 +1414,7 @@ clean:
 	@# it itself on success, and clears it before starting so a leftover from a
 	@# failed run can never be staged as if it were fresh.
 	rm -rf $(FYNE_UI_DIR)/$(MACOS_APP_NAME).app $(FYNE_UI_DIR)/dmg-stage
+	rm -rf AppDir Mercury-*.AppImage Mercury-*.AppImage.zsync
 	$(MAKE) -C modem clean
 	@# The top-level rule builds these, so the modem sub-make's clean misses
 	@# modem/mfsk/ (and the same paths hold mingw objects after a w64 build).

@@ -1,0 +1,163 @@
+# Build and smoke-test Linux AppImages (x86_64 and aarch64) in a Debian 11
+# (Bullseye) container (glibc 2.31 baseline — supports Raspberry Pi OS 64-bit
+# Bullseye/Bookworm/Trixie, Debian 11+, Ubuntu 20.04+, Linux Mint 20+).
+#
+# Reusable on purpose: release.yml calls it during releases, and pushes/PRs
+# touching AppImage packaging (or manual workflow_dispatch) run the exact same
+# build and smoke checks without publishing a release.
+
+name: Linux AppImage
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: 'Git ref to build'
+        required: false
+        default: mercuryv2
+        type: string
+      version:
+        description: 'Release version override (empty uses common/mercury_version.h)'
+        required: false
+        default: ''
+        type: string
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Git ref to build (branch, tag or SHA)'
+        required: false
+        default: mercuryv2
+        type: string
+  push:
+    paths:
+      - 'packaging/appimage/**'
+      - '.github/workflows/linux-appimage.yml'
+  pull_request:
+    paths:
+      - 'packaging/appimage/**'
+      - '.github/workflows/linux-appimage.yml'
+
+jobs:
+  appimage:
+    name: Build Linux AppImage (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    container: debian:bullseye
+    timeout-minutes: 30
+    env:
+      DEBIAN_FRONTEND: noninteractive
+
+    steps:
+      - name: Install build and packaging dependencies
+        run: |
+          cat > /etc/apt/sources.list <<'EOF'
+          deb http://archive.debian.org/debian bullseye main
+          deb http://archive.debian.org/debian-security bullseye-security main
+          EOF
+          rm -f /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources
+          apt-get -o Acquire::Check-Valid-Until=false update
+          apt-get install -y --no-install-recommends \
+            ca-certificates \
+            curl \
+            build-essential \
+            file \
+            git \
+            pkg-config \
+            desktop-file-utils \
+            appstream \
+            imagemagick \
+            libpulse-dev \
+            libasound2-dev \
+            libusb-1.0-0-dev \
+            libssl-dev \
+            libsodium-dev \
+            libhidapi-dev \
+            libfftw3-dev \
+            libgl1-mesa-dev \
+            libegl1-mesa-dev \
+            xorg-dev \
+            libwayland-dev \
+            libxkbcommon-dev
+
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 1
+
+      - name: Git Safe Directory
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Set up Go 1.26.9
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.9'
+          cache-dependency-path: gui_interface/fyne-ui/go.sum
+
+      - name: Cache Hamlib 4.7.2
+        id: cache-hamlib
+        uses: actions/cache@v4
+        with:
+          path: /opt/hamlib
+          key: hamlib-4.7.2-debian11-${{ matrix.arch }}
+
+      - name: Build Hamlib 4.7.2
+        if: steps.cache-hamlib.outputs.cache-hit != 'true'
+        env:
+          HAMLIB_VERSION: '4.7.2'
+          HAMLIB_SHA256: 'ae1fcf2dbc80ea0786ea8f047b09399c3f7737d1930442f61a031708ed33e88f'
+        run: |
+          set -eu
+          WORK="$(mktemp -d)"
+          trap 'rm -rf "$WORK"' EXIT
+          cd "$WORK"
+          TARBALL="hamlib-${HAMLIB_VERSION}.tar.gz"
+          curl -fsSLO "https://github.com/Hamlib/Hamlib/releases/download/${HAMLIB_VERSION}/${TARBALL}"
+          echo "${HAMLIB_SHA256}  ${TARBALL}" | sha256sum -c -
+          tar xzf "$TARBALL"
+          cd "hamlib-${HAMLIB_VERSION}"
+          ./configure --prefix=/opt/hamlib \
+            --enable-shared --disable-static \
+            --without-cxx-binding --without-perl-binding \
+            --without-python-binding --without-tcl-binding \
+            --without-lua-binding --without-readline \
+            --without-indi --without-xml-support
+          make -j"$(nproc)"
+          make install
+
+      - name: Build and smoke-test AppImage
+        run: |
+          set -eu
+          export PKG_CONFIG_PATH="/opt/hamlib/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+          export LIBRARY_PATH="/opt/hamlib/lib${LIBRARY_PATH:+:$LIBRARY_PATH}"
+          export LD_LIBRARY_PATH="/opt/hamlib/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          if [ -n "${{ inputs.version }}" ]; then
+            export MERCURY_VERSION="${{ inputs.version }}"
+          fi
+          # Debian 11 ships Wayland 1.18 headers, lacking the Wayland 1.20 constant
+          # WL_MARSHAL_FLAG_DESTROY ((1 << 0) = 1). GLFW 3.4 loads wl_proxy_marshal_flags
+          # dynamically via dlsym from the host libwayland-client.so.0 (never bundled),
+          # so defining the flag preserves both X11 and native Wayland support.
+          make fyne-ui-appimage EXTRA_CFLAGS="-g -O2 -DWL_MARSHAL_FLAG_DESTROY=1"
+          echo "=== Max GLIBC symbol versions in AppDir ==="
+          GLIBC_VERS="$(objdump -T AppDir/usr/bin/mercury-ui AppDir/usr/lib/*.so* 2>/dev/null \
+            | grep -oE 'GLIBC_[0-9.]+' | sort -Vu)"
+          printf '%s\n' "$GLIBC_VERS" | tail -n 10
+          MAX_GLIBC="$(printf '%s\n' "$GLIBC_VERS" | tail -n 1 | sed 's/^GLIBC_//')"
+          if [ -n "$MAX_GLIBC" ] && [ "$(printf '%s\n2.31\n' "$MAX_GLIBC" | sort -V | tail -n 1)" != "2.31" ]; then
+            echo "::error::Found GLIBC_${MAX_GLIBC} symbol (> 2.31), breaking Debian 11 / Raspberry Pi OS Bullseye compatibility"
+            exit 1
+          fi
+
+      - name: Upload AppImage
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-appimage-${{ matrix.arch }}
+          path: Mercury-*-${{ matrix.arch }}.AppImage

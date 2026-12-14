@@ -12,7 +12,8 @@
 #      publish_play, also the .aab, signed with the Play upload key, and
 #      release it on a Google Play track
 #   5. Build the iOS sideload .ipa
-#   6. Create GitHub release with signed zip (+ installer, .dmg, .apk, .ipa)
+#   6. Build the Linux AppImages (x86_64 and aarch64)
+#   7. Create GitHub release with signed zip (+ installer, .dmg, .apk, .ipa, .AppImage)
 
 name: Release
 
@@ -46,6 +47,11 @@ on:
         type: boolean
       build_ios:
         description: 'Build the iOS sideload .ipa (SideStore, AltStore Classic)'
+        required: false
+        default: true
+        type: boolean
+      build_appimage:
+        description: 'Build the Linux AppImages (x86_64 and aarch64)'
         required: false
         default: true
         type: boolean
@@ -717,13 +723,24 @@ jobs:
           name: ios-ipa
           path: Mercury-${{ inputs.version }}-ios-sideload.ipa
 
+  # ---- Linux AppImages (x86_64 and aarch64) ----
+  appimage:
+    name: Build Linux AppImages
+    needs: bump
+    if: ${{ inputs.build_appimage }}
+    uses: ./.github/workflows/linux-appimage.yml
+    with:
+      ref: mercuryv2
+      version: ${{ inputs.version }}
+
   # ---- Create GitHub release ----
   release:
     name: Create GitHub release
-    needs: [sign, sign-certum, macos, android, ios]
-    # The macOS and Android jobs are opt-in; without this the whole release is
-    # skipped when one is, because a skipped dependency skips its dependents.
-    if: ${{ always() && (needs.sign.result == 'success' || needs.sign-certum.result == 'success') && needs.macos.result != 'failure' && needs.android.result != 'failure' && needs.ios.result != 'failure' }}
+    needs: [sign, sign-certum, macos, android, ios, appimage]
+    # The macOS, Android, iOS and AppImage jobs are opt-in; without this the
+    # whole release is skipped when one is, because a skipped dependency skips
+    # its dependents.
+    if: ${{ always() && (needs.sign.result == 'success' || needs.sign-certum.result == 'success') && needs.macos.result != 'failure' && needs.android.result != 'failure' && needs.ios.result != 'failure' && needs.appimage.result != 'failure' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -753,6 +770,13 @@ jobs:
         uses: actions/download-artifact@v4
         with: { name: ios-ipa }
 
+      - name: Download Linux AppImages
+        if: ${{ inputs.build_appimage }}
+        uses: actions/download-artifact@v4
+        with:
+          pattern: linux-appimage-*
+          merge-multiple: true
+
       - name: Create release
         env: { GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
         run: |
@@ -770,6 +794,9 @@ jobs:
           if [ -n "$APK" ]; then ASSETS="$ASSETS ./${APK}"; fi
           IPA=$(ls Mercury-*-ios-sideload.ipa 2>/dev/null | head -1 || true)
           if [ -n "$IPA" ]; then ASSETS="$ASSETS ./${IPA}"; fi
+          for APPIMG in Mercury-*-x86_64.AppImage Mercury-*-aarch64.AppImage; do
+            if [ -f "$APPIMG" ]; then ASSETS="$ASSETS ./${APPIMG}"; fi
+          done
           # SignPath's terms ask for the code signing policy on the download page.
           NOTES=""
           if [ "${{ inputs.signer }}" = signpath ]; then
