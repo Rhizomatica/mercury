@@ -292,13 +292,15 @@ does not would have been judged wrongly.
   all be lost.  `lossM` now leaves the run as it is for a keydown the
   channel could not carry, and `lossS` the same for S's answer.
 
-Two configurations keep them corrected.  Each verdict turns on one of the
-two, at every `FM`, `FS` in 1..4:
+Two configurations guard `tick` and `lossM`.  Each verdict turns on one of
+the two, at every `FM`, `FS` in 1..4.  Nothing guards `lossS`: it is right by
+symmetry with `lossM`, but no configuration needs it yet, and all of them
+still pass or fail as expected with only its reset undone.
 
 - `FloorSilence_Alternate.cfg`: M's control alternates between the floor and
   DATAC16 after the silence.  Not the code's rule, but a sound one: S hears
   every second control.  `Delivered` holds: no error, 1925 distinct states.
-  With an undecodable keydown resetting the run it is violated.
+  With an undecodable keydown of M's resetting the run it is violated.
 - `Mut_fs_anycarrier.cfg`: a carrier in S's slot, anyone's, puts M's control
   back on DATAC16 (#653's first version).  Violates `Delivered`: down for
   good, a carrier that is not S's holds M there for ever.  Without `tick` it
