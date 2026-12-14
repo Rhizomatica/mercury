@@ -1,7 +1,9 @@
 # Plan: station ID during and after an ARQ session (#754)
 
-Status: step 1 (the frame) is merged (#759).  Step 2 has its model
-(`specs/teardown/EndId.tla`) and no code yet; step 3 is a draft.  Unparked
+Status: step 1 (the frame) is merged (#759).  Step 2, the ID before a call and
+after a session, has its models (`specs/teardown/IdIdle.tla`, `EndId.tla`) and
+no code yet.  Step 3, the ID during a long session, changes the ARQ and gets
+its own plan and model later; what is here about it is a draft.  Unparked
 2026-12-09: station ID is legally required for amateur use, and Mercury sends
 none.  Reply on the issue:
 https://github.com/Rhizomatica/mercury/issues/754#issuecomment-7519412628
@@ -24,12 +26,13 @@ plays itself would land on Mercury's turns.
 
 ## Goal
 
-With ID on, each station of a session:
+With ID on, each station of a session (1 is step 3, the rest step 2):
 
 1. sends its callsign at least once every `id_interval_s` (default 540 s,
    which leaves margin under 10 minutes), counted from the last time it sent
    its callsign.  The caller's CALL counts.  The callee's ACCEPT does not;
-2. sends it once at the end of the session, whatever ended it;
+2. sends it once after the session, whatever ended it; the caller also sends
+   it once before the call;
 3. tells its host each time it sent its ID, and tells it when it hears
    another station's ID.
 
@@ -76,7 +79,7 @@ on the air, and third parties with a better path can still hear it.
 Send it on PSKC (1.42 s) only if every listener can decode PSKC; otherwise
 DATAC16.
 
-### Where the ID goes in a session: first in a keydown
+### Where the ID goes in a session: first in a keydown (step 3, draft)
 
 `docs/CAROUSEL-TURNS.md` R1: each carousel frame states how many frames
 follow it, so a peer that decodes any frame knows when the keydown ends and
@@ -136,58 +139,67 @@ them like any other frame.  A pattern-only answer (ACK/BREAK, 0.64 s) with
 an ID becomes ID + pattern.  The pattern's timing anchor is its end, which
 the pattern decoder already measures.  Check that in `car_on_pattern`.
 
-### End of session
+### Outside the session: before the call and after the end (step 2)
 
-Clean teardown (`CAROUSEL-TURNS.md` §8 "Teardown"): one end sends
-DISCONNECT and the other answers with an ACK pattern.
+Rafael's rule (2026-12-14, #791): **the ID is its own keydown, sent only when
+this station has no session.  No ARQ code, frame, slot or timer changes for
+it.**  Whatever the peer still sends by then changes neither end's outcome, so
+an overlap can garble an ID and never break a transfer.
 
-Both stations send their end-of-session ID **after the session, through
-the idle TX path**, with no change to the carousel (step 2):
+**"No session"** is the ARQ completely finished, not just `DISCONNECTED` at the
+host.  It is read from the session, not added to it: `LISTENING` or
+`DISCONNECTED`, with
+- no teardown step left (`ARQ_TD_NONE`: no reply owed to the peer's DISCONNECT,
+  no `ARQ_TD_LINGER`, no `ARQ_TD_HOLDING`);
+- no seed (`crc_seed` 0), which also covers the ACCEPT fallback after its hold;
+- no DISCONNECT due for a stale ACCEPT (`deadline_ms`), no CONNECT deferred, and
+  nothing on the air.
 
-- **The DISCONNECT sender**, the peer's ACK pattern heard, sends its ID at
-  once.  Never answered, it sends it where one more retry would go: past the
-  answer slot of its last DISCONNECT, not as its retry timer gives up.  On
-  MFSK the timer ends 4.5 s after the frame, and the peer's answer, up to
-  4.5 s late in decoding, would be on the air.
-- **The answerer** sends its ACK pattern as today, then waits until it has
-  sensed nothing for **11.5 s** after a DISCONNECT on DATAC16, **13 s** after
-  one on the MFSK floor, counted from the end of the last keydown it sensed,
-  decoded or not.  The sender's ID, decoded, ends the wait a guard later.  It
-  never keys over a keydown it senses.  An end whose own DISCONNECT was
-  already out, and that takes the peer's as the answer, waits the same way.
-- `specs/teardown/EndId.tla` gives these numbers and shows the two never
-  overlap while the answerer can sense the sender (`specs/teardown/README.md`).
-  The first plan, 8 s after the pattern restarted by each DISCONNECT
-  *answered*, was wrong twice: an answerer is out of the session after one
-  answer and answers no retry, and a retry can come 7-10 s after the last
-  DISCONNECT, since the sender also keeps the answer slot clear.
-- The wait is not the station-message path's: that one keys over a busy
-  channel after 10 s (`ARQ_CHANNEL_DEFER_MAX`), and a floor DISCONNECT is 13.5
-  or 27 s (`Mut_idcap.cfg`).  The ID is handed to the idle path only once it
-  may go, and is held, not forced, on a busy channel.
-- **A lingering callee** (`ARQ_TD_LINGER`) sends its ID when the linger ends:
-  until then the caller may still be polling.
-- **A scanning host.**  The answerer's ID ends about 14 s after its
-  `DISCONNECTED` (DATAC16, nothing restarting the wait), later if a retry or
-  an undecoded ID does.  BPQ32's scan restarts 15 s after it, so the ID could
-  go out on another frequency.  Proposed: hold the host with `PENDING` until the ID is out, then
-  `CANCELPENDING`, as the linger does (`linger_hold`).  That costs a scanner that
-  time after a session it answered, only with the ID on.  `LISTEN OFF`
-  drops the pending ID, with a log line.  **To confirm with Rafael.**
-- Later option (with step 3, not step 2): the DISCONNECT sender puts its ID
-  first in its first DISCONNECT keydown instead.  That saves one keydown,
-  but it changes the carousel's teardown and needs the teardown model with
-  mutants.
-- **Any other end** (lost-peer watchdog, ABORT, DISCONNECT with nothing heard
-  for 120 s, link loss): queue one ID through the idle TX path.  `EndId.tla`
-  does not cover these: no DISCONNECT was heard to count from.
+`arq_session_active()` is not enough: it is false through all of these.
 
-Idle-path ID: a one-shot like `gw_beacon_due()`.  It goes out when Mercury is
-idle, before any beacon, and never into a new session's CALL/ACCEPT.  If a
-new CALL or ACCEPT goes out first, it carries the callsign in the CALL case
-only, so the callee's pending ID still goes out next time Mercury is idle.
+**Before the call.**  The host's CONNECT, the station having no session, is held
+in `arq.c` ahead of the FSM: the ID goes alone, then the CONNECT goes to the FSM,
+which calls as today.
+- Dropped after **10 s** of a busy channel, and the call goes without it.
+- The host's DISCONNECT or ABORT meanwhile cancels both, if not yet keyed.
+- A CALL that decodes meanwhile is answered, and the held CONNECT goes to the
+  FSM as one that came then would (`fsm_accepting`).
+- **A CONNECT during a teardown or a linger** goes to the FSM at once, as today,
+  with no ID before it.  Held instead, it would no longer end the drain or the
+  linger, which changes the ARQ.  The CALL carries the callsign, and the ID
+  still owed goes after that call.  **To confirm with Rafael.**
 
-### Timer
+**After the end.**  Every session that reached `CONNECTED` owes one ID, whatever
+ended it.  A call that never connected owes none: the caller has sent its own
+before the CALL.  An answerer whose ACCEPTs went unanswered sends none either:
+its host may have been released, and the radio retuned, well before the
+fallback ends.
+- The **caller** keys it **5 s** after its ARQ has finished, the **callee** **8 s**
+  after, so it hears the caller's and goes after it.
+- Still owed after **60 s** (the linger's length), it is dropped.
+- A CALL for us first is answered, and the ID goes after that session.
+
+**When it may key, in both cases:** nothing sensed for **5 s**
+(`ARQ_CALL_DECODE_WAIT_MS`), and nothing sensed now.  It is never keyed over a
+signal, unlike a station message (`ARQ_CHANNEL_DEFER_MAX`); dropped, it leaves a
+log line that says why.  The 5 s is not only for a clean ID: a CALL on MFSK
+decodes up to 4.5 s after its end, and an ID keyed before that would be on the
+air as the session begins.
+
+**The host is held** with `PENDING` from the session's end until the ID is out
+or dropped, then `CANCELPENDING`, as the linger does (`linger_hold`), and only
+with the ID on.  After a linger the hold goes on with no `CANCELPENDING` in
+between.  It is about 9 s for the caller and 12 to 18 s for the callee on a quiet
+channel, and at most about 64 s, after any linger.  `LISTEN OFF` drops the ID,
+with a log line.
+
+`specs/teardown/IdIdle.tla` checks these rules and `EndId.tla` the two waits
+(`specs/teardown/README.md`).
+
+The idle path: a one-shot like `gw_beacon_due()`, before any beacon, and not
+the station-message queue's own busy rule.
+
+### Timer (step 3, draft)
 
 Both clocks are kept in `arq.c` (the session layer, which owns time):
 this station's own ID clock, and on M, when S last identified.
@@ -220,8 +232,8 @@ ID has ended (`car_on_tx_done`).
   `STATIONID` line.
 - **A 14- or 15-character MYCALL** does not fit the frame.  A refusal at
   startup would miss the cases `allow` opens, a `CWID ON` or a `MYCALL` from the
-  host later on.  Proposed instead: no ID is sent, a log line says why, and the
-  bare `CWID` is answered `CWID OFF`.  **To confirm with Rafael.**
+  host later on.  Instead (Rafael, #791): no ID is sent, a log line says why,
+  and the bare `CWID` is answered `CWID OFF`.
 - Control port, async:
   - `IDSENT <call>`: this station's ID has left the radio (on TX-complete).
   - `IDHEARD <call> <snr>`: a layout-3 station message from another station,
@@ -246,10 +258,10 @@ who keys and when (Verification).
    decoders, #758, and the ARQ thread code callsigns in parallel).  Before
    merge: the layout-3 entry in hermes-radio-daemon `docs/BEACON-FORMAT.md`
    (#192, merged; documentation only, radiod does not decode layout 3 yet).
-2. **End-of-session ID, both stations**, through the idle TX path after the
-   session ("End of session" above).  This covers the callee, which today
-   never identifies, and the "end of each communication" rule, with no
-   carousel change.  The model is `specs/teardown/EndId.tla`, before the code.
+2. **The ID before a call and after a session**, with no session on this
+   station ("Outside the session" above).  This covers the callee, which today
+   never identifies, and the "end of each communication" rule, with no ARQ
+   change.  The models come before the code (done).
    Also in this step, since it turns the ID on:
    - the switch: `[arq] station_id = disabled|allow|always_on`, default
      `allow`, with `CWID ON|OFF` acting only under `allow`, and the bare
@@ -258,8 +270,9 @@ who keys and when (Verification).
    - `IDSENT`/`IDHEARD` on the control port, and the docs.
    Keep layout 3 exempt from the beacon hold if the ID moves to another TX
    path.
-3. **In-session ID every `station_id_interval_s`** (default 540 s).  It
-   matters only for sessions over 10 minutes.  M puts its ID first in its
+3. **In-session ID every `station_id_interval_s`** (default 540 s),
+   separately, with its own plan and model (Rafael, #791).  It matters only for
+   sessions over 10 minutes.  M puts its ID first in its
    keydown when due, counted in FreeFor and `max_keydown_ms`; S gets room
    through the `id-ok` grant, which needs a place on the wire (a spare bit,
    or a new field or frame type: there is no minor revision left) and its
@@ -281,19 +294,20 @@ who keys and when (Verification).
     stops on hearing S's ID.  NoOverlap must hold.  Mutants it must catch:
     S IDs without a grant; M grants on the wire but logs the old r; the ID
     keyed after the last frame instead of first; M's ID not counted in L.
-  - `specs/teardown/EndId.tla` (done, step 2): both ends' IDs after the
-    session, on a clock.  `NoOverlap` holds; its mutants are in the README.
-  - Only if the later option is taken up: `specs/teardown` + the ID first in
-    the first DISCONNECT keydown.  Mutants: the ID in every retry, the ID
-    after the DISCONNECT frame.
+  - `specs/teardown/IdIdle.tla` (done, step 2): an ID only from a station with
+    no session, the host held until it is out.  `EndId.tla` (done): the two ends'
+    waits.  Their mutants are in the README.  `SessionTeardown.tla` and
+    `specs/turns` do not change for step 2.
+- Unit, step 2: no ID in each "not finished" state above, and the 5 s, 8 s,
+  10 s and 60 s.
 - Mixed versions: a new caller with an old callee and the reverse.  No
   failed sessions; the old end shows `STATION LAYOUT=3` as unknown.
 - Over the air: armysarge offered to test with MercuryChat.
 
 ## Open questions
 
-- The scanner hold until the answerer's ID is out, and the 14-15 character
-  MYCALL (both "to confirm" above).
+- A CONNECT during a teardown or a linger going out with no ID before it ("to
+  confirm" above).
 - radiod decoding layout 3: hermes-radio-daemon #194 adds layout 2 only.
 - Is there a spare `id-ok` bit that older stations ignore, or does it need
   a new field or frame type?  (No minor revision is left.)

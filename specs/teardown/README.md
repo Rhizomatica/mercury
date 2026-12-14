@@ -564,97 +564,70 @@ Two things the model showed:
   Since 2026-10-18 a connected station takes its peer's CALL
   (specs/connect, `NoDeafRedial`).
 
-## The end-of-session station ID (`EndId.tla`, #754)
+## The station ID, outside the session (`IdIdle.tla`, `EndId.tla`, #754)
 
-Step 2 of [STATION-ID-PLAN.md](../../datalink_arq/STATION-ID-PLAN.md): after
-the session, each station keys one station ID (`modem/station_id.h`).  **Not
-in the code yet**; this is the rule the code is to follow.
+Step 2 of [STATION-ID-PLAN.md](../../datalink_arq/STATION-ID-PLAN.md).  **Not
+in the code yet**; this is the rule the code is to follow.  The ID is a keydown
+of its own, sent only by a station with no session, so `SessionTeardown.tla`
+and `specs/turns` are unchanged.
 
-`SessionTeardown.tla` cannot check it, because its time is abstract: a timer
-fires only once nothing more is coming.  Whether an ID meets a DISCONNECT
-retry is a matter of seconds, so `EndId.tla` is a separate small model with a
-clock (a tick is 250 ms).  A ends the session and B answers it.
+### `IdIdle.tla`: an ID only with no session
 
-The rules:
+One station, and a channel on which anything may be keyed at any time, so what
+holds does not depend on the peer.  A tick is 500 ms.  The rules:
 
-- **A, its DISCONNECT answered**, keys its ID at once (within 1 s).
-- **A, never answered**, keys its ID where one more retry would go: past the
-  answer slot of its last DISCONNECT (`car_disconnect_must_wait`), not as its
-  retry timer gives up.
-- **B** keys its ID once it has sensed nothing for `W`, counted from the end
-  of A's last keydown, decoded or not.  If it decodes A's ID, which is A's
-  last word, it goes one guard later instead.  Never over a keydown it senses.
-- `W` is **11.5 s** after a DISCONNECT on DATAC16, and **13 s** after one on
-  the MFSK floor.
+- An ID is owed when the host asks for a CONNECT and the station is idle (the
+  CONNECT is held until the ID is out or dropped), and when a session ends.
+- It is keyed only once the ARQ has finished: no retry left, no reply owed, no
+  linger, no ACCEPT fallback.
+- It is keyed after `W` = **5 s** with nothing sensed, never over a signal.
+  Still owed after `Drop`, it is dropped.
+- From a session's end the host is held until the ID is out or dropped.
 
-A is not assumed to hear B, since it may just have missed B's pattern.
+**Why 5 s of quiet.**  A CALL on MFSK decodes up to 4.5 s after its end.  An ID
+keyed before that is on the air as the session begins, which the rule forbids
+and which delays the ACCEPT.  It is the wait a held CALL already makes
+(`ARQ_CALL_DECODE_WAIT_MS`).
 
-Where the numbers come from (`arq_fsm.c`, `carousel.c`), in seconds from the
-end of one DISCONNECT to the start of the next:
+Properties: `OnlyIdle`, an ID is on the air only from a station with no
+session; `HostWaits`, the radio is not retuned from a session's end until the
+ID is out or dropped; `NeverOver`, never keyed over a sensed signal; `InTime`,
+out or dropped once `Drop` is reached; `Released` and `Placed` (liveness), the
+host and its CONNECT are let go.
 
-| DISCONNECT on | retry timer (`retry_interval_s` less the frame, stagger 0-5 s) | A's answer slot, A hears DATAC16 | A's answer slot, A deaf to it |
-|---|---|---|---|
-| DATAC16 | 4.3-9.3 | 6.75 | 16.5 (30 at BW500) |
-| MFSK, 1 kHz | 4.5-9.5 | 10.25 | 20 |
-| MFSK, BW500 | 5.8-10.8 | 10.25 | 33.5 |
+- `IdIdle.cfg`: no error (21 990 distinct states, `Drop` = 10 s).
+- `Mut_idearly.cfg`: 3.5 s of quiet.  Violates `OnlyIdle`: the CALL decodes
+  during the ID.  4 s passes, by the tick's rounding.
+- `Mut_idtail.cfg`: keyed before the ARQ has finished.  Violates `OnlyIdle`.
+- `Mut_idcallnow.cfg`: the CONNECT does not wait for the ID.  Violates
+  `OnlyIdle`.
+- `Mut_idcap.cfg`: after `Drop` it is keyed over the signal, as a station
+  message is (`ARQ_CHANNEL_DEFER_MAX`).  Violates `NeverOver`.
+- `Mut_idnodrop.cfg`: never dropped.  Violates `InTime`.
+- `Mut_idnohold.cfg`: the host is not held.  Violates `HostWaits`.
+- `IdIdle_overlap.cfg`: expected to fail, harmless.  Another station may start
+  during the ID, or too soon before it to be sensed (1 s, an assumption).
 
-The gap is the later of the two, plus up to 0.6 s (`ARQ_CHANNEL_DEFER_MS` and
-the transmitter's lead).  The slot is the guard, B's decode (1 s, or 4.5 s for
-MFSK), B's longest answer and the guard again.  The stagger is taken to its
-limit (`ARQ_RETRY_STAGGER_MS_MAX`), because B does not know A's setting.  A
-keydown is sensed 1 s after it starts, which is an assumption.
+Not modelled: a CALL decoded without ever being sensed, and a host that sends
+`LISTEN OFF` although held (the plan: the ID is dropped).
 
-Properties: `NoOverlap`, the two are never both keyed; `Identified` (liveness),
-B, once out of the session, sends its ID.
+### `EndId.tla`: whether the two end-of-session IDs come out clean
 
-Results, all exhausted in seconds:
+Two stations, a tick of 250 ms.  Nothing here can break a session: both ends
+are out of it, or the one still in it is retrying a DISCONNECT that no longer
+matters.  The model only sets the second wait: the **caller** keys its ID 5 s
+after its session ended, the **callee** 8 s after, so it hears the caller's and
+goes 5 s after that.
 
-- `EndId.cfg` (12 426 distinct states), `EndId_adeaf.cfg` (A deaf to DATAC16),
-  `EndId_adeaf500.cfg`, `EndId_mfsk.cfg`, `EndId_mfsk500.cfg`,
-  `EndId_mfsk_adeaf.cfg`, `EndId_mfsk500_adeaf.cfg`: no error.
-- `EndId_callee.cfg`: the callee ends the session.  It keys its DISCONNECT only
-  in the caller's slots, and a caller that has answered gives no more, so there
-  is no retry.  No error.
-- `W` swept in ticks.  DATAC16: 44-47 hold in both `EndId` and `EndId_adeaf`
-  (11-11.75 s); 43 fails the first and 48 the second.  MFSK: 50-61 hold in all
-  four MFSK configurations (12.5-15.25 s); 49 fails `EndId_mfsk500` and 62
-  `EndId_mfsk_adeaf`.  The DATAC16 window is narrow:
-  B's ID has to fit between a retry that could still come and one held back
-  for a floor answer.
-- `Mut_idshort.cfg`: `W` = 8 s, the plan's first value (DATAC16's
-  `retry_interval_s`).  Violates `NoOverlap`: the retry starts 7.25 s after
-  the DISCONNECT, and B keys before it can sense it.
-- `Mut_idgiveup.cfg`: A, never answered, keys its ID as its retry timer gives
-  up.  Violates `NoOverlap`: on MFSK the timer ends 4.5 s after the frame, and
-  B's answer, decoded up to 4.5 s late, is on the air.
-- `Mut_idnow.cfg`: B keys its ID a guard after its pattern.  Violates
-  `NoOverlap`: A's ID is going out.
-- `Mut_idonce.cfg`: B's wait runs once and nothing restarts it.  Violates
-  `NoOverlap`: B keys between two retries and runs into the second.
-- `Mut_idmfskshort.cfg`, `Mut_idlong.cfg`: each mode with the other's `W`.
-  Both violate `NoOverlap`.
-- `Mut_idcap.cfg`: B keys over a keydown it has waited 10 s for, as the
-  station-message path does (`ARQ_CHANNEL_DEFER_MAX` in `modem.c`).  Violates
-  `NoOverlap`: a floor DISCONNECT is 13.5 or 27 s.  So the ID cannot go to that
-  path as a host's message does.
-- `Mut_idcrossednow.cfg`: B's own DISCONNECT was out already, so it takes A's
-  as the answer and ends without a pattern; here it keys its ID at once.  **No
-  error**: A, still retrying, keeps that very slot clear.  The rule has B wait
-  anyway, so there is one case and not two.
-- `Mut_iddecodeonly.cfg`: only a decoded keydown restarts the wait.  **No
-  error** on DATAC16: B then keys right behind a retry it could not decode, in
-  its answer slot.  The rule restarts on any sensed keydown, the safer of the
-  two.
-- `EndId_deaf.cfg`: a risk, expected to fail.  B decodes one DISCONNECT and
-  then senses nothing more of A's, and its ID can meet a retry.  No listening
-  closes it.  B is already out of the session, so the retry was lost on it
-  anyway, but a third station may hear neither ID.
-
-Not modelled: a redial or another station's CALL during the wait; a session B
-leaves with no DISCONNECT heard (its watchdog, its linger); an unretried
-DISCONNECT's two copies; and a scanning host that retunes the radio before
-B's ID.  The last is real: B's ID ends about 14 s after its `DISCONNECTED` at
-best, and later once anything restarts the wait, while BPQ32's scan restarts
-15 s after it (the plan, "End of session").
+- `EndId.cfg` (the caller ends the session), `EndId_callee.cfg` (the callee
+  does), `EndId_mfsk.cfg` and `EndId_mfsk500.cfg` (the DISCONNECT on the MFSK
+  floor), each end hearing the other: `NoOverlap` holds.
+- `Mut_idsamewait.cfg`: both wait 5 s.  Violates `NoOverlap`: the IDs cover each
+  other every time.  Swept in `EndId.cfg`, the callee's wait needs 7.5 s.
+- `EndId_retry.cfg`: expected to fail, harmless.  The caller misses the ACK
+  pattern, and the callee's ID meets its DISCONNECT retry.  The callee
+  would not have answered that retry anyway.
+- `EndId_lossy.cfg`: expected to fail, harmless.  After lost frames the two IDs
+  can also meet (`IdsApart`), and either may be garbled.
 
 Give each TLC run its own `-metadir`.

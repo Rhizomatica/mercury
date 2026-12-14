@@ -1,179 +1,105 @@
 -------------------------------- MODULE EndId --------------------------------
 (***************************************************************************)
-(* When each station keys its end-of-session station ID (#754, step 2 of  *)
-(* datalink_arq/STATION-ID-PLAN.md).  Not in the code yet: this is the     *)
-(* rule the code is to follow.                                             *)
+(* Whether the two ends' station IDs after a session come out clean (#754, *)
+(* step 2 of datalink_arq/STATION-ID-PLAN.md).  Not in the code yet.       *)
 (*                                                                         *)
-(* SessionTeardown.tla says which frames end a session; its time is       *)
-(* abstract, so it cannot say whether an ID keyed after the end meets one *)
-(* of them.  This model has the clock.  A tick is 250 ms.                  *)
+(* IdIdle.tla has the rule that matters: an ID only from a station with no *)
+(* session.  An overlap here costs an ID at worst, never a session.  This  *)
+(* model says when one can happen.  A tick is 250 ms.                      *)
 (*                                                                         *)
-(*   A ends the session: it keys its DISCONNECT (Ld), and, unanswered,    *)
-(*   again up to R times, each a gap GR after the last one's end (the     *)
-(*   retry timer, or the answer slot it keeps clear if that is later:     *)
-(*   car_disconnect_must_wait).  Its answer heard, it keys its ID (if it  *)
-(*   has one to send) within GI.  Never answered, it keys it where one    *)
-(*   more retry would go, GR after its last DISCONNECT: at the floor its  *)
-(*   retry timer gives up (GE) with B's answer still to come.              *)
-(*   B decodes a DISCONNECT up to D after its end, or misses it.  It       *)
-(*   answers the first it decodes with an ACK pattern, a guard later, and *)
-(*   is then out of the session: it answers no later one (fsm_listening   *)
-(*   drops it).  If its own DISCONNECT was already out ("crossed"), it    *)
-(*   takes A's as the answer and ends with no pattern at all              *)
-(*   (disconnect_answered), and A, if it missed B's, goes on retrying.    *)
+(*   A ends the session: it keys its DISCONNECT, and, unanswered, again up *)
+(*   to R times, a gap GRlo..GRhi after the last one's end; that long      *)
+(*   after the last of them it gives up.  B answers the first it decodes   *)
+(*   with an ACK pattern and is out of the session.                        *)
+(*   Out of the session, each keys its ID once it has sensed nothing for Q *)
+(*   and its own wait has passed since its session ended: MA for A, MB for *)
+(*   B.  The caller's wait is Q and the callee's is longer, so the callee  *)
+(*   hears the caller's ID and goes after it.                              *)
 (*                                                                         *)
-(* B's rule.  It keys its ID once it has heard nothing for W, counted from *)
-(* the end of the last keydown it sensed, decoded or not; or a guard after *)
-(* it decodes A's ID, which is A's last word.  Never over a keydown it     *)
-(* senses.  A keydown is sensed from Acq after it starts (SENSE).          *)
-(*                                                                         *)
-(* A is not assumed to hear B: it has perhaps just missed B's pattern.  So *)
-(* only B's rule keeps the two apart, and A's own listening before it keys *)
-(* is margin the model does not count.                                     *)
-(*                                                                         *)
-(* Safety:   NoOverlap -- A and B are never both keyed.                   *)
-(* Liveness: Identified -- once out of the session, B sends its ID.        *)
-(*                                                                         *)
-(* Not modelled: the host retuning the radio before B's ID (README), a     *)
-(* redial or another station's CALL, and a session B leaves with no        *)
-(* DISCONNECT heard (its watchdog, its linger).                            *)
+(* LOSSY: B may miss a DISCONNECT, and A the pattern.  Each end senses the *)
+(* other's keydowns, from Acq after they start, in either case.            *)
 (***************************************************************************)
 EXTENDS Naturals
 
-CONSTANTS Ld,          \* A's DISCONNECT keydown
-          Li,          \* an ID keydown
-          Lp,          \* B's ACK pattern keydown
+CONSTANTS Ld, Li, Lp,  \* keydowns: DISCONNECT, ID, ACK pattern
           Tg,          \* B's reply guard
-          D,           \* B's latest decode of A's DISCONNECT past its end
+          D, DP,       \* latest decode past its end: a DISCONNECT, a pattern
           Acq,         \* a keydown is sensed this long after it starts
           R,           \* DISCONNECT retries, at most
-          GRlo, GRhi,  \* end of one DISCONNECT to the start of the next
-          GE,          \* end of the last one to A's give-up, at the earliest
-          GI,          \* A's answer heard to the start of its ID, at most
-          W,           \* B's wait
-          Cap,         \* mutant "cap": held this long over a keydown, B keys
-          SENSE,       \* B senses A's keydowns (FALSE: it hears no more of A)
-          Mutant       \* "none", or one rule broken:
-                       \*   "now":        B keys its ID a guard after its pattern
-                       \*   "crossednow": B, crossed, keys it a guard after A's
-                       \*                 DISCONNECT, as if A had answered
-                       \*   "giveup":     A, never answered, keys its ID as its
-                       \*                 retry timer gives up, its answer slot
-                       \*                 not waited out
-                       \*   "once":       the wait runs once, from B's pattern
-                       \*                 (or its end), and nothing restarts it
-                       \*   "decodeonly": only a decoded DISCONNECT restarts it
-                       \*   "cap":        B keys over a keydown it has waited
-                       \*                 Cap for (the station-message path's
-                       \*                 ARQ_CHANNEL_DEFER_MAX)
+          GRlo, GRhi,  \* end of one DISCONNECT to the next
+          Q,           \* quiet before an ID
+          MA, MB,      \* each end's wait from the end of its session
+          LOSSY
 
-VARIABLES a, at,       \* A: "disc" and "id", at ticks into it; "gap" (to its
-                       \*   retry or its ID, at ticks left) and "over" (ID in at ticks);
-                       \*   "done"
-          tries,       \* A's retries left
-          ids,         \* A sends an ID of its own
-          crossed,     \* B's DISCONNECT was out before A's was heard
-          b, bt,       \* B: "in" the session; "guard", "go" (its ID due) with
-                       \*   bt ticks left; "pat" and "id", bt ticks into it;
-                       \*   "wait"; "done"
-          quiet        \* B: ticks since the end of the last keydown it sensed
-vars == <<a, at, tries, ids, crossed, b, bt, quiet>>
+VARIABLES a, at, tries, \* A: "disc", "id" (at: ticks into it); "gap", "heard"
+                        \*   (at: ticks left); "wait" (at: ticks in it); "done"
+          b, bt,        \* B: "in"; "guard" (ticks left); "pat", "id" (into it);
+                        \*   "wait" (in it); "done"
+          qa, qb        \* ticks since each last sensed the other, or keyed
+vars == <<a, at, tries, b, bt, qa, qb>>
 
 AKeyed == a \in {"disc", "id"}
 BKeyed == b \in {"pat", "id"}
-Sensed == SENSE /\ AKeyed /\ at >= Acq
-
-Init == /\ a = "disc" /\ at = 0 /\ tries \in 0 .. R
-        /\ ids \in BOOLEAN /\ crossed \in BOOLEAN
-        /\ b = "in" /\ bt = 0 /\ quiet = 0
-
-\* What ends in this tick, seen by both.
+ASenses == BKeyed /\ bt >= Acq /\ ~AKeyed
+BSenses == AKeyed /\ at >= Acq /\ ~BKeyed
 DiscEnds == a = "disc" /\ at = Ld - 1
-IdEnds   == a = "id" /\ at = Li - 1
 PatEnds  == b = "pat" /\ bt = Lp - 1
 
-\* heard: A hears the pattern ending now.
-AStep(heard) ==
-    /\ UNCHANGED ids
-    /\ CASE heard /\ a = "gap" ->
-              a' = "over" /\ at' \in 1 .. GI /\ UNCHANGED tries
-         [] DiscEnds /\ tries > 0 ->
-              a' = "gap" /\ at' \in GRlo .. GRhi /\ UNCHANGED tries
-         [] DiscEnds /\ tries = 0 ->
-              a' = "gap" /\ UNCHANGED tries
-              /\ at' \in (IF Mutant = "giveup" THEN GE ELSE GRlo) .. GRhi
-         [] a = "gap" /\ at = 1 /\ tries > 0 /\ ~heard ->
-              a' = "disc" /\ at' = 0 /\ tries' = tries - 1
-         [] a = "gap" /\ at = 1 /\ tries = 0 /\ ~heard ->
-              a' = (IF ids THEN "id" ELSE "done") /\ at' = 0 /\ UNCHANGED tries
-         [] a = "over" /\ at = 1 ->
-              a' = (IF ids THEN "id" ELSE "done") /\ at' = 0 /\ UNCHANGED tries
-         [] IdEnds ->
-              a' = "done" /\ at' = 0 /\ UNCHANGED tries
-         [] a = "gap" /\ at > 1 /\ ~heard ->
-              a' = a /\ at' = at - 1 /\ UNCHANGED tries
-         [] a = "over" /\ at > 1 ->
-              a' = a /\ at' = at - 1 /\ UNCHANGED tries
-         [] a = "disc" /\ ~DiscEnds ->
-              a' = a /\ at' = at + 1 /\ UNCHANGED tries
-         [] a = "id" /\ ~IdEnds ->
-              a' = a /\ at' = at + 1 /\ UNCHANGED tries
-         [] a = "done" -> UNCHANGED <<a, at, tries>>
+Init == /\ a = "disc" /\ at = 0 /\ tries \in 0 .. R /\ b = "in" /\ bt = 0
+        /\ qa = 0 /\ qb = 0
 
-\* B's wait is over: W of quiet, and nothing sensed now.
-Due == \/ quiet >= W /\ ~Sensed
-       \/ Mutant = "cap" /\ Sensed /\ at >= Acq + Cap
+Up(x, m) == IF x < m THEN x + 1 ELSE m
 
-\* dec: B decodes the keydown of A's ending now, lag ticks after its end.
+AStep(hears, lag) ==
+    CASE a = "disc" ->
+           /\ UNCHANGED tries
+           /\ IF DiscEnds THEN a' = "gap" /\ at' \in GRlo .. GRhi
+                          ELSE a' = a /\ at' = at + 1
+      [] a = "gap" ->
+           IF PatEnds /\ hears THEN a' = "heard" /\ at' = lag + 1 /\ UNCHANGED tries
+           ELSE IF at > 1 THEN a' = a /\ at' = at - 1 /\ UNCHANGED tries
+           ELSE IF tries > 0 THEN a' = "disc" /\ at' = 0 /\ tries' = tries - 1
+           ELSE a' = "wait" /\ at' = 0 /\ UNCHANGED tries
+      [] a = "heard" ->
+           /\ UNCHANGED tries
+           /\ IF at > 1 THEN a' = a /\ at' = at - 1 ELSE a' = "wait" /\ at' = 0
+      [] a = "wait" ->
+           /\ UNCHANGED tries
+           /\ IF at >= MA /\ qa >= Q /\ ~ASenses THEN a' = "id" /\ at' = 0
+              ELSE a' = a /\ at' = Up(at, MA)
+      [] a = "id" ->
+           /\ UNCHANGED tries
+           /\ IF at = Li - 1 THEN a' = "done" /\ at' = 0 ELSE a' = a /\ at' = at + 1
+      [] OTHER -> UNCHANGED <<a, at, tries>>
+
 BStep(dec, lag) ==
-    /\ UNCHANGED crossed
-    /\ CASE b = "in" /\ DiscEnds /\ dec ->
-              IF crossed
-              THEN IF Mutant = "crossednow" THEN b' = "go" /\ bt' = lag + Tg
-                                            ELSE b' = "wait" /\ bt' = 0
-              ELSE b' = "guard" /\ bt' = lag + Tg
-         [] b = "guard" ->
-              IF bt = 1 THEN b' = "pat" /\ bt' = 0 ELSE b' = b /\ bt' = bt - 1
-         [] b = "pat" ->
-              IF PatEnds
-              THEN IF Mutant = "now" THEN b' = "go" /\ bt' = Tg
-                                     ELSE b' = "wait" /\ bt' = 0
-              ELSE b' = b /\ bt' = bt + 1
-         [] b = "wait" ->
-              IF Due THEN b' = "id" /\ bt' = 0
-              ELSE IF IdEnds /\ dec /\ SENSE THEN b' = "go" /\ bt' = lag + Tg
-              ELSE UNCHANGED <<b, bt>>
-         [] b = "go" ->
-              IF bt > 1 THEN b' = b /\ bt' = bt - 1
-              ELSE IF Sensed THEN UNCHANGED <<b, bt>>
-              ELSE b' = "id" /\ bt' = 0
-         [] b = "id" ->
-              IF bt = Li - 1 THEN b' = "done" /\ bt' = 0 ELSE b' = b /\ bt' = bt + 1
-         [] OTHER -> UNCHANGED <<b, bt>>
-
-\* The quiet count: 0 while A's keydown is sensed, and the one B decoded
-\* ends it wherever it was sensed from.
-Quiet(dec) ==
-    quiet' = IF CASE Mutant = "once"       -> b = "in" \/ b = "guard" \/ b = "pat"
-                  [] Mutant = "decodeonly" -> b = "in" \/ (AKeyed /\ dec /\ (DiscEnds \/ IdEnds))
-                  [] OTHER                 -> b = "in" \/ Sensed
-             THEN 0 ELSE IF quiet < W THEN quiet + 1 ELSE W
+    CASE b = "in" ->
+           IF DiscEnds /\ dec THEN b' = "guard" /\ bt' = lag + Tg
+                              ELSE UNCHANGED <<b, bt>>
+      [] b = "guard" ->
+           IF bt > 1 THEN b' = b /\ bt' = bt - 1 ELSE b' = "pat" /\ bt' = 0
+      [] b = "pat" ->
+           IF PatEnds THEN b' = "wait" /\ bt' = 0 ELSE b' = b /\ bt' = bt + 1
+      [] b = "wait" ->
+           IF bt >= MB /\ qb >= Q /\ ~BSenses THEN b' = "id" /\ bt' = 0
+           ELSE b' = b /\ bt' = Up(bt, MB)
+      [] b = "id" ->
+           IF bt = Li - 1 THEN b' = "done" /\ bt' = 0 ELSE b' = b /\ bt' = bt + 1
+      [] OTHER -> UNCHANGED <<b, bt>>
 
 Over == a = "done" /\ b \in {"in", "done"}
 Tick == /\ ~Over
-        /\ \E heard \in (IF PatEnds THEN BOOLEAN ELSE {FALSE}),
-              dec \in (IF DiscEnds \/ IdEnds THEN BOOLEAN ELSE {FALSE}),
-              lag \in (IF DiscEnds \/ IdEnds THEN 0 .. D ELSE {0}) :
-              AStep(heard) /\ BStep(dec, lag) /\ Quiet(dec)
+        /\ \E hears \in (IF LOSSY THEN BOOLEAN ELSE {TRUE}),
+              dec \in (IF LOSSY THEN BOOLEAN ELSE {TRUE}),
+              lag \in (IF DiscEnds \/ PatEnds THEN 0 .. (IF DiscEnds THEN D ELSE DP) ELSE {0}) :
+              AStep(hears, lag) /\ BStep(dec, lag)
+        /\ qa' = IF AKeyed \/ ASenses THEN 0 ELSE Up(qa, Q)
+        /\ qb' = IF BKeyed \/ BSenses THEN 0 ELSE Up(qb, Q)
 Next == Tick \/ (Over /\ UNCHANGED vars)
 Spec == Init /\ [][Next]_vars /\ WF_vars(Tick)
 
-Max(x, y) == IF x > y THEN x ELSE y
-TypeOK == /\ a \in {"disc", "gap", "over", "id", "done"}
-          /\ at \in 0 .. Max(Max(Ld, Li), Max(GRhi, GI))
-          /\ tries \in 0 .. R /\ ids \in BOOLEAN /\ crossed \in BOOLEAN
-          /\ b \in {"in", "guard", "pat", "wait", "go", "id", "done"}
-          /\ bt \in 0 .. Max(Max(Lp, Li), D + Tg) /\ quiet \in 0 .. W
 NoOverlap == ~(AKeyed /\ BKeyed)
-Identified == (b # "in") ~> (b = "done")
+\* The two IDs only: a retry under an ID is left out.
+IdsApart  == ~(a = "id" /\ b = "id")
+AllSent   == <>(a = "done" /\ b \in {"in", "done"})
 =============================================================================
