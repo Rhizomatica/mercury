@@ -115,8 +115,8 @@ unconfirmed, since the last loss, at most `B`.
 - `FloorFallback.cfg`: the code's rules (`FB = 1`, `FMax = 6`, `FL = 2`,
   `FS = 3`: S_FALLBACK_MS, 90 s, over a 24-31 s floor exchange).  `Agree`,
   `WastedF` (`W = 2`), `WastedFB` (`B = 2`) and `Delivered` hold: no error,
-  3665 distinct states.  `FloorFallback_FS8.cfg` (`FS = 8`): `Agree`,
-  `WastedFB` (`B = 2`) and `Delivered` hold, 5609 states.
+  3973 distinct states.  `FloorFallback_FS8.cfg` (`FS = 8`): `Agree`,
+  `WastedFB` (`B = 2`) and `Delivered` hold, 5985 states.
 - `Mut_fb_six.cfg`: the old cap (`FB = 6`, `FLOOR_SILENT_MAX`).  Violates
   `WastedFB` with `B = 2` (3 rounds at `FS = 3`); `Mut_fb_six_FS8.cfg`
   violates it with `B = 6` (7 rounds at `FS = 8`).  `Delivered` still holds
@@ -144,6 +144,12 @@ unconfirmed, since the last loss, at most `B`.
   to `ok_lv`.  S staying at a floor it asked for while it reads M below the
   control mode (`CAR_T_W`, #548) avoids this; the model lets the timer take
   S up either way.  Not seen in the sim yet.
+- An ack from the floor names a rung too (`AckNames`, only not when S is
+  deaf), as `s_idle_rung` does.  If that ack is lost, M resends on the
+  floor while S listens on the named rung, which cannot decode or sense
+  MFSK: before the fix only `S_FALLBACK_MS` ended it (`WastedF` violated).
+  So S keeps `sPrev` at the floor and arms `CAR_T_W` (`wArmed`) when it
+  names a rung from the floor, and M keeps `okLv` at the floor.
 - Not modelled: the channel going down (`FloorSilence` covers it), time,
   KD_BOTH on the floor, and patterns as a separate signal.
 
