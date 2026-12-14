@@ -180,13 +180,24 @@ func TestMercuryARQTransferRTP(t *testing.T) {
 // non-zero exit and the reason (#505), here an RTP group that is no multicast
 // address.  The GUI runs the engine in-process and keeps running instead.
 func TestMercuryCLIExitsWhenAudioFails(t *testing.T) {
+	// The reason must name the failed direction, even when the other one
+	// came up after it (ALSA's null playback opens; the capture card does not).
+	t.Run("rtp", func(t *testing.T) {
+		cliAudioFail(t, "(capture: bad RTP group", "-x", "rtp", "-i", "notagroup", "-o", "notagroup")
+	})
+	t.Run("alsa-capture", func(t *testing.T) {
+		cliAudioFail(t, "(capture: ", "-x", "alsa", "-i", "nosuchcard", "-o", "null")
+	})
+}
+
+func cliAudioFail(t *testing.T, want string, audio ...string) {
 	repoRoot := mustRepoRoot(t)
 	bin := locateOrBuildMercury(t, repoRoot)
 	port := freePortPair(t)
 	stdout, stderr := tempLogFilesNamed(t, "audiofail")
-	cmd := exec.Command(bin, "-x", "rtp", "-i", "notagroup", "-o", "notagroup",
-		"-p", fmt.Sprint(port), "-b", fmt.Sprint(port+100),
+	args := append(append([]string{}, audio...), "-p", fmt.Sprint(port), "-b", fmt.Sprint(port+100),
 		"-C", filepath.Join(t.TempDir(), "missing-mercury.ini"))
+	cmd := exec.Command(bin, args...)
 	cmd.Dir = repoRoot
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
@@ -206,7 +217,7 @@ func TestMercuryCLIExitsWhenAudioFails(t *testing.T) {
 		printLogs(t, stdout.Name(), stderr.Name())
 		t.Fatalf("Mercury exited 0 with no audio")
 	}
-	if !logContains([]string{stdout.Name(), stderr.Name()}, "Audio failed to start (capture: bad RTP group)", time.Second) {
+	if !logContains([]string{stdout.Name(), stderr.Name()}, "Audio failed to start "+want, time.Second) {
 		printLogs(t, stdout.Name(), stderr.Name())
 		t.Fatalf("the exit did not say why")
 	}

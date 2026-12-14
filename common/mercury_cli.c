@@ -89,7 +89,7 @@ void mercury_cli_print_usage(const char *prog)
 #endif
     printf(" -K                         List HAMLIB supported radio models.\n");
     printf(" -Q                         Test PTT: key the configured backend for one second, release it, and exit.\n");
-    printf(" -N                         Keep running when the sound card or radio fails to start (as the GUI does), so another device can be set from the UI. Default: exit with an error after 10 s.\n");
+    printf(" -N                         Keep running when the sound card or radio fails to start (as the GUI does), so another device can be set from the UI; implied by -G. Default: exit with an error after 13 s.\n");
     printf(" -t                         Test TX mode.\n");
     printf(" -r                         Test RX mode.\n");
     printf(" -V                         Print version information and exit.\n");

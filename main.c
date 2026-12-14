@@ -64,6 +64,12 @@ static volatile sig_atomic_t g_signal_count = 0;
 static volatile sig_atomic_t g_engine_up = 0;
 static volatile sig_atomic_t g_stop_requested = 0;
 
+/* How long after start an audio path that FAILED ends Mercury (#505).
+ * The Hermes-Lite 2 asks for a radio in 4.8 s cycles (4 x 700 ms, then a 2 s
+ * sleep), so its third round ends about 12.4 s in: any radio switched on by
+ * 10 s is found before this. */
+#define AUDIO_START_CHECK_MS 13000
+
 #ifndef _WIN32
 /* A forced exit must never leave the transmitter keyed.
  *
@@ -97,10 +103,6 @@ static volatile sig_atomic_t g_stop_requested = 0;
 
 #define DUPLICATE_WINDOW_MS 1000
 #define FORCED_EXIT_GRACE_S 10
-/* How long after start an audio path that FAILED still ends Mercury (#505):
- * longer than any backend takes to open its device or find its radio. */
-#define AUDIO_START_CHECK_MS 10000
-
 static int                   g_force_exit_pipe[2] = { -1, -1 };
 static struct timespec       g_first_signal_ts;
 static volatile sig_atomic_t g_force_exit_ready = 0;  /* the unkey thread is up */
@@ -349,9 +351,13 @@ int main(int argc, char *argv[])
      * backend reports FAILED while it goes on looking for a radio being
      * switched on.  Only a path that FAILED counts: one not up yet (RTP before
      * the radio streams, the test backends, which report nothing) is not a
-     * failure.  -N keeps it running, as the GUI does. */
+     * failure.  -N keeps it running, as the GUI does, and so does the UI
+     * interface (-G, ui_enabled): the web and Qt interfaces drive this engine
+     * and need it alive to set another device.  Either direction failing is
+     * enough: a modem that cannot transmit cannot answer a call. */
     int exit_code = 0;
-    int audio_checks = cli.keep_on_audio_fail ? 0 : AUDIO_START_CHECK_MS / 500;
+    bool keep = cli.keep_on_audio_fail || cli.cfg.ui_enabled;
+    int audio_checks = keep ? 0 : AUDIO_START_CHECK_MS / 500;
     while (!mercury_stop && !g_stop_requested)
     {
         if (audio_checks > 0)

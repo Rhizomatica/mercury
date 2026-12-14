@@ -112,6 +112,7 @@ Options:
                             stops the modem.
  -K                         List HAMLIB supported radio models.
  -Q                         Test PTT: key the configured backend for one second, release it, and exit.
+ -N                         Keep running when the sound card or radio fails to start, so another device can be set from the UI; implied by -G. Default: exit with an error after 13 s.
  -t                         Test TX mode.
  -r                         Test RX mode.
  -V                         Print version information and exit.
