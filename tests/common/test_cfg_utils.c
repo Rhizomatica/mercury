@@ -58,6 +58,8 @@ void test_defaults_match_constants(void)
     TEST_ASSERT_FALSE(c.trace);
     TEST_ASSERT_FALSE(c.log_utc);   /* local time unless asked */
     TEST_ASSERT_EQUAL_INT(20, c.log_max_mb);
+    TEST_ASSERT_FALSE(c.log_daily);   /* one file unless asked */
+    TEST_ASSERT_EQUAL_INT(30, c.log_keep_days);
     TEST_ASSERT_TRUE(c.call_mfsk500);   /* 1.9.25's CALLs unless asked */
     TEST_ASSERT_TRUE(c.answer_bw500);   /* BW500 callers answered unless asked */
 }
@@ -1401,11 +1403,33 @@ void test_log_max_mb_roundtrips(void)
     TEST_ASSERT_EQUAL_INT(CFG_LOG_MAX_MB_DEFAULT, r.log_max_mb);
 }
 
+/* main:log_daily and main:log_keep_days round-trip, 0 (keep all) included;
+ * out of range keeps the default. */
+void test_log_daily_roundtrips(void)
+{
+    mercury_config w, r;
+    cfg_set_defaults(&w);
+    w.log_daily = true;
+    w.log_keep_days = 0;
+    TEST_ASSERT_TRUE(cfg_write(&w, TMP));
+    cfg_set_defaults(&r);
+    TEST_ASSERT_TRUE(cfg_read(&r, TMP));
+    TEST_ASSERT_TRUE(r.log_daily);
+    TEST_ASSERT_EQUAL_INT(0, r.log_keep_days);
+
+    w.log_keep_days = -1;
+    TEST_ASSERT_TRUE(cfg_write(&w, TMP));
+    cfg_set_defaults(&r);
+    TEST_ASSERT_TRUE(cfg_read(&r, TMP));
+    TEST_ASSERT_EQUAL_INT(CFG_LOG_KEEP_DAYS_DEFAULT, r.log_keep_days);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
     RUN_TEST(test_log_utc_roundtrips);
     RUN_TEST(test_log_max_mb_roundtrips);
+    RUN_TEST(test_log_daily_roundtrips);
     RUN_TEST(test_tcp_ports_default_and_roundtrip);
     RUN_TEST(test_config_without_tcp_ports_keeps_the_defaults);
     RUN_TEST(test_tcp_port_range_keeps_the_value_and_the_edges_are_pinned);
