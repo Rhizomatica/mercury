@@ -606,6 +606,15 @@ static void put_ctl(const car_t *c, car_frame_t *f, const msg_t *m)
     }
 }
 
+/* A control frame on the floor: behind CTL_FLOOR_MARK, a first byte no data
+ * frame has (K_FLOOR).  One whose control then fails decode_ctl is a corrupt
+ * control frame that passed its CRC, and is dropped: read as data, its control
+ * bytes made a segment header and it opened a block that never came. */
+static bool floor_marked(const uint8_t *b, size_t len, bool control)
+{
+    return !control && len >= 1 + CAR_POLL_BYTES && b[0] == CTL_FLOOR_MARK;
+}
+
 static bool decode_ctl(const car_t *c, const uint8_t *b, size_t len, msg_t *m)
 {
     if (len < CAR_POLL_BYTES) return false;
@@ -1940,6 +1949,9 @@ static void take_pieces(car_t *c, const msg_t *m)
 #define D_PAT_MS     800              /* a pattern (detected ~0.24 s after it) */
 #define LEAD_MAX_MS  (110 + 300)      /* tx delay and head silence, with a margin */
 #define K_FLOOR      2                /* continuations of a floor stream */
+/* A data frame's first byte carries its slot (anc.i, at most K_FLOOR) in its
+ * low three bits, so no data frame starts with CTL_FLOOR_MARK. */
+_Static_assert(K_FLOOR < (CTL_FLOOR_MARK & 7), "a data frame's slot must not reach CTL_FLOOR_MARK");
 #define K_ABOVE      0                /* ...above the floor none: M re-polls */
 /* A poll's continuation slots, the same at both ends (each reads the poll):
  * only for a poll at the floor that asks for more than one frame.  A poll for
@@ -3937,9 +3949,9 @@ bool car_on_frame(car_t *c, uint64_t now, const uint8_t *bytes, size_t len, int 
         }
     }
     bool ctl = control && decode_ctl(c, bytes, len, &m);
-    if (!control && len >= 1 + CAR_POLL_BYTES && bytes[0] == CTL_FLOOR_MARK)   /* control, on the floor */
-        ctl = decode_ctl(c, bytes + 1, len - 1, &m);
-    if (control || ctl) {
+    bool marked = floor_marked(bytes, len, control);
+    if (marked) ctl = decode_ctl(c, bytes + 1, len - 1, &m);   /* control, on the floor */
+    if (control || marked) {
         if (!ctl) return false;
         peer_heard(c, now);
         note_peer_ctl_deaf(c, m.ctl_deaf);
@@ -4362,10 +4374,10 @@ bool car_linger_slot(const car_t *c, uint64_t now, const uint8_t *bytes, size_t 
     uint64_t end = (now > age_ms ? now - age_ms : now) + TAIL_MS;
     msg_t m;
     bool ctl = control && decode_ctl(c, bytes, len, &m);
-    if (!control && len >= 1 + CAR_POLL_BYTES && bytes[0] == CTL_FLOOR_MARK)
-        ctl = decode_ctl(c, bytes + 1, len - 1, &m);
+    bool marked = floor_marked(bytes, len, control);
+    if (marked) ctl = decode_ctl(c, bytes + 1, len - 1, &m);
     uint32_t room;
-    if (control || ctl) {
+    if (control || marked) {
         if (!ctl || m.h_n || (m.type == M_POLL && m.ending) || m.type == M_STATUS) return false;
         room = s_ctl_for(c, m.ctl_deaf);
         if (m.type == M_POLL && m.n && s_round_ms(c, m.level, m.n) > room) room = s_round_ms(c, m.level, m.n);
