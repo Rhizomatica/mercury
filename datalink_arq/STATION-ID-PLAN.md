@@ -1,8 +1,9 @@
 # Plan: station ID during and after an ARQ session (#754)
 
-Status: step 1 (the frame) on `feature/station-id-frame` (#759); the rest
-is a draft.  Unparked 2026-12-09: station ID is legally required for
-amateur use, and Mercury sends none.  Base: `mercuryv2` at c08ef72a.  Reply on the issue:
+Status: step 1 (the frame) is merged (#759).  Step 2 has its model
+(`specs/teardown/EndId.tla`) and no code yet; step 3 is a draft.  Unparked
+2026-12-09: station ID is legally required for amateur use, and Mercury sends
+none.  Reply on the issue:
 https://github.com/Rhizomatica/mercury/issues/754#issuecomment-7519412628
 
 ## The problem
@@ -54,9 +55,9 @@ the control mode:
   arithmetic-coded: changing it is a protocol break, and the ID frame is
   what satisfies §97.119.
 - Thirteen characters cover any callsign with an SSID or a portable prefix
-  (`VP2V/W1ABC-15`).  `CALLSIGN_MAX_SIZE` allows 15: with ID on, a 14- or
-  15-character MYCALL is refused at startup with a clear log line (step 2),
-  not split over two frames.  Nobody has one.
+  (`VP2V/W1ABC-15`).  `CALLSIGN_MAX_SIZE` allows 15: a 14- or 15-character
+  MYCALL gets no ID, not one split over two frames ("Configuration and
+  control port").  Nobody has one.
 - The parser takes only the alphabet followed by NULs, so a corrupt frame
   never names a station; the modem's CRC guards the rest.
 - Not a CQ frame: a CQ invites a call, and hosts and monitors would report
@@ -67,7 +68,7 @@ the control mode:
   and `monitor_frame.c` names them.  Extend both to show layout 3 as
   `STATION LAYOUT=3 CALL=<call>`.
 - Layout 3 is registered in hermes-radio-daemon `docs/BEACON-FORMAT.md`
-  (hermes-radio-daemon #192, open).
+  (hermes-radio-daemon #192, merged).
 
 Mode: DATAC16 (3.74 s).  That's about 0.7 % of airtime at one ID per 540 s.
 At the MFSK floor the peer can't decode DATAC16, but the ID's job is to be
@@ -143,21 +144,43 @@ DISCONNECT and the other answers with an ACK pattern.
 Both stations send their end-of-session ID **after the session, through
 the idle TX path**, with no change to the carousel (step 2):
 
-- **The DISCONNECT sender** sends its ID once its session has ended (the
-  peer's ACK pattern heard, or its retries spent).
-- **The answerer** sends its ACK pattern as today, then waits before its
-  ID, so the ID can't land on a DISCONNECT retry if the pattern was lost.
-  The plan's wait is `retry_interval_s(DATAC16)` after the pattern,
-  restarted by each DISCONNECT it answers.  `specs/teardown` gets this
-  extra keydown after the end and must show it never overlaps a retry or
-  the sender's own ID.  If it can, the wait grows to whatever the model
-  says.
+- **The DISCONNECT sender**, the peer's ACK pattern heard, sends its ID at
+  once.  Never answered, it sends it where one more retry would go: past the
+  answer slot of its last DISCONNECT, not as its retry timer gives up.  On
+  MFSK the timer ends 4.5 s after the frame, and the peer's answer, up to
+  4.5 s late in decoding, would be on the air.
+- **The answerer** sends its ACK pattern as today, then waits until it has
+  sensed nothing for **11.5 s** after a DISCONNECT on DATAC16, **13 s** after
+  one on the MFSK floor, counted from the end of the last keydown it sensed,
+  decoded or not.  The sender's ID, decoded, ends the wait a guard later.  It
+  never keys over a keydown it senses.  An end whose own DISCONNECT was
+  already out, and that takes the peer's as the answer, waits the same way.
+- `specs/teardown/EndId.tla` gives these numbers and shows the two never
+  overlap while the answerer can sense the sender (`specs/teardown/README.md`).
+  The first plan, 8 s after the pattern restarted by each DISCONNECT
+  *answered*, was wrong twice: an answerer is out of the session after one
+  answer and answers no retry, and a retry can come 7-10 s after the last
+  DISCONNECT, since the sender also keeps the answer slot clear.
+- The wait is not the station-message path's: that one keys over a busy
+  channel after 10 s (`ARQ_CHANNEL_DEFER_MAX`), and a floor DISCONNECT is 13.5
+  or 27 s (`Mut_idcap.cfg`).  The ID is handed to the idle path only once it
+  may go, and is held, not forced, on a busy channel.
+- **A lingering callee** (`ARQ_TD_LINGER`) sends its ID when the linger ends:
+  until then the caller may still be polling.
+- **A scanning host.**  The answerer's ID ends about 14 s after its
+  `DISCONNECTED` (DATAC16, nothing restarting the wait), later if a retry or
+  an undecoded ID does.  BPQ32's scan restarts 15 s after it, so the ID could
+  go out on another frequency.  Proposed: hold the host with `PENDING` until the ID is out, then
+  `CANCELPENDING`, as the linger does (`linger_hold`).  That costs a scanner that
+  time after a session it answered, only with the ID on.  `LISTEN OFF`
+  drops the pending ID, with a log line.  **To confirm with Rafael.**
 - Later option (with step 3, not step 2): the DISCONNECT sender puts its ID
   first in its first DISCONNECT keydown instead.  That saves one keydown,
   but it changes the carousel's teardown and needs the teardown model with
   mutants.
 - **Any other end** (lost-peer watchdog, ABORT, DISCONNECT with nothing heard
-  for 120 s, link loss): queue one ID through the idle TX path.
+  for 120 s, link loss): queue one ID through the idle TX path.  `EndId.tla`
+  does not cover these: no DISCONNECT was heard to count from.
 
 Idle-path ID: a one-shot like `gw_beacon_due()`.  It goes out when Mercury is
 idle, before any beacon, and never into a new session's CALL/ACCEPT.  If a
@@ -180,19 +203,25 @@ ID has ended (`car_on_tx_done`).
 ### Configuration and control port
 
 - `mercury.ini`, `[arq]`: `station_id = disabled|allow|always_on`, default
-  `disabled`.  ID is a national rule (the US requires it, Brazil does not),
-  so the operator turns it on where it applies:
-  - `disabled`: never sends an ID, and the host's `CWID ON` is ignored.
+  `allow` (Rafael, 2026-12-14 on #754, replacing `disabled`; as VARA does):
+  - `disabled`: never sends an ID, and the host's `CWID ON` changes nothing.
   - `allow`: the host decides.  ID is on after `CWID ON` and off after
-    `CWID OFF`, starting off.  Pat sends `CWID ON` at every start, so a US
-    Pat user needs only this line.
+    `CWID OFF`, starting off.
   - `always_on`: always sends the ID, whatever the host says.
   and
-  `station_id_interval_s = 540` (clamped to 60..600).
-- `CWID ON|OFF` acts only under `allow`.  The default can't be `allow`:
-  Pat sends `CWID ON` at every start, so ID would be on for every Pat user,
-  wherever they are.  Under `disabled` and `always_on`, `CWID ON|OFF` is
-  answered `OK` and changes nothing.
+  `station_id_interval_s = 540` (clamped to 60..600, step 3).
+- **What the default means for Pat.**  Pat sends `CWID ON` at every start, so
+  with `allow` every Pat user sends the ID, wherever they are, until they set
+  `disabled`.  `docs/STATION-ID.md` and the release notes say so.
+- `CWID ON|OFF` is always answered `OK`, whatever the setting.
+- **A bare `CWID`** is answered `CWID ON` or `CWID OFF`: whether Mercury will
+  send the ID, from the setting and the host's last `CWID ON|OFF`.  Today it is
+  `WRONG`.  Nothing is sent unasked when the state changes, and there is no
+  `STATIONID` line.
+- **A 14- or 15-character MYCALL** does not fit the frame.  A refusal at
+  startup would miss the cases `allow` opens, a `CWID ON` or a `MYCALL` from the
+  host later on.  Proposed instead: no ID is sent, a log line says why, and the
+  bare `CWID` is answered `CWID OFF`.  **To confirm with Rafael.**
 - Control port, async:
   - `IDSENT <call>`: this station's ID has left the radio (on TX-complete).
   - `IDHEARD <call> <snr>`: a layout-3 station message from another station,
@@ -216,16 +245,16 @@ who keys and when (Verification).
    table (`init_model()` rewrote a shared `cum_freq` while the monitor
    decoders, #758, and the ARQ thread code callsigns in parallel).  Before
    merge: the layout-3 entry in hermes-radio-daemon `docs/BEACON-FORMAT.md`
-   (#192), which also makes radiod decode and show layouts 2 and 3.
+   (#192, merged; documentation only, radiod does not decode layout 3 yet).
 2. **End-of-session ID, both stations**, through the idle TX path after the
    session ("End of session" above).  This covers the callee, which today
    never identifies, and the "end of each communication" rule, with no
-   carousel change.  `specs/teardown` gets the extra keydown after the end.
+   carousel change.  The model is `specs/teardown/EndId.tla`, before the code.
    Also in this step, since it turns the ID on:
    - the switch: `[arq] station_id = disabled|allow|always_on`, default
-     `disabled`, with `CWID ON|OFF` acting only under `allow`;
-   - refusing a 14- or 15-character MYCALL at startup when the ID is on,
-     with a clear log line;
+     `allow`, with `CWID ON|OFF` acting only under `allow`, and the bare
+     `CWID` query;
+   - no ID for a 14- or 15-character MYCALL, with a clear log line;
    - `IDSENT`/`IDHEARD` on the control port, and the docs.
    Keep layout 3 exempt from the beacon hold if the ID moves to another TX
    path.
@@ -245,25 +274,27 @@ who keys and when (Verification).
 - `tests/sim/carousel_bench.c` with ID on at a short interval (60 s) across
   the channel set: `car_overruns` and `car_slot_reserved` stay 0, sessions
   complete, and throughput loss is about the ID airtime share.
-- **TLA+, before the code of steps 2-4, with mutants as every ARQ change
+- **TLA+, before the code of steps 2 and 3, with mutants as every ARQ change
   gets.**  A larger r and L in `specs/turns` covers only the lengths.  The
   grant changes who may key for how long, so it needs its own model:
   - `specs/turns` + grant: M grants or not, S uses the grant or not, M
     stops on hearing S's ID.  NoOverlap must hold.  Mutants it must catch:
     S IDs without a grant; M grants on the wire but logs the old r; the ID
     keyed after the last frame instead of first; M's ID not counted in L.
-  - `specs/teardown` + the ID first in the first DISCONNECT keydown, and the
-    answerer's ID after the session.  Mutants: the ID in every retry, the
-    ID after the DISCONNECT frame, the answerer IDing before the
-    DISCONNECT retry interval.
+  - `specs/teardown/EndId.tla` (done, step 2): both ends' IDs after the
+    session, on a clock.  `NoOverlap` holds; its mutants are in the README.
+  - Only if the later option is taken up: `specs/teardown` + the ID first in
+    the first DISCONNECT keydown.  Mutants: the ID in every retry, the ID
+    after the DISCONNECT frame.
 - Mixed versions: a new caller with an old callee and the reverse.  No
   failed sessions; the old end shows `STATION LAYOUT=3` as unknown.
 - Over the air: armysarge offered to test with MercuryChat.
 
 ## Open questions
 
-- The layout-3 entry in the HERMES station-message registry (3-30 are
-  reserved, none assigned), together with radiod decoding layouts 2 and 3.
+- The scanner hold until the answerer's ID is out, and the 14-15 character
+  MYCALL (both "to confirm" above).
+- radiod decoding layout 3: hermes-radio-daemon #194 adds layout 2 only.
 - Is there a spare `id-ok` bit that older stations ignore, or does it need
   a new field or frame type?  (No minor revision is left.)
 - PSKC instead of DATAC16 on a good link: does every listener decode PSKC?
