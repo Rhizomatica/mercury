@@ -82,6 +82,16 @@ void modem_set_busy_reseed_on_hop(bool enabled);
 bool modem_get_busy_reseed_on_hop(void);
 void modem_set_busy_cfg(float threshold_db, float hysteresis_db,
                         uint32_t on_debounce_ms, uint32_t hang_ms);
+// BUSYTHRESHOLD, BUSYHYSTERESIS, BUSYDEBOUNCE, BUSYHANG: one setting at a time while
+// running; the others stay as modem_set_busy_cfg set them.
+void modem_set_busy_threshold_db(float threshold_db);
+float modem_get_busy_threshold_db(void);
+void modem_set_busy_hysteresis_db(float hysteresis_db);
+float modem_get_busy_hysteresis_db(void);
+void modem_set_busy_on_debounce_ms(uint32_t on_debounce_ms);
+uint32_t modem_get_busy_on_debounce_ms(void);
+void modem_set_busy_hang_ms(uint32_t hang_ms);
+uint32_t modem_get_busy_hang_ms(void);
 /* Latched debounced occupancy state, for an optional TX-initiation gate. */
 bool modem_channel_busy(void);
 

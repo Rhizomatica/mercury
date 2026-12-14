@@ -64,6 +64,22 @@ void test_defaults_match_constants(void)
     TEST_ASSERT_TRUE(c.answer_bw500);   /* BW500 callers answered unless asked */
 }
 
+/* The busy detector clears at threshold less hysteresis over the floor; on
+ * plain noise the loudest band sits about 4 dB over it, so a pair must leave
+ * at least CFG_BUSY_RELEASE_DB_MIN (6 dB), or BUSY may never clear. */
+void test_busy_release_level_floor(void)
+{
+    TEST_ASSERT_EQUAL_INT(6, CFG_BUSY_RELEASE_DB_MIN);
+    TEST_ASSERT_TRUE(cfg_busy_release_ok(10, 3));    /* the defaults: 7 dB */
+    TEST_ASSERT_TRUE(cfg_busy_release_ok(9, 3));     /* 6 dB: the floor    */
+    TEST_ASSERT_TRUE(cfg_busy_release_ok(6, 0));
+    TEST_ASSERT_TRUE(cfg_busy_release_ok(40, 20));
+    TEST_ASSERT_FALSE(cfg_busy_release_ok(8, 3));    /* 5 dB */
+    TEST_ASSERT_FALSE(cfg_busy_release_ok(10, 5));
+    TEST_ASSERT_FALSE(cfg_busy_release_ok(3, 3));    /* 0 dB */
+    TEST_ASSERT_FALSE(cfg_busy_release_ok(3, 0));    /* the lowest threshold needs no less than 6 */
+}
+
 /* Set non-default values, write, read back, assert preserved. */
 void test_arq_tunables_roundtrip(void)
 {
@@ -1427,6 +1443,7 @@ void test_log_daily_roundtrips(void)
 int main(void)
 {
     UNITY_BEGIN();
+    RUN_TEST(test_busy_release_level_floor);
     RUN_TEST(test_log_utc_roundtrips);
     RUN_TEST(test_log_max_mb_roundtrips);
     RUN_TEST(test_log_daily_roundtrips);
