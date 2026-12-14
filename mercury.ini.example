@@ -103,6 +103,8 @@ log_utc = false
 ; twice this on disk.  Output redirected from the console (mercury > file) is
 ; not capped.  A scanning host (BPQ32) toggles LISTEN every ~11 s,
 ; which at verbose = true is 60 000+ lines a day.
+; With log_daily on, this caps each file, not the total: up to log_keep_days
+; days, each up to 99 files of this size (no limit if log_keep_days = 0).
 log_max_mb = 20
 
 ; A log file per UTC day (default: false).  The first line after 0000Z moves
