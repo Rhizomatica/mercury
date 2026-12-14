@@ -1605,6 +1605,17 @@ static void abort_hold(uint64_t now)
 static uint64_t        g_arrival_last_ms;  /* its last PENDING */
 static uint64_t        g_arrival_gone_ms;  /* when the lock was first seen gone; 0: it is there */
 static bool            g_arrival_noise;    /* the lock outlasted any frame: not held again until gone */
+/* Who sent the CALL for another station decoded during this hold, for the log
+ * line that ends it; empty: none. */
+static char            g_arrival_caller[CALLSIGN_MAX_SIZE];
+
+/* On the event loop under g_sess_lock, as arrival_hold.  Only during a hold:
+ * a CALL heard outside one (the 500 Hz MFSK's) must not name a later one. */
+static void arrival_note_rival(const arq_event_t *ev)
+{
+    if (g_arrival_ms && ev->id == ARQ_EV_RX_RIVAL && !ev->rival_accept && ev->remote_call[0])
+        snprintf(g_arrival_caller, sizeof(g_arrival_caller), "%s", ev->remote_call);
+}
 
 void arq_note_call_in_flight(void)
 {
@@ -1649,6 +1660,7 @@ static void arrival_hold(uint64_t now)
         {
             arq_tnc_send_pending();
             g_arrival_ms = g_arrival_last_ms = now;
+            g_arrival_caller[0] = 0;
             HLOGI(LOG_COMP, "A CALL is arriving: holding a scanning host (PENDING)");
         }
         else if (now - g_arrival_ms >= ARQ_ARRIVAL_MAX_MS)
@@ -1673,8 +1685,14 @@ static void arrival_hold(uint64_t now)
     {
         if (!g_linger_hold_ms)               /* the linger's hold goes on */
             arq_tnc_send_cancelpending();
-        HLOGI(LOG_COMP, "The frame was no CALL for us: the scanner released (%llu s held)",
-              (unsigned long long)((now - g_arrival_ms) / 1000));
+        /* "To answer": a CALL for us that we refuse (arq:answer_bw500 off,
+         * another protocol version) ends here too. */
+        if (g_arrival_caller[0])
+            HLOGI(LOG_COMP, "The CALL was from %s to another station: the scanner released (%llu s held)",
+                  g_arrival_caller, (unsigned long long)((now - g_arrival_ms) / 1000));
+        else
+            HLOGI(LOG_COMP, "No CALL to answer was decoded: the scanner released (%llu s held)",
+                  (unsigned long long)((now - g_arrival_ms) / 1000));
         g_arrival_ms = g_arrival_gone_ms = 0;
     }
 }
@@ -1715,7 +1733,10 @@ static void *arq_event_loop_worker(void *arg)
 
         pthread_mutex_lock(&g_sess_lock);
         for (size_t i = 0; i < n; i++)
+        {
+            arrival_note_rival(&events[i]);
             count_listen_end(arq_fsm_dispatch_ends_listening(&g_sess, &events[i]));
+        }
 
         /* Fire deadline */
         now = time_now_ms();
