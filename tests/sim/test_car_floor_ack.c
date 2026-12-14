@@ -1,0 +1,152 @@
+/* tests/sim/test_car_floor_ack.c -- an ack from the floor that names a rung
+ * for the sender's next short message (s_idle_rung).  Includes carousel.c
+ * for its statics.
+ *
+ * The receiver binds the rung it names, but keeps its fallback at the floor
+ * and arms CAR_T_W: its ack lost, the sender sends its next round on the
+ * floor (specs/rungs/FloorFallback.tla, WastedF).  The sender takes the
+ * rung with no fallback (ok_lv -1): its round there lost, it asks, which the
+ * receiver decodes on any rung, rather than send blind on the floor where
+ * the receiver may not be listening (one lost frame: 117.7 s for a 30-byte
+ * message, 38.6 s before; sim, cliff:-4 bidir).
+ *
+ * Copyright (C) 2026 Rhizomatica
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+#include "unity.h"
+#include "../../datalink_arq/carousel.c"
+
+static car_t car;
+static int named;                   /* the rung the last ack named */
+
+static void io_keydown(void *ctx, const car_frame_t *frames, int n) { (void)ctx; (void)frames; (void)n; }
+static size_t io_tx_pending(void *ctx) { (void)ctx; return 0; }
+static size_t io_tx_read(void *ctx, uint8_t *buf, size_t max) { (void)ctx; (void)buf; (void)max; return 0; }
+static void io_bind_rx(void *ctx, int mode) { (void)ctx; (void)mode; }
+static void io_pattern(void *ctx, int kind) { (void)ctx; (void)kind; }
+
+void setUp(void)
+{
+    car_io_t io;
+    memset(&io, 0, sizeof(io));
+    io.keydown = io_keydown;
+    io.bind_rx = io_bind_rx;
+    io.pattern = io_pattern;
+    (void)io_tx_pending; (void)io_tx_read;
+    car_init(&car, &io, 1, 1);
+    car.peer_short = true;
+    car.peer_last_msg = 30;
+}
+void tearDown(void) {}
+
+/* S's KD_DONE answer, as s_answer sends it, to M's round (or a REQ about
+ * one) on round_lv; my reading clears a rung above the floor. */
+static void ack_for(int round_lv)
+{
+    car.master = false;
+    car.snr_valid = true; car.snr_ema = car.snr_last = 12.0f; car.snr_ms = 1;
+    named = car.name_lv = s_idle_rung(&car, 1000);
+    send_poll(&car, 0, 0, 0);
+    s_floor_ack(&car, named, round_lv);
+}
+
+void test_receiver_names_a_rung_from_the_floor(void)
+{
+    car.s_prev_lv = 0; bind_rx(&car, 0);
+    ack_for(0);
+    TEST_ASSERT_TRUE(named > 0);
+    TEST_ASSERT_EQUAL_INT(named, car.rx_level);
+}
+
+/* Its fallback stays at the floor, armed for M's next turn. */
+void test_receiver_keeps_its_fallback_at_the_floor(void)
+{
+    car.s_prev_lv = 0; bind_rx(&car, 0);
+    ack_for(0);
+    TEST_ASSERT_EQUAL_INT(0, car.s_prev_lv);
+    TEST_ASSERT_TRUE(car.s_asked_new);
+}
+
+/* The same ack again, answering M's REQ after the first was lost: I am on
+ * the rung already, and the fallback is still the floor. */
+void test_a_repeated_floor_ack_keeps_the_fallback_at_the_floor(void)
+{
+    car.s_prev_lv = 0; bind_rx(&car, 0);
+    ack_for(0);
+    car.s_asked_new = false;
+    ack_for(0);                              /* answering M's REQ about its floor round */
+    TEST_ASSERT_EQUAL_INT(0, car.s_prev_lv);
+    TEST_ASSERT_TRUE(car.s_asked_new);
+}
+
+/* Answering M's REQ about a round of its on the floor: from the floor by
+ * the REQ's rung, not by the rung of the last round I decoded. */
+void test_an_ack_answering_a_req_about_a_floor_round_is_from_the_floor(void)
+{
+    car.master = false;
+    car.snr_valid = true; car.snr_ema = car.snr_last = 12.0f; car.snr_ms = 1;
+    car.s_prev_lv = 0; car.poll_level = 1; bind_rx(&car, 1);
+    car.round_lv = 1;                        /* my last round decoded, earlier */
+    car.req_lv = 0; car.req_n = 0; car.req_mk = car.rx_mk;
+    car.status_seen = true;                  /* all of M's delivered: the answer is an ack */
+    s_answer(&car, 1000, true);
+    TEST_ASSERT_EQUAL_INT(0, car.poll_n);
+    TEST_ASSERT_TRUE(car.rx_level > 0);
+    TEST_ASSERT_EQUAL_INT(0, car.s_prev_lv);
+    TEST_ASSERT_TRUE(car.s_asked_new);
+}
+
+/* Above the floor the ack's rung is the fallback, unarmed, as before. */
+void test_an_ack_above_the_floor_moves_the_fallback(void)
+{
+    car.s_prev_lv = 1; car.poll_level = 1; bind_rx(&car, 1);
+    ack_for(1);
+    TEST_ASSERT_TRUE(named > 0);
+    TEST_ASSERT_EQUAL_INT(named, car.s_prev_lv);
+    TEST_ASSERT_FALSE(car.s_asked_new);
+}
+
+/* M: S's ack naming rung lv for my next round, my last round on last_lv. */
+static void m_named(int last_lv, int lv)
+{
+    car.master = true;
+    car.tx_level = last_lv; car.tx_n = 1; car.last_lv = last_lv; car.ok_lv = last_lv;
+    car.m_kind = KD_ROUND;
+    msg_t m;
+    memset(&m, 0, sizeof(m));
+    m.type = M_POLL; m.n = 0; m.level = lv; m.short_rung = 1;
+    m.snr_db = NAN;
+    m_on_ctl(&car, 1000, &m);
+}
+
+/* From the floor: the rung, and no fallback -- a round lost there is asked about. */
+void test_sender_takes_a_floor_named_rung_without_a_fallback(void)
+{
+    m_named(0, 1);
+    TEST_ASSERT_EQUAL_INT(1, car.tx_level);
+    TEST_ASSERT_EQUAL_INT(-1, car.ok_lv);
+    car.last_lv = 1;                         /* my round went there, and drew nothing */
+    TEST_ASSERT_FALSE(fall_back_unconfirmed(&car));
+    TEST_ASSERT_EQUAL_INT(1, car.tx_level);
+}
+
+/* Above the floor the named rung is the fallback, as before. */
+void test_sender_takes_a_rung_named_above_the_floor_as_its_fallback(void)
+{
+    m_named(2, 1);
+    TEST_ASSERT_EQUAL_INT(1, car.tx_level);
+    TEST_ASSERT_EQUAL_INT(1, car.ok_lv);
+}
+
+int main(void)
+{
+    UNITY_BEGIN();
+    RUN_TEST(test_receiver_names_a_rung_from_the_floor);
+    RUN_TEST(test_receiver_keeps_its_fallback_at_the_floor);
+    RUN_TEST(test_a_repeated_floor_ack_keeps_the_fallback_at_the_floor);
+    RUN_TEST(test_an_ack_answering_a_req_about_a_floor_round_is_from_the_floor);
+    RUN_TEST(test_an_ack_above_the_floor_moves_the_fallback);
+    RUN_TEST(test_sender_takes_a_floor_named_rung_without_a_fallback);
+    RUN_TEST(test_sender_takes_a_rung_named_above_the_floor_as_its_fallback);
+    return UNITY_END();
+}

@@ -114,15 +114,17 @@ unconfirmed, since the last loss, at most `B`.
 
 - `FloorFallback.cfg`: the code's rules (`FB = 1`, `FMax = 6`, `FL = 2`,
   `FS = 3`: S_FALLBACK_MS, 90 s, over a 24-31 s floor exchange).  `Agree`,
-  `WastedF` (`W = 2`), `WastedFB` (`B = 2`) and `Delivered` hold: no error,
-  3973 distinct states.  `FloorFallback_FS8.cfg` (`FS = 8`): `Agree`,
-  `WastedFB` (`B = 2`) and `Delivered` hold, 5985 states.
+  `WastedF` (`W = 2`), `WastedFB` (`B = 2`), `WastedFloorAck` and
+  `Delivered` hold: no error, 7146 distinct states.
+  `FloorFallback_FS8.cfg` (`FS = 8`): `Agree`, `WastedFB` (`B = 2`) and
+  `Delivered` hold, 8542 states.  `FloorFallback_Deaf.cfg`: 2137 states.
 - `Mut_fb_six.cfg`: the old cap (`FB = 6`, `FLOOR_SILENT_MAX`).  Violates
   `WastedFB` with `B = 2` (3 rounds at `FS = 3`); `Mut_fb_six_FS8.cfg`
   violates it with `B = 6` (7 rounds at `FS = 8`).  `Delivered` still holds
   with the old cap: it costs time, not delivery.
 - The smallest `B` that holds, by `FS` (1 rung above the floor, `N = 2`,
-  `L = 2`), is min(`FB` + 1, `FS`) up to `FMax` + 1:
+  `L = 2`), is min(`FB` + 1, `FS`) up to `FMax` + 1 (measured before
+  `CtlPoll` was added):
 
   | `FS`   | 1 | 2 | 3 | 4 | 5 | 6 | 8 | 10 |
   |--------|---|---|---|---|---|---|---|----|
@@ -145,11 +147,27 @@ unconfirmed, since the last loss, at most `B`.
   control mode (`CAR_T_W`, #548) avoids this; the model lets the timer take
   S up either way.  Not seen in the sim yet.
 - An ack from the floor names a rung too (`AckNames`, only not when S is
-  deaf), as `s_idle_rung` does.  If that ack is lost, M resends on the
-  floor while S listens on the named rung, which cannot decode or sense
-  MFSK: before the fix only `S_FALLBACK_MS` ended it (`WastedF` violated).
-  So S keeps `sPrev` at the floor and arms `CAR_T_W` (`wArmed`) when it
-  names a rung from the floor, and M keeps `okLv` at the floor.
+  deaf), as `s_idle_rung` does, and S binds it.  Both ends decide "from
+  the floor" by the rung of M's round being answered (M's `last_lv`; S's
+  `round_lv`, or `req_lv` for a REQ: `s_floor_ack`):
+  - S keeps `sPrev` at the floor and arms `CAR_T_W` (`wArmed`).  Its ack
+    lost, M sends its round again on the floor, which S on the rung can
+    neither decode nor sense: before this, only `S_FALLBACK_MS` ended it
+    (`WastedF` violated).
+  - M takes the rung with no fall-back (`FloorAck = "ask"`: `okLv` -1,
+    `ok_lv` in the code).  A round of its there that draws nothing is
+    followed by a REQ, which S decodes on any rung.
+  - `CtlPoll`: M's poll for S's reply on the control mode (not `Deaf`),
+    which S decodes on any rung; anything of M's disarms `CAR_T_W`
+    (`s_heard_m`), so S stays on the named rung.
+  - `WastedFloorAck`: floor rounds sent while S listens on a rung, since
+    S's ack from the floor named it, until S decides anew (a poll of its
+    own, or its answer to a REQ): at most 1, the round of a lost ack.
+  - `Mut_floorack_okfloor.cfg` (`FloorAck = "floor"`: `ok_lv` left at the
+    floor, #785's first version): violates `WastedFloorAck`.  The ack's
+    rung confirmed and that answer lost, M falls back blind to the floor
+    twice while S listens on the rung; in the sim (cliff:-4 bidir, one
+    frame lost) a 30-byte message took 117.7 s, 38.6 s before.
 - Not modelled: the channel going down (`FloorSilence` covers it), time,
   KD_BOTH on the floor, and patterns as a separate signal.
 

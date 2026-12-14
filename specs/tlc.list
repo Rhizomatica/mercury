@@ -137,6 +137,7 @@ rungs     Mut_dp_noround                   DeafPoll           OnRung            
 rungs     Mut_dp_pollonly                  DeafPoll           AfterHeard             quick
 rungs     Mut_fb_six                       FloorFallback      WastedFB               quick
 rungs     Mut_fb_six_FS8                   FloorFallback      WastedFB               quick
+rungs     Mut_floorack_okfloor             FloorFallback      WastedFloorAck         quick
 rungs     Mut_fs_floorgate                 FloorSilence       Delivered              quick
 rungs     Mut_fs_lagread                   FloorSilence       FloorHolds             quick
 rungs     Mut_fs_noread                    FloorSilence       Delivered              quick

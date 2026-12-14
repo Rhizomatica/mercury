@@ -2224,19 +2224,12 @@ static int send_poll_ex(car_t *c, int lv, int n, uint8_t id, bool with_round, bo
     if (n) { c->poll_level = lv; c->poll_n = n; bind_rx(c, lv); }
     else if (c->name_lv > 0) {                /* an ack saying where I listen next */
         m.level = c->name_lv;
-        /* From the floor, as my poll there: M keeps its fall-back at the
-         * floor (m_on_ctl), and so do I, armed (CAR_T_W, s_slot) for M's next
-         * turn; anything of M's I decode disarms it (s_heard_m).  This ack
-         * lost, M sends its next round on the floor, which I could not
-         * decode on this rung nor sense; without the fallback I came back
-         * only after S_FALLBACK_MS (specs/rungs/FloorFallback.tla, WastedF). */
-        bool floor = c->rx_level == 0;
         c->poll_level = c->name_lv;
         if (c->rx_level != c->name_lv) bind_rx(c, c->name_lv);
         /* ...the rung M's rounds come on now, as M takes it (its ok_lv): a
-         * later poll's fallback (CAR_T_W) comes back here, where M's does */
-        c->s_prev_lv = floor ? 0 : c->name_lv;
-        if (floor) c->s_asked_new = true;
+         * later poll's fallback (CAR_T_W) comes back here, where M's does --
+         * but from the floor, s_floor_ack */
+        c->s_prev_lv = c->name_lv;
     } else if (!c->master && c->io.pattern && c->ctl_deaf && c->rx_level > 0) {
         /* ...or, hearing M below the control mode, the floor: my ack carries
          * ctl_deaf, so M's next poll comes there (ctl_on_floor), and
@@ -3346,8 +3339,14 @@ static void m_on_ctl(car_t *c, uint64_t now, const msg_t *m)
             int nl = cap_tx(c, m->level);
             if (nl != c->tx_level) c->tx_n = 1;   /* the size it asked for was another rung's */
             c->tx_level = nl;
-            /* ...from the floor, my fall-back stays there, where S's does */
-            if (c->last_lv != 0) c->ok_lv = c->tx_level;
+            /* ...from the floor, no fall-back: a round of mine there that
+             * draws nothing is followed by a REQ, which S decodes on any
+             * rung, not by a blind round on the floor.  S may still be on
+             * this rung (a poll of mine since the ack kept it there): a
+             * fall-back to the floor sent three floor rounds S could not
+             * hear, 117.7 s for a 30-byte message where 38.6 s before (sim,
+             * cliff:-4 bidir, one frame lost; specs/rungs, CtlPoll). */
+            c->ok_lv = c->last_lv != 0 ? c->tx_level : -1;
         } else if (!m->level && c->io.pattern && c->peer_ctl_deaf && c->tx_level > 0) {
             /* A deaf S's ack names nothing and listens at the floor (send_poll_ex),
              * where my control goes too: my next round goes there.  Kept on the
@@ -3412,7 +3411,7 @@ static void s_heard_m(car_t *c, uint64_t now)
 /* M's direction is done: its next round, when its application writes one,
  * is most likely a short message (a request, a reply).  Listen for it on the
  * shortest rung that carries one, and say so in the ack -- to a peer that
- * speaks the hint, and above the floor.  A long one costs a short first
+ * speaks the hint, from the floor too.  A long one costs a short first
  * round; the poll after it is sized for it. */
 static int s_idle_rung(car_t *c, uint64_t now)
 {
@@ -3424,8 +3423,10 @@ static int s_idle_rung(car_t *c, uint64_t now)
      * 2026-12-13), an exchange 37 s long where the climb reached PSK3 only
      * once the file's rounds probed it. */
     if (c->io.pattern && c->ctl_deaf) return 0;
-    /* From the rung M's rounds last came on, not a probe: an ack is no place
-     * to try a rung out.  But no lower than where my reading would start a
+    /* From the rung M's rounds last came on, not a probe, above the floor.
+     * From the floor, the rung my reading chooses (choose_level), which may
+     * be untried: M's round lost there, M asks (m_on_ctl: no fall-back) and
+     * I go back to the floor (CAR_T_W).  But no lower than where my reading would start a
      * session: one misread SNR at the connect kept a session on MFSK2K, every
      * ack naming nothing, for 80 s of UUCP's short messages read at 17 dB (on
      * air, sBitx bench, 2026-11-25: the CALL decoded at -2.6 dB). */
@@ -3440,6 +3441,21 @@ static int s_idle_rung(car_t *c, uint64_t now)
     size_t guess = peer_next_guess(c);
     if (lv < 1 || !guess) return 0;
     return short_rung(c, lv, guess, &n);   /* MFSK2K, half the floor's frame, from lv 1 */
+}
+
+/* My ack names a rung for M's round, and the round it answers came on the
+ * floor (or the REQ it answers is about one there): M takes the rung with no
+ * fall-back (m_on_ctl, ok_lv -1, by the rung of its own last round: the same
+ * one), and mine stays at the floor, armed (CAR_T_W, s_slot) for M's next
+ * turn; anything of M's I decode disarms it (s_heard_m).  This ack lost, M
+ * sends its next round on the floor, which I could not decode on the rung
+ * nor sense; without the fallback I came back only after S_FALLBACK_MS
+ * (specs/rungs/FloorFallback.tla, WastedF). */
+static void s_floor_ack(car_t *c, int named, int round_lv)
+{
+    if (named <= 0 || round_lv != 0) return;
+    c->s_prev_lv = 0;
+    c->s_asked_new = true;
 }
 
 /* S answers M's round (or its REQ about one) as its receiver. */
@@ -3494,8 +3510,12 @@ static void s_answer(car_t *c, uint64_t now, bool req)
     int lv = 0, n = 0;
     int kind = rx_next(c, now, &lv, &n);
     switch (kind) {
-    case KD_DONE:          c->name_lv = s_idle_rung(c, now);
-                           send_poll(c, 0, 0, c->anc.mk); break;    /* ack only */
+    case KD_DONE: {
+        int named = c->name_lv = s_idle_rung(c, now);
+        send_poll(c, 0, 0, c->anc.mk);                              /* ack only */
+        s_floor_ack(c, named, req ? c->req_lv : c->round_lv);
+        break;
+    }
     case KD_PATTERN_ACK:   send_pattern(c, CAR_PATTERN_ACK); break;
     case KD_PATTERN_BREAK: send_pattern(c, CAR_PATTERN_BREAK); break;
     default:
@@ -3522,7 +3542,9 @@ static void s_answer_both(car_t *c, uint64_t now)
     if (n && c->ctl_deaf && c->io.pattern) lv = 0;
     c->s_asked_new = n && c->s_prev_lv >= 0 && lv != c->s_prev_lv;
     c->tx_slot = 0; c->tx_pat_anchor = false;
+    int named = n ? 0 : c->name_lv;
     send_poll_ex(c, lv, n, c->anc.mk, has_data(c), false);
+    s_floor_ack(c, named, c->round_lv);
 }
 
 static void s_slot(car_t *c, uint64_t now)
