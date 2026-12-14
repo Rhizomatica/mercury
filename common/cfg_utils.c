@@ -607,6 +607,14 @@ static bool cfg_read_dict(mercury_config *cfg, dictionary *ini, const char *ini_
         i >= CFG_BUSY_HANG_MS_MIN && i <= CFG_BUSY_HANG_MS_MAX)
         cfg->busy_hang_ms = i;
 
+    if (!cfg_busy_release_ok(cfg->busy_threshold_db, cfg->busy_hysteresis_db))
+        fprintf(stderr, "cfg_read: busy_threshold_db %d less busy_hysteresis_db %d "
+                "releases BUSY at %d dB over the noise floor, under %d: on plain "
+                "noise BUSY may never clear\n", cfg->busy_threshold_db,
+                cfg->busy_hysteresis_db,
+                cfg->busy_threshold_db - cfg->busy_hysteresis_db,
+                CFG_BUSY_RELEASE_DB_MIN);
+
     cfg->busy_reseed_on_hop = (bool) iniparser_getboolean(ini, CFG_KEY_BUSY_RESEED_ON_HOP,
                                                           cfg->busy_reseed_on_hop ? 1 : 0);
 

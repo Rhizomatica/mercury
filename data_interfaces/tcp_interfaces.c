@@ -933,7 +933,12 @@ static void execute_control_command(char *buffer)
      * BUSYHANG <ms>        -- how long under the release level to clear (ini
      *                         busy_hang_ms).
      * Whole numbers in the ini's ranges; bare, each reports its value.  Not
-     * saved, as BUSYDETECT: the ini sets them again at the next start. */
+     * saved, as BUSYDETECT: the ini sets them again at the next start.
+     * BUSYTHRESHOLD and BUSYHYSTERESIS also keep the release level, the
+     * threshold less the hysteresis, at CFG_BUSY_RELEASE_DB_MIN or more,
+     * against the other's current value: under it plain noise can hold BUSY
+     * for good.  So a host lowers the hysteresis before the threshold, and
+     * raises the threshold before the hysteresis. */
     {
         static const struct {
             const char *name;
@@ -964,10 +969,14 @@ static void execute_control_command(char *buffer)
                 tcp_write(CTL_TCP_PORT, (uint8_t *)reply, (size_t)rn);
                 return;
             }
-            char *end = NULL;
-            long v = n == 2 ? strtol(words[1], &end, 10) : 0;
-            if (n == 2 && end != words[1] && *end == '\0' &&
-                v >= busy_values[k].min && v <= busy_values[k].max)
+            long v;
+            bool ok = n == 2 && single_int_word(words[1], &v) &&
+                      v >= busy_values[k].min && v <= busy_values[k].max;
+            if (ok && busy_values[k].set == busy_set_threshold)
+                ok = cfg_busy_release_ok(v, busy_get_hysteresis());
+            else if (ok && busy_values[k].set == busy_set_hysteresis)
+                ok = cfg_busy_release_ok(busy_get_threshold(), v);
+            if (ok)
             {
                 busy_values[k].set(v);
                 tcp_write(CTL_TCP_PORT, (uint8_t *)"OK\r", 3);

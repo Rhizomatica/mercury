@@ -103,6 +103,17 @@
 #define CFG_BUSY_ON_DEBOUNCE_MS_MAX           5000
 #define CFG_BUSY_HANG_MS_MIN                  0
 #define CFG_BUSY_HANG_MS_MAX                  10000
+/* BUSY clears when the passband peak falls under the floor plus the release
+ * level, busy_threshold_db less busy_hysteresis_db.  On plain noise the
+ * loudest band already sits about 4 dB over the floor, so a release level
+ * under 6 dB may never be reached and BUSY never clears; noisier channels
+ * need more.  BUSYTHRESHOLD and BUSYHYSTERESIS refuse a pair under this
+ * floor; the ini keeps one, with a warning. */
+#define CFG_BUSY_RELEASE_DB_MIN               6
+static inline bool cfg_busy_release_ok(long threshold_db, long hysteresis_db)
+{
+    return threshold_db - hysteresis_db >= CFG_BUSY_RELEASE_DB_MIN;
+}
 #define CFG_KEY_BUSY_HYSTERESIS_DB            "channel:busy_hysteresis_db"
 #define CFG_KEY_BUSY_ON_DEBOUNCE_MS           "channel:busy_on_debounce_ms"
 #define CFG_KEY_BUSY_HANG_MS                  "channel:busy_hang_ms"

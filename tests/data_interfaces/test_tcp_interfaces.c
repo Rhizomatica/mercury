@@ -1351,11 +1351,11 @@ void test_cmd_busythreshold_set_and_query(void)
     TEST_ASSERT_EQUAL_STRING_LEN("BUSYTHRESHOLD 14\r", (char *)last_tcp_write_buf, 17);
 
     tcp_write_call_count = 0;
-    char low[] = "BUSYTHRESHOLD 3";            /* the ini's range, both ends */
+    char low[] = "BUSYTHRESHOLD 9";            /* the lowest over hysteresis 3 */
     execute_control_command(low);
     assert_ok_response();
     tcp_write_call_count = 0;
-    char high[] = "BUSYTHRESHOLD 40";
+    char high[] = "BUSYTHRESHOLD 40";          /* the ini's top end */
     execute_control_command(high);
     assert_ok_response();
     TEST_ASSERT_EQUAL_FLOAT(40.0f, mock_busy_threshold);
@@ -1396,10 +1396,10 @@ void test_cmd_busy_timing_and_hysteresis_set_and_query(void)
     assert_ok_response();
     TEST_ASSERT_EQUAL_FLOAT(0.0f, mock_busy_hysteresis);
     tcp_write_call_count = 0;
-    char hmax[] = "BUSYHYSTERESIS 20";
+    char hmax[] = "BUSYHYSTERESIS 4";          /* the most over threshold 10 */
     execute_control_command(hmax);
     assert_ok_response();
-    TEST_ASSERT_EQUAL_FLOAT(20.0f, mock_busy_hysteresis);
+    TEST_ASSERT_EQUAL_FLOAT(4.0f, mock_busy_hysteresis);
 
     tcp_write_call_count = 0;
     char gq[] = "BUSYHANG";
@@ -1447,6 +1447,56 @@ void test_cmd_busy_timing_and_hysteresis_reject_bad_input(void)
     TEST_ASSERT_EQUAL_FLOAT(3.0f, mock_busy_hysteresis);
     TEST_ASSERT_EQUAL_UINT32(1500, mock_busy_hang);
     TEST_ASSERT_EQUAL_UINT32(300, mock_busy_debounce);
+}
+
+/* BUSYTHRESHOLD and BUSYHYSTERESIS also keep the release level (threshold
+ * less hysteresis) at CFG_BUSY_RELEASE_DB_MIN or more: under it, plain noise
+ * can hold BUSY for good.  Each is checked against the other's current value,
+ * so the order matters: lower the hysteresis before the threshold, raise the
+ * threshold before the hysteresis. */
+void test_cmd_busy_pair_keeps_the_release_level(void)
+{
+    static const char *refused[] = {
+        "BUSYTHRESHOLD 8",      /* 8 - 3 = 5 dB */
+        "BUSYTHRESHOLD 3",      /* in the ini's range, 0 dB */
+        "BUSYHYSTERESIS 5",     /* 10 - 5 = 5 dB */
+        "BUSYHYSTERESIS 20",    /* in the ini's range, -10 dB */
+    };
+    for (size_t i = 0; i < sizeof(refused) / sizeof(refused[0]); i++) {
+        char cmd[64];
+        snprintf(cmd, sizeof(cmd), "%s", refused[i]);
+        tcp_write_call_count = 0;
+        execute_control_command(cmd);
+        assert_wrong_response();
+    }
+    TEST_ASSERT_EQUAL_INT(0, mock_busy_threshold_set_calls);
+    TEST_ASSERT_EQUAL_INT(0, mock_busy_hyst_hang_set_calls);
+    TEST_ASSERT_EQUAL_FLOAT(10.0f, mock_busy_threshold);
+    TEST_ASSERT_EQUAL_FLOAT(3.0f, mock_busy_hysteresis);
+
+    /* Down to 8 / 2: the hysteresis first. */
+    char h2[] = "BUSYHYSTERESIS 2";
+    char t8[] = "BUSYTHRESHOLD 8";
+    tcp_write_call_count = 0;
+    execute_control_command(h2);
+    assert_ok_response();
+    tcp_write_call_count = 0;
+    execute_control_command(t8);
+    assert_ok_response();
+    TEST_ASSERT_EQUAL_FLOAT(8.0f, mock_busy_threshold);
+    TEST_ASSERT_EQUAL_FLOAT(2.0f, mock_busy_hysteresis);
+
+    /* Up to 30 / 20: the threshold first. */
+    char t30[] = "BUSYTHRESHOLD 30";
+    char h20[] = "BUSYHYSTERESIS 20";
+    tcp_write_call_count = 0;
+    execute_control_command(t30);
+    assert_ok_response();
+    tcp_write_call_count = 0;
+    execute_control_command(h20);
+    assert_ok_response();
+    TEST_ASSERT_EQUAL_FLOAT(30.0f, mock_busy_threshold);
+    TEST_ASSERT_EQUAL_FLOAT(20.0f, mock_busy_hysteresis);
 }
 
 /* ---- MONITOR: the passive all-modes decoder (VARA-monitor style) ---- */
@@ -3427,6 +3477,7 @@ int main(void)
     RUN_TEST(test_cmd_busy_timing_and_hysteresis_set_and_query);
     RUN_TEST(test_cmd_busy_timing_and_hysteresis_reject_bad_input);
     RUN_TEST(test_cmd_busy_switches_reject_bad_input);
+    RUN_TEST(test_cmd_busy_pair_keeps_the_release_level);
     RUN_TEST(test_cmd_monitor_on);
     RUN_TEST(test_cmd_monitor_off);
     RUN_TEST(test_cmd_monitor_query_reports_on);
