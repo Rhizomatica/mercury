@@ -3447,7 +3447,7 @@ static int s_idle_rung(car_t *c, uint64_t now)
  * floor (or the REQ it answers is about one there): M takes the rung with no
  * fall-back (m_on_ctl, ok_lv -1, by the rung of its own last round: the same
  * one), and mine stays at the floor, armed (CAR_T_W, s_slot) for M's next
- * turn; anything of M's I decode disarms it (s_heard_m).  This ack lost, M
+ * turn. A poll can renew it after our reply (s_on_ctl). This ack lost, M
  * sends its next round on the floor, which I could not decode on the rung
  * nor sense; without the fallback I came back only after S_FALLBACK_MS
  * (specs/rungs/FloorFallback.tla, WastedF). */
@@ -3627,6 +3627,11 @@ static void s_on_data(car_t *c, uint64_t now, const msg_t *m, int lv)
 
 static void s_on_ctl(car_t *c, uint64_t now, const msg_t *m, int mode)
 {
+    /* A poll for our data can arrive even if M missed the floor ACK.
+     * Give M a fresh round to confirm the named rung after we reply. */
+    if (m->type == M_POLL && m->n && !m->h_n && m->has_data && c->deadline[CAR_T_W] &&
+        c->poll_n <= 0 && c->s_prev_lv == 0 && c->rx_level > 0)
+        c->s_asked_new = true;
     s_heard_m(c, now);
     take_peer_snr(c, now, m);
     uint32_t d = d_of_mode(mode);

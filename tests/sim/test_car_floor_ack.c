@@ -67,6 +67,37 @@ void test_receiver_keeps_its_fallback_at_the_floor(void)
     TEST_ASSERT_TRUE(car.s_asked_new);
 }
 
+/* A caller can yield its turn before it hears the floor ACK. */
+static void poll_after_floor_ack(bool has_data)
+{
+    car.s_prev_lv = 0;
+    bind_rx(&car, 0);
+    ack_for(0);
+    car_on_tx_done(&car, 2000);
+    TEST_ASSERT_TRUE(car.deadline[CAR_T_W] > 3000);
+    msg_t poll = { .type = M_POLL, .n = 1, .level = 1, .has_data = has_data };
+    s_on_ctl(&car, 3000, &poll, ARQ_CONTROL_MODE);
+    car_on_time(&car, car.deadline[CAR_T_S]);
+    car_on_tx_done(&car, 12000);
+}
+
+void test_poll_with_data_rearms_floor_fallback_after_reply(void)
+{
+    poll_after_floor_ack(true);
+    TEST_ASSERT_TRUE(car.deadline[CAR_T_W] > 12000);
+    TEST_ASSERT_EQUAL_INT(named, car.rx_level);
+    car_on_time(&car, car.deadline[CAR_T_W]);
+    TEST_ASSERT_EQUAL_INT(0, car.rx_level);
+    TEST_ASSERT_EQUAL_INT(0, car.rung[named].rounds);
+}
+
+void test_poll_without_data_keeps_the_named_rung(void)
+{
+    poll_after_floor_ack(false);
+    TEST_ASSERT_EQUAL_UINT64(0, car.deadline[CAR_T_W]);
+    TEST_ASSERT_EQUAL_INT(named, car.rx_level);
+}
+
 /* The same ack again, answering M's REQ after the first was lost: I am on
  * the rung already, and the fallback is still the floor. */
 void test_a_repeated_floor_ack_keeps_the_fallback_at_the_floor(void)
@@ -142,6 +173,8 @@ int main(void)
 {
     UNITY_BEGIN();
     RUN_TEST(test_receiver_names_a_rung_from_the_floor);
+    RUN_TEST(test_poll_with_data_rearms_floor_fallback_after_reply);
+    RUN_TEST(test_poll_without_data_keeps_the_named_rung);
     RUN_TEST(test_receiver_keeps_its_fallback_at_the_floor);
     RUN_TEST(test_a_repeated_floor_ack_keeps_the_fallback_at_the_floor);
     RUN_TEST(test_an_ack_answering_a_req_about_a_floor_round_is_from_the_floor);
