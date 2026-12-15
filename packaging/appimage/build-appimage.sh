@@ -49,6 +49,18 @@ sed -e "s/@VERSION@/$VERSION/g" -e "s/@DATE@/$BUILD_DATE/g" \
     "$TOP/packaging/appimage/org.rhizomatica.mercury.metainfo.xml.in" \
     > "$APPDIR/usr/share/metainfo/org.rhizomatica.mercury.metainfo.xml"
 
+mkdir -p "$APPDIR/usr/share/doc/mercury"
+install -m 644 "$TOP/LICENSE" "$APPDIR/usr/share/doc/mercury/LICENSE"
+if [ -f "$TOP/LICENSE-freedv" ]; then
+    install -m 644 "$TOP/LICENSE-freedv" "$APPDIR/usr/share/doc/mercury/LICENSE-freedv"
+fi
+for lib in hamlib libgpiod openssl; do
+    if [ -d "/opt/$lib/share/doc/$lib" ]; then
+        mkdir -p "$APPDIR/usr/share/doc/$lib"
+        cp -a "/opt/$lib/share/doc/$lib/." "$APPDIR/usr/share/doc/$lib/"
+    fi
+done
+
 SRC_ICON="$TOP/gui_interface/fyne-ui/mercury-ui.png"
 DST_ICON="$STAGE_DIR/org.rhizomatica.mercury.png"
 if command -v convert >/dev/null 2>&1; then
@@ -69,24 +81,31 @@ if command -v appstreamcli >/dev/null 2>&1; then
     appstreamcli validate --no-net "$APPDIR/usr/share/metainfo/org.rhizomatica.mercury.metainfo.xml"
 fi
 
-# Pinned linuxdeploy release (1-alpha-20251107-1) verified by SHA-256.
+# Pinned linuxdeploy (1-alpha-20251107-1) and AppImage type2-runtime (20251108)
+# verified by SHA-256 so builds never pull a moving 'continuous' runtime tag.
 LINUXDEPLOY_TAG="1-alpha-20251107-1"
+RUNTIME_TAG="20251108"
 case "$ARCH" in
     x86_64)
         LINUXDEPLOY_NAME="linuxdeploy-x86_64.AppImage"
         LINUXDEPLOY_SHA256="c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d"
+        RUNTIME_NAME="runtime-x86_64"
+        RUNTIME_SHA256="2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d"
         ;;
     aarch64)
         LINUXDEPLOY_NAME="linuxdeploy-aarch64.AppImage"
         LINUXDEPLOY_SHA256="620095110d693282b8ebeb244a95b5e911cf8f65f76c88b4b47d16ae6346fcff"
+        RUNTIME_NAME="runtime-aarch64"
+        RUNTIME_SHA256="00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444"
         ;;
 esac
+
+TOOLS_DIR="$TOP/.appimage-tools"
+mkdir -p "$TOOLS_DIR"
 
 if [ -n "${LINUXDEPLOY:-}" ]; then
     LINUXDEPLOY_BIN="$LINUXDEPLOY"
 else
-    TOOLS_DIR="$TOP/.appimage-tools"
-    mkdir -p "$TOOLS_DIR"
     LINUXDEPLOY_BIN="$TOOLS_DIR/$LINUXDEPLOY_NAME"
     LINUXDEPLOY_URL="https://github.com/linuxdeploy/linuxdeploy/releases/download/${LINUXDEPLOY_TAG}/${LINUXDEPLOY_NAME}"
     if [ ! -f "$LINUXDEPLOY_BIN" ] || ! echo "${LINUXDEPLOY_SHA256}  ${LINUXDEPLOY_BIN}" | sha256sum -c - >/dev/null 2>&1; then
@@ -96,6 +115,19 @@ else
         echo "${LINUXDEPLOY_SHA256}  ${LINUXDEPLOY_BIN}" | sha256sum -c -
     fi
     chmod +x "$LINUXDEPLOY_BIN"
+fi
+
+if [ -n "${APPIMAGE_RUNTIME_FILE:-}" ]; then
+    RUNTIME_BIN="$APPIMAGE_RUNTIME_FILE"
+else
+    RUNTIME_BIN="$TOOLS_DIR/${RUNTIME_NAME}-${RUNTIME_TAG}"
+    RUNTIME_URL="https://github.com/AppImage/type2-runtime/releases/download/${RUNTIME_TAG}/${RUNTIME_NAME}"
+    if [ ! -f "$RUNTIME_BIN" ] || ! echo "${RUNTIME_SHA256}  ${RUNTIME_BIN}" | sha256sum -c - >/dev/null 2>&1; then
+        echo "Downloading $RUNTIME_NAME ($RUNTIME_TAG)..."
+        curl -fsSL -o "${RUNTIME_BIN}.tmp" "$RUNTIME_URL"
+        mv "${RUNTIME_BIN}.tmp" "$RUNTIME_BIN"
+        echo "${RUNTIME_SHA256}  ${RUNTIME_BIN}" | sha256sum -c -
+    fi
 fi
 
 OUT_FILE="$TOP/Mercury-${VERSION}-${ARCH}.AppImage"
@@ -108,6 +140,7 @@ export NO_STRIP=1
 export ARCH
 export VERSION
 export LDAI_OUTPUT="$OUT_FILE"
+export LDAI_RUNTIME_FILE="$RUNTIME_BIN"
 export OUTPUT="$OUT_FILE"
 if [ -n "${APPIMAGE_UPDATE_INFO:-}" ]; then
     export LDAI_UPDATE_INFORMATION="$APPIMAGE_UPDATE_INFO"
@@ -142,6 +175,10 @@ if [ "${APPIMAGE_SKIP_TEST:-0}" != "1" ]; then
     printf '%s\n' "$ICON_DESC" | grep -q "PNG image data, 256 x 256"
     if [ ! -s "$APPDIR/org.rhizomatica.mercury.desktop" ]; then
         echo "error: '$APPDIR/org.rhizomatica.mercury.desktop' is missing or empty" >&2
+        exit 1
+    fi
+    if [ ! -s "$APPDIR/usr/share/doc/mercury/LICENSE" ]; then
+        echo "error: '$APPDIR/usr/share/doc/mercury/LICENSE' is missing or empty" >&2
         exit 1
     fi
 
