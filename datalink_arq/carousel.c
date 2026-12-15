@@ -1793,10 +1793,9 @@ static int peer_outstanding(const car_t *c)
  * rounds and a dead one never costs more than a frame), what fits a keydown
  * and the rest of the turn, and -- when every block of the sender is known
  * here -- what is still needed. */
-static int poll_size(const car_t *c, int lv, uint64_t now)
+static int poll_size_of(const car_t *c, int lv, uint64_t now, int earned)
 {
     int cap = keydown_cap(c, lv);
-    int earned = level_earned(c, lv);
     if (cap > earned) cap = earned;
     /* With my own data waiting, the peer's turn ends at TURN_CAP_MS: ask
      * only for what fits before it.  The cap is checked between rounds, and
@@ -1826,6 +1825,7 @@ static int poll_size(const car_t *c, int lv, uint64_t now)
     }
     return cap < 1 ? 1 : cap;
 }
+static int poll_size(const car_t *c, int lv, uint64_t now) { return poll_size_of(c, lv, now, level_earned(c, lv)); }
 
 /* ---- receiver ------------------------------------------------------------ */
 static void decode_block(car_t *c, car_rblock_t *r)
@@ -2622,9 +2622,27 @@ static int round_fit(const car_t *c, uint64_t now)
 static int rx_round_size(const car_t *c, uint64_t now)
 {
     int frames = c->round_frames > 0 ? c->round_frames : 1;
-    if (c->rx_tail || c->poll_n <= frames || rx_round_declared(c)) return frames;
+    if (rx_round_declared(c)) return frames;
+    if (c->rx_tail) return c->round_seen;     /* the ones lost before it: rx_round_sent */
+    if (c->poll_n <= frames) return frames;
     int fit = round_fit(c, now);
     if (!fit || fit >= c->poll_n) return c->poll_n;
+    return fit > frames ? fit : frames;
+}
+
+/* The frames the round held, those lost before its last one counted: what the
+ * frames heard counted, or what fits in the round's time, no more than I
+ * asked for.  Only for the rung of the next round (rx_next).  rx_round_size,
+ * which scores the rung, still takes a round whose last frame came as the
+ * frames heard: the ladder is tuned to that, and scoring it by this size
+ * alone cost 1-4 % (sim). */
+static int rx_round_sent(const car_t *c, uint64_t now)
+{
+    int frames = rx_round_size(c, now);
+    if (c->round_frames > frames) frames = c->round_frames;
+    if (!c->rx_tail || rx_round_declared(c) || c->poll_n <= frames) return frames;
+    int fit = round_fit(c, now);
+    if (fit > c->poll_n) fit = c->poll_n;
     return fit > frames ? fit : frames;
 }
 
@@ -2772,6 +2790,23 @@ static int rx_next(car_t *c, uint64_t now, int *plv, int *pn)
      * another rung re-binds my decoder to it at once.  And a receiver that
      * hears the peer's control only on MFSK stays there (deaf_rung). */
     if (floor && lv > 0 && !(c->snr_valid && c->snr_ema >= floor_leave_db(c, lv))) lv = 0;
+    /* More than half of a round of three or more lost, and some of it heard
+     * (so my poll was): the next round goes one rung lower, on this round's
+     * evidence alone.  The goodput average took several such rounds to leave a
+     * rung (on air, N3JXB <- K7EK, 80 m, 10 Dec 2026 05:42Z: DATAC1 asked for
+     * three minutes while most of it was lost, then 6 of 7 on DATAC3).  Never
+     * to the floor.  The argmax decides again after it, on the lower rung's new
+     * score too: it can stay there until the upper one is probed again.
+     * The round there is as long as the one lost, not the one frame a rung
+     * not yet measured has earned: on air (PU2UIT-7 <- PU2UIT-4, 6985 kHz,
+     * 15 Dec 2026) every drop (DATAC3 -> PSK3, PSK3 -> MFSK2K) asked for one
+     * frame, and in three of four the next poll went straight back up. */
+    int sent = rx_round_sent(c, now), drop_lv = -1;
+    if (lv > 1 && lv == (c->master ? c->poll_level : c->round_lv) && !c->status_seen &&
+        c->round_seen > 0 && sent >= 3 && 2 * c->round_seen < sent) {
+        car_trace(c, "rx: %d of %d frames lost on lv=%d -- a rung lower", sent - c->round_seen, sent, lv);
+        drop_lv = --lv;
+    }
     lv = deaf_rung(c, lv);
     /* A pattern answers a sender that is streaming the floor: one of its
      * floor rounds has come since my last poll. */
@@ -2789,7 +2824,7 @@ static int rx_next(car_t *c, uint64_t now, int *plv, int *pn)
         c->floor_patterns++;
         return c->rx_break ? KD_PATTERN_BREAK : KD_PATTERN_ACK;
     }
-    int n = poll_size(c, lv, now);
+    int n = lv == drop_lv && level_earned(c, lv) < sent ? poll_size_of(c, lv, now, sent) : poll_size(c, lv, now);
     {
         int sl = short_rung(c, lv, s_peer_expect(c), &n);
         if (sl != lv) car_trace(c, "rx: a small backlog -- lv=%d n=%d, not lv=%d", sl, n, lv);
@@ -2812,7 +2847,7 @@ static int rx_next(car_t *c, uint64_t now, int *plv, int *pn)
         n == asked_n(c) && !c->status_seen &&
         c->round_seen > 0 && loss <= c->polled_loss + 0.05 &&
         c->floor_patterns < FLOOR_POLL_EVERY && !window_full) {
-        bool whole = c->round_seen >= c->round_frames && c->rx_tail;
+        bool whole = c->rx_tail;
         car_trace(c, "rx -> pattern %s (lv=%d n=%d)", whole ? "ACK" : "BREAK", lv, n);
         c->floor_patterns++;
         return whole ? KD_PATTERN_ACK : KD_PATTERN_BREAK;
@@ -2831,7 +2866,10 @@ static void rx_frame(car_t *c, const msg_t *m, int lv, bool counts)
     if (floor_frame) c->floor_streaming = true;
     if (counts || floor_frame) {
         c->round_seen++;
-        c->round_frames = c->round_seen + m->left;   /* the frames say how many there are */
+        /* The frames say how many there are, each counting the ones after it:
+         * one lost between two heard stays in the size. */
+        int size = c->round_seen + m->left;
+        if (c->round_seen == 1 || size > c->round_frames) c->round_frames = size;
         c->round_lv = lv;
         if (!m->left) c->rx_tail = true;
     }
