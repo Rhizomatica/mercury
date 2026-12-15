@@ -115,9 +115,10 @@ unconfirmed, since the last loss, at most `B`.
 - `FloorFallback.cfg`: the code's rules (`FB = 1`, `FMax = 6`, `FL = 2`,
   `FS = 3`: S_FALLBACK_MS, 90 s, over a 24-31 s floor exchange).  `Agree`,
   `WastedF` (`W = 2`), `WastedFB` (`B = 2`), `WastedFloorAck` and
-  `Delivered` hold: no error, 7146 distinct states.
+  `Delivered` hold: no error, 6034 distinct states.
   `FloorFallback_FS8.cfg` (`FS = 8`): `Agree`, `WastedFB` (`B = 2`) and
-  `Delivered` hold, 8542 states.  `FloorFallback_Deaf.cfg`: 2137 states.
+  `Delivered` hold, 8078 states.  `FloorFallback_Deaf.cfg`: 2137 states.
+  `FloorFallback_SData.cfg` (S has data of its own, below): 26654 states.
 - `Mut_fb_six.cfg`: the old cap (`FB = 6`, `FLOOR_SILENT_MAX`).  Violates
   `WastedFB` with `B = 2` (3 rounds at `FS = 3`); `Mut_fb_six_FS8.cfg`
   violates it with `B = 6` (7 rounds at `FS = 8`).  `Delivered` still holds
@@ -157,9 +158,16 @@ unconfirmed, since the last loss, at most `B`.
   - M takes the rung with no fall-back (`FloorAck = "ask"`: `okLv` -1,
     `ok_lv` in the code).  A round of its there that draws nothing is
     followed by a REQ, which S decodes on any rung.
-  - `CtlPoll`: M's poll for S's reply on the control mode (not `Deaf`),
-    which S decodes on any rung; anything of M's disarms `CAR_T_W`
-    (`s_heard_m`), so S stays on the named rung.
+  - `CtlPoll`: M's poll on the control mode (not `Deaf`), which S decodes
+    on any rung.  Between two messages M has nothing waiting, and the poll
+    disarms `CAR_T_W` as anything of M's does (`s_heard_m`), so S stays on
+    the named rung.  With S's data waiting (`SData`), M also polls with its
+    round unanswered, giving S the turn on the quantum (`m_decide_send`,
+    `peer_has_data`); M has data then (its poll's `has_data`), its next turn
+    a round, and when S's ack from the floor armed `CAR_T_W`, S re-arms it
+    after its answer (`s_on_ctl`, `PollWatch = "data"`).
+    S's answer, heard, asks M's round on the rung S listens on, and a
+    poll after an unanswered floor round leaves M's floor rule running.
   - `WastedFloorAck`: floor rounds sent while S listens on a rung, since
     S's ack from the floor named it, until S decides anew (a poll of its
     own, or its answer to a REQ): at most 1, the round of a lost ack.
@@ -168,6 +176,20 @@ unconfirmed, since the last loss, at most `B`.
     rung confirmed and that answer lost, M falls back blind to the floor
     twice while S listens on the rung; in the sim (cliff:-4 bidir, one
     frame lost) a 30-byte message took 117.7 s, 38.6 s before.
+  - `Mut_floorack_pollclear.cfg` (`PollWatch = "clear"`, `SData`: the poll
+    always disarms `CAR_T_W`, 88780eee): violates `WastedFloorAck`.  The
+    ack lost, M's poll leaves S on the rung while M's floor rounds go by,
+    until `S_FALLBACK_MS`; in the sim (cliff:-4 bidir, `CAR_LOSE=5,8`) the
+    worst of five 30-byte messages took 192.5 s, 62.7 s on mercuryv2, and
+    90.5 s with the watch re-armed (one floor round lost, the bound).
+    Kept on every poll, also with nothing of M's waiting, the watch took
+    S to the floor before M's next message when it came a minute later
+    (cliff:-4:0.1, 60 s gaps: 23 % slower in the sim).
+  - Found by the model, not changed here: with `SData`, `WastedF` holds
+    only at `W = 7`, under 88780eee's rule as under this one.  M's poll
+    re-arms S's silence fallback (`s_heard_m`: `S_FALLBACK_MS`), so S,
+    back on a rung through `CAR_T_W`, stays there while M's floor rounds
+    go by, until M's floor rule gives up (`FMax`).
 - Not modelled: the channel going down (`FloorSilence` covers it), time,
   KD_BOTH on the floor, and patterns as a separate signal.
 

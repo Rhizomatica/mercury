@@ -75,15 +75,22 @@ CONSTANTS Rungs,   \* the rungs above the floor ({1} or {1, 2} is enough)
           Deaf,    \* S hears M below the control mode throughout (ctl_deaf)
           AckRule, \* after a deaf S's ack: "both" (#736), "s" (S's half), "old"
           A,       \* the bound WastedAck checks
-          FloorAck \* M on S's ack from the floor naming a rung: "ask" (no
+          FloorAck,\* M on S's ack from the floor naming a rung: "ask" (no
                    \* fall-back, ok_lv -1: a lost round there is asked about),
                    \* "floor" (ok_lv the floor, #785's first version)
+          PollWatch,\* S's CAR_T_W on M's poll (s_on_ctl): "data", re-armed when M
+                   \* has data (its poll's has_data, its next turn a round) and S's
+                   \* ack from the floor armed it; "clear", always cleared
+                   \* (88780eee); "keep", always kept
+          SData    \* S has data of its own: M gives it the turn on the quantum
+                   \* with its round unanswered (m_decide_send, peer_has_data)
 
 Floor == 0
 None  == -2
 ASSUME Floor \notin Rungs /\ None \notin Rungs /\ N \in Nat \ {0} /\ L \in Nat /\ W \in Nat /\ B \in Nat
 ASSUME FB \in Nat /\ FMax \in Nat /\ FL \in Nat \ {0} /\ FS \in Nat \ {0}
 ASSUME Deaf \in BOOLEAN /\ AckRule \in {"old", "s", "both"} /\ A \in Nat
+ASSUME PollWatch \in {"data", "clear", "keep"} /\ SData \in BOOLEAN
 
 All == Rungs \cup {Floor}
 
@@ -217,8 +224,9 @@ Round(k, r, fb, kind, fs, cf, clean) ==
                          /\ sBind' = BindAck(n)
                          /\ sPrev' = IF r = Floor THEN r ELSE PrevAck(n, r)
                          /\ wArmed' = (r = Floor /\ n # None /\ n # r)
-                         /\ wk' = IF r = Floor /\ n # None /\ n # Floor THEN 0
-                                 ELSE IF lostS THEN wk ELSE -1
+                         \* S decides anew, heard by M or not: WastedF and
+                         \* WastedFB bound what follows
+                         /\ wk' = IF r = Floor /\ n # None /\ n # Floor THEN 0 ELSE -1
                          /\ lossS' = IF lostS THEN lossS + 1 ELSE 0
                          /\ IF lostS THEN
                                /\ wf' = 0 /\ mDone' = FALSE /\ mHeard' = FALSE
@@ -300,7 +308,8 @@ Req(clean) ==
                          /\ MHeard
                          /\ okLv' = lastLv /\ mTx' = l
     /\ wfb' = IF fellBack' THEN wfb ELSE 0           \* a REQ sends no round
-    /\ wk' = IF mHeard' THEN -1 ELSE wk             \* S's answer: its own decision
+    \* S's answer, heard or not, is its own decision
+    /\ wk' = IF lastKind' = "req" /\ sSilent' = 0 THEN -1 ELSE wk
 
 \* M polls S for its reply, its control on MFSK (Deaf): S decodes it only
 \* bound to the floor, and answers with what it has, in a poll that asks
@@ -328,26 +337,32 @@ Poll(clean) ==
                       /\ wf' = wf /\ mHeard' = TRUE /\ mGot' = sHave /\ MHeard
                       /\ mTx' = MAck(None, mTx) /\ okLv' = MAck(None, okLv)
 
-\* M polls S for its reply, its control on the control mode (not Deaf):
-\* S decodes it on any rung, and anything of M's it decodes disarms its
-\* CAR_T_W (s_heard_m) -- also after an ack from the floor, when S stays on
-\* the rung it named.  At most one poll between two of M's messages.
-CtlPoll(clean) ==
+\* M polls S, its control on the control mode (not Deaf): S decodes it on
+\* any rung.  Between two messages (M has nothing waiting) the poll disarms
+\* S's CAR_T_W, as anything of M's does (s_heard_m); with M's round
+\* unanswered (SData: m_decide_send gives the turn away on the quantum) M has data
+\* waiting, its next turn a round, and under "data" a watch S's ack from the
+\* floor armed (wk >= 0: the code's poll_n <= 0 with s_prev_lv at the floor)
+\* is re-armed for it after S's answer (s_on_ctl).  S's answer, when M hears it, then asks M's round on
+\* the rung S listens on, and M takes it (m_on_ctl: tx_level from the poll's
+\* level); between messages M is there already.  At most one poll in a row.
+CtlPoll(clean, keep) ==
     /\ lastKind' = "poll"
-    /\ UNCHANGED <<lastLv, mSent, fellBack, mDone, wfb, mTx, okLv, mGot, wk>>
+    /\ UNCHANGED <<lastLv, mSent, fellBack, mDone, wfb, okLv, mGot, wk>>
     /\ \E lostM \in Lossy(lossM, clean) :
         IF lostM THEN
            /\ SDeaf /\ WaMiss(FALSE)
            /\ mHeard' = FALSE /\ lossM' = lossM + 1 /\ wf' = 0
-           /\ UNCHANGED <<floorSilent, mCtlFloor, lossS>>
+           /\ UNCHANGED <<floorSilent, mCtlFloor, lossS, mTx>>
         ELSE
-           /\ SHeard /\ lossM' = 0 /\ SKeys(FALSE) /\ wArmed' = FALSE
+           /\ SHeard /\ lossM' = 0 /\ SKeys(FALSE)
+           /\ wArmed' = (wArmed /\ (PollWatch = "keep" \/ (keep /\ wk >= 0)))
            /\ UNCHANGED <<sBind, sPrev, sHave>>
            /\ wf' = wf
            /\ \E lostS \in Lossy(lossS, clean) :
                 /\ lossS' = IF lostS THEN lossS + 1 ELSE 0
-                /\ IF lostS THEN mHeard' = FALSE /\ UNCHANGED <<floorSilent, mCtlFloor>>
-                   ELSE mHeard' = TRUE /\ MHeard
+                /\ IF lostS THEN mHeard' = FALSE /\ UNCHANGED <<floorSilent, mCtlFloor, mTx>>
+                   ELSE mHeard' = TRUE /\ MHeard /\ mTx' = sBind
 
 \* KD_BOTH only above the floor, and not to a deaf S (both_ok).
 Kinds(r) == IF r = Floor \/ Deaf THEN {"round"} ELSE {"round", "both"}
@@ -355,7 +370,8 @@ Kinds(r) == IF r = Floor \/ Deaf THEN {"round"} ELSE {"round", "both"}
 CanFallBack == okLv # -1 /\ lastLv # okLv /\ ~fellBack
 
 \* The floor rule of m_decide_send: another floor round while the cap allows.
-OnFloor  == lastKind = "round" /\ lastLv = Floor
+\* A poll after an unanswered floor round leaves M on the floor (lastLv).
+OnFloor  == lastKind \in {"round", "poll"} /\ lastLv = Floor
 FloorCap == IF fellBack THEN FB ELSE FMax
 FsNext   == Min(floorSilent + 1, FsCap)
 Continue(clean) ==
@@ -379,7 +395,9 @@ MStep(clean) ==
     \/ /\ Deaf /\ mDone /\ mGot < mSent
        /\ Poll(clean)
     \/ /\ ~Deaf /\ mDone /\ mSent < N /\ lastKind # "poll"
-       /\ CtlPoll(clean)
+       /\ CtlPoll(clean, FALSE)
+    \/ /\ SData /\ ~Deaf /\ ~mDone /\ ~mHeard /\ lastKind = "round"
+       /\ CtlPoll(clean, PollWatch = "data")
     \/ /\ ~mDone /\ mHeard
        /\ \E kd \in Kinds(mTx) : Round(mSent, mTx, fellBack, kd, floorSilent, mCtlFloor, clean)
     \/ /\ ~mDone /\ ~mHeard
@@ -413,6 +431,7 @@ WastedFB == wfb <= B
 WastedAck == wa <= A
 \* M asks rather than fall back blind to the floor after S's ack from the
 \* floor named a rung: at most the one floor round S's CAR_T_W cannot save
-\* (the ack lost, M's round again on the floor, S still on the rung).
+\* (the ack lost, M's round again on the floor, S still on the rung), until
+\* S decides anew (its next answer, heard by M or not).
 WastedFloorAck == wk <= 1
 =============================================================================

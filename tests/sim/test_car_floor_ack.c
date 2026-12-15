@@ -19,8 +19,10 @@
 static car_t car;
 static int named;                   /* the rung the last ack named */
 
+static size_t pending;              /* my application's bytes waiting */
+
 static void io_keydown(void *ctx, const car_frame_t *frames, int n) { (void)ctx; (void)frames; (void)n; }
-static size_t io_tx_pending(void *ctx) { (void)ctx; return 0; }
+static size_t io_tx_pending(void *ctx) { (void)ctx; return pending; }
 static size_t io_tx_read(void *ctx, uint8_t *buf, size_t max) { (void)ctx; (void)buf; (void)max; return 0; }
 static void io_bind_rx(void *ctx, int mode) { (void)ctx; (void)mode; }
 static void io_pattern(void *ctx, int kind) { (void)ctx; (void)kind; }
@@ -32,7 +34,9 @@ void setUp(void)
     io.keydown = io_keydown;
     io.bind_rx = io_bind_rx;
     io.pattern = io_pattern;
-    (void)io_tx_pending; (void)io_tx_read;
+    io.tx_pending = io_tx_pending;
+    pending = 0;
+    (void)io_tx_read;
     car_init(&car, &io, 1, 1);
     car.peer_short = true;
     car.peer_last_msg = 30;
@@ -169,6 +173,37 @@ void test_sender_takes_a_rung_named_above_the_floor_as_its_fallback(void)
     TEST_ASSERT_EQUAL_INT(1, car.ok_lv);
 }
 
+/* The watch fires after an ack: M may have had nothing to send, so the rung
+ * named is not scored as a lost probe -- one silence there would hold it at
+ * half its rate for the rest of the session. */
+void test_the_watch_after_an_ack_scores_no_probe(void)
+{
+    car.s_prev_lv = 0; bind_rx(&car, 0);
+    ack_for(0);
+    car.heard_ms = 900;
+    car.deadline[CAR_T_W] = 1000;
+    car_on_time(&car, 1000);
+    TEST_ASSERT_EQUAL_INT(0, car.rx_level);
+    TEST_ASSERT_EQUAL_UINT64(0, car.rung[named].probe_at);
+    TEST_ASSERT_EQUAL_INT(0, car.rung[named].rounds);
+}
+
+/* With data of my own I answer M's floor round both ways (s_answer_both):
+ * an ack there that names a rung is from the floor too. */
+void test_an_ack_answering_both_ways_is_from_the_floor(void)
+{
+    car.master = false;
+    car.snr_valid = true; car.snr_ema = car.snr_last = 12.0f; car.snr_ms = 1;
+    car.s_prev_lv = 1; bind_rx(&car, 0);
+    car.round_lv = 0; car.round_frames = 0;
+    car.status_seen = true;                  /* all of M's delivered: the answer is an ack */
+    pending = 100;
+    s_answer_both(&car, 1000);
+    TEST_ASSERT_TRUE(car.rx_level > 0);
+    TEST_ASSERT_EQUAL_INT(0, car.s_prev_lv);
+    TEST_ASSERT_TRUE(car.s_asked_new);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -181,5 +216,7 @@ int main(void)
     RUN_TEST(test_an_ack_above_the_floor_moves_the_fallback);
     RUN_TEST(test_sender_takes_a_floor_named_rung_without_a_fallback);
     RUN_TEST(test_sender_takes_a_rung_named_above_the_floor_as_its_fallback);
+    RUN_TEST(test_the_watch_after_an_ack_scores_no_probe);
+    RUN_TEST(test_an_ack_answering_both_ways_is_from_the_floor);
     return UNITY_END();
 }
