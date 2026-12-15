@@ -2520,15 +2520,15 @@ static bool tx_on_pattern(car_t *c, int kind)
     car_trace(c, "tx pattern %s on lv=%d", kind == CAR_PATTERN_BREAK ? "BREAK" : "ACK", c->tx_level);
     if (c->pat_waiting) {
         /* Above the floor an ACK says the round came whole: what I sent of
-         * each block is in.  A BREAK, that it lost no more than the
-         * receiver's last poll said: what I sent less that loss.  The blocks
-         * stay open until a poll retires them -- a wrong guess costs pieces,
-         * never data. */
+         * each block is in.  A BREAK, that it lost some, not what: I go on as
+         * after an ACK, and the next poll names the pieces still missing.
+         * Taking the polled loss off instead repeats pieces that are in (sim:
+         * 2 % slower).  The blocks stay open until a poll retires them -- a
+         * wrong guess costs pieces, never data. */
         c->pat_waiting = false;
         for (int b = 0; b < c->nsb; b++) {
             car_sblock_t *sb = &c->sb[b];
-            int got = kind == CAR_PATTERN_ACK ? sb->round_sent : (int)floor(sb->round_sent * (1.0 - c->tx_loss));
-            sb->need = sb->need > got ? sb->need - got : 0;
+            sb->need = sb->need > sb->round_sent ? sb->need - sb->round_sent : 0;
             sb->round_sent = 0;
         }
         return true;
@@ -2611,9 +2611,12 @@ static int m_round_fit(const car_t *c, int lv, uint64_t now)
     return (int)((now - TAIL_MS - lo + gap + per / 2) / per);
 }
 
-/* A round's size is what its frames say -- but only its last frame says it
- * all: with the tail lost, seen + left counted the lost frames as never sent,
- * and a NVIS round of 7 that brought 3 read as "3 of 3, whole" (sim, nvis
+/* A round's size is what its frames say, and what its time says: no frame
+ * tells of one lost before the first heard (nothing numbers them from the
+ * round's start), so with its last frame heard a round of 5 that brought only
+ * that one read as "1 of 1, whole" (on air, 10 Dec 2026, 80 m; a quarter of
+ * such rounds in the sim).  With the tail lost,
+ * seen + left counted the lost frames as never sent, and a NVIS round of 7 that brought 3 read as "3 of 3, whole" (sim, nvis
  * seed 3: a "same again" pattern, and the loss unscored).  Without the tail,
  * the round is taken to be what I asked for -- if I asked for frames: after
  * a "done" poll, poll_n is negative (asked_n) -- and no more than fits in
@@ -2638,26 +2641,9 @@ static int round_fit(const car_t *c, uint64_t now)
 static int rx_round_size(const car_t *c, uint64_t now)
 {
     int frames = c->round_frames > 0 ? c->round_frames : 1;
-    if (rx_round_declared(c)) return frames;
-    if (c->rx_tail) return c->round_seen;     /* the ones lost before it: rx_round_sent */
-    if (c->poll_n <= frames) return frames;
+    if (c->poll_n <= frames || rx_round_declared(c)) return frames;
     int fit = round_fit(c, now);
-    if (!fit || fit >= c->poll_n) return c->poll_n;
-    return fit > frames ? fit : frames;
-}
-
-/* The frames the round held, those lost before its last one counted: what the
- * frames heard counted, or what fits in the round's time, no more than I
- * asked for.  Only for the rung of the next round (rx_next).  rx_round_size,
- * which scores the rung, still takes a round whose last frame came as the
- * frames heard: the ladder is tuned to that, and scoring it by this size
- * alone cost 1-4 % (sim). */
-static int rx_round_sent(const car_t *c, uint64_t now)
-{
-    int frames = rx_round_size(c, now);
-    if (c->round_frames > frames) frames = c->round_frames;
-    if (!c->rx_tail || rx_round_declared(c) || c->poll_n <= frames) return frames;
-    int fit = round_fit(c, now);
+    if (!fit) return c->rx_tail ? frames : c->poll_n;
     if (fit > c->poll_n) fit = c->poll_n;
     return fit > frames ? fit : frames;
 }
@@ -2822,7 +2808,7 @@ static int rx_next(car_t *c, uint64_t now, int *plv, int *pn)
      * not yet measured has earned: on air (PU2UIT-7 <- PU2UIT-4, 6985 kHz,
      * 15 Dec 2026) every drop (DATAC3 -> PSK3, PSK3 -> MFSK2K) asked for one
      * frame, and in three of four the next poll went straight back up. */
-    int sent = rx_round_sent(c, now), drop_lv = -1;
+    int sent = rx_round_size(c, now), drop_lv = -1;
     if (lv > 1 && lv == (c->master ? c->poll_level : c->round_lv) && !c->status_seen &&
         c->round_seen > 0 && sent >= 3 && 2 * c->round_seen < sent) {
         car_trace(c, "rx: %d of %d frames lost on lv=%d -- a rung lower", sent - c->round_seen, sent, lv);
@@ -2855,9 +2841,8 @@ static int rx_next(car_t *c, uint64_t now, int *plv, int *pn)
      * by a pattern: 0.64 s that reach the sender ~10 dB below a poll, where
      * a lost poll costs a REQ and another poll (NVIS: one poll in four, ~11 s
      * each).  An ACK says the round came whole; a BREAK (above the floor)
-     * that it lost no more than my last poll told the sender, which credits
-     * the round with that loss -- so a worse round is polled.  Not to a
-     * sender whose window is full (only a poll retires its blocks). */
+     * that it lost some, no more than my last poll told the sender -- a worse
+     * round is polled.  Not to a sender whose window is full (only a poll retires its blocks). */
     int frames = rx_round_size(c, now);
     double loss = 1.0 - (double)c->round_seen / frames;
     /* ...a round that came on the rung I asked for: a sender that missed my
@@ -2868,7 +2853,7 @@ static int rx_next(car_t *c, uint64_t now, int *plv, int *pn)
         n == asked_n(c) && !c->status_seen &&
         c->round_seen > 0 && loss <= c->polled_loss + 0.05 &&
         c->floor_patterns < FLOOR_POLL_EVERY && !window_full) {
-        bool whole = c->rx_tail;
+        bool whole = c->round_seen >= frames;
         car_trace(c, "rx -> pattern %s (lv=%d n=%d)", whole ? "ACK" : "BREAK", lv, n);
         c->floor_patterns++;
         return whole ? KD_PATTERN_ACK : KD_PATTERN_BREAK;
