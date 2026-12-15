@@ -280,3 +280,130 @@ func TestStationIdBeforeTheCallAndAfterTheSession(t *testing.T) {
 	t.Logf("redial: CONNECTED %.1f s after the DISCONNECT:\n%s",
 		seen[len(seen)-1].at.Sub(seen[redial].at).Seconds(), show())
 }
+
+// CWID ON is the control client's that sent it (#754 review).  A client that
+// leaves takes it with it: the next client gets CWID OFF until it asks, so
+// its CONNECT is not held for an ID and it hears no IDSENT or IDHEARD it
+// never asked for.  CWID ON as a new client's first line holds.  And
+// [arq] station_id = always_on is the station's, not a client's: every
+// client gets the ID with it.
+func TestStationIdCwidIsTheClients(t *testing.T) {
+	repoRoot := mustRepoRoot(t)
+	bin := locateOrBuildMercury(t, repoRoot)
+
+	run := func(t *testing.T, ini string, steps func(client func() (net.Conn, *bufio.ReadWriter), leave func(net.Conn), fail func(string, ...any))) {
+		basePort := freePortPair(t)
+		broadcastPort := freePort(t)
+		for broadcastPort == basePort || broadcastPort == basePort+1 {
+			broadcastPort = freePort(t)
+		}
+		iniPath := filepath.Join(t.TempDir(), "mercury.ini")
+		if ini != "" {
+			if err := os.WriteFile(iniPath, []byte(ini), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		stdout, stderr := tempLogFiles(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		cmd := exec.CommandContext(ctx, bin, "-x", "null",
+			"-p", fmt.Sprint(basePort), "-b", fmt.Sprint(broadcastPort), "-C", iniPath)
+		cmd.Dir = repoRoot
+		cmd.Stdout = stdout
+		cmd.Stderr = stderr
+		if err := startChild(cmd); err != nil {
+			t.Fatalf("start mercury: %v", err)
+		}
+		proc := waitForProcess(cmd)
+		defer func() {
+			if err := stopProcess(t, cmd, proc, stdout.Name(), stderr.Name()); err != nil && !t.Failed() {
+				t.Log(err)
+			}
+		}()
+		fail := func(format string, args ...any) {
+			t.Helper()
+			printLogs(t, stdout.Name(), stderr.Name())
+			t.Fatalf(format, args...)
+		}
+		first := true
+		client := func() (net.Conn, *bufio.ReadWriter) {
+			if first {
+				first = false
+				c, err := waitForTCP(ctx, "127.0.0.1", basePort, controlPortTimeout, proc)
+				if err != nil {
+					fail("control port: %v", err)
+				}
+				return c, bufio.NewReadWriter(bufio.NewReader(c), bufio.NewWriter(c))
+			}
+			for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
+				if c, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", basePort), time.Second); err == nil {
+					return c, bufio.NewReadWriter(bufio.NewReader(c), bufio.NewWriter(c))
+				}
+			}
+			fail("control port again")
+			return nil, nil
+		}
+		// Mercury takes one host at a time: wait until it has seen this one go,
+		// or the next is refused as a second host.
+		leave := func(c net.Conn) {
+			gone := func() int {
+				return strings.Count(readLog(t, stdout.Name(), stderr.Name()), "Control client disconnected")
+			}
+			before := gone()
+			c.Close()
+			for end := time.Now().Add(10 * time.Second); gone() <= before; time.Sleep(100 * time.Millisecond) {
+				if time.Now().After(end) {
+					fail("Mercury never saw its control client leave")
+				}
+			}
+		}
+		steps(client, leave, fail)
+	}
+	expect := func(fail func(string, ...any), conn net.Conn, rw *bufio.ReadWriter, cmd, want string) {
+		if got := sendControlCommand(t, conn, rw, cmd); got != want {
+			fail("%q: got %q, want %q", cmd, got, want)
+		}
+	}
+
+	t.Run("allow", func(t *testing.T) {
+		run(t, "", func(client func() (net.Conn, *bufio.ReadWriter), leave func(net.Conn), fail func(string, ...any)) {
+			// Client A opts in and leaves.
+			a, rwA := client()
+			expect(fail, a, rwA, "MYCALL TESTA", "OK")
+			if line, err := rwA.ReadString('\r'); err != nil || !strings.HasPrefix(line, "REGISTERED") {
+				fail("after MYCALL: %q, %v", line, err)
+			}
+			expect(fail, a, rwA, "CWID ON", "OK")
+			expect(fail, a, rwA, "CWID", "CWID ON")
+			leave(a)
+
+			// Client B never asked: the ID is off for it.
+			b, rwB := client()
+			expect(fail, b, rwB, "CWID", "CWID OFF")
+			leave(b)
+
+			// Client C's first line is CWID ON: it holds.
+			c, rwC := client()
+			defer c.Close()
+			expect(fail, c, rwC, "CWID ON", "OK")
+			expect(fail, c, rwC, "CWID", "CWID ON")
+		})
+	})
+
+	t.Run("always_on", func(t *testing.T) {
+		run(t, "[arq]\nstation_id = always_on\n", func(client func() (net.Conn, *bufio.ReadWriter), leave func(net.Conn), fail func(string, ...any)) {
+			a, rwA := client()
+			expect(fail, a, rwA, "MYCALL TESTA", "OK")
+			if line, err := rwA.ReadString('\r'); err != nil || !strings.HasPrefix(line, "REGISTERED") {
+				fail("after MYCALL: %q, %v", line, err)
+			}
+			expect(fail, a, rwA, "CWID", "CWID ON")
+			expect(fail, a, rwA, "CWID OFF", "OK")
+			expect(fail, a, rwA, "CWID", "CWID ON")
+			leave(a)
+			b, rwB := client()
+			defer b.Close()
+			expect(fail, b, rwB, "CWID", "CWID ON")
+		})
+	})
+}

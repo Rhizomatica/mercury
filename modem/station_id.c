@@ -148,6 +148,12 @@ void station_id_aired(station_id_sched_t *s)
 
 static uint64_t later(uint64_t a, uint64_t b) { return a > b ? a : b; }
 
+/* The time from `from` to `now`, none if `from` is later.  The ARQ's loop
+ * takes `now` before it dispatches, and the ID can be owed in that dispatch
+ * with a newer clock: a plain now - from would wrap there and drop the ID
+ * at once (#754 review). */
+static uint64_t since(uint64_t now, uint64_t from) { return now > from ? now - from : 0; }
+
 station_id_step_t station_id_step(station_id_sched_t *s, uint64_t now_ms,
                                   bool idle, bool sensed)
 {
@@ -165,8 +171,8 @@ station_id_step_t station_id_step(station_id_sched_t *s, uint64_t now_ms,
     uint64_t wait_ms = s->owed == STATION_ID_OWED_END
                      ? (s->callee ? STATION_ID_CALLEE_WAIT_MS : STATION_ID_CALLER_WAIT_MS)
                      : 0;
-    if (!sensed && now_ms - quiet_from >= STATION_ID_QUIET_MS &&
-        now_ms - s->idle_since_ms >= wait_ms)
+    if (!sensed && since(now_ms, quiet_from) >= STATION_ID_QUIET_MS &&
+        since(now_ms, s->idle_since_ms) >= wait_ms)
     {
         s->owed = STATION_ID_OWED_NONE;
         s->on_air = true;
@@ -175,7 +181,7 @@ station_id_step_t station_id_step(station_id_sched_t *s, uint64_t now_ms,
     /* The drop time runs while the station is idle with the ID owed. */
     uint64_t drop_ms = s->owed == STATION_ID_OWED_END ? STATION_ID_END_DROP_MS
                                                       : STATION_ID_CALL_DROP_MS;
-    if (now_ms - later(s->idle_since_ms, s->owed_since_ms) >= drop_ms)
+    if (since(now_ms, later(s->idle_since_ms, s->owed_since_ms)) >= drop_ms)
     {
         s->owed = STATION_ID_OWED_NONE;
         return STATION_ID_DROP;

@@ -64,7 +64,8 @@ station_id = allow
 
 - `disabled`: never; a host's `CWID ON` changes nothing.
 - `allow` (default): the host decides.  On after `CWID ON`, off after `CWID
-  OFF`, off until it says.  **Pat sends `CWID ON` at every start**, so every
+  OFF`, off until it says.  It is the client's that said it: a client that
+  connects next, or the program's own host, starts with it off.  **Pat sends `CWID ON` at every start**, so every
   Pat user sends the ID unless they set `disabled`.
 - `always_on`: always, whatever the host says.
 

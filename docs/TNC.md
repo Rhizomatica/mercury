@@ -329,7 +329,10 @@ a short frame with the callsign in plain ASCII, sent alone and only when the
 station has no session, once before each call it places and once after each
 session.  `CWID ON` and `CWID OFF` act only with `[arq] station_id = allow`,
 the default; with `disabled` no ID is ever sent, with `always_on` it always is.
-Pat sends `CWID ON` at every start.
+`CWID ON` is the client's that sent it: when that client leaves, or another
+client or the program's own host takes the TNC, the ID is off again until
+the new one sends `CWID ON`, as `ENCRYPT OFF` is.  Pat sends `CWID ON` at
+every start.
 
 ```
 CWID ON\r

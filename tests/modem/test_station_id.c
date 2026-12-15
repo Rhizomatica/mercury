@@ -356,6 +356,34 @@ void test_call_drop_counts_from_the_connect(void)
     TEST_ASSERT_EQUAL_UINT64(T0 + 600000 + STATION_ID_CALL_DROP_MS, at);
 }
 
+/* The ARQ's loop takes its time before it dispatches, and the session's end
+ * can owe the ID in that dispatch with a newer clock: a step at a time
+ * earlier than owed_since must wait, not wrap and drop (#754 review, the
+ * case Rafael ran). */
+void test_owed_later_than_the_step(void)
+{
+    station_id_sched_t s;
+    station_id_sched_init(&s);
+    TEST_ASSERT_EQUAL_INT(STATION_ID_WAIT, station_id_step(&s, 900, false, false));
+    station_id_owe_end(&s, false, 1001);
+    TEST_ASSERT_EQUAL_INT(STATION_ID_WAIT, station_id_step(&s, 1000, true, false));
+    TEST_ASSERT_EQUAL_INT(STATION_ID_OWED_END, s.owed);
+    /* And it still goes when its time comes: 5 s from the idle. */
+    TEST_ASSERT_EQUAL_INT(STATION_ID_WAIT, station_id_step(&s, 5999, true, false));
+    TEST_ASSERT_EQUAL_INT(STATION_ID_KEY, station_id_step(&s, 6000, true, false));
+}
+
+/* The same for an ID owed before a call. */
+void test_call_owed_later_than_the_step(void)
+{
+    station_id_sched_t s;
+    station_id_sched_init(&s);
+    TEST_ASSERT_EQUAL_INT(STATION_ID_WAIT, station_id_step(&s, 900, true, true));
+    TEST_ASSERT_TRUE(station_id_owe_call(&s, 1001));
+    TEST_ASSERT_EQUAL_INT(STATION_ID_WAIT, station_id_step(&s, 1000, true, false));
+    TEST_ASSERT_EQUAL_INT(STATION_ID_OWED_CALL, s.owed);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -381,5 +409,7 @@ int main(void)
     RUN_TEST(test_one_id_for_end_and_call);
     RUN_TEST(test_unowe);
     RUN_TEST(test_call_drop_counts_from_the_connect);
+    RUN_TEST(test_owed_later_than_the_step);
+    RUN_TEST(test_call_owed_later_than_the_step);
     return UNITY_END();
 }

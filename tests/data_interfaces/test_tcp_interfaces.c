@@ -3239,6 +3239,23 @@ void test_host_tnc_release_is_a_client_leaving_once(void)
     TEST_ASSERT_EQUAL_INT(2, captured_cmd_count);
 }
 
+/* CWID ON is the holder's: the host taking the slot starts with it off, and
+ * leaving it takes it away, as a TCP client's arriving and leaving do
+ * (#754 review). */
+void test_host_tnc_cwid_on_is_the_holders(void)
+{
+    mock_net_status[CTL_TCP_PORT] = NET_LISTENING;
+    mock_cwid_host = 1;                      /* left on by the last holder */
+    TEST_ASSERT_EQUAL_INT(0, tnc_host_command("LISTEN ON"));
+    TEST_ASSERT_EQUAL_INT(0, mock_cwid_host);
+    TEST_ASSERT_EQUAL_INT(0, tnc_host_command("CWID ON"));
+    TEST_ASSERT_EQUAL_INT(1, mock_cwid_host);
+    TEST_ASSERT_EQUAL_INT(0, tnc_host_command("LISTEN ON")); /* still holding: kept */
+    TEST_ASSERT_EQUAL_INT(1, mock_cwid_host);
+    tnc_host_release();
+    TEST_ASSERT_EQUAL_INT(0, mock_cwid_host);
+}
+
 /* ---- CRYPTO: keys from the host program (#732) ---- */
 
 static uint8_t crypto_station_pub[32];
@@ -3609,6 +3626,7 @@ int main(void)
     RUN_TEST(test_host_tnc_command_busy_while_a_tcp_client_is_attached);
     RUN_TEST(test_host_tnc_command_runs_a_control_line);
     RUN_TEST(test_host_tnc_release_is_a_client_leaving_once);
+    RUN_TEST(test_host_tnc_cwid_on_is_the_holders);
     RUN_TEST(test_tnc_absorb_disconnect_due);
     RUN_TEST(test_cmd_disconnect_not_absorbed_right_after_connected);
     RUN_TEST(test_cmd_disconnect_not_absorbed_without_session);

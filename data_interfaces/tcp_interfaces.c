@@ -1917,6 +1917,10 @@ static void close_ctl_client(int *ctl_client_fd, int *data_client_fd, bool notif
     /* ENCRYPT OFF is the leaving client's: the next one, or the host program,
      * starts with encryption as the station's [crypto] says (#410 review). */
     (void)arq_crypto_set_client_off(false);
+    /* CWID ON is the leaving client's too: the next one gets no ID, and no
+     * IDSENT or IDHEARD, until it asks ([arq] station_id = always_on is
+     * the station's, kept apart in the ARQ, #754 review). */
+    arq_station_id_host(false);
     atomic_store(&ctl_client_local, false);
     /* The monitor runs nine extra decoders; a host that crashed or exited
      * must not leave them spinning until the modem restarts.  Clear it on the
@@ -1953,6 +1957,7 @@ static bool host_release_tnc(void)
     if (!atomic_exchange(&host_holds_tnc, false))
         return false;
     (void)arq_crypto_set_client_off(false);   /* as close_ctl_client */
+    arq_station_id_host(false);
     modem_set_monitor_enabled(false);
     arq_cmd_msg_t cmd;
     memset(&cmd, 0, sizeof(cmd));
@@ -1978,7 +1983,10 @@ int tnc_host_command(const char *line)
         pthread_mutex_unlock(&host_tnc_lock);
         return -2;
     }
-    atomic_store(&host_holds_tnc, true);
+    /* The host taking a free slot starts without CWID ON, as a TCP client
+     * does: whoever held it last may have left it on. */
+    if (!atomic_exchange(&host_holds_tnc, true))
+        arq_station_id_host(false);
     unsigned wrong = atomic_load(&wrong_replies);
     execute_control_command(buf);
     bool refused = atomic_load(&wrong_replies) != wrong;
@@ -2193,6 +2201,7 @@ void *arq_reactor_thread(void *port)
                      * queued to the command thread could run after its
                      * ENCRYPT OFF, and undo it (#410 review). */
                     (void)arq_crypto_set_client_off(false);
+                    arq_station_id_host(false);
                     atomic_store(&ctl_client_local, fd_is_loopback(fd));
                     ctl_client = fd;
                     cli_ctl_sockfd = fd;
