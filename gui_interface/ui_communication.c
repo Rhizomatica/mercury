@@ -165,13 +165,10 @@ static ui_ctx_t       *g_ui_ctx = NULL;
 static int ui_apply_ptt_config(ui_ctx_t *ctx, const ptt_config_t *config)
 {
     int rc = radio_io_restart(config);
-    if (rc != 0)
-    {
-        HLOGE(UI_LOG_TAG, "PTT restart failed (method=%s device=%s rc=%d)",
-              cfg_ptt_method_name(config->method), config->device, rc);
-        return rc;
-    }
 
+    /* Persist valid settings even if the radio is currently off or unplugged so
+     * the operator does not lose their radio model / port selection on restart.
+     * Invalid inputs were already rejected before calling this helper. */
     pthread_mutex_lock(&ctx->cfg_mutex);
     ctx->cfg.ptt = *config;
     if (ctx->cfg_path[0] && cfg_write(&ctx->cfg, ctx->cfg_path))
@@ -179,6 +176,13 @@ static int ui_apply_ptt_config(ui_ctx_t *ctx, const ptt_config_t *config)
     pthread_mutex_unlock(&ctx->cfg_mutex);
 
     ctx->radio_list_pending = 1;
+    if (rc != 0)
+    {
+        HLOGE(UI_LOG_TAG, "PTT restart failed (method=%s device=%s rc=%d); settings saved for next start",
+              cfg_ptt_method_name(config->method), config->device, rc);
+        return rc;
+    }
+
     HLOGI(UI_LOG_TAG, "PTT restarted (method=%s device=%s)",
           cfg_ptt_method_name(config->method),
           config->device[0] ? config->device : "none");
@@ -655,10 +659,48 @@ int ui_comm_get_audio_devices(ui_device_kind_t kind, ui_device_t *out, int max,
 
     ui_devices_disambiguate(out, count);
 
+    const char *sel = (kind == UI_DEV_CAPTURE) ? ctx->selected_capture_dev
+                                               : ctx->selected_playback_dev;
     if (selected && sel_len)
-        snprintf(selected, sel_len, "%s",
-                 (kind == UI_DEV_CAPTURE) ? ctx->selected_capture_dev
-                                          : ctx->selected_playback_dev);
+        snprintf(selected, sel_len, "%s", sel);
+
+    /* Keep a saved device visible when it is absent from enumeration (e.g.
+     * radio powered off or USB codec unplugged) so the UI does not fall back
+     * to "default".  Prefer the saved friendly name over raw IDs/GUIDs. */
+    if (sel[0] != '\0' && strcmp(sel, "default") != 0 && count < max)
+    {
+        bool found = false;
+        for (int i = 0; i < count; i++)
+        {
+            if (strcmp(out[i].id, sel) == 0)
+            {
+                found = true;
+                break;
+            }
+        }
+        if (!found)
+        {
+            char label[sizeof(out[0].name)] = "";
+            pthread_mutex_lock(&ctx->cfg_mutex);
+            const char *cfg_id = (kind == UI_DEV_CAPTURE) ? ctx->cfg.input_device
+                                                          : ctx->cfg.output_device;
+            const char *cfg_name = (kind == UI_DEV_CAPTURE) ? ctx->cfg.input_device_name
+                                                            : ctx->cfg.output_device_name;
+            if (cfg_name[0] && strcmp(cfg_id, sel) == 0)
+                snprintf(label, sizeof(label), "%.*s", (int)sizeof(label) - 1, cfg_name);
+            pthread_mutex_unlock(&ctx->cfg_mutex);
+
+            if (!label[0])
+                snprintf(label, sizeof(label), "%.*s", (int)sizeof(label) - 1, sel);
+
+            snprintf(out[count].id, sizeof(out[count].id), "%.*s",
+                     (int)sizeof(out[count].id) - 1, sel);
+            /* Leave room for " (not connected)" (16 chars + NUL). */
+            snprintf(out[count].name, sizeof(out[count].name), "%.*s (not connected)",
+                     (int)sizeof(out[count].name) - 17, label);
+            count++;
+        }
+    }
 
     free(ids);
     free(names);

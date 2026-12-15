@@ -44,13 +44,14 @@
 
 static ptt_config_t g_radio;
 static int          g_radio_restarts;
+static int          g_radio_restart_rc;
 
 void radio_io_get_config(ptt_config_t *config) { *config = g_radio; }
 int  radio_io_restart(const ptt_config_t *config)
 {
     g_radio = *config;
     g_radio_restarts++;
-    return 0;
+    return g_radio_restart_rc;
 }
 bool radio_io_get_frequency(bool allow_poll, uint64_t *frequency_hz, uint64_t *age_ms)
 { (void)allow_poll; (void)frequency_hz; (void)age_ms; return false; }
@@ -157,6 +158,7 @@ void setUp(void)
     snprintf(g_ctx.cfg.ptt.device, sizeof(g_ctx.cfg.ptt.device), "/dev/ttyUSB1");
     snprintf(g_ctx.cfg_path, sizeof(g_ctx.cfg_path), "%s", g_ini);
     TEST_ASSERT_TRUE(cfg_write(&g_ctx.cfg, g_ini));
+    g_radio_restart_rc = 0;
 
     g_radio          = g_ctx.cfg.ptt;
     g_radio_restarts = 0;
@@ -534,6 +536,54 @@ void test_set_tcp_ports_keeps_reporting_the_live_ports(void)
     ui_comm_shutdown(&live);
 }
 
+static void test_set_ptt_config_hamlib_saved_even_when_radio_off(void)
+{
+    g_radio_restart_rc = -1;
+    TEST_ASSERT_NOT_EQUAL(0, send_cmd("set_ptt_config", "hamlib", "/dev/ttyUSB0",
+                                      "3073", "115200", "", "", ""));
+
+    mercury_config r = reload();
+    TEST_ASSERT_EQUAL_INT(PTT_METHOD_HAMLIB, r.ptt.method);
+    TEST_ASSERT_EQUAL_INT(3073, r.ptt.hamlib_model);
+    TEST_ASSERT_EQUAL_STRING("/dev/ttyUSB0", r.ptt.device);
+    TEST_ASSERT_EQUAL_INT(115200, r.ptt.hamlib_serial_speed);
+}
+
+static void test_get_audio_devices_keeps_disconnected_with_saved_name(void)
+{
+    /* Simulate a saved Windows WASAPI GUID whose USB codec is currently off
+     * (get_soundcard_list stub returns 0 live devices). */
+    ui_ctx_t live;
+    mercury_config cfg = g_ctx.cfg;
+    snprintf(cfg.input_device, sizeof(cfg.input_device), "{0.0.1.00000000}.{cap-1}");
+    snprintf(cfg.input_device_name, sizeof(cfg.input_device_name),
+             "Microphone (3- USB Audio CODEC )");
+    snprintf(cfg.output_device, sizeof(cfg.output_device), "{0.0.0.00000000}.{play-no-name}");
+    cfg.output_device_name[0] = '\0';
+
+    mercury_stop = false;
+    TEST_ASSERT_EQUAL_INT(0, ui_comm_init(&live, 10000, false,
+                                          1, 0, cfg.input_device, cfg.output_device,
+                                          0, &cfg, g_ini));
+
+    ui_device_t devs[8];
+    char selected[256] = "";
+    int n = ui_comm_get_audio_devices(UI_DEV_CAPTURE, devs, 8, selected, sizeof(selected));
+    TEST_ASSERT_EQUAL_INT(1, n);
+    TEST_ASSERT_EQUAL_STRING("{0.0.1.00000000}.{cap-1}", selected);
+    TEST_ASSERT_EQUAL_STRING("{0.0.1.00000000}.{cap-1}", devs[0].id);
+    TEST_ASSERT_EQUAL_STRING("Microphone (3- USB Audio CODEC ) (not connected)", devs[0].name);
+
+    /* Without a saved friendly name, fall back to the raw device id. */
+    n = ui_comm_get_audio_devices(UI_DEV_PLAYBACK, devs, 8, selected, sizeof(selected));
+    TEST_ASSERT_EQUAL_INT(1, n);
+    TEST_ASSERT_EQUAL_STRING("{0.0.0.00000000}.{play-no-name}", devs[0].id);
+    TEST_ASSERT_EQUAL_STRING("{0.0.0.00000000}.{play-no-name} (not connected)", devs[0].name);
+
+    mercury_stop = true;
+    ui_comm_shutdown(&live);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -543,6 +593,7 @@ int main(void)
     RUN_TEST(test_set_ptt_config_gpio_is_saved_and_keeps_the_device);
     RUN_TEST(test_set_ptt_config_gpio_bad_line_is_refused);
     RUN_TEST(test_rejected_set_ptt_config_does_not_touch_the_ini);
+    RUN_TEST(test_set_ptt_config_hamlib_saved_even_when_radio_off);
     RUN_TEST(test_legacy_set_radio_config_is_refused);
     RUN_TEST(test_set_callsign_is_saved);
     RUN_TEST(test_set_callsign_clear_is_saved);
@@ -557,7 +608,8 @@ int main(void)
     RUN_TEST(test_set_tcp_ports_full_disk_is_an_error);
     RUN_TEST(test_set_tcp_ports_without_ini_path_is_an_error);
     RUN_TEST(test_tcp_port_getters_without_ui_give_the_defaults);
-    /* Last: it starts the UI's publisher thread. */
+    /* Last: these start the UI's publisher thread. */
     RUN_TEST(test_set_tcp_ports_keeps_reporting_the_live_ports);
+    RUN_TEST(test_get_audio_devices_keeps_disconnected_with_saved_name);
     return UNITY_END();
 }

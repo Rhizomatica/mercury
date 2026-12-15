@@ -2965,16 +2965,20 @@ static void resolve_device_string(int audio_subsys, int mode, char *buf, size_t 
     } else if (matches > 1) {
         HLOGW(log_tag, "device name '%s' is ambiguous (%d matches) -- use an exact id from -z instead", buf, matches);
     } else if (saved_name && saved_name[0] &&
-               (audio_subsys == AUDIO_SUBSYSTEM_WASAPI || audio_subsys == AUDIO_SUBSYSTEM_DSOUND)) {
+               (audio_subsys == AUDIO_SUBSYSTEM_WASAPI ||
+                audio_subsys == AUDIO_SUBSYSTEM_DSOUND ||
+                audio_subsys == AUDIO_SUBSYSTEM_PULSE ||
+                audio_subsys == AUDIO_SUBSYSTEM_ALSA ||
+                audio_subsys == AUDIO_SUBSYSTEM_COREAUDIO)) {
         /* The configured id is gone, but the device it named may not be:
-         * Windows gives a USB codec a new id, under the same name, when it
-         * is re-plugged or re-enumerated, and the engine then started deaf
-         * until the operator chose it again (N3JXB 2026-11-11, K7EK
-         * 2026-11-10).  The name saved with the id finds it -- one exact
-         * match only, so two identical codecs are never guessed between.
-         * Windows only: elsewhere a string absent from the list can be a
-         * valid device (ALSA's hw:/plughw:, OSS nodes), typed by hand, and
-         * a stale saved name must not override it. */
+         * Windows gives a USB codec a new id when re-plugged, and Linux
+         * (ALSA plughw:X,Y / PulseAudio) or macOS CoreAudio can also renumber
+         * or rename a USB codec across ports/boots.  A non-empty saved_name
+         * is only written when the id came from the enumerated list (not typed
+         * by hand), and one exact match is required so two identical codecs
+         * are never guessed between.  Note: like Windows, if the saved radio
+         * is off while another device with the exact same generic name (e.g.
+         * PCM2901 / USB Audio CODEC) is connected alone, this will bind to it. */
         int hit = -1, hits = 0;
         for (int i = 0; i < n; i++)
             if (ffsz_ieq(saved_name, names[i])) {
