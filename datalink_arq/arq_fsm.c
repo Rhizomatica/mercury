@@ -3065,9 +3065,12 @@ static bool fsm_connected_carousel(arq_session_t *sess, const arq_event_t *ev)
      * answered by a pattern.  Left to the callee, the DISCONNECT waited for a
      * poll to give it a slot, and one to acknowledge its last data: below the
      * inline poll, two keydowns more (sim, conn_bench cliff:-5, the callee
-     * hanging up: 16 s).  Not drained yet, the callee's own DISCONNECT ends
-     * it later, as before. */
-    else if (peer_end && car_drained(sess) && !sess->tx_active)
+     * hanging up: 16 s).  The M_END comes only with everything of the
+     * callee's here (peer_ended); what the caller still has for it, its
+     * application gone, is dropped.  Held for it, the session ran on to the
+     * drain budget with every byte unread (on air: 8, 10 and 11 Dec 2026,
+     * the callee's hang-up mid-transfer; peer_direction_unread). */
+    else if (peer_end && !sess->tx_active)
     {
         HLOGI(LOG_COMP, "The peer's application has hung up: ending the session");
         car_begin_disconnect(sess, now, false);

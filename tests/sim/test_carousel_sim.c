@@ -412,6 +412,101 @@ void test_car_caller_hangup_at_floor_survives_second_disconnect(void)
     }
 }
 
+/* An end whose application hangs up while the peer is still sending: the
+ * rest of the peer's data has no one to read it.  Until now that end's
+ * DISCONNECT waited for all of it (car_is_drained needed the peer's
+ * direction done), up to the 148 s drain budget at the floor, and the caller
+ * answered each round with a pattern, which cannot say it has hung up: the
+ * sender never knew (on air, VE4KLM -> K7EK, 13 Dec 2026 21:55Z: 149 s, 682
+ * bytes unread; the callee: 8, 10 and 11 Dec).  Now the session ends within
+ * an exchange or two of the hang-up.  Returns the time from the hang-up to
+ * both ends out of the session. */
+static uint64_t hangup_mid_stream(uint64_t seed, double snr_db, bool caller_hangs_up)
+{
+    sim_t *s = idle_session(seed, snr_db);
+    sim_set_per(s, (double)(seed - 1) * 0.05);       /* 0 to 15 % of frames lost */
+    sim_endpoint_t *tx = caller_hangs_up ? sim_b(s) : sim_a(s);
+    sim_endpoint_t *rxe = caller_hangs_up ? sim_a(s) : sim_b(s);
+    static uint8_t big[3000], rx[4096];
+    fill(big, sizeof(big), 13);
+    queue(s, tx, big, sizeof(big));
+    for (int i = 0; i < 12000 && sim_endpoint_delivered(rxe, rx, sizeof(rx)) == 0; i++)
+        sim_run_until_idle(s, 100);
+    size_t got = sim_endpoint_delivered(rxe, rx, sizeof(rx));
+    TEST_ASSERT_TRUE_MESSAGE(got > 0 && got < sizeof(big), "the hang-up does not come mid-stream");
+    arq_event_t disc = { .id = ARQ_EV_APP_DISCONNECT };
+    sim_inject(s, rxe, &disc);
+    uint64_t t0 = sim_clock_now();
+    while (sim_clock_now() - t0 < 400000 &&
+           (state(sim_a(s)) == ARQ_CONN_CONNECTED || state(sim_a(s)) == ARQ_CONN_DISCONNECTING ||
+            state(sim_b(s)) == ARQ_CONN_CONNECTED || state(sim_b(s)) == ARQ_CONN_DISCONNECTING))
+        sim_run_until_idle(s, 100);
+    uint64_t took = sim_clock_now() - t0;
+    TEST_ASSERT_NOT_EQUAL(ARQ_CONN_CONNECTED, state(sim_a(s)));
+    TEST_ASSERT_NOT_EQUAL(ARQ_CONN_CONNECTED, state(sim_b(s)));
+    TEST_ASSERT_TRUE_MESSAGE(intact_prefix(rxe, big, sizeof(big), NULL), "delivered data corrupt");
+    TEST_ASSERT_EQUAL_INT(0, sim_collisions(s));
+    sim_destroy(s);
+    return took;
+}
+
+/* Both ways in flight when the caller hangs up: its own data still goes,
+ * all of it, and the callee's stops. */
+void test_car_caller_hangup_both_ways_delivers_its_own(void)
+{
+    const double snr[] = { -10.0, -5.0, 10.0 };
+    for (int k = 0; k < 3; k++) {
+        sim_t *s = idle_session(1, snr[k]);
+        static uint8_t big[3000], mine[600], rx[4096];
+        fill(big, sizeof(big), 13); fill(mine, sizeof(mine), 5);
+        queue(s, sim_b(s), big, sizeof(big));
+        for (int i = 0; i < 12000 && sim_endpoint_delivered(sim_a(s), rx, sizeof(rx)) == 0; i++)
+            sim_run_until_idle(s, 100);
+        queue(s, sim_a(s), mine, sizeof(mine));
+        arq_event_t disc = { .id = ARQ_EV_APP_DISCONNECT };
+        sim_inject(s, sim_a(s), &disc);
+        uint64_t t0 = sim_clock_now();
+        while (sim_clock_now() - t0 < 400000 &&
+               (state(sim_a(s)) == ARQ_CONN_CONNECTED || state(sim_a(s)) == ARQ_CONN_DISCONNECTING ||
+                state(sim_b(s)) == ARQ_CONN_CONNECTED || state(sim_b(s)) == ARQ_CONN_DISCONNECTING))
+            sim_run_until_idle(s, 100);
+        size_t got = 0;
+        bool ok = intact_prefix(sim_b(s), mine, sizeof(mine), &got);
+        char msg[128];
+        snprintf(msg, sizeof(msg), "%.0f dB: %zu of %zu bytes of the caller's delivered, %llu ms",
+                 snr[k], got, sizeof(mine), (unsigned long long)(sim_clock_now() - t0));
+        TEST_ASSERT_TRUE_MESSAGE(ok && got == sizeof(mine), msg);
+        TEST_ASSERT_EQUAL_INT(0, sim_collisions(s));
+        sim_destroy(s);
+    }
+}
+
+void test_car_caller_hangup_mid_stream_ends_soon(void)
+{
+    const double snr[] = { -10.0, -5.0, 10.0 };
+    for (int k = 0; k < 3; k++)
+        for (uint64_t seed = 1; seed <= 4; seed++) {
+            uint64_t took = hangup_mid_stream(seed, snr[k], true);
+            char msg[96];
+            snprintf(msg, sizeof(msg), "%.0f dB seed %d: %llu ms from the caller's hang-up",
+                     snr[k], (int)seed, (unsigned long long)took);
+            TEST_ASSERT_TRUE_MESSAGE(took <= 45000, msg);
+        }
+}
+
+void test_car_callee_hangup_mid_stream_ends_soon(void)
+{
+    const double snr[] = { -10.0, -5.0, 10.0 };
+    for (int k = 0; k < 3; k++)
+        for (uint64_t seed = 1; seed <= 4; seed++) {
+            uint64_t took = hangup_mid_stream(seed, snr[k], false);
+            char msg[96];
+            snprintf(msg, sizeof(msg), "%.0f dB seed %d: %llu ms from the callee's hang-up",
+                     snr[k], (int)seed, (unsigned long long)took);
+            TEST_ASSERT_TRUE_MESSAGE(took <= 45000, msg);
+        }
+}
+
 /* The caller's ack says M_END and the path dies before its DISCONNECT: the
  * callee ends on the quiet caller at 120 s, not at the 240 s watchdog
  * (K7EK -> KG9NI, 7 Dec 2026 09:04Z). */
@@ -2120,6 +2215,9 @@ int main(void)
     RUN_TEST(test_car_callee_hangup_acks_last_bytes);
     RUN_TEST(test_car_caller_hangup_acks_last_bytes);
     RUN_TEST(test_car_caller_hangup_at_floor_survives_second_disconnect);
+    RUN_TEST(test_car_caller_hangup_mid_stream_ends_soon);
+    RUN_TEST(test_car_caller_hangup_both_ways_delivers_its_own);
+    RUN_TEST(test_car_callee_hangup_mid_stream_ends_soon);
     RUN_TEST(test_car_callee_ends_when_the_callers_disconnect_is_lost);
     RUN_TEST(test_car_deaf_ack_then_reply_at_the_floor);
     RUN_TEST(test_car_deaf_ack_then_next_message_at_the_floor);
