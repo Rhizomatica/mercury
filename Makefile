@@ -336,7 +336,7 @@ MERCURY_LINK_INPUTS = \
 	modem/mfsk/mfsk_ldpc.o modem/mfsk/mfsk_ldpc_1_16.o modem/mfsk/mfsk_ldpc_2_16.o modem/mfsk/mfsk_ldpc_3_16.o \
 	modem/mfsk/mfsk_ldpc_5_16.o modem/mfsk/mfsk_ldpc_8_16.o modem/modem_psk.o modem/modem_ctl.o modem/psk/mpsk.o modem/framer.o modem/channel_busy.o modem/monitor_frame.o modem/rx_notch.o modem/rx_blanker.o modem/rx_diversity.o modem/gw_beacon.o modem/station_id.o modem/freedv/libfreedvdata.a \
 	$(HOST_AUDIO_OBJS) common/os_interop.o $(HOST_SHM_OBJS) common/crc6.o common/hermes_log.o common/virtual_clock.o \
-	common/chan.o common/queue.o common/mercury_engine.o common/mercury_cli.o common/mercury_modes.o common/message_store.o data_interfaces/tcp_interfaces.o data_interfaces/net.o \
+	common/chan.o common/queue.o common/mercury_engine.o audioio/audio_fallback.o common/mercury_cli.o common/mercury_modes.o common/message_store.o data_interfaces/tcp_interfaces.o data_interfaces/net.o \
 	gui_interface/ui_communication.o gui_interface/ui_status.o gui_interface/ui_devices.o gui_interface/ui_history.o \
 	gui_interface/websocket/ws_json.o $(HOST_UI_OBJS) \
 	$(HOST_RADIO_OBJS)
@@ -409,6 +409,9 @@ $(HIDAPI_W64_DIR)/hid.o: $(HIDAPI_W64_DIR)/src/hid.c
 # macOS with only the Xcode command line tools still gets CM108 PTT.
 $(HIDAPI_MACOS_DIR)/hid.o: $(HIDAPI_MACOS_DIR)/src/hid.c
 	$(CC) -MMD -MP -O2 -I$(HIDAPI_MACOS_DIR)/include -c $< -o $@
+
+audioio/audio_fallback.o: audioio/audio_fallback.c audioio/audio_fallback.h
+	$(MAKE) -C audioio audio_fallback.o
 
 internal_deps: .git_hash_stamp
 	$(MAKE) -C modem
@@ -498,7 +501,7 @@ MERCURY_CORE_OBJS = \
 	modem/mfsk/mfsk_ldpc.o modem/mfsk/mfsk_ldpc_1_16.o modem/mfsk/mfsk_ldpc_2_16.o modem/mfsk/mfsk_ldpc_3_16.o \
 	modem/mfsk/mfsk_ldpc_5_16.o modem/mfsk/mfsk_ldpc_8_16.o modem/modem_psk.o modem/modem_ctl.o modem/psk/mpsk.o modem/framer.o modem/channel_busy.o modem/monitor_frame.o modem/rx_notch.o modem/rx_blanker.o modem/rx_diversity.o modem/gw_beacon.o modem/station_id.o \
 	common/os_interop.o $(HOST_SHM_OBJS) common/crc6.o common/hermes_log.o common/virtual_clock.o \
-	common/chan.o common/queue.o common/mercury_engine.o common/mercury_cli.o common/mercury_modes.o common/message_store.o \
+	common/chan.o common/queue.o common/mercury_engine.o audioio/audio_fallback.o common/mercury_cli.o common/mercury_modes.o common/message_store.o \
 	data_interfaces/tcp_interfaces.o data_interfaces/net.o \
 	gui_interface/ui_communication.o gui_interface/ui_status.o gui_interface/ui_devices.o gui_interface/ui_history.o \
 	gui_interface/websocket/ws_json.o $(HOST_UI_OBJS) \
@@ -547,7 +550,7 @@ host/%.o: host/%.c host/mercury_host.h
 host/api_host.w64.o: host/api_host.c host/mercury_host.h
 	$(MINGW_CC) $(HOST_CFLAGS) -c $< -o $@
 
-libmercury_host.a: internal_deps $(BCAST_FILE_OBJS) $(MODEM_TOP_OBJS) $(HOST_AUDIO_OBJS) $(HOST_RADIO_OBJS) $(HOST_UI_OBJS) $(HOST_API_OBJS)
+libmercury_host.a: internal_deps audioio/audio_fallback.o $(BCAST_FILE_OBJS) $(MODEM_TOP_OBJS) $(HOST_AUDIO_OBJS) $(HOST_RADIO_OBJS) $(HOST_UI_OBJS) $(HOST_API_OBJS)
 ifneq ($(MERCURY_HOST),daemon)
 	$(error libmercury_host.a is the daemon build: make libmercury_host.a MERCURY_HOST=daemon)
 endif

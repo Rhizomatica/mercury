@@ -62,7 +62,7 @@ output_device =
 capture_channel = left
 
 ; Sound system / IO API: auto, alsa, pulse, dsound, wasapi, oss, coreaudio, aaudio, hl2, shm, null, fifo
-; (default: auto — alsa on Linux, dsound on Windows)
+; (default: auto — tries alsa then pulse on Linux, wasapi then dsound on Windows)
 ; hl2 is a Hermes-Lite 2 on the network, as radio and sound card: input_device
 ; is "auto" (the first that answers a broadcast) or its address; see [hl2]
 ; below and docs/HERMES-LITE-2.md.

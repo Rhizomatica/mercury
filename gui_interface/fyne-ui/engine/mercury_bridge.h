@@ -56,6 +56,7 @@ int         mercury_config_loaded(void);
 /* 1 when no file was found and mercury_init created the path as a template
  * (cfg_write_template: every setting commented out, at its default). */
 int         mercury_config_created(void);
+int         mercury_radio_ok(void);
 
 /* ---- In-process UI link ----------------------------------------------------
  * The embedded UI pulls state and pushes commands through these calls instead

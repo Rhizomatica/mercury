@@ -107,6 +107,9 @@ cap_recover.o: cap_recover.c cap_recover.h audio_dev_limits.h
 play_recover.o: play_recover.c play_recover.h
 	$(CC) $(CFLAGS) -std=gnu11 -c play_recover.c -o play_recover.o
 
+audio_fallback.o: audio_fallback.c audio_fallback.h
+	$(CC) $(CFLAGS) -std=gnu11 -c audio_fallback.c -o audio_fallback.o
+
 hl2_dsp.o: hl2_dsp.c hl2_dsp.h
 	$(CC) $(CFLAGS) -std=gnu11 -c hl2_dsp.c -o hl2_dsp.o
 
@@ -119,8 +122,8 @@ rx_extra.o: rx_extra.c rx_extra.h resampler.h rtp_sock.h rtp_wire.h
 device_resolve.o: device_resolve.c device_resolve.h audio_dev_limits.h
 	$(CC) $(CFLAGS) -std=gnu11 -c device_resolve.c -o device_resolve.o
 
-audioio.a: audioio.o resampler.o cap_recover.o play_recover.o hl2.o hl2_dsp.o rx_extra.o rtp_sock.o device_resolve.o $(OBJS)
-	$(AR) rc audioio.a audioio.o resampler.o cap_recover.o play_recover.o hl2.o hl2_dsp.o rx_extra.o rtp_sock.o device_resolve.o $(OBJS)
+audioio.a: audioio.o resampler.o cap_recover.o play_recover.o audio_fallback.o hl2.o hl2_dsp.o rx_extra.o rtp_sock.o device_resolve.o $(OBJS)
+	$(AR) rc audioio.a audioio.o resampler.o cap_recover.o play_recover.o audio_fallback.o hl2.o hl2_dsp.o rx_extra.o rtp_sock.o device_resolve.o $(OBJS)
 
 .PHONY: clean
 clean:
