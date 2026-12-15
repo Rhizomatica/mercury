@@ -153,14 +153,9 @@ fi
     --icon-file "$STAGE_DIR/org.rhizomatica.mercury.png" \
     --output appimage
 
-if [ ! -f "$OUT_FILE" ]; then
-    FOUND_APPIMAGE="$(find "$TOP" -maxdepth 1 -type f -name 'Mercury*.AppImage' | head -n 1 || true)"
-    if [ -n "$FOUND_APPIMAGE" ]; then
-        mv "$FOUND_APPIMAGE" "$OUT_FILE"
-    else
-        echo "error: linuxdeploy did not produce $OUT_FILE" >&2
-        exit 1
-    fi
+if [ ! -s "$OUT_FILE" ]; then
+    echo "error: linuxdeploy did not produce $OUT_FILE" >&2
+    exit 1
 fi
 chmod +x "$OUT_FILE"
 
