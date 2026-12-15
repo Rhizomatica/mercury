@@ -130,3 +130,9 @@ sailfish/.gl/
 # TLC state and output (make tla)
 specs/.tlc/
 *.syso
+
+# Linux AppImage build
+AppDir/
+.appimage-tools/
+Mercury-*.AppImage
+Mercury-*.AppImage.zsync

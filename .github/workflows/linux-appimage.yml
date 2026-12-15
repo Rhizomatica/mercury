@@ -1,0 +1,321 @@
+# Build and smoke-test Linux AppImages (x86_64 and aarch64) in a Debian 11
+# (Bullseye) container (glibc 2.31 baseline — supports Raspberry Pi OS 64-bit
+# Bullseye/Bookworm/Trixie, Debian 11+, Ubuntu 20.04+, Linux Mint 20+).
+#
+# Reusable on purpose: release.yml calls it during releases, and pushes/PRs
+# touching AppImage packaging (or manual workflow_dispatch) run the exact same
+# build and smoke checks without publishing a release.
+
+name: Linux AppImage
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: 'Git ref to build'
+        required: false
+        default: mercuryv2
+        type: string
+      version:
+        description: 'Release version override (empty uses common/mercury_version.h)'
+        required: false
+        default: ''
+        type: string
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Git ref to build (branch, tag or SHA)'
+        required: false
+        default: mercuryv2
+        type: string
+  push:
+    paths:
+      - 'Makefile'
+      - 'config.mk'
+      - 'audioio/**'
+      - 'common/**'
+      - 'data_interfaces/**'
+      - 'datalink_arq/**'
+      - 'datalink_broadcast/**'
+      - 'gui_interface/**'
+      - 'host/**'
+      - 'modem/**'
+      - 'radio_io/**'
+      - 'packaging/appimage/**'
+      - '.github/workflows/linux-appimage.yml'
+  pull_request:
+    paths:
+      - 'Makefile'
+      - 'config.mk'
+      - 'audioio/**'
+      - 'common/**'
+      - 'data_interfaces/**'
+      - 'datalink_arq/**'
+      - 'datalink_broadcast/**'
+      - 'gui_interface/**'
+      - 'host/**'
+      - 'modem/**'
+      - 'radio_io/**'
+      - 'packaging/appimage/**'
+      - '.github/workflows/linux-appimage.yml'
+
+jobs:
+  appimage:
+    name: Build Linux AppImage (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(github.event_name == 'pull_request' && '[{"arch":"x86_64","runner":"ubuntu-24.04"}]' || '[{"arch":"x86_64","runner":"ubuntu-24.04"},{"arch":"aarch64","runner":"ubuntu-24.04-arm"}]') }}
+    runs-on: ${{ matrix.runner }}
+    container: debian:bullseye
+    timeout-minutes: 40
+    env:
+      DEBIAN_FRONTEND: noninteractive
+
+    steps:
+      - name: Install build and packaging dependencies
+        run: |
+          cat > /etc/apt/sources.list <<'EOF'
+          deb http://archive.debian.org/debian bullseye main
+          deb http://archive.debian.org/debian-security bullseye-security main
+          EOF
+          rm -f /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources
+          apt-get -o Acquire::Check-Valid-Until=false update
+          apt-get install -y --no-install-recommends \
+            ca-certificates \
+            curl \
+            xz-utils \
+            build-essential \
+            file \
+            git \
+            pkg-config \
+            desktop-file-utils \
+            appstream \
+            imagemagick \
+            libpulse-dev \
+            libasound2-dev \
+            libusb-1.0-0-dev \
+            libsodium-dev \
+            libhidapi-dev \
+            libfftw3-dev \
+            libgl1-mesa-dev \
+            libegl1-mesa-dev \
+            libgl1-mesa-dri \
+            xorg-dev \
+            libwayland-dev \
+            libxkbcommon-dev \
+            xvfb \
+            xauth \
+            weston \
+            xwayland \
+            dbus-x11
+
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 1
+
+      - name: Git Safe Directory
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Set up Go 1.26.9
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.9'
+          cache-dependency-path: gui_interface/fyne-ui/go.sum
+
+      - name: Cache Hamlib 4.7.2
+        id: cache-hamlib
+        uses: actions/cache@v4
+        with:
+          path: /opt/hamlib
+          key: hamlib-4.7.2-v2-debian11-${{ matrix.arch }}
+
+      - name: Build Hamlib 4.7.2
+        if: steps.cache-hamlib.outputs.cache-hit != 'true'
+        env:
+          HAMLIB_VERSION: '4.7.2'
+          HAMLIB_SHA256: 'ae1fcf2dbc80ea0786ea8f047b09399c3f7737d1930442f61a031708ed33e88f'
+        run: |
+          set -eu
+          WORK="$(mktemp -d)"
+          trap 'rm -rf "$WORK"' EXIT
+          cd "$WORK"
+          TARBALL="hamlib-${HAMLIB_VERSION}.tar.gz"
+          curl -fsSL --retry 3 --retry-delay 5 -O "https://github.com/Hamlib/Hamlib/releases/download/${HAMLIB_VERSION}/${TARBALL}"
+          echo "${HAMLIB_SHA256}  ${TARBALL}" | sha256sum -c -
+          tar xzf "$TARBALL"
+          cd "hamlib-${HAMLIB_VERSION}"
+          ./configure --prefix=/opt/hamlib \
+            --enable-shared --disable-static \
+            --without-cxx-binding --without-perl-binding \
+            --without-python-binding --without-tcl-binding \
+            --without-lua-binding --without-readline \
+            --without-indi --without-xml-support
+          make -j"$(nproc)"
+          make install
+          mkdir -p /opt/hamlib/share/doc/hamlib
+          cp -a COPYING COPYING.LIB /opt/hamlib/share/doc/hamlib/
+
+      - name: Cache OpenSSL 3.5.10
+        id: cache-openssl
+        uses: actions/cache@v4
+        with:
+          path: /opt/openssl
+          key: openssl-3.5.10-debian11-${{ matrix.arch }}
+
+      - name: Build OpenSSL 3.5.10
+        if: steps.cache-openssl.outputs.cache-hit != 'true'
+        env:
+          OPENSSL_VERSION: '3.5.10'
+          OPENSSL_SHA256: '809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03'
+        run: |
+          set -eu
+          WORK="$(mktemp -d)"
+          trap 'rm -rf "$WORK"' EXIT
+          cd "$WORK"
+          TARBALL="openssl-${OPENSSL_VERSION}.tar.gz"
+          curl -fsSL --retry 3 --retry-delay 5 -O "https://github.com/openssl/openssl/releases/download/openssl-${OPENSSL_VERSION}/${TARBALL}"
+          echo "${OPENSSL_SHA256}  ${TARBALL}" | sha256sum -c -
+          tar xzf "$TARBALL"
+          cd "openssl-${OPENSSL_VERSION}"
+          ./config --prefix=/opt/openssl --libdir=lib shared no-tests
+          make -j"$(nproc)"
+          make install_sw
+          mkdir -p /opt/openssl/share/doc/openssl
+          cp -a LICENSE.txt /opt/openssl/share/doc/openssl/
+
+      - name: Cache libgpiod 2.2.1
+        id: cache-libgpiod
+        uses: actions/cache@v4
+        with:
+          path: /opt/libgpiod
+          key: libgpiod-2.2.1-debian11-${{ matrix.arch }}
+
+      - name: Build libgpiod 2.2.1
+        if: steps.cache-libgpiod.outputs.cache-hit != 'true'
+        env:
+          LIBGPIOD_VERSION: '2.2.1'
+          LIBGPIOD_SHA256: '0e948049c309b87c220fb24ee0d605d7cd5b72f22376e608470903fffa2d4b18'
+        run: |
+          set -eu
+          WORK="$(mktemp -d)"
+          trap 'rm -rf "$WORK"' EXIT
+          cd "$WORK"
+          TARBALL="libgpiod-${LIBGPIOD_VERSION}.tar.xz"
+          curl -fsSL --retry 3 --retry-delay 5 -O "https://cdn.kernel.org/pub/software/libs/libgpiod/${TARBALL}"
+          echo "${LIBGPIOD_SHA256}  ${TARBALL}" | sha256sum -c -
+          tar xJf "$TARBALL"
+          cd "libgpiod-${LIBGPIOD_VERSION}"
+          ./configure --prefix=/opt/libgpiod --enable-shared --disable-static --disable-tools
+          make -j"$(nproc)"
+          make install
+          mkdir -p /opt/libgpiod/share/doc/libgpiod
+          cp -a COPYING* LICENSES* /opt/libgpiod/share/doc/libgpiod/ 2>/dev/null || true
+
+      - name: Build and smoke-test AppImage
+        run: |
+          set -eu
+          export PKG_CONFIG_PATH="/opt/hamlib/lib/pkgconfig:/opt/libgpiod/lib/pkgconfig:/opt/openssl/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+          export LIBRARY_PATH="/opt/hamlib/lib:/opt/libgpiod/lib:/opt/openssl/lib${LIBRARY_PATH:+:$LIBRARY_PATH}"
+          export LD_LIBRARY_PATH="/opt/hamlib/lib:/opt/libgpiod/lib:/opt/openssl/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          if [ -n "${{ inputs.version }}" ]; then
+            export MERCURY_VERSION="${{ inputs.version }}"
+          fi
+          # Debian 11 ships Wayland 1.18 headers, lacking the Wayland 1.20 constant
+          # WL_MARSHAL_FLAG_DESTROY ((1 << 0) = 1). GLFW 3.4 loads wl_proxy_marshal_flags
+          # dynamically via dlsym from the host libwayland-client.so.0 (never bundled);
+          # our GLFW patch checks for that symbol and falls back to X11/XWayland on 1.18.
+          make fyne-ui-appimage EXTRA_CFLAGS="-g -O2 -DWL_MARSHAL_FLAG_DESTROY=1"
+
+          echo "=== Verifying bundled OpenSSL 3 and libgpiod 2 ==="
+          ls -la AppDir/usr/lib/libssl.so.3 AppDir/usr/lib/libcrypto.so.3 AppDir/usr/lib/libgpiod.so.3
+
+          echo "=== Verifying GPIO PTT support (-P gpio -V) ==="
+          APPIMAGE="$(ls -1 Mercury-*-${{ matrix.arch }}.AppImage | head -n 1)"
+          env -u LD_LIBRARY_PATH "./$APPIMAGE" --appimage-extract-and-run -P gpio -V | grep -q "Rhizomatica Mercury Version"
+
+          echo "=== Max GLIBC symbol versions in AppDir ==="
+          GLIBC_VERS="$(objdump -T AppDir/usr/bin/mercury-ui AppDir/usr/lib/*.so* \
+            | grep -oE 'GLIBC_[0-9.]+' | sort -Vu)"
+          if [ -z "$GLIBC_VERS" ]; then
+            echo "::error::Failed to read GLIBC symbol versions from AppDir binaries"
+            exit 1
+          fi
+          printf '%s\n' "$GLIBC_VERS" | tail -n 10
+          MAX_GLIBC="$(printf '%s\n' "$GLIBC_VERS" | tail -n 1 | sed 's/^GLIBC_//')"
+          if [ -z "$MAX_GLIBC" ]; then
+            echo "::error::Parsed empty MAX_GLIBC"
+            exit 1
+          fi
+          if [ "$(printf '%s\n2.31\n' "$MAX_GLIBC" | sort -V | tail -n 1)" != "2.31" ]; then
+            echo "::error::Found GLIBC_${MAX_GLIBC} symbol (> 2.31), breaking Debian 11 / Raspberry Pi OS Bullseye compatibility"
+            exit 1
+          fi
+
+      - name: Headless GUI startup tests (Xvfb X11 and Weston Wayland+XWayland)
+        run: |
+          set -eu
+          APPIMAGE="$(ls -1 Mercury-*-${{ matrix.arch }}.AppImage | head -n 1)"
+
+          echo "=== 1. GUI startup under Xvfb (X11) ==="
+          HOME_X11="$(mktemp -d)"
+          trap 'rm -rf "$HOME_X11" 2>/dev/null || true' EXIT
+          HOME="$HOME_X11" xvfb-run -a -s "-screen 0 1280x800x24" \
+            env -u LD_LIBRARY_PATH "./$APPIMAGE" --appimage-extract-and-run \
+            >/tmp/gui-x11.log 2>&1 &
+          GUI_PID=$!
+          sleep 5
+          if ! kill -0 "$GUI_PID" 2>/dev/null; then
+            echo "::error::mercury-ui exited prematurely under Xvfb"
+            cat /tmp/gui-x11.log
+            exit 1
+          fi
+          kill "$GUI_PID" 2>/dev/null || true
+          wait "$GUI_PID" 2>/dev/null || true
+          echo "Xvfb GUI startup OK"
+
+          echo "=== 2. GUI startup under Weston headless + XWayland (Debian 11 libwayland 1.18) ==="
+          HOME_WL="$(mktemp -d)"
+          XDG_RUNTIME_DIR="$(mktemp -d)"
+          chmod 700 "$XDG_RUNTIME_DIR"
+          export XDG_RUNTIME_DIR
+          weston --backend=headless-backend.so --xwayland --socket=wayland-0 --width=1280 --height=800 \
+            >/tmp/weston.log 2>&1 &
+          WESTON_PID=$!
+          cleanup_wl() {
+            kill "$WESTON_PID" 2>/dev/null || true
+            wait "$WESTON_PID" 2>/dev/null || true
+            rm -rf "$HOME_WL" "$XDG_RUNTIME_DIR" 2>/dev/null || true
+          }
+          trap cleanup_wl EXIT
+          for _ in $(seq 1 30); do
+            [ -S "$XDG_RUNTIME_DIR/wayland-0" ] && [ -S /tmp/.X11-unix/X0 ] && break
+            sleep 0.5
+          done
+          if [ ! -S "$XDG_RUNTIME_DIR/wayland-0" ]; then
+            echo "::error::Weston Wayland socket did not appear"
+            cat /tmp/weston.log
+            exit 1
+          fi
+          HOME="$HOME_WL" XDG_SESSION_TYPE=wayland WAYLAND_DISPLAY=wayland-0 DISPLAY=:0 \
+            env -u LD_LIBRARY_PATH "./$APPIMAGE" --appimage-extract-and-run \
+            >/tmp/gui-wl.log 2>&1 &
+          WL_GUI_PID=$!
+          sleep 5
+          if ! kill -0 "$WL_GUI_PID" 2>/dev/null; then
+            echo "::error::mercury-ui crashed under Debian 11 Wayland+XWayland"
+            cat /tmp/gui-wl.log
+            cat /tmp/weston.log
+            exit 1
+          fi
+          kill "$WL_GUI_PID" 2>/dev/null || true
+          wait "$WL_GUI_PID" 2>/dev/null || true
+          echo "Weston Wayland+XWayland GUI startup OK"
+
+      - name: Upload AppImage
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-appimage-${{ matrix.arch }}
+          path: Mercury-*-${{ matrix.arch }}.AppImage

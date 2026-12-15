@@ -271,6 +271,7 @@ int car_bw_level_mode(int bw_hz, int level) { return ladder_for_bw(bw_hz)[level]
 int car_session_level_mode(const car_t *c, int level) { return lmode(c, level); }
 static bool has_data(const car_t *c);
 static bool peer_direction_done(const car_t *c);
+static bool peer_direction_unread(const car_t *c);
 /* Nothing in flight either way.  The callee: no data of its own, and the
  * caller's all delivered -- its anchors say nothing about that. */
 bool car_is_idle(const car_t *c)
@@ -278,12 +279,14 @@ bool car_is_idle(const car_t *c)
     return c->master ? c->idle : !has_data(c) && peer_direction_done(c);
 }
 /* Everything delivered both ways: mine retired, and all the peer opened
- * here.  The caller's idle comes only after its ack and an idle poll; a
- * DISCONNECT that waited for it went 32 s after the application's (sim,
- * Winlink FF/FQ: the B2 client forces the disconnect at 30 s, #384). */
+ * here -- or, my application having hung up, nothing more of the peer's to
+ * wait for (peer_direction_unread).  The caller's idle comes only after its
+ * ack and an idle poll; a DISCONNECT that waited for it went 32 s after the
+ * application's (sim, Winlink FF/FQ: the B2 client forces the disconnect at
+ * 30 s, #384). */
 bool car_is_drained(const car_t *c)
 {
-    return !has_data(c) && peer_direction_done(c);
+    return !has_data(c) && (peer_direction_done(c) || peer_direction_unread(c));
 }
 
 size_t car_tx_inflight(const car_t *c)
@@ -1899,6 +1902,17 @@ static bool peer_direction_done(const car_t *c)
     return c->status_seen || (!c->peer_unopened && peer_outstanding(c) == 0);
 }
 
+/* My application has hung up: what the peer still sends has no one to read
+ * it here, and my end stops asking for it.  The DISCONNECT waited for all of
+ * it, up to the 148 s drain budget at the floor, and a caller answered each
+ * round with a pattern, which cannot say it has hung up: the sender never
+ * knew (on air, VE4KLM -> K7EK, 13 Dec 2026 21:55Z: 149 s, 682 bytes
+ * unread; the callee, 8, 10 and 11 Dec).  Its own data still goes. */
+static bool peer_direction_unread(const car_t *c)
+{
+    return c->master ? c->hung_up : c->end_req != CAR_END_NONE;
+}
+
 bool car_peer_data_open(const car_t *c)
 {
     /* What the peer has said, and only that: not peer_direction_done, which
@@ -2337,9 +2351,11 @@ static int send_poll_ex(car_t *c, int lv, int n, uint8_t id, bool with_round, bo
     msg_t m;
     fill_poll(c, &m);
     m.type = M_POLL;
-    /* ...saying my application has hung up, once I have all of M's: M with
-     * all of mine then ends the session (peer_ended) */
-    m.ending = !c->master && c->end_req == CAR_END_WISH && peer_direction_done(c);
+    /* ...saying my application has hung up: M with all of mine then ends
+     * the session (peer_ended), whatever it still has for me.  Once said
+     * only with all of M's: M's data after the hang-up, unread here, then
+     * held the session up to the drain budget (peer_direction_unread). */
+    m.ending = !c->master && c->end_req == CAR_END_WISH;
     /* ...or, from M, its last ack after its application hung up (#585): no
      * slot follows it */
     if (m_end) m.ending = true;
@@ -2765,6 +2781,11 @@ static int no_marginal_probe(const car_t *c, int lv, size_t want)
 
 static int rx_next(car_t *c, uint64_t now, int *plv, int *pn)
 {
+    if (!peer_direction_done(c) && peer_direction_unread(c)) {
+        car_trace(c, "rx -> done: my application has hung up, the rest of the peer's data unread");
+        if (c->rx_run) { c->peer_last_msg = c->rx_run; c->rx_run = 0; }
+        return KD_DONE;
+    }
     if (peer_direction_done(c)) {
         car_trace(c, "rx -> done");
         if (c->rx_run) { c->peer_last_msg = c->rx_run; c->rx_run = 0; }
@@ -3133,7 +3154,7 @@ static void m_decide_idle(car_t *c, uint64_t now)
         m_plan(c, KD_ROUND, 0, 0);
         return;
     }
-    if (c->peer_has_data) {
+    if (c->peer_has_data && !c->hung_up) {
         c->idle = false; c->idle_backoff_ms = 0;
         m_start_recv(c, now);
         return;
@@ -3171,7 +3192,7 @@ static bool offer_both(car_t *c, uint64_t now)
      * sent all it had: a peer with more goes by turns, as both ways in bulk
      * -- offered every round there, a lossy link lost both ways at once
      * (sim, nvis both ways 3743 -> 3853 s over 60 seeds). */
-    if (!peer_direction_done(c)) return false;
+    if (!peer_direction_done(c) || c->hung_up) return false;
     if (!c->peer_has_data && !(c->peer_data_ms && now - c->peer_data_ms < OFFER_RECENT_MS)) return false;
     int lv = no_marginal_probe(c, choose_level(c, now), m_peer_expect(c));
     if (c->ctl_deaf && c->io.pattern) lv = 0;
@@ -3323,7 +3344,7 @@ static void m_decide_send(car_t *c, uint64_t now)
 {
     bool answered = c->s_answered;
     if (answered) c->reqs = 0;
-    if (c->peer_has_data && (!has_data(c) || now - c->phase_start >= turn_quantum(c, c->tx_level > 0 ? c->tx_level : 0))) {
+    if (c->peer_has_data && !c->hung_up && (!has_data(c) || now - c->phase_start >= turn_quantum(c, c->tx_level > 0 ? c->tx_level : 0))) {
         car_trace(c, "turn: the peer's (%s)", has_data(c) ? "quantum" : "I am done");
         m_start_recv(c, now);
         return;
@@ -3423,7 +3444,7 @@ static void m_decide_recv(car_t *c, uint64_t now)
     } else if (!c->status_seen) rx_measure(c, c->poll_level, now);
     deliver_in_order(c);
     rx_trace(c);
-    bool done = peer_direction_done(c);
+    bool done = peer_direction_done(c) || peer_direction_unread(c);
     uint64_t held = now - c->phase_start;
     bool quantum = !both_ok(c, c->poll_level) &&
                    ((c->done_in_round && held >= turn_quantum(c, c->poll_level)) || held >= turn_cap(c, c->poll_level));

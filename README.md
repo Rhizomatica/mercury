@@ -204,6 +204,7 @@ Transmit level and power notes:
 | `make` / `make all` | Build the standalone CLI `mercury` binary |
 | `make libmercury_core.a` | Compile all Mercury C objects into a host-arch static library (used by `fyne-ui`) |
 | `make fyne-ui` | Build the single-binary native GUI (`mercury-ui`), embedding the engine via CGo. Requires `make libmercury_core.a` first. **Needs Go** ([setup](#gui-build-prerequisites-go--fyne)). |
+| `make fyne-ui-appimage` | Package the Linux GUI (`mercury-ui`) and its non-system libraries into a portable `Mercury-<version>-<arch>.AppImage` (`x86_64` or `aarch64`). **Needs Go** + ImageMagick (`convert`). |
 | `make libmercury_core_w64.a` | Cross-compile Mercury C objects for Windows x64 (requires `gcc-mingw-w64-x86-64`) |
 | `make fyne-ui-windows` | Cross-compile the single-binary GUI to `mercury-ui.exe`. Depends on `libmercury_core_w64.a`. **Needs Go** ([setup](#gui-build-prerequisites-go--fyne)). |
 | `make windows-installer` | Full Windows installer pipeline: cross-compile engine + GUI, copy DLLs, patch config. Output goes to `windows-installer/`. Requires MinGW + Go. |
@@ -339,6 +340,17 @@ unsigned, so on first launch Gatekeeper warns — right-click the app →
 **Open** to run it (the released `.dmg` is signed and notarized by the release
 workflow). For a quick host-architecture-only build use
 `make fyne-ui-macos-dmg` (also emits `./Mercury.dmg`).
+
+### Install via AppImage on Linux
+
+Portable single-file GUI builds (`Mercury-<version>-x86_64.AppImage` for PCs/laptops and `Mercury-<version>-aarch64.AppImage` for 64-bit ARM / Raspberry Pi 3, 4, 5, and Zero 2 W) are built against `glibc 2.31` (Debian 11 Bullseye), so they run on **Raspberry Pi OS 64-bit (Bullseye, Bookworm, and Trixie)**, Debian 11+, Ubuntu 20.04+, Linux Mint 20+, and other modern Linux distributions without compiling or adding repositories:
+
+```bash
+chmod +x Mercury-<version>-x86_64.AppImage
+./Mercury-<version>-x86_64.AppImage
+```
+
+On Raspberry Pi OS 64-bit or other 64-bit ARM systems, replace `x86_64` with `aarch64`. If your distribution does not ship `fusermount` (FUSE), either install your distribution's `fuse3` (or `fuse`) package or run `./Mercury-<version>-<arch>.AppImage --appimage-extract-and-run`. Your configuration is saved to `~/.config/mercury/mercury.ini` and logs to `~/.local/state/mercury/logs`.
 
 ### Install via Debian package on Linux
 

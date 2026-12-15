@@ -2009,9 +2009,11 @@ void test_disconnect_from_connected(void)
     /* Reset call counts to track disconnect-specific calls */
     RESET_FAKE(fake_send_tx_frame);
 
-    /* Disconnect, right after connecting: the caller's first round is still
-     * waiting for its answer, so the carousel holds the DISCONNECT until
-     * that exchange is over -- bounded by a drain deadline. */
+    /* Disconnect, right after connecting, with data of the caller's still
+     * queued: the carousel holds the DISCONNECT to deliver it -- bounded by
+     * a drain deadline.  (Nothing of its own, it no longer waits for the
+     * callee's answer: its application is gone, peer_direction_unread.) */
+    fake_tx_backlog_fake.return_val = 256;
     ev = make_event(ARQ_EV_APP_DISCONNECT);
     arq_fsm_dispatch(&sess, &ev);
     TEST_ASSERT_EQUAL_INT(ARQ_CONN_CONNECTED, sess.conn_state);
@@ -2140,13 +2142,33 @@ void test_redial_while_draining_ends_the_drain(void)
     TEST_ASSERT_EQUAL_STRING("DST2", sess.pending_connect_call);
 }
 
+/* Bytes the application has queued, as tx_backlog says and tx_read hands
+ * out: a backlog alone, with tx_read returning nothing, leaves the carousel
+ * opening empty blocks once a timer lets it send (build_round overruns). */
+static int g_queued;
+static int queued_backlog(void) { return g_queued; }
+static int queued_read(uint8_t *buf, size_t len)
+{
+    int n = (size_t)g_queued < len ? g_queued : (int)len;
+    memset(buf, 'D', (size_t)n);
+    g_queued -= n;
+    return n;
+}
+static void queue_bytes(int n)
+{
+    g_queued = n;
+    fake_tx_backlog_fake.custom_fake = queued_backlog;
+    fake_tx_read_fake.custom_fake = queued_read;
+}
+
 /* A DISCONNECT held to drain ends once the peer has been silent 120 s, not
  * at the end of the budget (148 s at the floor): nothing held is going to be
  * delivered (N3JXB -> VE4KLM, 1.9.22: nothing heard after the ACCEPT). */
 void test_drain_ends_when_the_peer_falls_silent(void)
 {
     goto_connected();
-    /* nothing queued: the caller's first round awaits its answer */
+    queue_bytes(256);   /* the caller's data, held to drain: with nothing of its
+                         * own it no longer waits (peer_direction_unread) */
 
     mock_set_uptime_ms(sess.car_last_rx_ms + 86000);   /* as on air: 86 s in */
     arq_event_t ev = make_event(ARQ_EV_APP_DISCONNECT);
@@ -2174,7 +2196,7 @@ void test_drain_ends_when_the_peer_falls_silent(void)
 void test_disconnect_during_a_slow_exchange_still_drains(void)
 {
     goto_connected();
-    /* nothing queued: the caller's first round awaits its answer */
+    queue_bytes(256);   /* the caller's data, held to drain */
     mock_set_uptime_ms(sess.car_last_rx_ms + 100000);
 
     arq_event_t ev = make_event(ARQ_EV_APP_DISCONNECT);

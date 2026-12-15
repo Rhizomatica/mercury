@@ -480,11 +480,12 @@ bool     car_linger_slot(const car_t *c, uint64_t now, const uint8_t *bytes, siz
 uint32_t car_keydown_ms(int mode);
 /* The callee whose application has hung up while its DISCONNECT waits for
  * its data to be acknowledged: car_wish_end() makes its polls say so (type
- * 3, M_END) once it has all of the caller's.  The caller, with all of the
- * callee's, then ends the session itself (car_on_frame returns true).
+ * 3, M_END).  The caller, with all of the callee's, then ends the session
+ * itself (car_on_frame returns true), whatever it still has to send.
  * On the caller, car_wish_end() marks its application hung up (hung_up): the
  * ack it owes the callee goes at once, as an M_END that opens no slot, and
- * its DISCONNECT follows (#585). */
+ * its DISCONNECT follows (#585).  Either end, once hung up, stops asking for
+ * the peer's data: no one is left to read it (car_is_drained). */
 enum { CAR_END_NONE, CAR_END_WISH, CAR_END_SLOT };
 void     car_wish_end(car_t *c);
 /* This end has delivered data of the peer's that no poll of its own has
