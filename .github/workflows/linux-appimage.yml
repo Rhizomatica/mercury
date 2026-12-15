@@ -34,10 +34,11 @@ on:
       - 'config.mk'
       - 'audioio/**'
       - 'common/**'
+      - 'data_interfaces/**'
       - 'datalink_arq/**'
       - 'datalink_broadcast/**'
       - 'gui_interface/**'
-      - 'mercury_lib/**'
+      - 'host/**'
       - 'modem/**'
       - 'radio_io/**'
       - 'packaging/appimage/**'
@@ -48,10 +49,11 @@ on:
       - 'config.mk'
       - 'audioio/**'
       - 'common/**'
+      - 'data_interfaces/**'
       - 'datalink_arq/**'
       - 'datalink_broadcast/**'
       - 'gui_interface/**'
-      - 'mercury_lib/**'
+      - 'host/**'
       - 'modem/**'
       - 'radio_io/**'
       - 'packaging/appimage/**'
@@ -156,18 +158,18 @@ jobs:
           mkdir -p /opt/hamlib/share/doc/hamlib
           cp -a COPYING COPYING.LIB /opt/hamlib/share/doc/hamlib/
 
-      - name: Cache OpenSSL 3.0.22
+      - name: Cache OpenSSL 3.5.10
         id: cache-openssl
         uses: actions/cache@v4
         with:
           path: /opt/openssl
-          key: openssl-3.0.22-debian11-${{ matrix.arch }}
+          key: openssl-3.5.10-debian11-${{ matrix.arch }}
 
-      - name: Build OpenSSL 3.0.22
+      - name: Build OpenSSL 3.5.10
         if: steps.cache-openssl.outputs.cache-hit != 'true'
         env:
-          OPENSSL_VERSION: '3.0.22'
-          OPENSSL_SHA256: '67ebca7e50d17383028045486653492195b83db95f8558709701bb47b5c1ef81'
+          OPENSSL_VERSION: '3.5.10'
+          OPENSSL_SHA256: '809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03'
         run: |
           set -eu
           WORK="$(mktemp -d)"
