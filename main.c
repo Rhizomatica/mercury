@@ -357,17 +357,19 @@ int main(int argc, char *argv[])
      * GUI writes there itself.  Either direction failing is enough: a modem
      * that cannot transmit cannot answer a call. */
     int exit_code = 0;
-    int audio_checks = cli.keep_on_audio_fail ? 0 : AUDIO_START_CHECK_MS / 500;
+    /* The first sample is immediate. Count it in addition to the sleeps. */
+    const int service_ms = 500;
+    int audio_checks = cli.keep_on_audio_fail ? 0 : 1 + AUDIO_START_CHECK_MS / service_ms;
     while (!mercury_stop && !g_stop_requested)
     {
         if (audio_checks > 0)
         {
-            audio_health_t c = audioio_capture_health(), p = audioio_playback_health();
-            audio_checks = c == AUDIO_HEALTH_RUNNING && p == AUDIO_HEALTH_RUNNING ? 0 : audio_checks - 1;
-            if (audio_checks == 0 && (c == AUDIO_HEALTH_FAILED || p == AUDIO_HEALTH_FAILED))
+            char why[400];   /* Check both directions and read their reasons under one lock. */
+            if (audioio_capture_health() == AUDIO_HEALTH_RUNNING &&
+                audioio_playback_health() == AUDIO_HEALTH_RUNNING)
+                audio_checks = 0;
+            else if (--audio_checks == 0 && !audioio_health_ok(why, sizeof(why)))
             {
-                char why[400];   /* both directions' reasons */
-                audioio_health_reason(why, sizeof(why));
                 HLOGE("main", "Audio failed to start (%s): exiting.  Set the sound card with -i/-o, "
                       "or input_device/output_device in mercury.ini (mercury -z lists them); "
                       "-N keeps Mercury running", why);
@@ -376,7 +378,7 @@ int main(int argc, char *argv[])
             }
         }
         radio_io_service();         /* e.g. a PTT OFF lost while rigctld was down */
-        msleep(500);
+        msleep(service_ms);
     }
 
     /* A session up: end it on the air before the watchdog below starts

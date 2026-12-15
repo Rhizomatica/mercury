@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math/rand"
 	"net"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -195,18 +196,28 @@ func cliAudioFail(t *testing.T, want string, audio ...string) {
 	bin := locateOrBuildMercury(t, repoRoot)
 	port := freePortPair(t)
 	stdout, stderr := tempLogFilesNamed(t, "audiofail")
+	// The GUI saves ui_enabled. Only an explicit -G or -N keeps the CLI alive.
+	ini := filepath.Join(t.TempDir(), "mercury.ini")
+	body := fmt.Sprintf("[main]\nui_enabled = true\nui_port = %d\n", freePort(t))
+	if err := os.WriteFile(ini, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
 	args := append(append([]string{}, audio...), "-p", fmt.Sprint(port), "-b", fmt.Sprint(port+100),
-		"-C", filepath.Join(t.TempDir(), "missing-mercury.ini"))
+		"-C", ini)
 	cmd := exec.Command(bin, args...)
 	cmd.Dir = repoRoot
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
+	started := time.Now()
 	if err := startChild(cmd); err != nil {
 		t.Fatalf("start: %v", err)
 	}
 	proc := waitForProcess(cmd)
 	select {
 	case <-proc.done:
+		if elapsed := time.Since(started); elapsed < 13*time.Second {
+			t.Fatalf("Mercury exited after %v, before the 13 s audio startup grace period", elapsed)
+		}
 	case <-time.After(30 * time.Second):
 		_ = cmd.Process.Kill()
 		<-proc.done
