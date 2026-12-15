@@ -170,6 +170,16 @@ session: its drain is its own, and when the caller ends on its M_END the
 caller may not have acked its last bytes (not changed here).
 `Mut_mackless.cfg` has the old rule.
 
+The peer's data after a hang-up (2026-12-14): the model's drains wait for
+an end's own last word and for the acks owed either way, never for the
+rest of the peer's data, and `SEndPoll` and `TakesEnd` do not look at what
+the caller still has for the callee.  The code waited for that data too:
+the callee said M_END only once it held all of the caller's, the caller
+ended on it only with nothing of its own left, and either end held its
+DISCONNECT for the peer's whole backlog, unread, up to the drain budget (on
+air, 8-13 Dec 2026, 149 s each).  Now it does as the model does
+(`peer_direction_unread`), so the model is unchanged.
+
 The caller's drain (2026-11-05): the host hangs up, and the caller then holds its
 DISCONNECT to deliver what it has not yet confirmed (`ARQ_TD_DRAINING`), at
 the MFSK floor for up to 148 s.  On air (N3JXB -> VE4KLM, 1.9.22,
