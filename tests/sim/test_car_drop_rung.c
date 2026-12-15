@@ -16,6 +16,7 @@
 #define LV 4
 static car_t car;
 static const uint64_t T0 = 1000000;      /* my poll's end */
+static int poll_n;                       /* the frames the answering poll asks for */
 
 /* S, its rung LV delivering and the one it would choose, a round of five
  * asked for on it. */
@@ -59,6 +60,7 @@ static int round_then_poll(int sent, unsigned heard)
     TEST_ASSERT_EQUAL_INT_MESSAGE(LV, choose_level(&car, end), "the ladder alone stays on the rung");
     int lv = -1, n = 0;
     int kind = rx_next(&car, end, &lv, &n);
+    poll_n = n;
     return kind == KD_POLL ? lv : LV;    /* a pattern asks for the same again */
 }
 
@@ -113,6 +115,35 @@ void test_the_score_is_unchanged(void)
     TEST_ASSERT_EQUAL_INT(5, rx_round_sent(&car, car.anc.eh));
 }
 
+/* The rung below, not measured yet, has earned one frame: the drop asks it
+ * for a round as long as the one lost, not a probe (on air, 15 Dec 2026, a
+ * probe of one frame and the next poll back up, three drops of four). */
+void test_the_drop_asks_for_a_whole_round(void)
+{
+    TEST_ASSERT_EQUAL_INT(LV - 1, round_then_poll(5, 0x11));
+    TEST_ASSERT_EQUAL_INT(5, poll_n);
+}
+
+/* ...no more than a keydown of the rung below holds. */
+void test_the_drop_round_fits_a_keydown(void)
+{
+    car.poll_n = 30;
+    TEST_ASSERT_EQUAL_INT(LV - 1, round_then_poll(30, 0x1));
+    TEST_ASSERT_EQUAL_INT(keydown_cap(&car, LV - 1), poll_n);
+}
+
+/* A rung below that has earned more than the round lost keeps its own. */
+void test_a_measured_rung_below_keeps_its_round(void)
+{
+    car.rung[LV - 1].sent = 10; car.rung[LV - 1].lost = 0; car.rung[LV - 1].p_ok = 1.0;
+    car.rung[LV - 1].rounds = 3; car.rung[LV - 1].round_at = 1;
+    int want = level_earned(&car, LV - 1);
+    TEST_ASSERT_TRUE(want > 5);
+    TEST_ASSERT_EQUAL_INT(LV - 1, round_then_poll(5, 0x11));
+    if (want > keydown_cap(&car, LV - 1)) want = keydown_cap(&car, LV - 1);
+    TEST_ASSERT_EQUAL_INT(want, poll_n);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -124,5 +155,8 @@ int main(void)
     RUN_TEST(test_a_round_of_two_is_too_short_to_judge);
     RUN_TEST(test_nothing_heard_stays);
     RUN_TEST(test_the_score_is_unchanged);
+    RUN_TEST(test_the_drop_asks_for_a_whole_round);
+    RUN_TEST(test_the_drop_round_fits_a_keydown);
+    RUN_TEST(test_a_measured_rung_below_keeps_its_round);
     return UNITY_END();
 }

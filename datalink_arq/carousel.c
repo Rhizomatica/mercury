@@ -1793,10 +1793,9 @@ static int peer_outstanding(const car_t *c)
  * rounds and a dead one never costs more than a frame), what fits a keydown
  * and the rest of the turn, and -- when every block of the sender is known
  * here -- what is still needed. */
-static int poll_size(const car_t *c, int lv, uint64_t now)
+static int poll_size_of(const car_t *c, int lv, uint64_t now, int earned)
 {
     int cap = keydown_cap(c, lv);
-    int earned = level_earned(c, lv);
     if (cap > earned) cap = earned;
     /* With my own data waiting, the peer's turn ends at TURN_CAP_MS: ask
      * only for what fits before it.  The cap is checked between rounds, and
@@ -1826,6 +1825,7 @@ static int poll_size(const car_t *c, int lv, uint64_t now)
     }
     return cap < 1 ? 1 : cap;
 }
+static int poll_size(const car_t *c, int lv, uint64_t now) { return poll_size_of(c, lv, now, level_earned(c, lv)); }
 
 /* ---- receiver ------------------------------------------------------------ */
 static void decode_block(car_t *c, car_rblock_t *r)
@@ -2796,12 +2796,16 @@ static int rx_next(car_t *c, uint64_t now, int *plv, int *pn)
      * rung (on air, N3JXB <- K7EK, 80 m, 10 Dec 2026 05:42Z: DATAC1 asked for
      * three minutes while most of it was lost, then 6 of 7 on DATAC3).  Never
      * to the floor.  The argmax decides again after it, on the lower rung's new
-     * score too: it can stay there until the upper one is probed again. */
-    int sent = rx_round_sent(c, now);
+     * score too: it can stay there until the upper one is probed again.
+     * The round there is as long as the one lost, not the one frame a rung
+     * not yet measured has earned: on air (PU2UIT-7 <- PU2UIT-4, 6985 kHz,
+     * 15 Dec 2026) every drop (DATAC3 -> PSK3, PSK3 -> MFSK2K) asked for one
+     * frame, and in three of four the next poll went straight back up. */
+    int sent = rx_round_sent(c, now), drop_lv = -1;
     if (lv > 1 && lv == (c->master ? c->poll_level : c->round_lv) && !c->status_seen &&
         c->round_seen > 0 && sent >= 3 && 2 * c->round_seen < sent) {
         car_trace(c, "rx: %d of %d frames lost on lv=%d -- a rung lower", sent - c->round_seen, sent, lv);
-        lv--;
+        drop_lv = --lv;
     }
     lv = deaf_rung(c, lv);
     /* A pattern answers a sender that is streaming the floor: one of its
@@ -2820,7 +2824,7 @@ static int rx_next(car_t *c, uint64_t now, int *plv, int *pn)
         c->floor_patterns++;
         return c->rx_break ? KD_PATTERN_BREAK : KD_PATTERN_ACK;
     }
-    int n = poll_size(c, lv, now);
+    int n = lv == drop_lv && level_earned(c, lv) < sent ? poll_size_of(c, lv, now, sent) : poll_size(c, lv, now);
     {
         int sl = short_rung(c, lv, s_peer_expect(c), &n);
         if (sl != lv) car_trace(c, "rx: a small backlog -- lv=%d n=%d, not lv=%d", sl, n, lv);
