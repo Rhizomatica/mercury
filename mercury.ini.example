@@ -103,7 +103,21 @@ log_utc = false
 ; twice this on disk.  Output redirected from the console (mercury > file) is
 ; not capped.  A scanning host (BPQ32) toggles LISTEN every ~11 s,
 ; which at verbose = true is 60 000+ lines a day.
+; With log_daily on, this caps each file, not the total: up to log_keep_days
+; days, each up to 99 files of this size (no limit if log_keep_days = 0).
 log_max_mb = 20
+
+; A log file per UTC day (default: false).  The first line after 0000Z moves
+; the file to the name of the day it holds (mercury_engine.log to
+; mercury_engine-2026-12-13.log) and starts a new one, so one day's log can be
+; sent on its own.  Timestamps are then in UTC, whatever log_utc says.  A day
+; past log_max_mb goes on in mercury_engine-2026-12-13.2.log and so on:
+; log_max_mb then caps each file, not the total.
+log_daily = false
+
+; With log_daily, how many finished days to keep (default: 30; 0: all).  The
+; files of older days are deleted.
+log_keep_days = 30
 
 ; FreeDV modem verbosity level, 0 to 3 (default: 0)
 freedv_verbosity = 0
@@ -395,18 +409,26 @@ busy_detect = false
 ; tracked noise floor, required to call the channel BUSY (default 10, range
 ; 3..40).  Lower = more sensitive.  The floor follows the quieter bands, so a
 ; signal has to cover most of the passband before it is absorbed into it.
+; A host can change it while running with BUSYTHRESHOLD <dB>.
 busy_threshold_db = 10
 
 ; Release hysteresis in dB: the channel is only declared CLEAR once the peak
-; falls below (busy_threshold_db - this) (default 3, range 0..20).
+; falls below (busy_threshold_db - this) (default 3, range 0..20).  Keep
+; busy_threshold_db - this at 6 or more: on plain noise the loudest band sits
+; about 4 dB over the floor, so a lower release level may never be reached and
+; BUSY never clears (Mercury warns at start; noisier channels need more).  A
+; host can change it while running with BUSYHYSTERESIS <dB>, which refuses a
+; value under that floor.
 busy_hysteresis_db = 3
 
 ; Milliseconds the peak must stay above threshold before asserting BUSY
-; (debounce against transients; default 300, range 0..5000).
+; (debounce against transients; default 300, range 0..5000).  A host can change
+; it while running with BUSYDEBOUNCE <ms>.
 busy_on_debounce_ms = 300
 
 ; Milliseconds the peak must stay below the release level before declaring CLEAR
-; (hang time; default 1500, range 0..10000).
+; (hang time; default 1500, range 0..10000).  A host can change it while
+; running with BUSYHANG <ms>.
 busy_hang_ms = 1500
 
 ; Take a new noise floor at each scan hop (default false).  Mercury is not

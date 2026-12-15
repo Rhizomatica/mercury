@@ -56,6 +56,10 @@
 #define CFG_KEY_LOG_MAX_MB          "main:log_max_mb"
 #define CFG_LOG_MAX_MB_DEFAULT      20
 #define CFG_LOG_MAX_MB_MAX          100000
+#define CFG_KEY_LOG_DAILY           "main:log_daily"
+#define CFG_KEY_LOG_KEEP_DAYS       "main:log_keep_days"
+#define CFG_LOG_KEEP_DAYS_DEFAULT   30
+#define CFG_LOG_KEEP_DAYS_MAX       100000
 #define CFG_KEY_FREEDV_VERBOSITY    "main:freedv_verbosity"
 #define CFG_KEY_HAMLIB_LOG_LEVEL    "main:hamlib_log_level"
 #define CFG_KEY_RADIO_SERIAL_SPEED  "main:radio_serial_speed"
@@ -92,6 +96,28 @@
 #define CFG_KEY_ARQ_MAX_KEYDOWN_S             "arq:max_keydown_s"
 #define CFG_KEY_BUSY_DETECT                   "channel:busy_detect"
 #define CFG_KEY_BUSY_THRESHOLD_DB             "channel:busy_threshold_db"
+/* The busy detector's ranges, whole units: the ini's and those of the
+ * commands that set them while running (BUSYTHRESHOLD, BUSYHYSTERESIS,
+ * BUSYDEBOUNCE, BUSYHANG). */
+#define CFG_BUSY_THRESHOLD_DB_MIN             3
+#define CFG_BUSY_THRESHOLD_DB_MAX             40
+#define CFG_BUSY_HYSTERESIS_DB_MIN            0
+#define CFG_BUSY_HYSTERESIS_DB_MAX            20
+#define CFG_BUSY_ON_DEBOUNCE_MS_MIN           0
+#define CFG_BUSY_ON_DEBOUNCE_MS_MAX           5000
+#define CFG_BUSY_HANG_MS_MIN                  0
+#define CFG_BUSY_HANG_MS_MAX                  10000
+/* BUSY clears when the passband peak falls under the floor plus the release
+ * level, busy_threshold_db less busy_hysteresis_db.  On plain noise the
+ * loudest band already sits about 4 dB over the floor, so a release level
+ * under 6 dB may never be reached and BUSY never clears; noisier channels
+ * need more.  BUSYTHRESHOLD and BUSYHYSTERESIS refuse a pair under this
+ * floor; the ini keeps one, with a warning. */
+#define CFG_BUSY_RELEASE_DB_MIN               6
+static inline bool cfg_busy_release_ok(long threshold_db, long hysteresis_db)
+{
+    return threshold_db - hysteresis_db >= CFG_BUSY_RELEASE_DB_MIN;
+}
 #define CFG_KEY_BUSY_HYSTERESIS_DB            "channel:busy_hysteresis_db"
 #define CFG_KEY_BUSY_ON_DEBOUNCE_MS           "channel:busy_on_debounce_ms"
 #define CFG_KEY_BUSY_HANG_MS                  "channel:busy_hang_ms"
@@ -168,6 +194,8 @@ typedef struct {
     bool     trace;                 /* TRACE log level: raw decoded frame bytes */
     bool     log_utc;               /* text log timestamps in UTC (default: local) */
     int      log_max_mb;            /* log file cap: past it, moved to <file>.1 (0: none) */
+    bool     log_daily;             /* a log file per UTC day; stamps in UTC (default: off) */
+    int      log_keep_days;         /* finished days' files kept with log_daily (0: all) */
     int      freedv_verbosity;      /* 0..3 */
     int      disconnect_drain_timeout_s;/* ARQ: absolute cap (s) on how long an
                                     * app DISCONNECT stays deferred while

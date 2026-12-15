@@ -276,7 +276,9 @@ beside
 .IR mercury.exe ,
 as the GUI\(aqs does.
 .B main:log_max_mb
-caps this file.
+caps this file, and
+.B main:log_daily
+starts a new one every UTC day.
 Output redirected from the console
 .RI ( "mercury > file" )
 is not capped: it grows without limit.
@@ -386,6 +388,8 @@ verbose	false	Enable debug logging
 trace	false	Log raw decoded connect-frame bytes (TRACE)
 log_utc	false	Log timestamps in UTC (with a Z), not local time
 log_max_mb	20	Log file cap in MB; past it, moved to <file>.1 (0: none)
+log_daily	false	A log file per UTC day, with UTC timestamps
+log_keep_days	30	Finished days kept with log_daily (0: all)
 freedv_verbosity	0	FreeDV modem verbosity (0\-3)
 ptt:method	none	none, hamlib, serial, cm108, hermes_shm, or gpio
 ptt:line	rts	rts, dtr, or both (serial method)
@@ -536,6 +540,24 @@ Switch the busy detector's new noise floor at each scan hop while running
 (not saved).
 .B BUSYRESEED
 alone reports it.
+.TP
+.B BUSYTHRESHOLD \fIdB\fP
+Set the busy detector's threshold while running (3..40, not saved).
+.TP
+.B BUSYHYSTERESIS \fIdB\fP
+Set the busy detector's release hysteresis while running (0..20, not saved).
+The threshold less the hysteresis must stay at 6 dB or more, or both
+commands answer WRONG: lower the hysteresis before the threshold, and raise
+the threshold before the hysteresis.
+.TP
+.B BUSYDEBOUNCE \fIms\fP
+Set how long a signal must last before the channel reads busy, while running
+(0..5000, not saved).
+.TP
+.B BUSYHANG \fIms\fP
+Set how long the channel must stay under the release level before it clears,
+while running (0..10000, not saved).
+Each of these four commands alone reports its value.
 .TP
 .B BUFFER
 Query the number of bytes pending in the transmit buffer.

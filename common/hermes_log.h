@@ -36,6 +36,16 @@ bool hermes_log_utc(void);
  * file moves to <path>.1, replacing the one before, and a new one starts at
  * <path>: at most twice the cap on disk (main:log_max_mb). */
 void hermes_log_set_max_bytes(unsigned long long bytes);
+/* One file per UTC day (main:log_daily; default off).  The first line logged
+ * after 0000Z moves the file to the name of the day it holds (mercury.log to
+ * mercury-2026-12-13.log) and starts a new one at its path; a file left from an
+ * earlier day moves at startup.  Past the size cap the day goes on in further
+ * files (mercury-2026-12-13.2.log), none replaced.  Only the newest keep_days
+ * days' files are kept (0: all).  Timestamps are then in UTC, whatever
+ * hermes_log_set_utc() says. */
+void hermes_log_set_daily(bool daily, int keep_days);
+/* A line naming the build, written at the top of each new daily file. */
+void hermes_log_set_build(const char *build);
 void hermes_log_set_component_level(const char *component, hermes_log_level_t level);
 
 /**
