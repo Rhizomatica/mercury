@@ -89,6 +89,7 @@ void mercury_cli_print_usage(const char *prog)
 #endif
     printf(" -K                         List HAMLIB supported radio models.\n");
     printf(" -Q                         Test PTT: key the configured backend for one second, release it, and exit.\n");
+    printf(" -N                         Keep running when the sound card or radio fails to start (as the GUI does), so another device can be set from the UI; implied by -G. Default: exit with an error after 13 s.\n");
     printf(" -t                         Test TX mode.\n");
     printf(" -r                         Test RX mode.\n");
     printf(" -V                         Print version information and exit.\n");
@@ -128,7 +129,7 @@ int mercury_cli_parse(int argc, char **argv,
         return -1;
 
     const int mode_count = mercury_cli_mode_count();
-    const char *optstring = "hc:s:m:f:H:k:li:o:x:p:b:zvtrL:JP:R:U:A:C:SKWGQTVdF:";
+    const char *optstring = "hc:s:m:f:H:k:li:o:x:p:b:zvtrL:JP:R:U:A:C:SKWGQTVdF:N";
 
     memset(out, 0, sizeof(*out));
     cfg_set_defaults(&out->cfg);
@@ -222,6 +223,7 @@ int mercury_cli_parse(int argc, char **argv,
             break;
         case 'G':
             out->cfg.ui_enabled = true;
+            out->keep_on_audio_fail = true;   /* -G implies -N (#505) */
             break;
         case 'T':
             out->cfg.tls_enabled = true;
@@ -392,6 +394,9 @@ int mercury_cli_parse(int argc, char **argv,
         case 'J':
             out->log_file_jsonl = true;
             break;
+        case 'N':
+            out->keep_on_audio_fail = true;
+            break;
         case 'R':
             if (optarg)
             {
@@ -541,7 +546,7 @@ int mercury_cli_run_ptt_test(const mercury_cli_t *cli)
     if (!cli || cli->action != MERCURY_CLI_TEST_PTT)
         return -1;
 
-    hermes_log_set_utc(cli->cfg.log_utc);
+    hermes_log_set_utc(cli->cfg.log_utc || cli->cfg.log_daily);
     bool log_ready = (hermes_log_init(256) == 0);
     if (log_ready)
         hermes_log_set_level(cli->cfg.trace ? HERMES_LOG_LEVEL_TRACE

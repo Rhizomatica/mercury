@@ -31,6 +31,7 @@ typedef struct {
     int            cpu_nr;        /* -c CPU pin, -1 = none                    */
     const char    *log_file_path; /* -L (NULL if unset; points into argv)     */
     bool           log_file_jsonl;/* -J                                       */
+    bool           keep_on_audio_fail; /* -N: stay up when audio fails to start */
     mercury_cli_action_t action;
 } mercury_cli_t;
 

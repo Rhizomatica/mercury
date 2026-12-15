@@ -88,6 +88,7 @@
  * 0.2-0.4 dB lower from -6 to +5 dB (test_mfsk_modem, white noise), so 0.25
  * more keeps the floor's readings where they were -- on air they agreed with
  * DATAC16's (+0.5 to +2.8 dB, K7EK, KG9NI, VE4KLM). */
+#define MFSK_FADE_SEGS         8   /* the eighths a frame's fade is read over */
 #ifndef MFSK_SNR_CAL_DB
 #define MFSK_SNR_CAL_DB        (-1.05)
 #endif
@@ -226,7 +227,7 @@ typedef struct {
      * index, -1 for none), sample ratio and dial offset in half subcarriers.
      * Its LLRs are in llr_di and its SNR sums in dm_snr_s/_n. */
     long            dm_key;
-    double          dm_rate, dm_hb, dm_snr_s, dm_snr_n;
+    double          dm_rate, dm_hb, dm_snr_s, dm_snr_n, dm_fade;
     long            pst_tried_abs;  /* furthest postamble whose payload was tried */
     long            pre_fail_abs;   /* where the payload of the last preamble whose
                                      * read failed starts (nominal rate), or -1:
@@ -251,6 +252,7 @@ typedef struct {
     long  carrier_scan_abs;/* carrier sense has searched up to here, or -1 */
     int   last_sync;
     float last_snr;
+    float last_fade;                /* the last frame's in-frame SNR spread (dB) */
 
     /* Carousel session seed, as freedv_set_crc_seed: every frame's CRC16 is
      * XORed with it, so an earlier or foreign session's frames fail. */
@@ -965,6 +967,7 @@ static int mfsk_decode_at(mfsk_modem_t *h, long key, const mfsk_read_t *rd, uint
      * KG9NI, 12.3 dB under at VE4KLM, where every MFSK2K frame decoded read
      * -7 to -15 dB and 18 of 21 "below the control mode" came from one. */
     double snr_s = 0.0, snr_n = 0.0;
+    double seg_s[MFSK_FADE_SEGS] = {0}, seg_n[MFSK_FADE_SEGS] = {0};
     for (int s = 0; s < h->NPAY; s++)
     {
         double complex dep[MFSK_NCAR];
@@ -989,7 +992,28 @@ static int mfsk_decode_at(mfsk_modem_t *h, long key, const mfsk_read_t *rd, uint
             double nbin = mfsk_median(off, n) / MFSK_SNR_MEDIAN;
             snr_s += emax - nbin;
             snr_n += nbin;
+            seg_s[s * MFSK_FADE_SEGS / h->NPAY] += emax - nbin;
+            seg_n[s * MFSK_FADE_SEGS / h->NPAY] += nbin;
         }
+    }
+    /* How the frame's SNR moves within it: the spread (dB, standard
+     * deviation) of its eighths' readings.  Through the real modem (MFSK2K
+     * and the floor, 40 frames a cell, on this in-band noise) white noise
+     * spread 0.09-0.48 dB from +3 dB down to -11 dB, 316 frames of 316 under
+     * 0.6; Watterson poor, moderate and good under 0.6 in 7 frames of 595
+     * (p10 0.63-2.35).  A fade shows inside one frame, where the readings
+     * between frames need several frames to tell (carousel, link_steady). */
+    {
+        double sum = 0.0, sq = 0.0;
+        for (int g = 0; g < MFSK_FADE_SEGS; g++)
+        {
+            double l = seg_n[g] > 0.0 && seg_s[g] > 0.0 ? seg_s[g] / seg_n[g] : 1e-4;
+            double db = 10.0 * log10(l < 1e-4 ? 1e-4 : l);
+            sum += db;
+            sq += db * db;
+        }
+        double m = sum / MFSK_FADE_SEGS;
+        h->dm_fade = sqrt(fmax(0.0, sq / MFSK_FADE_SEGS - m * m));
     }
     mfsk_demod(&h->m, h->rb, h->nb, h->llr);
     for (int t = 0; t < h->nb; t++)
@@ -1193,6 +1217,7 @@ static int mfsk_try_payload(mfsk_modem_t *h, int payoff, int ref, int pre_payoff
         double lin = h->dm_snr_n > 0.0 ? h->dm_snr_s / h->dm_snr_n * h->m.nStreams : 0.0;
         if (lin < 1e-4) lin = 1e-4;
         h->last_snr = (float)(10.0 * log10(lin) + h->snr_bin_to_3k_db + MFSK_SNR_CAL_DB);
+        h->last_fade = (float)(h->dm_fade > 0.0 ? h->dm_fade : 0.01);   /* 0 means unknown */
     }
     /* The next burst is read at this one's ratio first.  The offset is
      * reported as it reached us: in the receiver's own samples, of the burst's
@@ -1655,6 +1680,11 @@ static int mfsk_be_rawdata_rx(void *ctx, uint8_t *bytes_out, const int16_t *demo
     return nbytes;
 }
 
+static float mfsk_be_rx_fade_db(void *ctx)
+{
+    return ((mfsk_modem_t *)ctx)->last_fade;
+}
+
 static void mfsk_be_get_stats(void *ctx, int *sync, float *snr)
 {
     mfsk_modem_t *h = ctx;
@@ -1967,6 +1997,7 @@ const modem_backend_t modem_backend_mfsk = {
     .nin              = mfsk_be_nin,
     .rawdata_rx       = mfsk_be_rawdata_rx,
     .get_stats        = mfsk_be_get_stats,
+    .rx_fade_db       = mfsk_be_rx_fade_db,
     .get_rx_status    = mfsk_be_get_rx_status,
     .harq_reset       = mfsk_be_harq_reset,
     .set_harq         = mfsk_be_set_harq,

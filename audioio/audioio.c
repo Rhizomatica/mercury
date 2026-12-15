@@ -124,12 +124,15 @@ static int s_buffers_initialized = 0;
 static volatile bool audio_shutdown_ = false;  // local stop flag for audio threads
 
 /* Audio path health, reported to the UI so a bad device choice is visible.
- * Deliberately does NOT stop the process: the operator needs mercury alive to
- * pick a different card.  See audioio.h. */
+ * Does not stop the process itself: the GUI needs mercury alive to pick a
+ * different card; the command line's main.c exits on it.  See audioio.h. */
 static pthread_mutex_t s_health_lock = PTHREAD_MUTEX_INITIALIZER;
 static audio_health_t  s_cap_health  = AUDIO_HEALTH_STOPPED;
 static audio_health_t  s_play_health = AUDIO_HEALTH_STOPPED;
-static char            s_health_reason[192];
+/* One reason per direction: a path that comes up must not wipe the other's
+ * failure, and the command line's exit names both when both fail. */
+static char            s_cap_reason[192];
+static char            s_play_reason[192];
 
 /* [audio] pulse_keepalive (audioio_set_pulse_keepalive). */
 static _Atomic bool s_pulse_keepalive = false;
@@ -138,11 +141,11 @@ static void audio_health_set(bool capture, audio_health_t st, const char *reason
 {
     pthread_mutex_lock(&s_health_lock);
     if (capture) s_cap_health = st; else s_play_health = st;
+    char *r = capture ? s_cap_reason : s_play_reason;
     if (st == AUDIO_HEALTH_FAILED && reason)
-        snprintf(s_health_reason, sizeof(s_health_reason), "%s: %s",
-                 capture ? "capture" : "playback", reason);
+        snprintf(r, sizeof(s_cap_reason), "%s: %.180s", capture ? "capture" : "playback", reason);
     else if (st == AUDIO_HEALTH_RUNNING)
-        s_health_reason[0] = '\0';
+        r[0] = '\0';
     pthread_mutex_unlock(&s_health_lock);
 }
 
@@ -162,11 +165,19 @@ audio_health_t audioio_playback_health(void)
     return v;
 }
 
+/* The failed directions' reasons, "; " between them.  Caller holds the lock. */
+static void health_reason_locked(char *buf, size_t buflen)
+{
+    const char *c = s_cap_health  == AUDIO_HEALTH_FAILED ? s_cap_reason  : "";
+    const char *p = s_play_health == AUDIO_HEALTH_FAILED ? s_play_reason : "";
+    snprintf(buf, buflen, "%s%s%s", c, c[0] && p[0] ? "; " : "", p);
+}
+
 void audioio_health_reason(char *buf, size_t buflen)
 {
     if (!buf || buflen == 0) return;
     pthread_mutex_lock(&s_health_lock);
-    snprintf(buf, buflen, "%s", s_health_reason);
+    health_reason_locked(buf, buflen);
     pthread_mutex_unlock(&s_health_lock);
 }
 
@@ -175,7 +186,7 @@ bool audioio_health_ok(char *reason, size_t reasonlen)
     pthread_mutex_lock(&s_health_lock);
     bool ok = (s_cap_health != AUDIO_HEALTH_FAILED) &&
               (s_play_health != AUDIO_HEALTH_FAILED);
-    if (reason && reasonlen) snprintf(reason, reasonlen, "%s", s_health_reason);
+    if (reason && reasonlen) health_reason_locked(reason, reasonlen);
     pthread_mutex_unlock(&s_health_lock);
     return ok;
 }
@@ -264,7 +275,8 @@ void audioio_health_reset(void)
     pthread_mutex_lock(&s_health_lock);
     s_cap_health  = AUDIO_HEALTH_STOPPED;
     s_play_health = AUDIO_HEALTH_STOPPED;
-    s_health_reason[0] = '\0';
+    s_cap_reason[0]  = '\0';
+    s_play_reason[0] = '\0';
     pthread_mutex_unlock(&s_health_lock);
 }
 
@@ -1434,6 +1446,7 @@ void *radio_playback_thread(void *device_ptr)
     {
         HLOGE("audio-playback", "sound system '%s' is not available in this build",
               cfg_sound_system_name(audio_subsystem));
+        audio_health_set(false, AUDIO_HEALTH_FAILED, "sound system not available in this build");
         return NULL;
     }
 
@@ -1513,6 +1526,7 @@ void *radio_playback_thread(void *device_ptr)
         if (aconf.error == NULL || strcmp(aconf.error, "already initialized") != 0)
         {
             HLOGE("audio-play", "Error in audio->init(): %s", aconf.error ? aconf.error : "unknown");
+            audio_health_set(false, AUDIO_HEALTH_FAILED, aconf.error ? aconf.error : "cannot start the sound system");
             goto finish_play;
         }
         // "already initialized" is fine - another thread owns the context
@@ -2055,6 +2069,7 @@ void *radio_capture_thread(void *device_ptr)
     {
         HLOGE("audio-capture", "sound system '%s' is not available in this build",
               cfg_sound_system_name(audio_subsystem));
+        audio_health_set(true, AUDIO_HEALTH_FAILED, "sound system not available in this build");
         return NULL;
     }
 
@@ -2099,6 +2114,7 @@ void *radio_capture_thread(void *device_ptr)
         if (aconf.error == NULL || strcmp(aconf.error, "already initialized") != 0)
         {
             HLOGE("audio-cap", "Error in audio->init(): %s", aconf.error ? aconf.error : "unknown");
+            audio_health_set(true, AUDIO_HEALTH_FAILED, aconf.error ? aconf.error : "cannot start the sound system");
             goto finish_cap;
         }
         // "already initialized" is fine - another thread owns the context
