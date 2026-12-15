@@ -214,9 +214,30 @@ static double frame_snr(const station_t *rx, uint64_t f_start, int mode)
  * (CAR_CTL_SNR_OFFSET) is the channel's, applied where the channel judges and
  * reports its frames. */
 static double snr_offset;
+/* CAR_BURST_READ=1: each frame reads its own burst's S/N, as the modem's
+ * estimators do, not the channel's (the carrier's, at the transmitter's
+ * peak).  A peak-limited transmitter sends each mode that far under a steady
+ * carrier (utils/rung_sweep and psk_sweep, white noise); MFSK's from the air
+ * (sBitx bench 2026-12-13: it read 1.6 dB over DATAC16 on one link). */
+static bool burst_read;
+static double burst_under_db(int mode)
+{
+    switch (mode) {
+    case MERCURY_MODE_MFSK: case MERCURY_MODE_MFSK_W2: case MERCURY_MODE_MFSK_N16: case MERCURY_MODE_MFSK_N32:
+        return 1.6;
+    case MERCURY_MODE_PSK3: case ARQ_CONTROL_MODE_FAST: return 1.4;
+    case FREEDV_MODE_DATAC4:  return 3.9;
+    case FREEDV_MODE_DATAC3:  return 3.6;
+    case FREEDV_MODE_DATAC1:  return 4.2;
+    case FREEDV_MODE_DATAC17: return 3.7;
+    case FREEDV_MODE_QAM16C2: case FREEDV_MODE_DATAC17W: return 3.5;
+    case FREEDV_MODE_QAM16C2W: return 3.4;
+    default: return 3.2;                 /* DATAC16, DATAC15, the rest */
+    }
+}
 static double snr_bias(int mode)
 {
-    double b = snr_offset;
+    double b = snr_offset - (burst_read ? burst_under_db(mode) : 0.0);
     if (snr_biased && (mode == FREEDV_MODE_DATAC15 || mode == FREEDV_MODE_DATAC4 || mode == ARQ_CONTROL_MODE))
         b -= 3.5;
     return b;
@@ -777,6 +798,7 @@ void carousel_sim_run(uint64_t seed, const char *chan, bool bidir, uint64_t limi
     car_set_nav_below_db(getenv("CAR_NAV_BELOW") ? (float)atof(getenv("CAR_NAV_BELOW")) : 99.0f);
     car_set_nav_loss(getenv("CAR_NAV_LOSS") ? atof(getenv("CAR_NAV_LOSS")) : 0.3);
     snr_biased = getenv("CAR_SNR_BIAS") != NULL;
+    burst_read = getenv("CAR_BURST_READ") && strcmp(getenv("CAR_BURST_READ"), "0");
     snr_offset = getenv("CAR_SNR_OFFSET") ? atof(getenv("CAR_SNR_OFFSET")) : 0.0;
     /* CAR_CTL_SNR_OFFSET=<dB>: the control frames' estimate reads that much
      * off, and only theirs (#501).  0: as the channel reads. */
@@ -833,6 +855,7 @@ void carousel_sim_run(uint64_t seed, const char *chan, bool bidir, uint64_t limi
          * starts below where the data modes would put it (#501: the slow
          * climb at session start on MPD). */
         hears += ctl_snr_offset; heard += ctl_snr_offset;
+        if (burst_read) { hears -= burst_under_db(ARQ_CONTROL_MODE); heard -= burst_under_db(ARQ_CONTROL_MODE); }
         if (getenv("CAR_NOHINT")) hears = heard = -99.0;
         /* CAR_MFSK_TX=A, B or AB: that station transmits only MFSK, and both
          * ends know it from the connect (arq_fsm.c); a, b: its peer does not */
