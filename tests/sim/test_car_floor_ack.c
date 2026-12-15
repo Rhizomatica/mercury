@@ -102,6 +102,27 @@ void test_poll_without_data_keeps_the_named_rung(void)
     TEST_ASSERT_EQUAL_INT(named, car.rx_level);
 }
 
+/* Only a standalone poll during the watch for a floor ack can renew it.
+ * Check before the reply, which can make a new decision of its own. */
+static void check_no_renewal(uint64_t watch, int asked, int previous, int following)
+{
+    car.master = false;
+    bind_rx(&car, 2);
+    car.s_prev_lv = previous;
+    car.poll_n = asked;
+    car.deadline[CAR_T_W] = watch;
+    msg_t poll = { .type = M_POLL, .n = 1, .level = 1, .has_data = true,
+                   .h_n = following, .h_level = 2 };
+    s_on_ctl(&car, 3000, &poll, ARQ_CONTROL_MODE);
+    TEST_ASSERT_FALSE(car.s_asked_new);
+    TEST_ASSERT_EQUAL_UINT64(0, car.deadline[CAR_T_W]);
+}
+
+void test_poll_does_not_restart_a_cleared_watch(void) { check_no_renewal(0, 0, 0, 0); }
+void test_poll_does_not_renew_a_probe(void) { check_no_renewal(4000, 1, 0, 0); }
+void test_poll_does_not_renew_an_above_floor_fallback(void) { check_no_renewal(4000, 0, 1, 0); }
+void test_poll_with_a_round_does_not_renew_the_watch(void) { check_no_renewal(4000, 0, 0, 1); }
+
 /* The same ack again, answering M's REQ after the first was lost: I am on
  * the rung already, and the fallback is still the floor. */
 void test_a_repeated_floor_ack_keeps_the_fallback_at_the_floor(void)
@@ -210,6 +231,10 @@ int main(void)
     RUN_TEST(test_receiver_names_a_rung_from_the_floor);
     RUN_TEST(test_poll_with_data_rearms_floor_fallback_after_reply);
     RUN_TEST(test_poll_without_data_keeps_the_named_rung);
+    RUN_TEST(test_poll_does_not_restart_a_cleared_watch);
+    RUN_TEST(test_poll_does_not_renew_a_probe);
+    RUN_TEST(test_poll_does_not_renew_an_above_floor_fallback);
+    RUN_TEST(test_poll_with_a_round_does_not_renew_the_watch);
     RUN_TEST(test_receiver_keeps_its_fallback_at_the_floor);
     RUN_TEST(test_a_repeated_floor_ack_keeps_the_fallback_at_the_floor);
     RUN_TEST(test_an_ack_answering_a_req_about_a_floor_round_is_from_the_floor);
