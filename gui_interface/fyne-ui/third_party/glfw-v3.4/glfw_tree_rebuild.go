@@ -11,4 +11,4 @@ package glfw
 // once the change is committed.
 //
 //lint:ignore U1000 ^
-const upstreamTreeSHA = "7d2e4d59d9e1c48698ca685482e939a9cfb35ddf"
+const upstreamTreeSHA = "dec17354684a15cc87f87df790140489e371ccea"

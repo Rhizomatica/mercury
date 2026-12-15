@@ -92,7 +92,18 @@ GLFWbool _glfwSelectPlatform(int desiredID, _GLFWplatform* platform)
             // Only follow XDG_SESSION_TYPE if it is set correctly and the
             // environment looks plausble; otherwise fall back to detection
             if (strcmp(session, "wayland") == 0 && getenv("WAYLAND_DISPLAY"))
-                desiredID = GLFW_PLATFORM_WAYLAND;
+            {
+                for (i = 0;  i < count;  i++)
+                {
+                    if (supportedPlatforms[i].ID == GLFW_PLATFORM_WAYLAND &&
+                        supportedPlatforms[i].connect(GLFW_ANY_PLATFORM, platform))
+                    {
+                        return GLFW_TRUE;
+                    }
+                }
+                if (getenv("DISPLAY"))
+                    desiredID = GLFW_PLATFORM_X11;
+            }
             else if (strcmp(session, "x11") == 0 && getenv("DISPLAY"))
                 desiredID = GLFW_PLATFORM_X11;
         }
