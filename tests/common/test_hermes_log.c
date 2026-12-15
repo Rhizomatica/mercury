@@ -11,6 +11,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
+#include <dirent.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,9 +19,25 @@
 #include <unistd.h>
 #include <stdbool.h>
 #include <sys/stat.h>
+#include <time.h>
+#include <utime.h>
 
 #include "unity.h"
 #include "hermes_log.h"
+
+/* The logger's clock (tests/Makefile builds it with clock_gettime renamed to
+ * this): the real time, or g_fake_now while that is set. */
+static _Atomic long long g_fake_now = 0;
+int test_clock_gettime(clockid_t id, struct timespec *ts)
+{
+    (void)id;
+    long long fake = g_fake_now;
+    if (!fake)
+        return timespec_get(ts, TIME_UTC) == TIME_UTC ? 0 : -1;
+    ts->tv_sec = (time_t)fake;
+    ts->tv_nsec = 0;
+    return 0;
+}
 
 /* Run hermes_log_set_file() with fd 2 redirected to a scratch file and copy
  * what it wrote into `out`.  Restores stderr before returning, so a failed
@@ -306,6 +323,199 @@ void test_file_rotates_past_the_cap(void)
     unlink(tmpl);
 }
 
+/* ---- main:log_daily ---- */
+
+#define DEC13_2359Z 1797206399LL   /* 2026-12-13 23:59:59 UTC */
+
+static char g_dir[64], g_log_path[96];
+
+static void daily_begin(int keep_days)
+{
+    strcpy(g_dir, "/tmp/mercury_daily_XXXXXX");
+    TEST_ASSERT_NOT_NULL(mkdtemp(g_dir));
+    snprintf(g_log_path, sizeof g_log_path, "%s/engine.log", g_dir);
+    hermes_log_set_daily(true, keep_days);
+    hermes_log_set_build("Mercury test-build");
+}
+
+static void daily_open(void)
+{
+    TEST_ASSERT_EQUAL_INT(0, hermes_log_init(64));
+    hermes_log_set_level(HERMES_LOG_LEVEL_ERROR);
+    TEST_ASSERT_EQUAL_INT(0, hermes_log_set_file(g_log_path, HERMES_LOG_LEVEL_DEBUG, false));
+}
+
+static void daily_end(void)
+{
+    g_fake_now = 0;
+    hermes_log_set_daily(false, 0);
+    hermes_log_set_build(NULL);
+    hermes_log_set_max_bytes(0);
+    DIR *d = opendir(g_dir);
+    TEST_ASSERT_NOT_NULL(d);
+    struct dirent *e;
+    char path[400];
+    while ((e = readdir(d)) != NULL)
+    {
+        snprintf(path, sizeof path, "%s/%s", g_dir, e->d_name);
+        unlink(path);
+    }
+    closedir(d);
+    rmdir(g_dir);
+}
+
+static const char *in_dir(const char *name)
+{
+    static char path[160];
+    snprintf(path, sizeof path, "%s/%s", g_dir, name);
+    return path;
+}
+
+static void make_file(const char *name)
+{
+    FILE *fp = fopen(in_dir(name), "w");
+    TEST_ASSERT_NOT_NULL(fp);
+    fputs("left here\n", fp);
+    fclose(fp);
+}
+
+static bool there(const char *name)
+{
+    struct stat st;
+    return stat(in_dir(name), &st) == 0;
+}
+
+/* A line at 23:59:59Z and one at 00:00:00Z are in two files, each with its own
+ * day only; the new one names the build.  Stamps are UTC without log_utc. */
+void test_daily_file_ends_at_0000z(void)
+{
+    bool other;
+    daily_begin(0);
+    g_fake_now = DEC13_2359Z;
+    daily_open();
+    HLOGI("test", "last-of-13");
+    g_fake_now = DEC13_2359Z + 1;
+    HLOGI("test", "first-of-14");
+    g_fake_now = DEC13_2359Z;          /* the clock stepped back: no new file */
+    HLOGI("test", "stepped-back");
+    g_fake_now = DEC13_2359Z + 2;
+    HLOGI("test", "second-of-14");
+    hermes_log_shutdown();
+
+    TEST_ASSERT_EQUAL_INT(1, count_lines_with(in_dir("engine-2026-12-13.log"),
+                                              "2026-12-13 23:59:59.000Z [+0.000s] [INF] [test] last-of-13",
+                                              "2026-12-14", &other));
+    TEST_ASSERT_FALSE_MESSAGE(other, "the finished day's file has a line of the next day");
+    TEST_ASSERT_EQUAL_INT(2, count_lines_with(g_log_path, "-of-14", "Mercury test-build", &other));
+    TEST_ASSERT_TRUE_MESSAGE(other, "the new file does not name the build");
+    TEST_ASSERT_EQUAL_INT(1, count_lines_with(g_log_path, "stepped-back", "engine-2026-12-13.log", &other));
+    TEST_ASSERT_TRUE_MESSAGE(other, "the new file does not say where the earlier lines are");
+    TEST_ASSERT_FALSE(there("engine-2026-12-13.2.log"));
+    TEST_ASSERT_FALSE(there("engine-2026-12-14.log"));
+    daily_end();
+}
+
+/* A file last written on an earlier day moves at startup, under that day; one
+ * of today goes on. */
+void test_daily_file_left_from_an_earlier_day_moves_at_startup(void)
+{
+    bool other;
+    daily_begin(0);
+    make_file("engine.log");
+    struct utimbuf t = { .actime = DEC13_2359Z - 3 * 86400, .modtime = DEC13_2359Z - 3 * 86400 };
+    TEST_ASSERT_EQUAL_INT(0, utime(g_log_path, &t));
+    g_fake_now = DEC13_2359Z;
+    daily_open();
+    hermes_log_shutdown();
+    TEST_ASSERT_EQUAL_INT(1, count_lines_with(in_dir("engine-2026-12-10.log"), "left here", NULL, &other));
+    TEST_ASSERT_EQUAL_INT(0, count_lines_with(g_log_path, "left here", NULL, &other));
+
+    t.actime = t.modtime = DEC13_2359Z;
+    TEST_ASSERT_EQUAL_INT(0, utime(g_log_path, &t));
+    daily_open();
+    HLOGI("test", "after-restart");
+    hermes_log_shutdown();
+    TEST_ASSERT_EQUAL_INT(1, count_lines_with(g_log_path, "after-restart", "writing log to", &other));
+    TEST_ASSERT_FALSE(there("engine-2026-12-13.log"));
+    daily_end();
+}
+
+/* Past the cap the day goes on in numbered files: no line is replaced. */
+void test_daily_file_past_the_cap_keeps_the_whole_day(void)
+{
+    bool other;
+    daily_begin(0);
+    hermes_log_set_max_bytes(4096);
+    g_fake_now = DEC13_2359Z;
+    daily_open();
+    const int lines = 120;
+    for (int i = 0; i < lines; i++)
+        HLOGI("test", "day-line %03d ....................................", i);
+    g_fake_now = DEC13_2359Z + 1;
+    HLOGI("test", "next day");
+    hermes_log_shutdown();
+
+    TEST_ASSERT_TRUE(there("engine-2026-12-13.2.log"));
+    TEST_ASSERT_FALSE(there("engine.log.1"));
+    int n = count_lines_with(in_dir("engine-2026-12-13.log"), "day-line", "day-line 000", &other);
+    TEST_ASSERT_TRUE_MESSAGE(other, "the unnumbered file is not the day's first");
+    for (int part = 2; part < 20; part++)
+    {
+        char name[64];
+        snprintf(name, sizeof name, "engine-2026-12-13.%d.log", part);
+        if (there(name))
+            n += count_lines_with(in_dir(name), "day-line", NULL, &other);
+    }
+    TEST_ASSERT_EQUAL_INT_MESSAGE(lines, n, "lines of the day are missing");
+    daily_end();
+}
+
+/* main:log_keep_days keeps the newest days that have files, every part of
+ * them, and deletes nothing that is not a daily file of this log. */
+void test_daily_files_keep_the_newest_days(void)
+{
+    static const char *const gone[] = { "engine-2026-12-10.log", "engine-2026-12-10.2.log",
+                                        "engine-2025-01-01.log" };
+    static const char *const kept[] = { "engine-2026-12-11.log", "engine-2026-12-11.2.log",
+                                        "engine-2025-01-01-notes.log", "engine-2025-01-01.log.bak",
+                                        "engine-2025-01-01.x.log", "engine-2025-01-01..log",
+                                        "engine-2025-1-01.log", "other-2025-01-01.log",
+                                        "engine-2025-01-01", "engine.log.1", "ui.log" };
+    daily_begin(2);
+    for (size_t i = 0; i < sizeof gone / sizeof gone[0]; i++) make_file(gone[i]);
+    for (size_t i = 0; i < sizeof kept / sizeof kept[0]; i++) make_file(kept[i]);
+    g_fake_now = DEC13_2359Z;
+    daily_open();
+    g_fake_now = DEC13_2359Z + 1;
+    HLOGI("test", "next day");
+    hermes_log_shutdown();
+
+    TEST_ASSERT_TRUE(there("engine-2026-12-13.log"));
+    for (size_t i = 0; i < sizeof gone / sizeof gone[0]; i++)
+        TEST_ASSERT_FALSE_MESSAGE(there(gone[i]), gone[i]);
+    for (size_t i = 0; i < sizeof kept / sizeof kept[0]; i++)
+        TEST_ASSERT_TRUE_MESSAGE(there(kept[i]), kept[i]);
+    daily_end();
+}
+
+/* Off (the default): the log goes through 0000Z in one file. */
+void test_no_daily_file_unless_asked(void)
+{
+    bool other;
+    daily_begin(1);
+    hermes_log_set_daily(false, 1);
+    g_fake_now = DEC13_2359Z;
+    daily_open();
+    HLOGI("test", "line one");
+    g_fake_now = DEC13_2359Z + 1;
+    HLOGI("test", "line two");
+    hermes_log_shutdown();
+    TEST_ASSERT_EQUAL_INT(2, count_lines_with(g_log_path, "[test] line", "Mercury test-build", &other));
+    TEST_ASSERT_FALSE(other);
+    TEST_ASSERT_FALSE(there("engine-2026-12-13.log"));
+    daily_end();
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -316,5 +526,10 @@ int main(void)
     RUN_TEST(test_set_file_same_path_announced_once);
     RUN_TEST(test_timestamps_local_by_default_utc_with_z);
     RUN_TEST(test_file_rotates_past_the_cap);
+    RUN_TEST(test_daily_file_ends_at_0000z);
+    RUN_TEST(test_daily_file_left_from_an_earlier_day_moves_at_startup);
+    RUN_TEST(test_daily_file_past_the_cap_keeps_the_whole_day);
+    RUN_TEST(test_daily_files_keep_the_newest_days);
+    RUN_TEST(test_no_daily_file_unless_asked);
     return UNITY_END();
 }

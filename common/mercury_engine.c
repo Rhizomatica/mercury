@@ -200,6 +200,8 @@ int mercury_engine_init(const mercury_config *cfg,
     arq_protocol_set_call_mfsk500(cfg->call_mfsk500);
     arq_protocol_set_answer_bw500(cfg->answer_bw500);
     car_set_rung7(cfg->rung7);
+    car_set_steady_climb(cfg->steady_climb);
+    car_set_deaf_mfsk_keep(cfg->deaf_mfsk_keep);
     arq_set_tx_mfsk_only(cfg->mfsk_tx_only);
     arq_set_max_keydown_s(cfg->max_keydown_s);
     modem_set_tx_gain(powf(10.0f, cfg->tx_gain_db / 20.0f));
@@ -251,6 +253,10 @@ int mercury_engine_init(const mercury_config *cfg,
     {
         hermes_log_set_utc(cfg->log_utc);
         hermes_log_set_max_bytes((unsigned long long)cfg->log_max_mb * 1024ULL * 1024ULL);
+        hermes_log_set_daily(cfg->log_daily, cfg->log_keep_days);
+        char build[64];
+        snprintf(build, sizeof(build), "Mercury %s (git %.8s)", MERCURY_VERSION, GIT_HASH);
+        hermes_log_set_build(build);
         hermes_log_level_t min_level = cfg->trace ? HERMES_LOG_LEVEL_TRACE
                                       : verbose ? HERMES_LOG_LEVEL_DEBUG
                                                 : HERMES_LOG_LEVEL_INFO;
@@ -264,7 +270,7 @@ int mercury_engine_init(const mercury_config *cfg,
         HLOGI("engine", "Logger initialised (min_level=%s)",
               cfg->trace ? "TRACE" : verbose ? "DEBUG" : "INFO");
         /* Testers' logs are often all we get: say which build wrote them. */
-        HLOGI("engine", "Mercury %s (git %.8s)", MERCURY_VERSION, GIT_HASH);
+        HLOGI("engine", "%s", build);
     }
     if (log_rc >= 0)
     {

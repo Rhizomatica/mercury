@@ -564,4 +564,88 @@ Two things the model showed:
   Since 2026-10-18 a connected station takes its peer's CALL
   (specs/connect, `NoDeafRedial`).
 
+## The station ID, outside the session (`IdIdle.tla`, `EndId.tla`, #754)
+
+Step 2 of [STATION-ID-PLAN.md](../../datalink_arq/STATION-ID-PLAN.md).  **Not
+in the code yet**; this is the rule the code is to follow.  The ID is a keydown
+of its own, sent only by a station with no session, so `SessionTeardown.tla`
+and `specs/turns` are unchanged.
+
+### `IdIdle.tla`: an ID only with no session
+
+One station, and a channel on which anything may be keyed at any time, so what
+holds does not depend on the peer.  A tick is 500 ms.  The rules:
+
+- An ID is owed when a session ends, and at the host's CONNECT if none is owed
+  yet.  A CONNECT that comes when the station is idle, or during a teardown or a
+  linger, is held until the station has no session and the ID is out or
+  dropped.  The teardown or the linger runs to its end meanwhile, so one ID ends
+  the last session and starts the new call.  A CONNECT while the station
+  answers another's CALL ends the answer at once (the host's hang-up path),
+  then the ID, then the call.
+- A CALL answered with no CONNECT held drops an ID still owed; the ID owed at
+  that session's end covers it.
+- It is keyed only once the ARQ has finished: no retry left, no reply owed, no
+  linger, no ACCEPT fallback.
+- It is keyed after `W` = **5 s** with nothing sensed, never over a signal.
+  Still owed after `Drop`, it is dropped.
+- From a session's end the host is held until the ID is out or dropped.
+
+**Why 5 s of quiet.**  A CALL on MFSK decodes up to 4.5 s after its end.  An ID
+keyed before that is on the air as the session begins, which the rule forbids
+and which delays the ACCEPT.  It is the wait a held CALL already makes
+(`ARQ_CALL_DECODE_WAIT_MS`).
+
+Properties: `OnlyIdle`, an ID is on the air only from a station with no
+session; `NoCarry`, an ID owed from a session is never carried into the next
+one, ours or answered; `NoWaitAnswer`, a CONNECT never waits for another
+station's CALL to be answered; `HostWaits`, the radio is not retuned from a session's end until the
+ID is out or dropped; `NeverOver`, never keyed over a sensed signal; `InTime`,
+out or dropped once `Drop` is reached; `Released` and `Placed` (liveness), the
+host and its CONNECT are let go.
+
+- `IdIdle.cfg`: no error (20 112 distinct states, `Drop` = 10 s; 108 312 with 60 s).
+- `Mut_idearly.cfg`: 3.5 s of quiet.  Violates `OnlyIdle`: the CALL decodes
+  during the ID.  4 s passes, by the tick's rounding.
+- `Mut_idtail.cfg`: keyed before the ARQ has finished.  Violates `OnlyIdle`.
+- `Mut_idcallnow.cfg`: the CONNECT does not wait for the ID.  Violates
+  `NoCarry`: the call starts with the last session's ID still owed.  Without
+  `NoCarry` it violates `OnlyIdle` too, the ID on the air as the call starts.
+- `Mut_idcarry.cfg`: a CONNECT during a teardown or a linger goes to the ARQ at
+  once, as today, and the ID owed is sent after that call.  Violates
+  `NoCarry`.
+- `Mut_idkeep.cfg`: a CALL answered keeps the ID owed from the last session.
+  Violates `NoCarry`.
+- `Mut_idwaitans.cfg`: a CONNECT while answering a CALL is held until the
+  answer ends.  Violates `NoWaitAnswer`.
+- `Mut_idcap.cfg`: after `Drop` it is keyed over the signal, as a station
+  message is (`ARQ_CHANNEL_DEFER_MAX`).  Violates `NeverOver`.
+- `Mut_idnodrop.cfg`: never dropped.  Violates `InTime`.
+- `Mut_idnohold.cfg`: the host is not held.  Violates `HostWaits`.
+- `IdIdle_overlap.cfg`: expected to fail, harmless.  Another station may start
+  during the ID, or too soon before it to be sensed (1 s, an assumption).
+
+Not modelled: a CALL decoded without ever being sensed; a host that sends
+`LISTEN OFF` although held (the plan: the ID is dropped); and a CONNECT in a
+session that is not ending.
+
+### `EndId.tla`: whether the two end-of-session IDs come out clean
+
+Two stations, a tick of 250 ms.  Nothing here can break a session: both ends
+are out of it, or the one still in it is retrying a DISCONNECT that no longer
+matters.  The model only sets the second wait: the **caller** keys its ID 5 s
+after its session ended, the **callee** 8 s after, so it hears the caller's and
+goes 5 s after that.
+
+- `EndId.cfg` (the caller ends the session), `EndId_callee.cfg` (the callee
+  does), `EndId_mfsk.cfg` and `EndId_mfsk500.cfg` (the DISCONNECT on the MFSK
+  floor), each end hearing the other: `NoOverlap` holds.
+- `Mut_idsamewait.cfg`: both wait 5 s.  Violates `NoOverlap`: the IDs cover each
+  other every time.  Swept in `EndId.cfg`, the callee's wait needs 7.5 s.
+- `EndId_retry.cfg`: expected to fail, harmless.  The caller misses the ACK
+  pattern, and the callee's ID meets its DISCONNECT retry.  The callee
+  would not have answered that retry anyway.
+- `EndId_lossy.cfg`: expected to fail, harmless.  After lost frames the two IDs
+  can also meet (`IdsApart`), and either may be garbled.
+
 Give each TLC run its own `-metadir`.

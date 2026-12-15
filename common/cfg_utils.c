@@ -78,6 +78,8 @@ void cfg_set_defaults(mercury_config *cfg)
     cfg->trace              = false;
     cfg->log_utc            = false;
     cfg->log_max_mb         = CFG_LOG_MAX_MB_DEFAULT;
+    cfg->log_daily          = false;
+    cfg->log_keep_days      = CFG_LOG_KEEP_DAYS_DEFAULT;
     cfg->freedv_verbosity   = 0;
     cfg->disconnect_drain_timeout_s = ARQ_DISCONNECT_DRAIN_TIMEOUT_S_DEFAULT;
     cfg->tnc_keepalive_s = 60;
@@ -96,6 +98,8 @@ void cfg_set_defaults(mercury_config *cfg)
     cfg->call_mfsk500                = ARQ_CALL_MFSK500_DEFAULT;
     cfg->answer_bw500                = ARQ_ANSWER_BW500_DEFAULT;
     cfg->rung7                       = false;
+    cfg->steady_climb                = false;
+    cfg->deaf_mfsk_keep              = false;
     cfg->removed_keys                = 0;
     cfg->mfsk_tx_only                = false;
     cfg->max_keydown_s               = 0;
@@ -544,6 +548,13 @@ static bool cfg_read_dict(mercury_config *cfg, dictionary *ini, const char *ini_
         i >= 0 && i <= CFG_LOG_MAX_MB_MAX)
         cfg->log_max_mb = i;
 
+    b = iniparser_getboolean(ini, CFG_KEY_LOG_DAILY, cfg->log_daily ? 1 : 0);
+    cfg->log_daily = (bool) b;
+
+    if (cfg_get_int(ini, CFG_KEY_LOG_KEEP_DAYS, &i, ini_path) &&
+        i >= 0 && i <= CFG_LOG_KEEP_DAYS_MAX)
+        cfg->log_keep_days = i;
+
     if (cfg_get_int(ini, CFG_KEY_FREEDV_VERBOSITY, &i, ini_path) &&
         i >= 0 && i <= 3)
         cfg->freedv_verbosity = i;
@@ -581,6 +592,9 @@ static bool cfg_read_dict(mercury_config *cfg, dictionary *ini, const char *ini_
     cfg->answer_bw500 = (bool) iniparser_getboolean(ini, CFG_KEY_ARQ_ANSWER_BW500,
                                                     cfg->answer_bw500 ? 1 : 0);
     cfg->rung7 = (bool) iniparser_getboolean(ini, CFG_KEY_ARQ_RUNG7, cfg->rung7 ? 1 : 0);
+    cfg->steady_climb = (bool) iniparser_getboolean(ini, CFG_KEY_ARQ_STEADY_CLIMB, cfg->steady_climb ? 1 : 0);
+    cfg->deaf_mfsk_keep = (bool) iniparser_getboolean(ini, CFG_KEY_ARQ_DEAF_MFSK_KEEP,
+                                                      cfg->deaf_mfsk_keep ? 1 : 0);
 
     cfg->mfsk_tx_only = (bool) iniparser_getboolean(ini, CFG_KEY_ARQ_MFSK_TX_ONLY,
                                                     cfg->mfsk_tx_only ? 1 : 0);
@@ -592,16 +606,28 @@ static bool cfg_read_dict(mercury_config *cfg, dictionary *ini, const char *ini_
                                                    cfg->busy_detect ? 1 : 0);
 
     if (cfg_get_int(ini, CFG_KEY_BUSY_THRESHOLD_DB, &i, ini_path) &&
-        i >= 3 && i <= 40)      cfg->busy_threshold_db = i;
+        i >= CFG_BUSY_THRESHOLD_DB_MIN && i <= CFG_BUSY_THRESHOLD_DB_MAX)
+        cfg->busy_threshold_db = i;
 
     if (cfg_get_int(ini, CFG_KEY_BUSY_HYSTERESIS_DB, &i, ini_path) &&
-        i >= 0 && i <= 20)      cfg->busy_hysteresis_db = i;
+        i >= CFG_BUSY_HYSTERESIS_DB_MIN && i <= CFG_BUSY_HYSTERESIS_DB_MAX)
+        cfg->busy_hysteresis_db = i;
 
     if (cfg_get_int(ini, CFG_KEY_BUSY_ON_DEBOUNCE_MS, &i, ini_path) &&
-        i >= 0 && i <= 5000)    cfg->busy_on_debounce_ms = i;
+        i >= CFG_BUSY_ON_DEBOUNCE_MS_MIN && i <= CFG_BUSY_ON_DEBOUNCE_MS_MAX)
+        cfg->busy_on_debounce_ms = i;
 
     if (cfg_get_int(ini, CFG_KEY_BUSY_HANG_MS, &i, ini_path) &&
-        i >= 0 && i <= 10000)   cfg->busy_hang_ms = i;
+        i >= CFG_BUSY_HANG_MS_MIN && i <= CFG_BUSY_HANG_MS_MAX)
+        cfg->busy_hang_ms = i;
+
+    if (!cfg_busy_release_ok(cfg->busy_threshold_db, cfg->busy_hysteresis_db))
+        fprintf(stderr, "cfg_read: busy_threshold_db %d less busy_hysteresis_db %d "
+                "releases BUSY at %d dB over the noise floor, under %d: on plain "
+                "noise BUSY may never clear\n", cfg->busy_threshold_db,
+                cfg->busy_hysteresis_db,
+                cfg->busy_threshold_db - cfg->busy_hysteresis_db,
+                CFG_BUSY_RELEASE_DB_MIN);
 
     cfg->busy_reseed_on_hop = (bool) iniparser_getboolean(ini, CFG_KEY_BUSY_RESEED_ON_HOP,
                                                           cfg->busy_reseed_on_hop ? 1 : 0);
@@ -841,6 +867,8 @@ bool cfg_write(const mercury_config *cfg, const char *ini_path)
     fprintf(f, "trace = %s\n",             cfg->trace ? "true" : "false");
     fprintf(f, "log_utc = %s\n",           cfg->log_utc ? "true" : "false");
     fprintf(f, "log_max_mb = %d\n",        cfg->log_max_mb);
+    fprintf(f, "log_daily = %s\n",         cfg->log_daily ? "true" : "false");
+    fprintf(f, "log_keep_days = %d\n",     cfg->log_keep_days);
     fprintf(f, "freedv_verbosity = %d\n",  cfg->freedv_verbosity);
     fprintf(f, "\n[ptt]\n");
     fprintf(f, "method = %s\n", cfg_ptt_method_name(cfg->ptt.method));
@@ -869,6 +897,8 @@ bool cfg_write(const mercury_config *cfg, const char *ini_path)
     fprintf(f, "call_mfsk500 = %s\n", cfg->call_mfsk500 ? "true" : "false");
     fprintf(f, "answer_bw500 = %s\n", cfg->answer_bw500 ? "true" : "false");
     fprintf(f, "rung7 = %s\n", cfg->rung7 ? "true" : "false");
+    fprintf(f, "steady_climb = %s\n", cfg->steady_climb ? "true" : "false");
+    fprintf(f, "deaf_mfsk_keep = %s\n", cfg->deaf_mfsk_keep ? "true" : "false");
     fprintf(f, "mfsk_tx_only = %s\n", cfg->mfsk_tx_only ? "true" : "false");
     fprintf(f, "max_keydown_s = %d\n", cfg->max_keydown_s);
 
@@ -1036,6 +1066,8 @@ bool cfg_write_template(const char *ini_path)
     X(TRACE,               trace,                   CFG_BOOL,    CFG_AS_BOOL) \
     X(LOG_UTC,             log_utc,                 CFG_BOOL,    CFG_AS_BOOL) \
     X(LOG_MAX_MB,          log_max_mb,              CFG_INT,     CFG_AS_INT) \
+    X(LOG_DAILY,           log_daily,               CFG_BOOL,    CFG_AS_BOOL) \
+    X(LOG_KEEP_DAYS,       log_keep_days,           CFG_INT,     CFG_AS_INT) \
     X(FREEDV_VERBOSITY,    freedv_verbosity,        CFG_INT,     CFG_AS_INT) \
     X(HAMLIB_LOG_LEVEL,    ptt.hamlib_log_level,    CFG_INT,     CFG_AS_INT) \
     X(RADIO_SERIAL_SPEED,  ptt.hamlib_serial_speed, CFG_INT,     CFG_AS_INT) \
@@ -1068,6 +1100,8 @@ bool cfg_write_template(const char *ini_path)
     X(ARQ_CALL_MFSK500,    call_mfsk500,            CFG_BOOL,    CFG_AS_BOOL) \
     X(ARQ_ANSWER_BW500,    answer_bw500,            CFG_BOOL,    CFG_AS_BOOL) \
     X(ARQ_RUNG7,           rung7,                   CFG_BOOL,    CFG_AS_BOOL) \
+    X(ARQ_STEADY_CLIMB,    steady_climb,            CFG_BOOL,    CFG_AS_BOOL) \
+    X(ARQ_DEAF_MFSK_KEEP,  deaf_mfsk_keep,          CFG_BOOL,    CFG_AS_BOOL) \
     X(ARQ_MFSK_TX_ONLY,    mfsk_tx_only,            CFG_BOOL,    CFG_AS_BOOL) \
     X(ARQ_MAX_KEYDOWN_S,   max_keydown_s,           CFG_INT,     CFG_AS_INT) \
     X(BUSY_DETECT,         busy_detect,             CFG_BOOL,    CFG_AS_BOOL) \
