@@ -170,8 +170,9 @@ to the FSM, which calls as today.
   the linger, so most hosts won't redial then.
 - Dropped after **10 s** of a busy channel, and the call goes without it.
 - The host's DISCONNECT or ABORT meanwhile cancels both, if not yet keyed.
-- A CALL that decodes meanwhile is answered, and the held CONNECT goes to the
-  FSM as one that came then would (`fsm_accepting`).
+- A CALL that decodes meanwhile is answered by the FSM as today, and the held
+  CONNECT ends that answer at once, as below.  The ID still goes before the
+  call.
 
 What holding it means for the code step, since the FSM no longer sees the
 CONNECT during the teardown:
@@ -187,11 +188,11 @@ CONNECT during the teardown:
   linger, then 5 s and the ID.  Check Pat's and BPQ32's before the release.
 - **An answer in progress (`ACCEPTING`, or the ACCEPT fallback after it).**
   Held, the CONNECT would wait for the caller, or up to 240 s
-  (`ARQ_CAR_PEER_LOST_MS`) for the fallback to end.  Proposed: `arq.c` first
-  ends the answer through the host's hang-up path, which both states already
-  have (`APP_DISCONNECT`: `fsm_accepting`, `fsm_listening`).  Its
-  `DISCONNECTED` is left out as above, and then the ID goes, and the CONNECT.
-  Today the CONNECT abandons the answer the same way.  **To confirm with Rafael.**
+  (`ARQ_CAR_PEER_LOST_MS`) for the fallback to end.  Instead (Rafael,
+  2026-12-15, #791) `arq.c` ends the answer at once through the host's hang-up
+  path, which both states already have (`APP_DISCONNECT`: `fsm_accepting`,
+  `fsm_listening`).  Its `DISCONNECTED` is left out as above, and then the ID
+  goes, and the CONNECT.  Today the CONNECT abandons the answer the same way.
 
 **After the end.**  Every session that reached `CONNECTED` owes one ID, whatever
 ended it.  A call that never connected owes none: the caller has sent its own
@@ -201,7 +202,9 @@ fallback ends.
 - The **caller** keys it **5 s** after its ARQ has finished, the **callee** **8 s**
   after, so it hears the caller's and goes after it.
 - Still owed after **60 s** (the linger's length), it is dropped.
-- A CALL for us first is answered, and the ID goes after that session.
+- A CALL for us first is answered, and the ID still owed is dropped, with a log
+  line that says why (Rafael, 2026-12-15, #791).  It is not carried past that
+  session: the ID owed at its end covers it.
 
 **When it may key, in both cases:** nothing sensed for **5 s**
 (`ARQ_CALL_DECODE_WAIT_MS`), and nothing sensed now.  It is never keyed over a
@@ -330,8 +333,6 @@ who keys and when (Verification).
 
 ## Open questions
 
-- A CONNECT while answering a CALL (`ACCEPTING`, the ACCEPT fallback): end the
-  answer through the host's hang-up path first ("to confirm" above).
 - radiod decoding layout 3: hermes-radio-daemon #194 adds layout 2 only.
 - Is there a spare `id-ok` bit that older stations ignore, or does it need
   a new field or frame type?  (No minor revision is left.)

@@ -185,10 +185,12 @@ teardown  Mut_idcallnow                    IdIdle             NoCarry           
 teardown  Mut_idcap                        IdIdle             NeverOver              quick
 teardown  Mut_idcarry                      IdIdle             NoCarry                quick
 teardown  Mut_idearly                      IdIdle             OnlyIdle               quick
+teardown  Mut_idkeep                       IdIdle             NoCarry                quick
 teardown  Mut_idnodrop                     IdIdle             InTime                 quick
 teardown  Mut_idnohold                     IdIdle             HostWaits              quick
 teardown  Mut_idsamewait                   EndId              NoOverlap              quick
 teardown  Mut_idtail                       IdIdle             OnlyIdle               quick
+teardown  Mut_idwaitans                    IdIdle             NoWaitAnswer           quick
 teardown  Mut_ignorepattern                SessionTeardown    Clean                  quick
 teardown  Mut_lingerconnect                SessionTeardown    NoRevive               quick
 teardown  Mut_lostsilent                   SessionTeardown    NoSilentEnd            quick
