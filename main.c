@@ -351,13 +351,13 @@ int main(int argc, char *argv[])
      * backend reports FAILED while it goes on looking for a radio being
      * switched on.  Only a path that FAILED counts: one not up yet (RTP before
      * the radio streams, the test backends, which report nothing) is not a
-     * failure.  -N keeps it running, as the GUI does, and so does the UI
-     * interface (-G, ui_enabled): the web and Qt interfaces drive this engine
-     * and need it alive to set another device.  Either direction failing is
-     * enough: a modem that cannot transmit cannot answer a call. */
+     * failure.  -N keeps it running, as the GUI does, and -G implies it: the
+     * web and Qt interfaces drive this engine and need it alive to set
+     * another device.  The flag only, not ui_enabled in mercury.ini, which the
+     * GUI writes there itself.  Either direction failing is enough: a modem
+     * that cannot transmit cannot answer a call. */
     int exit_code = 0;
-    bool keep = cli.keep_on_audio_fail || cli.cfg.ui_enabled;
-    int audio_checks = keep ? 0 : AUDIO_START_CHECK_MS / 500;
+    int audio_checks = cli.keep_on_audio_fail ? 0 : AUDIO_START_CHECK_MS / 500;
     while (!mercury_stop && !g_stop_requested)
     {
         if (audio_checks > 0)
@@ -366,7 +366,7 @@ int main(int argc, char *argv[])
             audio_checks = c == AUDIO_HEALTH_RUNNING && p == AUDIO_HEALTH_RUNNING ? 0 : audio_checks - 1;
             if (audio_checks == 0 && (c == AUDIO_HEALTH_FAILED || p == AUDIO_HEALTH_FAILED))
             {
-                char why[192];
+                char why[400];   /* both directions' reasons */
                 audioio_health_reason(why, sizeof(why));
                 HLOGE("main", "Audio failed to start (%s): exiting.  Set the sound card with -i/-o, "
                       "or input_device/output_device in mercury.ini (mercury -z lists them); "

@@ -223,6 +223,7 @@ int mercury_cli_parse(int argc, char **argv,
             break;
         case 'G':
             out->cfg.ui_enabled = true;
+            out->keep_on_audio_fail = true;   /* -G implies -N (#505) */
             break;
         case 'T':
             out->cfg.tls_enabled = true;
