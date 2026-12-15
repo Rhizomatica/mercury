@@ -96,6 +96,7 @@
 #define CFG_KEY_ARQ_DEAF_MFSK_KEEP            "arq:deaf_mfsk_keep"
 #define CFG_KEY_ARQ_MFSK_TX_ONLY              "arq:mfsk_tx_only"
 #define CFG_KEY_ARQ_MAX_KEYDOWN_S             "arq:max_keydown_s"
+#define CFG_KEY_ARQ_STATION_ID                "arq:station_id"
 #define CFG_KEY_BUSY_DETECT                   "channel:busy_detect"
 #define CFG_KEY_BUSY_THRESHOLD_DB             "channel:busy_threshold_db"
 /* The busy detector's ranges, whole units: the ini's and those of the
@@ -238,6 +239,10 @@ typedef struct {
     int      max_keydown_s;             /* ARQ: longest carousel round asked
                                          * for or sent, in s.  0 (default):
                                          * the protocol's 30 s; else 5..30.  */
+    char     station_id[16];            /* ARQ: the station ID (#754),
+                                         * "disabled", "allow" (default: the
+                                         * host's CWID ON/OFF decides) or
+                                         * "always_on".                      */
     float    tx_gain_db;            /* Linear-equivalent gain on the modulator
                                     * TX samples, in dB. 0.0 = no change.
                                     * Range -20.0 .. +20.0 (clamped). */

@@ -1,8 +1,9 @@
 # Plan: station ID during and after an ARQ session (#754)
 
 Status: step 1 (the frame) is merged (#759).  Step 2, the ID before a call and
-after a session, has its models (`specs/teardown/IdIdle.tla`, `EndId.tla`) and
-no code yet.  Step 3, the ID during a long session, changes the ARQ and gets
+after a session, has its models (`specs/teardown/IdIdle.tla`, `EndId.tla`,
+#791) and its code: `datalink_arq/arq.c` ("Station ID"), the schedule in
+`modem/station_id.c`, `docs/STATION-ID.md`.  Step 3, the ID during a long session, changes the ARQ and gets
 its own plan and model later; what is here about it is a draft.  Unparked
 2026-12-09: station ID is legally required for amateur use, and Mercury sends
 none.  Reply on the issue:
@@ -288,7 +289,8 @@ who keys and when (Verification).
 2. **The ID before a call and after a session**, with no session on this
    station ("Outside the session" above).  This covers the callee, which today
    never identifies, and the "end of each communication" rule, with no ARQ
-   change.  The models come before the code (done).
+   change.  The models come before the code (done, #791); the code follows
+   them (`arq.c`, "Station ID").
    Also in this step, since it turns the ID on:
    - the switch: `[arq] station_id = disabled|allow|always_on`, default
      `allow`, with `CWID ON|OFF` acting only under `allow`, and the bare
@@ -325,8 +327,12 @@ who keys and when (Verification).
     no session, the host held until it is out.  `EndId.tla` (done): the two ends'
     waits.  Their mutants are in the README.  `SessionTeardown.tla` and
     `specs/turns` do not change for step 2.
-- Unit, step 2: no ID in each "not finished" state above, and the 5 s, 8 s,
-  10 s and 60 s.
+- Unit, step 2 (`tests/modem/test_station_id.c`, the schedule): no ID while
+  the station has a session, and the 5 s, 8 s, 10 s and 60 s.
+- Two daemons, step 2 (`tests/integration/mercury_station_id_test.go`): the
+  caller's ID before its CALL, both IDs after the session in order, the
+  callee's host held until its ID is out, and a redial during the teardown
+  told no DISCONNECTED, with one ID between the two calls.
 - Mixed versions: a new caller with an old callee and the reverse.  No
   failed sessions; the old end shows `STATION LAYOUT=3` as unknown.
 - Over the air: armysarge offered to test with MercuryChat.

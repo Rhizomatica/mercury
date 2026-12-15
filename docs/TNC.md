@@ -324,20 +324,36 @@ backlog to be sent.
 
 ### CWID
 
-Accepted so a host's start-up does not fail.  Mercury sends no CW ID and no
-periodic ID.  A `CALL` or `CQ` frame carries the sending station's callsign;
-other frames do not (an `ACCEPT` carries only CRC16s of the callsigns, data
-and `DISCONNECT` frames only the session id).  Identifying the station as
-your licence requires is up to the operator or the host program.
+Turns the station ID on or off ([STATION-ID.md](STATION-ID.md)).  Not a CW ID:
+a short frame with the callsign in plain ASCII, sent alone and only when the
+station has no session, once before each call it places and once after each
+session.  `CWID ON` and `CWID OFF` act only with `[arq] station_id = allow`,
+the default; with `disabled` no ID is ever sent, with `always_on` it always is.
+Pat sends `CWID ON` at every start.
 
 ```
 CWID ON\r
 CWID OFF\r
+CWID\r
 ```
 
-**Response:** `OK\r` for `ON` or `OFF`, in either case, `WRONG\r` otherwise.
-`CWID ON` logs an info line that no CW ID is sent.  Pat sends `CWID ON` at
-every start.
+**Response:** `OK\r` for `ON` or `OFF`, in either case, whatever the setting,
+so a host's start-up does not change.  `WRONG\r` for any other argument.
+
+A bare `CWID` asks whether Mercury will send the ID, and is answered `CWID ON\r`
+or `CWID OFF\r`, from the setting, the host's last `CWID ON|OFF` and `MYCALL`:
+a callsign of 14 or 15 characters does not fit the ID, so it is `CWID OFF`.  A
+host that identifies on its own should stop only on `CWID ON`; Mercury up to
+1.9.25 answers a bare `CWID` with `WRONG\r`.
+
+With the ID on, a `CONNECT` waits for it: Mercury holds the call until its ID
+has gone (5 s of a quiet channel, then 3.7 s on the air), and a `CONNECT`
+during a session's teardown or a callee's linger waits for that to end first.
+The host's connect timeout covers both.  After a session the host is held
+with `PENDING` until the ID is out, then `CANCELPENDING`.
+
+What the ID covers, and what it does not, is in [STATION-ID.md](STATION-ID.md).
+It does not cover a session longer than 10 minutes.
 
 ---
 
@@ -1605,6 +1621,17 @@ the true count.  BPQ32 closes a Winlink session after about 130 s with neither,
 even when an upload is only stalled, and a receiving station has nothing of
 its own to report (#392).  Treat a `BUFFER 1` immediately followed by `BUFFER 0`
 as no change.
+
+### IDSENT
+
+`IDSENT <call>`: this station's ID has gone out (its transmission has ended).
+Only to a host whose last `CWID` was `ON`, so a host that never asked for the
+ID gets no line it does not know.
+
+### IDHEARD
+
+`IDHEARD <call> <snr>`: another station's ID was decoded, in or out of a
+session; `<snr>` in whole dB.  Only to a host whose last `CWID` was `ON`.
 
 ### IAMALIVE
 

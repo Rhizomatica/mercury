@@ -30,6 +30,10 @@ typedef struct
     void (*send_crypto_status)(void);
     void (*send_bitrate)(uint32_t speed_level, uint32_t bps);
     void (*send_cleantxbuffer)(bool dropped_any);
+    /* Station ID (#754), to a host that sent CWID ON: ours has gone out
+     * (IDSENT <call>), another station's was decoded (IDHEARD <call> <snr>). */
+    void (*send_idsent)(const char *call);
+    void (*send_idheard)(const char *call, int snr_db);
 } arq_tnc_callbacks_t;
 
 /* Register the TNC notification callbacks (call once, after arq_init()).
@@ -50,5 +54,7 @@ void arq_tnc_send_encryption(bool encrypted);
 void arq_tnc_send_crypto_status(void);
 void arq_tnc_send_bitrate(uint32_t speed_level, uint32_t bps);
 void arq_tnc_send_cleantxbuffer(bool dropped_any);
+void arq_tnc_send_idsent(const char *call);
+void arq_tnc_send_idheard(const char *call, int snr_db);
 
 #endif /* ARQ_TNC_H */

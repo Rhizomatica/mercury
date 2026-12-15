@@ -386,6 +386,18 @@ mfsk_tx_only = false
 ; channels and 13-30 % on slow ones and at BW500.
 max_keydown_s = 0
 
+; The station ID (#754, docs/STATION-ID.md): a short frame with this
+; station's callsign in plain ASCII (DATAC16, 3.7 s), sent alone and only
+; when there is no session: once before each call this station places, and
+; once after each session, when it has fully ended.  Never over a signal.
+;   disabled   never; a host's CWID ON changes nothing
+;   allow      the host decides: on after CWID ON, off after CWID OFF, off
+;              until it says (default).  Pat sends CWID ON at every start.
+;   always_on  always, whatever the host says
+; A callsign of 14 or 15 characters does not fit the frame: no ID is sent
+; and the log says so.  It does not cover a session longer than 10 minutes.
+station_id = allow
+
 [channel]
 ; Channel-busy (occupancy) detector.  Mercury classifies the HF channel as
 ; busy/clear from the RX spectrum and reports transitions to the host with

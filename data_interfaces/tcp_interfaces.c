@@ -1531,11 +1531,22 @@ static void execute_control_command(char *buffer)
         return;
     }
 
-    /* CWID ON|OFF: Pat sends CWID ON after PUBLIC ON at every VARA HF
-     * start, without waiting for the answer.  Mercury sends no CW ID and no
-     * periodic ID: a CALL or CQ carries the sending station's callsign, other
-     * frames do not (arq_protocol.h).  Accepted so the host's init does not
-     * fail, and ON says so in the log.  The argument in either case. */
+    /* CWID ON|OFF: the station ID (#754, STATION-ID-PLAN.md).  Pat sends
+     * CWID ON after PUBLIC ON at every VARA HF start, without waiting for the
+     * answer.  Not a CW ID: a station message with the callsign in ASCII,
+     * before a call and after a session.  It acts only with [arq] station_id
+     * = allow (the default); disabled never sends one and always_on always
+     * does.  OK in every case, so the host's init does not change.
+     *
+     * A bare CWID asks whether Mercury will send it: CWID ON or CWID OFF,
+     * from the setting, the host's last CWID and a MYCALL that fits the ID
+     * (1-13 characters).  A host drops its own ID only on CWID ON. */
+    if (!strcmp(buffer, "CWID"))
+    {
+        const char *line = arq_station_id_query() ? "CWID ON\r" : "CWID OFF\r";
+        tcp_write(CTL_TCP_PORT, (uint8_t *)line, strlen(line));
+        return;
+    }
     if (command_args(buffer, "CWID"))
     {
         char words[CMD_MAX_WORDS][ARQ_EVENT_TEXT_MAX];
@@ -1545,8 +1556,10 @@ static void execute_control_command(char *buffer)
             reply_wrong(received);
             return;
         }
-        if (!strcasecmp(words[1], "ON"))
-            HLOGI("tcp-ctl", "CWID ON: Mercury sends no CW ID");
+        bool on = !strcasecmp(words[1], "ON");
+        arq_station_id_host(on);
+        HLOGI("tcp-ctl", "CWID %s: the station ID is %s", on ? "ON" : "OFF",
+              arq_station_id_query() ? "on" : "off");
         tcp_write(CTL_TCP_PORT, (uint8_t *)"OK\r", 3);
         return;
     }
@@ -3257,6 +3270,23 @@ void tnc_send_cleantxbuffer(bool dropped_any)
         HLOGW("tcp-ctl", "Error queuing CLEANTXBUFFER reply");
 }
 
+/* Station ID (#754), only to a host that sent CWID ON (arq.c). */
+void tnc_send_idsent(const char *call)
+{
+    char buffer[64];
+    snprintf(buffer, sizeof(buffer), "IDSENT %s\r", call ? call : "");
+    if (tnc_queue_line(buffer) < 0)
+        HLOGW("tcp-ctl", "Error queuing IDSENT message");
+}
+
+void tnc_send_idheard(const char *call, int snr_db)
+{
+    char buffer[64];
+    snprintf(buffer, sizeof(buffer), "IDHEARD %s %d\r", call ? call : "", snr_db);
+    if (tnc_queue_line(buffer) < 0)
+        HLOGW("tcp-ctl", "Error queuing IDHEARD message");
+}
+
 /* TNC notification callbacks registered into the ARQ layer.  Decouples ARQ
  * from this file: ARQ calls arq_tnc_send_*(), which dispatch here. */
 static const arq_tnc_callbacks_t g_arq_tnc_cbs = {
@@ -3271,6 +3301,8 @@ static const arq_tnc_callbacks_t g_arq_tnc_cbs = {
     .send_crypto_status = tnc_send_crypto_status,
     .send_bitrate       = tnc_send_bitrate_progress,
     .send_cleantxbuffer = tnc_send_cleantxbuffer,
+    .send_idsent        = tnc_send_idsent,
+    .send_idheard       = tnc_send_idheard,
 };
 
 void tnc_send_sn(float snr)

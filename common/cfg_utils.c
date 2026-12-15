@@ -22,6 +22,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <errno.h>
 #include <limits.h>
 #include <math.h>
@@ -103,6 +104,7 @@ void cfg_set_defaults(mercury_config *cfg)
     cfg->removed_keys                = 0;
     cfg->mfsk_tx_only                = false;
     cfg->max_keydown_s               = 0;
+    snprintf(cfg->station_id, sizeof(cfg->station_id), "allow");
     cfg->busy_detect                 = false;
     cfg->busy_threshold_db           = 10;
     cfg->busy_hysteresis_db          = 3;
@@ -601,6 +603,17 @@ static bool cfg_read_dict(mercury_config *cfg, dictionary *ini, const char *ini_
 
     if (cfg_get_int(ini, CFG_KEY_ARQ_MAX_KEYDOWN_S, &i, ini_path) &&
         (i == 0 || (i >= 5 && i <= 30))) cfg->max_keydown_s = i;
+    /* Refused, not read as the default: an operator who wrote "always_on"
+     * wrong must not quietly get a station that never identifies. */
+    s = iniparser_getstring(ini, CFG_KEY_ARQ_STATION_ID, NULL);
+    if (s) {
+        if (strcasecmp(s, "disabled") && strcasecmp(s, "allow") && strcasecmp(s, "always_on")) {
+            fprintf(stderr, "cfg_read: invalid [arq] station_id '%s' "
+                    "(use disabled, allow or always_on)\n", s);
+            return false;
+        }
+        snprintf(cfg->station_id, sizeof(cfg->station_id), "%s", s);
+    }
 
     cfg->busy_detect = (bool) iniparser_getboolean(ini, CFG_KEY_BUSY_DETECT,
                                                    cfg->busy_detect ? 1 : 0);
@@ -901,6 +914,7 @@ bool cfg_write(const mercury_config *cfg, const char *ini_path)
     fprintf(f, "deaf_mfsk_keep = %s\n", cfg->deaf_mfsk_keep ? "true" : "false");
     fprintf(f, "mfsk_tx_only = %s\n", cfg->mfsk_tx_only ? "true" : "false");
     fprintf(f, "max_keydown_s = %d\n", cfg->max_keydown_s);
+    fprintf(f, "station_id = %s\n", cfg->station_id);
 
     fprintf(f, "\n[channel]\n");
     fprintf(f, "busy_detect = %s\n", cfg->busy_detect ? "true" : "false");
@@ -1104,6 +1118,7 @@ bool cfg_write_template(const char *ini_path)
     X(ARQ_DEAF_MFSK_KEEP,  deaf_mfsk_keep,          CFG_BOOL,    CFG_AS_BOOL) \
     X(ARQ_MFSK_TX_ONLY,    mfsk_tx_only,            CFG_BOOL,    CFG_AS_BOOL) \
     X(ARQ_MAX_KEYDOWN_S,   max_keydown_s,           CFG_INT,     CFG_AS_INT) \
+    X(ARQ_STATION_ID,      station_id,              CFG_STR,     CFG_AS_WRITTEN) \
     X(BUSY_DETECT,         busy_detect,             CFG_BOOL,    CFG_AS_BOOL) \
     X(BUSY_THRESHOLD_DB,   busy_threshold_db,       CFG_INT,     CFG_AS_INT) \
     X(BUSY_HYSTERESIS_DB,  busy_hysteresis_db,      CFG_INT,     CFG_AS_INT) \

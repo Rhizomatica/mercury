@@ -383,7 +383,8 @@ test_arq_reactor_lock: datalink_arq/test_arq_reactor_lock.c $(UNITY_SRC) ../data
                        ../datalink_arq/arq_channels.c ../datalink_arq/arq_trace.c ../datalink_arq/arq_tnc.c \
                        ../common/ring_buffer_posix.c ../common/os_interop.c ../common/shm_posix.c \
                        ../common/virtual_clock.c ../common/hermes_log.c ../common/message_store.c \
-                       ../common/chan.c ../common/queue.c ../modem/framer.c ../modem/freedv/libfreedvdata.a \
+                       ../common/chan.c ../common/queue.c ../modem/framer.c ../modem/station_id.c \
+                       ../modem/freedv/libfreedvdata.a \
                        $(ARQ_CRYPTO_SRC)
 	$(CC) $(CFLAGS) -I../modem/freedv -I.. -o $@ $(filter-out ../datalink_arq/arq.c,$(filter %.c %.a %.o,$^)) $(LDFLAGS)
 

@@ -106,6 +106,13 @@ size_t arq_discard_stale_tx(void) { return 0; }
 void arq_set_trx(int trx) { arq_conn.TRX = trx; }
 int  arq_get_trx(void)    { return arq_conn.TRX; }
 
+/* Station ID (#754): the host's CWID as arq.c gets it, and what a bare CWID
+ * is told (arq.c decides it from the setting and MYCALL too). */
+static int  mock_cwid_host = -1;      /* -1: never said */
+static bool mock_station_id_on;
+void arq_station_id_host(bool cwid_on) { mock_cwid_host = cwid_on; }
+bool arq_station_id_query(void) { return mock_station_id_on; }
+
 void arq_conn_get_calls(char *my_call, char *src_addr, char *dst_addr, size_t bufsz)
 {
     if (bufsz == 0) return;
@@ -729,6 +736,41 @@ void test_cmd_cwid_on_off(void)
     char off[] = "CWID OFF";
     execute_control_command(off);
     assert_ok_response();
+    TEST_ASSERT_EQUAL(0, captured_cmd_count);
+}
+
+/* CWID ON and OFF reach the ARQ, which decides with [arq] station_id. */
+void test_cmd_cwid_tells_the_arq(void)
+{
+    mock_cwid_host = -1;
+    char on[] = "CWID ON";
+    execute_control_command(on);
+    assert_ok_response();
+    TEST_ASSERT_EQUAL_INT(1, mock_cwid_host);
+
+    tcp_write_call_count = 0;
+    char off[] = "CWID OFF";
+    execute_control_command(off);
+    assert_ok_response();
+    TEST_ASSERT_EQUAL_INT(0, mock_cwid_host);
+}
+
+/* A bare CWID asks whether the ID will be sent: CWID ON or CWID OFF, never
+ * OK (it was WRONG before #754). */
+void test_cmd_bare_cwid_is_the_state(void)
+{
+    mock_station_id_on = true;
+    char q[] = "CWID";
+    execute_control_command(q);
+    TEST_ASSERT_EQUAL(1, tcp_write_call_count);
+    TEST_ASSERT_EQUAL_STRING("CWID ON\r", (char *)last_tcp_write_buf);
+
+    tcp_write_call_count = 0;
+    mock_station_id_on = false;
+    char q2[] = "CWID";
+    execute_control_command(q2);
+    TEST_ASSERT_EQUAL(1, tcp_write_call_count);
+    TEST_ASSERT_EQUAL_STRING("CWID OFF\r", (char *)last_tcp_write_buf);
     TEST_ASSERT_EQUAL(0, captured_cmd_count);
 }
 
@@ -3434,6 +3476,8 @@ int main(void)
     RUN_TEST(test_tnc_send_cleantxbuffer);
     RUN_TEST(test_cmd_winlink_session);
     RUN_TEST(test_cmd_cwid_on_off);
+    RUN_TEST(test_cmd_cwid_tells_the_arq);
+    RUN_TEST(test_cmd_bare_cwid_is_the_state);
     RUN_TEST(test_cmd_cwid_bad_arg_is_wrong);
     RUN_TEST(test_cmd_cwid_lower_case_arg_is_ok);
     RUN_TEST(test_callsign_encodable);
