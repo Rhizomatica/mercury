@@ -576,8 +576,11 @@ and `specs/turns` are unchanged.
 One station, and a channel on which anything may be keyed at any time, so what
 holds does not depend on the peer.  A tick is 500 ms.  The rules:
 
-- An ID is owed when the host asks for a CONNECT and the station is idle (the
-  CONNECT is held until the ID is out or dropped), and when a session ends.
+- An ID is owed when a session ends, and at the host's CONNECT if none is owed
+  yet.  A CONNECT that comes when the station is idle, or during a teardown or a
+  linger, is held until the station has no session and the ID is out or
+  dropped.  The teardown or the linger runs to its end meanwhile, so one ID ends
+  the last session and starts the new call.
 - It is keyed only once the ARQ has finished: no retry left, no reply owed, no
   linger, no ACCEPT fallback.
 - It is keyed after `W` = **5 s** with nothing sensed, never over a signal.
@@ -590,17 +593,22 @@ and which delays the ACCEPT.  It is the wait a held CALL already makes
 (`ARQ_CALL_DECODE_WAIT_MS`).
 
 Properties: `OnlyIdle`, an ID is on the air only from a station with no
-session; `HostWaits`, the radio is not retuned from a session's end until the
+session; `NoCarry`, an ID owed from a session is never carried into a call of
+ours; `HostWaits`, the radio is not retuned from a session's end until the
 ID is out or dropped; `NeverOver`, never keyed over a sensed signal; `InTime`,
 out or dropped once `Drop` is reached; `Released` and `Placed` (liveness), the
 host and its CONNECT are let go.
 
-- `IdIdle.cfg`: no error (21 990 distinct states, `Drop` = 10 s).
+- `IdIdle.cfg`: no error (41 749 distinct states, `Drop` = 10 s).
 - `Mut_idearly.cfg`: 3.5 s of quiet.  Violates `OnlyIdle`: the CALL decodes
   during the ID.  4 s passes, by the tick's rounding.
 - `Mut_idtail.cfg`: keyed before the ARQ has finished.  Violates `OnlyIdle`.
 - `Mut_idcallnow.cfg`: the CONNECT does not wait for the ID.  Violates
-  `OnlyIdle`.
+  `NoCarry`: the call starts with the last session's ID still owed.  Without
+  `NoCarry` it violates `OnlyIdle` too, the ID on the air as the call starts.
+- `Mut_idcarry.cfg`: a CONNECT during a teardown or a linger goes to the ARQ at
+  once, as today, and the ID owed is sent after that call.  Violates
+  `NoCarry`.
 - `Mut_idcap.cfg`: after `Drop` it is keyed over the signal, as a station
   message is (`ARQ_CHANNEL_DEFER_MAX`).  Violates `NeverOver`.
 - `Mut_idnodrop.cfg`: never dropped.  Violates `InTime`.
@@ -608,8 +616,9 @@ host and its CONNECT are let go.
 - `IdIdle_overlap.cfg`: expected to fail, harmless.  Another station may start
   during the ID, or too soon before it to be sensed (1 s, an assumption).
 
-Not modelled: a CALL decoded without ever being sensed, and a host that sends
-`LISTEN OFF` although held (the plan: the ID is dropped).
+Not modelled: a CALL decoded without ever being sensed; a host that sends
+`LISTEN OFF` although held (the plan: the ID is dropped); and a CONNECT while
+answering a CALL, which the plan has end the answer first.
 
 ### `EndId.tla`: whether the two end-of-session IDs come out clean
 

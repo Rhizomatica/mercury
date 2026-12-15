@@ -157,17 +157,41 @@ host.  It is read from the session, not added to it: `LISTENING` or
 
 `arq_session_active()` is not enough: it is false through all of these.
 
-**Before the call.**  The host's CONNECT, the station having no session, is held
-in `arq.c` ahead of the FSM: the ID goes alone, then the CONNECT goes to the FSM,
-which calls as today.
+**Before the call.**  The host's CONNECT is held in `arq.c`, ahead of the FSM,
+until the station has no session; then the ID goes alone, and the CONNECT goes
+to the FSM, which calls as today.
+- **A CONNECT during a teardown or a linger is held the same way** (Rafael,
+  2026-12-15, #791).  The teardown or the linger runs to its end as if no
+  CONNECT had come, a path the ARQ already has; then one ID goes out, and the
+  CONNECT goes to the FSM.  That ID both ends the last session and starts the
+  new call, so no ID is ever owed across a call of ours.  The cost, only with
+  the ID on: a redial during a linger waits for its end (up to
+  `ARQ_LINGER_MS`, 60 s), then the ID.  The host is held by `PENDING` through
+  the linger, so most hosts won't redial then.
 - Dropped after **10 s** of a busy channel, and the call goes without it.
 - The host's DISCONNECT or ABORT meanwhile cancels both, if not yet keyed.
 - A CALL that decodes meanwhile is answered, and the held CONNECT goes to the
   FSM as one that came then would (`fsm_accepting`).
-- **A CONNECT during a teardown or a linger** goes to the FSM at once, as today,
-  with no ID before it.  Held instead, it would no longer end the drain or the
-  linger, which changes the ARQ.  The CALL carries the callsign, and the ID
-  still owed goes after that call.  **To confirm with Rafael.**
+
+What holding it means for the code step, since the FSM no longer sees the
+CONNECT during the teardown:
+- **The old session's `DISCONNECTED`.**  Today the FSM leaves it out when a
+  CONNECT is deferred (`notify_session_ended`): sent after the CONNECT, it reads
+  as "your call failed".  `arq.c` does the same while it holds a CONNECT, so the
+  host's next status is the new call's.
+- **The host's bytes.**  `arq.c` already flushes the old session's queue at a
+  CONNECT during a teardown.  That stays, and from the CONNECT on the old
+  session takes no more bytes from the queue: what the host writes next is for
+  the new call, and must not go out in the old session's drain.
+- **The host's connect timeout** now covers the rest of the teardown or the
+  linger, then 5 s and the ID.  Check Pat's and BPQ32's before the release.
+- **An answer in progress (`ACCEPTING`, or the ACCEPT fallback after it).**
+  Held, the CONNECT would wait for the caller, or up to 240 s
+  (`ARQ_CAR_PEER_LOST_MS`) for the fallback to end.  Proposed: `arq.c` first
+  ends the answer through the host's hang-up path, which both states already
+  have (`APP_DISCONNECT`: `fsm_accepting`, `fsm_listening`).  Its
+  `DISCONNECTED` is left out as above, and then the ID goes, and the CONNECT.
+  Today the CONNECT abandons the answer the same way.  **To confirm with Rafael.**
 
 **After the end.**  Every session that reached `CONNECTED` owes one ID, whatever
 ended it.  A call that never connected owes none: the caller has sent its own
@@ -306,8 +330,8 @@ who keys and when (Verification).
 
 ## Open questions
 
-- A CONNECT during a teardown or a linger going out with no ID before it ("to
-  confirm" above).
+- A CONNECT while answering a CALL (`ACCEPTING`, the ACCEPT fallback): end the
+  answer through the host's hang-up path first ("to confirm" above).
 - radiod decoding layout 3: hermes-radio-daemon #194 adds layout 2 only.
 - Is there a spare `id-ok` bit that older stations ignore, or does it need
   a new field or frame type?  (No minor revision is left.)

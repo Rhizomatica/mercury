@@ -181,8 +181,9 @@ teardown  Mut_crossedsilent                SessionTeardown    Clean             
 teardown  Mut_endheld                      SessionTeardown    NoLostWord             quick
 teardown  Mut_endsilence                   SessionTeardown    NoCut                  quick
 teardown  Mut_holdlate                     SessionTeardown    HoldOwnSession         quick
-teardown  Mut_idcallnow                    IdIdle             OnlyIdle               quick
+teardown  Mut_idcallnow                    IdIdle             NoCarry                quick
 teardown  Mut_idcap                        IdIdle             NeverOver              quick
+teardown  Mut_idcarry                      IdIdle             NoCarry                quick
 teardown  Mut_idearly                      IdIdle             OnlyIdle               quick
 teardown  Mut_idnodrop                     IdIdle             InTime                 quick
 teardown  Mut_idnohold                     IdIdle             HostWaits              quick
