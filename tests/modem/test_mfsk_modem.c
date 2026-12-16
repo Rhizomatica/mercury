@@ -1545,27 +1545,31 @@ void test_mfsk_modem_no_carrier_after_a_lost_frame(void)
  * What the scan for a second preamble (mfsk_carrier_sense) changes here is the count of runs
  * that hold, not the worst case: MFSK500 at -4 dB, 10 seeds, runs over 0.5 s: x0.996 8 -> 5,
  * x1.000 7 -> 6, x1.004 5 -> 4, and the longest hold stays where trunk's is.  So the bounds on
- * the three MFSK500 cells are trunk's, not 0.5 s: the cells are open (#691), and a bound at the
- * phantom's own length could not fail for what it watches.  Seed 0 reads 20.3 / 8.6 / 21.1 s on
- * trunk and 20.3 / 13.4 / 13.1 s here; the bound on x1.004 is trunk's worst over seeds 0 to 9
- * (15.3 s), which seed 0 here stays under. */
+ * the three floor cells (N32) are trunk's, not 0.5 s: the cells are open (#691), and a bound at
+ * the phantom's own length could not fail for what it watches.  Seed 0 reads 20.3 / 8.6 / 21.1 s
+ * on trunk and 20.3 / 13.4 / 13.1 s here.  Two bounds per cell: `bound`, the ceiling -- trunk's
+ * worst over seeds 0 to 9 with a margin, so 22 / 16 / 22 s (the x1.004 one was 15.3 s on trunk)
+ * -- which trunk and this branch both pass and so cannot catch a regression from here; and `now`,
+ * this branch's own seed-0 value plus 1 s, which a change that lengthens a hold fails (#802
+ * review).  A change that shortens one should lower `now`. */
 void test_mfsk_modem_no_carrier_after_a_lost_frame_off_clock(void)
 {
-    static const struct { int mode; double clock; double snr; double bound; } c[] = {
-        { MERCURY_MODE_MFSK,     0.996, -4.0, 0.5  },
-        { MERCURY_MODE_MFSK,     1.004, 30.0, 0.5  },
-        { MERCURY_MODE_MFSK_N32, 0.996, -4.0, 22.0 },
-        { MERCURY_MODE_MFSK_N32, 1.004, -4.0, 16.0 },
-        { MERCURY_MODE_MFSK_N32, 1.0,   -4.0, 22.0 },
+    static const struct { int mode; double clock; double snr; double bound; double now; } c[] = {
+        { MERCURY_MODE_MFSK,     0.996, -4.0, 0.5,  0.5  },
+        { MERCURY_MODE_MFSK,     1.004, 30.0, 0.5,  0.5  },
+        { MERCURY_MODE_MFSK_N32, 0.996, -4.0, 22.0, 21.3 },
+        { MERCURY_MODE_MFSK_N32, 1.004, -4.0, 16.0, 14.4 },
+        { MERCURY_MODE_MFSK_N32, 1.0,   -4.0, 22.0, 14.1 },
     };
     static const int bad[1] = {1};
     char msg[128], acc[512] = "";
     for (size_t i = 0; i < sizeof c / sizeof c[0]; i++) {
         be->close(ctx); ctx = be->open(c[i].mode);
         train_t r = burst_train_ex(c[i].snr, bad, 1, 0, 30.0, (train_opt_t){ c[i].clock, -1.0, 0.0 });
-        if (r.after_s >= c[i].bound) {
+        double lim = c[i].now < c[i].bound ? c[i].now : c[i].bound;
+        if (r.after_s >= lim) {
             snprintf(msg, sizeof msg, "case %zu (x%.3f, %.0f dB): sync %.1f s, bound %.1f s; ",
-                     i, c[i].clock, c[i].snr, r.after_s, c[i].bound);
+                     i, c[i].clock, c[i].snr, r.after_s, lim);
             strncat(acc, msg, sizeof acc - strlen(acc) - 1);
         }
     }

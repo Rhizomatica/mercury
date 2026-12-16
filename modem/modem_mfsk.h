@@ -162,8 +162,9 @@ void mfsk_pattern_window_reset(mfsk_pattern_window_t *w);
 /* Free the window's buffer (safe on a zeroed or already-freed window). */
 void mfsk_pattern_window_free(mfsk_pattern_window_t *w);
 
-/* The carrier hits carrier sense made (preamble starts, in input samples; the last 16),
- * for the tests.  Returns how many were written to out. */
+/* The carrier hits carrier sense made (preamble starts, in input samples; the last 16,
+ * oldest first), for the tests.  Returns how many were written to out (the latest `max`
+ * of them if there are more). */
 int mfsk_carrier_hits(void *ctx, long *out, int max);
 
 #endif /* MERCURY_MODEM_MFSK_H */
