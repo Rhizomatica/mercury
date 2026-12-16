@@ -102,7 +102,7 @@ endif
 WIN_CC ?= x86_64-w64-mingw32-gcc
 WINE ?= wine
 WIN_TEST_BINS = test_ring_buffer test_arq_protocol test_arq_timing test_arq_fsm test_arq_sim test_arq_conn \
-                test_arq_tnc test_cfg_utils test_channel_busy test_cap_recover test_play_recover test_pcm24 \
+                test_arq_tnc test_cfg_utils test_channel_busy test_cap_recover test_play_recover test_pcm24 test_dev_name \
                 test_resampler test_freedv_harq test_sock_wire test_rtp_wire test_hl2_wire test_hl2_dsp \
                 test_virtual_clock test_watterson test_mercury_prng test_car_short_msg test_car_deaf_ack test_car_floor_mark \
                 test_carousel_sim test_car_poll_size test_car_drop_rung test_car_probe_up test_mfsk test_mfsk_harq test_rs_erasure \
@@ -168,6 +168,10 @@ test_play_recover: audioio/test_play_recover.c $(UNITY_SRC) ../audioio/play_reco
 
 test_pcm24: audioio/test_pcm24.c $(UNITY_SRC)
 	$(CC) $(CFLAGS) -I../audioio -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS) -lm
+
+# Windows device names compared without the instance number (offline)
+test_dev_name: audioio/test_dev_name.c $(UNITY_SRC)
+	$(CC) $(CFLAGS) -I../audioio -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS)
 
 # ARQ protocol tests (frame encode/decode, utilities)
 test_arq_protocol: datalink_arq/test_arq_protocol.c $(UNITY_SRC) $(ARQ_STUBS) \
