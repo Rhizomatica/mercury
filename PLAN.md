@@ -10,11 +10,13 @@ Rama: `ci/flatpak` (desde `mercuryv2`, commit base 9cef5e93). Ver SPEC.md.
 - [ ] F0 documentos: SPEC.md y PLAN.md actualizados con las decisiones del usuario
       (runtime 26.08, fuentes Go offline, tag automático, rama `stable`, Flathub tras el merge del PR).
       Comprobación: diff revisado y aprobado por el usuario antes del commit.
-- [ ] F1 fuentes Go: ejecutar `flatpak-go-mod` sobre una copia desechable de `gui_interface/`
+- [x] F1 fuentes Go: ejecutar `flatpak-go-mod` sobre una copia desechable de `gui_interface/`
       con `GOPROXY=https://proxy.golang.org`, `GOSUMDB=sum.golang.org`, sin `direct` y entorno de Go fijado.
-      Comprobación: `go.mod` y `go.sum` idénticos antes y después; resultado en `packaging/flatpak/go.mod.yml` y `modules.txt`.
-      Si falla con los `replace` locales (`./third_party/glfw-v3.4`, `../mercury-client`), esos módulos
-      entran desde la fuente git del repo y el generador cubre sólo los módulos con ZIP.
+      Evidencia: exit 0; `go.mod`/`go.sum` idénticos antes y después; 36 fuentes `archive`, todas con
+      URL `https://proxy.golang.org/...` y SHA-256 de 64 caracteres, en `packaging/flatpak/go.mod.yml`
+      (184 líneas) y `modules.txt` (249 líneas). Los `replace` locales (`./third_party/glfw-v3.4`,
+      `../mercury-client`) no llevan ZIP: quedan registrados en `modules.txt` y entran con la fuente
+      git del repo, como preveía el plan.
 - [ ] F2 manifiesto y script: `packaging/flatpak/org.rhizomatica.mercury.yml` con runtime/Sdk 26.08,
       sin red en build-args, `-mod=vendor`, fuente por tag; y `packaging/flatpak/build.sh`, que lee
       `common/mercury_version.h`, resuelve `v<versión>` y su commit, y falla si el tag no existe.
@@ -43,7 +45,7 @@ Rama: `ci/flatpak` (desde `mercuryv2`, commit base 9cef5e93). Ver SPEC.md.
   `--socket=fallback-x11`, `--share=network` (ejecución), `--device=all`. `--share=ipc` en duda (F3).
 - La infraestructura de red a medida (proxy con lista blanca, netns, relay) queda descartada:
   la garantía es la verificación posterior (hashes sin cambios y build offline), no el aislamiento.
-- Siguiente paso: aprobación del diff de F0 y su commit.
+- F0 hecho en `3c795b12`. Siguiente paso: F2 (manifiesto 26.08 y build.sh).
 
 ## Problemas y correcciones
 
