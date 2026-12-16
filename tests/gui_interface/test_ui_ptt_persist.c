@@ -44,13 +44,14 @@
 
 static ptt_config_t g_radio;
 static int          g_radio_restarts;
+static int          g_radio_restart_rc;
 
 void radio_io_get_config(ptt_config_t *config) { *config = g_radio; }
 int  radio_io_restart(const ptt_config_t *config)
 {
     g_radio = *config;
     g_radio_restarts++;
-    return 0;
+    return g_radio_restart_rc;
 }
 bool radio_io_get_frequency(bool allow_poll, uint64_t *frequency_hz, uint64_t *age_ms)
 { (void)allow_poll; (void)frequency_hz; (void)age_ms; return false; }
@@ -173,6 +174,7 @@ void setUp(void)
     snprintf(g_ctx.cfg.ptt.device, sizeof(g_ctx.cfg.ptt.device), "/dev/ttyUSB1");
     snprintf(g_ctx.cfg_path, sizeof(g_ctx.cfg_path), "%s", g_ini);
     TEST_ASSERT_TRUE(cfg_write(&g_ctx.cfg, g_ini));
+    g_radio_restart_rc = 0;
 
     g_radio          = g_ctx.cfg.ptt;
     g_radio_restarts = 0;
@@ -697,6 +699,19 @@ static void test_get_audio_devices_unresolved_reused_index_shows_placeholder_and
     ui_comm_shutdown(&live);
 }
 
+static void test_set_ptt_config_hamlib_saved_even_when_radio_off(void)
+{
+    g_radio_restart_rc = -1;
+    TEST_ASSERT_NOT_EQUAL(0, send_cmd("set_ptt_config", "hamlib", "/dev/ttyUSB0",
+                                      "3073", "115200", "", "", ""));
+
+    mercury_config r = reload();
+    TEST_ASSERT_EQUAL_INT(PTT_METHOD_HAMLIB, r.ptt.method);
+    TEST_ASSERT_EQUAL_INT(3073, r.ptt.hamlib_model);
+    TEST_ASSERT_EQUAL_STRING("/dev/ttyUSB0", r.ptt.device);
+    TEST_ASSERT_EQUAL_INT(115200, r.ptt.hamlib_serial_speed);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -706,6 +721,7 @@ int main(void)
     RUN_TEST(test_set_ptt_config_gpio_is_saved_and_keeps_the_device);
     RUN_TEST(test_set_ptt_config_gpio_bad_line_is_refused);
     RUN_TEST(test_rejected_set_ptt_config_does_not_touch_the_ini);
+    RUN_TEST(test_set_ptt_config_hamlib_saved_even_when_radio_off);
     RUN_TEST(test_legacy_set_radio_config_is_refused);
     RUN_TEST(test_set_callsign_is_saved);
     RUN_TEST(test_set_callsign_clear_is_saved);
