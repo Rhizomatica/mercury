@@ -1291,6 +1291,7 @@ static void car_begin_disconnect(arq_session_t *sess, uint64_t now, bool lost)
         HLOGI(LOG_COMP, "Teardown starts (%s)",
               car_is_master(sess->car) ? "caller" : "callee");
     sess->teardown_deadline_ms = 0;
+    sess->abort_key_by_ms = 0;
     bool quiet = car_peer_quiet(sess, now);
     sess->tx_retries_left = quiet ? 0 : ARQ_DISCONNECT_RETRY_SLOTS;
     if (car_is_master(sess->car))
@@ -1563,7 +1564,7 @@ static bool abort_teardown(arq_session_t *sess, uint64_t now)
         HLOGI(LOG_COMP, "ABORT: one DISCONNECT, no retries");
         return false;
     }
-    sess->teardown_deadline_ms = abort_key_by(sess, now);
+    sess->teardown_deadline_ms = sess->abort_key_by_ms = abort_key_by(sess, now);
     sess->defer_count = 0;
     HLOGI(LOG_COMP, "ABORT: one DISCONNECT, no retries: in my next slot, or out of turn in %llu ms "
           "on a clear channel", (unsigned long long)(sess->teardown_deadline_ms - now));
@@ -2700,9 +2701,15 @@ static void fsm_disconnecting(arq_session_t *sess, const arq_event_t *ev)
                     /* Its copies were timed to be off the air a margin
                      * before the host's scan (abort_key_by); held past that
                      * for a clear channel (a deferral step or more), the
-                     * second no longer fits. */
+                     * second no longer fits.  Against the key-by time kept
+                     * apart: each hold moves teardown_deadline_ms one step
+                     * on, so measured from it the hold was never a step
+                     * past, and two copies went out (on air: 14.5 s past
+                     * the key-by, 6.8 s on the air).  A lost link's (no
+                     * ABORT) keeps its two: nothing was timed to a scan. */
                     int copies = unretried_disconnect_copies(sess);
-                    if (copies > 1 && now >= sess->teardown_deadline_ms + ARQ_CHANNEL_DEFER_MS)
+                    if (copies > 1 && sess->abort_key_by_ms &&
+                        now >= sess->abort_key_by_ms + ARQ_CHANNEL_DEFER_MS)
                         copies = 1;
                     send_disconnect_frames(sess, copies);
                     sess->teardown = arq_td_lost(sess) ? ARQ_TD_LOST_SENT : ARQ_TD_SENT;

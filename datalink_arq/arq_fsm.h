@@ -303,6 +303,11 @@ typedef struct
                                         * DISCONNECT tears down regardless
                                         * (CONNECTED), the callee ending stops
                                         * waiting for an answer (DISCONNECTING) */
+    uint64_t abort_key_by_ms;          /* the callee's ABORT: the key-by time
+                                        * abort_key_by set, which its
+                                        * DISCONNECT's copies were timed to.
+                                        * The holds move teardown_deadline_ms
+                                        * on, not this.  0: no ABORT's      */
     char     pending_connect_call[CALLSIGN_MAX_SIZE];
                                        /* a CONNECT that came during the
                                         * teardown, placed once it completes;
