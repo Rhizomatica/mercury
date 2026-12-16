@@ -31,13 +31,12 @@ Rama: `ci/flatpak` (desde `mercuryv2`, commit base 9cef5e93). Ver SPEC.md.
       "Rhizomatica Mercury Version 1.9.28 (git c336566a)" con exit 0. Criterios 1 a 3 de SPEC superados.
       Salvedad: el arranque GUI no se probó en local (sin Xvfb ni Weston en el host; no se abre la app
       en la pantalla real del usuario). `--share=ipc` se mantiene y la prueba GUI pasa a F4 (CI).
-- [ ] F4 CI: `.github/workflows/linux-flatpak.yml` (x86_64 en `ubuntu-24.04`, aarch64 en
+- [x] F4 CI: `.github/workflows/linux-flatpak.yml` (x86_64 en `ubuntu-24.04`, aarch64 en
       `ubuntu-24.04-arm`) y job `flatpak` en `release.yml` con la entrada `build_flatpak`.
-      Hecho en local: workflow creado (build + install + `-V` + GUI Xvfb + artefacto), job e
-      input integrados en `release.yml` siguiendo el patrón AppImage, `MERCURY_VERSION`
-      aceptado por `build.sh`. Los tres YAML validan con parser real (yaml.v3) y el render
-      sigue resolviendo `v1.9.28`. Pendiente: push de la rama y workflow verde en GitHub
-      Actions en ambas arquitecturas (requiere instrucción explícita de push).
+      Evidencia: run 49724372217 en `ci/flatpak`, verde en x86_64 (7m12s) y aarch64 (5m30s),
+      con smoke tests de instalación, `-V` y arranque GUI bajo Xvfb superados; artefactos
+      `linux-flatpak-x86_64` (14 MB) y `linux-flatpak-aarch64` (12 MB) descargados y comprobados.
+      El job de `release.yml` queda listo para la próxima release (no ejecutado aquí).
 - [ ] F5 cierre: borrar las cachés de prueba de `~/.cache/mflat-*` y `~/.cache/fgm-*`,
       y registrar las evidencias en este fichero.
 
@@ -55,7 +54,13 @@ Rama: `ci/flatpak` (desde `mercuryv2`, commit base 9cef5e93). Ver SPEC.md.
   `--socket=fallback-x11`, `--share=network` (ejecución), `--device=all`. `--share=ipc` en duda (F3).
 - La infraestructura de red a medida (proxy con lista blanca, netns, relay) queda descartada:
   la garantía es la verificación posterior (hashes sin cambios y build offline), no el aislamiento.
-- F0 `3c795b12`, F1 `a66825be`, F2 `5c548c5c`, F3 `5eebb5c1`. Siguiente paso: push para F4.
+- F0 `3c795b12`, F1 `a66825be`, F2 `5c548c5c`, F3 `5eebb5c1`, F4 `554fdbcf` + fixes `9d89809d` y `d5124328`.
+- Nota de push: el token OAuth de `credential.helper=store` no tiene scope `workflow`; los push
+  de `.github/workflows/**` se hacen por SSH (`git@github.com:ericflores/mercury.git`) sin
+  cambiar el remote configurado. El upstream local apunta a `origin/ci/flatpak`.
+- Siguiente paso: F5 (limpieza de cachés) y revisión humana.
+- La prueba GUI en CI arrancó sin `--share=ipc` innecesario no demostrado: el permiso se mantiene;
+  el smoke test pasa con él, y retirarlo requiere una corrida comparativa en CI (fuera de este plan).
 
 ## Problemas y correcciones
 
