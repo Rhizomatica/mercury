@@ -1,0 +1,116 @@
+# Build and smoke-test Linux Flatpaks (x86_64 and aarch64) on the
+# org.freedesktop.Platform//26.08 runtime. The application is built from the
+# upstream tag that matches common/mercury_version.h; the build itself has
+# no network access (Go dependencies are declared sources, see
+# packaging/flatpak/go.mod.yml).
+#
+# Reusable on purpose: release.yml calls it during releases, and pushes/PRs
+# touching Flatpak packaging (or manual workflow_dispatch) run the exact
+# same build and smoke checks without publishing a release.
+
+name: Linux Flatpak
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: 'Git ref to build'
+        required: false
+        default: mercuryv2
+        type: string
+      version:
+        description: 'Release version override (empty uses common/mercury_version.h)'
+        required: false
+        default: ''
+        type: string
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Git ref to build (branch, tag or SHA)'
+        required: false
+        default: mercuryv2
+        type: string
+  push:
+    paths:
+      - 'common/mercury_version.h'
+      - 'gui_interface/fyne-ui/go.mod'
+      - 'gui_interface/fyne-ui/go.sum'
+      - 'packaging/flatpak/**'
+      - '.github/workflows/linux-flatpak.yml'
+  pull_request:
+    paths:
+      - 'common/mercury_version.h'
+      - 'gui_interface/fyne-ui/go.mod'
+      - 'gui_interface/fyne-ui/go.sum'
+      - 'packaging/flatpak/**'
+      - '.github/workflows/linux-flatpak.yml'
+
+jobs:
+  flatpak:
+    name: Build Linux Flatpak (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(github.event_name == 'pull_request' && '[{"arch":"x86_64","runner":"ubuntu-24.04"}]' || '[{"arch":"x86_64","runner":"ubuntu-24.04"},{"arch":"aarch64","runner":"ubuntu-24.04-arm"}]') }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+
+    steps:
+      - name: Install Flatpak and test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            flatpak flatpak-builder xvfb desktop-file-utils appstream
+
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+
+      - name: Install runtime, SDK and Go extension (26.08)
+        run: |
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install -y --user flathub \
+            org.freedesktop.Platform//26.08 \
+            org.freedesktop.Sdk//26.08 \
+            org.freedesktop.Sdk.Extension.golang//26.08
+
+      - name: Build Flatpak
+        run: |
+          set -eu
+          if [ -n "${{ inputs.version }}" ]; then
+            export MERCURY_VERSION="${{ inputs.version }}"
+          fi
+          packaging/flatpak/build.sh
+          ls -lh Mercury-*-${{ matrix.arch }}.flatpak
+
+      - name: Smoke tests (install, -V, GUI under Xvfb)
+        run: |
+          set -eu
+          BUNDLE="$(ls -1 Mercury-*-${{ matrix.arch }}.flatpak | head -n 1)"
+          flatpak install -y --user --bundle "$BUNDLE"
+
+          echo "=== mercury-ui -V ==="
+          flatpak run org.rhizomatica.mercury -V | grep -q "Rhizomatica Mercury Version"
+
+          echo "=== GUI startup under Xvfb (X11) ==="
+          HOME_GUI="$(mktemp -d)"
+          HOME="$HOME_GUI" xvfb-run -a -s "-screen 0 1280x800x24" \
+            flatpak run org.rhizomatica.mercury >/tmp/gui-x11.log 2>&1 &
+          GUI_PID=$!
+          sleep 10
+          if ! kill -0 "$GUI_PID" 2>/dev/null; then
+            echo "::error::mercury-ui exited prematurely under Xvfb"
+            cat /tmp/gui-x11.log
+            exit 1
+          fi
+          kill "$GUI_PID" 2>/dev/null || true
+          wait "$GUI_PID" 2>/dev/null || true
+          echo "Xvfb GUI startup OK"
+
+      - name: Upload Flatpak
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-flatpak-${{ matrix.arch }}
+          path: Mercury-*-${{ matrix.arch }}.flatpak

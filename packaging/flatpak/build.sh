@@ -19,7 +19,7 @@ TOP="$(cd "$(dirname "$0")/../.." && pwd)"
 MANIFEST="$TOP/packaging/flatpak/org.rhizomatica.mercury.yml"
 UPSTREAM_URL="https://github.com/Rhizomatica/mercury.git"
 
-VERSION="$(sed -n 's/^#define MERCURY_VERSION "\([^"]*\)".*/\1/p' "$TOP/common/mercury_version.h" | head -n 1)"
+VERSION="${MERCURY_VERSION:-$(sed -n 's/^#define MERCURY_VERSION "\([^"]*\)".*/\1/p' "$TOP/common/mercury_version.h" | head -n 1)}"
 if [ -z "$VERSION" ]; then
     echo "error: could not read MERCURY_VERSION from common/mercury_version.h" >&2
     exit 1

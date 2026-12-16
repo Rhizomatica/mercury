@@ -55,6 +55,11 @@ on:
         required: false
         default: true
         type: boolean
+      build_flatpak:
+        description: 'Build the Linux .flatpak bundles (x86_64 and aarch64)'
+        required: false
+        default: true
+        type: boolean
       publish_play:
         description: 'Build the Android .aab and release it on Google Play (needs build_android)'
         required: false
@@ -733,14 +738,24 @@ jobs:
       ref: mercuryv2
       version: ${{ inputs.version }}
 
+  # ---- Linux Flatpaks (x86_64 and aarch64) ----
+  flatpak:
+    name: Build Linux Flatpaks
+    needs: bump
+    if: ${{ inputs.build_flatpak }}
+    uses: ./.github/workflows/linux-flatpak.yml
+    with:
+      ref: mercuryv2
+      version: ${{ inputs.version }}
+
   # ---- Create GitHub release ----
   release:
     name: Create GitHub release
-    needs: [sign, sign-certum, macos, android, ios, appimage]
-    # The macOS, Android, iOS and AppImage jobs are opt-in; without this the
-    # whole release is skipped when one is, because a skipped dependency skips
-    # its dependents.
-    if: ${{ always() && (needs.sign.result == 'success' || needs.sign-certum.result == 'success') && needs.macos.result != 'failure' && needs.android.result != 'failure' && needs.ios.result != 'failure' && needs.appimage.result != 'failure' }}
+    needs: [sign, sign-certum, macos, android, ios, appimage, flatpak]
+    # The macOS, Android, iOS, AppImage and Flatpak jobs are opt-in; without
+    # this the whole release is skipped when one is, because a skipped
+    # dependency skips its dependents.
+    if: ${{ always() && (needs.sign.result == 'success' || needs.sign-certum.result == 'success') && needs.macos.result != 'failure' && needs.android.result != 'failure' && needs.ios.result != 'failure' && needs.appimage.result != 'failure' && needs.flatpak.result != 'failure' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -777,6 +792,13 @@ jobs:
           pattern: linux-appimage-*
           merge-multiple: true
 
+      - name: Download Linux Flatpaks
+        if: ${{ inputs.build_flatpak }}
+        uses: actions/download-artifact@v4
+        with:
+          pattern: linux-flatpak-*
+          merge-multiple: true
+
       - name: Create release
         env: { GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
         run: |
@@ -796,6 +818,9 @@ jobs:
           if [ -n "$IPA" ]; then ASSETS="$ASSETS ./${IPA}"; fi
           for APPIMG in Mercury-*-x86_64.AppImage Mercury-*-aarch64.AppImage; do
             if [ -f "$APPIMG" ]; then ASSETS="$ASSETS ./${APPIMG}"; fi
+          done
+          for FLATPAK in Mercury-*-x86_64.flatpak Mercury-*-aarch64.flatpak; do
+            if [ -f "$FLATPAK" ]; then ASSETS="$ASSETS ./$FLATPAK"; fi
           done
           # SignPath's terms ask for the code signing policy on the download page.
           NOTES=""
