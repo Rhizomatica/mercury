@@ -17,10 +17,13 @@ Rama: `ci/flatpak` (desde `mercuryv2`, commit base 9cef5e93). Ver SPEC.md.
       (184 líneas) y `modules.txt` (249 líneas). Los `replace` locales (`./third_party/glfw-v3.4`,
       `../mercury-client`) no llevan ZIP: quedan registrados en `modules.txt` y entran con la fuente
       git del repo, como preveía el plan.
-- [ ] F2 manifiesto y script: `packaging/flatpak/org.rhizomatica.mercury.yml` con runtime/Sdk 26.08,
+- [x] F2 manifiesto y script: `packaging/flatpak/org.rhizomatica.mercury.yml` con runtime/Sdk 26.08,
       sin red en build-args, `-mod=vendor`, fuente por tag; y `packaging/flatpak/build.sh`, que lee
       `common/mercury_version.h`, resuelve `v<versión>` y su commit, y falla si el tag no existe.
-      Comprobación: el manifiesto valida y el script resuelve `v1.9.28`.
+      Evidencia: `build.sh --render-only` resuelve `v1.9.28` -> `c336566a9d367fb87ff051dea560c0def6ec5dbe`
+      sin marcadores; `flatpak-builder --show-deps` sobre el manifiesto renderizado exit 0 y lista
+      `modules.txt` (fuentes Go anidadas resueltas). Go 1.27.5 de la extensión `golang//26.08`
+      (instalada a nivel usuario junto a Platform/Sdk 26.08) cumple `go 1.26.9`.
 - [ ] F3 verificación local x86_64: `flatpak-builder` completo, `flatpak build-bundle`,
       instalación en `FLATPAK_USER_DIR` temporal y `flatpak run org.rhizomatica.mercury -V`.
       Comprobación: los criterios 1 a 3 de SPEC.md, o su causa si alguno no se puede ejecutar.
@@ -45,7 +48,7 @@ Rama: `ci/flatpak` (desde `mercuryv2`, commit base 9cef5e93). Ver SPEC.md.
   `--socket=fallback-x11`, `--share=network` (ejecución), `--device=all`. `--share=ipc` en duda (F3).
 - La infraestructura de red a medida (proxy con lista blanca, netns, relay) queda descartada:
   la garantía es la verificación posterior (hashes sin cambios y build offline), no el aislamiento.
-- F0 hecho en `3c795b12`. Siguiente paso: F2 (manifiesto 26.08 y build.sh).
+- F0 hecho en `3c795b12`, F1 en `a66825be`. Siguiente paso: F3 (build local completo).
 
 ## Problemas y correcciones
 

@@ -1,0 +1,141 @@
+# Flatpak manifest for Mercury (mercury-ui GUI + embedded modem engine).
+#
+# Plantilla: packaging/flatpak/build.sh sustituye @TAG@ y @COMMIT@ por el tag
+# que corresponde a common/mercury_version.h (v<versión> y su commit) y
+# construye con el manifiesto resultante. Sin renderizar no se compila.
+#
+# Dependencias de C que el runtime no trae, fijadas por versión y SHA-256.
+# hamlib y libgpiod usan las mismas versiones y hashes que el AppImage.
+# El SDK trae FFTW sólo en doble precisión; config.mk necesita fftw3f.
+#
+# Las dependencias de Go están declaradas en go.mod.yml (fuentes con URL
+# pública de proxy.golang.org y SHA-256, generadas con flatpak-go-mod).
+# Los replace locales (third_party/glfw-v3.4 y ../mercury-client) no llevan
+# ZIP: entran con la fuente git y quedan registrados en modules.txt.
+# El build compila con -mod=vendor y GOPROXY=off: sin red durante el build.
+
+app-id: org.rhizomatica.mercury
+runtime: org.freedesktop.Platform
+runtime-version: '26.08'
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.golang
+default-branch: stable
+command: mercury-ui
+
+finish-args:
+  - --share=ipc
+  # Red en ejecución: el TNC TCP escucha en INADDR_ANY
+  # (data_interfaces/tcp_interfaces.c) y la UI se conecta a un websocket o
+  # a un rigctld elegido por el usuario (gui_interface/fyne-ui/main.go).
+  - --share=network
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  - --socket=pulseaudio
+  # Tarjetas de sonido, serie (/dev/ttyUSB*), GPIO (/dev/gpiochip*) y
+  # CM108 (/dev/hidraw*) para PTT. Flatpak no ofrece portal para esto.
+  - --device=all
+
+build-options:
+  append-path: /usr/lib/sdk/golang/bin
+  env:
+    GOROOT: /usr/lib/sdk/golang
+    GOTOOLCHAIN: local
+    GOFLAGS: -mod=vendor
+    GOPROXY: "off"
+    # Fuera del árbol de build: la caché de módulos es de sólo lectura
+    # y flatpak-builder no puede borrarla de /run/build.
+    GOPATH: /tmp/go
+    GOCACHE: /tmp/go-build
+    GOMODCACHE: /tmp/go/pkg/mod
+
+modules:
+  - name: hamlib
+    buildsystem: autotools
+    config-opts:
+      - --enable-shared
+      - --disable-static
+      - --without-cxx-binding
+      - --without-perl-binding
+      - --without-python-binding
+      - --without-tcl-binding
+      - --without-lua-binding
+      - --without-readline
+      - --without-indi
+      - --without-xml-support
+    sources:
+      - type: archive
+        url: https://github.com/Hamlib/Hamlib/releases/download/4.7.2/hamlib-4.7.2.tar.gz
+        sha256: ae1fcf2dbc80ea0786ea8f047b09399c3f7737d1930442f61a031708ed33e88f
+
+  - name: libgpiod
+    buildsystem: autotools
+    config-opts:
+      - --enable-shared
+      - --disable-static
+      - --disable-tools
+    sources:
+      - type: archive
+        url: https://www.kernel.org/pub/software/libs/libgpiod/libgpiod-2.2.1.tar.xz
+        sha256: 0e948049c309b87c220fb24ee0d605d7cd5b72f22376e608470903fffa2d4b18
+
+  - name: libsodium
+    buildsystem: autotools
+    config-opts:
+      - --disable-static
+    sources:
+      - type: archive
+        url: https://download.libsodium.org/libsodium/releases/libsodium-1.0.22.tar.gz
+        sha256: adbdd8f16149e81ac6078a03aca6fc03b592b89ef7b5ed83841c086191be3349
+
+  - name: hidapi
+    buildsystem: cmake-ninja
+    config-opts:
+      - -DHIDAPI_WITH_TESTS=OFF
+    sources:
+      - type: archive
+        url: https://github.com/libusb/hidapi/archive/refs/tags/hidapi-0.16.0.tar.gz
+        sha256: bc599d295792fe515778f19ce86a49760b0ea5fc114e5258245d470609632bbf
+
+  - name: fftw3f
+    buildsystem: autotools
+    config-opts:
+      - --enable-float
+      - --enable-shared
+      - --disable-static
+    sources:
+      - type: archive
+        url: https://www.fftw.org/fftw-3.3.10.tar.gz
+        sha256: 56c932549852cddcfafdab3820b0200c7742675be92179e59e6215b340e26467
+
+  - name: mercury
+    buildsystem: simple
+    build-commands:
+      - make fyne-ui EXTRA_CFLAGS="-g -O2"
+      - install -Dm755 mercury-ui /app/bin/mercury-ui
+      - install -Dm644 packaging/flatpak/org.rhizomatica.mercury.desktop /app/share/applications/org.rhizomatica.mercury.desktop
+      - install -Dm644 packaging/flatpak/org.rhizomatica.mercury.png /app/share/icons/hicolor/512x512/apps/org.rhizomatica.mercury.png
+      - install -Dm644 LICENSE /app/share/licenses/org.rhizomatica.mercury/LICENSE
+      - mkdir -p /app/share/metainfo
+      - >-
+        VERSION="$(sed -n 's/^#define MERCURY_VERSION "\([^"]*\)".*/\1/p' common/mercury_version.h | head -n 1)" &&
+        test -n "$VERSION" &&
+        sed -e "s/@VERSION@/$VERSION/g" -e "s/@DATE@/$(date -u +%Y-%m-%d)/g"
+        packaging/flatpak/org.rhizomatica.mercury.metainfo.xml.in
+        > /app/share/metainfo/org.rhizomatica.mercury.metainfo.xml
+    sources:
+      - type: git
+        url: https://github.com/Rhizomatica/mercury.git
+        tag: '@TAG@'
+        commit: '@COMMIT@'
+      - go.mod.yml
+      - type: file
+        path: org.rhizomatica.mercury.desktop
+        dest: packaging/flatpak
+      - type: file
+        path: org.rhizomatica.mercury.metainfo.xml.in
+        dest: packaging/flatpak
+      - type: file
+        path: org.rhizomatica.mercury.png
+        dest: packaging/flatpak
