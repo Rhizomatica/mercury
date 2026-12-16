@@ -40,7 +40,13 @@ static inline char dev_name_lower(char c)
 }
 
 /* The name without its instance number, blanks folded, lower case, into out
- * (always terminated; truncated to outsz - 1). */
+ * (always terminated; truncated to outsz - 1).
+ *
+ * Only the instance prefix of the trailing device group is dropped: the name
+ * must end in "(...)", and that group must open with "<digits>- " (a blank
+ * after the dash), as Windows writes it.  A number elsewhere -- in the
+ * endpoint label "Radio (1- RX) (...)" or a channel count "(2-Channel ...)"
+ * -- is part of the name. */
 static inline void dev_name_fold(const char *in, char *out, size_t outsz)
 {
     size_t o = 0;
@@ -57,22 +63,32 @@ static inline void dev_name_fold(const char *in, char *out, size_t outsz)
         blank = false;
         if (o + 1 < outsz)
             out[o++] = dev_name_lower(*p);
-        if (*p == '(') {
-            /* "(<digits>- " right after the parenthesis: the instance number */
-            const char *q = p + 1;
-            while (dev_name_blank(*q))
-                q++;
-            const char *d = q;
-            while (*d >= '0' && *d <= '9')
-                d++;
-            if (d > q && *d == '-') {
-                p = d;              /* the loop's p++ steps past the '-' */
-                while (dev_name_blank(p[1]))
-                    p++;
-            }
-        }
     }
     out[o] = '\0';
+
+    /* The trailing group: the '(' that matches the final ')'. */
+    if (o == 0 || out[o - 1] != ')')
+        return;
+    size_t open = o - 1;
+    int depth = 0;
+    for (;;) {
+        if (out[open] == ')')
+            depth++;
+        else if (out[open] == '(' && --depth == 0)
+            break;
+        if (open == 0)
+            return;
+        open--;
+    }
+    /* "(<digits>- " at its start: the instance number. */
+    size_t d = open + 1;
+    while (out[d] >= '0' && out[d] <= '9')
+        d++;
+    if (d == open + 1 || out[d] != '-' || out[d + 1] != ' ')
+        return;
+    size_t from = d + 2, to = open + 1;
+    while ((out[to++] = out[from++]) != '\0')
+        ;
 }
 
 static inline bool dev_name_same_but_instance(const char *a, const char *b)

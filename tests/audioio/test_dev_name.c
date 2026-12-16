@@ -35,8 +35,8 @@ void test_other_devices_do_not_match(void)
     TEST_ASSERT_FALSE(dev_name_same_but_instance(NULL, "Microphone"));
 }
 
-/* Only "(<digits>-" right after the parenthesis is the instance: digits
- * elsewhere, or without the dash, are part of the name. */
+/* Only "(<digits>- " opening the trailing group is the instance: digits
+ * elsewhere, or without the dash and blank, are part of the name. */
 void test_only_the_instance_number_is_dropped(void)
 {
     TEST_ASSERT_FALSE(dev_name_same_but_instance("Line In (2 USB Audio CODEC )",
@@ -47,11 +47,29 @@ void test_only_the_instance_number_is_dropped(void)
                                                  "Mic (USB Audio CODEC 3)"));
 }
 
+/* Review of #805 (rafael2k): a channel count, and a numbered endpoint label in
+ * front of the device group, must not be taken for the instance number. */
+void test_instance_only_in_trailing_group(void)
+{
+    TEST_ASSERT_FALSE(dev_name_same_but_instance("Line (2-Channel USB Audio)",
+                                                 "Line (8-Channel USB Audio)"));
+    TEST_ASSERT_FALSE(dev_name_same_but_instance("Radio (1- RX) (USB Audio CODEC)",
+                                                 "Radio (2- RX) (6- USB Audio CODEC)"));
+    TEST_ASSERT_TRUE(dev_name_same_but_instance("Radio (1- RX) (USB Audio CODEC)",
+                                                "Radio (1- RX) (6- USB Audio CODEC)"));
+    TEST_ASSERT_FALSE(dev_name_same_but_instance("Line (6-USB Audio CODEC)",
+                                                 "Line (USB Audio CODEC)"));
+    TEST_ASSERT_FALSE(dev_name_same_but_instance("Line (6- USB Audio CODEC) x",
+                                                 "Line (USB Audio CODEC) x"));
+}
+
 void test_fold_output(void)
 {
     char out[64];
     dev_name_fold("  TS-590SG   RECEIVE (6-  USB Audio CODEC )  ", out, sizeof(out));
     TEST_ASSERT_EQUAL_STRING("ts-590sg receive (usb audio codec )", out);
+    dev_name_fold("Radio (1- RX) (2- USB (Audio) CODEC)", out, sizeof(out));
+    TEST_ASSERT_EQUAL_STRING("radio (1- rx) (usb (audio) codec)", out);
     dev_name_fold("Microphone (2- USB Audio CODEC )", out, 8);
     TEST_ASSERT_EQUAL_STRING("microph", out);
 }
@@ -63,6 +81,7 @@ int main(void)
     RUN_TEST(test_instance_renumbered);
     RUN_TEST(test_other_devices_do_not_match);
     RUN_TEST(test_only_the_instance_number_is_dropped);
+    RUN_TEST(test_instance_only_in_trailing_group);
     RUN_TEST(test_fold_output);
     return UNITY_END();
 }
