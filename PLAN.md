@@ -37,8 +37,13 @@ Rama: `ci/flatpak` (desde `mercuryv2`, commit base 9cef5e93). Ver SPEC.md.
       con smoke tests de instalación, `-V` y arranque GUI bajo Xvfb superados; artefactos
       `linux-flatpak-x86_64` (14 MB) y `linux-flatpak-aarch64` (12 MB) descargados y comprobados.
       El job de `release.yml` queda listo para la próxima release (no ejecutado aquí).
-- [ ] F5 cierre: borrar las cachés de prueba de `~/.cache/mflat-*` y `~/.cache/fgm-*`,
+- [x] F5 cierre: borrar las cachés de prueba de `~/.cache/mflat-*` y `~/.cache/fgm-*`,
       y registrar las evidencias en este fichero.
+      Evidencia: borrados `mflat-test.GIqRUm` (691 MB), `fgm-f1.HFaxuM` (266 MB),
+      `fgm-run.5kJdWt` (106 MB), `yamlcheck.*`, `flatpak-go-mod.*`, las instalaciones
+      aisladas y `.flatpak-builder` del repo (939 MB). La caché de módulos de Go requirió
+      `chmod -R u+w` antes de borrar (archivos de sólo lectura). Árbol limpio y sincronizado
+      con `origin/ci/flatpak` en `a38c5387`.
 
 ## Pendiente fuera de este plan
 
@@ -58,7 +63,8 @@ Rama: `ci/flatpak` (desde `mercuryv2`, commit base 9cef5e93). Ver SPEC.md.
 - Nota de push: el token OAuth de `credential.helper=store` no tiene scope `workflow`; los push
   de `.github/workflows/**` se hacen por SSH (`git@github.com:ericflores/mercury.git`) sin
   cambiar el remote configurado. El upstream local apunta a `origin/ci/flatpak`.
-- Siguiente paso: F5 (limpieza de cachés) y revisión humana.
+- F5 hecha. Siguiente paso: revisión humana y, cuando el PR de Rhizomatica/mercury esté
+  fusionado, la preparación de la submission a Flathub (fuera de este plan).
 - La prueba GUI en CI arrancó sin `--share=ipc` innecesario no demostrado: el permiso se mantiene;
   el smoke test pasa con él, y retirarlo requiere una corrida comparativa en CI (fuera de este plan).
 
