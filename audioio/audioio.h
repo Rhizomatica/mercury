@@ -63,6 +63,11 @@ void audioio_set_saved_device_names(const char *capture_name, const char *playba
 void audioio_get_resolved_devices(char *capture_out, size_t capture_len,
                                   char *playback_out, size_t playback_len);
 
+/* True when startup resolution refused to open the configured capture (mode=1)
+ * or playback (mode=0) device because its ALSA index is now occupied by a
+ * different card and saved_name had zero or multiple matches. */
+bool audioio_device_unresolved(int mode);
+
 /* [audio] pulse_keepalive: on PulseAudio, keep the playback stream fed with
  * silence between transmissions (#591).  Read when the playback thread
  * starts, so set it before audioio_init_internal (or an audioio_restart). */

@@ -73,13 +73,21 @@ void arq_conn_get_calls(char *my_call, char *src_addr, char *dst_addr, size_t bu
 }
 bool arq_get_runtime_snapshot(arq_runtime_snapshot_t *snapshot) { (void)snapshot; return false; }
 
+static int  g_audio_restarts;
+static bool g_cap_unresolved;
+static bool g_play_unresolved;
+static int  g_mock_dev_count;
+static char g_mock_dev_ids[4][AUDIO_DEV_STR_MAX];
+static char g_mock_dev_names[4][AUDIO_DEV_STR_MAX];
+
 int  audioio_available_subsystems(int *subsystems, int max) { (void)subsystems; (void)max; return 0; }
 bool audioio_health_ok(char *reason, size_t reasonlen)
 { if (reason && reasonlen) reason[0] = '\0'; return true; }
 void audioio_health_reason(char *buf, size_t buflen) { if (buf && buflen) buf[0] = '\0'; }
+bool audioio_device_unresolved(int mode) { return mode ? g_cap_unresolved : g_play_unresolved; }
 int  audioio_restart(const char *capture_dev, const char *playback_dev,
                      int audio_subsys, int capture_channel_layout)
-{ (void)capture_dev; (void)playback_dev; (void)audio_subsys; (void)capture_channel_layout; return 0; }
+{ (void)capture_dev; (void)playback_dev; (void)audio_subsys; (void)capture_channel_layout; g_audio_restarts++; return 0; }
 int  audioio_wait_healthy(int timeout_ms) { (void)timeout_ms; return 0; }
 void audioio_hl2_set(const audioio_hl2_settings *s) { (void)s; }
 void audioio_hl2_get(audioio_hl2_settings *s) { memset(s, 0, sizeof(*s)); }
@@ -95,7 +103,15 @@ int  audioio_device_name(int audio_subsys, int mode, const char *id, char *name,
 }
 int  get_soundcard_list(int audio_system, int mode,
                         char ids[][AUDIO_DEV_STR_MAX], char dev_names[][AUDIO_DEV_STR_MAX], int max_count)
-{ (void)audio_system; (void)mode; (void)ids; (void)dev_names; (void)max_count; return 0; }
+{
+    (void)audio_system; (void)mode;
+    int n = g_mock_dev_count < max_count ? g_mock_dev_count : max_count;
+    for (int i = 0; i < n; i++) {
+        snprintf(ids[i], AUDIO_DEV_STR_MAX, "%s", g_mock_dev_ids[i]);
+        snprintf(dev_names[i], AUDIO_DEV_STR_MAX, "%s", g_mock_dev_names[i]);
+    }
+    return n;
+}
 
 int   modem_get_rx_spectrum_seq(float *out_dB, int max_bins, uint64_t *seq_out)
 { (void)out_dB; (void)max_bins; (void)seq_out; return 0; }
@@ -160,6 +176,10 @@ void setUp(void)
 
     g_radio          = g_ctx.cfg.ptt;
     g_radio_restarts = 0;
+    g_audio_restarts = 0;
+    g_cap_unresolved = false;
+    g_play_unresolved = false;
+    g_mock_dev_count = 0;
 }
 
 void tearDown(void)
@@ -617,6 +637,58 @@ static void test_get_audio_devices_skips_placeholder_for_non_enumerating_subsyst
     ui_comm_shutdown(&live);
 }
 
+static void test_get_audio_devices_unresolved_reused_index_shows_placeholder_and_refuses_apply(void)
+{
+    /* Another card ("HDA Intel HDMI") now occupies plughw:2,0 while the saved
+     * radio ("USB Audio CODEC") is missing or ambiguous. */
+    g_mock_dev_count = 1;
+    snprintf(g_mock_dev_ids[0], AUDIO_DEV_STR_MAX, "plughw:2,0");
+    snprintf(g_mock_dev_names[0], AUDIO_DEV_STR_MAX, "HDA Intel HDMI");
+    g_cap_unresolved = true;
+
+    ui_ctx_t live;
+    mercury_config cfg = g_ctx.cfg;
+    snprintf(cfg.input_device, sizeof(cfg.input_device), "plughw:2,0");
+    snprintf(cfg.input_device_name, sizeof(cfg.input_device_name), "USB Audio CODEC");
+    snprintf(cfg.output_device, sizeof(cfg.output_device), "plughw:2,0");
+    snprintf(cfg.output_device_name, sizeof(cfg.output_device_name), "HDA Intel HDMI");
+
+    mercury_stop = false;
+    TEST_ASSERT_EQUAL_INT(0, ui_comm_init(&live, 10000, false,
+                                          1, AUDIO_SUBSYSTEM_ALSA,
+                                          cfg.input_device, cfg.output_device,
+                                          0, &cfg, g_ini));
+
+    ui_device_t devs[8];
+    char selected[256] = "";
+    int n = ui_comm_get_audio_devices(UI_DEV_CAPTURE, devs, 8, selected, sizeof(selected));
+    TEST_ASSERT_EQUAL_INT(2, n);
+    TEST_ASSERT_EQUAL_STRING("plughw:2,0", devs[0].id);
+    TEST_ASSERT_EQUAL_STRING("HDA Intel HDMI", devs[0].name);
+    TEST_ASSERT_EQUAL_STRING("__unresolved__:plughw:2,0", devs[1].id);
+    TEST_ASSERT_EQUAL_STRING("USB Audio CODEC (not connected)", devs[1].name);
+    TEST_ASSERT_EQUAL_STRING("__unresolved__:plughw:2,0", selected);
+
+    /* Pressing Apply without changing the unresolved device must be refused
+     * and must NOT call audioio_restart() on the wrong card or default. */
+    TEST_ASSERT_NOT_EQUAL(0, ui_comm_command("set_audio_config", "__unresolved__:plughw:2,0",
+                                             "plughw:2,0", "left", "", "", "", ""));
+    TEST_ASSERT_EQUAL_INT(0, g_audio_restarts);
+
+    /* Empty capture (channel-only Apply) while capture is unresolved must also be refused. */
+    TEST_ASSERT_NOT_EQUAL(0, ui_comm_command("set_audio_config", "", "plughw:2,0",
+                                             "right", "", "", "", ""));
+    TEST_ASSERT_EQUAL_INT(0, g_audio_restarts);
+
+    /* Explicitly selecting a real connected device is allowed and restarts audio. */
+    TEST_ASSERT_EQUAL_INT(0, ui_comm_command("set_audio_config", "plughw:2,0", "plughw:2,0",
+                                             "left", "", "", "", ""));
+    TEST_ASSERT_EQUAL_INT(1, g_audio_restarts);
+
+    mercury_stop = true;
+    ui_comm_shutdown(&live);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -644,5 +716,6 @@ int main(void)
     RUN_TEST(test_set_tcp_ports_keeps_reporting_the_live_ports);
     RUN_TEST(test_get_audio_devices_keeps_disconnected_with_saved_name);
     RUN_TEST(test_get_audio_devices_skips_placeholder_for_non_enumerating_subsystems);
+    RUN_TEST(test_get_audio_devices_unresolved_reused_index_shows_placeholder_and_refuses_apply);
     return UNITY_END();
 }

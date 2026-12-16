@@ -223,6 +223,21 @@ int ui_comm_handle_command(ui_ctx_t *ctx, const ws_command_t *cmd)
         bool have_capture = cmd->value[0] != '\0';
         bool have_playback = cmd->value2[0] != '\0';
 
+        /* Refuse to open or persist an unresolved ALSA mismatch placeholder:
+         * the operator must explicitly pick a connected device (or switch
+         * audio subsystem) rather than opening the card now occupying the
+         * old index or falling back to default. */
+        static const char k_unresolved_prefix[] = "__unresolved__:";
+        size_t prefix_len = sizeof(k_unresolved_prefix) - 1;
+        if ((have_capture && strncmp(cmd->value, k_unresolved_prefix, prefix_len) == 0) ||
+            (have_playback && strncmp(cmd->value2, k_unresolved_prefix, prefix_len) == 0) ||
+            (!subsystem_changed && !have_capture && audioio_device_unresolved(1)) ||
+            (!subsystem_changed && !have_playback && audioio_device_unresolved(0)))
+        {
+            HLOGW(UI_LOG_TAG, "Refusing to apply unresolved audio device -- select a connected device");
+            return -1;
+        }
+
         if (have_capture)
         {
             strncpy(ctx->selected_capture_dev, cmd->value,
@@ -656,14 +671,23 @@ int ui_comm_get_audio_devices(ui_device_kind_t kind, ui_device_t *out, int max,
 
     const char *sel = (kind == UI_DEV_CAPTURE) ? ctx->selected_capture_dev
                                                : ctx->selected_playback_dev;
+    bool unresolved = audioio_device_unresolved(mode);
     if (selected && sel_len)
-        snprintf(selected, sel_len, "%s", sel);
+    {
+        if (unresolved && sel[0] != '\0')
+            snprintf(selected, sel_len, "__unresolved__:%.*s",
+                     (int)sel_len - 16, sel);
+        else
+            snprintf(selected, sel_len, "%s", sel);
+    }
 
     /* Keep a saved device visible when it is absent from enumeration (e.g.
-     * radio powered off or USB codec unplugged) so the UI does not fall back
-     * to "default".  Prefer the saved friendly name over raw IDs/GUIDs.
-     * Skip subsystems that never enumerate devices (RTP/FIFO/SOCK/NULL/SHM),
-     * where a configured address/path is valid despite an empty list. */
+     * radio powered off or USB codec unplugged) or when an ALSA index was
+     * reused by a different card (unresolved mismatch), so the UI does not
+     * fall back to "default" or highlight the wrong card.  Prefer the saved
+     * friendly name over raw IDs/GUIDs.  Skip subsystems that never enumerate
+     * devices (RTP/FIFO/SOCK/NULL/SHM), where a configured address/path is
+     * valid despite an empty list. */
     bool enumerates = (subsys != AUDIO_SUBSYSTEM_SHM &&
                        subsys != AUDIO_SUBSYSTEM_NULL &&
                        subsys != AUDIO_SUBSYSTEM_FIFO &&
@@ -672,12 +696,15 @@ int ui_comm_get_audio_devices(ui_device_kind_t kind, ui_device_t *out, int max,
     if (enumerates && sel[0] != '\0' && strcmp(sel, "default") != 0 && count < max)
     {
         bool found = false;
-        for (int i = 0; i < count; i++)
+        if (!unresolved)
         {
-            if (strcmp(out[i].id, sel) == 0)
+            for (int i = 0; i < count; i++)
             {
-                found = true;
-                break;
+                if (strcmp(out[i].id, sel) == 0)
+                {
+                    found = true;
+                    break;
+                }
             }
         }
         if (!found)
@@ -695,8 +722,12 @@ int ui_comm_get_audio_devices(ui_device_kind_t kind, ui_device_t *out, int max,
             if (!label[0])
                 snprintf(label, sizeof(label), "%.*s", (int)sizeof(label) - 1, sel);
 
-            snprintf(out[count].id, sizeof(out[count].id), "%.*s",
-                     (int)sizeof(out[count].id) - 1, sel);
+            if (unresolved)
+                snprintf(out[count].id, sizeof(out[count].id), "__unresolved__:%.*s",
+                         (int)sizeof(out[count].id) - 16, sel);
+            else
+                snprintf(out[count].id, sizeof(out[count].id), "%.*s",
+                         (int)sizeof(out[count].id) - 1, sel);
             /* Leave room for " (not connected)" (16 chars + NUL). */
             snprintf(out[count].name, sizeof(out[count].name), "%.*s (not connected)",
                      (int)sizeof(out[count].name) - 17, label);

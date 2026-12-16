@@ -233,6 +233,12 @@ void audioio_get_resolved_devices(char *capture_out, size_t capture_len,
         playback_out[0] = '\0';
 }
 
+bool audioio_device_unresolved(int mode)
+{
+    (void) mode;
+    return false;
+}
+
 void audioio_set_pulse_keepalive(bool on)
 {
     (void) on;                      /* the host's playback feed */
