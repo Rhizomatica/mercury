@@ -54,6 +54,7 @@
  * the 62.5 Hz-spaced one (MERCURY_MODE_MFSK_W2) 1468.75 Hz (188). */
 #define MFSK_FC_PERIOD 1024
 #define MFSK_NCAR     50
+#define MFSK_CS_SLOTS 8                 /* carriers held at once by carrier sense */
 #define MFSK_GI       0.25
 #define MFSK_M        32
 /* Passband amplitude.
@@ -247,6 +248,9 @@ typedef struct {
                             * -1: lets a burst be tracked without re-correlating
                             * the whole window on every attempt */
     long  carrier_abs;     /* a preamble whose payload is still arriving, or -1 */
+    long  carrier2_abs[MFSK_CS_SLOTS];  /* others, begun inside a burst that is held (#691), or -1 */
+    long  cs_hit_abs[16];  /* the last carrier hits, in input samples, for the tests */
+    int   cs_nhits;
     long  pre_scan_abs;    /* preamble offsets below this were searched: none, or -1 */
     long  pst_scan_abs;    /* postamble offsets below this were searched: none, or -1 */
     long  carrier_scan_abs;/* carrier sense has searched up to here, or -1 */
@@ -260,6 +264,13 @@ typedef struct {
     int      crc_accept_plain;  /* also accept an unseeded CRC */
     int      rx_seeded;         /* the last frame matched the seed */
 } mfsk_modem_t;
+
+/* Forget every carrier carrier sense holds, and where it had looked to. */
+static void mfsk_cs_forget(mfsk_modem_t *h)
+{
+    h->carrier_abs = h->carrier_scan_abs = -1;
+    for (int i = 0; i < MFSK_CS_SLOTS; i++) h->carrier2_abs[i] = -1;
+}
 
 /* Windowed-sinc low-pass (matches the harness). */
 static void mklpf_n(double *lpf, double fc, int taps)
@@ -417,7 +428,7 @@ static void *mfsk_be_open(int mode)
     h->anchor_abs = -1;
     h->tried_abs  = -1;
     h->reject_abs = -1;
-    h->carrier_abs = h->carrier_scan_abs = -1;
+    mfsk_cs_forget(h);
     h->pre_scan_abs = h->pst_scan_abs = -1;
     h->rb    = (mfsk_cplx *)calloc((size_t)h->NPAY * MFSK_NCAR, sizeof(mfsk_cplx));
     /* NPAY*bps, not N: mfsk_demod emits one LLR per transmitted bit slot, and
@@ -1275,17 +1286,100 @@ static bool mfsk_cs_in_failed_burst(const mfsk_modem_t *h, long at_abs)
     return d >= -2L * h->P * h->Nr && d <= h->Nr / 2;
 }
 
+/* Record a carrier hit (input samples) for the tests: the last 16 are kept. */
+static void mfsk_cs_hit(mfsk_modem_t *h, long abs_)
+{
+    if (h->cs_nhits < 16) h->cs_hit_abs[h->cs_nhits++] = abs_ * h->dec;
+}
+
+int mfsk_carrier_hits(void *ctx, long *out, int max)
+{
+    const mfsk_modem_t *h = ctx;
+    int n = h->cs_nhits < max ? h->cs_nhits : max;
+    for (int i = 0; i < n; i++) out[i] = h->cs_hit_abs[i];
+    return n;
+}
+
+/* Is the cached carrier at *abs_p still arriving -- and still there?  A hit INSIDE a lost
+ * burst's payload (320 symbols of waveform present a preamble shape somewhere) arms a
+ * carrier that then outlives the burst by a whole phantom length (sim: 21.1 s past a lost
+ * MFSK500 frame at -4 dB, on the nominal clock too, #691).  The cached position is
+ * re-correlated over a few symbols each side: a real preamble is still there, a phantom's
+ * often is not, and it is released.  Clears *abs_p when the carrier is gone. */
+static int mfsk_cs_alive(mfsk_modem_t *h, long *abs_p, long end_abs, int burst)
+{
+    if (*abs_p < 0) return 0;
+    if (*abs_p >= h->b_abs && *abs_p + burst > end_abs && !mfsk_cs_in_failed_burst(h, *abs_p))
+    {
+        const int W = 4;                    /* symbols of margin each side of the hit */
+        long rel = *abs_p - h->b_abs;
+        int wlo = (int)rel - W * h->Nr, whi = (int)rel + (h->P + W) * h->Nr;
+        if (wlo < 0 || whi > h->bf_len)
+            return 1;                        /* cannot look: do not drop a possibly-real burst */
+        for (int hy = 0; hy < h->nhyp; hy++)
+        {
+            double m = 0.0;
+            int o = mfsk_sync_search(h->bf + wlo, whi - wlo, 1, h->preT_hyp[hy], h->preE,
+                                     h->preN, h->Nr, 0, &m);
+            if (o >= 0 && labs((long)o - (long)W * h->Nr) <= 2L * h->Nr)
+                return 1;
+        }
+    }
+    *abs_p = -1;
+    return 0;
+}
+
+/* The best preamble from from_abs to the end of the window, over the dial hypotheses:
+ * its offset from from_abs, -1 if none, -2 if too little is in view to look. */
+static int mfsk_cs_best(mfsk_modem_t *h, long from_abs)
+{
+    int base = (int)(from_abs - h->b_abs), len = h->bf_len - base, best = -1;
+    if (len < (h->P + 1) * h->Nr)
+        return -2;
+    double best_metric = -1.0;
+    for (int hy = 0; hy < h->nhyp; hy++) {
+        if (h->freq_locked && hy != h->freq_hb - h->hyp_lo) continue;
+        double m = 0.0;
+        int o = mfsk_sync_search(h->bf + base, len, 1, h->preT_hyp[hy], h->preE, h->preN,
+                                 h->Nr, 0, &m);
+        if (o >= 0 && m > best_metric) { best_metric = m; best = o; }
+    }
+    return best;
+}
+
 static int mfsk_carrier_sense(mfsk_modem_t *h, int search_len)
 {
     int burst = (h->P + h->NPAY) * h->Nr;
     long end_abs = h->b_abs + h->bf_len;
-    if (h->carrier_abs >= 0) {
-        if (h->carrier_abs >= h->b_abs && h->carrier_abs + burst > end_abs &&
-            !mfsk_cs_in_failed_burst(h, h->carrier_abs))
-            return 1;                        /* still arriving */
-        /* Resident (or a failed burst's tail, once placed).  Its payload is
-         * scanned afresh: another station's preamble may be in it. */
-        h->carrier_abs = -1;
+    int held = mfsk_cs_alive(h, &h->carrier_abs, end_abs, burst);
+    long latest = held ? h->carrier_abs : -1;
+    for (int i = 0; i < MFSK_CS_SLOTS; i++)
+        if (mfsk_cs_alive(h, &h->carrier2_abs[i], end_abs, burst)) {
+            held = 1;
+            if (h->carrier2_abs[i] > latest) latest = h->carrier2_abs[i];
+        }
+    if (held) {
+        /* A burst is arriving, and another station's preamble can begin inside it: carrier
+         * sense must see that one too (a lost burst is often lost because of it).  Look at
+         * the samples that came since the last look, past the latest preamble known (so a
+         * held burst's own preamble is not found again), and hold what is found in a slot of
+         * its own: a phantom later in the same payload must not push a real burst out.
+         * carrier_scan_abs keeps up, so the holds ending do not re-read what was looked at
+         * and re-accept the expired burst's own preamble. */
+        long from_abs = h->carrier_scan_abs - CS_OVERLAP_SYMB * h->Nr;
+        long min_from = latest + (long)(h->P + 1) * h->Nr;
+        if (from_abs < min_from) from_abs = min_from;
+        if (from_abs < h->b_abs) from_abs = h->b_abs;
+        int best = mfsk_cs_best(h, from_abs);
+        if (best >= 0 && !mfsk_cs_in_failed_burst(h, from_abs + best))
+            for (int i = 0; i < MFSK_CS_SLOTS; i++)
+                if (h->carrier2_abs[i] < 0) {
+                    h->carrier2_abs[i] = from_abs + best;
+                    mfsk_cs_hit(h, from_abs + best);
+                    break;
+                }
+        h->carrier_scan_abs = end_abs - (long)(h->P + 2) * h->Nr;
+        return 1;
     }
     /* From where the last look stopped, one symbol back so a preamble that
      * straddled it is seen whole; never below the resident-payload range. */
@@ -1295,19 +1389,8 @@ static int mfsk_carrier_sense(mfsk_modem_t *h, int search_len)
         from_abs = h->carrier_scan_abs - CS_OVERLAP_SYMB * h->Nr;
     int best = -1;
     for (int pass = 0; pass < 2; pass++) {
-        int base = (int)(from_abs - h->b_abs);
-        int len  = h->bf_len - base;
-        if (len < (h->P + 1) * h->Nr)
-            break;
-        best = -1;
-        double best_metric = -1.0;
-        for (int hy = 0; hy < h->nhyp; hy++) {
-            if (h->freq_locked && hy != h->freq_hb - h->hyp_lo) continue;
-            double m = 0.0;
-            int o = mfsk_sync_search(h->bf + base, len, 1, h->preT_hyp[hy], h->preE,
-                                     h->preN, h->Nr, 0, &m);
-            if (o >= 0 && m > best_metric) { best_metric = m; best = o; }
-        }
+        best = mfsk_cs_best(h, from_abs);
+        if (best == -2) { best = -1; break; }
         if (best < 0 || !mfsk_cs_in_failed_burst(h, from_abs + best))
             break;
         /* The failed burst: look again past it, from where the next
@@ -1321,6 +1404,7 @@ static int mfsk_carrier_sense(mfsk_modem_t *h, int search_len)
     h->carrier_scan_abs = end_abs - (long)(h->P + 2) * h->Nr;
     if (best < 0) return 0;
     h->carrier_abs = from_abs + best;
+    mfsk_cs_hit(h, h->carrier_abs);
     return h->carrier_abs + burst > end_abs;
 }
 
@@ -1330,7 +1414,7 @@ static int mfsk_carrier_sense(mfsk_modem_t *h, int search_len)
  * the carrier phase stays tied to the sample. */
 static void mfsk_rx_window_clear(mfsk_modem_t *h)
 {
-    h->carrier_abs = h->carrier_scan_abs = -1;
+    mfsk_cs_forget(h);
     h->pre_scan_abs = h->pst_scan_abs = -1;
     h->n_abs += h->rxlen;
     h->b_abs = h->n_abs / h->dec;           /* rxlen is whole chunks: a multiple of dec */
@@ -1384,7 +1468,7 @@ static void mfsk_rx_consume(mfsk_modem_t *h, int pay8, int ref)
     drop = drop / h->dec * h->dec;
     if (drop >= h->rxlen) { mfsk_rx_window_clear(h); return; }
     mfsk_rx_drop(h, drop);
-    h->carrier_abs = h->carrier_scan_abs = -1;
+    mfsk_cs_forget(h);
     h->pre_scan_abs = h->pst_scan_abs = -1;
     h->anchor_abs = -1;
     h->tried_abs  = -1;

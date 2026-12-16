@@ -1539,6 +1539,76 @@ void test_mfsk_modem_no_carrier_after_a_lost_frame(void)
     }
 }
 
+/* ...and after a lost burst at a sample clock off by a few tenths of a percent, on MFSK500
+ * as well, whose 320-symbol payload hosts preamble-shaped phantoms: a hit inside it armed a
+ * carrier that held sync on a quiet channel for up to a phantom's whole length (#691).
+ * What the scan for a second preamble (mfsk_carrier_sense) changes here is the count of runs
+ * that hold, not the worst case: MFSK500 at -4 dB, 10 seeds, runs over 0.5 s: x0.996 8 -> 5,
+ * x1.000 7 -> 6, x1.004 5 -> 4, and the longest hold stays where trunk's is.  So the bounds on
+ * the three MFSK500 cells are trunk's, not 0.5 s: the cells are open (#691), and a bound at the
+ * phantom's own length could not fail for what it watches.  Seed 0 reads 20.3 / 8.6 / 21.1 s on
+ * trunk and 20.3 / 13.4 / 13.1 s here; the bound on x1.004 is trunk's worst over seeds 0 to 9
+ * (15.3 s), which seed 0 here stays under. */
+void test_mfsk_modem_no_carrier_after_a_lost_frame_off_clock(void)
+{
+    static const struct { int mode; double clock; double snr; double bound; } c[] = {
+        { MERCURY_MODE_MFSK,     0.996, -4.0, 0.5  },
+        { MERCURY_MODE_MFSK,     1.004, 30.0, 0.5  },
+        { MERCURY_MODE_MFSK_N32, 0.996, -4.0, 22.0 },
+        { MERCURY_MODE_MFSK_N32, 1.004, -4.0, 16.0 },
+        { MERCURY_MODE_MFSK_N32, 1.0,   -4.0, 22.0 },
+    };
+    static const int bad[1] = {1};
+    char msg[128], acc[512] = "";
+    for (size_t i = 0; i < sizeof c / sizeof c[0]; i++) {
+        be->close(ctx); ctx = be->open(c[i].mode);
+        train_t r = burst_train_ex(c[i].snr, bad, 1, 0, 30.0, (train_opt_t){ c[i].clock, -1.0, 0.0 });
+        if (r.after_s >= c[i].bound) {
+            snprintf(msg, sizeof msg, "case %zu (x%.3f, %.0f dB): sync %.1f s, bound %.1f s; ",
+                     i, c[i].clock, c[i].snr, r.after_s, c[i].bound);
+            strncat(acc, msg, sizeof acc - strlen(acc) - 1);
+        }
+    }
+    be->close(ctx); ctx = be->open(MERCURY_MODE_MFSK);
+    TEST_ASSERT_TRUE_MESSAGE(acc[0] == 0, acc);
+}
+
+/* Another station's burst R that begins inside a held one is SENSED -- carrier sense hits its
+ * preamble -- not merely held over by luck: sync over R's tail also comes from a phantom hit
+ * in the lost burst's payload that happens to outlast it, which is what carried trunk through
+ * most of these cells.  R is 3 dB weaker than the train, a frame is lost (CRC broken), R begins
+ * at 5 % + 3 % x k of the frame; the positions are ones where trunk senses no preamble of R
+ * (floor +20 dB x0.996: none of 30; floor 0 dB x0.996: 20 of 30 missed).  A hit within 5
+ * symbols of R's start counts (#691). */
+void test_mfsk_modem_senses_a_burst_inside_a_lost_one(void)
+{
+    static const struct { int mode; double clock; double snr; int k[3]; } c[] = {
+        { MERCURY_MODE_MFSK,     0.996, 20.0, {  0, 12, 24 } },
+        { MERCURY_MODE_MFSK,     0.996,  0.0, {  0,  8, 20 } },
+        { MERCURY_MODE_MFSK_N32, 0.996,  0.0, {  0, 10, 20 } },
+    };
+    static const int bad[1] = {1};
+    char msg[256], acc[1024] = "";
+    for (size_t i = 0; i < sizeof c / sizeof c[0]; i++)
+        for (int j = 0; j < 3; j++) {
+            be->close(ctx); ctx = be->open(c[i].mode);
+            int fs = be->sample_rate(ctx), tol = 5 * be->nin(ctx);
+            double frame_s = (double)be->n_tx_samples(ctx) / fs, at = frame_s * (0.05 + 0.03 * c[i].k[j]);
+            (void)burst_train_ex(c[i].snr, bad, 1, c[i].k[j], 3.0, (train_opt_t){ c[i].clock, at, 3.0 });
+            long hits[16], r0 = (long)(c[i].clock * (5.0 * fs + at * fs));   /* R's start, input samples */
+            int n = mfsk_carrier_hits(ctx, hits, 16), seen = 0;
+            for (int h = 0; h < n; h++)
+                if (labs(hits[h] - r0) <= tol) seen = 1;
+            if (!seen) {
+                snprintf(msg, sizeof msg, "case %zu (x%.3f, %.0f dB) k=%d: no hit within 5 symbols of R at %ld; ",
+                         i, c[i].clock, c[i].snr, c[i].k[j], r0);
+                strncat(acc, msg, sizeof acc - strlen(acc) - 1);
+            }
+        }
+    be->close(ctx); ctx = be->open(MERCURY_MODE_MFSK);
+    TEST_ASSERT_TRUE_MESSAGE(acc[0] == 0, acc);
+}
+
 /* ...and the burst right behind a lost one is still sensed, all of it: its
  * preamble starts P symbols past the lost one's postamble, and the postamble
  * search's own alias -- a "postamble" two symbols into that preamble -- must
@@ -1665,6 +1735,8 @@ int main(void)
     RUN_TEST(test_mfsk_modem_no_carrier_in_noise);
     RUN_TEST(test_mfsk_modem_unsync_drops_a_frame_cut_by_a_hop);
     RUN_TEST(test_mfsk_modem_no_carrier_after_a_lost_frame);
+    RUN_TEST(test_mfsk_modem_no_carrier_after_a_lost_frame_off_clock);
+    RUN_TEST(test_mfsk_modem_senses_a_burst_inside_a_lost_one);
     RUN_TEST(test_mfsk_modem_carrier_on_a_burst_behind_a_lost_one);
     RUN_TEST(test_mfsk_modem_carrier_on_a_burst_inside_a_lost_one);
     RUN_TEST(test_mfsk_modem_carrier_on_a_burst_behind_a_lost_one_off_clock);
