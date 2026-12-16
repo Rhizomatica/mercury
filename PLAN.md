@@ -59,6 +59,10 @@ Rama: `ci/flatpak` (desde `mercuryv2`, commit base 9cef5e93). Ver SPEC.md.
 
 ## Problemas y correcciones
 
+- F4, primer run en GitHub Actions (49722874752): ambas arquitecturas fallan en hamlib con
+  `Failed to execute child process "eu-strip"`. Causa: `flatpak-builder` de apt usa `eu-strip`
+  (elfutils) para separar debug; el runner no lo trae y el Builder local sí lo incluye.
+  Corrección: `elfutils` añadido a la instalación apt del workflow.
 - F3, tercer build: `flatpak build-bundle` dice que `<tmp>/repo` no es un repositorio válido.
   Causa: `build.sh` creaba el trabajo en `/tmp`, privado cuando el builder es el propio
   Flatpak `org.flatpak.Builder`; el repo quedaba en su sandbox. Corrección: el directorio

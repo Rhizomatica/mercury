@@ -60,7 +60,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            flatpak flatpak-builder xvfb desktop-file-utils appstream
+            flatpak flatpak-builder elfutils xvfb desktop-file-utils appstream
 
       - name: Checkout
         uses: actions/checkout@v4
