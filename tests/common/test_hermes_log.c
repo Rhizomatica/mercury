@@ -516,6 +516,52 @@ void test_no_daily_file_unless_asked(void)
     daily_end();
 }
 
+static int count_open_fds(void)
+{
+    int count = 0;
+    for (int fd = 0; fd < 1024; fd++)
+        if (fcntl(fd, F_GETFD) != -1)
+            count++;
+    return count;
+}
+
+void test_repeated_set_file_and_close_releases_all_fds(void)
+{
+    char paths[4][64];
+    for (int i = 0; i < 4; i++)
+    {
+        snprintf(paths[i], sizeof(paths[i]), "/tmp/mercury_log_leak_%d_XXXXXX", i);
+        int fd = mkstemp(paths[i]);
+        TEST_ASSERT_TRUE(fd >= 0);
+        close(fd);
+    }
+
+    int fds_before = count_open_fds();
+
+    TEST_ASSERT_EQUAL_INT(0, hermes_log_init(64));
+    hermes_log_set_level(HERMES_LOG_LEVEL_ERROR);
+    for (int i = 0; i < 4; i++)
+    {
+        TEST_ASSERT_EQUAL_INT(0, hermes_log_set_file(paths[i], HERMES_LOG_LEVEL_DEBUG, false));
+        HLOGI("test", "sink-%d-entry", i);
+    }
+    hermes_log_close_file();
+    hermes_log_shutdown();
+
+    int fds_after = count_open_fds();
+    TEST_ASSERT_EQUAL_INT_MESSAGE(fds_before, fds_after,
+                                  "retired log FILE handles leaked file descriptors");
+
+    for (int i = 0; i < 4; i++)
+    {
+        bool unused;
+        char marker[32];
+        snprintf(marker, sizeof(marker), "sink-%d-entry", i);
+        TEST_ASSERT_EQUAL_INT(1, count_lines_with(paths[i], marker, NULL, &unused));
+        unlink(paths[i]);
+    }
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -531,5 +577,6 @@ int main(void)
     RUN_TEST(test_daily_file_past_the_cap_keeps_the_whole_day);
     RUN_TEST(test_daily_files_keep_the_newest_days);
     RUN_TEST(test_no_daily_file_unless_asked);
+    RUN_TEST(test_repeated_set_file_and_close_releases_all_fds);
     return UNITY_END();
 }
