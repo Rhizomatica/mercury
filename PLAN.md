@@ -2,24 +2,51 @@
 
 Rama: `ci/flatpak` (desde `mercuryv2`, commit base 9cef5e93). Ver SPEC.md.
 
-## Tareas
+## Fases
 
 - [x] T1 metadatos: desktop, metainfo e icono 512×512 en `packaging/flatpak/`.
       Evidencia: `desktop-file-validate` exit 0; `appstreamcli validate --no-net` "Validation was successful" (metainfo renderizado con @VERSION@=1.9.28, @DATE@=2026-01-01); icono 512 x 512 generado desde mercury-ui.png (1024 x 1024) con un reductor en Go stdlib fuera del repo.
-- [ ] T2 manifiesto: `packaging/flatpak/org.rhizomatica.mercury.yml` con hamlib 4.7.2, libgpiod 2.2.1, libsodium, hidapi y `make fyne-ui`.
-      Comprobación: `flatpak-builder` de SPEC criterio 2 termina en x86_64.
-- [ ] T3 bundle: exportar a repo y `flatpak build-bundle`.
-      Comprobación: `flatpak install --user` del bundle y `flatpak run org.rhizomatica.mercury -V`.
-- [ ] T4 workflow `.github/workflows/linux-flatpak.yml` (x86_64 y aarch64).
-      Comprobación: YAML válido y ejecución en GitHub Actions al hacer push (no local).
-- [ ] T5 integración en `.github/workflows/release.yml` con la entrada `build_flatpak`.
-      Comprobación: YAML válido y revisión de que el job depende del workflow nuevo.
+      Commits: `eb0934e0` (SPEC y PLAN iniciales), `4390cb9d` (metadatos).
+- [ ] F0 documentos: SPEC.md y PLAN.md actualizados con las decisiones del usuario
+      (runtime 26.08, fuentes Go offline, tag automático, rama `stable`, Flathub tras el merge del PR).
+      Comprobación: diff revisado y aprobado por el usuario antes del commit.
+- [ ] F1 fuentes Go: ejecutar `flatpak-go-mod` sobre una copia desechable de `gui_interface/`
+      con `GOPROXY=https://proxy.golang.org`, `GOSUMDB=sum.golang.org`, sin `direct` y entorno de Go fijado.
+      Comprobación: `go.mod` y `go.sum` idénticos antes y después; resultado en `packaging/flatpak/go.mod.yml` y `modules.txt`.
+      Si falla con los `replace` locales (`./third_party/glfw-v3.4`, `../mercury-client`), esos módulos
+      entran desde la fuente git del repo y el generador cubre sólo los módulos con ZIP.
+- [ ] F2 manifiesto y script: `packaging/flatpak/org.rhizomatica.mercury.yml` con runtime/Sdk 26.08,
+      sin red en build-args, `-mod=vendor`, fuente por tag; y `packaging/flatpak/build.sh`, que lee
+      `common/mercury_version.h`, resuelve `v<versión>` y su commit, y falla si el tag no existe.
+      Comprobación: el manifiesto valida y el script resuelve `v1.9.28`.
+- [ ] F3 verificación local x86_64: `flatpak-builder` completo, `flatpak build-bundle`,
+      instalación en `FLATPAK_USER_DIR` temporal y `flatpak run org.rhizomatica.mercury -V`.
+      Comprobación: los criterios 1 a 3 de SPEC.md, o su causa si alguno no se puede ejecutar.
+      Aquí se decide `--share=ipc` con una prueba GUI headless (Xvfb).
+- [ ] F4 CI: `.github/workflows/linux-flatpak.yml` (x86_64 en `ubuntu-24.04`, aarch64 en
+      `ubuntu-24.04-arm`) y job `flatpak` en `release.yml` con la entrada `build_flatpak`.
+      Comprobación: YAML válido y workflow verde en GitHub Actions en ambas arquitecturas.
+- [ ] F5 cierre: borrar las cachés de prueba de `~/.cache/mflat-*` y `~/.cache/fgm-*`,
+      y registrar las evidencias en este fichero.
+
+## Pendiente fuera de este plan
+
+- Submission a Flathub: empieza cuando el PR esté aceptado y fusionado en Rhizomatica/mercury.
+  La decisión sobre la política de contenido generado por IA es del responsable del proyecto.
 
 ## Estado y decisiones
 
-- Entorno: `org.flatpak.Builder`, `org.freedesktop.Platform//25.08`, `org.freedesktop.Sdk//25.08` y `org.freedesktop.Sdk.Extension.golang//25.08` instalados a nivel usuario (remote `flathub` añadido con `--user`). Se quitan con `flatpak uninstall --user`.
-- Siguiente paso: T2 (manifiesto). El reductor de icono no está en el repo; el icono sí.
+- Entorno: `org.flatpak.Builder`, `org.freedesktop.Platform//25.08`, `org.freedesktop.Sdk//25.08` y
+  `org.freedesktop.Sdk.Extension.golang//25.08` instalados a nivel usuario (remote `flathub` de
+  usuario añadido). Para F2/F3 hay que instalar la rama 26.08. Se quita con `flatpak uninstall --user`.
+- Permisos propuestos: `--socket=pulseaudio`, `--device=dri`, `--socket=wayland`,
+  `--socket=fallback-x11`, `--share=network` (ejecución), `--device=all`. `--share=ipc` en duda (F3).
+- La infraestructura de red a medida (proxy con lista blanca, netns, relay) queda descartada:
+  la garantía es la verificación posterior (hashes sin cambios y build offline), no el aislamiento.
+- Siguiente paso: aprobación del diff de F0 y su commit.
 
 ## Problemas y correcciones
 
-- (ninguno todavía)
+- El manifiesto de prueba (fuera del repo, en `~/.cache/mflat-test.GIqRUm`) compiló en x86_64 pero
+  no es la versión final: runtime 25.08, red durante el build, fuente `type: dir` y rama `master`.
+  Causa: se construyó antes de las decisiones de 26.08 y de fuentes offline. Corrección: F1 y F2.
