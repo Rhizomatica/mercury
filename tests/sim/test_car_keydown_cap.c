@@ -97,7 +97,11 @@ void test_peer_cap_holds_release_values(void)
  * burst_train_probe's emitted bursts, one-burst trains on this tree; the
  * probe is freedv-side, so the MFSK rungs and PSK3 have no row here --
  * their rows did not move and their comments document their own on-air
- * figures (13.5/26.2/6.56 s; PSK3 3.86 s, no preamble). */
+ * figures (13.5/26.2/6.56 s; PSK3 3.86 s, no preamble).  Superseded as the
+ * guard: test_mode_table now holds EVERY OFDM row, the two 64-QAM rows
+ * (1.92 / 1.60 s) included, to the modem's own sample counts, with the
+ * slack band each row keeps.  This table is the probe's record of the
+ * twelve it measured, and a second witness for those. */
 static const struct { int mode; float burst; } probe_burst[] = {
     { FREEDV_MODE_DATAC16,    3.30f },
     { FREEDV_MODE_DATAC15,    3.96f },

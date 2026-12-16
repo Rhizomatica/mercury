@@ -15,7 +15,8 @@ and DATAC15 rows and the ~1950 bps cap describe modes that have moved. §3
 lists the bare freedv bursts, where QAM16C2 was 3.30 s / 1215 B and is now
 about 2.85 s / 1185 B; `arq_mode_table`'s session slot (5.90 s / 1184 B for
 DATAC17, 3.30 s / 1183 B for QAM16C2) is that burst plus a ~0.45 s margin,
-not the same quantity. The tables below describe `237481e7`; re-running the
+not the same quantity (since #714 the fast rungs -- QAM16C2, DATAC17W and
+QAM16C2W -- keep 200 ms instead: QAM16C2's slot is 3.08 s). The tables below describe `237481e7`; re-running the
 grid on current trunk is a rerun of the same drivers, not a rewrite.  §1
 has that rerun for 1.9.27 ("1.9.27 (2026-12-03)").** Three instruments: the integration harness
 (`TestMercuryARQTransfer`, `MERCURY_CH_ENGINE=watterson`, fixed seeds), the
