@@ -50,7 +50,10 @@ void  car_comp_free(void *model);
  * many bytes the model has consumed, and the block carries exactly those.
  * @return the encoded length (a 2-byte count of the bytes, then the range
  * coder's bytes), never more than @out_cap, or 0 (and *@used 0, the model
- * untouched) if not even one byte fits.  The bytes are consumed whatever the
+ * untouched) if not even one byte fits.  (size_t)-1 if the output overran
+ * @out_cap, which the reserve before each symbol rules out: the model has then
+ * taken *@used bytes it cannot give back, and the caller must end the session.
+ * The bytes are consumed whatever the
  * caller then does: a block that did not shrink (the length is not less than
  * *@used) is sent stored, with the same *@used bytes, and the receiver
  * absorbs them. */

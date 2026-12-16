@@ -118,6 +118,24 @@ void test_the_floor_still_probes_up(void)
     TEST_ASSERT_EQUAL_INT(6, no_marginal_probe(&car, 6, s_probe_want(&car)));
 }
 
+/* BUFFER (#803 review): with compression on, the car reads up to 18 KB out of
+ * the application's queue into comp_buf and cuts blocks from it.  Those bytes
+ * are not delivered, so they count in car_tx_inflight (what the host's BUFFER
+ * and the "bytes dropped" warnings add up), the open blocks' beside them. */
+void test_buffer_counts_the_bytes_held_for_compression(void)
+{
+    car.nsb = 1;
+    car.sb[0].app_len = 700;
+    TEST_ASSERT_EQUAL_size_t(700, car_tx_inflight(&car));
+    car.comp = true; car.comp_len = 6000; car.comp_pos = 1500;
+    TEST_ASSERT_EQUAL_size_t(700 + 4500, car_tx_inflight(&car));
+    TEST_ASSERT_EQUAL_size_t(700 + 4500, car_tx_inflight_unstopped(&car));
+    car.sb[0].stopped = true;      /* a BREAK said the block is in: not the held bytes */
+    TEST_ASSERT_EQUAL_size_t(4500, car_tx_inflight_unstopped(&car));
+    car.comp = false;              /* off: whatever the fields hold is not the host's */
+    TEST_ASSERT_EQUAL_size_t(700, car_tx_inflight(&car));
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -129,5 +147,6 @@ int main(void)
     RUN_TEST(test_probe_stays_with_room_or_a_long_backlog);
     RUN_TEST(test_a_large_backlog_is_not_guessed_short);
     RUN_TEST(test_the_floor_still_probes_up);
+    RUN_TEST(test_buffer_counts_the_bytes_held_for_compression);
     return UNITY_END();
 }

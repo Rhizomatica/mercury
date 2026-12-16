@@ -52,7 +52,7 @@ PROJECT_INC = -I../common -I../modem -I../modem/mfsk -I../datalink_arq -I../data
 CFLAGS = $(filter-out -MMD -MP,$(COMMON_CFLAGS)) $(UNITY_CFLAGS) $(UNITY_INC) $(PROJECT_INC)
 # The carousel's payload-compression backend (#506): the vendored PPMd7.
 CAR_COMP_SRC = ../datalink_arq/car_comp.c ../datalink_arq/ppmd7/Ppmd7.c ../datalink_arq/ppmd7/Ppmd7Enc.c \
-               ../datalink_arq/ppmd7/Ppmd7Dec.c ../datalink_arq/ppmd7/CpuArch.c
+               ../datalink_arq/ppmd7/Ppmd7Dec.c
 UNAME_S := $(shell uname -s)
 ifeq ($(UNAME_S),Darwin)
 LDFLAGS = -lpthread -lm $(SAN_LDFLAGS) $(CRYPTO_LDFLAGS) $(FFTW3F_LDFLAGS)

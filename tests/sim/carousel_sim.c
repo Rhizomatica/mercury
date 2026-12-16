@@ -1073,6 +1073,7 @@ void carousel_sim_run(uint64_t seed, const char *chan, bool bidir, uint64_t limi
     res->max_kd_ms[0] = S[0].max_kd_ms; res->max_kd_ms[1] = S[1].max_kd_ms;
     now_ms = confirm_ms ? confirm_ms : done_ms ? done_ms : limit_ms;   /* ...and the silence still running */
     for (int i = 0; i < 2; i++) { heard(&S[i]); res->silent_ms[i] = S[i].silent_ms; }
+    for (int i = 0; i < 2; i++) car_set_comp(&S[i].car, false);   /* a compressing session's models (#506) */
     res->msgs = script ? sc_n : 0;
     for (int k = 0; k < res->msgs; k++)
         res->msg_delay_ms[k] = sc[k].delivered ? sc[k].delivered - sc[k].written : UINT64_MAX;

@@ -72,9 +72,10 @@ void test_text_fills_the_block_and_round_trips(void)
         size_t avail = len - off > 18432 ? 18432 : len - off, wire; bool stored;
         size_t used = send_block(enc, dec, text + off, avail, out, &wire, &stored);
         off += used; blocks++; raw_total += used; wire_total += wire;
-        /* a block either took the whole queue or filled its room to within a few bytes */
+        /* a block either took the whole queue or filled its room to within the
+         * encoder's reserve (about 20 bytes: a symbol's worst case and the flush) */
         if (used < avail)
-            TEST_ASSERT_TRUE_MESSAGE(wire + 9 >= ROOM, "a block that took less than the queue was not full");
+            TEST_ASSERT_TRUE_MESSAGE(wire + 32 >= ROOM, "a block that took less than the queue was not full");
     }
     TEST_ASSERT_TRUE_MESSAGE(raw_total > 2 * wire_total, "text did not compress");
     TEST_ASSERT_TRUE(blocks < 40);
@@ -148,6 +149,49 @@ void test_the_room_is_never_exceeded(void)
     }
 }
 
+/* The worst case for the output of one symbol: a byte new in a deep context
+ * codes an escape per order down to the root before it is coded itself.  Data
+ * built to do that -- a stretch that trains order-6 contexts on a few symbols,
+ * then bytes none of them has seen -- at every room from 20 to 400: the encoder
+ * never overruns.  A regression guard, not a reproduction: the most one symbol
+ * has been seen to add is 3 bytes (long runs, then new bytes), which the old
+ * reserve of 2 shifts plus a spare byte also covered, so this passes with it
+ * too.  The reserve is now the proven-safe per-step bound anyway (#803 review). */
+void test_escapes_never_overrun_the_room(void)
+{
+    static uint8_t data[30000], out[0x10000], enc_buf[4096];
+    for (int pattern = 0; pattern < 4; pattern++) {
+        size_t n = 0;
+        while (n < sizeof data) {
+            size_t run = 200 + rnd() % 600;
+            for (size_t i = 0; i < run && n < sizeof data; i++)    /* train a few symbols deep */
+                data[n++] = (uint8_t)("abcab"[(pattern + i) % 5] + (pattern == 2 ? i % 3 : 0));
+            size_t rare = 1 + rnd() % 12;
+            for (size_t i = 0; i < rare && n < sizeof data; i++)   /* then bytes it has not seen */
+                data[n++] = (uint8_t)(pattern == 3 ? (rnd() % 256) : (128 + rnd() % 128));
+        }
+        for (size_t room = 20; room <= 400; room += 7) {
+            void *enc = car_comp_open(), *dec = car_comp_open();
+            size_t off = 0;
+            for (int blk = 0; blk < 400 && off < n; blk++) {
+                size_t used = 0;
+                size_t clen = car_comp_encode(enc, data + off, n - off, enc_buf, room, &used);
+                TEST_ASSERT_TRUE_MESSAGE(clen != (size_t)-1, "the encoder overran its room");
+                TEST_ASSERT_TRUE(clen <= room);
+                if (!used) break;
+                if (clen && clen < used) {
+                    TEST_ASSERT_EQUAL_UINT(used, car_comp_decode(dec, enc_buf, clen, out, 0xFFFF));
+                    TEST_ASSERT_EQUAL_MEMORY(data + off, out, used);
+                } else {
+                    car_comp_absorb(dec, data + off, used);
+                }
+                off += used;
+            }
+            car_comp_free(enc); car_comp_free(dec);
+        }
+    }
+}
+
 /* Damaged blocks are refused or at worst decode to something else of the same
  * length (the block check above the codec catches that); they never write past
  * app_max and never hang. */
@@ -187,6 +231,7 @@ int main(void)
     RUN_TEST(test_stored_blocks_keep_the_models_equal);
     RUN_TEST(test_an_unabsorbed_stored_block_breaks_the_next_one);
     RUN_TEST(test_the_room_is_never_exceeded);
+    RUN_TEST(test_escapes_never_overrun_the_room);
     RUN_TEST(test_a_damaged_block_is_refused_or_bounded);
     return UNITY_END();
 }

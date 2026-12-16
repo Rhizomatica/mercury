@@ -293,7 +293,7 @@ endif
 # The carousel's payload-compression backend (#506): PPMd7 from the LZMA SDK,
 # vendored, so there is no library and no build flag.
 CAR_COMP_OBJ = datalink_arq/car_comp.o datalink_arq/ppmd7/Ppmd7.o datalink_arq/ppmd7/Ppmd7Enc.o \
-               datalink_arq/ppmd7/Ppmd7Dec.o datalink_arq/ppmd7/CpuArch.o
+               datalink_arq/ppmd7/Ppmd7Dec.o
 LDFLAGS=$(FFAUDIO_LINKFLAGS) -lm $(HAMLIB_LDFLAGS) $(HIDAPI_LDFLAGS) $(ATOMIC_LDFLAGS) $(WS_TLS_LDFLAGS) $(CRYPTO_LDFLAGS) $(FFTW3F_LDFLAGS) $(LIBGPIOD_LDFLAGS)
 
 # The modules a host program can replace, one implementation per build

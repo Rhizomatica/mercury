@@ -72,12 +72,17 @@ void car_comp_free(void *model)
 
 size_t car_comp_bound(size_t len) { return len + len / 4 + 16; }
 
-/* How many bytes the coder can still add to its output before the flush: the
- * flush writes what is pending (CacheSize, the carry cache) and four more, and
- * one symbol adds at most two normalisation shifts, so before each symbol the
- * output, the pending bytes, the flush and those two must still fit.  The
- * leading zero byte the coder starts with is dropped, which only helps. */
-#define ENC_RESERVE (4 + 1 + 2)
+/* What must still fit before the next symbol is encoded.  The flush writes what
+ * is pending (CacheSize, the carry cache) and four more.  One symbol is not one
+ * range-coder step: a byte new in its context codes an escape and moves to the
+ * suffix context, once per order down to the root (Ppmd7Enc.c, the loop over
+ * mc->Suffix), so at most CAR_COMP_ORDER + 2 steps, and each step normalises at
+ * most twice, each shift adding one pending byte.  Before each symbol the output,
+ * the pending bytes, the flush and the whole symbol's worst case must fit, so
+ * the output can never pass the room.  The leading zero byte the coder starts
+ * with is dropped, which only helps.  The price is the last ~20 bytes of a
+ * block's room, about 1 %. */
+#define ENC_RESERVE (4 + 1 + 2 * (CAR_COMP_ORDER + 2))
 
 size_t car_comp_encode(void *model, const uint8_t *in, size_t avail,
                        uint8_t *out, size_t out_cap, size_t *used)
@@ -98,7 +103,7 @@ size_t car_comp_encode(void *model, const uint8_t *in, size_t avail,
     Ppmd7z_Flush_RangeEnc(&s->p);
     if (!k) return 0;
     *used = k;
-    if (w.over) return 0;                /* cannot happen by the bound above */
+    if (w.over) return (size_t)-1;       /* cannot happen by the bound above: the model has taken k bytes and cannot give them back */
     out[0] = (uint8_t)k; out[1] = (uint8_t)(k >> 8);
     return w.n + 2;
 }

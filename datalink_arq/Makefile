@@ -26,7 +26,7 @@ CFLAGS = $(COMMON_CFLAGS) -I../modem/freedv -I../modem -I../datalink_broadcast -
 LDFLAGS=$(FFAUDIO_LINKFLAGS) -lm
 
 all: arq.o arq_trace.o arq_tnc.o arith.o arq_channels.o arq_fsm.o arq_protocol.o arq_timing.o arq_modem.o arq_crypto.o \
-     carousel.o rs_erasure.o car_comp.o ppmd7/Ppmd7.o ppmd7/Ppmd7Enc.o ppmd7/Ppmd7Dec.o ppmd7/CpuArch.o
+     carousel.o rs_erasure.o car_comp.o ppmd7/Ppmd7.o ppmd7/Ppmd7Enc.o ppmd7/Ppmd7Dec.o
 
 arq.o: arq.c
 	$(CC) $(CFLAGS) -c arq.c

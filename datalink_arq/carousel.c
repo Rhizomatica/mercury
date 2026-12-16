@@ -125,9 +125,10 @@ void car_set_short_rung(bool on) { g_short_rung = on; }
  * would fall with the compression and the session would get slower. */
 #define CAR_COMP_READ_MAX (8 * CAR_MAX_K * CAR_PIECE)
 
-void car_set_comp(car_t *c, bool on)
+bool car_set_comp(car_t *c, bool on)
 {
-    if (!c || on == c->comp) return;
+    if (!c) return true;
+    if (on == c->comp) return true;
     car_comp_free(c->comp_cs);
     c->comp_cs = on ? car_comp_open() : NULL;
     car_comp_free(c->comp_ds);
@@ -139,16 +140,21 @@ void car_set_comp(car_t *c, bool on)
     if (on) {
         c->comp_buf = malloc(CAR_COMP_READ_MAX);
         c->comp_app = malloc(CAR_COMP_READ_MAX);
-        if (!c->comp_buf || !c->comp_app || !c->comp_cs || !c->comp_ds) {  /* allocation failed: stay clear */
+        if (!c->comp_buf || !c->comp_app || !c->comp_cs || !c->comp_ds) {
+            /* Allocation failed.  The peer took the offer and will compress,
+             * so running plain here would hand the host garbage with no error:
+             * the session must fail (car_failed), not fall back quietly. */
             free(c->comp_buf); c->comp_buf = NULL;
             free(c->comp_app); c->comp_app = NULL;
             car_comp_free(c->comp_cs); c->comp_cs = NULL;
             car_comp_free(c->comp_ds); c->comp_ds = NULL;
             c->comp = false;
-            return;
+            c->failed = "could not allocate the compression models";
+            return false;
         }
     }
     c->comp = on;
+    return true;
 }
 enum { BL_NONE, BL_SMALL, BL_MEDIUM, BL_LARGE };
 #define BL_SMALL_BYTES  90    /* one DATAC3 frame's pieces, with the check and a margin */
@@ -331,9 +337,18 @@ bool car_is_drained(const car_t *c)
     return !has_data(c) && (peer_direction_done(c) || peer_direction_unread(c));
 }
 
+/* The bytes the car took from the application and not yet delivered: the open
+ * blocks', and, with compression on, those read into comp_buf and not yet cut
+ * into a block (they are the host's still, as far as BUFFER and the "bytes
+ * dropped" warnings go: #803 review). */
+static size_t comp_unopened(const car_t *c)
+{
+    return (c->comp && c->comp_len > c->comp_pos) ? c->comp_len - c->comp_pos : 0;
+}
+
 size_t car_tx_inflight(const car_t *c)
 {
-    size_t n = 0;
+    size_t n = comp_unopened(c);
     for (int b = 0; b < c->nsb; b++) n += (size_t)c->sb[b].app_len;
     return n;
 }
@@ -347,7 +362,7 @@ size_t car_tx_inflight(const car_t *c)
  * otherwise un-stops it (apply_need) and puts it back in this count. */
 size_t car_tx_inflight_unstopped(const car_t *c)
 {
-    size_t n = 0;
+    size_t n = comp_unopened(c);
     for (int b = 0; b < c->nsb; b++)
         if (!c->sb[b].stopped) n += (size_t)c->sb[b].app_len;
     return n;
@@ -1001,6 +1016,11 @@ static void open_block(car_t *c, int max_k)
         bool skip = c->comp_run >= 2 && (c->comp_run & 7) != 0;
         if (!skip)
             clen = car_comp_encode(c->comp_cs, app, avail, enc, room, &used);
+        if (clen == (size_t)-1) {    /* the encoder overran: cannot happen, and cannot be undone */
+            if (!c->failed) c->failed = "the compression encoder overran its block";
+            c->comp_pos = c->comp_len;   /* nothing more to open: no spin */
+            return;
+        }
         if (!used) {                 /* skipped, or not even one byte fits the room: store what does */
             size_t take = avail < room ? avail : room;
             if (!take) return;

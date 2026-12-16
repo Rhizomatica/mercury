@@ -750,8 +750,7 @@ static bool cfg_read_dict(mercury_config *cfg, dictionary *ini, const char *ini_
         if (strcmp(s, "off") && strcmp(s, "optional")) {
             fprintf(stderr, "cfg_read: invalid [compression] mode '%s' "
                     "(use off or optional)\n", s);
-            iniparser_freedict(ini);
-            return false;
+            return false;     /* the caller owns ini, as with [crypto] below */
         }
         snprintf(cfg->compression_mode, sizeof(cfg->compression_mode), "%s", s);
     }

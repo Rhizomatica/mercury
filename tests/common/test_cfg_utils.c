@@ -1440,6 +1440,30 @@ void test_log_daily_roundtrips(void)
     TEST_ASSERT_EQUAL_INT(CFG_LOG_KEEP_DAYS_DEFAULT, r.log_keep_days);
 }
 
+/* #506/#803: a mistyped [compression] mode is refused with an error, and cfg_read
+ * returns false -- once.  It freed the ini dictionary itself, which cfg_read
+ * frees again, so the daemon died on "double free detected" instead of
+ * printing the message.  Run under ASan/UBSan this is the double free; plain,
+ * it is the return value. */
+void test_cfg_read_refuses_a_bad_compression_mode(void)
+{
+    FILE *f = fopen(TMP, "w");
+    TEST_ASSERT_NOT_NULL(f);
+    fputs("[compression]\nmode = on\n", f);
+    fclose(f);
+    mercury_config r;
+    cfg_set_defaults(&r);
+    TEST_ASSERT_FALSE(cfg_read(&r, TMP));
+    f = fopen(TMP, "w");
+    TEST_ASSERT_NOT_NULL(f);
+    fputs("[compression]\nmode = optional\n", f);
+    fclose(f);
+    cfg_set_defaults(&r);
+    TEST_ASSERT_TRUE(cfg_read(&r, TMP));
+    TEST_ASSERT_EQUAL_STRING("optional", r.compression_mode);
+    remove(TMP);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -1495,6 +1519,7 @@ int main(void)
     RUN_TEST(test_config_written_file_has_no_unknown_keys);
     RUN_TEST(test_gpio_ptt_config_roundtrips);
     RUN_TEST(test_cm108_report_encoding);
+    RUN_TEST(test_cfg_read_refuses_a_bad_compression_mode);
     RUN_TEST(test_cm108_linux_device_path_validation);
     return UNITY_END();
 }

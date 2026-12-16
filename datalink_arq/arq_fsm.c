@@ -1130,8 +1130,11 @@ static void car_start(arq_session_t *sess, bool is_caller, uint64_t now)
     if (g_cbs.compression_negotiate &&
         g_cbs.compression_negotiate(ARQ_NEG_SESSION_UP, sess->remote_call, sess->session_id, false))
     {
-        car_set_comp(sess->car, true);
-        HLOGI(LOG_COMP, "carousel: payload compression on (PPMd7, both ends took it)");
+        if (car_set_comp(sess->car, true))
+            HLOGI(LOG_COMP, "carousel: payload compression on (PPMd7, both ends took it)");
+        else
+            HLOGE(LOG_COMP, "carousel: payload compression: no memory for the models; "
+                  "the peer took it, so this session cannot run plain and will close");
     }
     sess->ctl_floor_at_stop = false;
     sess->car_active = true;
