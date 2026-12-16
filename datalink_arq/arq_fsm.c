@@ -1504,10 +1504,13 @@ static uint64_t channel_clear_at(const arq_session_t *sess)
  *    for one reply guard past its last sync; and the openings nothing
  *    senses held to the end of the round my keydown asked for -- a PSK
  *    round (#628), and the short control frame in front of it (#629);
- *  - the blind bound: one whole keydown of the peer's, and a guard, gone
- *    by since my own ended -- what it invited may key anywhere in the
- *    peer's own cycle (#662's caller keyed 24.5 s after mine, on its idle
- *    timer, and its next round again 6.9 s after that one ended).
+ *  - and either the blind bound: one whole keydown of the peer's, and a
+ *    guard, gone by since my own ended -- what it invited may key anywhere
+ *    in the peer's own cycle (#662's caller keyed 24.5 s after mine, on its
+ *    idle timer, and its next round again 6.9 s after that one ended);
+ *  - or the answer slot of a keydown of the caller's I sensed end since my
+ *    own, with the DISCONNECT ending inside it (car_sensed_slot_key_by):
+ *    the caller keys over none of its first slots, whatever its timer.
  *
  * The rule this replaces cleared once the sync lock went
  * ARQ_CHANNEL_SYNC_HOLD_MS (250 ms) stale, and keyed #662: the lock was
@@ -1519,7 +1522,10 @@ static uint64_t channel_clear_at(const arq_session_t *sess)
  * keyed).  The other keyed in the reply window past a heard round's
  * unsync, when the DISCONNECT fits it: it never fits -- the shortest
  * frame is 2.70 s against a 1.9 s window -- so that release fired 0 of
- * 607 times, and with it gone nothing here reads an unsync. */
+ * 607 times.  The sensed slot reads the unsync again, but against the
+ * caller's own slot, not my reply window: at least a teardown keydown's
+ * guard, a pattern's decode allowance and a control answer, which one
+ * DATAC16 copy fits keyed up to 1.5 s past the caller's end. */
 static bool channel_provably_clear(const arq_session_t *sess, uint64_t now)
 {
     /* The blind bound: one whole keydown of the peer's past my own, and
@@ -1531,6 +1537,19 @@ static bool channel_provably_clear(const arq_session_t *sess, uint64_t now)
     if (now < channel_clear_at(sess))
         return false;
     if (!sess->last_tx_end_ms)
+        return true;
+    /* ...or sooner, in the answer slot of a keydown of the caller's I sensed
+     * end since my own, and could not decode: the caller is listening there
+     * until its slot is over, whatever its own timer, and the DISCONNECT is
+     * keyed only if it ends inside it (car_sensed_slot_key_by).  Past the
+     * blind bound alone, the key fell wherever that bound did in the
+     * caller's polling: a caller polling on PSK3, which raises no sync, was
+     * keyed over 0.65-19 s in 40 phases as the bound moved 0.7 s either way
+     * with a rung's row (#714 review: 31.9 s, 2.5 s over; 31.25 s, 0.65 s;
+     * 30.5 s, 19.2 s). */
+    if (sess->last_rx_sync_ms > sess->last_tx_end_ms &&
+        now <= car_sensed_slot_key_by(sess->car, sess->last_rx_sync_ms,
+                                      (uint32_t)unretried_disconnect_air_ms(sess)))
         return true;
     return now >= sess->last_tx_end_ms + car_peer_keydown_max_ms(sess->car) +
                   ARQ_CHANNEL_GUARD_MS;

@@ -1609,32 +1609,37 @@ void test_car_callee_abort_keys_after_its_own_keydown(void)
  * (-40 dB, carrier sense on: "a decoder syncs on the caller's keydowns
  * but cannot decode them" -- a real state near the floor and in a fade,
  * and where this path matters).  The caller does not hear us, so it keeps
- * polling on its own timer.  The blind bound keys the DISCONNECT in every
- * case: a keydown of the caller's that a decoder holds keeps the key
+ * polling on its own timer.  The DISCONNECT is keyed in every case: a keydown of the caller's that a decoder holds keeps the key
  * down, and the rule keys a reply guard or more past a heard keydown's
  * end, never during it.  (An earlier draft waited a whole rung cap past
  * every unsync: each sensed keydown pushed the bound out again, past the
  * caller's polling cycle, and 22 of 40 were never keyed.)
  * The caller's polls at this SNR ride the PSK3 rung (#628) and raise no
- * sync at either end, so nothing holds the key for them: a caller that
- * keeps polling blind can meet our one DISCONNECT.  That residual is one
- * the blind bound shares with the rule it replaced, not a regression of
- * this one, and the bounds below hold it where it measures today. */
+ * sync at either end, so nothing holds the key for them: past the blind
+ * bound alone the DISCONNECT fell wherever the bound did in the caller's
+ * polling, and moving the bound 0.7 s either way with a rung's row moved
+ * the overlap from 2.5 s to 0.65 s or 19.2 s (#714 review).  So it keys
+ * sooner, in the answer slot of a keydown of the caller's it sensed end
+ * (car_sensed_slot_key_by), where the caller listens whatever its timer;
+ * the blind bound is left for what does not fit there. */
 void test_car_callee_abort_keys_off_a_sensed_poller(void)
 {
     int keyed, cases, both;
     abort_at_my_keydown(40, true, &keyed, &cases, &both);
-    printf("  sensed-poller sweep, the give-up live: DISCONNECT keyed in %d of %d\n", keyed, cases);
+    printf("  sensed-poller sweep, the give-up live: DISCONNECT keyed in %d of %d, %d ms over the caller\n",
+           keyed, cases, both);
     TEST_ASSERT_TRUE_MESSAGE(cases > 20, "too few cases reached the ABORT on a keydown of the callee's");
     char msg[96];
     snprintf(msg, sizeof msg, "DISCONNECT keyed in %d of %d", keyed, cases);
     TEST_ASSERT_EQUAL_INT_MESSAGE(cases, keyed, msg);
-    /* The caller's polls at this SNR ride PSK3 and raise no sync, so a
-     * caller that keeps polling blind can meet our one DISCONNECT.  An
-     * upper bound, not zero: today it is 2 cases, 2.5 s in total (measured
-     * on 205f04c5).  A regression past it fails here. */
+    /* An upper bound, not zero: 2.5 s in 2 cases on 205f04c5, past the
+     * blind bound alone; 650 ms now, in one case (phase 28), and the same
+     * with the fast rungs' rows trimmed and the 64-QAM rows too.  That one
+     * is not this path: the callee decoded the caller and its DISCONNECT
+     * went in its slot as two copies, and the caller's DISCONNECT ACK to
+     * the first keyed over the second (unretried_disconnect_copies). */
     snprintf(msg, sizeof msg, "keyed over a sensed keydown of the caller's for %d ms", both);
-    TEST_ASSERT_LESS_OR_EQUAL_INT_MESSAGE(2500, both, msg);
+    TEST_ASSERT_LESS_OR_EQUAL_INT_MESSAGE(650, both, msg);
     /* The reply guard: the out-of-turn DISCONNECT keys no earlier than
      * ARQ_CHANNEL_GUARD_MS past the caller's last sync.  1040 ms with the
      * guard in channel_provably_clear, 540 ms without it (#700 review). */
