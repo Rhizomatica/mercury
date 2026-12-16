@@ -58,6 +58,11 @@ int audioio_init_buffers(void);
  * exact match only).  Set before audioio_init_internal; "" for none. */
 void audioio_set_saved_device_names(const char *capture_name, const char *playback_name);
 
+/* Current resolved capture and playback device ids (from audioio_init_internal
+ * or audioio_restart).  May be empty ("") when using the subsystem default. */
+void audioio_get_resolved_devices(char *capture_out, size_t capture_len,
+                                  char *playback_out, size_t playback_len);
+
 /* [audio] pulse_keepalive: on PulseAudio, keep the playback stream fed with
  * silence between transmissions (#591).  Read when the playback thread
  * starts, so set it before audioio_init_internal (or an audioio_restart). */

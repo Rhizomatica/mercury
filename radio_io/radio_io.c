@@ -845,6 +845,7 @@ int radio_io_init(const ptt_config_t *config)
     if (backend->open(&g_config) != 0)
     {
         backend->close();
+        g_config.method = PTT_METHOD_NONE;
         pthread_mutex_unlock(&g_radio_mutex);
         return -1;
     }

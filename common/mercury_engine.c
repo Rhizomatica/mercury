@@ -346,6 +346,20 @@ int mercury_engine_init(const mercury_config *cfg,
             engine_log_shutdown();
             return -1;
         }
+        /* If startup resolution re-matched a moved device id (or resolved a
+         * friendly name to its native id), propagate the live id to the UI
+         * and g_mcfg so the selector shows the active device and subsequent
+         * Apply/restarts do not send the stale id. */
+        char resolved_cap[sizeof(g_input_dev)] = "";
+        char resolved_play[sizeof(g_output_dev)] = "";
+        audioio_get_resolved_devices(resolved_cap, sizeof(resolved_cap),
+                                     resolved_play, sizeof(resolved_play));
+        if (g_input_dev[0] != '\0' && resolved_cap[0] != '\0' &&
+            strcmp(resolved_cap, g_input_dev) != 0)
+            snprintf(g_input_dev, sizeof(g_input_dev), "%s", resolved_cap);
+        if (g_output_dev[0] != '\0' && resolved_play[0] != '\0' &&
+            strcmp(resolved_play, g_output_dev) != 0)
+            snprintf(g_output_dev, sizeof(g_output_dev), "%s", resolved_play);
     }
 
     /* ---- PTT I/O ---- */

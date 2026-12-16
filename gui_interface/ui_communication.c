@@ -165,10 +165,13 @@ static ui_ctx_t       *g_ui_ctx = NULL;
 static int ui_apply_ptt_config(ui_ctx_t *ctx, const ptt_config_t *config)
 {
     int rc = radio_io_restart(config);
+    if (rc != 0)
+    {
+        HLOGE(UI_LOG_TAG, "PTT restart failed (method=%s device=%s rc=%d)",
+              cfg_ptt_method_name(config->method), config->device, rc);
+        return rc;
+    }
 
-    /* Persist valid settings even if the radio is currently off or unplugged so
-     * the operator does not lose their radio model / port selection on restart.
-     * Invalid inputs were already rejected before calling this helper. */
     pthread_mutex_lock(&ctx->cfg_mutex);
     ctx->cfg.ptt = *config;
     if (ctx->cfg_path[0] && cfg_write(&ctx->cfg, ctx->cfg_path))
@@ -176,13 +179,6 @@ static int ui_apply_ptt_config(ui_ctx_t *ctx, const ptt_config_t *config)
     pthread_mutex_unlock(&ctx->cfg_mutex);
 
     ctx->radio_list_pending = 1;
-    if (rc != 0)
-    {
-        HLOGE(UI_LOG_TAG, "PTT restart failed (method=%s device=%s rc=%d); settings saved for next start",
-              cfg_ptt_method_name(config->method), config->device, rc);
-        return rc;
-    }
-
     HLOGI(UI_LOG_TAG, "PTT restarted (method=%s device=%s)",
           cfg_ptt_method_name(config->method),
           config->device[0] ? config->device : "none");
@@ -643,9 +639,8 @@ int ui_comm_get_audio_devices(ui_device_kind_t kind, ui_device_t *out, int max,
     }
 
     int cap = (max < 32) ? max : 32;
-    int count = get_soundcard_list(
-        atomic_load_explicit(&ctx->audio_system, memory_order_relaxed),
-        mode, ids, names, cap);
+    int subsys = atomic_load_explicit(&ctx->audio_system, memory_order_relaxed);
+    int count = get_soundcard_list(subsys, mode, ids, names, cap);
     if (count < 0)
         count = 0;
 
@@ -666,8 +661,15 @@ int ui_comm_get_audio_devices(ui_device_kind_t kind, ui_device_t *out, int max,
 
     /* Keep a saved device visible when it is absent from enumeration (e.g.
      * radio powered off or USB codec unplugged) so the UI does not fall back
-     * to "default".  Prefer the saved friendly name over raw IDs/GUIDs. */
-    if (sel[0] != '\0' && strcmp(sel, "default") != 0 && count < max)
+     * to "default".  Prefer the saved friendly name over raw IDs/GUIDs.
+     * Skip subsystems that never enumerate devices (RTP/FIFO/SOCK/NULL/SHM),
+     * where a configured address/path is valid despite an empty list. */
+    bool enumerates = (subsys != AUDIO_SUBSYSTEM_SHM &&
+                       subsys != AUDIO_SUBSYSTEM_NULL &&
+                       subsys != AUDIO_SUBSYSTEM_FIFO &&
+                       subsys != AUDIO_SUBSYSTEM_SOCK &&
+                       subsys != AUDIO_SUBSYSTEM_RTP);
+    if (enumerates && sel[0] != '\0' && strcmp(sel, "default") != 0 && count < max)
     {
         bool found = false;
         for (int i = 0; i < count; i++)

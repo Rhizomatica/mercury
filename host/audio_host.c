@@ -224,6 +224,15 @@ void audioio_set_saved_device_names(const char *capture_name, const char *playba
     (void) capture_name; (void) playback_name;   /* the host's devices */
 }
 
+void audioio_get_resolved_devices(char *capture_out, size_t capture_len,
+                                  char *playback_out, size_t playback_len)
+{
+    if (capture_out && capture_len > 0)
+        capture_out[0] = '\0';
+    if (playback_out && playback_len > 0)
+        playback_out[0] = '\0';
+}
+
 void audioio_set_pulse_keepalive(bool on)
 {
     (void) on;                      /* the host's playback feed */

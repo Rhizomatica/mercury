@@ -44,14 +44,13 @@
 
 static ptt_config_t g_radio;
 static int          g_radio_restarts;
-static int          g_radio_restart_rc;
 
 void radio_io_get_config(ptt_config_t *config) { *config = g_radio; }
 int  radio_io_restart(const ptt_config_t *config)
 {
     g_radio = *config;
     g_radio_restarts++;
-    return g_radio_restart_rc;
+    return 0;
 }
 bool radio_io_get_frequency(bool allow_poll, uint64_t *frequency_hz, uint64_t *age_ms)
 { (void)allow_poll; (void)frequency_hz; (void)age_ms; return false; }
@@ -158,7 +157,6 @@ void setUp(void)
     snprintf(g_ctx.cfg.ptt.device, sizeof(g_ctx.cfg.ptt.device), "/dev/ttyUSB1");
     snprintf(g_ctx.cfg_path, sizeof(g_ctx.cfg_path), "%s", g_ini);
     TEST_ASSERT_TRUE(cfg_write(&g_ctx.cfg, g_ini));
-    g_radio_restart_rc = 0;
 
     g_radio          = g_ctx.cfg.ptt;
     g_radio_restarts = 0;
@@ -536,19 +534,6 @@ void test_set_tcp_ports_keeps_reporting_the_live_ports(void)
     ui_comm_shutdown(&live);
 }
 
-static void test_set_ptt_config_hamlib_saved_even_when_radio_off(void)
-{
-    g_radio_restart_rc = -1;
-    TEST_ASSERT_NOT_EQUAL(0, send_cmd("set_ptt_config", "hamlib", "/dev/ttyUSB0",
-                                      "3073", "115200", "", "", ""));
-
-    mercury_config r = reload();
-    TEST_ASSERT_EQUAL_INT(PTT_METHOD_HAMLIB, r.ptt.method);
-    TEST_ASSERT_EQUAL_INT(3073, r.ptt.hamlib_model);
-    TEST_ASSERT_EQUAL_STRING("/dev/ttyUSB0", r.ptt.device);
-    TEST_ASSERT_EQUAL_INT(115200, r.ptt.hamlib_serial_speed);
-}
-
 static void test_get_audio_devices_keeps_disconnected_with_saved_name(void)
 {
     /* Simulate a saved Windows WASAPI GUID whose USB codec is currently off
@@ -584,6 +569,54 @@ static void test_get_audio_devices_keeps_disconnected_with_saved_name(void)
     ui_comm_shutdown(&live);
 }
 
+static void test_get_audio_devices_skips_placeholder_for_non_enumerating_subsystems(void)
+{
+    const int non_enum[] = {
+        AUDIO_SUBSYSTEM_SHM,
+        AUDIO_SUBSYSTEM_NULL,
+        AUDIO_SUBSYSTEM_FIFO,
+        AUDIO_SUBSYSTEM_SOCK,
+        AUDIO_SUBSYSTEM_RTP,
+    };
+    for (size_t i = 0; i < sizeof(non_enum) / sizeof(non_enum[0]); i++) {
+        ui_ctx_t live;
+        mercury_config cfg = g_ctx.cfg;
+        snprintf(cfg.input_device, sizeof(cfg.input_device), "239.255.72.1,lo");
+        snprintf(cfg.output_device, sizeof(cfg.output_device), "239.255.72.2");
+
+        mercury_stop = false;
+        TEST_ASSERT_EQUAL_INT(0, ui_comm_init(&live, 10000, false,
+                                              1, non_enum[i], cfg.input_device, cfg.output_device,
+                                              0, &cfg, g_ini));
+        ui_device_t devs[8];
+        char selected[256] = "";
+        int n = ui_comm_get_audio_devices(UI_DEV_CAPTURE, devs, 8, selected, sizeof(selected));
+        TEST_ASSERT_EQUAL_INT(0, n);
+        TEST_ASSERT_EQUAL_STRING("239.255.72.1,lo", selected);
+
+        mercury_stop = true;
+        ui_comm_shutdown(&live);
+    }
+
+    /* HL2 enumerates discovered boards, so a fixed address keeps its placeholder. */
+    ui_ctx_t live;
+    mercury_config cfg = g_ctx.cfg;
+    snprintf(cfg.input_device, sizeof(cfg.input_device), "192.168.1.50");
+    cfg.input_device_name[0] = '\0';
+    mercury_stop = false;
+    TEST_ASSERT_EQUAL_INT(0, ui_comm_init(&live, 10000, false,
+                                          1, AUDIO_SUBSYSTEM_HL2, cfg.input_device, cfg.output_device,
+                                          0, &cfg, g_ini));
+    ui_device_t devs[8];
+    char selected[256] = "";
+    int n = ui_comm_get_audio_devices(UI_DEV_CAPTURE, devs, 8, selected, sizeof(selected));
+    TEST_ASSERT_EQUAL_INT(1, n);
+    TEST_ASSERT_EQUAL_STRING("192.168.1.50 (not connected)", devs[0].name);
+
+    mercury_stop = true;
+    ui_comm_shutdown(&live);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -593,7 +626,6 @@ int main(void)
     RUN_TEST(test_set_ptt_config_gpio_is_saved_and_keeps_the_device);
     RUN_TEST(test_set_ptt_config_gpio_bad_line_is_refused);
     RUN_TEST(test_rejected_set_ptt_config_does_not_touch_the_ini);
-    RUN_TEST(test_set_ptt_config_hamlib_saved_even_when_radio_off);
     RUN_TEST(test_legacy_set_radio_config_is_refused);
     RUN_TEST(test_set_callsign_is_saved);
     RUN_TEST(test_set_callsign_clear_is_saved);
@@ -611,5 +643,6 @@ int main(void)
     /* Last: these start the UI's publisher thread. */
     RUN_TEST(test_set_tcp_ports_keeps_reporting_the_live_ports);
     RUN_TEST(test_get_audio_devices_keeps_disconnected_with_saved_name);
+    RUN_TEST(test_get_audio_devices_skips_placeholder_for_non_enumerating_subsystems);
     return UNITY_END();
 }

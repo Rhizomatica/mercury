@@ -2873,6 +2873,15 @@ void audioio_set_saved_device_names(const char *capture_name, const char *playba
     snprintf(s_playback_saved_name, sizeof(s_playback_saved_name), "%s", playback_name ? playback_name : "");
 }
 
+void audioio_get_resolved_devices(char *capture_out, size_t capture_len,
+                                  char *playback_out, size_t playback_len)
+{
+    if (capture_out && capture_len > 0)
+        snprintf(capture_out, capture_len, "%s", s_capture_dev);
+    if (playback_out && playback_len > 0)
+        snprintf(playback_out, playback_len, "%s", s_playback_dev);
+}
+
 static void resolve_device_string(int audio_subsys, int mode, char *buf, size_t bufsz,
                                   const char *log_tag, bool pulse_lock_held,
                                   const char *saved_name)
@@ -2925,15 +2934,44 @@ static void resolve_device_string(int audio_subsys, int mode, char *buf, size_t 
         goto done;
     }
 
-    bool already_native = false;
+    int native_idx = -1;
     for (int i = 0; i < n; i++) {
         if (strcmp(buf, ids[i]) == 0) {
-            already_native = true;   // already a valid native id
+            native_idx = i;
             break;
         }
     }
-    if (already_native)
+    if (native_idx >= 0) {
+        /* ALSA ids (plughw:X,Y) are positional card indices that another card
+         * can occupy after reboot/replug.  When a saved name is present and
+         * disagrees with the card now at that index, try to re-match the
+         * original card by its unique saved name before accepting the index. */
+        if (audio_subsys != AUDIO_SUBSYSTEM_ALSA ||
+            !saved_name || !saved_name[0] ||
+            ffsz_ieq(saved_name, names[native_idx]))
+            goto done;
+
+        int hit = -1, hits = 0;
+        for (int i = 0; i < n; i++) {
+            if (ffsz_ieq(saved_name, names[i])) {
+                if (hits == 0)
+                    hit = i;
+                hits++;
+            }
+        }
+        if (hits == 1) {
+            HLOGI(log_tag, "ALSA device '%s' is now '%s' instead of '%s'; re-matched to '%s' (%s)",
+                  buf, names[native_idx], saved_name, ids[hit], names[hit]);
+            snprintf(buf, bufsz, "%s", ids[hit]);
+        } else if (hits > 1) {
+            HLOGW(log_tag, "ALSA device '%s' is now '%s' instead of '%s', and saved name matches %d devices "
+                           "-- choose the device again", buf, names[native_idx], saved_name, hits);
+        } else {
+            HLOGW(log_tag, "ALSA device '%s' is now '%s' instead of '%s', and no device matches saved name "
+                           "-- choose the device again", buf, names[native_idx], saved_name);
+        }
         goto done;
+    }
 
     /* Count ALL exact matches rather than stopping at the first: identical
      * display names are common (two of the same USB codec, or a card and its
