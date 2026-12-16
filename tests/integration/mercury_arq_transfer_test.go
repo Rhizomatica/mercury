@@ -1087,6 +1087,27 @@ func TestMercuryARQTransfer(t *testing.T) {
 	if engine == "" {
 		engine = "ch"
 	}
+	// MERCURY_TEST_HAS_LOG[_B]=<text>: A's (B's) log must say it once the
+	// transfer is done -- for what the callee logs only when its carousel
+	// starts, which is after the caller's CONNECTED (EXPECT_LOG_B is read
+	// before that).  MERCURY_TEST_NOT_LOG[_B]=<text>: it must NOT say it -- the
+	// check that something did not happen (a session that did not compress).
+	for _, st := range []struct{ name, env string }{{"A", "MERCURY_TEST_HAS_LOG"}, {"B", "MERCURY_TEST_HAS_LOG_B"}} {
+		if want := os.Getenv(st.env); want != "" {
+			b, _ := os.ReadFile(timingLogs[st.name])
+			if !strings.Contains(string(b), want) {
+				failWithLogs("%s's log never said %q by the end of the transfer", st.name, want)
+			}
+		}
+	}
+	for _, st := range []struct{ name, env string }{{"A", "MERCURY_TEST_NOT_LOG"}, {"B", "MERCURY_TEST_NOT_LOG_B"}} {
+		if banned := os.Getenv(st.env); banned != "" {
+			b, _ := os.ReadFile(timingLogs[st.name])
+			if strings.Contains(string(b), banned) {
+				failWithLogs("%s's log said %q, which it must not", st.name, banned)
+			}
+		}
+	}
 	t.Logf("ARQ transfer complete over %s (No=%.1f dB): %d bytes delivered", engine, params.No_dBHz, len(payload))
 }
 

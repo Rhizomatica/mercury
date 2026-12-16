@@ -160,6 +160,25 @@ enum { ANC_POLL, ANC_DONE, ANC_ROUND, ANC_REQ, ANC_PATTERN, ANC_BOTH, ANC_END };
 typedef struct {
     car_io_t io;
     bool     master;                /* the caller: the session's only timing master */
+    bool     comp;                  /* payload compression negotiated (#506): blocks
+                                     * carry a one-byte tag (0 stored, 1 compressed) and
+                                     * compress before their check; the peer's
+                                     * decompress after theirs */
+    void    *comp_cs;               /* the session's send model (car_comp) */
+    void    *comp_ds;               /* the session's receive model (car_comp) */
+    uint8_t *comp_buf;              /* the application's bytes read but not yet in
+                                     * a block (#506): a compressed block holds
+                                     * more of them than the wire does, and the
+                                     * window counts blocks, so the in-flight
+                                     * bytes must not fall with the compression */
+    size_t  comp_len, comp_pos;     /* ...how many, and how many are cut in */
+    int      comp_run;              /* blocks in a row that went stored (sender): past
+                                     * 2, the next are cut full-size and stored, the
+                                     * model fed without encoding, and every 8th
+                                     * is encoded again to see if the payload turned
+                                     * compressible */
+    uint8_t *comp_app;              /* the peer's decompressed bytes: as many as
+                                     * a block may carry (CAR_COMP_READ_MAX) */
     bool     idle;                  /* nothing in flight either way */
     int      rx_level;              /* what the payload decoder is bound to */
     int      snr_level;             /* where the SNR measured here starts the peer */
@@ -439,6 +458,10 @@ void car_set_steady_climb(bool on); /* rx: climbs on a steady link ([arq] steady
  * (modem_backend_t.rx_fade_db; 0 unknown). */
 void car_note_fade(car_t *c, int mode, bool control, float fade_db);
 void car_set_deaf_mfsk_keep(bool on); /* a deaf receiver keeps an MFSK rung that delivers ([arq] deaf_mfsk_keep, off) */
+/* Payload compression (#506): on, blocks compress before their check and the
+ * peer's decompress after theirs (the negotiation said yes).  Off frees the
+ * models.  The backend is car_comp (PPMd7), always built. */
+void car_set_comp(car_t *c, bool on);
 /* The longest keydown this station keys, in ms (0: the protocol's 30 s
  * round); rounds it accepts stay at 30 s (arq:max_keydown_s, #445).  A
  * session takes it at car_init unless its car_io_t sets one. */

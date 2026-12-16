@@ -574,6 +574,26 @@ channels = 1
 ; not answered.
 delay_ms = 300
 
+[compression]
+; Payload compression on the carousel (PPMd7, vendored: no library, no build
+; flag), negotiated like the encryption offer: both ends take it or the
+; session runs uncompressed.
+;
+;   off       never compress (default).  The only thing on the air that differs
+;             from a release without compression is the session id of a CALL:
+;             5 random bits, not 6 (its bit 1 is the offer, clear here).
+;   optional  compress whenever both ends can: the offer is the CALL's
+;             session-id bit 1 and the answer the ACCEPT's byte 8 bit 5, and a
+;             peer that does not answer takes the session uncompressed.
+;
+; An encrypted session is never compressed (ciphertext does not shrink).
+; The payload is compressed before its block's check and the peer's
+; decompressed after it: erasure coding and compression never meet.  A block
+; that does not shrink is stored as it came, so the worst case is one tag byte
+; per block.  A compressing session holds two models of 4 MB each.
+;
+mode = off
+
 [crypto]
 ; Encryption of ARQ sessions (Noise_KK_25519_ChaChaPoly_SHA256).
 ;

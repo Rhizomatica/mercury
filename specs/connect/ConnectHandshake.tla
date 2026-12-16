@@ -54,6 +54,16 @@
 (* does not answer a CALL it does not take, and C hangs up on an ACCEPT   *)
 (* that did not take its offer.                                            *)
 (*                                                                         *)
+(* Compression (car_comp.h, compression_negotiate, #506): the same shape,  *)
+(* in the session id's bit 1 (ZOffers: ids 2, 3 mod 4 offer) and the       *)
+(* ACCEPT's byte 8 bit 5.  The id is 5 random bits above the two offer     *)
+(* bits, so two CONNECTs in a row share their random part 1 time in 31;    *)
+(* what the stations compare is the whole id, offers included, and a       *)
+(* session compresses only if both ends took it and it is not encrypted    *)
+(* (the payload is ciphertext).  Mutant "randonly" compares the random      *)
+(* part alone: an ACCEPT of an earlier CONNECT with the same random part   *)
+(* and another offer is taken for this one.                                *)
+(*                                                                         *)
 (* Properties:                                                            *)
 (*   NoDoom         C never holds an ACCEPT E no longer stands by (its   *)
 (*                  frames would fail E's CRC or land on the wrong rung, *)
@@ -70,6 +80,9 @@
 (*                  encrypted, or both clear (else one waits for a        *)
 (*                  handshake the other never sends, and the session      *)
 (*                  fails closed);                                        *)
+(*   AgreeZ         E connected: both ends took the session to be         *)
+(*                  compressed, or both clear (and never both encrypted    *)
+(*                  and compressed);                                       *)
 (*   ReqGate        a required end connected is encrypted;                *)
 (*   SameLadder     C connected: both ends map the ladder's levels to the *)
 (*                  same modes (1.9.20-1.9.24 share a ladder; 1.9.25-     *)
@@ -107,6 +120,11 @@ CONSTANTS Sids,     \* session ids C may pick
                     \*   "reanswer": a repeated CALL gets a fresh answer to
                     \*                its offer (ACCEPTs of either answer in
                     \*                the air)
+                    \*   "zreanswer": a repeated CALL gets a fresh answer to its
+                    \*                compression offer
+                    \*   "randonly": C takes an ACCEPT of the same random part of the
+                    \*                session id, offers apart (the id compared
+                    \*                by its top 5 bits, not whole)
                     \*   "anyaccept": C takes an ACCEPT that took an offer this
                     \*                CONNECT did not make (one of an earlier
                     \*                CONNECT of the same id)
@@ -137,11 +155,15 @@ VARIABLES
     cOffer,   \* this CONNECT's CALLs offer encryption
     cEnc,     \* C connected: the session is encrypted (offer and its ACCEPT's bit)
     eOffer,   \* the offer of the CALL E took for its session
-    eTake     \* E's answer to it, in every ACCEPT of the session
+    eTake,    \* E's answer to it, in every ACCEPT of the session
+    cZoffer,  \* this CONNECT's CALLs offer compression (the id's bit 1)
+    cZ,       \* C connected: the session is compressed (offer, ACCEPT's bit, not encrypted)
+    eZOffer,  \* the compression offer of the CALL E took for its session
+    eZTake    \* E's answer to it, in every ACCEPT of the session
 
 vars == <<cSt, cSid, cCalls, cNonce, cLevel, cSessions, cBw, eSt, eSid, eNonce, eLevel, eBw, sent, eLeft, deaf,
-          cPast, cOffer, cEnc, eOffer, eTake>>
-cryptoVars == <<cOffer, cEnc, eOffer, eTake>>
+          cPast, cOffer, cEnc, eOffer, eTake, cZoffer, cZ, eZOffer, eZTake>>
+cryptoVars == <<cOffer, cEnc, eOffer, eTake, cZoffer, cZ, eZOffer, eZTake>>
 cVars == <<cSt, cSid, cCalls, cNonce, cLevel, cSessions, cBw>>
 
 Init ==
@@ -150,6 +172,7 @@ Init ==
     /\ sent = {} /\ eLeft = FALSE /\ deaf = FALSE
     /\ cPast = {}
     /\ cOffer = FALSE /\ cEnc = FALSE /\ eOffer = FALSE /\ eTake = FALSE
+    /\ cZoffer = FALSE /\ cZ = FALSE /\ eZOffer = FALSE /\ eZTake = FALSE
 
 \* A release's minor on the wire, and the lowest it takes.  The two bits ran
 \* out at 3 (1.9.27): 2.0 wraps to 0, which 1.9.20 sent too.
@@ -174,6 +197,13 @@ Ladder(r) == IF r <= 24 THEN 1 ELSE r
 \* The offer is the session id's low bit (ARQ_CALL_CRYPTO_OFFER): an ACCEPT,
 \* echoing the id, answers that id's offer.
 Offers(s) == s % 2 = 1
+\* The compression offer is the id's bit 1 (ARQ_CALL_COMPRESS_OFFER), the random
+\* part the rest (ARQ_CALL_ID_SHIFT = 2).
+ZOffers(s) == (s \div 2) % 2 = 1
+Rnd(s) == s \div 4
+\* The ids two stations take to be one session: the whole id, or (Mutant
+\* "randonly") its random part only.
+SameId(a, b) == IF Mutant = "randonly" THEN Rnd(a) = Rnd(b) ELSE a = b
 
 \* E holds a session's seed: answering its CALLs, or keeping it after them.
 EHolds == eSt \in {"accepting", "fallback"}
@@ -187,13 +217,14 @@ AppConnect ==
     \* A required C calls only to offer (arq_crypto_may_call).
     /\ cOffer' = Offers(cSid') /\ (CReq => cOffer')
     /\ cEnc' = FALSE
+    /\ cZoffer' = ZOffers(cSid') /\ cZ' = FALSE
     /\ UNCHANGED <<eSt, eSid, eNonce, eLevel, eBw, sent>>
-    /\ UNCHANGED <<eLeft, deaf, cPast, eOffer, eTake>>
+    /\ UNCHANGED <<eLeft, deaf, cPast, eOffer, eTake, eZOffer, eZTake>>
 
 \* E's answer to a CALL of session s: the ACCEPT it would send, and its state.
 \* Fresh: a new nonce and a new measurement.  The same session: the same
 \* ACCEPT (unless a mutant re-picks).
-EAnswer(s, nonce, level, take) ==
+EAnswer(s, nonce, level, take, ztake) ==
     /\ eSt' = "accepting" /\ eSid' = s
     /\ IF EHolds /\ eSid = s
        THEN /\ eNonce' = (IF Mutant = "renonce" THEN nonce ELSE eNonce)
@@ -202,17 +233,21 @@ EAnswer(s, nonce, level, take) ==
             \* ...and its answer to the offer (its nonce's companion)
             /\ eOffer' = (IF Mutant = "reanswer" THEN cOffer ELSE eOffer)
             /\ eTake' = (IF Mutant = "reanswer" THEN cOffer /\ take ELSE eTake)
+            /\ eZOffer' = (IF Mutant = "zreanswer" THEN ZOffers(s) ELSE eZOffer)
+            /\ eZTake' = (IF Mutant = "zreanswer" THEN ZOffers(s) /\ ztake ELSE eZTake)
        ELSE /\ eNonce' = nonce /\ eLevel' = level
             /\ eBw' = cBw            \* the CALL's (min with E's own: folded into Bws)
             /\ eOffer' = cOffer /\ eTake' = (cOffer /\ take)
+            /\ eZOffer' = ZOffers(s) /\ eZTake' = (ZOffers(s) /\ ztake)
 
 \* C keys a CALL; E may hear it and ACCEPT.
 Call ==
     /\ cSt = "calling" /\ cCalls > 0
     /\ cCalls' = cCalls - 1
-    /\ UNCHANGED <<cSt, cSid, cNonce, cLevel, cSessions, cBw, cOffer, cEnc>>
-    \* take: E holds C's key and its client has not said ENCRYPT OFF
-    /\ \E heard \in BOOLEAN, nonce \in Nonces, level \in Levels, take \in BOOLEAN :
+    /\ UNCHANGED <<cSt, cSid, cNonce, cLevel, cSessions, cBw, cOffer, cEnc, cZoffer, cZ>>
+    \* take: E holds C's key and its client has not said ENCRYPT OFF; ztake: E's
+    \* [compression] is on
+    /\ \E heard \in BOOLEAN, nonce \in Nonces, level \in Levels, take \in BOOLEAN, ztake \in BOOLEAN :
         \* E connected hears C calling: C has left E's session (it stops
         \* calling before its first frame, the one that connects E), so E
         \* ends it and answers
@@ -231,7 +266,7 @@ Call ==
         IN
         IF ~heard \/ busy \/ refused \/ (narrow /\ Mutant = "narrowinarq")
         THEN \* lost, or E is busy with another session: no ACCEPT
-             /\ UNCHANGED <<eSt, eSid, eNonce, eLevel, eBw, sent, eLeft, eOffer, eTake>>
+             /\ UNCHANGED <<eSt, eSid, eNonce, eLevel, eBw, sent, eLeft, eOffer, eTake, eZOffer, eZTake>>
              /\ cPast' = cPast
              /\ deaf' = (deaf \/ (heard /\ (eLeft \/ (eSt = "accepting" /\ eSid # cSid)) /\ ~refused))
         ELSE IF narrow
@@ -240,11 +275,11 @@ Call ==
              /\ eSt' = (IF eSt \in {"connected", "accepting"} THEN "listening" ELSE eSt)
              /\ sent' = (IF eSt' # eSt THEN {} ELSE sent)
              /\ eLeft' = FALSE /\ deaf' = deaf /\ cPast' = cPast
-             /\ UNCHANGED <<eSid, eNonce, eLevel, eBw, eOffer, eTake>>
-        ELSE /\ EAnswer(cSid, nonce, level, take)
+             /\ UNCHANGED <<eSid, eNonce, eLevel, eBw, eOffer, eTake, eZOffer, eZTake>>
+        ELSE /\ EAnswer(cSid, nonce, level, take, ztake)
              \* ACCEPTs of E's current session only: an older one's left the air
              /\ sent' = (IF EHolds /\ eSid = cSid THEN sent ELSE {})
-                        \cup {[sid |-> cSid, nonce |-> eNonce', level |-> eLevel', bw |-> eBw', crypto |-> eTake']}
+                        \cup {[sid |-> cSid, nonce |-> eNonce', level |-> eLevel', bw |-> eBw', crypto |-> eTake', comp |-> eZTake']}
              /\ eLeft' = FALSE /\ deaf' = deaf
              /\ cPast' = cPast
 
@@ -254,15 +289,18 @@ Call ==
 HearAccept ==
     /\ cSt = "calling"
     /\ \E a \in sent :
-        /\ a.sid = cSid
+        /\ SameId(a.sid, cSid)
         /\ (a.crypto => cOffer) \/ Mutant = "anyaccept"
+        /\ (a.comp => cZoffer)       \* an ACCEPT taking a compression offer we did not make: ignored
         /\ Takes(CRel, Minor(ERel))
         /\ IF CReq /\ ~a.crypto
-           THEN cSt' = "idle" /\ UNCHANGED <<cNonce, cLevel, cBw, cEnc>>
+           THEN cSt' = "idle" /\ UNCHANGED <<cNonce, cLevel, cBw, cEnc, cZ>>
            ELSE /\ cSt' = "connected" /\ cNonce' = a.nonce /\ cLevel' = a.level /\ cBw' = a.bw
                 /\ cEnc' = (cOffer /\ a.crypto)
+                \* compressed: offered, taken, and not encrypted (the payload is ciphertext)
+                /\ cZ' = (cZoffer /\ a.comp /\ ~(cOffer /\ a.crypto))
     /\ UNCHANGED <<cSid, cCalls, cSessions, eSt, eSid, eNonce, eLevel, eBw, sent>>
-    /\ UNCHANGED <<eLeft, deaf, cPast, cOffer, eOffer, eTake>>
+    /\ UNCHANGED <<eLeft, deaf, cPast, cOffer, eOffer, eTake, cZoffer, eZOffer, eZTake>>
 
 \* C, still calling, decodes an ACCEPT of its session from a minor it does
 \* not take: the station it called answers, and no CALL of C's will ever
@@ -363,14 +401,14 @@ ELinkLost ==
 \* may have taken, and answers a dead one.
 StaleCall ==
     /\ eSt = "accepting"
-    /\ \E s \in cPast \ {cSid}, nonce \in Nonces, level \in Levels, take \in BOOLEAN :
+    /\ \E s \in cPast \ {cSid}, nonce \in Nonces, level \in Levels, take \in BOOLEAN, ztake \in BOOLEAN :
         IF Mutant = "staletake"
-        THEN /\ EAnswer(s, nonce, level, take)
-             /\ sent' = {[sid |-> s, nonce |-> eNonce', level |-> eLevel', bw |-> eBw', crypto |-> eTake']}
+        THEN /\ EAnswer(s, nonce, level, take, ztake)
+             /\ sent' = {[sid |-> s, nonce |-> eNonce', level |-> eLevel', bw |-> eBw', crypto |-> eTake', comp |-> eZTake']}
              /\ eLeft' = FALSE
-        ELSE UNCHANGED <<eSt, eSid, eNonce, eLevel, eBw, sent, eLeft, eOffer, eTake>>
+        ELSE UNCHANGED <<eSt, eSid, eNonce, eLevel, eBw, sent, eLeft, eOffer, eTake, eZOffer, eZTake>>
     /\ UNCHANGED <<cSt, cSid, cCalls, cNonce, cLevel, cSessions, cBw, deaf, cPast>>
-    /\ UNCHANGED <<cOffer, cEnc>>
+    /\ UNCHANGED <<cOffer, cEnc, cZoffer, cZ>>
 
 \* Over: both connected, or both idle with the application done connecting.
 Done == /\ \/ cSt = "connected" /\ eSt = "connected"
@@ -397,6 +435,7 @@ TypeOK ==
     /\ eNonce \in Nonces \cup {0} /\ eLevel \in Levels \cup {0}
     /\ eLeft \in BOOLEAN /\ deaf \in BOOLEAN /\ cPast \subseteq Sids
     /\ cOffer \in BOOLEAN /\ cEnc \in BOOLEAN /\ eOffer \in BOOLEAN /\ eTake \in BOOLEAN
+    /\ cZoffer \in BOOLEAN /\ cZ \in BOOLEAN /\ eZOffer \in BOOLEAN /\ eZTake \in BOOLEAN
 
 NoDoom == (cSt = "connected" /\ (EHolds \/ eSt = "connected") /\ eSid = cSid) =>
               (cNonce = eNonce /\ cLevel = eLevel /\ cBw = eBw)
@@ -409,6 +448,10 @@ NoDeafRedial == ~deaf
 NoDeadAnswer == ~(cSt = "connected" /\ EHolds /\ eSid # cSid)
 Settles == <>[]((cSt = "connected" /\ eSt = "connected") \/ (cSt = "idle" /\ ~EHolds))
 Agree == eSt = "connected" /\ ~eLeft => cEnc = (eOffer /\ eTake)
+\* The session is compressed at both ends or neither -- E reads the same offer and
+\* answer C does, and both leave an encrypted session clear -- and never both.
+AgreeZ == /\ (eSt = "connected" /\ ~eLeft => cZ = (eZOffer /\ eZTake /\ ~(eOffer /\ eTake)))
+          /\ ~(cSt = "connected" /\ cZ /\ cEnc)
 ReqGate == /\ (CReq /\ cSt = "connected") => cEnc
            /\ (EReq /\ eSt = "connected") => (eOffer /\ eTake)
 SameLadder == cSt = "connected" => Ladder(CRel) = Ladder(ERel)

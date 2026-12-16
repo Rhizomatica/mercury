@@ -200,13 +200,12 @@ develop, because both live above the protocol layer it measures:
   VARA has no compression, so whatever the measured ratio turns out to be,
   it is a differentiator the bps tables cannot see. Sizing it — the ratio
   on captured session payloads — is the prerequisite for ranking this
-  against the modem gains in the table. A first cut is up as #562 (#506's
-  proposal on #410's CALL2 negotiation, every knob off by default): the
-  offer rides the CALL minor field, and the open wire question is that one
-  minor value cannot carry both the encryption and the compression offer —
-  the capability vector needs the ACCEPT's zero-checked bytes 10–13 back
-  by a rule change of its own. It is not costed here because it changes
-  what the tables measure — bytes per message, not bps.
+  against the modem gains in the table. It has since been sized and built
+  (#506; section H above: the measured ratios, what does not compress, the
+  CPU): the offer rides the CALL's session id and the answer an ACCEPT bit,
+  as the encryption's do, and every knob is off by default. It is not costed
+  in the tables because it changes what they measure — bytes per message,
+  not bps.
 - **Session reuse across queued messages.** The 4 KB rows run at 40–75 %
   of the 32 KB rows' bps because connect and climb amortize badly over
   short payloads. But the application layer already reuses sessions where
@@ -220,6 +219,52 @@ develop, because both live above the protocol layer it measures:
   holding a session open compounds D and A directly. Fairness, the
   lost-peer watchdog and the turns model all have a say, so it stays
   unranked until someone designs it.
+
+### H. Payload compression (#506)
+
+Not a protocol candidate of the residue above: it shortens what the carousel
+carries, not what a round costs.  `[compression]` (off by default) negotiates
+PPMd7 on a session (docs/CAROUSEL-ARQ.md); the numbers behind it, simulator and
+this machine only, nothing on the air.
+
+**Airtime to deliver 8 KB** (`CAR_PAYLOAD_FILE`, `carousel_bench`, plain
+against compressed, mean over seeds; the sim's `cliff:8` is a steady 8 dB link
+and `nvis` a slow, deep fade):
+
+| payload (first 8 KB of) | `cliff:8` (6 seeds) | `nvis` (3 seeds) |
+|---|---|---|
+| English technical prose (docs/CAROUSEL-SPEC.md) | -47.5 % | -40.1 % |
+| English technical prose (docs/MODES.md) | -47.5 % | -44.3 % |
+| an executable (the daemon's first 32 KB) | -74.7 % | -59.1 % |
+| gzip data | 0.0 % | 0.0 % |
+
+Every run's payload came back intact.  The prose saves less than its file
+ratio (2.9 to 3.5 on a whole file) says, because 8 KB is the model's warm-up.
+
+**What does not compress.**  Anything already compressed or encrypted: a gzip,
+a JPEG, an archive, ciphertext, and so a Winlink B2F message, whose own LZH
+leaves about 1.1x.  Such a payload costs the tag byte a block, and nothing else
+since the sender stops encoding it after two blocks that did not shrink (every
+8th block is encoded again to see if it has turned compressible).  Before that
+rule an incompressible payload cost 8 % more airtime in the sim (an encoded
+block that did not shrink carried ~3 % fewer bytes than a stored one, and the
+backlog hint read an empty queue); the second of those was a bug of the first
+version, found by this measurement.  An encrypted session is never compressed
+(`[crypto]`): its payload is ciphertext, and both ends skip it.
+
+**CPU** (`make car_comp_bench && ./car_comp_bench [file ...]`; one core of a
+Ryzen 9 5900XT, **x86 only -- a Pi 4 has not been measured**, run it there):
+text 10 to 14 MB/s on a file, 28 to 43 MB/s on repetitive text, each side;
+incompressible data 4.5 to 5.8 MB/s each side (it is still encoded, or fed to
+the model).  The channel moves at most ~2.5 KB/s, so the codec is ~0.02 % of a
+core here and would stay under 1 % at 1/20th of this speed (2.5 KB/s of 500 KB/s).  Memory is the
+cost that does not scale down: two models of 4 MB a compressing session, none
+otherwise (`CAR_COMP_MEM`).
+
+**Where it does not help.**  The floor rung gains least (blocks of ~275 bytes:
+the model has little to learn from in a block), and a session of short chat
+lines has too few bytes to warm a model.  Nothing in the sim measured those
+cases separately.
 
 ## What this does not say
 

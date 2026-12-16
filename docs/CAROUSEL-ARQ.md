@@ -197,6 +197,28 @@ DATA, in a payload mode, filling the frame:
 A block is the application's bytes and then its 4-byte check: CRC-32 of the
 seed (4 bytes), the block's id and K, and those bytes.
 
+In a session that negotiated compression (`[compression]`, below), a block
+carries a tag byte first: 1 for a payload compressed with PPMd7 (`car_comp.h`),
+0 for one stored as it came (the compression did not pay for itself).  The tag
+is inside the check, and the segment header has no bit to give (its last two
+bits are the first header's flags).  A stored block is the application's bytes
+behind the tag.  A compressed block is a 2-byte count of the application's bytes
+it carries and the range coder's bytes behind the tag, and the receiver
+decompresses it whole, when it has all of it; a stored block streams as it
+always did.
+
+One adaptive model per direction lives for the session, and the blocks go
+through it in order, which the window already guarantees.  The sender encodes
+as many of the queued bytes as fill the block's room (the model stops at the
+room: no trial and no ratio estimate), so the block carries more of them the
+better they compress.  A model cannot be un-fed, so a block that did not shrink
+is sent stored with the same bytes, and the receiver feeds a stored block
+through its own model (`car_comp_absorb`): the two models stay equal, and a
+stored block between compressed ones is no break.  A payload that did not shrink
+for two blocks is then cut full-size and stored, the model fed without being
+encoded, and encoded again on every 8th block, so an archive or a picture costs
+the tag byte a block and a compressible stretch after it is found again.
+
 POLL / HANDOVER / STATUS, in DATAC16 (14 bytes):
 
 | byte | field |
@@ -221,11 +243,11 @@ frame on MFSK.
 | byte | CALL | ACCEPT |
 |---|---|---|
 | 0 | framer: type CALL2, 6 (3 bits); extension: bandwidth token (2), 2.x minor revision (2, = 3), the sender transmits only MFSK (1) | the same |
-| 1 | 0, session id (7; its low bit the encryption offer) | 1, session id (7) |
+| 1 | 0, session id (7; its low bit the encryption offer, the next the compression offer, 5 bits random above them) | 1, session id (7) |
 | 2-3 | CRC16 of the callsign it calls | CRC16 of the caller's callsign |
 | 4-5 | the caller's callsign, arithmetic-coded, to byte 13 | CRC16 of the callsign the caller called (the callee's, primary or secondary) |
 | 6-7 | | the callee's session nonce |
-| 8 | | the caller's start rung (3 bits, 0-6), the callee hears the caller below the control mode (1; the rung is then the floor), the answer to the encryption offer (1), 3 bits zero |
+| 8 | | the caller's start rung (3 bits, 0-6), the callee hears the caller below the control mode (1; the rung is then the floor), the answer to the encryption offer (1), the answer to the compression offer (1), 2 bits zero |
 | 9 | | the SNR the callee read the CALL at, dB + 128 (0: unknown) |
 | 10-13 | | zero |
 
@@ -294,6 +316,25 @@ frame on MFSK.
   The offer is part of the session id, which the ACCEPT echoes, so an ACCEPT
   answers the offer of the CALLs of its id; a CONNECT that offers and one
   that does not never share an id.  specs/connect `Agree`.
+- The payload compression offer (the CALL's session id, bit 1) and answer
+  (ACCEPT byte 8, bit 5), `[compression]` (off by default, PPMd7 order 6 and
+  4 MB a model, two models a compressing session): decided and answered as the
+  encryption's are, once per CONNECT and once per session, and a station with it
+  off sends both 0 and ignores them, so a pair with one end off connects
+  uncompressed.  The answer is set only when the CALL offered, and an ACCEPT
+  that took an offer its caller did not make is ignored.  The id keeps 5 random
+  bits (1 to 31) above the two offers, so two CONNECTs in a row share their
+  random part 1 time in 31 -- and share the id only if they offer alike; the
+  stations compare the whole id (specs/connect `AgreeZ`, `Mut_zreanswer`,
+  `Mut_randonly`, and `ConnectHandshake_sameid`, `_oneid`, `SessionTeardown_oneid`
+  for a repeated id).  An encrypted session is never compressed: its payload is
+  ciphertext, and both ends read the same two answers.  The minor stays 0.  For
+  a station with it off the one thing that changes on the air is the session id
+  of its CALLs: 5 random bits (1 to 31) where it had 6, bit 1 now clear.
+  **A 1.9.28 caller's id has a random bit 1**, which reads as an offer here: a
+  station with `[compression]` on, taking such a CALL, answers with bit 5, and
+  a 1.9.28 caller refuses an ACCEPT with it set.  See the compatibility note in
+  #506.
 - An ACCEPT with a reserved bit set is dropped.  The caller takes an ACCEPT
   only if its session id, its own CRC and the called station's CRC all
   match: 39 bits, and every one of them full.

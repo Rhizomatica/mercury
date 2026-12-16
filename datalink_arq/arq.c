@@ -10,6 +10,7 @@
 #include "arq_fsm.h"
 #include "arq_tnc.h"
 #include "arq_crypto.h"
+#include "car_comp.h"
 #include "arq_protocol.h"
 #include "arq_trace.h"
 #include "arq_timing.h"
@@ -108,6 +109,10 @@ static arq_xs_t g_xs;
  * answer at the caller, the CALL's offer and our answer at the callee.  Kept
  * here, not in the session.  Guarded by g_app_tx_mtx, like g_xs. */
 static struct { uint8_t session_id; bool valid, caller, offer, accept; } g_neg;
+/* The compression negotiation's (#506): the same shape as g_neg, without a key
+ * exchange -- our CALL's offer and the ACCEPT's answer at the caller, the
+ * CALL's offer and our answer at the callee.  Guarded by g_app_tx_mtx. */
+static struct { uint8_t session_id; bool valid, caller, offer, accept; } g_cneg;
 
 /* When PENDING last went to the host for the call we are answering; 0: none
  * outstanding (the host was told CONNECTED, CANCELPENDING or DISCONNECTED
@@ -593,7 +598,12 @@ static void cb_notify_disconnected(bool to_no_client)
      * is never delivered. */
     arq_xs_end(&g_xs);
     g_neg.valid = false;
+    g_cneg.valid = false;
     pthread_mutex_unlock(&g_app_tx_mtx);
+    /* The car's compression models go with the session (car_set_comp(false)
+     * frees them; a session that never compressed has none). */
+    if (g_sess.car)
+        car_set_comp(g_sess.car, false);
     /* Discard any partial chat line so the next session's first message is not
      * glued onto trailing bytes from this one. */
     msg_store_reset(MSG_PLANE_ARQ, MSG_DIR_RX);
@@ -778,6 +788,57 @@ static int cb_tx_read(uint8_t *buf, size_t len)
     return n;
 }
 
+/* The compression negotiation (#506): the offer is the CALL id's bit 1, the
+ * answer the ACCEPT's byte 8 bit 5, both set only by a station with
+ * [compression] on, and the session compresses when both ends said yes -- and
+ * the session is not encrypted: an encrypted session carries ciphertext,
+ * which does not compress, so compression stays off there on both ends (each
+ * reads the same two answers). */
+static bool s_compression_on;          /* [compression] mode = optional */
+
+void arq_compression_configure(bool on) { s_compression_on = on; }
+bool arq_compression_enabled(void) { return s_compression_on; }
+
+static bool cb_compression_negotiate(arq_neg_step_t step, const char *remote_call,
+                                     uint8_t session_id, bool peer_bit)
+{
+    (void)remote_call;
+    bool bit = false;
+    if (!s_compression_on)
+        return false;
+    pthread_mutex_lock(&g_app_tx_mtx);
+    switch (step)
+    {
+    case ARQ_NEG_CALL_OUT:
+        bit = true;                    /* offer whenever it is on */
+        break;
+    case ARQ_NEG_CALL_ID:
+        g_cneg.valid = true; g_cneg.caller = true; g_cneg.session_id = session_id;
+        g_cneg.offer = (session_id & ARQ_CALL_COMPRESS_OFFER) != 0; g_cneg.accept = false;
+        break;
+    case ARQ_NEG_CALL_IN:
+        g_cneg.valid = true; g_cneg.session_id = session_id; g_cneg.caller = false;
+        g_cneg.offer = peer_bit;
+        g_cneg.accept = peer_bit;      /* optional: take whatever is offered */
+        break;
+    case ARQ_NEG_ACCEPT_OUT:
+        bit = g_cneg.valid && g_cneg.session_id == session_id && g_cneg.accept;
+        break;
+    case ARQ_NEG_ACCEPT_IN:
+        if (g_cneg.valid && g_cneg.session_id == session_id)
+            g_cneg.accept = g_cneg.offer && peer_bit;
+        break;
+    case ARQ_NEG_SESSION_UP:
+    {
+        bool encrypted = g_neg.valid && g_neg.session_id == session_id && g_neg.offer && g_neg.accept;
+        bit = g_cneg.valid && g_cneg.session_id == session_id && g_cneg.accept && !encrypted;
+        break;
+    }
+    }
+    pthread_mutex_unlock(&g_app_tx_mtx);
+    return bit;
+}
+
 static bool cb_crypto_negotiate(arq_neg_step_t step, const char *remote_call,
                                 uint8_t session_id, bool peer_bit)
 {
@@ -806,6 +867,9 @@ static bool cb_crypto_negotiate(arq_neg_step_t step, const char *remote_call,
     case ARQ_NEG_ACCEPT_IN:
         if (g_neg.valid && g_neg.session_id == session_id)
             g_neg.accept = g_neg.offer && peer_bit;
+        break;
+    case ARQ_NEG_CALL_ID:       /* compression's steps: nothing for the key exchange */
+    case ARQ_NEG_SESSION_UP:
         break;
     }
     pthread_mutex_unlock(&g_app_tx_mtx);
@@ -1957,6 +2021,20 @@ bool arq_handle_incoming_connect_frame(uint8_t *data, size_t frame_size, float r
      * session to disconnect yet, so silence is the refusal.  Checked only
      * once the DST CRC has matched, so it applies only to calls for us. */
     bool crypto = arq_protocol_connect_crypto(data);
+    bool compress = arq_protocol_connect_compress(data);
+    /* An ACCEPT that takes a compression offer we did not make is not ours,
+     * as with the encryption offer below. */
+    if (is_accept && compress)
+    {
+        pthread_mutex_lock(&g_app_tx_mtx);
+        bool offered = g_cneg.valid && g_cneg.caller && g_cneg.session_id == session_id && g_cneg.offer;
+        pthread_mutex_unlock(&g_app_tx_mtx);
+        if (!offered)
+        {
+            HLOGI(LOG_COMP, "ACCEPT taking a compression offer we did not make: ignored");
+            return false;
+        }
+    }
     /* An ACCEPT that takes an offer we did not make is not ours: the session
      * id carries the offer, so no ACCEPT of our id should (specs/connect,
      * Agree, Mut_anyaccept). */
@@ -2004,6 +2082,7 @@ bool arq_handle_incoming_connect_frame(uint8_t *data, size_t frame_size, float r
     else
         snprintf(ev.remote_call, CALLSIGN_MAX_SIZE, "%s", caller);
     ev.crypto     = crypto;
+    ev.compress   = compress;
     /* local = the one of our callsigns the caller dialed (primary or secondary) */
     snprintf(ev.local_call, CALLSIGN_MAX_SIZE, "%s", dialed_call);
     /* The bandwidth the frame advertises: the FSM makes it the session's when
@@ -2138,6 +2217,7 @@ int arq_init(size_t frame_size, int mode)
         .tx_backlog          = cb_tx_backlog,
         .tx_read             = cb_tx_read,
         .crypto_negotiate    = cb_crypto_negotiate,
+        .compression_negotiate = cb_compression_negotiate,
         .send_buffer_status  = cb_send_buffer_status,
         /* Energy-based channel occupancy, so the FSM can avoid keying over a
          * transmission it cannot decode.  modem_channel_busy() returns false

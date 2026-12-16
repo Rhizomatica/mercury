@@ -187,17 +187,24 @@ typedef struct
      * address so a station listening on multiple SSIDs shows the dialed one. */
     char     local_call[CALLSIGN_MAX_SIZE];
 
-    /* RX_CALL / RX_ACCEPT: the frame's encryption bit (arq_crypto.h). */
+    /* RX_CALL / RX_ACCEPT: the frame's encryption bit (arq_crypto.h) and
+     * its compression bit (car_comp.h, #506). */
     bool     crypto;
+    bool     compress;
 } arq_event_t;
 
-/* The steps of a connect's encryption negotiation (crypto_negotiate). */
+/* The steps of a connect's encryption and compression negotiations
+ * (crypto_negotiate, compression_negotiate). */
 typedef enum {
-    ARQ_NEG_CALL_OUT,     /* a CONNECT picks its session id (low bit
-                             clear): offer?  The offer is its low bit.     */
+    ARQ_NEG_CALL_OUT,     /* a CONNECT picks its session id (offer bits
+                             clear): offer?  The offer is its bit.         */
     ARQ_NEG_CALL_IN,      /* we take a CALL: what it offered               */
     ARQ_NEG_ACCEPT_OUT,   /* our ACCEPT is built: take the offer?          */
     ARQ_NEG_ACCEPT_IN,    /* the ACCEPT of our CALL: what it took          */
+    ARQ_NEG_CALL_ID,      /* the CALL's id is final, every offer bit in:
+                             record it (compression only, #506)           */
+    ARQ_NEG_SESSION_UP,   /* the carousel is up: does the session compress?
+                             (compression only, #506)                     */
 } arq_neg_step_t;
 
 /* ======================================================================
@@ -437,6 +444,14 @@ typedef struct
      *  encrypts. */
     bool (*crypto_negotiate)(arq_neg_step_t step, const char *remote_call,
                              uint8_t session_id, bool peer_bit);
+    /** The compression negotiation (#506), the same steps: the offer as a
+     *  CONNECT picks its id (CALL_OUT, before the id's other offer bits are
+     *  set), the id once it is final (CALL_ID), what a taken CALL offered
+     *  (CALL_IN), the answer on our ACCEPT (ACCEPT_OUT), what the ACCEPT of
+     *  our CALL took (ACCEPT_IN), and whether the car compresses
+     *  (SESSION_UP).  Optional: NULL never offers. */
+    bool (*compression_negotiate)(arq_neg_step_t step, const char *remote_call,
+                                  uint8_t session_id, bool peer_bit);
     /** Stop what the modem is keying: a session that ends with no peer left
      *  to hear it does not play its keydown out.  Optional. */
     void (*cut_tx)(const char *why);
