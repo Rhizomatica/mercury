@@ -24,10 +24,13 @@ Rama: `ci/flatpak` (desde `mercuryv2`, commit base 9cef5e93). Ver SPEC.md.
       sin marcadores; `flatpak-builder --show-deps` sobre el manifiesto renderizado exit 0 y lista
       `modules.txt` (fuentes Go anidadas resueltas). Go 1.27.5 de la extensión `golang//26.08`
       (instalada a nivel usuario junto a Platform/Sdk 26.08) cumple `go 1.26.9`.
-- [ ] F3 verificación local x86_64: `flatpak-builder` completo, `flatpak build-bundle`,
+- [x] F3 verificación local x86_64: `flatpak-builder` completo, `flatpak build-bundle`,
       instalación en `FLATPAK_USER_DIR` temporal y `flatpak run org.rhizomatica.mercury -V`.
-      Comprobación: los criterios 1 a 3 de SPEC.md, o su causa si alguno no se puede ejecutar.
-      Aquí se decide `--share=ipc` con una prueba GUI headless (Xvfb).
+      Evidencia: `packaging/flatpak/build.sh` exit 0; bundle `Mercury-1.9.28-x86_64.flatpak` (13 MB);
+      instalación aislada con ref `org.rhizomatica.mercury/x86_64/stable`; `-V` imprime
+      "Rhizomatica Mercury Version 1.9.28 (git c336566a)" con exit 0. Criterios 1 a 3 de SPEC superados.
+      Salvedad: el arranque GUI no se probó en local (sin Xvfb ni Weston en el host; no se abre la app
+      en la pantalla real del usuario). `--share=ipc` se mantiene y la prueba GUI pasa a F4 (CI).
 - [ ] F4 CI: `.github/workflows/linux-flatpak.yml` (x86_64 en `ubuntu-24.04`, aarch64 en
       `ubuntu-24.04-arm`) y job `flatpak` en `release.yml` con la entrada `build_flatpak`.
       Comprobación: YAML válido y workflow verde en GitHub Actions en ambas arquitecturas.
@@ -48,10 +51,25 @@ Rama: `ci/flatpak` (desde `mercuryv2`, commit base 9cef5e93). Ver SPEC.md.
   `--socket=fallback-x11`, `--share=network` (ejecución), `--device=all`. `--share=ipc` en duda (F3).
 - La infraestructura de red a medida (proxy con lista blanca, netns, relay) queda descartada:
   la garantía es la verificación posterior (hashes sin cambios y build offline), no el aislamiento.
-- F0 hecho en `3c795b12`, F1 en `a66825be`. Siguiente paso: F3 (build local completo).
+- F0 hecho en `3c795b12`, F1 en `a66825be`, F2 en `5c548c5c`. Siguiente paso: F4 (CI y release).
 
 ## Problemas y correcciones
 
+- F3, tercer build: `flatpak build-bundle` dice que `<tmp>/repo` no es un repositorio válido.
+  Causa: `build.sh` creaba el trabajo en `/tmp`, privado cuando el builder es el propio
+  Flatpak `org.flatpak.Builder`; el repo quedaba en su sandbox. Corrección: el directorio
+  de trabajo se crea bajo `${XDG_CACHE_HOME:-$HOME/.cache}`, visible para builder y host.
+- F3, segundo build: `mercury-fyne-ui: invalid flag in #cgo LDFLAGS: -l:audioio.a`.
+  Causa: Go 1.27 rechaza la sintaxis `-l:<fichero>` de `mercury_link_linux.go` sin
+  `CGO_LDFLAGS_ALLOW` (reproducido con un paquete mínimo en el host: sin la variable,
+  mismo error; con ella, pasa a enlazar). Corrección: `CGO_LDFLAGS_ALLOW: '-l:.*'`
+  en el entorno del módulo `mercury`. Sin cambios en el código de la aplicación.
+- F3, primer build: `go build -mod=vendor` no encuentra `github.com/go-gl/glfw/v3.4/glfw`
+  ni `mercury-client/client`. Causa: `flatpak-go-mod` borra `vendor/` y sólo emite ZIP de los
+  módulos descargados; los `replace` locales, que `go mod vendor` sí copia a `vendor/`, se pierden.
+  Corrección: el módulo `mercury` copia `third_party/glfw-v3.4` y `gui_interface/mercury-client`
+  a `vendor/` (sin su `go.mod`) antes de `make fyne-ui`. Verificado el comportamiento en el host
+  con `go mod vendor` + `go list -mod=vendor` (exit 0).
 - El manifiesto de prueba (fuera del repo, en `~/.cache/mflat-test.GIqRUm`) compiló en x86_64 pero
   no es la versión final: runtime 25.08, red durante el build, fuente `type: dir` y rama `master`.
   Causa: se construyó antes de las decisiones de 26.08 y de fuentes offline. Corrección: F1 y F2.

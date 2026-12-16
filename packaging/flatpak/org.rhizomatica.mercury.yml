@@ -111,7 +111,18 @@ modules:
 
   - name: mercury
     buildsystem: simple
+    build-options:
+      env:
+        # mercury_link_linux.go usa `-l:audioio.a` en #cgo LDFLAGS; Go lo
+        # rechaza sin esta autorización (invalid flag in #cgo LDFLAGS).
+        CGO_LDFLAGS_ALLOW: '-l:.*'
     build-commands:
+      # Los replace locales no tienen ZIP en go.mod.yml. `go mod vendor` los
+      # copia a vendor/; aquí se reproduce eso desde la fuente git.
+      - mkdir -p gui_interface/fyne-ui/vendor/github.com/go-gl/glfw/v3.4
+      - cp -a gui_interface/fyne-ui/third_party/glfw-v3.4 gui_interface/fyne-ui/vendor/github.com/go-gl/glfw/v3.4/glfw
+      - cp -a gui_interface/mercury-client gui_interface/fyne-ui/vendor/mercury-client
+      - rm -f gui_interface/fyne-ui/vendor/github.com/go-gl/glfw/v3.4/glfw/go.mod gui_interface/fyne-ui/vendor/mercury-client/go.mod
       - make fyne-ui EXTRA_CFLAGS="-g -O2"
       - install -Dm755 mercury-ui /app/bin/mercury-ui
       - install -Dm644 packaging/flatpak/org.rhizomatica.mercury.desktop /app/share/applications/org.rhizomatica.mercury.desktop

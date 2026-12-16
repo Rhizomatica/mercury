@@ -62,7 +62,11 @@ else
     exit 1
 fi
 
-WORK="$(mktemp -d)"
+# Not /tmp: when the builder is org.flatpak.Builder (itself a Flatpak) its
+# /tmp is private, and `flatpak build-bundle` on the host would not see
+# the repo. The user cache dir is visible to both.
+mkdir -p "${XDG_CACHE_HOME:-$HOME/.cache}"
+WORK="$(mktemp -d "${XDG_CACHE_HOME:-$HOME/.cache}/mercury-flatpak.XXXXXX")"
 cleanup_work() { if [ "${KEEP_WORK:-0}" != "1" ]; then rm -rf "$WORK"; else echo "work dir kept: $WORK"; fi; }
 trap 'cleanup_rendered; cleanup_work' EXIT
 

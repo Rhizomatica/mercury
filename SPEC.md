@@ -43,7 +43,8 @@ build sin red, fuentes declaradas con URL pública y fuente de la aplicación po
 ## Supuestos pendientes de verificar
 
 - `release.yml` de `mercuryv2` no tiene job de AppImage (sólo existe en `origin/ci/linux-appimage`). El job Flatpak se añade sin depender de él.
-- Que `mercury-ui` acepte `-V` está pendiente de comprobar con el criterio 3.
+- La prueba de arranque GUI (X11/Wayland) no se ha ejecutado en local: el host no tiene
+  Xvfb ni Weston. Se traslada al workflow de CI, como en el flujo AppImage.
 - La versión de Go de la extensión `golang//26.08` satisface `go 1.26.9` de `go.mod`.
 
 ## Hechos verificados
@@ -55,6 +56,9 @@ build sin red, fuentes declaradas con URL pública y fuente de la aplicación po
 - hamlib 4.7.2 y libgpiod 2.2.1 tienen los mismos SHA-256 que usa el AppImage; los tarballs
   oficiales descargados coinciden con esos hashes.
 - `flatpak-builder` 1.4.12 está disponible vía `org.flatpak.Builder` (instalado a nivel usuario).
+- `mercury-ui` acepta `-V`: la instalación aislada del bundle imprime
+  "Rhizomatica Mercury Version 1.9.28 (git c336566a)" con exit 0.
+- La extensión `golang//26.08` trae Go 1.27.5, que cumple `go 1.26.9` de `go.mod`.
 - La aplicación usa PulseAudio y ALSA para audio; serie (`/dev/ttyUSB*`), GPIO
   (`/dev/gpiochip*`) y CM108 (`/dev/hidraw*`) para PTT; el TNC TCP escucha en `INADDR_ANY`
   y la UI se conecta a hosts elegidos por el usuario.
