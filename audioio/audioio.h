@@ -160,6 +160,11 @@ int audioio_auto_subsystems(int *subsystems, int max);
  * `reason` so the UI surfaces one combined error while staying open. */
 void audioio_abort_failed(const char *reason);
 
+/* Mark whether audioio is currently running a startup auto-probe.  While true,
+ * ALSA opens use SND_PCM_NONBLOCK (restoring blocking mode once opened) so a
+ * busy exclusive PCM fails immediately instead of blocking pthread_join(). */
+void audioio_set_probing(bool probing);
+
 /* The Hermes-Lite 2's radio settings (-x hl2): frequency (0 = unset, never
  * transmits), RX gain -12..+48 dB, TX drive 0..255, the 5 W PA.  Live: a
  * running transport picks them up within a few ms.  The daemon build has no

@@ -430,7 +430,7 @@ int mercury_engine_init(const mercury_config *cfg,
         if (auto_probe && n_cand > 1)
         {
             int chosen = g_audio_system;
-            char summary[192] = "";
+            char summary[256] = "";
             audio_probe_ctx_t pctx = {
                 .rx_input_channel = rx_input_channel,
                 .initialized = false,
@@ -439,10 +439,13 @@ int mercury_engine_init(const mercury_config *cfg,
                 .total = (size_t)n_cand,
             };
             HLOGI("engine", "Probing local audio subsystems (auto, %d candidates)", n_cand);
-            if (audio_fallback_select(candidates, n_cand,
-                                      engine_try_audio_subsystem, &pctx,
-                                      cfg_sound_system_name,
-                                      &chosen, summary, sizeof(summary)) != 0)
+            audioio_set_probing(true);
+            int probe_rc = audio_fallback_select(candidates, n_cand,
+                                                 engine_try_audio_subsystem, &pctx,
+                                                 cfg_sound_system_name,
+                                                 &chosen, summary, sizeof(summary));
+            audioio_set_probing(false);
+            if (probe_rc != 0)
             {
                 if (pctx.fatal_init_err)
                 {
@@ -462,6 +465,9 @@ int mercury_engine_init(const mercury_config *cfg,
         }
         else
         {
+            if (auto_probe)
+                apply_audio_defaults(g_audio_system, g_input_dev, sizeof(g_input_dev),
+                                     g_output_dev, sizeof(g_output_dev));
             HLOGI("engine", "Initialising audio I/O (subsystem=%d)", g_audio_system);
             if (audioio_init_internal(g_input_dev, g_output_dev, g_audio_system,
                                       rx_input_channel,

@@ -144,11 +144,20 @@ static audio_health_t  s_cap_health  = AUDIO_HEALTH_STOPPED;
 static audio_health_t  s_play_health = AUDIO_HEALTH_STOPPED;
 /* One reason per direction: a path that comes up must not wipe the other's
  * failure, and the command line's exit names both when both fail. */
-static char            s_cap_reason[192];
-static char            s_play_reason[192];
+static char            s_cap_reason[256];
+static char            s_play_reason[256];
 
 /* [audio] pulse_keepalive (audioio_set_pulse_keepalive). */
 static _Atomic bool s_pulse_keepalive = false;
+
+/* Startup auto-probe mode: ALSA opens use SND_PCM_NONBLOCK while true so a
+ * busy exclusive PCM fails immediately instead of blocking pthread_join(). */
+static _Atomic bool s_probing = false;
+
+void audioio_set_probing(bool probing)
+{
+    atomic_store_explicit(&s_probing, probing, memory_order_release);
+}
 
 static void audio_health_set(bool capture, audio_health_t st, const char *reason)
 {
@@ -156,7 +165,7 @@ static void audio_health_set(bool capture, audio_health_t st, const char *reason
     if (capture) s_cap_health = st; else s_play_health = st;
     char *r = capture ? s_cap_reason : s_play_reason;
     if (st == AUDIO_HEALTH_FAILED && reason)
-        snprintf(r, sizeof(s_cap_reason), "%s: %.180s", capture ? "capture" : "playback", reason);
+        snprintf(r, sizeof(s_cap_reason), "%s: %.240s", capture ? "capture" : "playback", reason);
     else if (st == AUDIO_HEALTH_RUNNING)
         r[0] = '\0';
     pthread_mutex_unlock(&s_health_lock);
@@ -178,11 +187,21 @@ audio_health_t audioio_playback_health(void)
     return v;
 }
 
-/* The failed directions' reasons, "; " between them.  Caller holds the lock. */
+/* The failed directions' reasons, "; " between them.  When both directions
+ * failed with the exact same underlying error, emit it once so combined probe
+ * summaries stay concise and avoid truncation.  Caller holds the lock. */
 static void health_reason_locked(char *buf, size_t buflen)
 {
     const char *c = s_cap_health  == AUDIO_HEALTH_FAILED ? s_cap_reason  : "";
     const char *p = s_play_health == AUDIO_HEALTH_FAILED ? s_play_reason : "";
+    if (c[0] && p[0]) {
+        const char *cm = strncmp(c, "capture: ", 9) == 0 ? c + 9 : c;
+        const char *pm = strncmp(p, "playback: ", 10) == 0 ? p + 10 : p;
+        if (strcmp(cm, pm) == 0) {
+            snprintf(buf, buflen, "%s", cm);
+            return;
+        }
+    }
     snprintf(buf, buflen, "%s%s%s", c, c[0] && p[0] ? "; " : "", p);
 }
 
@@ -1497,6 +1516,12 @@ void *radio_playback_thread(void *device_ptr)
      * run.  Non-blocking returns 0 instead, and the loop paces itself. */
     if (audio == (ffaudio_interface *) &ffpulse)
         conf.flags |= FFAUDIO_O_NONBLOCK;
+    /* During startup auto-probe, open ALSA with SND_PCM_NONBLOCK (blocking
+     * mode is restored once opened) so a busy exclusive PCM fails immediately
+     * instead of blocking pthread_join() on fallback. */
+    if (audio == (ffaudio_interface *) &ffalsa &&
+        atomic_load_explicit(&s_probing, memory_order_acquire))
+        conf.flags |= FFAUDIO_O_NONBLOCK_OPEN;
 #endif
     ffaudio_init_conf aconf = {};
     aconf.app_name = "mercury_playback";
@@ -2129,6 +2154,11 @@ void *radio_capture_thread(void *device_ptr)
      * immediately on no-data, handing control back so the stall watchdog can
      * tear the device down and reopen it. */
     conf.flags = FFAUDIO_CAPTURE | FFAUDIO_O_NONBLOCK;
+#if defined(AUDIOIO_ALSA_PULSE)
+    if (audio == (ffaudio_interface *) &ffalsa &&
+        atomic_load_explicit(&s_probing, memory_order_acquire))
+        conf.flags |= FFAUDIO_O_NONBLOCK_OPEN;
+#endif
     ffaudio_init_conf aconf = {};
     aconf.app_name = "mercury_capture";
 

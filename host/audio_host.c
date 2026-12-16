@@ -171,6 +171,11 @@ void audioio_abort_failed(const char *reason)
     (void) reason;
 }
 
+void audioio_set_probing(bool probing)
+{
+    (void) probing;
+}
+
 int audioio_restart(const char *capture_dev, const char *playback_dev,
                     int audio_subsys, int capture_channel_layout)
 {

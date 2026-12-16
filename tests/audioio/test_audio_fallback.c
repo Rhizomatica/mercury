@@ -196,6 +196,90 @@ void test_select_timeout_rc_minus_two_uses_timed_out_phrase(void)
     TEST_ASSERT_NOT_NULL(strstr(summary, "pulse (timed out after 3000 ms)"));
 }
 
+#include <pthread.h>
+
+typedef struct {
+    pthread_mutex_t pcm_lock;
+    pthread_mutex_t sync_lock;
+    pthread_cond_t  sync_cv;
+    bool            holding;
+    bool            release_requested;
+    bool            next_tried_while_held;
+    int             n_tried;
+} busy_pcm_ctx_t;
+
+static void *busy_pcm_holder_thread(void *arg)
+{
+    busy_pcm_ctx_t *b = (busy_pcm_ctx_t *)arg;
+    pthread_mutex_lock(&b->pcm_lock);
+    pthread_mutex_lock(&b->sync_lock);
+    b->holding = true;
+    pthread_cond_signal(&b->sync_cv);
+    while (!b->release_requested)
+        pthread_cond_wait(&b->sync_cv, &b->sync_lock);
+    pthread_mutex_unlock(&b->sync_lock);
+    pthread_mutex_unlock(&b->pcm_lock);
+    return NULL;
+}
+
+static int busy_pcm_try(int subsys, char *errbuf, size_t errsz, void *ctx_ptr)
+{
+    busy_pcm_ctx_t *b = (busy_pcm_ctx_t *)ctx_ptr;
+    b->n_tried++;
+    if (subsys == 0) {
+        /* Nonblocking ALSA probe open: fails immediately with -EBUSY while the
+         * exclusive PCM is still held by busy_pcm_holder_thread. */
+        if (pthread_mutex_trylock(&b->pcm_lock) != 0) {
+            snprintf(errbuf, errsz, "snd_pcm_open: (-16) Device or resource busy");
+            return -1;
+        }
+        pthread_mutex_unlock(&b->pcm_lock);
+        return 0;
+    }
+    /* Next backend (pulse) is attempted BEFORE the exclusive PCM is released. */
+    pthread_mutex_lock(&b->sync_lock);
+    b->next_tried_while_held = b->holding && !b->release_requested;
+    pthread_mutex_unlock(&b->sync_lock);
+    return 0;
+}
+
+void test_select_busy_exclusive_pcm_moves_to_next_backend_without_releasing(void)
+{
+    busy_pcm_ctx_t b = {0};
+    pthread_mutex_init(&b.pcm_lock, NULL);
+    pthread_mutex_init(&b.sync_lock, NULL);
+    pthread_cond_init(&b.sync_cv, NULL);
+
+    pthread_t holder;
+    TEST_ASSERT_EQUAL_INT(0, pthread_create(&holder, NULL, busy_pcm_holder_thread, &b));
+    pthread_mutex_lock(&b.sync_lock);
+    while (!b.holding)
+        pthread_cond_wait(&b.sync_cv, &b.sync_lock);
+    pthread_mutex_unlock(&b.sync_lock);
+
+    int cands[] = {0, 1};
+    int chosen = -1;
+    char summary[256] = "";
+    int rc = audio_fallback_select(cands, 2, busy_pcm_try, &b, mock_name,
+                                   &chosen, summary, sizeof(summary));
+
+    /* Release the busy PCM only AFTER audio_fallback_select has returned. */
+    pthread_mutex_lock(&b.sync_lock);
+    b.release_requested = true;
+    pthread_cond_signal(&b.sync_cv);
+    pthread_mutex_unlock(&b.sync_lock);
+    pthread_join(holder, NULL);
+
+    pthread_cond_destroy(&b.sync_cv);
+    pthread_mutex_destroy(&b.sync_lock);
+    pthread_mutex_destroy(&b.pcm_lock);
+
+    TEST_ASSERT_EQUAL_INT(0, rc);
+    TEST_ASSERT_EQUAL_INT(1, chosen);
+    TEST_ASSERT_EQUAL_INT(2, b.n_tried);
+    TEST_ASSERT_TRUE(b.next_tried_while_held);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -208,5 +292,6 @@ int main(void)
     RUN_TEST(test_select_single_candidate_omits_all_prefix);
     RUN_TEST(test_select_empty_candidates_safe);
     RUN_TEST(test_select_timeout_rc_minus_two_uses_timed_out_phrase);
+    RUN_TEST(test_select_busy_exclusive_pcm_moves_to_next_backend_without_releasing);
     return UNITY_END();
 }
