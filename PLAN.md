@@ -59,6 +59,10 @@ Rama: `ci/flatpak` (desde `mercuryv2`, commit base 9cef5e93). Ver SPEC.md.
 
 ## Problemas y correcciones
 
+- F4, segundo run (49723353042): build OK en ambas arquitecturas; el smoke GUI dice
+  `app/org.rhizomatica.mercury/x86_64/master not installed`. Causa: el test cambiaba `HOME`,
+  lo que oculta la instalación de usuario de Flatpak (patrón heredado del AppImage, donde
+  sí hace falta). Corrección: sin override de `HOME`; Flatpak ya aísla la app en `~/.var/app`.
 - F4, primer run en GitHub Actions (49722874752): ambas arquitecturas fallan en hamlib con
   `Failed to execute child process "eu-strip"`. Causa: `flatpak-builder` de apt usa `eu-strip`
   (elfutils) para separar debug; el runner no lo trae y el Builder local sí lo incluye.

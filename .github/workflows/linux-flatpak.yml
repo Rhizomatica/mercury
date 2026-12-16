@@ -95,8 +95,9 @@ jobs:
           flatpak run org.rhizomatica.mercury -V | grep -q "Rhizomatica Mercury Version"
 
           echo "=== GUI startup under Xvfb (X11) ==="
-          HOME_GUI="$(mktemp -d)"
-          HOME="$HOME_GUI" xvfb-run -a -s "-screen 0 1280x800x24" \
+          # No HOME override: Flatpak already isolates the app under
+          # ~/.var/app, and changing HOME would hide the user installation.
+          xvfb-run -a -s "-screen 0 1280x800x24" \
             flatpak run org.rhizomatica.mercury >/tmp/gui-x11.log 2>&1 &
           GUI_PID=$!
           sleep 10
