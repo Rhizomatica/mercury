@@ -223,13 +223,14 @@ void test_connect_offer_is_the_session_ids_low_bit(void)
     arq_fsm_set_callbacks(&test_callbacks);
 }
 
-/* A CONNECT's session id is never 0, its two low bits (the encryption and
- * compression offers) are clear without an offer, and the rest is 5 random
- * bits, 1 to 31 (#506): every value of it comes up. */
+/* A CONNECT without an offer has a session id that is never 0, its low bit (the
+ * encryption offer) clear, and bits 1-6 random, 1 to 63 -- never all zero, which
+ * is the compression offer (#506), so no such id is ever read as one: every
+ * value of it comes up. */
 void test_connect_session_id_offers_nothing(void)
 {
-    bool seen[32] = { false };
-    for (uint64_t t = 1000; t < 1000 + 2 * 31; t++)
+    bool seen[64] = { false };
+    for (uint64_t t = 1000; t < 1000 + 2 * 63; t++)
     {
         mock_set_uptime_ms(t);
         arq_fsm_init(&sess);
@@ -238,23 +239,23 @@ void test_connect_session_id_offers_nothing(void)
         arq_fsm_dispatch(&sess, &ev);
         TEST_ASSERT_NOT_EQUAL(0, sess.session_id);
         TEST_ASSERT_EQUAL(0, sess.session_id & ARQ_CALL_CRYPTO_OFFER);
-        TEST_ASSERT_EQUAL(0, sess.session_id & ARQ_CALL_COMPRESS_OFFER);
+        TEST_ASSERT_FALSE(ARQ_CALL_ID_OFFERS_COMPRESS(sess.session_id));
         TEST_ASSERT_EQUAL(0, sess.session_id & ~ARQ_CONNECT_SESSION_MASK);
-        unsigned r = sess.session_id >> ARQ_CALL_ID_SHIFT;
-        TEST_ASSERT_TRUE(r >= 1 && r <= 31);
+        unsigned r = sess.session_id >> 1;
+        TEST_ASSERT_TRUE(r >= 1 && r <= 63);
         seen[r] = true;
     }
-    for (unsigned r = 1; r <= 31; r++)
+    for (unsigned r = 1; r <= 63; r++)
         TEST_ASSERT_TRUE_MESSAGE(seen[r], "a random part never came up");
 }
 
-/* The compression offer is the session id's bit 1, decided once with the id
- * (#506): the negotiation is asked for it (CALL_OUT) before the id's other
- * offer bit is in, and told the id once it is final (CALL_ID), so what it
- * remembers is the id every CALL and ACCEPT of the session carries.  With
- * encryption offered too, the encryption negotiation is asked with the
- * compression bit already in, for the same reason. */
-void test_connect_offer_is_the_session_ids_compress_bit(void)
+/* The compression offer is the session id's random part being zero, decided
+ * once with the id (#506): the negotiation is asked for it (CALL_OUT) with the
+ * random id, before the encryption bit is in, and told the id once it is final
+ * (CALL_ID), so what it remembers is the id every CALL and ACCEPT of the
+ * session carries (0, or 1 with encryption offered).  The encryption
+ * negotiation is asked with the id already zeroed, for the same reason. */
+void test_connect_offer_is_the_session_ids_zero_random_part(void)
 {
     RESET_FAKE(fake_compression_negotiate);
     RESET_FAKE(fake_crypto_negotiate);
@@ -268,16 +269,15 @@ void test_connect_offer_is_the_session_ids_compress_bit(void)
     strncpy(ev.remote_call, "TEST1", CALLSIGN_MAX_SIZE);
     arq_fsm_dispatch(&sess, &ev);
     TEST_ASSERT_EQUAL_INT(ARQ_CONN_CALLING, sess.conn_state);
-    TEST_ASSERT_EQUAL(ARQ_CALL_COMPRESS_OFFER, sess.session_id & ARQ_CALL_COMPRESS_OFFER);
-    TEST_ASSERT_EQUAL(ARQ_CALL_CRYPTO_OFFER, sess.session_id & ARQ_CALL_CRYPTO_OFFER);
+    TEST_ASSERT_EQUAL_HEX8(ARQ_CALL_COMPRESS_ID(true), sess.session_id);   /* 1: both offers */
     TEST_ASSERT_EQUAL_INT(2, fake_compression_negotiate_fake.call_count);
     TEST_ASSERT_EQUAL_INT(ARQ_NEG_CALL_OUT, fake_compression_negotiate_fake.arg0_history[0]);
-    TEST_ASSERT_EQUAL_HEX8(sess.session_id & ~(ARQ_CALL_COMPRESS_OFFER | ARQ_CALL_CRYPTO_OFFER),
-                           fake_compression_negotiate_fake.arg2_history[0]);
+    TEST_ASSERT_EQUAL_UINT8(0, fake_compression_negotiate_fake.arg2_history[0] & ARQ_CALL_CRYPTO_OFFER);
+    TEST_ASSERT_NOT_EQUAL(0, fake_compression_negotiate_fake.arg2_history[0]);   /* asked with the random id */
     TEST_ASSERT_EQUAL_INT(ARQ_NEG_CALL_ID, fake_compression_negotiate_fake.arg0_history[1]);
     TEST_ASSERT_EQUAL_HEX8(sess.session_id, fake_compression_negotiate_fake.arg2_history[1]);
     TEST_ASSERT_EQUAL_INT(1, fake_crypto_negotiate_fake.call_count);
-    TEST_ASSERT_EQUAL_HEX8(sess.session_id & ~ARQ_CALL_CRYPTO_OFFER, fake_crypto_negotiate_fake.arg2_val);
+    TEST_ASSERT_EQUAL_HEX8(ARQ_CALL_COMPRESS_ID(false), fake_crypto_negotiate_fake.arg2_val);   /* 0, its offer not yet in */
 
     test_callbacks.compression_negotiate = NULL;
     test_callbacks.crypto_negotiate = NULL;
@@ -296,7 +296,7 @@ void test_connect_without_a_compression_offer_sets_no_bit(void)
     arq_event_t ev = make_event(ARQ_EV_APP_CONNECT);
     strncpy(ev.remote_call, "TEST1", CALLSIGN_MAX_SIZE);
     arq_fsm_dispatch(&sess, &ev);
-    TEST_ASSERT_EQUAL(0, sess.session_id & ARQ_CALL_COMPRESS_OFFER);
+    TEST_ASSERT_FALSE(ARQ_CALL_ID_OFFERS_COMPRESS(sess.session_id));
 
     test_callbacks.compression_negotiate = NULL;
     arq_fsm_set_callbacks(&test_callbacks);
@@ -317,7 +317,7 @@ void test_compression_offer_of_a_call_is_asked_once(void)
     arq_event_t ev = make_event(ARQ_EV_APP_LISTEN);
     arq_fsm_dispatch(&sess, &ev);
     ev = make_event(ARQ_EV_RX_CALL);
-    ev.session_id = 0x44 | ARQ_CALL_COMPRESS_OFFER;
+    ev.session_id = ARQ_CALL_COMPRESS_ID(false);
     ev.compress = true;
     strncpy(ev.remote_call, "REMOTE1", CALLSIGN_MAX_SIZE);
     arq_fsm_dispatch(&sess, &ev);
@@ -4695,7 +4695,7 @@ int main(void)
     RUN_TEST(test_connect_transitions_to_calling);
     RUN_TEST(test_connect_session_id_offers_nothing);
     RUN_TEST(test_connect_offer_is_the_session_ids_low_bit);
-    RUN_TEST(test_connect_offer_is_the_session_ids_compress_bit);
+    RUN_TEST(test_connect_offer_is_the_session_ids_zero_random_part);
     RUN_TEST(test_connect_without_a_compression_offer_sets_no_bit);
     RUN_TEST(test_compression_offer_of_a_call_is_asked_once);
     RUN_TEST(test_accept_takes_the_compression_answer_and_the_session_asks_once_up);

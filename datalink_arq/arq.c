@@ -788,8 +788,8 @@ static int cb_tx_read(uint8_t *buf, size_t len)
     return n;
 }
 
-/* The compression negotiation (#506): the offer is the CALL id's bit 1, the
- * answer the ACCEPT's byte 8 bit 5, both set only by a station with
+/* The compression negotiation (#506): the offer is the CALL id's random part
+ * (bits 1-6) being zero, the answer the ACCEPT's byte 8 bit 5, both set only by a station with
  * [compression] on, and the session compresses when both ends said yes -- and
  * the session is not encrypted: an encrypted session carries ciphertext,
  * which does not compress, so compression stays off there on both ends (each
@@ -814,7 +814,7 @@ static bool cb_compression_negotiate(arq_neg_step_t step, const char *remote_cal
         break;
     case ARQ_NEG_CALL_ID:
         g_cneg.valid = true; g_cneg.caller = true; g_cneg.session_id = session_id;
-        g_cneg.offer = (session_id & ARQ_CALL_COMPRESS_OFFER) != 0; g_cneg.accept = false;
+        g_cneg.offer = ARQ_CALL_ID_OFFERS_COMPRESS(session_id); g_cneg.accept = false;
         break;
     case ARQ_NEG_CALL_IN:
         g_cneg.valid = true; g_cneg.session_id = session_id; g_cneg.caller = false;

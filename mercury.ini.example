@@ -579,12 +579,13 @@ delay_ms = 300
 ; flag), negotiated like the encryption offer: both ends take it or the
 ; session runs uncompressed.
 ;
-;   off       never compress (default).  The only thing on the air that differs
-;             from a release without compression is the session id of a CALL:
-;             5 random bits, not 6 (its bit 1 is the offer, clear here).
+;   off       never compress (default).  Nothing on the air differs from a
+;             release without compression.
 ;   optional  compress whenever both ends can: the offer is the CALL's
-;             session-id bit 1 and the answer the ACCEPT's byte 8 bit 5, and a
-;             peer that does not answer takes the session uncompressed.
+;             session id being 0 (1 with encryption offered) -- so every
+;             session to one station carries the same id -- and the answer the
+;             ACCEPT's byte 8 bit 5; a peer that does not answer takes the
+;             session uncompressed.
 ;
 ; An encrypted session is never compressed (ciphertext does not shrink).
 ; The payload is compressed before its block's check and the peer's

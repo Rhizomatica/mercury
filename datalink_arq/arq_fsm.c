@@ -1657,15 +1657,17 @@ static void fsm_disconnected(arq_session_t *sess, const arq_event_t *ev)
          * incoming CALL dialed, which retry_deadline_from_s would otherwise
          * rank this call with. */
         sess->local_call[0] = '\0';
-        /* 4..124: never 0; five random bits above the two offers, the low
-         * bit the encryption offer and the next the compression offer,
-         * decided here once, so every CALL of the session offers the same.
-         * The id is final only once both are in: the compression
-         * negotiation is told then (ARQ_NEG_CALL_ID). */
-        sess->session_id      = (uint8_t)((time_now_ms() % 31 + 1) << ARQ_CALL_ID_SHIFT);
+        /* 2..126 even, as ever: six random bits above the encryption offer
+         * (the low bit).  A compression offer is the six random bits ZERO
+         * (id 0, or 1 with the encryption offer), which no caller that does
+         * not offer can pick (its bits 1-6 run 1..63): so an older station's
+         * id is never read as an offer.  Decided here once, so every CALL of
+         * the session offers the same.  The id is final only once both are
+         * in: the compression negotiation is told then (ARQ_NEG_CALL_ID). */
+        sess->session_id      = (uint8_t)((time_now_ms() % 63 + 1) << 1);
         if (g_cbs.compression_negotiate &&
             g_cbs.compression_negotiate(ARQ_NEG_CALL_OUT, ev->remote_call, sess->session_id, false))
-            sess->session_id |= ARQ_CALL_COMPRESS_OFFER;
+            sess->session_id = ARQ_CALL_COMPRESS_ID(false);
         if (g_cbs.crypto_negotiate &&
             g_cbs.crypto_negotiate(ARQ_NEG_CALL_OUT, ev->remote_call, sess->session_id, false))
             sess->session_id |= ARQ_CALL_CRYPTO_OFFER;

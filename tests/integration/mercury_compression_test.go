@@ -4,8 +4,8 @@ import "testing"
 
 // The compression negotiation end to end (#506): two real stations over the
 // channel simulator, [compression] set per station through the harness's ini
-// body.  The offer is the CALL id's bit 1 and the answer the ACCEPT's byte 8
-// bit 5; the session compresses only when both ends said yes, and a transfer
+// body.  The offer is the CALL id's random part being zero and the answer the
+// ACCEPT's byte 8 bit 5; the session compresses only when both ends said yes, and a transfer
 // is intact whichever way it went.
 const compressionOn = "[compression]\nmode = optional\n"
 const compressedLog = "payload compression on"

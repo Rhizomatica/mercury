@@ -598,7 +598,7 @@ bool arq_protocol_connect_compress(const uint8_t *buf)
         return false;
     if (buf[ARQ_CONNECT_SESSION_IDX] & ARQ_CONNECT_ACCEPT_FLAG)
         return (buf[ARQ_ACCEPT_LEVEL_IDX] & ARQ_ACCEPT_COMPRESS_BIT) != 0;
-    return (buf[ARQ_CONNECT_SESSION_IDX] & ARQ_CALL_COMPRESS_OFFER) != 0;
+    return ARQ_CALL_ID_OFFERS_COMPRESS(buf[ARQ_CONNECT_SESSION_IDX] & ARQ_CONNECT_SESSION_MASK);
 }
 
 static void put_crc16(uint8_t *p, uint16_t crc) { p[0] = (uint8_t)crc; p[1] = (uint8_t)(crc >> 8); }

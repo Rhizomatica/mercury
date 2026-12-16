@@ -316,25 +316,30 @@ frame on MFSK.
   The offer is part of the session id, which the ACCEPT echoes, so an ACCEPT
   answers the offer of the CALLs of its id; a CONNECT that offers and one
   that does not never share an id.  specs/connect `Agree`.
-- The payload compression offer (the CALL's session id, bit 1) and answer
+- The payload compression offer (the CALL's session id, bits 1-6 all zero) and answer
   (ACCEPT byte 8, bit 5), `[compression]` (off by default, PPMd7 order 6 and
   4 MB a model, two models a compressing session): decided and answered as the
   encryption's are, once per CONNECT and once per session, and a station with it
   off sends both 0 and ignores them, so a pair with one end off connects
   uncompressed.  The answer is set only when the CALL offered, and an ACCEPT
-  that took an offer its caller did not make is ignored.  The id keeps 5 random
-  bits (1 to 31) above the two offers, so two CONNECTs in a row share their
-  random part 1 time in 31 -- and share the id only if they offer alike; the
-  stations compare the whole id (specs/connect `AgreeZ`, `Mut_zreanswer`,
-  `Mut_randonly`, and `ConnectHandshake_sameid`, `_oneid`, `SessionTeardown_oneid`
-  for a repeated id).  An encrypted session is never compressed: its payload is
-  ciphertext, and both ends read the same two answers.  The minor stays 0.  For
-  a station with it off the one thing that changes on the air is the session id
-  of its CALLs: 5 random bits (1 to 31) where it had 6, bit 1 now clear.
-  **A 1.9.28 caller's id has a random bit 1**, which reads as an offer here: a
-  station with `[compression]` on, taking such a CALL, answers with bit 5, and
-  a 1.9.28 caller refuses an ACCEPT with it set.  See the compatibility note in
-  #506.
+  that took an offer its caller did not make is ignored.  The offer is the
+  random part of the id (bits 1-6) being **zero**: id 0, or 1 with the
+  encryption offer.  A caller that does not offer -- every 1.9.28 caller, and a
+  new one with compression off -- picks bits 1-6 from 1 to 63 as before, never
+  all zero, so none is ever read as offering and a compressing callee never
+  answers one with bit 5, which a 1.9.28 caller would refuse.  In the other
+  direction a new caller offering to a 1.9.28 callee connects: nothing there
+  treats id 0 specially, it answers without bit 5, and the session runs plain
+  (Pedro Messetti's scheme, #803).  The cost is that an offering caller has no
+  random id: every offering session between the same pair carries the same id
+  (the encryption offer splits it in two), so a stale frame of the previous
+  session carries the current one's id; the stations compare the whole id
+  (specs/connect `AgreeZ`, `Mut_zreanswer`, `Mut_randonly`, and
+  `ConnectHandshake_sameid`, `_oneid`, `SessionTeardown_oneid` for a repeated
+  id, which the protocol already had to survive).  An encrypted session is never
+  compressed: its payload is ciphertext, and both ends read the same two
+  answers.  The minor stays 0.  For a station with it off nothing changes on
+  the air.
 - An ACCEPT with a reserved bit set is dropped.  The caller takes an ACCEPT
   only if its session id, its own CRC and the called station's CRC all
   match: 39 bits, and every one of them full.

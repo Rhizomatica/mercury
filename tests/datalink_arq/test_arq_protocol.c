@@ -744,8 +744,8 @@ void test_connect_compression_bits(void)
     for (int enc = 0; enc <= 1; enc++)
         for (int comp = 0; comp <= 1; comp++)
         {
-            uint8_t id = (uint8_t)((0x0B << ARQ_CALL_ID_SHIFT) | (enc ? ARQ_CALL_CRYPTO_OFFER : 0) |
-                                   (comp ? ARQ_CALL_COMPRESS_OFFER : 0));
+            uint8_t id = comp ? ARQ_CALL_COMPRESS_ID(enc)
+                              : (uint8_t)((0x0B << 1) | (enc ? ARQ_CALL_CRYPTO_OFFER : 0));
             int n = arq_protocol_build_call(frame, sizeof(frame), id, "PU2UIT-2",
                                             "PU2UIT-3", 2300, false);
             TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_FRAME_SIZE, n);

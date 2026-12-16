@@ -42,17 +42,20 @@ What it models:
   that did not take it; a required callee (`EReq`) answers only a CALL it
   takes.
 - Compression (`car_comp.h`, `compression_negotiate`, #506): the same shape.
-  The offer is the session id's bit 1 (`ZOffers`: ids 2 and 3 mod 4 offer)
-  and the answer the ACCEPT's byte 8 bit 5, set only when the CALL offered.
-  The id is 5 random bits above the two offer bits (`Rnd`), so two CONNECTs
-  in a row share their random part 1 time in 31; the stations compare the
-  whole id, offers included (`SameId`).  A session compresses only if both
+  The offer is the session id's random part (bits 1-6) being zero -- the real
+  id 0, or 1 with the encryption offer; `ZOffers` is the model's 2 and 3, the
+  model's ids being the real ones plus 2 so that 0 stays "no id" -- and the
+  answer the ACCEPT's byte 8 bit 5, set only when the CALL offered.  A caller
+  that does not offer picks a nonzero random part, so it never reads as one
+  (a 1.9.28 caller included), and an offering caller has no random id: all its
+  sessions to one callee carry the same one.  The stations compare the whole
+  id, offers included (`SameId`; `Rnd` is the id without its encryption bit).  A session compresses only if both
   ends took it and it is not encrypted -- an encrypted payload is
   ciphertext -- which both ends read from the same two answers.
-  `ConnectHandshake_sameid.cfg` repeats the random part with every
-  combination of the two offers, and `ConnectHandshake_oneid.cfg` repeats
-  the very same id on every CONNECT: a repeated id cannot revive or cross a
-  session.
+  `ConnectHandshake_sameid.cfg` mixes offering and non-offering ids with both
+  encryption states, and `ConnectHandshake_oneid.cfg` repeats the very same
+  offering id on every CONNECT (a caller redialling the callee it just left):
+  a repeated id cannot revive or cross a session.
 - `arq:answer_bw500 = false` (`ENarrowOff`; bandwidth 1 is the 500 Hz
   token): the callee does not answer a 500 Hz CALL of a session it does not
   hold (`refuses_narrow`).  Unlike the required callee's refusal, which

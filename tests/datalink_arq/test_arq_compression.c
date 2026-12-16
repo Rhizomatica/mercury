@@ -39,9 +39,10 @@ int  arq_modem_preferred_rx_mode(const arq_session_t *sess) { (void)sess; return
 int  arq_modem_preferred_tx_mode(const arq_session_t *sess) { (void)sess; return 0; }
 bool tnc_rx_reader_attached(void) { return false; }
 
-/* the ids of a CALL: 5 random bits, the compression offer, the encryption offer */
-#define ID(r, comp, enc) ((uint8_t)(((r) << ARQ_CALL_ID_SHIFT) | ((comp) ? ARQ_CALL_COMPRESS_OFFER : 0) | \
-                                    ((enc) ? ARQ_CALL_CRYPTO_OFFER : 0)))
+/* the ids of a CALL: an offering one is 0 (1 with the encryption offer); any
+ * other has random bits (6, nonzero) above the encryption offer */
+#define ID(r, comp, enc) ((uint8_t)((comp) ? ARQ_CALL_COMPRESS_ID(enc) : \
+                                    (((r) << 1) | ((enc) ? ARQ_CALL_CRYPTO_OFFER : 0))))
 
 void setUp(void)
 {
@@ -57,7 +58,7 @@ void test_a_station_with_it_off_offers_and_answers_nothing(void)
     uint8_t id = ID(7, false, false);
     TEST_ASSERT_FALSE(cb_compression_negotiate(ARQ_NEG_CALL_OUT, "B", id, false));
     TEST_ASSERT_FALSE(cb_compression_negotiate(ARQ_NEG_CALL_IN, "A", ID(7, true, false), true));
-    TEST_ASSERT_FALSE(cb_compression_negotiate(ARQ_NEG_ACCEPT_OUT, "A", ID(7, true, false), false));
+    TEST_ASSERT_FALSE(cb_compression_negotiate(ARQ_NEG_ACCEPT_OUT, "A", ID(7, false, false), false));
     TEST_ASSERT_FALSE(cb_compression_negotiate(ARQ_NEG_SESSION_UP, "A", ID(7, true, false), false));
 }
 
@@ -84,7 +85,7 @@ void test_the_caller_does_not_compress_when_the_accept_did_not(void)
 /* An ACCEPT of another id answers another CONNECT. */
 void test_an_accept_of_another_id_is_not_ours(void)
 {
-    uint8_t id = ID(9, true, false), other = ID(10, true, false);
+    uint8_t id = ID(9, true, false), other = ID(9, true, true);   /* 0 and 1 */
     cb_compression_negotiate(ARQ_NEG_CALL_ID, "B", id, false);
     cb_compression_negotiate(ARQ_NEG_ACCEPT_IN, "B", other, true);
     TEST_ASSERT_FALSE(cb_compression_negotiate(ARQ_NEG_SESSION_UP, "B", id, false));
@@ -104,7 +105,7 @@ void test_the_callee_answers_only_what_was_offered(void)
     TEST_ASSERT_TRUE(cb_compression_negotiate(ARQ_NEG_ACCEPT_OUT, "A", id, false));
     TEST_ASSERT_TRUE(cb_compression_negotiate(ARQ_NEG_SESSION_UP, "A", id, false));
     /* ...and not for another session's id */
-    TEST_ASSERT_FALSE(cb_compression_negotiate(ARQ_NEG_ACCEPT_OUT, "A", ID(7, true, false), false));
+    TEST_ASSERT_FALSE(cb_compression_negotiate(ARQ_NEG_ACCEPT_OUT, "A", ID(7, false, false), false));
 }
 
 /* An encrypted session's payload is ciphertext: both ends agree on the offer

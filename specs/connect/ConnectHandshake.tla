@@ -55,9 +55,11 @@
 (* that did not take its offer.                                            *)
 (*                                                                         *)
 (* Compression (car_comp.h, compression_negotiate, #506): the same shape,  *)
-(* in the session id's bit 1 (ZOffers: ids 2, 3 mod 4 offer) and the       *)
-(* ACCEPT's byte 8 bit 5.  The id is 5 random bits above the two offer     *)
-(* bits, so two CONNECTs in a row share their random part 1 time in 31;    *)
+(* the offer being the session id's random part (bits 1-6) all zero        *)
+(* (ZOffers: the model's ids 2, 3 are the real 0, 1; every caller that     *)
+(* does not offer, 1.9.28 included, picks a nonzero one) and the answer    *)
+(* the ACCEPT's byte 8 bit 5.  An offering caller has no random id: all    *)
+(* its sessions to one callee carry the same one (ConnectHandshake_oneid); *)
 (* what the stations compare is the whole id, offers included, and a       *)
 (* session compresses only if both ends took it and it is not encrypted    *)
 (* (the payload is ciphertext).  Mutant "randonly" compares the random      *)
@@ -197,10 +199,14 @@ Ladder(r) == IF r <= 24 THEN 1 ELSE r
 \* The offer is the session id's low bit (ARQ_CALL_CRYPTO_OFFER): an ACCEPT,
 \* echoing the id, answers that id's offer.
 Offers(s) == s % 2 = 1
-\* The compression offer is the id's bit 1 (ARQ_CALL_COMPRESS_OFFER), the random
-\* part the rest (ARQ_CALL_ID_SHIFT = 2).
-ZOffers(s) == (s \div 2) % 2 = 1
-Rnd(s) == s \div 4
+\* The compression offer is the id's random part (bits 1-6) being zero
+\* (ARQ_CALL_ID_OFFERS_COMPRESS): the real id 0, or 1 with the encryption offer.
+\* A caller that does not offer picks bits 1-6 from 1 to 63, so it never reads as
+\* one.  The model's ids are the real ones plus 2, so that 0 stays "no id" in
+\* Init: the real 0 and 1 are the model's 2 and 3, and the real random part r
+\* is the model's s \div 2 - 1.
+ZOffers(s) == s \div 2 = 1
+Rnd(s) == s \div 2
 \* The ids two stations take to be one session: the whole id, or (Mutant
 \* "randonly") its random part only.
 SameId(a, b) == IF Mutant = "randonly" THEN Rnd(a) = Rnd(b) ELSE a = b
