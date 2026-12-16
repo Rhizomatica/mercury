@@ -2772,17 +2772,7 @@ static void fsm_disconnecting(arq_session_t *sess, const arq_event_t *ev)
                  * caller can't hear it, and with no retries it would be lost.
                  * Held, the slots go on: the caller's keydown is followed by
                  * my slot, which carries it (car_io_end). */
-                /* Its copies were timed to be off the air a margin
-                 * before the host's scan (abort_key_by); held past that
-                 * for a clear channel (a deferral step or more), the
-                 * second no longer fits.  The sensed slot is judged on
-                 * the copies keyed, not the planned two: a peer marginal
-                 * on the control mode plans two, which no slot fits. */
-                int copies = unretried_disconnect_copies(sess);
-                if (copies > 1 && now >= sess->teardown_deadline_ms + ARQ_CHANNEL_DEFER_MS)
-                    copies = 1;
-                uint64_t air = unretried_disconnect_air_ms(sess) /
-                               (uint64_t)unretried_disconnect_copies(sess) * (uint64_t)copies;
+                uint64_t air = unretried_disconnect_air_ms(sess);
                 clear_rule_t rule = CLEAR_NOT;
                 if (!sess->tx_active && !peer_is_transmitting(sess) &&
                     (rule = channel_provably_clear(sess, now, air)) != CLEAR_NOT)
@@ -2790,6 +2780,13 @@ static void fsm_disconnecting(arq_session_t *sess, const arq_event_t *ev)
                     HLOGI(LOG_COMP, "%s: DISCONNECT keyed out of turn on a clear channel",
                           arq_td_lost(sess) ? (strcmp(lost_why(sess), "link lost") ? "Caller silent" : "Link lost") : "ABORT");
                     log_clear_rule(sess, now, rule, air);
+                    /* Its copies were timed to be off the air a margin
+                     * before the host's scan (abort_key_by); held past that
+                     * for a clear channel (a deferral step or more), the
+                     * second no longer fits. */
+                    int copies = unretried_disconnect_copies(sess);
+                    if (copies > 1 && now >= sess->teardown_deadline_ms + ARQ_CHANNEL_DEFER_MS)
+                        copies = 1;
                     send_disconnect_frames(sess, copies);
                     sess->teardown = arq_td_lost(sess) ? ARQ_TD_LOST_SENT : ARQ_TD_SENT;
                     abort_fallback(sess, now);
