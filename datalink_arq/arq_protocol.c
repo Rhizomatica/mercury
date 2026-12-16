@@ -55,7 +55,8 @@ extern int  arithmetic_decode(uint8_t *input, int max_len, char *output, int max
  * preamble -- DATAC16 3.30 s, DATAC15 3.96, DATAC4 5.39, DATAC3 3.41,
  * DATAC1 4.40, DATAC17 5.44, QAM16C2 2.88, DATAC17W 4.48, QAM16C2W 2.40,
  * DATAN1 4.16, QAM16N1/N2 2.24) plus scheduling slack, 200 ms on the fast
- * rungs and 400-460 ms on the rest.  round_air adds the mode's real
+ * rungs (QAM16C2, DATAC17W, QAM16C2W) and 400-460 ms on the rest, the 64-QAM
+ * rows of rung 7 included (see there).  round_air adds the mode's real
  * burst_gap_ms separately.  test_car_keydown_cap pins burst <= row for
  * every probed mode.
  *
@@ -94,7 +95,16 @@ const arq_mode_timing_t arq_mode_table[] = {
     /* Rung 7 on BW2300 and BW2750: 64-QAM on QAM16C2's and QAM16C2W's
      * geometries, the burst (1.92 and 1.60 s: a 1.60 / 1.28 s frame and
      * 0.16 s of preamble and postamble each) and the same ~0.45 s margin.
-     * test_mode_table holds every OFDM row to the modem's own counts. */
+     * These two keep the slow rows' slack on purpose, not the fast rungs'
+     * 200 ms (#714 review): level_rate then rates rung 7 about 10 % low
+     * against rung 6, but QAM64C2's row, at its held cap of 12, is the
+     * longest keydown any rung can send, and car_peer_keydown_max_ms (the
+     * abort DISCONNECT's blind bound, channel_provably_clear) is that
+     * maximum: at burst + 200 ms it cleared 0.7 s sooner and the callee
+     * keyed over the caller's next keydown in 5 of 40 phases of
+     * test_car_callee_abort_keys_off_a_sensed_poller.  Trimming them needs
+     * that bound to stop leaning on a row first.  test_mode_table holds
+     * every OFDM row to the modem's own counts. */
     {  FREEDV_MODE_QAM64C2,   2.37f,     12.0f,          1192 },
     {  FREEDV_MODE_QAM64C2W,  2.05f,     12.0f,          1150 },
     /* The MFSK fringe rung: non-coherent 32-MFSK, a ~13.5 s burst of 98

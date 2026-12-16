@@ -4,7 +4,7 @@
  * rows here moved QAM16C2W's raw cap 10 -> 11, where a 1.9.x peer drops an
  * 11-frame poll whole and the loss reads as silence, then the floor (the
  * #714 review's blocking finding).  The cap holds at the last release's
- * values (cap_held_1_9_x, carousel.c) and this test pins every rung of
+ * values (cap_held_release, carousel.c) and this test pins every rung of
  * every ladder to those values INDEPENDENTLY -- a row move that wants to
  * move a cap has to say so here first.  The same table pins
  * frame_duration_s over the probe's emitted burst: the row is the burst
@@ -58,8 +58,8 @@ static int release_cap_of(int mode)
 
 /* Every rung of every ladder peers at the release's cap, whatever the row
  * now says: a mixed-version session reads the cap as a corruption bound
- * from each end's own table, so until peers accept a peer's cap+1 or the
- * connect minor moves, these do not move. */
+ * from each end's own table, so until peers accept a peer's cap+1, these do
+ * not move.  The connect minor is not an exit (#768). */
 void test_peer_cap_holds_release_values(void)
 {
     static const car_t z;

@@ -4,10 +4,13 @@
  * Every OFDM row's frame_duration_s is its burst as the modem sends it --
  * preamble, frame and postamble, from the modem's own sample counts -- plus
  * the slack the table keeps (400-460 ms on the slow rows; 200 ms on the
- * fast rungs, QAM16C2, DATAC17W and QAM16C2W, since #714's scheduling
- * move), and its payload column is the modem's.  The 64-QAM rows once
- * carried the frame alone (1.60 / 1.28 s): level_rate rated rung 7 ~1.62x
- * rung 6 instead of ~1.40x, and its round timers had 0.3 s less slack.
+ * fast rungs, QAM16C2, DATAC17W and QAM16C2W, since #714's scheduling move),
+ * and its payload column is the modem's.  The 64-QAM rows once carried the
+ * frame alone (1.60 / 1.28 s): level_rate rated rung 7 ~1.62x rung 6 instead
+ * of ~1.40x, and its round timers had 0.3 s less slack.  They keep the slow
+ * band on purpose (see arq_protocol.c): at burst + 200 ms the abort
+ * DISCONNECT's blind bound shortens and keys over the caller (#714 review).
+ * The fast rows are held to their own narrow band, both ways.
  *
  * And every mode in the table can be a listen or beacon mode, so its frame
  * must fit the broadcast path: QAM64C2's 1192 bytes once did not
@@ -51,11 +54,13 @@ void test_ofdm_rows_match_the_modem(void)
                  arq_mode_table[i].frame_duration_s, burst);
         /* Two bands, the table's own: 200 ms of scheduling slack on the
          * fast rungs (#714), 400-460 ms on the rest.  A row that moves out
-         * of its band argues here first. */
+         * of its band, up or down, argues here first: a fast row moved
+         * back to ~0.45 s would skew level_rate's rating of the rungs
+         * against each other (rung 7 low against rung 6). */
         int fast = m == FREEDV_MODE_QAM16C2 || m == FREEDV_MODE_DATAC17W ||
                    m == FREEDV_MODE_QAM16C2W;
-        double slack_lo = fast ? 0.15 : 0.35;
-        TEST_ASSERT_TRUE_MESSAGE(margin >= slack_lo && margin <= 0.55, msg);
+        double slack_lo = fast ? 0.15 : 0.35, slack_hi = fast ? 0.25 : 0.55;
+        TEST_ASSERT_TRUE_MESSAGE(margin >= slack_lo && margin <= slack_hi, msg);
         TEST_ASSERT_EQUAL_MESSAGE(freedv_get_bits_per_modem_frame(f) / 8 - 2,
                                   arq_mode_table[i].payload_bytes, msg);
         freedv_close(f);

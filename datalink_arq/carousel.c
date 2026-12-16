@@ -1373,12 +1373,14 @@ void car_rung_geometry(int lv, bool floor_patterns, int *bytes_per_frame, int *f
  * drops an 11-frame poll whole, and a poll lost without a trace reads as
  * silence, then the floor, on the rung healthy links spend most of their
  * time at (the #714 review's blocking finding).  So the cap holds at the
- * last release's value per mode until peers accept a peer's cap+1 or the
- * connect minor moves: the scheduling gains keep, the 11th frame waits
- * for that release.  Values are the release's own computation, clamps
+ * last release's value per mode until peers accept a peer's cap+1: the
+ * scheduling gains keep, the 11th frame waits for that.  The connect minor
+ * is not an exit (#768): it is 0 on mercuryv2 and 1.9.28 refuses 1.9.21-1.9.27,
+ * so the peers that matter are plain 1.9.28 builds, which compute the cap from
+ * their own rows and cannot be told apart from this one by the minor.  Values are the release's own computation, clamps
  * included; a row that wants to move a cap now argues with
  * test_car_keydown_cap first. */
-static int cap_held_1_9_x(int mode)
+static int cap_held_release(int mode)
 {
     switch (mode) {
     case MERCURY_MODE_MFSK:       return 2;
@@ -1410,7 +1412,7 @@ static int keydown_cap_ms(const car_t *c, int lv, uint32_t max_ms)
     int cap = (int)(max_ms / level_air(c, lv));
     bool slow = lmode(c, lv) == FREEDV_MODE_DATAC15 || lmode(c, lv) == FREEDV_MODE_DATAC4;
     if (slow && cap > SLOW_RUNG_FRAMES) cap = SLOW_RUNG_FRAMES;
-    int held = cap_held_1_9_x(lmode(c, lv));
+    int held = cap_held_release(lmode(c, lv));
     if (cap > held) cap = held;
     return cap > 15 ? 15 : cap < 1 ? 1 : cap;                          /* 4 bits */
 }
