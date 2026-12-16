@@ -223,20 +223,26 @@ int ui_comm_handle_command(ui_ctx_t *ctx, const ws_command_t *cmd)
         bool have_capture = cmd->value[0] != '\0';
         bool have_playback = cmd->value2[0] != '\0';
 
-        /* Refuse to open or persist an unresolved ALSA mismatch placeholder:
-         * the operator must explicitly pick a connected device (or switch
-         * audio subsystem) rather than opening the card now occupying the
-         * old index or falling back to default. */
+        /* Refuse to open or persist an unresolved ALSA mismatch placeholder on
+         * the current subsystem.  If the operator switches subsystem while a
+         * client sends the old __unresolved__: placeholder, drop it so the new
+         * subsystem resolves its own default cleanly. */
         static const char k_unresolved_prefix[] = "__unresolved__:";
         size_t prefix_len = sizeof(k_unresolved_prefix) - 1;
-        if ((have_capture && strncmp(cmd->value, k_unresolved_prefix, prefix_len) == 0) ||
-            (have_playback && strncmp(cmd->value2, k_unresolved_prefix, prefix_len) == 0) ||
-            (!subsystem_changed && !have_capture && audioio_device_unresolved(1)) ||
-            (!subsystem_changed && !have_playback && audioio_device_unresolved(0)))
+        bool cap_has_prefix = have_capture && strncmp(cmd->value, k_unresolved_prefix, prefix_len) == 0;
+        bool play_has_prefix = have_playback && strncmp(cmd->value2, k_unresolved_prefix, prefix_len) == 0;
+        if (!subsystem_changed &&
+            (cap_has_prefix || play_has_prefix ||
+             (!have_capture && audioio_device_unresolved(1)) ||
+             (!have_playback && audioio_device_unresolved(0))))
         {
             HLOGW(UI_LOG_TAG, "Refusing to apply unresolved audio device -- select a connected device");
             return -1;
         }
+        if (cap_has_prefix)
+            have_capture = false;
+        if (play_has_prefix)
+            have_playback = false;
 
         if (have_capture)
         {

@@ -53,4 +53,15 @@ func TestAutoSelectAudioForRadio(t *testing.T) {
 	if !changed4 || c4 != caps[1].ID {
 		t.Fatalf("should ignore placeholder and pick live codec: c=%q changed=%v", c4, changed4)
 	}
+
+	// Ignore PulseAudio ".monitor" sink-loopback sources so a real single
+	// radio codec (input + output.monitor) is uniquely matched for capture!
+	pulseCapsWithMonitor := append(caps, optionItem{
+		ID:   "alsa_output.usb-Burr-Brown_from_TI_USB_Audio_CODEC-00.analog-stereo.monitor",
+		Name: "Monitor of PCM2901 Audio Codec Analog Stereo",
+	})
+	c5, p5, _, _, changed5 := autoSelectAudioForRadio("Icom IC-7300", "__unresolved__:plughw:2,0", "default", pulseCapsWithMonitor, plays)
+	if !changed5 || c5 != caps[1].ID || p5 != plays[1].ID {
+		t.Fatalf("should skip .monitor and replace __unresolved__: c=%q p=%q changed=%v", c5, p5, changed5)
+	}
 }

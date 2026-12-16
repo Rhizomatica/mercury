@@ -680,10 +680,18 @@ static void test_get_audio_devices_unresolved_reused_index_shows_placeholder_and
                                              "right", "", "", "", ""));
     TEST_ASSERT_EQUAL_INT(0, g_audio_restarts);
 
+    /* Switching subsystem (e.g. alsa -> pulse) even when a client sends the
+     * previous subsystem's __unresolved__: placeholder must succeed and drop
+     * the synthetic placeholder ID so the new subsystem picks its default. */
+    TEST_ASSERT_EQUAL_INT(0, ui_comm_command("set_audio_config", "__unresolved__:plughw:2,0", "plughw:2,0",
+                                             "left", "pulse", "", "", ""));
+    TEST_ASSERT_EQUAL_INT(1, g_audio_restarts);
+    TEST_ASSERT_EQUAL_STRING("", live.selected_capture_dev);
+
     /* Explicitly selecting a real connected device is allowed and restarts audio. */
     TEST_ASSERT_EQUAL_INT(0, ui_comm_command("set_audio_config", "plughw:2,0", "plughw:2,0",
-                                             "left", "", "", "", ""));
-    TEST_ASSERT_EQUAL_INT(1, g_audio_restarts);
+                                             "left", "alsa", "", "", ""));
+    TEST_ASSERT_EQUAL_INT(2, g_audio_restarts);
 
     mercury_stop = true;
     ui_comm_shutdown(&live);
