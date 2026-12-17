@@ -1,7 +1,8 @@
 # Build and smoke-test Linux Flatpaks (x86_64 and aarch64) on the
-# org.freedesktop.Platform//26.08 runtime. The application is built from the
-# upstream tag that matches common/mercury_version.h; the build itself has
-# no network access (Go dependencies are declared sources, see
+# org.freedesktop.Platform//26.08 runtime. The application is built from
+# the checked-out commit (build.sh head mode), so a green run covers the
+# C, Go and Makefile code under test; the build itself has no network
+# access (Go dependencies are declared sources, see
 # packaging/flatpak/go.mod.yml).
 #
 # Reusable on purpose: release.yml calls it during releases, and pushes/PRs
@@ -30,18 +31,40 @@ on:
         required: false
         default: mercuryv2
         type: string
+  # Path filters mirror linux-appimage.yml plus the Flatpak packaging:
+  # the build packages HEAD, so any source change must trigger it (a
+  # tag-based source silently tested the last release instead), and
+  # packaging/appimage/** covers the shared desktop/metainfo files.
   push:
     paths:
-      - 'common/mercury_version.h'
-      - 'gui_interface/fyne-ui/go.mod'
-      - 'gui_interface/fyne-ui/go.sum'
+      - 'Makefile'
+      - 'config.mk'
+      - 'audioio/**'
+      - 'common/**'
+      - 'data_interfaces/**'
+      - 'datalink_arq/**'
+      - 'datalink_broadcast/**'
+      - 'gui_interface/**'
+      - 'host/**'
+      - 'modem/**'
+      - 'radio_io/**'
+      - 'packaging/appimage/**'
       - 'packaging/flatpak/**'
       - '.github/workflows/linux-flatpak.yml'
   pull_request:
     paths:
-      - 'common/mercury_version.h'
-      - 'gui_interface/fyne-ui/go.mod'
-      - 'gui_interface/fyne-ui/go.sum'
+      - 'Makefile'
+      - 'config.mk'
+      - 'audioio/**'
+      - 'common/**'
+      - 'data_interfaces/**'
+      - 'datalink_arq/**'
+      - 'datalink_broadcast/**'
+      - 'gui_interface/**'
+      - 'host/**'
+      - 'modem/**'
+      - 'radio_io/**'
+      - 'packaging/appimage/**'
       - 'packaging/flatpak/**'
       - '.github/workflows/linux-flatpak.yml'
 

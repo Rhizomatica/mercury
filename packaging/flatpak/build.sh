@@ -1,11 +1,19 @@
 #!/usr/bin/env bash
 # Build the Mercury Flatpak for the version in common/mercury_version.h.
 #
-# The tag is automatic: version 1.9.28 in the header means tag v1.9.28 in
-# https://github.com/Rhizomatica/mercury.git. The script resolves the commit
-# the tag points to, renders the manifest template with it, builds with
-# flatpak-builder in a temporary directory and leaves
-# Mercury-<version>-<arch>.flatpak in the repository root.
+# Source modes (MERCURY_FLATPAK_SOURCE):
+#   head (default)  Build the checked-out commit (HEAD) from this
+#                   repository. No tag is resolved, so a release build
+#                   works before the v<version> tag exists (release.yml
+#                   creates that tag only in its final job) and a CI run
+#                   tests the commit under test instead of the last
+#                   release. Uncommitted changes are not included:
+#                   commit first. flatpak-builder clones the local
+#                   repository at the rendered commit.
+#   tag             Build tag v<version> from the upstream repository,
+#                   as before. Kept only for preparing a future
+#                   Flathub manifest, where sources must be the tagged
+#                   release; CI and releases never use it.
 #
 # Usage:
 #   packaging/flatpak/build.sh [--render-only]
@@ -24,29 +32,47 @@ if [ -z "$VERSION" ]; then
     echo "error: could not read MERCURY_VERSION from common/mercury_version.h" >&2
     exit 1
 fi
-TAG="v$VERSION"
-
-# Prefer the local tag (fast, works offline); fall back to ls-remote, which
-# is what a CI checkout without tags needs. ^{} peels an annotated tag to
-# the commit flatpak-builder expects next to the tag.
-COMMIT=""
-if COMMIT="$(git -C "$TOP" rev-parse --verify --quiet "$TAG^{commit}")" && [ -n "$COMMIT" ]; then
-    :
-elif COMMIT="$(git ls-remote "$UPSTREAM_URL" "refs/tags/$TAG^{}" | awk 'NR==1 {print $1}')" && [ -n "$COMMIT" ]; then
-    :
-elif COMMIT="$(git ls-remote "$UPSTREAM_URL" "refs/tags/$TAG" | awk 'NR==1 {print $1}')" && [ -n "$COMMIT" ]; then
-    :
-else
-    echo "error: tag $TAG not found locally nor in $UPSTREAM_URL" >&2
-    exit 1
-fi
+SOURCE_MODE="${MERCURY_FLATPAK_SOURCE:-head}"
 
 # The rendered manifest must sit next to the template so the relative file
 # sources (desktop, icon, go.mod.yml) resolve to packaging/flatpak/.
 RENDERED="$(mktemp "$TOP/packaging/flatpak/.rendered.XXXXXX.yml")"
 cleanup_rendered() { rm -f "$RENDERED"; }
 trap cleanup_rendered EXIT
-sed -e "s/@TAG@/$TAG/g" -e "s/@COMMIT@/$COMMIT/g" "$MANIFEST" > "$RENDERED"
+
+case "$SOURCE_MODE" in
+head)
+    # Checked-out commit only: never resolve a tag on this path, so the
+    # build also works for a version whose tag does not exist yet.
+    if ! COMMIT="$(git -C "$TOP" rev-parse --verify HEAD)"; then
+        echo "error: HEAD not resolvable; run from a git checkout (or set MERCURY_FLATPAK_SOURCE=tag)" >&2
+        exit 1
+    fi
+    sed -e "s|url: $UPSTREAM_URL|url: $TOP|" -e "/tag: '@TAG@'/d" -e "s/@COMMIT@/$COMMIT/g" "$MANIFEST" > "$RENDERED"
+    ;;
+tag)
+    TAG="v$VERSION"
+    # Prefer the local tag (fast, works offline); fall back to ls-remote,
+    # which is what a CI checkout without tags needs. ^{} peels an
+    # annotated tag to the commit flatpak-builder expects next to the tag.
+    COMMIT=""
+    if COMMIT="$(git -C "$TOP" rev-parse --verify --quiet "$TAG^{commit}")" && [ -n "$COMMIT" ]; then
+        :
+    elif COMMIT="$(git ls-remote "$UPSTREAM_URL" "refs/tags/$TAG^{}" | awk 'NR==1 {print $1}')" && [ -n "$COMMIT" ]; then
+        :
+    elif COMMIT="$(git ls-remote "$UPSTREAM_URL" "refs/tags/$TAG" | awk 'NR==1 {print $1}')" && [ -n "$COMMIT" ]; then
+        :
+    else
+        echo "error: tag $TAG not found locally nor in $UPSTREAM_URL" >&2
+        exit 1
+    fi
+    sed -e "s/@TAG@/$TAG/g" -e "s/@COMMIT@/$COMMIT/g" "$MANIFEST" > "$RENDERED"
+    ;;
+*)
+    echo "error: MERCURY_FLATPAK_SOURCE must be head or tag, not '$SOURCE_MODE'" >&2
+    exit 1
+    ;;
+esac
 
 if [ "${1:-}" = "--render-only" ]; then
     cat "$RENDERED"

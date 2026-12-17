@@ -89,6 +89,7 @@ jobs:
     timeout-minutes: 10
     outputs:
       version: ${{ inputs.version }}
+      sha: ${{ steps.bump-commit.outputs.sha }}
     steps:
       - name: Validate version
         run: |
@@ -145,6 +146,7 @@ jobs:
           sed -i 's/^Version: .*/Version:        '"$V"'/; s/^Release: .*/Release:        1/' sailfish/mercury.spec
 
       - name: Commit and push
+        id: bump-commit
         env: { GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
         run: |
           git remote set-url origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${{ github.repository }}.git"
@@ -158,6 +160,10 @@ jobs:
             git commit -m "Updates for release ${{ inputs.version }}"
             git push origin mercuryv2
           fi
+          # Pin the exact bump commit for downstream jobs: checking out the
+          # mutable mercuryv2 ref could build a source tree that a later
+          # push changed after this bump landed.
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
   # ---- Build unsigned Windows zip ----
   build:
@@ -745,7 +751,7 @@ jobs:
     if: ${{ inputs.build_flatpak }}
     uses: ./.github/workflows/linux-flatpak.yml
     with:
-      ref: mercuryv2
+      ref: ${{ needs.bump.outputs.sha }}
       version: ${{ inputs.version }}
 
   # ---- Create GitHub release ----

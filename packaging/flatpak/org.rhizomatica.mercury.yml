@@ -1,18 +1,22 @@
 # Flatpak manifest for Mercury (mercury-ui GUI + embedded modem engine).
 #
-# Plantilla: packaging/flatpak/build.sh sustituye @TAG@ y @COMMIT@ por el tag
-# que corresponde a common/mercury_version.h (v<versión> y su commit) y
-# construye con el manifiesto resultante. Sin renderizar no se compila.
+# Template: packaging/flatpak/build.sh renders it before building. By
+# default (head mode) the mercury source is this repository at the
+# checked-out commit (@COMMIT@, no tag lines); with
+# MERCURY_FLATPAK_SOURCE=tag it substitutes @TAG@/@COMMIT@ for the tag
+# matching common/mercury_version.h. This file alone does not build.
 #
-# Dependencias de C que el runtime no trae, fijadas por versión y SHA-256.
-# hamlib y libgpiod usan las mismas versiones y hashes que el AppImage.
-# El SDK trae FFTW sólo en doble precisión; config.mk necesita fftw3f.
+# C dependencies the runtime does not provide, pinned by version and
+# SHA-256. hamlib and libgpiod use the same versions and hashes as the
+# AppImage. The SDK ships FFTW only in double precision; config.mk
+# needs fftw3f.
 #
-# Las dependencias de Go están declaradas en go.mod.yml (fuentes con URL
-# pública de proxy.golang.org y SHA-256, generadas con flatpak-go-mod).
-# Los replace locales (third_party/glfw-v3.4 y ../mercury-client) no llevan
-# ZIP: entran con la fuente git y quedan registrados en modules.txt.
-# El build compila con -mod=vendor y GOPROXY=off: sin red durante el build.
+# Go dependencies are declared in go.mod.yml (public proxy.golang.org
+# URL sources with SHA-256, generated with flatpak-go-mod). The local
+# replace targets (third_party/glfw-v3.4 and ../mercury-client) are not
+# ZIP sources: they enter with the git source and are registered in
+# modules.txt. The build compiles with -mod=vendor and GOPROXY=off:
+# no network during the build.
 
 app-id: org.rhizomatica.mercury
 runtime: org.freedesktop.Platform
@@ -25,17 +29,27 @@ command: mercury-ui
 
 finish-args:
   - --share=ipc
-  # Red en ejecución: el TNC TCP escucha en INADDR_ANY
-  # (data_interfaces/tcp_interfaces.c) y la UI se conecta a un websocket o
-  # a un rigctld elegido por el usuario (gui_interface/fyne-ui/main.go).
+  # Network at runtime: the TNC TCP listens on INADDR_ANY
+  # (data_interfaces/tcp_interfaces.c) and the UI connects to a websocket
+  # or a user-chosen rigctld (gui_interface/fyne-ui/main.go).
   - --share=network
   - --socket=wayland
   - --socket=fallback-x11
-  - --device=dri
   - --socket=pulseaudio
-  # Tarjetas de sonido, serie (/dev/ttyUSB*), GPIO (/dev/gpiochip*) y
-  # CM108 (/dev/hidraw*) para PTT. Flatpak no ofrece portal para esto.
+  # Sound cards, serial (/dev/ttyUSB*), GPIO (/dev/gpiochip*) and CM108
+  # (/dev/hidraw*) for PTT. Flatpak offers no portal for these.
+  # --device=all already includes dri, so a separate --device=dri is
+  # redundant.
   - --device=all
+  # Received broadcast files land in ~/Downloads by default
+  # (defaultBroadcastRxDir); without the xdg-download permission that
+  # is the ephemeral sandbox home and the files are lost on exit.
+  - --filesystem=xdg-download
+  # State newer Flatpak sets through XDG_STATE_HOME: persist it here
+  # and unset the variable so Flatpak < 1.13 (which sets neither) also
+  # keeps config-adjacent state, message history and logs.
+  - --persist=.local/state
+  - --unset-env=XDG_STATE_HOME
 
 build-options:
   append-path: /usr/lib/sdk/golang/bin
@@ -44,8 +58,8 @@ build-options:
     GOTOOLCHAIN: local
     GOFLAGS: -mod=vendor
     GOPROXY: "off"
-    # Fuera del árbol de build: la caché de módulos es de sólo lectura
-    # y flatpak-builder no puede borrarla de /run/build.
+    # Outside the build tree: the module cache is read-only and
+    # flatpak-builder cannot delete it from /run/build.
     GOPATH: /tmp/go
     GOCACHE: /tmp/go-build
     GOMODCACHE: /tmp/go/pkg/mod
@@ -53,6 +67,17 @@ build-options:
 modules:
   - name: hamlib
     buildsystem: autotools
+    # The app links Hamlib as a library and talks TCP to a rigctld the
+    # user runs themselves; the bundled daemons/clients, headers and
+    # build metadata are not runtime needs.
+    cleanup:
+      - bin/rigctld*
+      - bin/rotctl*
+      - bin/rotctld*
+      - include
+      - lib/pkgconfig
+      - lib/*.la
+      - share/man
     config-opts:
       - --enable-shared
       - --disable-static
@@ -71,17 +96,28 @@ modules:
 
   - name: libgpiod
     buildsystem: autotools
+    cleanup:
+      - include
+      - lib/pkgconfig
+      - lib/*.la
+      - share/man
     config-opts:
       - --enable-shared
       - --disable-static
       - --disable-tools
     sources:
       - type: archive
-        url: https://www.kernel.org/pub/software/libs/libgpiod/libgpiod-2.2.1.tar.xz
+        url: https://cdn.kernel.org/pub/software/libs/libgpiod/libgpiod-2.2.1.tar.xz
         sha256: 0e948049c309b87c220fb24ee0d605d7cd5b72f22376e608470903fffa2d4b18
 
   - name: libsodium
     buildsystem: autotools
+    cleanup:
+      - include
+      - lib/pkgconfig
+      - lib/*.la
+      - share/man
+      - share/doc
     config-opts:
       - --disable-static
     sources:
@@ -91,6 +127,11 @@ modules:
 
   - name: hidapi
     buildsystem: cmake-ninja
+    cleanup:
+      - include
+      - lib/pkgconfig
+      - lib/*.la
+      - share/man
     config-opts:
       - -DHIDAPI_WITH_TESTS=OFF
     sources:
@@ -100,10 +141,37 @@ modules:
 
   - name: fftw3f
     buildsystem: autotools
+    cleanup:
+      - bin/fftwf-wisdom
+      - include
+      - lib/pkgconfig
+      - lib/*.la
+      - share/man
+      - share/doc
     config-opts:
       - --enable-float
       - --enable-shared
       - --disable-static
+    # FFTW leaves SIMD off unless asked. The full config-opts list is
+    # repeated per arch so the override is correct whether flatpak-
+    # builder appends to or replaces the module-level list; FFTW picks
+    # codelets at runtime, so older x86_64 CPUs still work.
+    build-options:
+      arch:
+        x86_64:
+          config-opts:
+            - --enable-float
+            - --enable-shared
+            - --disable-static
+            - --enable-sse2
+            - --enable-avx
+            - --enable-avx2
+        aarch64:
+          config-opts:
+            - --enable-float
+            - --enable-shared
+            - --disable-static
+            - --enable-neon
     sources:
       - type: archive
         url: https://www.fftw.org/fftw-3.3.10.tar.gz
@@ -113,12 +181,18 @@ modules:
     buildsystem: simple
     build-options:
       env:
-        # mercury_link_linux.go usa `-l:audioio.a` en #cgo LDFLAGS; Go lo
-        # rechaza sin esta autorización (invalid flag in #cgo LDFLAGS).
+        # mercury_link_linux.go uses `-l:audioio.a` in #cgo LDFLAGS; Go
+        # rejects it without this allowance (invalid flag in #cgo
+        # LDFLAGS).
         CGO_LDFLAGS_ALLOW: '-l:.*'
+        # flatpak build tag: Fyne then uses the desktop portal for file
+        # dialogs instead of listing only the sandbox home. The portal
+        # packages it needs are already in modules.txt.
+        FYNE_UI_TAGS: flatpak
     build-commands:
-      # Los replace locales no tienen ZIP en go.mod.yml. `go mod vendor` los
-      # copia a vendor/; aquí se reproduce eso desde la fuente git.
+      # The local replaces have no ZIP source in go.mod.yml. `go mod
+      # vendor` would copy them into vendor/; reproduce that here from
+      # the git source.
       - mkdir -p gui_interface/fyne-ui/vendor/github.com/go-gl/glfw/v3.4
       - cp -a gui_interface/fyne-ui/third_party/glfw-v3.4 gui_interface/fyne-ui/vendor/github.com/go-gl/glfw/v3.4/glfw
       - cp -a gui_interface/mercury-client gui_interface/fyne-ui/vendor/mercury-client
@@ -128,6 +202,7 @@ modules:
       - install -Dm644 packaging/flatpak/org.rhizomatica.mercury.desktop /app/share/applications/org.rhizomatica.mercury.desktop
       - install -Dm644 packaging/flatpak/org.rhizomatica.mercury.png /app/share/icons/hicolor/512x512/apps/org.rhizomatica.mercury.png
       - install -Dm644 LICENSE /app/share/licenses/org.rhizomatica.mercury/LICENSE
+      - install -Dm644 LICENSE-freedv /app/share/licenses/org.rhizomatica.mercury/LICENSE-freedv
       - mkdir -p /app/share/metainfo
       - >-
         VERSION="$(sed -n 's/^#define MERCURY_VERSION "\([^"]*\)".*/\1/p' common/mercury_version.h | head -n 1)" &&
@@ -141,11 +216,15 @@ modules:
         tag: '@TAG@'
         commit: '@COMMIT@'
       - go.mod.yml
+      # Canonical copies live in packaging/appimage/ (shared with the
+      # AppImage build); dest keeps the install paths below unchanged.
+      # The rendered manifest sits in packaging/flatpak/, so ../appimage
+      # resolves from the manifest's own directory.
       - type: file
-        path: org.rhizomatica.mercury.desktop
+        path: ../appimage/org.rhizomatica.mercury.desktop
         dest: packaging/flatpak
       - type: file
-        path: org.rhizomatica.mercury.metainfo.xml.in
+        path: ../appimage/org.rhizomatica.mercury.metainfo.xml.in
         dest: packaging/flatpak
       - type: file
         path: org.rhizomatica.mercury.png
