@@ -1613,6 +1613,71 @@ void test_mfsk_modem_senses_a_burst_inside_a_lost_one(void)
     TEST_ASSERT_TRUE_MESSAGE(acc[0] == 0, acc);
 }
 
+/* A phantom carrier is released once its window shows no preamble where it was, and the
+ * held look skips the P + 1 symbols after a held carrier, so another station's burst that
+ * began 1 to P symbols after the phantom was never looked for: sensed only if it began
+ * before or after that stretch (#802 review).  Plant a phantom (mfsk_carrier_plant, as a hit
+ * inside a lost payload would be held) k symbols before a real burst's start, and the burst
+ * must still be sensed. */
+void test_mfsk_modem_senses_a_burst_just_after_a_released_phantom(void)
+{
+    static const int modes[] = { MERCURY_MODE_MFSK, MERCURY_MODE_MFSK_N32 };
+    char msg[160], acc[480] = "";
+    for (size_t mi = 0; mi < sizeof modes / sizeof modes[0]; mi++)
+    {
+        be->close(ctx); ctx = be->open(modes[mi]);
+        s_rng = 0x9E3779B97F4A7C15ULL + (uint64_t)mi * 104729;
+        int bytes = be->bits_per_frame(ctx) / 8, nin = be->nin(ctx);
+        int ndata = be->n_tx_samples(ctx), fs = be->sample_rate(ctx), cap = ndata * 2 + 40000;
+        int16_t *pre = calloc(cap, 2), *dat = calloc(cap, 2), *post = calloc(cap, 2);
+        int np = be->preamble_tx(ctx, pre), ns = be->postamble_tx(ctx, post);
+        uint8_t *fr = malloc(bytes), *out = calloc(bytes, 1);
+        for (int i = 0; i < bytes - 2; i++) fr[i] = (uint8_t)(i * 13 + 5);
+        uint16_t crc = freedv_gen_crc16(fr, bytes - 2);
+        fr[bytes - 2] = crc >> 8; fr[bytes - 1] = (uint8_t)(crc & 0xff);
+        int nd = be->rawdata_tx(ctx, dat, fr);
+        int P = np / nin;
+        TEST_ASSERT_TRUE_MESSAGE(P >= 4, "the preamble is shorter than the case");
+    for (int k = 3; k <= P && k <= 4; k++) {    /* a phantom's window tolerates 2 symbols: 3 and 4 are released */
+        be->close(ctx); ctx = be->open(modes[mi]);   /* its hits are this case's alone */
+        int preroll = 5 * fs, total = preroll + np + nd + ns + 3 * fs;
+        double *x = calloc((size_t)total, sizeof(double)), ps = 0.0;
+        int blen = np + nd + ns;
+        for (int j = 0; j < blen; j++) {
+            double v = j < np ? pre[j] : j < np + nd ? dat[j - np] : post[j - np - nd];
+            x[preroll + j] = v; ps += v * v;
+        }
+        ps /= blen;
+        double sigma = sqrt(ps * (fs / 2.0) / (3000.0 * pow(10.0, 3.0)));   /* 30 dB */
+        int16_t *tx = malloc((size_t)total * 2);
+        for (int j = 0; j < total; j++) {
+            double v = x[j] + sigma * gauss();
+            tx[j] = (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
+        }
+        s_rng = 0x9E3779B97F4A7C15ULL + (uint64_t)mi * 104729 + (uint64_t)k;
+        long plant_at = (long)preroll - (long)k * nin, r0 = preroll;
+        int planted = 0;
+        for (int off = 0; off + nin <= total; off += nin) {
+            if (!planted && off + nin >= plant_at) { mfsk_carrier_plant(ctx, plant_at); planted = 1; }
+            (void)be->rawdata_rx(ctx, out, &tx[off]);
+        }
+        long hits[16];
+        int n = mfsk_carrier_hits(ctx, hits, 16), seen = 0;
+        for (int j = 0; j < n; j++)
+            if (labs(hits[j] - r0) <= (long)nin) seen = 1;     /* within a symbol: the planted phantom, k >= 3 away, does not count */
+        if (!seen) {
+            snprintf(msg, sizeof msg, "mode %d: no hit within a symbol of the burst at %ld (phantom %d symbols before it); ",
+                     modes[mi], r0, k);
+            strncat(acc, msg, sizeof acc - strlen(acc) - 1);
+        }
+        free(x); free(tx);
+    }
+        free(pre); free(dat); free(post); free(fr); free(out);
+    }
+    be->close(ctx); ctx = be->open(MERCURY_MODE_MFSK);
+    TEST_ASSERT_TRUE_MESSAGE(acc[0] == 0, acc);
+}
+
 /* ...and the burst right behind a lost one is still sensed, all of it: its
  * preamble starts P symbols past the lost one's postamble, and the postamble
  * search's own alias -- a "postamble" two symbols into that preamble -- must
@@ -1741,6 +1806,7 @@ int main(void)
     RUN_TEST(test_mfsk_modem_no_carrier_after_a_lost_frame);
     RUN_TEST(test_mfsk_modem_no_carrier_after_a_lost_frame_off_clock);
     RUN_TEST(test_mfsk_modem_senses_a_burst_inside_a_lost_one);
+    RUN_TEST(test_mfsk_modem_senses_a_burst_just_after_a_released_phantom);
     RUN_TEST(test_mfsk_modem_carrier_on_a_burst_behind_a_lost_one);
     RUN_TEST(test_mfsk_modem_carrier_on_a_burst_inside_a_lost_one);
     RUN_TEST(test_mfsk_modem_carrier_on_a_burst_behind_a_lost_one_off_clock);

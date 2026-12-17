@@ -167,4 +167,7 @@ void mfsk_pattern_window_free(mfsk_pattern_window_t *w);
  * of them if there are more). */
 int mfsk_carrier_hits(void *ctx, long *out, int max);
 
+/* Hold a carrier at an input sample, as a phantom hit would be (for the tests). */
+void mfsk_carrier_plant(void *ctx, long input_sample);
+
 #endif /* MERCURY_MODEM_MFSK_H */

@@ -1296,6 +1296,16 @@ static void mfsk_cs_hit(mfsk_modem_t *h, long abs_)
     h->cs_nhits++;
 }
 
+static void mfsk_cs_add(mfsk_modem_t *h, long pos);
+
+/* For the tests: hold a carrier at an input sample, as a phantom hit inside a lost payload
+ * would be held (it is released again when its window shows no preamble there). */
+void mfsk_carrier_plant(void *ctx, long input_sample)
+{
+    mfsk_modem_t *h = ctx;
+    mfsk_cs_add(h, input_sample / h->dec);
+}
+
 /* The last hits, oldest first: at most 16, and at most `max` (the latest of them). */
 int mfsk_carrier_hits(void *ctx, long *out, int max)
 {
@@ -1391,6 +1401,24 @@ static int mfsk_cs_find(mfsk_modem_t *h, long *from_abs)
     return best;
 }
 
+/* Hold a carrier found at pos (decimated samples) in a slot of its own: a free one, or
+ * else the one that expires first, so a hit is never dropped unseen (all 8 taken: eight
+ * phantoms in one payload).  A slot's own burst expires in order of where it began. */
+static void mfsk_cs_add(mfsk_modem_t *h, long pos)
+{
+    int slot = -1;
+    for (int i = 0; i < MFSK_CS_SLOTS; i++)
+        if (h->carrier2_abs[i] < 0) { slot = i; break; }
+    if (slot < 0) {
+        slot = 0;
+        for (int i = 1; i < MFSK_CS_SLOTS; i++)
+            if (h->carrier2_abs[i] < h->carrier2_abs[slot]) slot = i;
+    }
+    h->carrier2_abs[slot] = pos;
+    h->carrier2_judged[slot] = false;
+    mfsk_cs_hit(h, pos);
+}
+
 static int mfsk_carrier_sense(mfsk_modem_t *h, int search_len)
 {
     int burst = (h->P + h->NPAY) * h->Nr;
@@ -1411,26 +1439,20 @@ static int mfsk_carrier_sense(mfsk_modem_t *h, int search_len)
          * carrier_scan_abs keeps up, so the holds ending do not re-read what was looked at
          * and re-accept the expired burst's own preamble. */
         long from_abs = h->carrier_scan_abs - CS_OVERLAP_SYMB * h->Nr;
+        /* The P + 1 symbols after the latest held carrier are skipped (its own preamble is
+         * not found again).  If that carrier is a phantom, released at its first full-window
+         * look (its verdict is held once), another station's burst that began in that stretch
+         * is still found: carrier_scan_abs keeps P + 2 symbols of lookback behind the
+         * window's end (here and in the unheld look), so the look after the release reads the
+         * stretch again.  With that lookback taken out of both,
+         * test_mfsk_modem_senses_a_burst_just_after_a_released_phantom fails (#802 review,
+         * comment 3); taken out of this one alone, it does not. */
         long min_from = latest + (long)(h->P + 1) * h->Nr;
         if (from_abs < min_from) from_abs = min_from;
         if (from_abs < h->b_abs) from_abs = h->b_abs;
         int best = mfsk_cs_find(h, &from_abs);
-        if (best >= 0) {
-            /* A free slot, or else the one that expires first: a hit is never dropped
-             * unseen (all 8 taken: eight phantoms in one payload).  A slot's own burst
-             * expires in order of where it began. */
-            int slot = -1;
-            for (int i = 0; i < MFSK_CS_SLOTS; i++)
-                if (h->carrier2_abs[i] < 0) { slot = i; break; }
-            if (slot < 0) {
-                slot = 0;
-                for (int i = 1; i < MFSK_CS_SLOTS; i++)
-                    if (h->carrier2_abs[i] < h->carrier2_abs[slot]) slot = i;
-            }
-            h->carrier2_abs[slot] = from_abs + best;
-            h->carrier2_judged[slot] = false;
-            mfsk_cs_hit(h, from_abs + best);
-        }
+        if (best >= 0)
+            mfsk_cs_add(h, from_abs + best);
         h->carrier_scan_abs = end_abs - (long)(h->P + 2) * h->Nr;
         return 1;
     }
