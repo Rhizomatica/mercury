@@ -233,18 +233,6 @@ func stationIdMixed(t *testing.T, repoRoot, binA, binB string, newIsA bool) {
 	t.Logf("%s's ID out %.1f s after the hang-up, %.1f s after its DISCONNECTED",
 		newWho, sent.at.Sub(hangup).Seconds(), sent.at.Sub(disc.at).Seconds())
 
-	// The old one sends no ID and hears none it can name.
-	oldWho := "A"
-	if newIsA {
-		oldWho = "B"
-	}
-	for _, l := range seen {
-		if l.who == oldWho && (strings.HasPrefix(l.text, "IDSENT") || strings.HasPrefix(l.text, "IDHEARD")) {
-			logs()
-			t.Fatalf("the old station said %q:\n%s", l.text, show())
-		}
-	}
-
 	// Both still answer: the old one took the ID frames in its stride.
 	time.Sleep(2 * time.Second)
 	for _, p := range []struct {
@@ -254,6 +242,18 @@ func stationIdMixed(t *testing.T, repoRoot, binA, binB string, newIsA bool) {
 	}{{"A", connA, rwA}, {"B", connB, rwB}} {
 		send(p.conn, p.rw, "BUFFER")
 		await(p.who, "BUFFER", 10*time.Second)
+	}
+	// The old one sends no ID and hears none it can name.  Checked after both
+	// BUFFER replies, so a late line from it is read first (Rafael, #814).
+	oldWho := "A"
+	if newIsA {
+		oldWho = "B"
+	}
+	for _, l := range seen {
+		if l.who == oldWho && (strings.HasPrefix(l.text, "IDSENT") || strings.HasPrefix(l.text, "IDHEARD")) {
+			logs()
+			t.Fatalf("the old station said %q:\n%s", l.text, show())
+		}
 	}
 	t.Logf("\n%s", show())
 }
