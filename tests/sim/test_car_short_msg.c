@@ -182,6 +182,27 @@ void test_a_failed_car_opens_no_block(void)
     TEST_ASSERT_EQUAL_INT(0, car.nsb);
 }
 
+/* CLEANTXBUFFER (#803 review): with compression on, the car holds up to ~18 KB it has
+ * read from the application and no block has taken.  A clean drops them, counted for the
+ * host, and what is in the open blocks stays (it is on its way); BUFFER then covers
+ * only the open blocks.  They have not reached the model, so the models stay equal. */
+void test_a_clean_drops_the_bytes_held_for_compression(void)
+{
+    car_io_t io;
+    memset(&io, 0, sizeof io);
+    car_init(&car, &io, 4, 4);
+    car.comp = true;
+    car.nsb = 1;
+    car.sb[0].app_len = 700;
+    car.comp_len = 6000; car.comp_pos = 1500;
+    TEST_ASSERT_EQUAL_size_t(700 + 4500, car_tx_inflight(&car));
+    TEST_ASSERT_EQUAL_size_t(4500, car_drop_unopened(&car));
+    TEST_ASSERT_EQUAL_size_t(700, car_tx_inflight(&car));
+    TEST_ASSERT_EQUAL_size_t(0, car_drop_unopened(&car));     /* nothing left to drop */
+    TEST_ASSERT_FALSE(unopened(&car));
+    car.comp = false;
+}
+
 /* ---- compressed blocks stream (#803 review) ------------------------------------
  * A compressed block is a tag byte and a run of segments, [length u16][car_comp_encode's
  * output]; the receiver decodes and delivers a segment once its bytes have arrived in
@@ -329,6 +350,7 @@ int main(void)
     RUN_TEST(test_buffer_counts_the_bytes_held_for_compression);
     RUN_TEST(test_an_unknown_compression_tag_fails_the_session);
     RUN_TEST(test_a_failed_car_opens_no_block);
+    RUN_TEST(test_a_clean_drops_the_bytes_held_for_compression);
     RUN_TEST(test_a_compressed_block_streams_by_segment);
     RUN_TEST(test_a_bad_compressed_segment_fails_closed);
     return UNITY_END();

@@ -121,6 +121,36 @@ void test_an_encrypted_session_is_not_compressed(void)
     TEST_ASSERT_TRUE(cb_compression_negotiate(ARQ_NEG_SESSION_UP, "A", id, false));
 }
 
+/* CLEANTXBUFFER (#803 review): the host's clean command drops what the car had read out of
+ * the application's buffer into its own and no block has taken -- up to ~18 KB with
+ * compression on -- not only what is still in the application's buffer.  BPQ32 sends it
+ * right before DISCONNECT at its session time limit; the drain would otherwise wait for
+ * the rest, minutes at the floor.  The bytes in the open blocks stay: they are on their way. */
+void test_cleantxbuffer_drops_the_bytes_the_car_holds(void)
+{
+    static car_t car;
+    car_io_t io;
+    memset(&io, 0, sizeof io);
+    car_init(&car, &io, 4, 4);
+    car.comp = true;
+    car.nsb = 1;
+    car.sb[0].app_len = 700;
+    car.comp_len = 6000; car.comp_pos = 1500;
+    g_app_tx_buf = circular_buf_init(g_app_tx_storage, APP_TX_BUF_SIZE);
+    TEST_ASSERT_NOT_NULL(g_app_tx_buf);
+    g_sess.car = &car;
+
+    arq_cmd_msg_t m;
+    memset(&m, 0, sizeof m);
+    m.type = ARQ_CMD_CLEAN_TX_BUFFER;
+    handle_cmd(&m);
+
+    g_sess.car = NULL;
+    car.comp = false;
+    TEST_ASSERT_EQUAL_size_t_MESSAGE(0, car.comp_len, "the car's held bytes survived the clean");
+    TEST_ASSERT_EQUAL_size_t(700, car_tx_inflight(&car));
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -130,5 +160,6 @@ int main(void)
     RUN_TEST(test_an_accept_of_another_id_is_not_ours);
     RUN_TEST(test_the_callee_answers_only_what_was_offered);
     RUN_TEST(test_an_encrypted_session_is_not_compressed);
+    RUN_TEST(test_cleantxbuffer_drops_the_bytes_the_car_holds);
     return UNITY_END();
 }

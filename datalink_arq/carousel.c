@@ -358,6 +358,18 @@ static size_t comp_unopened(const car_t *c)
     return (c->comp && c->comp_len > c->comp_pos) ? c->comp_len - c->comp_pos : 0;
 }
 
+/* The host cleaned its transmit buffer (CLEANTXBUFFER): drop what the car had read
+ * from the application into comp_buf and no block has taken.  Those bytes have not
+ * reached the model (car_comp_encode and car_comp_absorb consume only what a block
+ * carries, and comp_pos advances by exactly that), so dropping them keeps the two
+ * models equal.  Returns how many (#803 review). */
+size_t car_drop_unopened(car_t *c)
+{
+    size_t n = comp_unopened(c);
+    c->comp_pos = c->comp_len = 0;
+    return n;
+}
+
 size_t car_tx_inflight(const car_t *c)
 {
     size_t n = comp_unopened(c);

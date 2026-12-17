@@ -1056,6 +1056,15 @@ static void handle_cmd(const arq_cmd_msg_t *msg)
             dropped += size_buffer(g_app_tx_buf);
             clear_buffer(g_app_tx_buf);
             pthread_mutex_unlock(&g_app_tx_mtx);
+            /* With compression on the car has read up to ~18 KB of them out of
+             * that buffer into its own, ahead of the blocks (#803 review): they are
+             * the host's unsent bytes too, and the DISCONNECT's drain would wait
+             * for them.  Taken apart from g_app_tx_mtx, never nested in it: the
+             * event loop takes g_sess_lock and then g_app_tx_mtx (cb_tx_read). */
+            pthread_mutex_lock(&g_sess_lock);
+            if (g_sess.car)
+                dropped += car_drop_unopened(g_sess.car);
+            pthread_mutex_unlock(&g_sess_lock);
             if (pass == 0)
                 wait_payload_written();
         }
