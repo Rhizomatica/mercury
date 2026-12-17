@@ -1446,7 +1446,11 @@ static int mfsk_carrier_sense(mfsk_modem_t *h, int search_len)
          * window's end (here and in the unheld look), so the look after the release reads the
          * stretch again.  With that lookback taken out of both,
          * test_mfsk_modem_senses_a_burst_just_after_a_released_phantom fails (#802 review,
-         * comment 3); taken out of this one alone, it does not. */
+         * comment 3); taken out of this one alone, it does not.
+         * A phantom that passes its re-check is another matter: the P + 1 symbols after it
+         * stay skipped for its whole hold, and a burst that begins there is never hit on its
+         * own.  Only the phantom's own hold covers it -- sync stays up over the burst, but for
+         * its last P + 1 symbols or so.  Accepted. */
         long min_from = latest + (long)(h->P + 1) * h->Nr;
         if (from_abs < min_from) from_abs = min_from;
         if (from_abs < h->b_abs) from_abs = h->b_abs;
