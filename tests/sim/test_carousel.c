@@ -1011,6 +1011,30 @@ static void test_carousel_comp_round_trip(void)
     TEST_ASSERT_LESS_THAN_UINT64_MESSAGE(plain.done_ms, comp.done_ms, what);
 }
 
+/* #803 review: a compressed block used to reach the application only once it had decoded
+ * whole, so on a weak link (a block is ~60 s of airtime, and a lost piece waits for a
+ * repair round after it) the application heard nothing for as long as a block took: NNCP
+ * hangs up on a link silent for 120 s.  Compressed blocks stream by segment now.  At
+ * cliff:-3 the longest wait the receiving application sees is 14.7 s; with one segment to
+ * a block (CAR_SEG_ROOM 2400) it was 70.3 s on every seed. */
+static void test_carousel_comp_streams_to_the_application(void)
+{
+    car_sim_result_t r;
+    char what[160];
+    setenv("CAR_PROSE_PAYLOAD", "1", 1);
+    setenv("CAR_COMP", "1", 1);
+    for (uint64_t seed = 1; seed <= 3; seed++) {
+        carousel_sim_run(seed, "cliff:-3", false, LIMIT_MS, &r);
+        snprintf(what, sizeof what, "seed %llu: intact %d, a2b %d, the application waited %.1f s",
+                 (unsigned long long)seed, (int)r.intact, (int)r.a2b, r.app_gap_ms[1] / 1000.0);
+        TEST_ASSERT_TRUE_MESSAGE(r.intact, what);
+        TEST_ASSERT_EQUAL_MESSAGE(CAR_SIM_BYTES, r.a2b, what);
+        TEST_ASSERT_LESS_THAN_UINT64_MESSAGE(30000, r.app_gap_ms[1], what);
+    }
+    unsetenv("CAR_COMP");
+    unsetenv("CAR_PROSE_PAYLOAD");
+}
+
 /* The stored fallback: a payload that does not shrink is sent as it came
  * (tagged 0), and the peer delivers it byte for byte. */
 static void test_carousel_comp_stores_what_does_not_compress(void)
@@ -1128,6 +1152,7 @@ int main(void)
     RUN_TEST(test_carousel_drop_below_the_control_mode_stays_at_the_floor);
     RUN_TEST(test_carousel_idle_keeps_hearing_the_peer);
     RUN_TEST(test_carousel_comp_round_trip);
+    RUN_TEST(test_carousel_comp_streams_to_the_application);
     RUN_TEST(test_carousel_comp_stores_what_does_not_compress);
     RUN_TEST(test_carousel_comp_engages_at_bulk_depth);
     RUN_TEST(test_carousel_comp_mixed_stored_and_compressed);

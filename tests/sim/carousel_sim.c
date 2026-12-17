@@ -119,6 +119,7 @@ typedef struct {
     uint64_t air_ms;               /* on the air, all keydowns */
     uint64_t max_kd_ms;   /* longest keydown, PTT on to off */
     uint64_t heard_at, silent_ms;  /* the peer last heard (frame or pattern); the longest gap */
+    uint64_t app_last_ms, app_gap_ms;   /* the last delivery to the application; the longest gap between two */
     uint64_t poll_at;              /* my last poll above the floor (dark_polls) */
     int      dark_run;             /* ...polls in a row above it, nothing of the peer heard between */
 } station_t;
@@ -522,6 +523,8 @@ static void io_deliver(void *ctx, const uint8_t *buf, size_t len)
     if (s->rx_len + len > sizeof(s->rx)) len = sizeof(s->rx) - s->rx_len;
     memcpy(s->rx + s->rx_len, buf, len);
     s->rx_len += len;
+    if (s->app_last_ms && now_ms - s->app_last_ms > s->app_gap_ms) s->app_gap_ms = now_ms - s->app_last_ms;
+    s->app_last_ms = now_ms;
 }
 
 /* ---- run ------------------------------------------------------------------ */
@@ -1072,7 +1075,7 @@ void carousel_sim_run(uint64_t seed, const char *chan, bool bidir, uint64_t limi
     res->air_ms[0] = S[0].air_ms; res->air_ms[1] = S[1].air_ms;
     res->max_kd_ms[0] = S[0].max_kd_ms; res->max_kd_ms[1] = S[1].max_kd_ms;
     now_ms = confirm_ms ? confirm_ms : done_ms ? done_ms : limit_ms;   /* ...and the silence still running */
-    for (int i = 0; i < 2; i++) { heard(&S[i]); res->silent_ms[i] = S[i].silent_ms; }
+    for (int i = 0; i < 2; i++) { heard(&S[i]); res->silent_ms[i] = S[i].silent_ms; res->app_gap_ms[i] = S[i].app_gap_ms; }
     for (int i = 0; i < 2; i++) car_set_comp(&S[i].car, false);   /* a compressing session's models (#506) */
     res->msgs = script ? sc_n : 0;
     for (int k = 0; k < res->msgs; k++)

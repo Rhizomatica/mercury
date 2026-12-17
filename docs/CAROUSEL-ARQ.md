@@ -202,13 +202,25 @@ carries a tag byte first: 1 for a payload compressed with PPMd7 (`car_comp.h`),
 0 for one stored as it came (the compression did not pay for itself).  The tag
 is inside the check, and the segment header has no bit to give (its last two
 bits are the first header's flags).  A stored block is the application's bytes
-behind the tag.  A compressed block is a 2-byte count of the application's bytes
-it carries and the range coder's bytes behind the tag, and the receiver
-decompresses it whole, when it has all of it; a stored block streams as it
-always did.
+behind the tag.  A compressed block is a run of SEGMENTS behind the tag, each a
+2-byte little-endian length and then that many bytes: a 2-byte count of the
+application's bytes the segment carries and the range coder's bytes, flushed.
+A segment's coded bytes fill at most 192 (`CAR_SEG_ROOM`), about 8 pieces, so a
+block of 96 pieces holds a dozen.  The receiver decodes and delivers a segment
+as soon as all its bytes have arrived in order, as a stored block streams: on a
+weak link a block is ~60 s of airtime and a repair round after it, and a block
+decoded whole left the application silent past the 120 s NNCP gives a link
+(#803 review; `test_carousel_comp_streams_to_the_application`).  As stored
+bytes do, a segment reaches the application ahead of its block's check; a bad
+segment (a length that overruns the block, a zero length, a block ending inside
+one, or one that does not decode) or a failed check ends the session.  The
+segment size is the knee of a cost: restarting the range coder costs about 7
+bytes a segment, so at 192 a text or an executable takes 3.4-3.7 % more wire
+bytes than a flush per block (8 % at 96), and the model carrying across
+segments keeps the rest.
 
-One adaptive model per direction lives for the session, and the blocks go
-through it in order, which the window already guarantees.  The sender encodes
+One adaptive model per direction lives for the session, and the blocks (and the
+segments within them) go through it in order, which the window already guarantees.  The sender encodes
 as many of the queued bytes as fill the block's room (the model stops at the
 room: no trial and no ratio estimate), so the block carries more of them the
 better they compress.  A model cannot be un-fed, so a block that did not shrink

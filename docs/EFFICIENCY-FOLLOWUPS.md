@@ -228,18 +228,23 @@ PPMd7 on a session (docs/CAROUSEL-ARQ.md); the numbers behind it, simulator and
 this machine only, nothing on the air.
 
 **Airtime to deliver 8 KB** (`CAR_PAYLOAD_FILE`, `carousel_bench`, plain
-against compressed, mean over seeds; the sim's `cliff:8` is a steady 8 dB link
-and `nvis` a slow, deep fade):
+against compressed with segments, mean over 3 seeds; the sim's `cliff:8` is a
+steady 8 dB link and `nvis` a slow, deep fade):
 
-| payload (first 8 KB of) | `cliff:8` (6 seeds) | `nvis` (3 seeds) |
+| payload (first 8 KB of) | `cliff:8` | `nvis` |
 |---|---|---|
-| English technical prose (docs/CAROUSEL-SPEC.md) | -47.5 % | -40.1 % |
-| English technical prose (docs/MODES.md) | -47.5 % | -44.3 % |
-| an executable (the daemon's first 32 KB) | -74.7 % | -59.1 % |
-| gzip data | 0.0 % | 0.0 % |
+| English technical prose (docs/CAROUSEL-SPEC.md) | -47.5 % | -38.5 % |
+| English technical prose (docs/MODES.md) | -47.5 % | -43.1 % |
+| an x86-64 executable (/usr/bin/ls, 159 KB) | -64.5 % | -48.7 % |
+| gzip data (`gzip -9` of docs/CAROUSEL-SPEC.md) | 0.0 % | -1.2 % (the fade, not the codec: stored blocks carry the same bytes) |
 
-Every run's payload came back intact.  The prose saves less than its file
-ratio (2.9 to 3.5 on a whole file) says, because 8 KB is the model's warm-up.
+Every run's payload came back intact (54 + 24 runs).  The prose saves less than
+its file ratio (2.9 to 3.5 on a whole file) says, because 8 KB is the model's
+warm-up.  Compressed blocks go out in segments (docs/CAROUSEL-ARQ.md) so that
+the application hears them as they arrive; against a flush per block that costs
+0 to 1.6 points of these figures (-47.5 / -40.1 / -47.5 / -44.1 % with one
+segment to a block), and at the longest wait the receiving application sees on
+the sim's `cliff:-3`, 14.7 s against 70.3 s (`app_gap` in `carousel_bench`).
 
 **What does not compress.**  Anything already compressed or encrypted: a gzip,
 a JPEG, an archive, ciphertext, and so a Winlink B2F message, whose own LZH

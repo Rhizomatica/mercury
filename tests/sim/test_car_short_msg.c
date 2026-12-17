@@ -182,6 +182,139 @@ void test_a_failed_car_opens_no_block(void)
     TEST_ASSERT_EQUAL_INT(0, car.nsb);
 }
 
+/* ---- compressed blocks stream (#803 review) ------------------------------------
+ * A compressed block is a tag byte and a run of segments, [length u16][car_comp_encode's
+ * output]; the receiver decodes and delivers a segment once its bytes have arrived in
+ * order, instead of waiting for the whole block. */
+static uint8_t g_got[8192];
+static size_t g_got_len;
+static void collect(void *ctx, const uint8_t *buf, size_t len)
+{
+    (void)ctx;
+    if (g_got_len + len <= sizeof g_got) memcpy(g_got + g_got_len, buf, len);
+    g_got_len += len;
+}
+
+/* Build `nseg` segments from `text` with a fresh model; fill `blk` (tag, segments) and
+ * return its length; seg_end[i] is where segment i ends in blk. */
+static size_t build_segments(const uint8_t *text, size_t n, int nseg, uint8_t *blk, size_t *seg_end,
+                             size_t *raw_per_seg)
+{
+    void *m = car_comp_open();
+    size_t pos = 1, off = 0;
+    blk[0] = 1;
+    for (int i = 0; i < nseg; i++) {
+        size_t used = 0, cl = car_comp_encode(m, text + off, n - off, blk + pos + CAR_SEG_HDR, 120, &used);
+        blk[pos] = (uint8_t)cl; blk[pos + 1] = (uint8_t)(cl >> 8);
+        pos += CAR_SEG_HDR + cl; off += used;
+        seg_end[i] = pos;
+        raw_per_seg[i] = off;
+    }
+    car_comp_free(m);
+    return pos;
+}
+
+static void rx_block(const uint8_t *blk, size_t len, int arrived, bool done)
+{
+    int P = piece_of(&car);
+    car_rblock_t *r = &car.rb[car.rbase % CAR_WIN];
+    memset(r, 0, sizeof *r);
+    r->known = true; r->id = car.rbase;
+    r->len = (int)len + BLOCK_CHECK;
+    r->K = (r->len + P - 1) / P;
+    for (int i = 0; i < arrived && i < r->K; i++) r->got[i] = true;
+    for (size_t o = 0; o < len; o++) r->piece[o / P][o % P] = blk[o];
+    r->done = done;
+}
+
+static void comp_rx_setup(void)
+{
+    car_io_t io;
+    memset(&io, 0, sizeof io);
+    io.deliver = collect;
+    car_init(&car, &io, 4, 4);
+    car.comp = true;
+    car.comp_ds = car_comp_open();
+    car.comp_app = malloc(CAR_COMP_READ_MAX);
+    g_got_len = 0;
+}
+static void comp_rx_free(void)
+{
+    car_comp_free(car.comp_ds); car.comp_ds = NULL;
+    free(car.comp_app); car.comp_app = NULL;
+    car.comp = false;
+}
+
+static const char *PROSE = "The carousel sends a block as pieces, and the receiver delivers what arrives in order. "
+    "A repair piece fills a gap, and a poll names the piece it still waits on. On a weak link a block is a minute of "
+    "airtime, so what streams matters: an application that hears nothing for two minutes hangs up. "
+    "This text is long enough to need several segments of a block, each coded on its own. ";
+
+/* The first segment reaches the application before the rest of the block has arrived, and
+ * only what has arrived in full: a segment waits for its last byte. */
+void test_a_compressed_block_streams_by_segment(void)
+{
+    comp_rx_setup();
+    const uint8_t *text = (const uint8_t *)PROSE;
+    size_t n = strlen(PROSE), seg_end[3], raw[3];
+    uint8_t blk[2048];
+    size_t len = build_segments(text, n, 3, blk, seg_end, raw);
+    int P = piece_of(&car);
+
+    /* pieces up to just short of the first segment's end: nothing yet */
+    int upto_short = (int)(seg_end[0] - 1) / P;            /* whole pieces covering < seg_end[0] */
+    rx_block(blk, len, upto_short, false);
+    deliver_in_order(&car);
+    TEST_ASSERT_NULL(car_failed(&car));
+    TEST_ASSERT_EQUAL_size_t(0, g_got_len);
+
+    /* the piece that completes segment 0: exactly its bytes, none of the next */
+    int upto0 = (int)((seg_end[0] + P - 1) / P);
+    rx_block(blk, len, upto0, false);
+    deliver_in_order(&car);
+    TEST_ASSERT_EQUAL_size_t(raw[0], g_got_len);
+    TEST_ASSERT_EQUAL_MEMORY(text, g_got, raw[0]);
+
+    /* the rest, with the block done (the check has passed): all three, once, in order */
+    rx_block(blk, len, (int)((len + P - 1) / P), true);
+    car.rb[car.rbase % CAR_WIN].delivered = (int)seg_end[0] < (int)len ? (int)seg_end[0] : 1;
+    deliver_in_order(&car);
+    TEST_ASSERT_NULL(car_failed(&car));
+    TEST_ASSERT_EQUAL_size_t(raw[2], g_got_len);
+    TEST_ASSERT_EQUAL_MEMORY(text, g_got, raw[2]);
+    comp_rx_free();
+}
+
+/* A bad segment ends the session cleanly and nothing is delivered after it: a length that
+ * overruns the block, a zero length, and a block that ends inside a segment (a truncated
+ * one).  The segments before the bad one were delivered, as stored bytes are. */
+void test_a_bad_compressed_segment_fails_closed(void)
+{
+    const uint8_t *text = (const uint8_t *)PROSE;
+    size_t n = strlen(PROSE), seg_end[3], raw[3];
+    uint8_t blk[2048];
+    for (int variant = 0; variant < 4; variant++) {
+        comp_rx_setup();
+        size_t len = build_segments(text, n, 3, blk, seg_end, raw);
+        size_t bad_at = seg_end[0];                        /* the second segment's length field */
+        if (variant == 0 || variant == 3) { blk[bad_at] = 0xFF; blk[bad_at + 1] = 0x7F; }   /* overruns the block */
+        if (variant == 1) { blk[bad_at] = 0; blk[bad_at + 1] = 0; }          /* zero length */
+        if (variant == 2) len = seg_end[1] - 3;                              /* cut inside segment 1 */
+        int P = piece_of(&car);
+        /* variant 3: the block has not completed -- every piece is in, but not decoded as done --
+         * and the bad length must fail it now, not wait for a block that cannot finish */
+        rx_block(blk, len, (int)((len + P - 1) / P), variant != 3);
+        deliver_in_order(&car);
+        char what[64];
+        snprintf(what, sizeof what, "variant %d did not fail the session", variant);
+        TEST_ASSERT_NOT_NULL_MESSAGE(car_failed(&car), what);
+        snprintf(what, sizeof what, "variant %d delivered past the bad segment", variant);
+        TEST_ASSERT_EQUAL_size_t_MESSAGE(raw[0], g_got_len, what);   /* segment 0 only */
+        TEST_ASSERT_EQUAL_MEMORY(text, g_got, raw[0]);
+        comp_rx_free();
+    }
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -196,5 +329,7 @@ int main(void)
     RUN_TEST(test_buffer_counts_the_bytes_held_for_compression);
     RUN_TEST(test_an_unknown_compression_tag_fails_the_session);
     RUN_TEST(test_a_failed_car_opens_no_block);
+    RUN_TEST(test_a_compressed_block_streams_by_segment);
+    RUN_TEST(test_a_bad_compressed_segment_fails_closed);
     return UNITY_END();
 }
