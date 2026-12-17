@@ -69,15 +69,16 @@ modules:
     buildsystem: autotools
     # The app links Hamlib as a library and talks TCP to a rigctld the
     # user runs themselves; the bundled daemons/clients, headers and
-    # build metadata are not runtime needs.
+    # build metadata are not runtime needs. Cleanup patterns without a
+    # leading / match basenames only, so every pattern here is a full
+    # /app-relative path; /bin is safe at this stage because only
+    # Hamlib's own binaries are in /app/bin so far.
     cleanup:
-      - bin/rigctld*
-      - bin/rotctl*
-      - bin/rotctld*
-      - include
-      - lib/pkgconfig
-      - lib/*.la
-      - share/man
+      - /bin
+      - /include
+      - /lib/pkgconfig
+      - /lib/*.la
+      - /share/man
     config-opts:
       - --enable-shared
       - --disable-static
@@ -97,10 +98,10 @@ modules:
   - name: libgpiod
     buildsystem: autotools
     cleanup:
-      - include
-      - lib/pkgconfig
-      - lib/*.la
-      - share/man
+      - /include
+      - /lib/pkgconfig
+      - /lib/*.la
+      - /share/man
     config-opts:
       - --enable-shared
       - --disable-static
@@ -113,11 +114,11 @@ modules:
   - name: libsodium
     buildsystem: autotools
     cleanup:
-      - include
-      - lib/pkgconfig
-      - lib/*.la
-      - share/man
-      - share/doc
+      - /include
+      - /lib/pkgconfig
+      - /lib/*.la
+      - /share/man
+      - /share/doc
     config-opts:
       - --disable-static
     sources:
@@ -128,10 +129,10 @@ modules:
   - name: hidapi
     buildsystem: cmake-ninja
     cleanup:
-      - include
-      - lib/pkgconfig
-      - lib/*.la
-      - share/man
+      - /include
+      - /lib/pkgconfig
+      - /lib/*.la
+      - /share/man
     config-opts:
       - -DHIDAPI_WITH_TESTS=OFF
     sources:
@@ -142,35 +143,29 @@ modules:
   - name: fftw3f
     buildsystem: autotools
     cleanup:
-      - bin/fftwf-wisdom
-      - include
-      - lib/pkgconfig
-      - lib/*.la
-      - share/man
-      - share/doc
+      - /bin
+      - /include
+      - /lib/pkgconfig
+      - /lib/*.la
+      - /share/man
+      - /share/doc
     config-opts:
       - --enable-float
       - --enable-shared
       - --disable-static
-    # FFTW leaves SIMD off unless asked. The full config-opts list is
-    # repeated per arch so the override is correct whether flatpak-
-    # builder appends to or replaces the module-level list; FFTW picks
-    # codelets at runtime, so older x86_64 CPUs still work.
+    # FFTW leaves SIMD off unless asked. Per-arch config-opts are
+    # appended to the module-level list by flatpak-builder, so only
+    # the SIMD flags belong here; FFTW picks codelets at runtime, so
+    # older x86_64 CPUs still work.
     build-options:
       arch:
         x86_64:
           config-opts:
-            - --enable-float
-            - --enable-shared
-            - --disable-static
             - --enable-sse2
             - --enable-avx
             - --enable-avx2
         aarch64:
           config-opts:
-            - --enable-float
-            - --enable-shared
-            - --disable-static
             - --enable-neon
     sources:
       - type: archive

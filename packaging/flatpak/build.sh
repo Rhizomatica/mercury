@@ -8,8 +8,10 @@
 #                   creates that tag only in its final job) and a CI run
 #                   tests the commit under test instead of the last
 #                   release. Uncommitted changes are not included:
-#                   commit first. flatpak-builder clones the local
-#                   repository at the rendered commit.
+#                   commit first. The rendered source is the local
+#                   repository via the git source path property
+#                   (../.. from the rendered manifest's directory),
+#                   checked out at the rendered commit.
 #   tag             Build tag v<version> from the upstream repository,
 #                   as before. Kept only for preparing a future
 #                   Flathub manifest, where sources must be the tagged
@@ -48,7 +50,10 @@ head)
         echo "error: HEAD not resolvable; run from a git checkout (or set MERCURY_FLATPAK_SOURCE=tag)" >&2
         exit 1
     fi
-    sed -e "s|url: $UPSTREAM_URL|url: $TOP|" -e "/tag: '@TAG@'/d" -e "s/@COMMIT@/$COMMIT/g" "$MANIFEST" > "$RENDERED"
+    # A bare filesystem path in url: is not a URI; git sources take a
+    # local repository through the path property instead. The rendered
+    # manifest sits in packaging/flatpak/, so ../.. is this checkout.
+    sed -e "s|url: $UPSTREAM_URL|path: ../..|" -e "/tag: '@TAG@'/d" -e "s/@COMMIT@/$COMMIT/g" "$MANIFEST" > "$RENDERED"
     ;;
 tag)
     TAG="v$VERSION"
