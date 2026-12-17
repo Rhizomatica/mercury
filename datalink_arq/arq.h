@@ -362,6 +362,23 @@ bool arq_handle_incoming_cq_frame(uint8_t *data, size_t frame_size);
 void arq_notify_cq_tx_started(void);
 void arq_notify_cq_tx_complete(void);
 
+/* Station ID (#754, datalink_arq/STATION-ID-PLAN.md): one before a call of
+ * ours and one after a session, only from a station with no session.
+ *
+ * arq_station_id_configure: [arq] station_id (a station_id_mode_t).
+ * arq_station_id_host: the host's CWID ON (true) or OFF.
+ * arq_station_id_query: what a bare CWID answers, CWID ON or OFF: whether
+ *   the ID will be sent, the setting, the host's CWID and a MYCALL that fits
+ *   the frame (1-13 characters) together.
+ * arq_notify_station_id_sent: from the modem's TX thread, as the ID's
+ *   keydown ends (sent false: it never keyed).
+ * arq_station_id_heard: another station's ID decoded (IDHEARD). */
+void arq_station_id_configure(int mode);
+void arq_station_id_host(bool cwid_on);
+bool arq_station_id_query(void);
+void arq_notify_station_id_sent(bool sent);
+void arq_station_id_heard(const char *call, float snr);
+
 /**
  * @brief Handle incoming regular ARQ control/data frame.
  * @param data Frame bytes.

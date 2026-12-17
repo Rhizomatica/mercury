@@ -530,6 +530,14 @@ int arq_fsm_channel_keyed(const arq_session_t *sess);
  *  the peer's: the frame that tells the peer the session is over, which
  *  ABORT does not cut (arq.c). */
 bool arq_fsm_keydown_tells_peer(const arq_session_t *sess);
+/** The station has no session left at all (STATION-ID-PLAN.md, "No
+ *  session"): LISTENING or DISCONNECTED, with no teardown step owed (no reply
+ *  to the peer's DISCONNECT, no linger, no ACCEPT fallback hold), no seed (the
+ *  ACCEPT fallback's), no DISCONNECT due for a stale ACCEPT and no
+ *  CONNECT deferred.  Only then is a station ID keyed.  Not
+ *  arq_session_active(), which is false through all of these.  Our own
+ *  keying is not looked at: the caller counts it as a signal. */
+bool arq_fsm_finished(const arq_session_t *sess);
 /** Whether the FSM will still tell the host DISCONNECTED for this session:
  *  it is up, or it ended on the peer's DISCONNECT and the reply (then the
  *  notice) is still to go.  A host DISCONNECT or ABORT is answered at once

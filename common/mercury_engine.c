@@ -26,6 +26,7 @@
 #include "modem.h"
 #include "modem_freedv.h"
 #include "gw_beacon.h"
+#include "station_id.h"
 #include "broadcast.h"
 #include "defines_modem.h"
 #include "audioio/audioio.h"
@@ -204,6 +205,11 @@ int mercury_engine_init(const mercury_config *cfg,
     car_set_deaf_mfsk_keep(cfg->deaf_mfsk_keep);
     arq_set_tx_mfsk_only(cfg->mfsk_tx_only);
     arq_set_max_keydown_s(cfg->max_keydown_s);
+    {
+        station_id_mode_t sid = STATION_ID_MODE_DEFAULT;
+        (void)station_id_mode_from_name(cfg->station_id, &sid);   /* checked by cfg_read */
+        arq_station_id_configure((int)sid);
+    }
     modem_set_tx_gain(powf(10.0f, cfg->tx_gain_db / 20.0f));
     modem_set_tx_delay_ms(cfg->tx_delay_ms);
     modem_set_rx_notch(cfg->rx_notch);

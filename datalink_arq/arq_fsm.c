@@ -705,6 +705,17 @@ bool arq_fsm_keydown_tells_peer(const arq_session_t *sess)
            (sess->teardown == ARQ_TD_LINGER && sess->tx_retries_left < ARQ_LINGER_REPLIES);
 }
 
+bool arq_fsm_finished(const arq_session_t *sess)
+{
+    return (sess->conn_state == ARQ_CONN_LISTENING ||
+            sess->conn_state == ARQ_CONN_DISCONNECTED) &&
+           sess->teardown == ARQ_TD_NONE && sess->crc_seed == 0 &&
+           /* the DISCONNECT due for a stale ACCEPT (fsm_listening); a
+            * TIMER_RETRY left by an ACCEPT fallback already ended is not */
+           !(sess->deadline_ms != UINT64_MAX && sess->deadline_event == ARQ_EV_TIMER_ACK) &&
+           !call_queued(sess);
+}
+
 bool arq_fsm_notice_owed(const arq_session_t *sess)
 {
     switch (sess->conn_state)

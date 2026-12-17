@@ -163,6 +163,227 @@ void test_format(void)
     TEST_ASSERT_EQUAL_STRING("CALL=", out);
 }
 
+/* --- The switch ----------------------------------------------------------- */
+
+void test_mode_names(void)
+{
+    station_id_mode_t m;
+    TEST_ASSERT_EQUAL_INT(0, station_id_mode_from_name("disabled", &m));
+    TEST_ASSERT_EQUAL_INT(STATION_ID_DISABLED, m);
+    TEST_ASSERT_EQUAL_INT(0, station_id_mode_from_name("allow", &m));
+    TEST_ASSERT_EQUAL_INT(STATION_ID_ALLOW, m);
+    TEST_ASSERT_EQUAL_INT(0, station_id_mode_from_name("Always_On", &m));
+    TEST_ASSERT_EQUAL_INT(STATION_ID_ALWAYS_ON, m);
+    TEST_ASSERT_EQUAL_INT(-1, station_id_mode_from_name("on", &m));
+    TEST_ASSERT_EQUAL_INT(-1, station_id_mode_from_name("", &m));
+    TEST_ASSERT_EQUAL_STRING("always_on", station_id_mode_name(STATION_ID_ALWAYS_ON));
+    TEST_ASSERT_EQUAL_INT(STATION_ID_ALLOW, STATION_ID_MODE_DEFAULT);
+}
+
+void test_mode_and_cwid(void)
+{
+    TEST_ASSERT_FALSE(station_id_mode_on(STATION_ID_DISABLED, true));
+    TEST_ASSERT_FALSE(station_id_mode_on(STATION_ID_ALLOW, false));
+    TEST_ASSERT_TRUE(station_id_mode_on(STATION_ID_ALLOW, true));
+    TEST_ASSERT_TRUE(station_id_mode_on(STATION_ID_ALWAYS_ON, false));
+}
+
+/* --- The schedule: ticks of 500 ms, as the models' ------------------------ */
+
+#define T0 1000000ull
+
+/* Steps from `from` to `to` (ms, 500 ms apart); the first step that is not
+ * STATION_ID_WAIT and when, or WAIT and 0. */
+static station_id_step_t run(station_id_sched_t *s, uint64_t from, uint64_t to,
+                             bool idle, bool sensed, uint64_t *at)
+{
+    for (uint64_t t = from; t <= to; t += 500)
+    {
+        station_id_step_t r = station_id_step(s, t, idle, sensed);
+        if (r != STATION_ID_WAIT)
+        {
+            if (at) *at = t;
+            return r;
+        }
+    }
+    if (at) *at = 0;
+    return STATION_ID_WAIT;
+}
+
+static void idle_since(station_id_sched_t *s, uint64_t t)
+{
+    station_id_sched_init(s);
+    TEST_ASSERT_EQUAL_INT(STATION_ID_WAIT, station_id_step(s, t, true, false));
+}
+
+/* Before a call, on a channel quiet for long: at once. */
+void test_call_id_at_once_on_a_quiet_channel(void)
+{
+    station_id_sched_t s;
+    idle_since(&s, T0);
+    uint64_t at;
+    TEST_ASSERT_TRUE(station_id_owe_call(&s, T0 + 60000));
+    TEST_ASSERT_EQUAL_INT(STATION_ID_KEY, run(&s, T0 + 60000, T0 + 70000, true, false, &at));
+    TEST_ASSERT_EQUAL_UINT64(T0 + 60000, at);
+    TEST_ASSERT_TRUE(s.on_air);
+    TEST_ASSERT_FALSE(station_id_clear(&s));
+    station_id_aired(&s);
+    TEST_ASSERT_TRUE(station_id_clear(&s));
+}
+
+/* 5 s of quiet first: an MFSK CALL decodes up to 4.5 s after its end. */
+void test_five_seconds_of_quiet(void)
+{
+    station_id_sched_t s;
+    idle_since(&s, T0);
+    uint64_t at;
+    TEST_ASSERT_EQUAL_INT(STATION_ID_WAIT, run(&s, T0 + 60000, T0 + 61000, true, true, NULL));
+    TEST_ASSERT_TRUE(station_id_owe_call(&s, T0 + 61000));
+    TEST_ASSERT_EQUAL_INT(STATION_ID_KEY, run(&s, T0 + 61500, T0 + 70000, true, false, &at));
+    TEST_ASSERT_EQUAL_UINT64(T0 + 61000 + STATION_ID_QUIET_MS, at);
+}
+
+/* Never over a signal, and before a call dropped after 10 s of it. */
+void test_call_id_dropped_after_ten_seconds_busy(void)
+{
+    station_id_sched_t s;
+    idle_since(&s, T0);
+    uint64_t at;
+    TEST_ASSERT_TRUE(station_id_owe_call(&s, T0 + 60000));
+    TEST_ASSERT_EQUAL_INT(STATION_ID_DROP, run(&s, T0 + 60000, T0 + 90000, true, true, &at));
+    TEST_ASSERT_EQUAL_UINT64(T0 + 60000 + STATION_ID_CALL_DROP_MS, at);
+    TEST_ASSERT_TRUE(station_id_clear(&s));
+    TEST_ASSERT_FALSE(s.on_air);
+}
+
+/* No ID while the station has a session, however long. */
+void test_never_with_a_session(void)
+{
+    station_id_sched_t s;
+    idle_since(&s, T0);
+    station_id_owe_end(&s, false, T0);
+    TEST_ASSERT_EQUAL_INT(STATION_ID_WAIT, run(&s, T0, T0 + 300000, false, false, NULL));
+    TEST_ASSERT_EQUAL_INT(STATION_ID_OWED_END, s.owed);
+}
+
+/* After a session: the caller's 5 s after its ARQ has finished, the
+ * callee's 8 s, so it follows the caller's. */
+void test_end_waits(void)
+{
+    station_id_sched_t s;
+    uint64_t at;
+    for (int callee = 0; callee <= 1; callee++)
+    {
+        station_id_sched_init(&s);
+        TEST_ASSERT_EQUAL_INT(STATION_ID_WAIT, station_id_step(&s, T0, false, false));
+        station_id_owe_end(&s, callee, T0);
+        /* the teardown or a linger goes on 20 s */
+        TEST_ASSERT_EQUAL_INT(STATION_ID_WAIT, run(&s, T0, T0 + 20000, false, false, NULL));
+        TEST_ASSERT_EQUAL_INT(STATION_ID_KEY, run(&s, T0 + 20500, T0 + 40000, true, false, &at));
+        TEST_ASSERT_EQUAL_UINT64(T0 + 20500 + (callee ? STATION_ID_CALLEE_WAIT_MS
+                                                      : STATION_ID_CALLER_WAIT_MS), at);
+    }
+    TEST_ASSERT_TRUE(STATION_ID_CALLEE_WAIT_MS >= 7500);   /* EndId's sweep */
+}
+
+/* After a session, dropped 60 s after the ARQ has finished on a busy
+ * channel, and not sooner. */
+void test_end_id_dropped_after_sixty_seconds(void)
+{
+    station_id_sched_t s;
+    uint64_t at;
+    station_id_sched_init(&s);
+    station_id_owe_end(&s, true, T0);
+    TEST_ASSERT_EQUAL_INT(STATION_ID_WAIT, run(&s, T0, T0 + 30000, false, true, NULL));
+    TEST_ASSERT_EQUAL_INT(STATION_ID_DROP, run(&s, T0 + 30500, T0 + 200000, true, true, &at));
+    TEST_ASSERT_EQUAL_UINT64(T0 + 30500 + STATION_ID_END_DROP_MS, at);
+}
+
+/* A signal that ends: 5 s after its end, still within the drop time. */
+void test_after_a_signal(void)
+{
+    station_id_sched_t s;
+    uint64_t at;
+    station_id_sched_init(&s);
+    station_id_owe_end(&s, false, T0);
+    TEST_ASSERT_EQUAL_INT(STATION_ID_WAIT, run(&s, T0, T0 + 30000, true, true, NULL));
+    TEST_ASSERT_EQUAL_INT(STATION_ID_KEY, run(&s, T0 + 30500, T0 + 60000, true, false, &at));
+    TEST_ASSERT_EQUAL_UINT64(T0 + 30000 + STATION_ID_QUIET_MS, at);
+}
+
+/* One ID owed stands for the CONNECT's: none is added, and none while one
+ * is on the air. */
+void test_one_id_for_end_and_call(void)
+{
+    station_id_sched_t s;
+    station_id_sched_init(&s);
+    station_id_owe_end(&s, false, T0);
+    TEST_ASSERT_FALSE(station_id_owe_call(&s, T0 + 1000));
+    TEST_ASSERT_EQUAL_INT(STATION_ID_OWED_END, s.owed);
+    TEST_ASSERT_EQUAL_INT(STATION_ID_KEY, run(&s, T0 + 2000, T0 + 20000, true, false, NULL));
+    TEST_ASSERT_FALSE(station_id_owe_call(&s, T0 + 21000));
+    TEST_ASSERT_EQUAL_INT(STATION_ID_OWED_NONE, s.owed);
+    TEST_ASSERT_EQUAL_INT(STATION_ID_WAIT, run(&s, T0 + 21000, T0 + 40000, true, false, NULL));
+    station_id_aired(&s);
+    TEST_ASSERT_TRUE(station_id_clear(&s));
+}
+
+/* A host hang-up takes back only the ID before its call; a CALL answered
+ * or LISTEN OFF the one after a session. */
+void test_unowe(void)
+{
+    station_id_sched_t s;
+    station_id_sched_init(&s);
+    station_id_owe_end(&s, false, T0);
+    station_id_unowe(&s, STATION_ID_OWED_CALL);
+    TEST_ASSERT_EQUAL_INT(STATION_ID_OWED_END, s.owed);
+    station_id_unowe(&s, STATION_ID_OWED_END);
+    TEST_ASSERT_TRUE(station_id_clear(&s));
+    TEST_ASSERT_TRUE(station_id_owe_call(&s, T0));
+    station_id_unowe(&s, STATION_ID_OWED_CALL);
+    TEST_ASSERT_TRUE(station_id_clear(&s));
+}
+
+/* An ID owed before a call that the station has been idle long for still
+ * gets its 10 s, counted from the CONNECT. */
+void test_call_drop_counts_from_the_connect(void)
+{
+    station_id_sched_t s;
+    idle_since(&s, T0);
+    uint64_t at;
+    TEST_ASSERT_TRUE(station_id_owe_call(&s, T0 + 600000));
+    TEST_ASSERT_EQUAL_INT(STATION_ID_DROP, run(&s, T0 + 600000, T0 + 700000, true, true, &at));
+    TEST_ASSERT_EQUAL_UINT64(T0 + 600000 + STATION_ID_CALL_DROP_MS, at);
+}
+
+/* The ARQ's loop takes its time before it dispatches, and the session's end
+ * can owe the ID in that dispatch with a newer clock: a step at a time
+ * earlier than owed_since must wait, not wrap and drop (#754 review, the
+ * case Rafael ran). */
+void test_owed_later_than_the_step(void)
+{
+    station_id_sched_t s;
+    station_id_sched_init(&s);
+    TEST_ASSERT_EQUAL_INT(STATION_ID_WAIT, station_id_step(&s, 900, false, false));
+    station_id_owe_end(&s, false, 1001);
+    TEST_ASSERT_EQUAL_INT(STATION_ID_WAIT, station_id_step(&s, 1000, true, false));
+    TEST_ASSERT_EQUAL_INT(STATION_ID_OWED_END, s.owed);
+    /* And it still goes when its time comes: 5 s from the idle. */
+    TEST_ASSERT_EQUAL_INT(STATION_ID_WAIT, station_id_step(&s, 5999, true, false));
+    TEST_ASSERT_EQUAL_INT(STATION_ID_KEY, station_id_step(&s, 6000, true, false));
+}
+
+/* The same for an ID owed before a call. */
+void test_call_owed_later_than_the_step(void)
+{
+    station_id_sched_t s;
+    station_id_sched_init(&s);
+    TEST_ASSERT_EQUAL_INT(STATION_ID_WAIT, station_id_step(&s, 900, true, true));
+    TEST_ASSERT_TRUE(station_id_owe_call(&s, 1001));
+    TEST_ASSERT_EQUAL_INT(STATION_ID_WAIT, station_id_step(&s, 1000, true, false));
+    TEST_ASSERT_EQUAL_INT(STATION_ID_OWED_CALL, s.owed);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -176,5 +397,19 @@ int main(void)
     RUN_TEST(test_parse_rejects_malformed_payload);
     RUN_TEST(test_longer_buffer_is_fine);
     RUN_TEST(test_format);
+    RUN_TEST(test_mode_names);
+    RUN_TEST(test_mode_and_cwid);
+    RUN_TEST(test_call_id_at_once_on_a_quiet_channel);
+    RUN_TEST(test_five_seconds_of_quiet);
+    RUN_TEST(test_call_id_dropped_after_ten_seconds_busy);
+    RUN_TEST(test_never_with_a_session);
+    RUN_TEST(test_end_waits);
+    RUN_TEST(test_end_id_dropped_after_sixty_seconds);
+    RUN_TEST(test_after_a_signal);
+    RUN_TEST(test_one_id_for_end_and_call);
+    RUN_TEST(test_unowe);
+    RUN_TEST(test_call_drop_counts_from_the_connect);
+    RUN_TEST(test_owed_later_than_the_step);
+    RUN_TEST(test_call_owed_later_than_the_step);
     return UNITY_END();
 }
