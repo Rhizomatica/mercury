@@ -49,6 +49,7 @@
 #include "resampler.h"
 #include "cap_recover.h"
 #include "play_recover.h"
+#include "device_resolve.h"
 #include "pcm24.h"
 #include "dev_name.h"
 #include "hl2.h"
@@ -121,6 +122,10 @@ static pthread_t s_radio_capture;
 static pthread_t s_radio_playback;
 static char s_capture_dev[256];
 static char s_playback_dev[256];
+static _Atomic bool s_capture_unresolved = false;
+static _Atomic bool s_playback_unresolved = false;
+static char s_capture_unresolved_reason[192];
+static char s_playback_unresolved_reason[192];
 static int s_buffers_initialized = 0;
 static volatile bool audio_shutdown_ = false;  // local stop flag for audio threads
 
@@ -1377,6 +1382,16 @@ static ffaudio_buf *play_reopen(ffaudio_interface *audio, ffaudio_buf *b,
 
 void *radio_playback_thread(void *device_ptr)
 {
+    if (atomic_load_explicit(&s_playback_unresolved, memory_order_acquire))
+    {
+        const char *reason = s_playback_unresolved_reason[0]
+            ? s_playback_unresolved_reason
+            : "configured audio device no longer matches its saved name; re-select the device";
+        HLOGW("audio-play", "refusing to open mismatched device: %s", reason);
+        audio_health_set(false, AUDIO_HEALTH_FAILED, reason);
+        return NULL;
+    }
+
     ffaudio_interface *audio = NULL;
     struct conf conf = {};
     conf.buf.app_name = "mercury_playback";
@@ -2004,6 +2019,16 @@ static bool cap_recover_act(int rec, const cap_recover_t *cr, char *cap_id, size
 
 void *radio_capture_thread(void *device_ptr)
 {
+    if (atomic_load_explicit(&s_capture_unresolved, memory_order_acquire))
+    {
+        const char *reason = s_capture_unresolved_reason[0]
+            ? s_capture_unresolved_reason
+            : "configured audio device no longer matches its saved name; re-select the device";
+        HLOGW("audio-cap", "refusing to open mismatched device: %s", reason);
+        audio_health_set(true, AUDIO_HEALTH_FAILED, reason);
+        return NULL;
+    }
+
     ffaudio_interface *audio = NULL;
     struct conf conf = {};
     conf.buf.app_name = "mercury_capture";
@@ -2873,10 +2898,30 @@ void audioio_set_saved_device_names(const char *capture_name, const char *playba
     snprintf(s_playback_saved_name, sizeof(s_playback_saved_name), "%s", playback_name ? playback_name : "");
 }
 
-static void resolve_device_string(int audio_subsys, int mode, char *buf, size_t bufsz,
-                                  const char *log_tag, bool pulse_lock_held,
-                                  const char *saved_name)
+void audioio_get_resolved_devices(char *capture_out, size_t capture_len,
+                                  char *playback_out, size_t playback_len)
 {
+    if (capture_out && capture_len > 0)
+        snprintf(capture_out, capture_len, "%s", s_capture_dev);
+    if (playback_out && playback_len > 0)
+        snprintf(playback_out, playback_len, "%s", s_playback_dev);
+}
+
+bool audioio_device_unresolved(int mode)
+{
+    return atomic_load_explicit(mode ? &s_capture_unresolved : &s_playback_unresolved,
+                                memory_order_acquire);
+}
+
+static bool resolve_device_string(int audio_subsys, int mode, char *buf, size_t bufsz,
+                                  const char *log_tag, bool pulse_lock_held,
+                                  const char *saved_name,
+                                  char *unresolved_reason, size_t unresolved_reason_sz)
+{
+    bool ok = true;
+    if (unresolved_reason && unresolved_reason_sz > 0)
+        unresolved_reason[0] = '\0';
+
     /* PulseAudio has no device called "default": the name reaches the server
      * as the stream's target, and a stream that names its target is not
      * routed by the server's memory of where the user moved it (pavucontrol,
@@ -2894,12 +2939,12 @@ static void resolve_device_string(int audio_subsys, int mode, char *buf, size_t 
      * direction. */
     bool want_default = (buf[0] == '\0');
     if (want_default && audio_subsys != AUDIO_SUBSYSTEM_OSS)
-        return;
+        return true;
 
     if (audio_subsys == AUDIO_SUBSYSTEM_SHM || audio_subsys == AUDIO_SUBSYSTEM_NULL ||
         audio_subsys == AUDIO_SUBSYSTEM_FIFO || audio_subsys == AUDIO_SUBSYSTEM_SOCK ||
         audio_subsys == AUDIO_SUBSYSTEM_RTP || audio_subsys == AUDIO_SUBSYSTEM_HL2)
-        return;
+        return true;
 
     /* Heap, not stack: DEVICE_RESOLVE_MAX x AUDIO_DEV_STR_MAX is 16 KB per
      * array, and this runs on secondary threads whose default stack is only
@@ -2910,12 +2955,12 @@ static void resolve_device_string(int audio_subsys, int mode, char *buf, size_t 
     if (!ids || !names) {
         free(ids); free(names);
         HLOGE(log_tag, "out of memory enumerating audio devices");
-        return;
+        return true;
     }
     int n = get_soundcard_list_int(audio_subsys, mode, ids, names, DEVICE_RESOLVE_MAX, pulse_lock_held);
     if (n <= 0) {
         free(ids); free(names);
-        return;
+        return true;
     }
 
     if (want_default) {
@@ -2925,15 +2970,56 @@ static void resolve_device_string(int audio_subsys, int mode, char *buf, size_t 
         goto done;
     }
 
-    bool already_native = false;
+    int native_idx = -1;
     for (int i = 0; i < n; i++) {
         if (strcmp(buf, ids[i]) == 0) {
-            already_native = true;   // already a valid native id
+            native_idx = i;
             break;
         }
     }
-    if (already_native)
+    if (native_idx >= 0) {
+        /* ALSA ids (plughw:X,Y) are positional card indices that another card
+         * can occupy after reboot/replug.  When a saved name is present and
+         * disagrees with the card now at that index, only a unique saved-name
+         * match opens automatically; zero or multiple matches leave buf intact
+         * (never falling back to default) and mark the direction unresolved so
+         * startup refuses to open the wrong card. */
+        if (audio_subsys == AUDIO_SUBSYSTEM_ALSA && saved_name && saved_name[0]) {
+            char resolved_id[AUDIO_DEV_STR_MAX] = "";
+            int hits = 0;
+            audio_resolve_result_t r = audio_resolve_reused_alsa_index(
+                buf, names[native_idx], saved_name,
+                (const char (*)[AUDIO_DEV_STR_MAX])ids,
+                (const char (*)[AUDIO_DEV_STR_MAX])names,
+                n, resolved_id, sizeof(resolved_id), &hits);
+            if (r == AUDIO_RESOLVE_OK) {
+                if (strcmp(resolved_id, buf) != 0) {
+                    HLOGI(log_tag, "ALSA device '%s' is now '%s' instead of '%s'; re-matched to '%s'",
+                          buf, names[native_idx], saved_name, resolved_id);
+                    snprintf(buf, bufsz, "%s", resolved_id);
+                }
+            } else if (r == AUDIO_RESOLVE_MISMATCH_AMBIGUOUS) {
+                HLOGW(log_tag, "ALSA device '%s' is now '%s' instead of '%s', and saved name matches %d devices "
+                               "-- refusing to open; choose the device again",
+                      buf, names[native_idx], saved_name, hits);
+                if (unresolved_reason && unresolved_reason_sz > 0)
+                    snprintf(unresolved_reason, unresolved_reason_sz,
+                             "ALSA %.24s is now '%.36s' instead of '%.36s' (%d matches); re-select device",
+                             buf, names[native_idx], saved_name, hits);
+                ok = false;
+            } else {
+                HLOGW(log_tag, "ALSA device '%s' is now '%s' instead of '%s', and no device matches saved name "
+                               "-- refusing to open; choose the device again",
+                      buf, names[native_idx], saved_name);
+                if (unresolved_reason && unresolved_reason_sz > 0)
+                    snprintf(unresolved_reason, unresolved_reason_sz,
+                             "ALSA %.24s is now '%.36s' instead of '%.36s'; re-select device",
+                             buf, names[native_idx], saved_name);
+                ok = false;
+            }
+        }
         goto done;
+    }
 
     /* Count ALL exact matches rather than stopping at the first: identical
      * display names are common (two of the same USB codec, or a card and its
@@ -2965,16 +3051,20 @@ static void resolve_device_string(int audio_subsys, int mode, char *buf, size_t 
     } else if (matches > 1) {
         HLOGW(log_tag, "device name '%s' is ambiguous (%d matches) -- use an exact id from -z instead", buf, matches);
     } else if (saved_name && saved_name[0] &&
-               (audio_subsys == AUDIO_SUBSYSTEM_WASAPI || audio_subsys == AUDIO_SUBSYSTEM_DSOUND)) {
+               (audio_subsys == AUDIO_SUBSYSTEM_WASAPI ||
+                audio_subsys == AUDIO_SUBSYSTEM_DSOUND ||
+                audio_subsys == AUDIO_SUBSYSTEM_PULSE ||
+                audio_subsys == AUDIO_SUBSYSTEM_ALSA ||
+                audio_subsys == AUDIO_SUBSYSTEM_COREAUDIO)) {
         /* The configured id is gone, but the device it named may not be:
-         * Windows gives a USB codec a new id, under the same name, when it
-         * is re-plugged or re-enumerated, and the engine then started deaf
-         * until the operator chose it again (N3JXB 2026-11-11, K7EK
-         * 2026-11-10).  The name saved with the id finds it -- one exact
-         * match only, so two identical codecs are never guessed between.
-         * Windows only: elsewhere a string absent from the list can be a
-         * valid device (ALSA's hw:/plughw:, OSS nodes), typed by hand, and
-         * a stale saved name must not override it. */
+         * Windows gives a USB codec a new id when re-plugged, and Linux
+         * (ALSA plughw:X,Y / PulseAudio) or macOS CoreAudio can also renumber
+         * or rename a USB codec across ports/boots.  A non-empty saved_name
+         * is only written when the id came from the enumerated list (not typed
+         * by hand), and one exact match is required so two identical codecs
+         * are never guessed between.  Note: like Windows, if the saved radio
+         * is off while another device with the exact same generic name (e.g.
+         * PCM2901 / USB Audio CODEC) is connected alone, this will bind to it. */
         int hit = -1, hits = 0;
         for (int i = 0; i < n; i++)
             if (ffsz_ieq(saved_name, names[i])) {
@@ -3033,6 +3123,7 @@ static void resolve_device_string(int audio_subsys, int mode, char *buf, size_t 
 done:
     free(ids);
     free(names);
+    return ok;
 }
 
 /* Format "<id> '<name>'" for a resolved native device id, for display in
@@ -3395,10 +3486,20 @@ int audioio_init_internal(char *capture_dev, char *playback_dev, int audio_subsy
 
     /* The saved names only at start: a restart carries the operator's new
      * choice, which the names (the old one's) do not describe. */
-    resolve_device_string(audio_subsystem, FFAUDIO_DEV_CAPTURE, s_capture_dev, sizeof(s_capture_dev), "audio-cap", false,
-                          s_capture_saved_name);
-    resolve_device_string(audio_subsystem, FFAUDIO_DEV_PLAYBACK, s_playback_dev, sizeof(s_playback_dev), "audio-play", false,
-                          s_playback_saved_name);
+    s_capture_unresolved_reason[0] = '\0';
+    s_playback_unresolved_reason[0] = '\0';
+    bool cap_ok = resolve_device_string(audio_subsystem, FFAUDIO_DEV_CAPTURE,
+                                        s_capture_dev, sizeof(s_capture_dev),
+                                        "audio-cap", false, s_capture_saved_name,
+                                        s_capture_unresolved_reason,
+                                        sizeof(s_capture_unresolved_reason));
+    bool play_ok = resolve_device_string(audio_subsystem, FFAUDIO_DEV_PLAYBACK,
+                                         s_playback_dev, sizeof(s_playback_dev),
+                                         "audio-play", false, s_playback_saved_name,
+                                         s_playback_unresolved_reason,
+                                         sizeof(s_playback_unresolved_reason));
+    atomic_store_explicit(&s_capture_unresolved, !cap_ok, memory_order_release);
+    atomic_store_explicit(&s_playback_unresolved, !play_ok, memory_order_release);
 
     // Create buffers if not already created
     if (audioio_init_buffers() != 0)
@@ -3533,8 +3634,13 @@ int audioio_restart(const char *capture_dev, const char *playback_dev,
         s_playback_dev[sizeof(s_playback_dev) - 1] = '\0';
     }
 
-    resolve_device_string(audio_subsystem, FFAUDIO_DEV_CAPTURE, s_capture_dev, sizeof(s_capture_dev), "audio-cap", true, NULL);
-    resolve_device_string(audio_subsystem, FFAUDIO_DEV_PLAYBACK, s_playback_dev, sizeof(s_playback_dev), "audio-play", true, NULL);
+    atomic_store_explicit(&s_capture_unresolved, false, memory_order_release);
+    atomic_store_explicit(&s_playback_unresolved, false, memory_order_release);
+    s_capture_unresolved_reason[0] = '\0';
+    s_playback_unresolved_reason[0] = '\0';
+
+    resolve_device_string(audio_subsystem, FFAUDIO_DEV_CAPTURE, s_capture_dev, sizeof(s_capture_dev), "audio-cap", true, NULL, NULL, 0);
+    resolve_device_string(audio_subsystem, FFAUDIO_DEV_PLAYBACK, s_playback_dev, sizeof(s_playback_dev), "audio-play", true, NULL, NULL, 0);
 
     // Clear buffers (NEVER destroy/recreate them)
     clear_buffer(capture_buffer);
