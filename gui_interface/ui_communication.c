@@ -996,7 +996,7 @@ void *ui_publisher_thread(void *arg)
     HLOGI(UI_LOG_TAG, "Publisher started - sending status every %dms",
            UI_PUBLISH_INTERVAL_US / 1000);
 
-    while (!mercury_stop)
+    while (!mercury_stop && atomic_load_explicit(&ctx->pub_run, memory_order_acquire))
     {
         /* One gather, published two ways: struct to the embedded UI, JSON to
          * remote clients. */
@@ -1053,10 +1053,8 @@ void *ui_publisher_thread(void *arg)
         }
 
         // --- Send capture/playback device lists and input channel when a new UI client connects ---
-        if (ctx->soundcard_list_pending)
+        if (atomic_exchange_explicit(&ctx->soundcard_list_pending, 0, memory_order_acq_rel))
         {
-            ctx->soundcard_list_pending = 0;
-
             /* Same enumerator the embedded UI calls, rendered as JSON.
              * devs[] and the JSON scratch go on the heap: 32 ui_device_t is
              * 16 KB and buf another 18 KB, which is far too much for a thread
@@ -1135,10 +1133,8 @@ void *ui_publisher_thread(void *arg)
         }
 
         // --- Send PTT/Hamlib choices at startup and after config changes ---
-        if (ctx->radio_list_pending)
+        if (atomic_exchange_explicit(&ctx->radio_list_pending, 0, memory_order_acq_rel))
         {
-            ctx->radio_list_pending = 0;
-
             /* Same enumerator the embedded UI calls (hamlib's list is long, so
              * this one is heap-allocated), rendered as JSON. */
             const int   max_radios = 513;          /* 512 rigs + "None" */
@@ -1200,10 +1196,8 @@ void *ui_publisher_thread(void *arg)
         }
 
         // --- Send persisted chat history when a new UI client connects ---
-        if (ctx->history_pending)
+        if (atomic_exchange_explicit(&ctx->history_pending, 0, memory_order_acq_rel))
         {
-            ctx->history_pending = 0;
-
             size_t count = 0, snap_len = 0;
             char *snap = msg_store_snapshot(&count, &snap_len);
             bool owned = (snap != NULL);
@@ -1227,7 +1221,10 @@ void *ui_publisher_thread(void *arg)
                 free(snap);
         }
 
-        hermes_usleep(UI_PUBLISH_INTERVAL_US);
+        /* Sleep in slices so ui_comm_shutdown()'s join returns promptly. */
+        for (int s = 0; s < 10 && !mercury_stop &&
+                        atomic_load_explicit(&ctx->pub_run, memory_order_acquire); s++)
+            hermes_usleep(UI_PUBLISH_INTERVAL_US / 10);
     }
 
     HLOGI(UI_LOG_TAG, "Publisher shutting down");
@@ -1378,13 +1375,17 @@ int ui_comm_init(ui_ctx_t *ctx, uint16_t ws_port, bool tls_enabled,
     }
     HLOGI(UI_LOG_TAG, "UI transport ready");
 
-    // Start publisher thread - periodic status broadcaster (via WebSocket)
+    // Start publisher thread - periodic status broadcaster (via WebSocket).
+    // Joinable, not detached: ui_comm_shutdown() joins it so it can never
+    // outlive ctx (a caller may reuse or free ctx right after shutdown).
+    atomic_store_explicit(&ctx->pub_run, true, memory_order_release);
     if (pthread_create(&ctx->pub_tid, NULL, ui_publisher_thread, ctx) != 0) {
+        atomic_store_explicit(&ctx->pub_run, false, memory_order_release);
         HLOGE(UI_LOG_TAG, "pthread_create(pub) failed: %s", strerror(errno));
         ui_transport_shutdown();
         return -1;
     }
-    pthread_detach(ctx->pub_tid);
+    ctx->pub_started = true;
     HLOGI(UI_LOG_TAG, "Publisher thread started");
 
     if (waterfall_enabled) {
@@ -1420,6 +1421,14 @@ void ui_comm_shutdown(ui_ctx_t *ctx)
         ctx->spec_tid = 0;
     }
     pthread_mutex_unlock(&ctx->cfg_mutex);
+
+    // Stop and join the status publisher before the transport goes down: it
+    // broadcasts through the transport and reads ctx on every pass.
+    atomic_store_explicit(&ctx->pub_run, false, memory_order_release);
+    if (ctx->pub_started) {
+        pthread_join(ctx->pub_tid, NULL);
+        ctx->pub_started = false;
+    }
 
     ui_transport_shutdown();
     // NOTE: cfg_mutex is deliberately NOT destroyed.  ui_comm_set_waterfall
