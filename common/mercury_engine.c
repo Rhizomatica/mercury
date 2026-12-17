@@ -159,7 +159,9 @@ static int engine_try_audio_subsystem(int subsys, char *err_buf, size_t err_sz, 
     }
     else
     {
-        char why[192] = "";
+        /* Match the 256-byte reason buffers in audioio.c so a long
+         * backend reason is not truncated on its way into err_buf. */
+        char why[256] = "";
         audioio_health_reason(why, sizeof(why));
         snprintf(err_buf, err_sz, "%s", why[0] ? why : "failed to start");
     }
