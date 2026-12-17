@@ -269,13 +269,21 @@ static int get_soundcard_list_int(int audio_system, int mode,
 struct conf {
     const char *cmd;
     ffaudio_conf buf;
-    uint8_t flags;
+    uint32_t flags;
     uint8_t exclusive;
     uint8_t hwdev;
     uint8_t loopback;
     uint8_t nonblock;
     uint8_t wav;
 };
+
+/* conf.flags must hold every FFAUDIO_O_* bit, including
+ * FFAUDIO_O_NONBLOCK_OPEN (0x0800, bit 11).  A uint8_t field silently
+ * truncated that bit to 0, so the ALSA probe open stayed blocking and a
+ * busy PCM stalled startup in pthread_join; tie the assertion to the
+ * field width so narrowing the field breaks the build here. */
+_Static_assert(sizeof(((struct conf *)0)->flags) * 8 > 11,
+               "conf.flags must hold FFAUDIO_O_NONBLOCK_OPEN (0x0800)");
 
 
 static inline void ffthread_sleep(ffuint msec)
@@ -1518,7 +1526,12 @@ void *radio_playback_thread(void *device_ptr)
         conf.flags |= FFAUDIO_O_NONBLOCK;
     /* During startup auto-probe, open ALSA with SND_PCM_NONBLOCK (blocking
      * mode is restored once opened) so a busy exclusive PCM fails immediately
-     * instead of blocking pthread_join() on fallback. */
+     * instead of blocking pthread_join() on fallback.  The bit stays set
+     * for this thread's whole life on purpose: conf is reused by every
+     * recovery reopen below, and a nonblocking reopen fails fast into the
+     * existing backoff loop instead of blocking past the shutdown flags.
+     * The PulseAudio/PipeWire ALSA plugin's own connect is not bounded by
+     * this; that residual stall predates the probe and is not worsened. */
     if (audio == (ffaudio_interface *) &ffalsa &&
         atomic_load_explicit(&s_probing, memory_order_acquire))
         conf.flags |= FFAUDIO_O_NONBLOCK_OPEN;
@@ -2155,6 +2168,9 @@ void *radio_capture_thread(void *device_ptr)
      * tear the device down and reopen it. */
     conf.flags = FFAUDIO_CAPTURE | FFAUDIO_O_NONBLOCK;
 #if defined(AUDIOIO_ALSA_PULSE)
+    /* Same probe/reopen rationale as the playback thread: the bit stays
+     * set for the thread's life so stall-recovery reopens also fail fast
+     * into the backoff loop instead of blocking indefinitely. */
     if (audio == (ffaudio_interface *) &ffalsa &&
         atomic_load_explicit(&s_probing, memory_order_acquire))
         conf.flags |= FFAUDIO_O_NONBLOCK_OPEN;
