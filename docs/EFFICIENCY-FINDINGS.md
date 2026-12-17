@@ -17,7 +17,12 @@ about 2.85 s / 1185 B; `arq_mode_table`'s session slot (5.90 s / 1184 B for
 DATAC17, 3.30 s / 1183 B for QAM16C2) is that burst plus a ~0.45 s margin,
 not the same quantity. The tables below describe `237481e7`; re-running the
 grid on current trunk is a rerun of the same drivers, not a rewrite.  §1
-has that rerun for 1.9.27 ("1.9.27 (2026-12-03)").** Three instruments: the integration harness
+has that rerun for 1.9.27 ("1.9.27 (2026-12-03)").  Since that rerun, on
+2026-12-17 (`d150d077`, 1.9.28): the climb and fall-back changes of
+2026-12-15 (#785, #794, #793, #774, #795; EFFICIENCY-FOLLOWUPS lists what each
+did) went in after the grid and are not in any table here, and §2 (airtime) and
+§3 (CPU, captured 2026-11-16) were not rerun with it and still describe
+`237481e7`.** Three instruments: the integration harness
 (`TestMercuryARQTransfer`, `MERCURY_CH_ENGINE=watterson`, fixed seeds), the
 carousel simulator (`carousel_bench` with `SIM_STATS=1` and a new per-station
 air/keydown line), and two CPU probes (`utils/modem_cpu_probe`, new, next to
