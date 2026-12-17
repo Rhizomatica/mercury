@@ -1125,7 +1125,10 @@ static int build_round(car_t *c, int lv, int n, uint32_t poll_id, car_frame_t *f
     int live = 0;                             /* the oldest block no BREAK stopped */
     while (live < c->nsb && c->sb[live].stopped) live++;
     for (int b = 0; b < c->nsb; b++) queued += (int)ceil(c->sb[b].need * (1.0 + margin));
-    while (queued < n * ppf && c->nsb < CAR_WIN && unopened(c) && !(floor && live < c->nsb) &&
+    /* A failed car opens no block: one that could not allocate its compression
+     * models would key plain blocks at a peer that reads them as compressed
+     * (#803 review). */
+    while (!c->failed && queued < n * ppf && c->nsb < CAR_WIN && unopened(c) && !(floor && live < c->nsb) &&
            (c->nsb == 0 || (uint8_t)(c->next_blk_id - c->sb[0].id) < CAR_WIN))
     {
         open_block(c, block_k_for(c, lv));
@@ -2029,6 +2032,14 @@ static void deliver_in_order(car_t *c)
          * past the tag, the way it always did.  A session that negotiated
          * nothing has no tags at all. */
         int tag = c->comp ? r->piece[0][0] : -1;
+        if (tag > 1) {
+            /* Not a tag this build writes: the peer is not running the same
+             * block layout, or the models disagree.  Delivered as stored, the
+             * tag byte would reach the application with the rest. */
+            car_trace(c, "rx block %d has an unknown tag %d", r->id, tag);
+            if (!c->failed) c->failed = "a block has an unknown compression tag";
+            break;
+        }
         if (tag == 1) {
             if (!r->done) break;              /* wait for the whole block */
             int n = 0;

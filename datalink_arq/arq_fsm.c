@@ -2158,6 +2158,11 @@ static void fsm_calling(arq_session_t *sess, const arq_event_t *ev)
             arq_timing_record_connect(g_timing, sess->call_rx_mode > 0 ? sess->call_rx_mode : sess->control_mode);
         car_set_seed(sess, car_seed(sess, true));
         car_start(sess, true, time_now_ms());
+        /* A car that could not start (the compression models did not allocate,
+         * and the peer took the offer) ends the session now, before the first
+         * round is keyed: that round would be plain blocks at a peer that reads
+         * them as compressed (#803 review). */
+        car_fail_closed(sess, time_now_ms());
         break;
 
     case ARQ_EV_RX_ACCEPT_OLD:

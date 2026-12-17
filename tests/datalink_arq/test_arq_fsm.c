@@ -26,6 +26,8 @@ static int setenv(const char *name, const char *value, int overwrite)
 static int unsetenv(const char *name) { return _putenv_s(name, ""); }
 #endif
 
+#include <sys/resource.h>
+#include <unistd.h>
 #include "unity.h"
 #include "fff.h"
 
@@ -303,6 +305,52 @@ void test_connect_without_a_compression_offer_sets_no_bit(void)
 }
 
 static void accept_until_fallback(void);
+
+/* #803 review: a caller whose compression models do not allocate, the peer
+ * having taken the offer, must end the session at connect -- before it keys a
+ * first round of plain blocks at a peer that reads them as compressed (the
+ * peer drops the first byte of a block that starts with 0x00: silent
+ * corruption).  The allocation is made to fail by capping the address space
+ * a little above what the process uses; not under a sanitizer, which reserves
+ * its own and would not live under the cap. */
+void test_caller_without_memory_for_the_models_closes_at_connect(void)
+{
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+    TEST_IGNORE_MESSAGE("an address-space cap does not hold under a sanitizer");
+#else
+    RESET_FAKE(fake_compression_negotiate);
+    fake_compression_negotiate_fake.return_val = true;
+    test_callbacks.compression_negotiate = fake_compression_negotiate;
+    arq_fsm_set_callbacks(&test_callbacks);
+
+    arq_event_t ev = make_event(ARQ_EV_APP_LISTEN);
+    arq_fsm_dispatch(&sess, &ev);
+    ev = make_event(ARQ_EV_APP_CONNECT);
+    strncpy(ev.remote_call, "DST1", CALLSIGN_MAX_SIZE);
+    arq_fsm_dispatch(&sess, &ev);
+
+    unsigned long pages = 0;
+    FILE *f = fopen("/proc/self/statm", "r");
+    TEST_ASSERT_NOT_NULL(f);
+    TEST_ASSERT_EQUAL_INT(1, fscanf(f, "%lu", &pages));
+    fclose(f);
+    struct rlimit old, cap;
+    TEST_ASSERT_EQUAL_INT(0, getrlimit(RLIMIT_AS, &old));
+    cap = old;
+    cap.rlim_cur = (rlim_t)pages * (rlim_t)sysconf(_SC_PAGESIZE) + (1u << 20);
+    TEST_ASSERT_EQUAL_INT(0, setrlimit(RLIMIT_AS, &cap));
+
+    ev = make_event(ARQ_EV_RX_ACCEPT);
+    ev.session_id = sess.session_id;
+    ev.compress = true;
+    strncpy(ev.remote_call, "DST1", CALLSIGN_MAX_SIZE);
+    arq_fsm_dispatch(&sess, &ev);
+
+    setrlimit(RLIMIT_AS, &old);
+    TEST_ASSERT_NOT_NULL_MESSAGE(car_failed(sess.car), "the car did not fail on a missing model");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARQ_CONN_DISCONNECTING, sess.conn_state, "the session was not ended at connect");
+#endif
+}
 
 /* The callee takes the CALL's compression bit to the negotiation once per
  * session, as it does the encryption bit: a repeat of the CALL is not asked
@@ -4696,6 +4744,7 @@ int main(void)
     RUN_TEST(test_connect_session_id_offers_nothing);
     RUN_TEST(test_connect_offer_is_the_session_ids_low_bit);
     RUN_TEST(test_connect_offer_is_the_session_ids_zero_random_part);
+    RUN_TEST(test_caller_without_memory_for_the_models_closes_at_connect);
     RUN_TEST(test_connect_without_a_compression_offer_sets_no_bit);
     RUN_TEST(test_compression_offer_of_a_call_is_asked_once);
     RUN_TEST(test_accept_takes_the_compression_answer_and_the_session_asks_once_up);

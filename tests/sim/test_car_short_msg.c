@@ -136,6 +136,52 @@ void test_buffer_counts_the_bytes_held_for_compression(void)
     TEST_ASSERT_EQUAL_size_t(700, car_tx_inflight(&car));
 }
 
+/* #803 review: with compression on, a block whose first byte is a tag other
+ * than 0 (stored) or 1 (compressed) was delivered as stored, tag byte and all:
+ * wrong data with no error.  It fails the session now. */
+void test_an_unknown_compression_tag_fails_the_session(void)
+{
+    car_io_t io;
+    memset(&io, 0, sizeof(io));
+    car_init(&car, &io, 4, 4);
+    car.comp = true;                       /* as car_set_comp(true) leaves it, without the 8 MB of models */
+    car_rblock_t *r = &car.rb[car.rbase % CAR_WIN];
+    memset(r, 0, sizeof *r);
+    r->known = true; r->id = car.rbase; r->K = 2; r->len = 20 + BLOCK_CHECK;
+    r->got[0] = r->got[1] = true;
+    r->piece[0][0] = 7;                    /* neither tag */
+    r->piece[0][1] = 'x';
+    deliver_in_order(&car);
+    TEST_ASSERT_NOT_NULL(car_failed(&car));
+    TEST_ASSERT_EQUAL_INT(0, car.rx_run);  /* nothing reached the application */
+    car.comp = false;
+}
+
+/* ...and a car that has failed opens no block, so nothing is keyed: a caller
+ * that could not allocate its models must not send plain blocks at a peer
+ * that reads them as compressed. */
+static size_t some_pending(void *ctx) { (void)ctx; return 500; }
+static size_t some_read(void *ctx, uint8_t *buf, size_t max)
+{
+    (void)ctx;
+    memset(buf, 'a', max);
+    return max;
+}
+
+void test_a_failed_car_opens_no_block(void)
+{
+    car_io_t io;
+    memset(&io, 0, sizeof(io));
+    io.tx_pending = some_pending;
+    io.tx_read = some_read;
+    car_init(&car, &io, 4, 4);
+    car.master = true;
+    car_frame_t fr[8];
+    car.failed = "could not allocate the compression models";
+    TEST_ASSERT_EQUAL_INT(0, build_round(&car, 4, 1, 1, fr, 0));
+    TEST_ASSERT_EQUAL_INT(0, car.nsb);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -148,5 +194,7 @@ int main(void)
     RUN_TEST(test_a_large_backlog_is_not_guessed_short);
     RUN_TEST(test_the_floor_still_probes_up);
     RUN_TEST(test_buffer_counts_the_bytes_held_for_compression);
+    RUN_TEST(test_an_unknown_compression_tag_fails_the_session);
+    RUN_TEST(test_a_failed_car_opens_no_block);
     return UNITY_END();
 }
