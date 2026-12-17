@@ -1591,7 +1591,8 @@ can miss all 5 CALLs of a call.  With **`arq:call_scanning = true`**:
   ACCEPT that a decoder catches arriving still holds the next CALL.
 - Every 8th is on the MFSK floor, with the full wait before and after it: a
   path too weak for DATAC16 connects there.  A station wider than 500 Hz
-  sends none on the 500 Hz MFSK, whatever `call_mfsk500` says.
+  sends none on the 500 Hz MFSK, whatever `call_mfsk500` says.  A station
+  with `mfsk_tx_only` sends every CALL on its MFSK floor, with the full wait.
 - A call makes at least 16 CALLs, about 4 minutes, whatever smaller
   `RETRIES` the host sent.  A larger one, `CALLINT` and `call_max_s` apply
   as always.

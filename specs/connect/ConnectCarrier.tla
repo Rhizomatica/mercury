@@ -81,7 +81,8 @@
 (* ScanN > 0: arq:call_scanning (#807), for an E that scans.  CALLs are on *)
 (* fast but for every ScanN-th, on the floor; a CALL on fast waits IvScan, *)
 (* 2 s more every other time, except the one before a floor CALL, which    *)
-(* waits the floor's interval.                                             *)
+(* waits the floor's interval.  An MFSK-only C: every CALL on the floor,   *)
+(* Deep or not (ScanCarriers: never on deep, which no scanner catches).    *)
 (* A configuration turns it on with `ScanN <- ScanEvery`.                  *)
 (***************************************************************************)
 EXTENDS Integers
@@ -122,6 +123,8 @@ CONSTANTS LF, LM, LD, TG, DF, DM, DW, SA, IvFast, IvFloor, IvDeep, R, H,
                   \*   "deepiv":     a deep CALL waits the floor's interval
                   \*   "scanrush":   with ScanN, the CALL before a floor CALL
                   \*                waits IvScan too
+                  \*   "scandeep":   with ScanN, an MFSK-only C keeps the
+                  \*                rotation it has without (deep too)
 
 VARIABLES t,
           cSt,      \* "calling", "connected", "gaveup"
@@ -159,8 +162,11 @@ DecMax(car) == Dec(car) + (IF Mutant = "lateanswer" THEN IvFast ELSE 0)
 \* or, Deep, the floor and then deep twice.  An MFSK-only caller has no fast
 \* CALLs: the floor every time, or, Deep, the floor and deep twice from the
 \* first.
-CallCar(i) == IF CM THEN (IF Deep /\ (i - 1) % 3 # 0 THEN "deep" ELSE "floor")
-              ELSE IF ScanN > 0 THEN (IF i % ScanN = 0 THEN "floor" ELSE "fast")
+\* ScanN comes before either: its MFSK-only caller stays on the floor, Deep
+\* or not.
+CallCar(i) == IF ScanN > 0 /\ ~(CM /\ Mutant = "scandeep")
+              THEN (IF CM \/ i % ScanN = 0 THEN "floor" ELSE "fast")
+              ELSE IF CM THEN (IF Deep /\ (i - 1) % 3 # 0 THEN "deep" ELSE "floor")
               ELSE IF i <= F THEN "fast"
               ELSE IF Deep THEN (IF (i - F - 1) % 3 = 0 THEN "floor" ELSE "deep")
               ELSE IF (i - F - 1) % 2 = 0 THEN "floor" ELSE "fast"
@@ -288,6 +294,8 @@ TypeOK == /\ t \in 0 .. H /\ cSt \in {"calling", "connected", "gaveup"} /\ k \in
 NoOverlap == ~(On(cTx) /\ On(eTx))
 FloorOnly == /\ (EM /\ eTx.s >= 0 => Mfsk(eTx.car))
              /\ (CM /\ cTx.call > 0 => Mfsk(CallCar(cTx.call)))
+ScanCarriers == ScanN > 0 /\ cTx.call > 0 =>
+                  CallCar(cTx.call) \in (IF CM THEN {"floor"} ELSE {"fast", "floor"})
 Early     == k <= 2
 Connects  == t = H => cSt = "connected"
 =============================================================================

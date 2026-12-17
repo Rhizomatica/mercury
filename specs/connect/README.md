@@ -338,6 +338,16 @@ Results:
   - `Mut_scanrush.cfg` (the CALL before a floor CALL waits `IvScan` too):
     violates `Connects`, the floor CALL meeting a floor ACCEPT.  In the
     connect sim (SIM_HD=1, asym:-4:-9) 16 of 40 connected; with the wait, 40.
+  - An MFSK-only caller (`MfskTx` "C") with `ScanN`: every CALL on the floor
+    (`ScanCarriers`), with `Deep` too, where without `ScanN` it rotates to
+    deep.  `ConnectCarrier_scan_cmfsk.cfg` (`Deep`, every path and `Sense`
+    "any"): `NoOverlap` and `FloorOnly` hold, 1159331 states; `_scan_cemfsk`
+    (both ends), 1159331; `_scan_cmfsk_floor` (the floor delivering):
+    `Connects`, 363489.  `Mut_scandeep.cfg` (that rotation kept, as this
+    model had it at first, unlike the code): violates `ScanCarriers`.
+  - An MFSK-only callee: `_scan_emfsk` (`Sense` "always"), `NoOverlap` and
+    `FloorOnly`, 580349; `_scan_emfsk_floor` (`Sense` "any"), `Connects`,
+    291549.
 - `Deep`, a caller wider than 500 Hz (the deep floor): a third carrier,
   `"deep"` (the 500 Hz MFSK, `LD` 108 = 27 s, call interval `IvDeep` 150 =
   37.5 s, the floor's decode allowance), joins the rotation after the fast

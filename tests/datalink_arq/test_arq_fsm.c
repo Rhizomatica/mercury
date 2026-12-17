@@ -1525,7 +1525,7 @@ void test_call_scanning_carriers(void)
         }
         /* A station that transmits only MFSK: its floor every time. */
         atomic_store(&arq_tx_mfsk_only, 1);
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < 24; i++) {
             sess.call_sends_done = i;
             TEST_ASSERT_EQUAL_INT(floors[b], arq_call_carrier(&sess));
         }
@@ -1569,6 +1569,23 @@ void test_call_scanning_cadence_and_count(void)
     for (int i = 0; i < 16; i++)
         TEST_ASSERT_UINT64_WITHIN(50, i % 8 >= 6 ? 24000 : i % 2 ? 7000 : 5000, w[i]);
     arq_conn.bw = 0;
+}
+
+/* A station that transmits only MFSK has no control-mode CALL to follow
+ * quickly: the floor's wait after every one, from the first (specs/connect,
+ * ConnectCarrier_scan_cmfsk). */
+void test_call_scanning_mfsk_only_cadence(void)
+{
+    uint64_t w[40];
+    arq_protocol_set_call_scanning(true);
+    atomic_store(&arq_tx_mfsk_only, 1);
+    arq_conn.bw = ARQ_BANDWIDTH_FULL_HZ;
+    int n = run_unanswered_call(w, 40);
+    atomic_store(&arq_tx_mfsk_only, 0);
+    arq_conn.bw = 0;
+    TEST_ASSERT_EQUAL_INT(16, n);
+    for (int i = 0; i < n; i++)
+        TEST_ASSERT_UINT64_WITHIN(50, 24000, w[i]);
 }
 
 void test_call_scanning_yields_to_callint_and_longer_retries(void)
@@ -4650,6 +4667,7 @@ int main(void)
     RUN_TEST(test_call_mfsk500_off_alternates_floor_and_control_mode);
     RUN_TEST(test_call_scanning_carriers);
     RUN_TEST(test_call_scanning_cadence_and_count);
+    RUN_TEST(test_call_scanning_mfsk_only_cadence);
     RUN_TEST(test_call_scanning_yields_to_callint_and_longer_retries);
     RUN_TEST(test_connect_on_the_500_hz_mfsk_is_the_deep_floor);
     RUN_TEST(test_call_after_a_repeat_listens_on_the_floor_and_waits_for_a_frame);
