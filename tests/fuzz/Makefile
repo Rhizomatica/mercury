@@ -36,7 +36,7 @@ PROJECT_INC = -I../../common -I../../modem -I../../datalink_arq \
               -I../../gui_interface/websocket
 
 # Populated by later tasks.
-FUZZ_BINS = fuzz_arq_hdr fuzz_frame_header fuzz_kiss fuzz_arith fuzz_ws_json
+FUZZ_BINS = fuzz_arq_hdr fuzz_frame_header fuzz_kiss fuzz_arith fuzz_ws_json fuzz_car_comp fuzz_car_segments
 
 # Number of iterations for the smoke `check` run (kept short: this is a
 # build+no-crash gate, not a fuzzing campaign).
@@ -99,3 +99,16 @@ fuzz_arith: fuzz_arith.c ../../datalink_arq/arith.c
 # Reachable by anything that can open the UI port, which is unauthenticated.
 fuzz_ws_json: fuzz_ws_json.c ../../gui_interface/websocket/ws_json.c
 	$(FUZZ_CC) $(FUZZ_CFLAGS) $(PROJECT_INC) -o $@ $^ $(FUZZ_LDFLAGS)
+
+# The payload-compression backend's decoder and round trip (#803), and a compressed
+# block's receive path in carousel.c (the target includes carousel.c for its statics).
+CAR_COMP_SRC = ../../datalink_arq/car_comp.c ../../datalink_arq/ppmd7/Ppmd7.c \
+               ../../datalink_arq/ppmd7/Ppmd7Enc.c ../../datalink_arq/ppmd7/Ppmd7Dec.c
+
+fuzz_car_comp: fuzz_car_comp.c $(CAR_COMP_SRC)
+	$(FUZZ_CC) $(FUZZ_CFLAGS) $(PROJECT_INC) -o $@ $^ $(FUZZ_LDFLAGS)
+
+fuzz_car_segments: fuzz_car_segments.c ../../datalink_arq/rs_erasure.c $(CAR_COMP_SRC) \
+                   ../../datalink_arq/arq_protocol.c ../../datalink_arq/arith.c \
+                   ../../common/virtual_clock.c ../datalink_arq/arq_test_stubs.c
+	$(FUZZ_CC) $(FUZZ_CFLAGS) $(PROJECT_INC) -I../../datalink_arq -o $@ $^ $(FUZZ_LDFLAGS)

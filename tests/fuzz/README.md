@@ -12,6 +12,8 @@ not part of the blocking CI gates and require clang with libFuzzer.
 | `fuzz_frame_header` | modem framer headers |
 | `fuzz_kiss` | KISS frames off the TCP link |
 | `fuzz_arith` | the arithmetic coder |
+| `fuzz_car_comp` | the carousel's payload-compression decoder: arbitrary coded bytes, and an encode/decode round trip across segments (#803) |
+| `fuzz_car_segments` | a compressed carousel block as it arrives: the receive path in `carousel.c` that parses a block's segments (a 2-byte length each) and decodes them; the target includes `carousel.c` for its statics (#803) |
 | `fuzz_ws_json` | UI commands off the WebSocket port (unauthenticated) |
 
 ## Build
