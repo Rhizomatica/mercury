@@ -17,7 +17,7 @@ figure moved, the text says so.
 **Update, 2026-12-17, `mercuryv2` at `d150d077` (1.9.28).** An audit of this
 doc against the code and the PRs, not a re-measurement: no table here or in
 FINDINGS was rerun on 1.9.28 (FINDINGS' last rerun is 1.9.27, 2026-12-03). What
-changed in the doc's claims: candidate A and #603 (candidate G) were closed
+changed in the doc's claims: candidate E is partly built (#629, §E); candidate A and #603 (candidate G) were closed
 unmerged on 2026-12-03 (§A, §G); candidate B's premise does not hold in the
 carousel (§B); candidate D's main idea is already in (§D); and a new section
 (§I) holds what the code says about time to connect against a scanning
@@ -84,7 +84,7 @@ And two ceilings protocol work cannot move:
 | B | HARQ in the carousel's retx path | modem + protocol glue | large at low SNR and under fading, **if copies exist**: the carousel sends different codewords (§B) | medium, and the premise below needs a design pass |
 | C | clipped QAM16C2 (2.0/1.0) | modem config, TX-only | fading crossover vs DATAC17 ~3 dB earlier | done: #575, merged 2026-11-17 (on air, 58 of 64 frames against none) |
 | D | trim the connect handshake | protocol | ~4 s a session (an estimate) | the ACCEPT-as-first-poll part **is in** (§D); what is left is not measured |
-| E | a short control burst | upstream codec2 | much of the 23–69 % control share on message traffic | large: a new waveform |
+| E | a short control burst | modem | much of the 23–69 % control share on message traffic | **done in part: the short control frame PSKC (#629, merged 2026-11-30)**, 14 B in 1.42 s against DATAC16's 3.30 s, to a peer that hears us at 3 dB or more; the connect and the weaker peers stay on DATAC16 |
 | F | rungs above 16-QAM | modem config + ladder | closes the VARA gap above ~21 dB (AWGN) | done: 64-QAM rung 7 on BW2300/BW2750 (QAM64C2/W), off by default (`[arq] rung7`); Go harness, rung7 on against off: 0.79 of the time on white noise, 0.80 on CCIR Good, 1.04 on CCIR Poor ([MODES.md](MODES.md)) |
 | G | the empty response slot after each keydown | protocol, turns timing | the largest single silence item on air: ~7 s per keydown (#495) | **#603 closed unmerged 2026-12-03** (the turns spec's never-keyed-together guarantee stays); #495 open; #806, a narrower route, parked 2026-12-16 (§G) |
 
@@ -207,6 +207,21 @@ availability have no bit.  How long the connect takes is a different
 question from how likely it is to happen at all (§I).
 
 ### E and F. The waveform ceilings
+
+**Status of E, 2026-12-17: partly built.**  #629 (merged 2026-11-30, eleven
+days after this doc) put POLL, HANDOVER and STATUS on a short control frame,
+PSKC: the control mode's 14 bytes on PSK3's three carriers, 1.42 s instead of
+DATAC16's 3.30 s, chosen per frame when the peer says it hears us at 3 dB or
+more (`ARQ_SNR_MIN_CTL_FAST_DB`).  The connect stays on DATAC16, and below that
+S/N control stays on DATAC16 too.  Its own sweep (carrier S/N for 90 % delivered,
+lower is better) has DATAC16 more robust by 4 dB on white noise (-6 against -2)
+and by 1 dB on CCIR Moderate (+1 against +2), and PSKC by 1 dB on CCIR Poor (+1
+against +2): it is the faster frame, not the more robust one.  #629 reports 0.865 of the session time on
+the Go harness (8 kB, white noise and CCIR Moderate, 5-15 dB, 3 seeds; 17 of 18
+faster) and 0.952 on the sim matrix, and has on-air runs; the control share in
+FINDINGS §2 predates it (see its 1.9.28 subset).  What is not built is the
+~0.5-1 s burst this section asked for, nor one that reaches the weak links where
+control still costs 3.74 s a frame.
 
 Both belong upstream. E, a robust short control burst (~0.5–1 s), is what
 would actually reclaim the control tax on message traffic — the turns work
