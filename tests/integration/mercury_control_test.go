@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand"
 	"net"
 	"os"
 	"os/exec"
@@ -251,11 +252,108 @@ func tempLogFiles(t *testing.T) (*os.File, *os.File) {
 	return stdout, stderr
 }
 
+// The ports the harness hands to Mercury come from below the kernel's ephemeral
+// range.  A port is checked free, released, and only then bound by the Mercury
+// process, and an outgoing connection takes its source port from the ephemeral
+// range in that gap: the harness's own dial loops (waitForTCP retries a
+// connection to the other station while it starts) do, and so do the stations'.
+// A port in use as a connection's source port cannot be bound by a server, with
+// SO_REUSEADDR or without, so Mercury exited with "bind ... Address already in
+// use" (the random-seed integration job on #803: station B's control port, 0.03 s
+// after it started).  Ports outside the ephemeral range cannot be taken that way.
+const (
+	harnessPortLow  = 20000 // the lowest port the harness hands out
+	harnessPortSpan = 101   // base+1 and base+100 follow a base
+	ephemeralFile   = "/proc/sys/net/ipv4/ip_local_port_range"
+)
+
+// ephemeralPortRange is the kernel's range for an outgoing connection's source
+// port: the system's where it says (Linux), else Linux's default.
+func ephemeralPortRange() (lo, hi int) {
+	lo, hi = 32768, 60999
+	if b, err := os.ReadFile(ephemeralFile); err == nil {
+		var l, h int
+		if n, _ := fmt.Sscanf(strings.TrimSpace(string(b)), "%d %d", &l, &h); n == 2 && l > 0 && h >= l {
+			lo, hi = l, h
+		}
+	}
+	return lo, hi
+}
+
+// harnessPortWindow is the range bases are drawn from: below the ephemeral
+// range, with room for base+100 under it; ok is false when that leaves too
+// little (the caller then falls back to the kernel's pick).
+func harnessPortWindow() (lo, hi int, ok bool) {
+	ephLo, _ := ephemeralPortRange()
+	lo, hi = harnessPortLow, ephLo-1-harnessPortSpan
+	return lo, hi, hi-lo >= 1000
+}
+
+var portRand = rand.New(rand.NewSource(time.Now().UnixNano() ^ int64(os.Getpid())<<20))
+
+// windowPorts returns a base below the ephemeral range, none of whose ports
+// (base, and base+extra for each of extras) is in use or already handed out; it
+// reports false when the window is not available or no base fits.  The caller
+// holds portAllocMu.
+func windowPorts(extras ...int) (int, bool) {
+	lo, hi, ok := harnessPortWindow()
+	if !ok {
+		return 0, false
+	}
+	span := hi - lo + 1
+	start := portRand.Intn(span)
+	for i := 0; i < span; i++ {
+		base := lo + (start+i)%span
+		ports := append([]int{base}, func() []int {
+			o := make([]int, len(extras))
+			for k, e := range extras {
+				o[k] = base + e
+			}
+			return o
+		}()...)
+		taken := false
+		for _, p := range ports {
+			if _, used := usedPorts[p]; used {
+				taken = true
+				break
+			}
+		}
+		if taken {
+			continue
+		}
+		// Free on every address Mercury binds (it listens on 0.0.0.0).
+		var lns []net.Listener
+		free := true
+		for _, p := range ports {
+			ln, err := net.Listen("tcp4", fmt.Sprintf("0.0.0.0:%d", p))
+			if err != nil {
+				free = false
+				break
+			}
+			lns = append(lns, ln)
+		}
+		for _, ln := range lns {
+			_ = ln.Close()
+		}
+		if !free {
+			continue
+		}
+		for _, p := range ports {
+			usedPorts[p] = struct{}{}
+		}
+		return base, true
+	}
+	return 0, false
+}
+
 func freePort(t *testing.T) int {
 	t.Helper()
 	portAllocMu.Lock()
 	defer portAllocMu.Unlock()
 
+	if port, ok := windowPorts(); ok {
+		return port
+	}
 	for i := 0; i < 50; i++ {
 		ln, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
@@ -278,6 +376,9 @@ func freePortPair(t *testing.T) int {
 	portAllocMu.Lock()
 	defer portAllocMu.Unlock()
 
+	if base, ok := windowPorts(1, 100); ok {
+		return base
+	}
 	for i := 0; i < 50; i++ {
 		baseLn, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
