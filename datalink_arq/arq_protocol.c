@@ -109,7 +109,10 @@ const arq_mode_timing_t arq_mode_table[] = {
      * cycle, so any change to the ladder's longest keydown can move it
      * either way.  QAM64C2W's trim is untested on BW2750, where it would
      * cut the bound by 1.94 s (#714 review).  Trimming them needs that bound
-     * to stop leaning on a row first (#806).  test_mode_table holds every
+     * to stop leaning on a row first.  #806 would have (the callee's ABORT
+     * DISCONNECT in a sensed slot, off the bound), and is parked: a decoder's
+     * last sync is not the caller's keydown end in a fade.  Until something
+     * replaces it the rows keep their slack.  test_mode_table holds every
      * OFDM row to the modem's own counts. */
     {  FREEDV_MODE_QAM64C2,   2.37f,     12.0f,          1192 },
     {  FREEDV_MODE_QAM64C2W,  2.05f,     12.0f,          1150 },
