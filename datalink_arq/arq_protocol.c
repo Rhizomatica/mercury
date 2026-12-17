@@ -97,14 +97,20 @@ const arq_mode_timing_t arq_mode_table[] = {
      * 0.16 s of preamble and postamble each) and the same ~0.45 s margin.
      * These two keep the slow rows' slack on purpose, not the fast rungs'
      * 200 ms (#714 review): level_rate then rates rung 7 about 10 % low
-     * against rung 6, but QAM64C2's row, at its held cap of 12, is the
-     * longest keydown any rung can send, and car_peer_keydown_max_ms (the
-     * abort DISCONNECT's blind bound, channel_provably_clear) is that
-     * maximum: at burst + 200 ms it cleared 0.7 s sooner and the callee
-     * keyed over the caller's next keydown in 5 of 40 phases of
-     * test_car_callee_abort_keys_off_a_sensed_poller.  Trimming them needs
-     * that bound to stop leaning on a row first.  test_mode_table holds
-     * every OFDM row to the modem's own counts. */
+     * against rung 6, but car_peer_keydown_max_ms (the abort DISCONNECT's
+     * blind bound, channel_provably_clear) is the ladder's longest held
+     * keydown, and that is QAM64C2's, at its held cap of 12, on BW2300
+     * (with QAM16C2 trimmed as above; on the untrimmed rows it is QAM16C2's)
+     * and QAM64C2W's, at 14, on BW2750.  At burst + 200 ms QAM64C2 cleared
+     * the bound 0.74 s sooner (30510 ms, DATAC17's, for 31250) and the
+     * callee keyed over the caller's next keydown in the sensed-poller sweep of
+     * test_car_callee_abort_keys_off_a_sensed_poller; where the bound
+     * lands in that sweep depends on where it falls in the caller's polling
+     * cycle, so any change to the ladder's longest keydown can move it
+     * either way.  QAM64C2W's trim is untested on BW2750, where it would
+     * cut the bound by 1.94 s (#714 review).  Trimming them needs that bound
+     * to stop leaning on a row first (#806).  test_mode_table holds every
+     * OFDM row to the modem's own counts. */
     {  FREEDV_MODE_QAM64C2,   2.37f,     12.0f,          1192 },
     {  FREEDV_MODE_QAM64C2W,  2.05f,     12.0f,          1150 },
     /* The MFSK fringe rung: non-coherent 32-MFSK, a ~13.5 s burst of 98
