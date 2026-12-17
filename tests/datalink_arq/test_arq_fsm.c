@@ -1588,6 +1588,48 @@ void test_call_scanning_mfsk_only_cadence(void)
         TEST_ASSERT_UINT64_WITHIN(50, 24000, w[i]);
 }
 
+/* The 16 CALLs are what a call may send; call_max_s (300 s) can end it first.
+ * Unanswered calls on a clock that runs through every keydown and wait, with
+ * the default cap and stagger: docs/TNC.md, "Calling a scanning gateway". */
+static int calls_in_airtime(const char *me, int bw, bool mfsk_only)
+{
+    arq_fsm_init(&sess);
+    snprintf(arq_conn.my_call_sign, CALLSIGN_MAX_SIZE, "%s", me);
+    sess.control_mode = FREEDV_MODE_DATAC16;
+    arq_conn.bw = bw;
+    atomic_store(&arq_tx_mfsk_only, mfsk_only ? 1 : 0);
+    arq_event_t ev = make_event(ARQ_EV_APP_CONNECT);
+    snprintf(ev.remote_call, CALLSIGN_MAX_SIZE, "%s", "REMOTE1");
+    arq_fsm_dispatch(&sess, &ev);
+    int n = 0;
+    while (sess.conn_state == ARQ_CONN_CALLING && n < 40) {
+        n++;
+        const arq_mode_timing_t *tm = arq_protocol_mode_timing(sess.call_carrier);
+        mock_set_uptime_ms(time_now_ms() + (uint64_t)(tm->frame_duration_s * 1000.0f));
+        ev = make_event(ARQ_EV_TX_COMPLETE);
+        arq_fsm_dispatch(&sess, &ev);
+        mock_set_uptime_ms(sess.deadline_ms);
+        ev = make_event(ARQ_EV_TIMER_RETRY);
+        arq_fsm_dispatch(&sess, &ev);
+    }
+    atomic_store(&arq_tx_mfsk_only, 0);
+    arq_conn.bw = 0;
+    return n;
+}
+
+void test_call_scanning_count_under_call_max_s(void)
+{
+    arq_protocol_set_call_scanning(true);
+    /* Either side of the retry stagger, which the callsigns' order decides. */
+    static const char *const me[] = { "A0AAA", "Z9ZZZ" };
+    for (int i = 0; i < 2; i++) {
+        TEST_ASSERT_EQUAL_INT(16, calls_in_airtime(me[i], ARQ_BANDWIDTH_FULL_HZ, false));
+        TEST_ASSERT_EQUAL_INT(16, calls_in_airtime(me[i], ARQ_BANDWIDTH_NARROW_HZ, false));
+        TEST_ASSERT_EQUAL_INT(8, calls_in_airtime(me[i], ARQ_BANDWIDTH_FULL_HZ, true));
+        TEST_ASSERT_EQUAL_INT(5, calls_in_airtime(me[i], ARQ_BANDWIDTH_NARROW_HZ, true));
+    }
+}
+
 void test_call_scanning_yields_to_callint_and_longer_retries(void)
 {
     uint64_t w[40];
@@ -4668,6 +4710,7 @@ int main(void)
     RUN_TEST(test_call_scanning_carriers);
     RUN_TEST(test_call_scanning_cadence_and_count);
     RUN_TEST(test_call_scanning_mfsk_only_cadence);
+    RUN_TEST(test_call_scanning_count_under_call_max_s);
     RUN_TEST(test_call_scanning_yields_to_callint_and_longer_retries);
     RUN_TEST(test_connect_on_the_500_hz_mfsk_is_the_deep_floor);
     RUN_TEST(test_call_after_a_repeat_listens_on_the_floor_and_waits_for_a_frame);

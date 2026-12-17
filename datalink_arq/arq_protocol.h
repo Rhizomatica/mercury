@@ -281,8 +281,10 @@ void arq_protocol_set_call_mfsk500(bool on);
  *     it, 24 of 40 calls with a weak return path and no decoder on the
  *     ACCEPT failed (conn_bench, asym:-4:-9).  A caller wider than 500 Hz
  *     keys none on the 500 Hz MFSK;
- *   - the call makes at least ARQ_CALL_SCAN_RETRY_SLOTS repeats, about as
- *     long as the default's 5 CALLs take, whatever smaller RETRIES says.
+ *   - the call may make at least ARQ_CALL_SCAN_RETRY_SLOTS repeats, whatever
+ *     smaller RETRIES says, unless it ends earlier (arq_call_max_s too: an
+ *     MFSK-only caller, on the floor every time, gets 8 CALLs at 2300 Hz and
+ *     5 at 500 Hz in the default 300 s).
  * CALLINT overrides the interval, as it does without this. */
 #define ARQ_CALL_SCANNING_DEFAULT  0
 #define ARQ_CALL_SCAN_INTERVAL_S   5.0f

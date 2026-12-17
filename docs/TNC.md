@@ -694,6 +694,13 @@ However many CALLs `RETRIES` allows, no new one is keyed after
 `arq:call_max_s` seconds of calling (default 300; 0 = no cap).  `RETRIES 20`
 alone is about 8 minutes on the frequency.
 
+With `arq:call_scanning = true` a call may make at least 16 CALLs, whatever
+smaller `RETRIES` says, unless it ends earlier, as when `call_max_s`
+expires.  `RETRIES/2` does not apply then: every 8th CALL is on the MFSK
+floor and the others on DATAC16, or all on the floor, each with its full
+interval, from a station with `mfsk_tx_only`.  See
+[Calling a scanning gateway](#calling-a-scanning-gateway).
+
 A call to a station Mercury has just heard taking another caller waits
 instead of calling over that session.  The proof is a connect frame not
 for us: the station's own ACCEPT or CALL, an ACCEPT to it, or another
@@ -1593,9 +1600,14 @@ can miss all 5 CALLs of a call.  With **`arq:call_scanning = true`**:
   path too weak for DATAC16 connects there.  A station wider than 500 Hz
   sends none on the 500 Hz MFSK, whatever `call_mfsk500` says.  A station
   with `mfsk_tx_only` sends every CALL on its MFSK floor, with the full wait.
-- A call makes at least 16 CALLs, about 4 minutes, whatever smaller
-  `RETRIES` the host sent.  A larger one, `CALLINT` and `call_max_s` apply
-  as always.
+- A call may make at least 16 CALLs, whatever smaller `RETRIES` the host
+  sent, unless it ends earlier: answered, stopped by the host, or at
+  `call_max_s`, after which no new CALL is keyed.  Unanswered, with the
+  default 300 s, all 16 go out: 4 to 5 minutes at BW2300, 5.5 to 6 at BW500
+  with the last CALL's wait.  A station with `mfsk_tx_only` reaches the cap
+  first, after 8 CALLs at BW2300 and 5 at BW500.
+- `RETRIES/2` no longer sets how many CALLs go on DATAC16 first.  A larger
+  `RETRIES` and `CALLINT` apply as always.
 
 Against a real modem behind that 3 x 8 s scan, clean audio, 9 phases of it
 and the default `RETRIES`:
