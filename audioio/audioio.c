@@ -50,6 +50,7 @@
 #include "cap_recover.h"
 #include "play_recover.h"
 #include "pcm24.h"
+#include "dev_name.h"
 #include "hl2.h"
 
 /* Must match the definition in common/mercury_engine.c: _Atomic, not
@@ -2981,9 +2982,24 @@ static void resolve_device_string(int audio_subsys, int mode, char *buf, size_t 
                     hit = i;
                 hits++;
             }
+        /* No exact match: the codec may have moved to another USB port or
+         * computer, which renumbers its instance ("(6- USB Audio CODEC )"
+         * for a saved "(USB Audio CODEC )": K7EK 2026-12-15, started with
+         * no audio twice).  The same name but for that number finds it,
+         * again only when one device has it (dev_name.h). */
+        bool by_instance = false;
+        if (hits == 0) {
+            for (int i = 0; i < n; i++)
+                if (dev_name_same_but_instance(saved_name, names[i])) {
+                    if (hits == 0)
+                        hit = i;
+                    hits++;
+                }
+            by_instance = hits > 0;
+        }
         if (hits == 1) {
-            HLOGI(log_tag, "device id '%s' is gone; found '%s' by its saved name (new id %s)",
-                  buf, names[hit], ids[hit]);
+            HLOGI(log_tag, "device id '%s' is gone; found '%s' by its saved name%s (new id %s)",
+                  buf, names[hit], by_instance ? " (its instance number changed)" : "", ids[hit]);
             snprintf(buf, bufsz, "%s", ids[hit]);
         } else if (hits > 1)
             HLOGW(log_tag, "device id '%s' is gone, and its saved name '%s' matches %d devices "
