@@ -1018,6 +1018,60 @@ void test_car_callee_abort_caps_the_slot_wait(void)
     sim_destroy(s);
 }
 
+/* The callee's ABORTed DISCONNECT, timed as two copies (the link lost:
+ * unretried_disconnect_copies) to be off the air a margin before BPQ32's
+ * scan hop (abort_key_by), and held past that key-by time on a busy
+ * channel: once the channel clears it goes out of turn as one copy, the
+ * second no longer fitting.  The cut was measured against
+ * teardown_deadline_ms, which each hold moves one ARQ_CHANNEL_DEFER_MS on,
+ * so the hold never read as a step past it and both copies went: on air
+ * (2026-12-16, Nilson PU2UIT-4 -> Artur PU2UIT-7, mercuryv2 c283ef4d) a
+ * DISCONNECT held 14.5 s past its key-by was 6.8 s on the air. */
+void test_car_callee_abort_held_past_key_by_sends_one_copy(void)
+{
+    sim_t *s = idle_session(9, 10.0);
+    sim_run_until_idle(s, 20000);
+    sim_endpoint_t *me = sim_b(s);
+    const arq_session_t *ss = sim_endpoint_session(me);
+    /* The caller gone, and a carrier on the callee's channel from now on. */
+    sim_set_snr(s, 60.0);
+    sim_set_per(s, 1.0);
+    sim_force_carrier(s, 1, sim_clock_now());          /* the callee is index 1 */
+    for (int i = 0; i < 6000 && !(state(me) == ARQ_CONN_DISCONNECTING && arq_td_lost(ss)); i++)
+        sim_run_until_idle(s, 100);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_DISCONNECTING, state(me));
+    TEST_ASSERT_TRUE_MESSAGE(arq_td_lost(ss), "the callee's teardown is not the lost link's");
+    TEST_ASSERT_FALSE_MESSAGE(arq_td_sent(ss), "the DISCONNECT went out over the carrier");
+    arq_event_t ab = { .id = ARQ_EV_APP_DISCONNECT, .abort = true };
+    sim_inject(s, me, &ab);
+    sim_run_until_idle(s, 10);
+    uint64_t key_by = ss->abort_key_by_ms;
+    TEST_ASSERT_TRUE_MESSAGE(key_by > sim_clock_now(), "no key-by time ahead of the ABORT");
+    /* Held on the carrier two deferral steps past the key-by time, then the
+     * carrier ends (the blind bound may hold it on a while yet). */
+    sim_run_until_idle(s, key_by + 2 * ARQ_CHANNEL_DEFER_MS - sim_clock_now());
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_DISCONNECTING, state(me));
+    TEST_ASSERT_FALSE_MESSAGE(arq_td_sent(ss), "the DISCONNECT went out over the carrier");
+    sim_force_carrier(s, 1, 0);
+    uint64_t on_at = 0, off_at = 0;
+    for (int i = 0; i < 2000 && !off_at; i++) {
+        sim_run_until_idle(s, 10);
+        bool k = sim_keyed(s, me) && arq_td_sent(ss);
+        if (k && !on_at) on_at = sim_clock_now();
+        if (!k && on_at) off_at = sim_clock_now();
+    }
+    TEST_ASSERT_TRUE_MESSAGE(on_at, "the DISCONNECT never went out once the channel cleared");
+    const arq_mode_timing_t *tm = arq_protocol_mode_timing(FREEDV_MODE_DATAC16);
+    uint64_t one = tm ? (uint64_t)(tm->frame_duration_s * 1000.0f) : 3740;
+    char msg[128];
+    snprintf(msg, sizeof msg, "keyed %llu ms past the key-by, %llu ms on the air (one copy: %llu ms)",
+             (unsigned long long)(on_at - key_by), (unsigned long long)(off_at - on_at),
+             (unsigned long long)one);
+    printf("  %s\n", msg);
+    TEST_ASSERT_TRUE_MESSAGE(off_at - on_at < one + one / 2, msg);
+    sim_destroy(s);
+}
+
 /* The callee ABORTs on a live link: one DISCONNECT, in its next slot, and
  * both ends leave the session. */
 void test_car_callee_abort_one_disconnect(void)
@@ -2231,6 +2285,7 @@ int main(void)
     RUN_TEST(test_car_abort_during_teardown_ends_it);
     RUN_TEST(test_car_abort_then_redial_keeps_clear_of_the_reply);
     RUN_TEST(test_car_callee_abort_caps_the_slot_wait);
+    RUN_TEST(test_car_callee_abort_held_past_key_by_sends_one_copy);
     RUN_TEST(test_car_callee_abort_one_disconnect);
     RUN_TEST(test_car_ctl_loss_callee_abort_tells_the_caller);
     RUN_TEST(test_car_ctl_loss_caller_abort_tells_the_callee);
