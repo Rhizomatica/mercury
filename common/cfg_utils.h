@@ -90,6 +90,7 @@
 #define CFG_KEY_ARQ_SILENCE_FALLBACK_S        "arq:silence_fallback_s"
 #define CFG_KEY_ARQ_CALL_MAX_S                "arq:call_max_s"
 #define CFG_KEY_ARQ_CALL_MFSK500              "arq:call_mfsk500"
+#define CFG_KEY_ARQ_CALL_SCANNING             "arq:call_scanning"
 #define CFG_KEY_ARQ_ANSWER_BW500              "arq:answer_bw500"
 #define CFG_KEY_ARQ_RUNG7                     "arq:rung7"
 #define CFG_KEY_ARQ_STEADY_CLIMB              "arq:steady_climb"
@@ -218,6 +219,9 @@ typedef struct {
                                          * on the 500 Hz MFSK (27 s frames).
                                          * Default true; false suits calling
                                          * scanning gateways.                */
+    bool     call_scanning;             /* ARQ: repeat CALLs quickly, for
+                                         * gateways that scan (#807).
+                                         * Default false.                    */
     bool     answer_bw500;              /* ARQ: answer CALLs that advertise
                                          * 500 Hz.  Default true; false for
                                          * stations in the US ACDS segments. */

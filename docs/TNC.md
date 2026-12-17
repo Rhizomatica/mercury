@@ -1532,6 +1532,11 @@ traffic, so read the line together with the caller's log.
 
 #### Calling a scanning gateway
 
+**A station that mostly calls gateways that scan (Winlink RMS Trimode, BPQ32
+with a scan list) should set `call_scanning = true` in the `[arq]` section
+of `mercury.ini`** (#807).  The rest of this section says why, and what
+`call_mfsk500 = false`, the milder setting, does.
+
 A gateway that scans visits each of its frequencies for a few seconds in
 turn: 4 s on an RMS Trimode, 10 to 17 s on BPQ32 scan lists seen on air.
 It stops on a frequency when Mercury sends it `PENDING`, which happens about
@@ -1571,12 +1576,41 @@ simulator, calling a station that listens on one frequency (40 seeds), every
 call at -14 to -16 dB connected with it on and none with it off, and under
 fading at -13 dB 39 of 40 against 15.  That is why it stays on by default.
 
-**A station that mostly calls scanning gateways (Winlink RMS Trimode, BPQ32
-with a scan list) should set `call_mfsk500 = false` in the `[arq]` section
-of `mercury.ini`.**  Leave it on for one that calls stations listening on
+Leave `call_mfsk500` on for one that calls stations listening on
 one frequency over weak paths, or that transmits MFSK only
 (`mfsk_tx_only`).  It changes nothing at BW500, where the 500 Hz MFSK is
 the floor, nor for the station called.
+
+Neither setting of `call_mfsk500` brings the CALLs closer together: after the
+second they are 28 s apart or more, since a callee may answer a repeat on the
+MFSK floor and the caller waits that out.  A gateway on a 3 x 8 s scan (#807)
+can miss all 5 CALLs of a call.  With **`arq:call_scanning = true`**:
+
+- CALLs go on DATAC16 5 and 7 s in turn after the last one ends, 9 to 13 s
+  from start to start, so that they do not keep step with the scan.  An
+  ACCEPT that a decoder catches arriving still holds the next CALL.
+- Every 8th is on the MFSK floor, with the full wait before and after it: a
+  path too weak for DATAC16 connects there.  A station wider than 500 Hz
+  sends none on the 500 Hz MFSK, whatever `call_mfsk500` says.
+- A call makes at least 16 CALLs, about 4 minutes, whatever smaller
+  `RETRIES` the host sent.  A larger one, `CALLINT` and `call_max_s` apply
+  as always.
+
+Against a real modem behind that 3 x 8 s scan, clean audio, 9 phases of it
+and the default `RETRIES`:
+
+| | connected | slowest |
+|---|---|---|
+| default | 7 of 9 | 67 s |
+| `call_scanning = true` | 9 of 9 | 47 s |
+
+The cost is on weak paths.  In the simulator, with a callee that does not
+scan, a call at -9 to -13 dB connects on the floor CALL at 108 s instead of
+68 s; at -14 and -16 dB, where only the 500 Hz MFSK reaches, none of 40 does,
+where all do without it; and under fading at -13 dB 19 of 40, against 37.  It
+also transmits more: about 40% of the time while it calls on DATAC16.  Leave
+it off if you mostly call stations that listen on one frequency.  The
+station called needs nothing.
 
 ### DISCONNECTED
 

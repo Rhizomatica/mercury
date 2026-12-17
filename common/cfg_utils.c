@@ -96,6 +96,7 @@ void cfg_set_defaults(mercury_config *cfg)
     cfg->silence_fallback_s          = ARQ_SILENCE_FALLBACK_S_DEFAULT;
     cfg->call_max_s                  = ARQ_CALL_MAX_S_DEFAULT;
     cfg->call_mfsk500                = ARQ_CALL_MFSK500_DEFAULT;
+    cfg->call_scanning               = ARQ_CALL_SCANNING_DEFAULT;
     cfg->answer_bw500                = ARQ_ANSWER_BW500_DEFAULT;
     cfg->rung7                       = false;
     cfg->steady_climb                = false;
@@ -588,6 +589,8 @@ static bool cfg_read_dict(mercury_config *cfg, dictionary *ini, const char *ini_
 
     cfg->call_mfsk500 = (bool) iniparser_getboolean(ini, CFG_KEY_ARQ_CALL_MFSK500,
                                                     cfg->call_mfsk500 ? 1 : 0);
+    cfg->call_scanning = (bool) iniparser_getboolean(ini, CFG_KEY_ARQ_CALL_SCANNING,
+                                                     cfg->call_scanning ? 1 : 0);
 
     cfg->answer_bw500 = (bool) iniparser_getboolean(ini, CFG_KEY_ARQ_ANSWER_BW500,
                                                     cfg->answer_bw500 ? 1 : 0);
@@ -895,6 +898,7 @@ bool cfg_write(const mercury_config *cfg, const char *ini_path)
     fprintf(f, "silence_fallback_s = %d\n", cfg->silence_fallback_s);
     fprintf(f, "call_max_s = %d\n", cfg->call_max_s);
     fprintf(f, "call_mfsk500 = %s\n", cfg->call_mfsk500 ? "true" : "false");
+    fprintf(f, "call_scanning = %s\n", cfg->call_scanning ? "true" : "false");
     fprintf(f, "answer_bw500 = %s\n", cfg->answer_bw500 ? "true" : "false");
     fprintf(f, "rung7 = %s\n", cfg->rung7 ? "true" : "false");
     fprintf(f, "steady_climb = %s\n", cfg->steady_climb ? "true" : "false");
@@ -1098,6 +1102,7 @@ bool cfg_write_template(const char *ini_path)
     X(ARQ_SILENCE_FALLBACK_S, silence_fallback_s,   CFG_INT,     CFG_AS_INT) \
     X(ARQ_CALL_MAX_S,      call_max_s,              CFG_INT,     CFG_AS_INT) \
     X(ARQ_CALL_MFSK500,    call_mfsk500,            CFG_BOOL,    CFG_AS_BOOL) \
+    X(ARQ_CALL_SCANNING,   call_scanning,           CFG_BOOL,    CFG_AS_BOOL) \
     X(ARQ_ANSWER_BW500,    answer_bw500,            CFG_BOOL,    CFG_AS_BOOL) \
     X(ARQ_RUNG7,           rung7,                   CFG_BOOL,    CFG_AS_BOOL) \
     X(ARQ_STEADY_CLIMB,    steady_climb,            CFG_BOOL,    CFG_AS_BOOL) \

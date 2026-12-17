@@ -333,6 +333,13 @@ int arq_call_carrier(const arq_session_t *sess)
      * rotation starts where the others' does after them, without the
      * control-mode CALLs. */
     bool mfsk_only = ARQ_TX_MFSK_ONLY;
+    /* For a callee that scans: the control mode, which its stay can catch,
+     * and now and then the floor, for a path that needs it. */
+    if (atomic_load(&arq_call_scanning)) {
+        bool floor_turn = sess->call_sends_done % ARQ_CALL_SCAN_FLOOR_EVERY ==
+                          ARQ_CALL_SCAN_FLOOR_EVERY - 1;
+        return mfsk_only || floor_turn ? arq_floor_mode(arq_get_bw()) : sess->control_mode;
+    }
     if (!mfsk_only && sess->call_sends_done < ARQ_CALL_FAST_SLOTS)
         return sess->control_mode;
     /* The floor of my own bandwidth: the callee answers min(its own, mine),
@@ -384,6 +391,16 @@ static void fsm_calling(arq_session_t *sess, const arq_event_t *ev);
 
 static float call_interval_s(const arq_session_t *sess)
 {
+    /* To a callee that scans, soon after a control-mode CALL: an ACCEPT on
+     * either carrier is arriving by then and holds the next one
+     * (ARQ_CALL_SCAN_INTERVAL_S; call_must_wait).  Not before a floor CALL
+     * (the next one's carrier: this one is counted), which must find the
+     * callee listening, not keying a floor ACCEPT we did not catch. */
+    if (atomic_load(&arq_call_scanning) && !mercury_mode_is_mfsk(sess->call_carrier) &&
+        !mercury_mode_is_mfsk(arq_call_carrier(sess)) &&
+        atomic_load(&arq_callint_override_s) <= 0.0f)
+        return ARQ_CALL_SCAN_INTERVAL_S +
+               (sess->call_sends_done % 2 == 0 ? ARQ_CALL_SCAN_STEP_S : 0.0f);
     return arq_protocol_call_interval_for_mode_s(call_answer_carrier(sess));
 }
 
@@ -1654,6 +1671,8 @@ static void fsm_disconnected(arq_session_t *sess, const arq_event_t *ev)
          * that transmits only MFSK (call_interval_s), or its next CALL keys
          * behind this one. */
         sess->tx_retries_left = ARQ_CALL_RETRY_SLOTS + 1;
+        if (atomic_load(&arq_call_scanning) && sess->tx_retries_left < ARQ_CALL_SCAN_RETRY_SLOTS + 1)
+            sess->tx_retries_left = ARQ_CALL_SCAN_RETRY_SLOTS + 1;
         sess->call_sends_done = 0;
         sess->call_carrier    = 0;
         sess->payload_mode       = FREEDV_MODE_DATAC15;

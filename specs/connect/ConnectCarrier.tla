@@ -77,6 +77,12 @@
 (*                                                                         *)
 (* Connects then holds with only the deep paths delivering (Sense "any"):  *)
 (* the fringe the 1 kHz carriers do not reach (ConnectCarrier_deeponly).    *)
+(*                                                                         *)
+(* ScanN > 0: arq:call_scanning (#807), for an E that scans.  CALLs are on *)
+(* fast but for every ScanN-th, on the floor; a CALL on fast waits IvScan, *)
+(* 2 s more every other time, except the one before a floor CALL, which    *)
+(* waits the floor's interval.                                             *)
+(* A configuration turns it on with `ScanN <- ScanEvery`.                  *)
 (***************************************************************************)
 EXTENDS Integers
 
@@ -114,6 +120,8 @@ CONSTANTS LF, LM, LD, TG, DF, DM, DW, SA, IvFast, IvFloor, IvDeep, R, H,
                   \*                the floor (call_answer_carrier not
                   \*                following the deep CALL)
                   \*   "deepiv":     a deep CALL waits the floor's interval
+                  \*   "scanrush":   with ScanN, the CALL before a floor CALL
+                  \*                waits IvScan too
 
 VARIABLES t,
           cSt,      \* "calling", "connected", "gaveup"
@@ -132,6 +140,10 @@ VARIABLES t,
 
 vars == <<t, cSt, k, cNext, cHeld, cTx, cListen, cDec, eTx, eDec, eDecCar, eHeard, eLast>>
 
+ScanN     == 0    \* off; overridden by the _scan configurations
+ScanEvery == 8    \* ARQ_CALL_SCAN_FLOOR_EVERY
+IvScan    == 20   \* ARQ_CALL_SCAN_INTERVAL_S, 5 s
+
 CM == MfskTx \in {"C", "CE"}
 EM == MfskTx \in {"E", "CE"}
 
@@ -148,6 +160,7 @@ DecMax(car) == Dec(car) + (IF Mutant = "lateanswer" THEN IvFast ELSE 0)
 \* CALLs: the floor every time, or, Deep, the floor and deep twice from the
 \* first.
 CallCar(i) == IF CM THEN (IF Deep /\ (i - 1) % 3 # 0 THEN "deep" ELSE "floor")
+              ELSE IF ScanN > 0 THEN (IF i % ScanN = 0 THEN "floor" ELSE "fast")
               ELSE IF i <= F THEN "fast"
               ELSE IF Deep THEN (IF (i - F - 1) % 3 = 0 THEN "floor" ELSE "deep")
               ELSE IF (i - F - 1) % 2 = 0 THEN "floor" ELSE "fast"
@@ -161,6 +174,8 @@ Listen(i)  == IF CallCar(i) = "deep" THEN (IF Mutant = "deepfloor" THEN "floor" 
 Wait(i)    == IF i = 1 /\ CM /\ Mutant = "firstiv" THEN 0
               ELSE IF CallCar(i) = "deep" THEN (IF Mutant = "deepiv" THEN IvFloor ELSE IvDeep)
               ELSE IF CallCar(i) = "floor" THEN IvFloor
+              ELSE IF ScanN > 0 THEN (IF CallCar(i + 1) = "floor" /\ Mutant # "scanrush"
+                                      THEN IvFloor ELSE IvScan + (IF i % 2 = 0 THEN 8 ELSE 0))
               ELSE IF i >= 2 /\ Mutant \notin {"old", "nolisten", "fastiv"} THEN IvFloor
               ELSE IvFast
 
