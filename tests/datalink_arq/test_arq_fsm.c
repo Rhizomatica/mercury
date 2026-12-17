@@ -26,8 +26,10 @@ static int setenv(const char *name, const char *value, int overwrite)
 static int unsetenv(const char *name) { return _putenv_s(name, ""); }
 #endif
 
-#include <sys/resource.h>
+#ifdef __linux__
+#include <sys/resource.h>   /* the allocation-failure test, below: Linux only */
 #include <unistd.h>
+#endif
 #include "unity.h"
 #include "fff.h"
 
@@ -315,7 +317,9 @@ static void accept_until_fallback(void);
  * its own and would not live under the cap. */
 void test_caller_without_memory_for_the_models_closes_at_connect(void)
 {
-#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+#if !defined(__linux__)
+    TEST_IGNORE_MESSAGE("needs /proc/self/statm and RLIMIT_AS: Linux only");
+#elif defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
     TEST_IGNORE_MESSAGE("an address-space cap does not hold under a sanitizer");
 #else
     RESET_FAKE(fake_compression_negotiate);
