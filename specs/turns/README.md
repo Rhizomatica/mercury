@@ -292,6 +292,13 @@ idle timer.  `NoOverlap`: the DISCONNECT never meets the caller's keydown.
   `ctl_loss_abort_told` (callee at 5 dB, caller at -6.5 dB, 40 % DATAC16
   loss to the caller, 120 ABORT moments from each of seeds 300, 1000 and
   5000): 342 callers told without the term, 314 with it, 341 with the gate.
+- Not modelled: the end of a keydown of the caller's whose decoded frame
+  said more of it follows (`car_peer_keydown_until`), which `channel_clear_at`
+  also waits out, to the opening of the callee's slot after it.  It only
+  ever moves the clear time later, to where the carousel's slot would key
+  anyway, while the caller listens.
+  On air neither of two MFSK floor frames raised sync at the callee
+  (2026-12-17), where this model takes an MFSK rung as synced on.
 - Residual risk: a keydown the caller starts on its own timer (an idle
   poll, or data its host wrote) that opens with the short frame can't be
   sensed at all, so no clear time keeps the DISCONNECT off it.  Outside

@@ -518,6 +518,13 @@ uint64_t car_answer_due_ms(const car_t *c, uint64_t keyed_by);
  * frame the callee's keyed over the caller in 4-12 of 60 at 3-12 dB (#629
  * review). */
 uint32_t car_unsensed_round_ms(const car_t *c);
+/* The callee: when a keydown of the caller's I decoded a frame of ends, the
+ * frame having said more of it follows (its frames left, or the round a poll
+ * carried) -- whether or not anything senses the rest: at the floor on air a
+ * decoder held no sync on the second of two MFSK frames, and the ABORT's
+ * DISCONNECT keyed 5.9 s into it.  0 when no such keydown is anchored, my
+ * slot after it already begun, or for the caller. */
+uint64_t car_peer_keydown_until(const car_t *c);
 /* The longest keydown the peer can make, at any rung of this session's
  * bandwidth (lead, round and tail included).  The blind bound of the
  * ABORT's out-of-turn key: at the floor nothing
