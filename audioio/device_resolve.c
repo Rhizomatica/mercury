@@ -5,10 +5,30 @@
  */
 
 #include "device_resolve.h"
+#include "audioio.h"
+#include "dev_name.h"
 
 #include <ctype.h>
 #include <stdbool.h>
 #include <stdio.h>
+
+int audio_match_windows_instances(int audio_subsys, const char *saved_name,
+                                  const char names[][AUDIO_DEV_STR_MAX], int count,
+                                  int *hit)
+{
+    /* On other backends, "1- " and "2- " can identify different radios. */
+    if (audio_subsys != AUDIO_SUBSYSTEM_WASAPI && audio_subsys != AUDIO_SUBSYSTEM_DSOUND)
+        return 0;
+
+    int hits = 0;
+    for (int i = 0; i < count; i++) {
+        if (dev_name_same_but_instance(saved_name, names[i])) {
+            *hit = i;
+            hits++;
+        }
+    }
+    return hits;
+}
 
 static bool str_ieq(const char *a, const char *b)
 {
