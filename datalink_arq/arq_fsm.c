@@ -1507,6 +1507,19 @@ static uint64_t channel_clear_at(const arq_session_t *sess)
     uint32_t unsensed = sess->car_session ? car_unsensed_round_ms(sess->car) : 0;
     if (unsensed && sess->last_tx_end_ms && sess->last_tx_end_ms + window + unsensed > clear_at)
         clear_at = sess->last_tx_end_ms + window + unsensed;
+    /* ...and a keydown of the caller's whose frame I decoded said more of
+     * it follows: the channel is the caller's to that keydown's end and the
+     * opening of my slot after it, sensed or not.  On air (2026-12-17,
+     * PU2UIT-7 -> PU2UIT-4, the floor) the callee decoded the first of two
+     * MFSK frames, sensed neither, and the blind bound keyed
+     * its ABORT DISCONNECT 5.9 s into it: lost, the caller to its watchdog.
+     * Held to the slot's opening (the carousel's TG_MS,
+     * ARQ_ISS_POST_ACK_GUARD_MS), the slot carries the DISCONNECT. */
+    uint64_t peer_until = sess->car_session ? car_peer_keydown_until(sess->car) : 0;
+    uint64_t slot_tg = ARQ_ISS_POST_ACK_GUARD_MS > ARQ_CHANNEL_GUARD_MS ? ARQ_ISS_POST_ACK_GUARD_MS
+                                                                        : ARQ_CHANNEL_GUARD_MS;
+    if (peer_until && peer_until + slot_tg > clear_at)
+        clear_at = peer_until + slot_tg;
     return clear_at;
 }
 
