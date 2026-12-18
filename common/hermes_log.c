@@ -400,7 +400,7 @@ static void retire_file_fp_locked(FILE *fp)
 {
     if (!fp)
         return;
-    if (!g_log.initialized || !g_log.running)
+    if (!g_log.initialized)
     {
         fclose(fp);
         return;
@@ -410,7 +410,7 @@ static void retire_file_fp_locked(FILE *fp)
         size_t next_cap = g_log.retired_fp_cap ? g_log.retired_fp_cap * 2 : 8;
         FILE **grown = (FILE **)realloc(g_log.retired_fps, next_cap * sizeof(*grown));
         if (!grown)
-            return;
+            return; /* cannot fclose here: queued entries may still reference fp */
         g_log.retired_fps = grown;
         g_log.retired_fp_cap = next_cap;
     }
@@ -633,6 +633,7 @@ static void *log_worker(void *arg)
         while (g_log.running && g_log.count == 0 && g_log.retired_fp_count == 0)
             pthread_cond_wait(&g_log.cond, &g_log.lock);
 
+        /* Retired sinks stay open until the queue drains (or rotation/shutdown). */
         if (g_log.count == 0 && g_log.retired_fp_count > 0)
             close_retired_fps_locked(NULL);
 
@@ -951,6 +952,17 @@ void hermes_logf(hermes_log_level_t level, const char *component, const char *fm
         pthread_cond_wait(&g_log.cond, &g_log.lock);
 
     if (!g_log.initialized || !g_log.running || !g_log.entries || g_log.capacity == 0)
+    {
+        pthread_mutex_unlock(&g_log.lock);
+        return;
+    }
+
+    /* Re-snapshot sink after wait: the lock was released and the old FILE may be closed. */
+    entry.to_file    = (g_log.file_fp != NULL &&
+                        (int)level >= (int)g_log.file_min_level);
+    entry.file_fp    = entry.to_file ? g_log.file_fp : NULL;
+    entry.file_jsonl = g_log.file_jsonl;
+    if (!entry.to_stderr && !entry.to_file)
     {
         pthread_mutex_unlock(&g_log.lock);
         return;

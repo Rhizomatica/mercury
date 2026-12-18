@@ -13,6 +13,8 @@
 
 #include <dirent.h>
 #include <fcntl.h>
+#include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -562,6 +564,96 @@ void test_repeated_set_file_and_close_releases_all_fds(void)
     }
 }
 
+void test_rotation_closes_retired_sinks_without_leaking(void)
+{
+    char p1[] = "/tmp/mercury_rot_ret1_XXXXXX";
+    char p2[] = "/tmp/mercury_rot_ret2_XXXXXX";
+    int fd1 = mkstemp(p1);
+    int fd2 = mkstemp(p2);
+    TEST_ASSERT_TRUE(fd1 >= 0 && fd2 >= 0);
+    close(fd1);
+    close(fd2);
+    char old2[sizeof p2 + 2];
+    snprintf(old2, sizeof old2, "%s.1", p2);
+    unlink(old2);
+
+    int fds_before = count_open_fds();
+
+    hermes_log_set_max_bytes(2048);
+    TEST_ASSERT_EQUAL_INT(0, hermes_log_init(64));
+    hermes_log_set_level(HERMES_LOG_LEVEL_ERROR);
+    TEST_ASSERT_EQUAL_INT(0, hermes_log_set_file(p1, HERMES_LOG_LEVEL_DEBUG, false));
+    HLOGI("test", "first-sink-line");
+    TEST_ASSERT_EQUAL_INT(0, hermes_log_set_file(p2, HERMES_LOG_LEVEL_DEBUG, false));
+    for (int i = 0; i < 60; i++)
+        HLOGI("test", "rot-retired-line %03d ................................", i);
+    hermes_log_shutdown();
+    hermes_log_set_max_bytes(0);
+
+    int fds_after = count_open_fds();
+    TEST_ASSERT_EQUAL_INT_MESSAGE(fds_before, fds_after,
+                                  "rotation with retired sinks leaked file descriptors");
+
+    bool unused;
+    TEST_ASSERT_EQUAL_INT(1, count_lines_with(p1, "first-sink-line", NULL, &unused));
+    TEST_ASSERT_TRUE(count_lines_with(old2, "rot-retired-line", NULL, &unused) > 0);
+    TEST_ASSERT_TRUE(count_lines_with(p2, "rot-retired-line", NULL, &unused) > 0);
+    unlink(p1);
+    unlink(p2);
+    unlink(old2);
+}
+
+static atomic_bool g_stress_stop = false;
+
+static void *stress_producer(void *arg)
+{
+    int id = *(int *)arg;
+    unsigned int seq = 0;
+    while (!atomic_load_explicit(&g_stress_stop, memory_order_relaxed))
+        HLOGI("stress", "p%d-%u", id, seq++);
+    return NULL;
+}
+
+void test_concurrent_set_file_with_full_queue_does_not_use_closed_fp(void)
+{
+    char paths[2][64];
+    for (int i = 0; i < 2; i++)
+    {
+        snprintf(paths[i], sizeof(paths[i]), "/tmp/mercury_stress_%d_XXXXXX", i);
+        int fd = mkstemp(paths[i]);
+        TEST_ASSERT_TRUE(fd >= 0);
+        close(fd);
+    }
+
+    int fds_before = count_open_fds();
+
+    TEST_ASSERT_EQUAL_INT(0, hermes_log_init(2));
+    hermes_log_set_level(HERMES_LOG_LEVEL_ERROR);
+    TEST_ASSERT_EQUAL_INT(0, hermes_log_set_file(paths[0], HERMES_LOG_LEVEL_DEBUG, false));
+
+    atomic_store(&g_stress_stop, false);
+    pthread_t threads[2];
+    int ids[2] = { 0, 1 };
+    for (int i = 0; i < 2; i++)
+        TEST_ASSERT_EQUAL_INT(0, pthread_create(&threads[i], NULL, stress_producer, &ids[i]));
+
+    for (int i = 0; i < 300; i++)
+        TEST_ASSERT_EQUAL_INT(0, hermes_log_set_file(paths[i & 1], HERMES_LOG_LEVEL_DEBUG, false));
+
+    atomic_store(&g_stress_stop, true);
+    for (int i = 0; i < 2; i++)
+        pthread_join(threads[i], NULL);
+
+    hermes_log_shutdown();
+
+    int fds_after = count_open_fds();
+    TEST_ASSERT_EQUAL_INT_MESSAGE(fds_before, fds_after,
+                                  "concurrent set_file leaked file descriptors");
+
+    unlink(paths[0]);
+    unlink(paths[1]);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -578,5 +670,7 @@ int main(void)
     RUN_TEST(test_daily_files_keep_the_newest_days);
     RUN_TEST(test_no_daily_file_unless_asked);
     RUN_TEST(test_repeated_set_file_and_close_releases_all_fds);
+    RUN_TEST(test_rotation_closes_retired_sinks_without_leaking);
+    RUN_TEST(test_concurrent_set_file_with_full_queue_does_not_use_closed_fp);
     return UNITY_END();
 }
