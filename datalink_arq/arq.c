@@ -2150,21 +2150,20 @@ static void sid_tick(uint64_t now)
 
 void arq_notify_station_id_sent(bool sent)
 {
-    char call[CALLSIGN_MAX_SIZE];
     pthread_mutex_lock(&g_sess_lock);
     station_id_aired(&g_sid);
-    snprintf(call, sizeof(call), "%s", g_sid_call);
-    pthread_mutex_unlock(&g_sess_lock);
     if (sent)
     {
-        HLOGI(LOG_COMP, "Station ID sent: CALL=%s", call);
+        HLOGI(LOG_COMP, "Station ID sent: CALL=%s", g_sid_call);
         /* To a host that has asked for the ID (CWID ON): a new line, which a
-         * host that never did need not know. */
+         * host that never did need not know.  Under the lock, so it goes
+         * before the CANCELPENDING the event loop sends once the ID is out. */
         if (atomic_load(&g_sid_host_on))
-            arq_tnc_send_idsent(call);
+            arq_tnc_send_idsent(g_sid_call);
     }
     else
         HLOGW(LOG_COMP, "Station ID not sent: the modem did not key it");
+    pthread_mutex_unlock(&g_sess_lock);
     arq_notify_virtual_time();   /* wake the event loop: a CONNECT may wait */
 }
 
