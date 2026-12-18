@@ -1511,7 +1511,7 @@ static uint64_t channel_clear_at(const arq_session_t *sess)
      * it follows: the channel is the caller's to that keydown's end and the
      * opening of my slot after it, sensed or not.  On air (2026-12-17,
      * PU2UIT-7 -> PU2UIT-4, the floor) the callee decoded the first of two
-     * MFSK frames, sensed nothing of the second, and the blind bound keyed
+     * MFSK frames, sensed neither, and the blind bound keyed
      * its ABORT DISCONNECT 5.9 s into it: lost, the caller to its watchdog.
      * Held to the slot's opening (the carousel's TG_MS,
      * ARQ_ISS_POST_ACK_GUARD_MS), the slot carries the DISCONNECT. */
