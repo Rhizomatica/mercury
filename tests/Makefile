@@ -372,7 +372,7 @@ test_cfg_utils: common/test_cfg_utils.c $(UNITY_SRC) \
 # A -L path that cannot be opened must say so, not fail silently.
 # The test supplies the clock, to take the log past 0000Z.
 test_hermes_log: common/test_hermes_log.c $(UNITY_SRC) ../common/hermes_log.c
-	$(CC) $(CFLAGS) -Dclock_gettime=test_clock_gettime -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS)
+	$(CC) $(CFLAGS) -Dclock_gettime=test_clock_gettime -Dfclose=test_fclose -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS)
 
 # ARQ→TNC seam test (standalone TU, no threads/bus)
 # #579 regression: the TCP reactor never waits on g_sess_lock while the event

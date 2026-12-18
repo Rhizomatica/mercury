@@ -41,6 +41,72 @@ int test_clock_gettime(clockid_t id, struct timespec *ts)
     return 0;
 }
 
+/* The logger's fclose (tests/Makefile builds it with fclose renamed to this).
+ * Normally it closes.  While g_hold_closes is set, it keeps the FILE alive
+ * instead and points it at the graveyard file: a line the logger writes
+ * through a FILE it has already closed then lands there, where a test can see
+ * it.  A real fclose frees the FILE, and that write is a use-after-free that
+ * ASan cannot see (it happens inside libc).  release_held_closes() closes them
+ * for real. */
+#undef fclose
+int fclose(FILE *fp);
+
+static atomic_bool     g_hold_closes = false;
+static pthread_mutex_t g_held_lock = PTHREAD_MUTEX_INITIALIZER;
+static FILE          **g_held = NULL;
+static size_t          g_held_count = 0;
+static char            g_graveyard[64];
+
+int test_fclose(FILE *fp)
+{
+    if (!atomic_load(&g_hold_closes))
+        return fclose(fp);
+
+    pthread_mutex_lock(&g_held_lock);
+    FILE **grown = (FILE **)realloc(g_held, (g_held_count + 1) * sizeof(*grown));
+    if (grown && freopen(g_graveyard, "a", fp))
+    {
+        g_held = grown;
+        g_held[g_held_count++] = fp;
+        pthread_mutex_unlock(&g_held_lock);
+        return 0;
+    }
+    if (grown)
+        g_held = grown;
+    pthread_mutex_unlock(&g_held_lock);
+    return fclose(fp);   /* not held: close it (after a failed freopen, this only frees it) */
+}
+
+static void hold_closes(void)
+{
+    snprintf(g_graveyard, sizeof(g_graveyard), "/tmp/mercury_closed_fp_XXXXXX");
+    int fd = mkstemp(g_graveyard);
+    TEST_ASSERT_TRUE(fd >= 0);
+    close(fd);
+    atomic_store(&g_hold_closes, true);
+}
+
+/* Closes the held FILEs and returns how many bytes were written through them
+ * after the logger had closed them; 0 when hold_closes() was not called. */
+static long release_held_closes(void)
+{
+    if (!atomic_exchange(&g_hold_closes, false) && !g_graveyard[0])
+        return 0;
+    pthread_mutex_lock(&g_held_lock);
+    for (size_t i = 0; i < g_held_count; i++)
+        fclose(g_held[i]);
+    free(g_held);
+    g_held = NULL;
+    g_held_count = 0;
+    pthread_mutex_unlock(&g_held_lock);
+
+    struct stat st;
+    long written = stat(g_graveyard, &st) == 0 ? (long)st.st_size : 0;
+    unlink(g_graveyard);
+    g_graveyard[0] = '\0';
+    return written;
+}
+
 /* Run hermes_log_set_file() with fd 2 redirected to a scratch file and copy
  * what it wrote into `out`.  Restores stderr before returning, so a failed
  * assertion below still reaches the test output.  Returns -2 if the capture
@@ -81,8 +147,23 @@ static int set_file_capturing_stderr(const char *path, char *out, size_t outlen)
     return rc;
 }
 
+static atomic_bool g_stress_stop = false;
+
 void setUp(void) {}
-void tearDown(void) {}
+
+/* A failed assertion leaves its test at once, before its own clean-up: put
+ * back what the tests change, so one failure is not reported again by the
+ * tests after it. */
+void tearDown(void)
+{
+    atomic_store(&g_stress_stop, true);
+    hermes_log_shutdown();            /* nothing to do when it is stopped */
+    release_held_closes();
+    g_fake_now = 0;
+    hermes_log_set_max_bytes(0);
+    hermes_log_set_daily(false, 0);
+    hermes_log_set_utc(false);
+}
 
 /* A NULL path is rejected quietly; there is nothing useful to name. */
 void test_set_file_null_path_is_rejected(void)
@@ -603,7 +684,15 @@ void test_rotation_closes_retired_sinks_without_leaking(void)
     unlink(old2);
 }
 
-static atomic_bool g_stress_stop = false;
+/* Room for 8 entries, so more than the 5 threads that fill it (4 writers and
+ * hermes_log_set_file's own line): a smaller queue can stop the logger
+ * outright (all threads waiting on its one condition variable), a separate
+ * problem from the one this test is about.  Against the logger without the
+ * fix (sink snapshot taken before the wait), this fails on every run. */
+#define STRESS_QUEUE     8
+#define STRESS_PRODUCERS 4
+#define STRESS_SWITCHES  200
+#define STRESS_PAUSE_US  200
 
 static void *stress_producer(void *arg)
 {
@@ -614,6 +703,10 @@ static void *stress_producer(void *arg)
     return NULL;
 }
 
+/* A producer that waits for room in a full queue must not push an entry
+ * holding a sink that was replaced (and closed, once the queue drained) while
+ * it waited.  The writers keep the queue full, so they are nearly always
+ * waiting, and each switch of sink has a good chance to catch one. */
 void test_concurrent_set_file_with_full_queue_does_not_use_closed_fp(void)
 {
     char paths[2][64];
@@ -627,31 +720,40 @@ void test_concurrent_set_file_with_full_queue_does_not_use_closed_fp(void)
 
     int fds_before = count_open_fds();
 
-    TEST_ASSERT_EQUAL_INT(0, hermes_log_init(2));
+    hold_closes();
+    TEST_ASSERT_EQUAL_INT(0, hermes_log_init(STRESS_QUEUE));
     hermes_log_set_level(HERMES_LOG_LEVEL_ERROR);
     TEST_ASSERT_EQUAL_INT(0, hermes_log_set_file(paths[0], HERMES_LOG_LEVEL_DEBUG, false));
 
     atomic_store(&g_stress_stop, false);
-    pthread_t threads[2];
-    int ids[2] = { 0, 1 };
-    for (int i = 0; i < 2; i++)
+    pthread_t threads[STRESS_PRODUCERS];
+    int ids[STRESS_PRODUCERS];
+    for (int i = 0; i < STRESS_PRODUCERS; i++)
+    {
+        ids[i] = i;
         TEST_ASSERT_EQUAL_INT(0, pthread_create(&threads[i], NULL, stress_producer, &ids[i]));
+    }
 
-    for (int i = 0; i < 300; i++)
-        TEST_ASSERT_EQUAL_INT(0, hermes_log_set_file(paths[i & 1], HERMES_LOG_LEVEL_DEBUG, false));
+    for (int i = 0; i < STRESS_SWITCHES; i++)
+    {
+        TEST_ASSERT_EQUAL_INT(0, hermes_log_set_file(paths[(i + 1) & 1], HERMES_LOG_LEVEL_DEBUG, false));
+        usleep(STRESS_PAUSE_US);
+    }
 
     atomic_store(&g_stress_stop, true);
-    for (int i = 0; i < 2; i++)
+    for (int i = 0; i < STRESS_PRODUCERS; i++)
         pthread_join(threads[i], NULL);
 
     hermes_log_shutdown();
+    long written = release_held_closes();
 
     int fds_after = count_open_fds();
-    TEST_ASSERT_EQUAL_INT_MESSAGE(fds_before, fds_after,
-                                  "concurrent set_file leaked file descriptors");
-
     unlink(paths[0]);
     unlink(paths[1]);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, written,
+                                  "the logger wrote through a FILE it had already closed");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(fds_before, fds_after,
+                                  "concurrent set_file leaked file descriptors");
 }
 
 int main(void)
