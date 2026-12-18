@@ -449,6 +449,26 @@ static void crypto_session_start(const char *remote_call, const char *local_call
     HLOGI(LOG_COMP, "Connected to %s (not encrypted)", remote_call);
 }
 
+/* Commands put on the bus, and those the command bridge has handled: for
+ * arq_wait_tcp_cmds_handled(), so a reply on the control port can wait until
+ * what its command queued has taken effect (#818). */
+static atomic_uint g_cmd_sent, g_cmd_handled;
+
+/* Put a command on the bus and count it, as one step: a command on the bus
+ * but not yet counted, from another thread, would be counted as handled in
+ * the place of one queued after it, and end the wait before that one took
+ * effect.  Never waits for room, so any thread may call it, under any lock. */
+static int bus_send_cmd(const arq_cmd_msg_t *cmd)
+{
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_lock(&lock);
+    int rc = arq_channel_bus_try_send_cmd(&g_bus, cmd);
+    if (rc == 0)
+        atomic_fetch_add(&g_cmd_sent, 1);
+    pthread_mutex_unlock(&lock);
+    return rc;
+}
+
 /* Received bytes this session dropped: the ring was full with nothing
  * reading it.  Once non-zero, nothing more of the session is delivered (the
  * stream would have a hole in it), and the session is ended with the host's
@@ -473,11 +493,6 @@ static void rx_dropped_summary(const char *when)
  * lock this thread holds.  If the command bus is full, rx_abort_tick retries
  * on every pass of the event loop (at least every 500 ms), not only on the
  * next delivery: a peer that stops sending would make none. */
-/* Commands put on the bus, and those the command bridge has handled: for
- * arq_wait_tcp_cmds_handled(), so a reply on the control port can wait until
- * what its command queued has taken effect (#818). */
-static atomic_uint g_cmd_sent, g_cmd_handled;
-
 static void rx_end_session_for_no_reader(void)
 {
     if (g_rx_abort_sent)
@@ -485,9 +500,8 @@ static void rx_end_session_for_no_reader(void)
     arq_cmd_msg_t cmd;
     memset(&cmd, 0, sizeof(cmd));
     cmd.type = ARQ_CMD_ABORT;
-    if (arq_channel_bus_try_send_cmd(&g_bus, &cmd) == 0)
+    if (bus_send_cmd(&cmd) == 0)
     {
-        atomic_fetch_add(&g_cmd_sent, 1);
         g_rx_abort_sent = true;
         HLOGW(LOG_COMP, "Ending the session (ABORT): it can't deliver what it receives");
     }
@@ -3083,10 +3097,7 @@ bool arq_get_runtime_snapshot(arq_runtime_snapshot_t *snapshot)
 int arq_submit_tcp_cmd(const arq_cmd_msg_t *cmd)
 {
     if (!cmd || !g_initialized) return -1;
-    int rc = arq_channel_bus_try_send_cmd(&g_bus, cmd);
-    if (rc == 0)
-        atomic_fetch_add(&g_cmd_sent, 1);
-    return rc;
+    return bus_send_cmd(cmd);
 }
 
 bool arq_wait_tcp_cmds_handled(int timeout_ms)
