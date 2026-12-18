@@ -2407,7 +2407,10 @@ bool arq_handle_incoming_connect_frame(uint8_t *data, size_t frame_size, float r
         /* Bytes 2-3 are the called CRC in every version, so this is a call
          * for us from an older release, 1.9.19, 1.9.18 or 1.9.x: the
          * versions do not connect (docs/CAROUSEL-ARQ.md, "Wire formats"). */
-        if (!is_accept)
+        if (!is_accept && !my_call[0])   /* no callsign of ours yet: see rc == -3 */
+            HLOGD(LOG_COMP, "CALL from another protocol version (Mercury 1.9.x?): not for us, "
+                  "no callsign of ours yet (MYCALL)");
+        else if (!is_accept)
             HLOGW(LOG_COMP, "CALL for %s from another protocol version (Mercury 1.9.x?): not answered",
                   dialed_call);
         return false;
@@ -2417,11 +2420,19 @@ bool arq_handle_incoming_connect_frame(uint8_t *data, size_t frame_size, float r
         /* Minors 1-3 (1.9.21-1.9.27) map the ladder's levels to other
          * modes (arq_protocol_connect_compatible): a session would lose
          * its rounds.  A build's version string does not say its minor:
-         * the log names them. */
-        HLOGW(LOG_COMP, "%s for %s from a station of protocol minor %d (Mercury 1.9.27 or older; "
-              "this build is minor %d, wrapped): the versions do not connect, %s",
-              is_accept ? "ACCEPT" : "CALL", dialed_call, arq_protocol_connect_minor(data),
-              ARQ_CONNECT_MINOR, is_accept ? "ignored" : "not answered");
+         * the log names them.  With no callsign of ours yet (a restart,
+         * before the host's MYCALL) the match above was skipped: the frame
+         * is no more for us than for anyone, and a warning naming "" for a
+         * call between two other stations misleads (on air, KG9NI, 17 Dec
+         * 2026 20:28Z, 10 s after a restart: "CALL for  from ..."). */
+        if (!my_call[0])
+            HLOGD(LOG_COMP, "%s from a station of protocol minor %d: not for us, no callsign of ours "
+                  "yet (MYCALL)", is_accept ? "ACCEPT" : "CALL", arq_protocol_connect_minor(data));
+        else
+            HLOGW(LOG_COMP, "%s for %s from a station of protocol minor %d (Mercury 1.9.27 or older; "
+                  "this build is minor %d, wrapped): the versions do not connect, %s",
+                  is_accept ? "ACCEPT" : "CALL", dialed_call, arq_protocol_connect_minor(data),
+                  ARQ_CONNECT_MINOR, is_accept ? "ignored" : "not answered");
         /* An ACCEPT has the wire format of every 2.x minor: the FSM checks it
          * answers the CALL it is making, and that call ends. */
         if (is_accept && arq_protocol_parse_accept(data, frame_size, &acc) == 0)
