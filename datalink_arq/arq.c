@@ -473,6 +473,11 @@ static void rx_dropped_summary(const char *when)
  * lock this thread holds.  If the command bus is full, rx_abort_tick retries
  * on every pass of the event loop (at least every 500 ms), not only on the
  * next delivery: a peer that stops sending would make none. */
+/* Commands put on the bus, and those the command bridge has handled: for
+ * arq_wait_tcp_cmds_handled(), so a reply on the control port can wait until
+ * what its command queued has taken effect (#818). */
+static atomic_uint g_cmd_sent, g_cmd_handled;
+
 static void rx_end_session_for_no_reader(void)
 {
     if (g_rx_abort_sent)
@@ -482,6 +487,7 @@ static void rx_end_session_for_no_reader(void)
     cmd.type = ARQ_CMD_ABORT;
     if (arq_channel_bus_try_send_cmd(&g_bus, &cmd) == 0)
     {
+        atomic_fetch_add(&g_cmd_sent, 1);
         g_rx_abort_sent = true;
         HLOGW(LOG_COMP, "Ending the session (ABORT): it can't deliver what it receives");
     }
@@ -1347,7 +1353,10 @@ static void *arq_cmd_bridge_worker(void *arg)
     arq_cmd_msg_t msg;
     (void)arg;
     while (arq_channel_bus_recv_cmd(&g_bus, &msg) == 0)
+    {
         handle_cmd(&msg);
+        atomic_fetch_add(&g_cmd_handled, 1);
+    }
     return NULL;
 }
 
@@ -3074,7 +3083,24 @@ bool arq_get_runtime_snapshot(arq_runtime_snapshot_t *snapshot)
 int arq_submit_tcp_cmd(const arq_cmd_msg_t *cmd)
 {
     if (!cmd || !g_initialized) return -1;
-    return arq_channel_bus_try_send_cmd(&g_bus, cmd);
+    int rc = arq_channel_bus_try_send_cmd(&g_bus, cmd);
+    if (rc == 0)
+        atomic_fetch_add(&g_cmd_sent, 1);
+    return rc;
+}
+
+bool arq_wait_tcp_cmds_handled(int timeout_ms)
+{
+    if (!g_initialized)
+        return false;
+    unsigned target = atomic_load(&g_cmd_sent);
+    for (int i = 0; (int)(atomic_load(&g_cmd_handled) - target) < 0; i++)
+    {
+        if (i >= timeout_ms)
+            return false;
+        hermes_usleep(1000);
+    }
+    return true;
 }
 
 int arq_submit_tcp_payload(const uint8_t *data, size_t len)

@@ -449,6 +449,18 @@ bool arq_get_runtime_snapshot(arq_runtime_snapshot_t *snapshot);
 int arq_submit_tcp_cmd(const arq_cmd_msg_t *cmd);
 
 /**
+ * @brief Wait until the ARQ command thread has handled every command put on
+ *        the bus before this call.
+ *
+ * For a control-port reply that must not run ahead of its command's effect:
+ * MYCALL's OK and REGISTERED, after which a host may ask for anything that
+ * reads the callsign (#818).
+ * @param timeout_ms Longest wait, in milliseconds.
+ * @return true when they were all handled; false on timeout or before init.
+ */
+bool arq_wait_tcp_cmds_handled(int timeout_ms);
+
+/**
  * @brief Submit payload bytes from TCP bridge to ARQ.
  * @param data Payload bytes.
  * @param len Payload length in bytes.
