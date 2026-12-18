@@ -21,6 +21,7 @@ func mercuryLogStatus() string { return "" }
 func mercuryConfigStatus() (string, bool) { return "", true }
 
 func mercuryConfigCreated() bool { return false }
+func mercuryRadioOK() bool       { return true }
 
 func mercuryGoodbye() {}
 

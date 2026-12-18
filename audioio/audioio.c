@@ -128,6 +128,13 @@ static char s_capture_unresolved_reason[192];
 static char s_playback_unresolved_reason[192];
 static int s_buffers_initialized = 0;
 static volatile bool audio_shutdown_ = false;  // local stop flag for audio threads
+static bool s_threads_started = false;
+
+static void *noop_thread(void *unused)
+{
+    (void) unused;
+    return NULL;
+}
 
 /* Audio path health, reported to the UI so a bad device choice is visible.
  * Does not stop the process itself: the GUI needs mercury alive to pick a
@@ -137,11 +144,20 @@ static audio_health_t  s_cap_health  = AUDIO_HEALTH_STOPPED;
 static audio_health_t  s_play_health = AUDIO_HEALTH_STOPPED;
 /* One reason per direction: a path that comes up must not wipe the other's
  * failure, and the command line's exit names both when both fail. */
-static char            s_cap_reason[192];
-static char            s_play_reason[192];
+static char            s_cap_reason[256];
+static char            s_play_reason[256];
 
 /* [audio] pulse_keepalive (audioio_set_pulse_keepalive). */
 static _Atomic bool s_pulse_keepalive = false;
+
+/* Startup auto-probe mode: ALSA opens use SND_PCM_NONBLOCK while true so a
+ * busy exclusive PCM fails immediately instead of blocking pthread_join(). */
+static _Atomic bool s_probing = false;
+
+void audioio_set_probing(bool probing)
+{
+    atomic_store_explicit(&s_probing, probing, memory_order_release);
+}
 
 static void audio_health_set(bool capture, audio_health_t st, const char *reason)
 {
@@ -149,7 +165,7 @@ static void audio_health_set(bool capture, audio_health_t st, const char *reason
     if (capture) s_cap_health = st; else s_play_health = st;
     char *r = capture ? s_cap_reason : s_play_reason;
     if (st == AUDIO_HEALTH_FAILED && reason)
-        snprintf(r, sizeof(s_cap_reason), "%s: %.180s", capture ? "capture" : "playback", reason);
+        snprintf(r, sizeof(s_cap_reason), "%s: %.240s", capture ? "capture" : "playback", reason);
     else if (st == AUDIO_HEALTH_RUNNING)
         r[0] = '\0';
     pthread_mutex_unlock(&s_health_lock);
@@ -171,11 +187,21 @@ audio_health_t audioio_playback_health(void)
     return v;
 }
 
-/* The failed directions' reasons, "; " between them.  Caller holds the lock. */
+/* The failed directions' reasons, "; " between them.  When both directions
+ * failed with the exact same underlying error, emit it once so combined probe
+ * summaries stay concise and avoid truncation.  Caller holds the lock. */
 static void health_reason_locked(char *buf, size_t buflen)
 {
     const char *c = s_cap_health  == AUDIO_HEALTH_FAILED ? s_cap_reason  : "";
     const char *p = s_play_health == AUDIO_HEALTH_FAILED ? s_play_reason : "";
+    if (c[0] && p[0]) {
+        const char *cm = strncmp(c, "capture: ", 9) == 0 ? c + 9 : c;
+        const char *pm = strncmp(p, "playback: ", 10) == 0 ? p + 10 : p;
+        if (strcmp(cm, pm) == 0) {
+            snprintf(buf, buflen, "%s", cm);
+            return;
+        }
+    }
     snprintf(buf, buflen, "%s%s%s", c, c[0] && p[0] ? "; " : "", p);
 }
 
@@ -243,13 +269,21 @@ static int get_soundcard_list_int(int audio_system, int mode,
 struct conf {
     const char *cmd;
     ffaudio_conf buf;
-    uint8_t flags;
+    uint32_t flags;
     uint8_t exclusive;
     uint8_t hwdev;
     uint8_t loopback;
     uint8_t nonblock;
     uint8_t wav;
 };
+
+/* conf.flags must hold every FFAUDIO_O_* bit, including
+ * FFAUDIO_O_NONBLOCK_OPEN (0x0800, bit 11).  A uint8_t field silently
+ * truncated that bit to 0, so the ALSA probe open stayed blocking and a
+ * busy PCM stalled startup in pthread_join; tie the assertion to the
+ * field width so narrowing the field breaks the build here. */
+_Static_assert(sizeof(((struct conf *)0)->flags) * 8 > 11,
+               "conf.flags must hold FFAUDIO_O_NONBLOCK_OPEN (0x0800)");
 
 
 static inline void ffthread_sleep(ffuint msec)
@@ -315,26 +349,35 @@ static bool pulse_init_already_initialized(const ffaudio_init_conf *aconf)
     return aconf && aconf->error && strcmp(aconf->error, "already initialized") == 0;
 }
 
-static int pulse_shared_init(bool *did_init)
+static int pulse_shared_init_err(bool *did_init, char *errbuf, size_t errsz)
 {
     ffaudio_interface *audio = (ffaudio_interface *) &ffpulse;
     ffaudio_init_conf aconf = {};
     aconf.app_name = "mercury";
     if (did_init)
         *did_init = false;
+    if (errbuf && errsz > 0)
+        errbuf[0] = '\0';
 
     if (audio->init(&aconf) != 0)
     {
         if (pulse_init_already_initialized(&aconf))
             return 0;
-        HLOGE("audio-pulse", "Error initializing PulseAudio: %s",
-              aconf.error ? aconf.error : "unknown");
+        const char *msg = aconf.error ? aconf.error : "unknown";
+        HLOGE("audio-pulse", "Error initializing PulseAudio: %s", msg);
+        if (errbuf && errsz > 0)
+            snprintf(errbuf, errsz, "%s", msg);
         return -1;
     }
 
     if (did_init)
         *did_init = true;
     return 0;
+}
+
+static int pulse_shared_init(bool *did_init)
+{
+    return pulse_shared_init_err(did_init, NULL, 0);
 }
 
 static void pulse_shared_uninit(void)
@@ -366,7 +409,7 @@ int audioio_pick_default_subsystem(void)
 #endif
 }
 
-int audioio_available_subsystems(int *subsystems, int max)
+int audioio_auto_subsystems(int *subsystems, int max)
 {
     int n = 0;
     if (!subsystems || max <= 0)
@@ -390,9 +433,16 @@ int audioio_available_subsystems(int *subsystems, int max)
 #else
     ADD(AUDIO_SUBSYSTEM_ALSA);
 #endif
-    ADD(AUDIO_SUBSYSTEM_HL2);        /* a network radio: every platform */
 #undef ADD
 
+    return n;
+}
+
+int audioio_available_subsystems(int *subsystems, int max)
+{
+    int n = audioio_auto_subsystems(subsystems, max);
+    if (n < max)
+        subsystems[n++] = AUDIO_SUBSYSTEM_HL2;        /* a network radio: every platform */
     return n;
 }
 
@@ -1474,6 +1524,17 @@ void *radio_playback_thread(void *device_ptr)
      * run.  Non-blocking returns 0 instead, and the loop paces itself. */
     if (audio == (ffaudio_interface *) &ffpulse)
         conf.flags |= FFAUDIO_O_NONBLOCK;
+    /* During startup auto-probe, open ALSA with SND_PCM_NONBLOCK (blocking
+     * mode is restored once opened) so a busy exclusive PCM fails immediately
+     * instead of blocking pthread_join() on fallback.  The bit stays set
+     * for this thread's whole life on purpose: conf is reused by every
+     * recovery reopen below, and a nonblocking reopen fails fast into the
+     * existing backoff loop instead of blocking past the shutdown flags.
+     * The PulseAudio/PipeWire ALSA plugin's own connect is not bounded by
+     * this; that residual stall predates the probe and is not worsened. */
+    if (audio == (ffaudio_interface *) &ffalsa &&
+        atomic_load_explicit(&s_probing, memory_order_acquire))
+        conf.flags |= FFAUDIO_O_NONBLOCK_OPEN;
 #endif
     ffaudio_init_conf aconf = {};
     aconf.app_name = "mercury_playback";
@@ -2106,6 +2167,14 @@ void *radio_capture_thread(void *device_ptr)
      * immediately on no-data, handing control back so the stall watchdog can
      * tear the device down and reopen it. */
     conf.flags = FFAUDIO_CAPTURE | FFAUDIO_O_NONBLOCK;
+#if defined(AUDIOIO_ALSA_PULSE)
+    /* Same probe/reopen rationale as the playback thread: the bit stays
+     * set for the thread's life so stall-recovery reopens also fail fast
+     * into the backoff loop instead of blocking indefinitely. */
+    if (audio == (ffaudio_interface *) &ffalsa &&
+        atomic_load_explicit(&s_probing, memory_order_acquire))
+        conf.flags |= FFAUDIO_O_NONBLOCK_OPEN;
+#endif
     ffaudio_init_conf aconf = {};
     aconf.app_name = "mercury_capture";
 
@@ -3460,6 +3529,7 @@ void audioio_deinit_buffers(void)
 int audioio_init_internal(char *capture_dev, char *playback_dev, int audio_subsys, int capture_channel_layout, pthread_t *radio_capture,
                           pthread_t *radio_playback)
 {
+    audioio_health_reset();
     audio_subsystem = audio_subsys;
     if (capture_channel_layout == LEFT ||
         capture_channel_layout == RIGHT ||
@@ -3512,6 +3582,7 @@ int audioio_init_internal(char *capture_dev, char *playback_dev, int audio_subsy
         pthread_create(radio_playback, NULL, fifo_playback_thread, (void *) s_playback_dev);
         s_radio_capture = *radio_capture;
         s_radio_playback = *radio_playback;
+        s_threads_started = true;
         return 0;
     }
 
@@ -3529,6 +3600,7 @@ int audioio_init_internal(char *capture_dev, char *playback_dev, int audio_subsy
         pthread_create(radio_playback, NULL, idle_thread, NULL);
         s_radio_capture = *radio_capture;
         s_radio_playback = *radio_playback;
+        s_threads_started = true;
         return 0;
 #endif
     }
@@ -3543,6 +3615,7 @@ int audioio_init_internal(char *capture_dev, char *playback_dev, int audio_subsy
         pthread_create(radio_playback, NULL, idle_thread, NULL);
         s_radio_capture = *radio_capture;
         s_radio_playback = *radio_playback;
+        s_threads_started = true;
         return 0;
 #endif
     }
@@ -3553,6 +3626,7 @@ int audioio_init_internal(char *capture_dev, char *playback_dev, int audio_subsy
         pthread_create(radio_playback, NULL, idle_thread, NULL);
         s_radio_capture = *radio_capture;
         s_radio_playback = *radio_playback;
+        s_threads_started = true;
         return 0;
     }
 
@@ -3562,6 +3636,7 @@ int audioio_init_internal(char *capture_dev, char *playback_dev, int audio_subsy
         pthread_create(radio_playback, NULL, null_playback_thread, NULL);
         s_radio_capture = *radio_capture;
         s_radio_playback = *radio_playback;
+        s_threads_started = true;
         return 0;
     }
 
@@ -3571,29 +3646,50 @@ int audioio_init_internal(char *capture_dev, char *playback_dev, int audio_subsy
      * here, both threads will see "already initialized" and proceed normally
      * rather than one of them failing and exiting early.
      */
+    bool pulse_init_failed = false;
 #if defined(AUDIOIO_ALSA_PULSE)
     if (audio_subsystem == AUDIO_SUBSYSTEM_PULSE)
     {
-        (void) pulse_shared_init(NULL);
+        char pulse_err[192] = "";
+        if (pulse_shared_init_err(NULL, pulse_err, sizeof(pulse_err)) != 0)
+        {
+            const char *why = pulse_err[0] ? pulse_err : "PulseAudio init failed";
+            audio_health_set(true, AUDIO_HEALTH_FAILED, why);
+            audio_health_set(false, AUDIO_HEALTH_FAILED, why);
+            pulse_init_failed = true;
+        }
     }
 #endif
 
-    pthread_create(radio_capture, NULL, radio_capture_thread, (void *) s_capture_dev);
-    pthread_create(radio_playback, NULL, radio_playback_thread, (void *) s_playback_dev);
+    if (pulse_init_failed)
+    {
+        pthread_create(radio_capture, NULL, noop_thread, NULL);
+        pthread_create(radio_playback, NULL, noop_thread, NULL);
+    }
+    else
+    {
+        pthread_create(radio_capture, NULL, radio_capture_thread, (void *) s_capture_dev);
+        pthread_create(radio_playback, NULL, radio_playback_thread, (void *) s_playback_dev);
+    }
 
     // Keep internal copies of thread handles
     s_radio_capture = *radio_capture;
     s_radio_playback = *radio_playback;
+    s_threads_started = true;
 
     return 0;
 }
 
 static void audioio_stop_threads(void)
 {
+    if (!s_threads_started)
+        return;
+
     audio_shutdown_ = true;
     pthread_join(s_radio_capture, NULL);
     pthread_join(s_radio_playback, NULL);
     audio_shutdown_ = false;
+    s_threads_started = false;
 
     HLOGI("audio-stop", "audioio threads stopped");
 }
@@ -3606,7 +3702,8 @@ int audioio_restart(const char *capture_dev, const char *playback_dev,
     audioio_health_reset();
 
 #if defined(AUDIOIO_ALSA_PULSE)
-    if (audio_subsystem == AUDIO_SUBSYSTEM_PULSE || audio_subsys == AUDIO_SUBSYSTEM_PULSE)
+    bool lock_pulse = (audio_subsystem == AUDIO_SUBSYSTEM_PULSE || audio_subsys == AUDIO_SUBSYSTEM_PULSE);
+    if (lock_pulse)
         pthread_mutex_lock(&s_pulse_lock);
     bool was_pulse = (audio_subsystem == AUDIO_SUBSYSTEM_PULSE);
     if (was_pulse)
@@ -3654,11 +3751,12 @@ int audioio_restart(const char *capture_dev, const char *playback_dev,
     if (audio_subsystem == AUDIO_SUBSYSTEM_NULL)
     {
 #if defined(AUDIOIO_ALSA_PULSE)
-        if (was_pulse || audio_subsystem == AUDIO_SUBSYSTEM_PULSE)
+        if (lock_pulse)
             pthread_mutex_unlock(&s_pulse_lock);
 #endif
         pthread_create(&s_radio_capture, NULL, null_capture_thread, NULL);
         pthread_create(&s_radio_playback, NULL, null_playback_thread, NULL);
+        s_threads_started = true;
         HLOGI("audio-restart", "null audio threads restarted");
         return 0;
     }
@@ -3666,12 +3764,13 @@ int audioio_restart(const char *capture_dev, const char *playback_dev,
     if (audio_subsystem == AUDIO_SUBSYSTEM_FIFO)
     {
 #if defined(AUDIOIO_ALSA_PULSE)
-        if (was_pulse || audio_subsystem == AUDIO_SUBSYSTEM_PULSE)
+        if (lock_pulse)
             pthread_mutex_unlock(&s_pulse_lock);
 #endif
         fifo_ignore_sigpipe();
         pthread_create(&s_radio_capture, NULL, fifo_capture_thread, (void *) s_capture_dev);
         pthread_create(&s_radio_playback, NULL, fifo_playback_thread, (void *) s_playback_dev);
+        s_threads_started = true;
         HLOGI("audio-restart", "FIFO audio threads restarted");
         return 0;
     }
@@ -3679,11 +3778,12 @@ int audioio_restart(const char *capture_dev, const char *playback_dev,
     if (audio_subsystem == AUDIO_SUBSYSTEM_HL2)
     {
 #if defined(AUDIOIO_ALSA_PULSE)
-        if (was_pulse || audio_subsystem == AUDIO_SUBSYSTEM_PULSE)
+        if (lock_pulse)
             pthread_mutex_unlock(&s_pulse_lock);
 #endif
         pthread_create(&s_radio_capture, NULL, hl2_transport_thread, (void *) &s_hl2_ctx);
         pthread_create(&s_radio_playback, NULL, idle_thread, NULL);
+        s_threads_started = true;
         HLOGI("audio-restart", "Hermes-Lite 2 transport restarted");
         return 0;
     }
@@ -3692,7 +3792,7 @@ int audioio_restart(const char *capture_dev, const char *playback_dev,
     if (audio_subsystem == AUDIO_SUBSYSTEM_SOCK)
     {
 #if defined(AUDIOIO_ALSA_PULSE)
-        if (was_pulse || audio_subsystem == AUDIO_SUBSYSTEM_PULSE)
+        if (lock_pulse)
             pthread_mutex_unlock(&s_pulse_lock);
 #endif
         if (!sock_resolve_path())
@@ -3700,6 +3800,7 @@ int audioio_restart(const char *capture_dev, const char *playback_dev,
         fifo_ignore_sigpipe();
         pthread_create(&s_radio_capture, NULL, sock_transport_thread, (void *) s_capture_dev);
         pthread_create(&s_radio_playback, NULL, idle_thread, NULL);
+        s_threads_started = true;
         HLOGI("audio-restart", "sock lockstep threads restarted");
         return 0;
     }
@@ -3707,28 +3808,46 @@ int audioio_restart(const char *capture_dev, const char *playback_dev,
     if (audio_subsystem == AUDIO_SUBSYSTEM_RTP)
     {
 #if defined(AUDIOIO_ALSA_PULSE)
-        if (was_pulse || audio_subsystem == AUDIO_SUBSYSTEM_PULSE)
+        if (lock_pulse)
             pthread_mutex_unlock(&s_pulse_lock);
 #endif
         pthread_create(&s_radio_capture, NULL, rtp_transport_thread, NULL);
         pthread_create(&s_radio_playback, NULL, idle_thread, NULL);
+        s_threads_started = true;
         HLOGI("audio-restart", "RTP transport restarted");
         return 0;
     }
 #endif
 
+    bool pulse_init_failed = false;
 #if defined(AUDIOIO_ALSA_PULSE)
     if (audio_subsystem == AUDIO_SUBSYSTEM_PULSE)
     {
-        (void) pulse_shared_init(NULL);
+        char pulse_err[192] = "";
+        if (pulse_shared_init_err(NULL, pulse_err, sizeof(pulse_err)) != 0)
+        {
+            const char *why = pulse_err[0] ? pulse_err : "PulseAudio init failed";
+            audio_health_set(true, AUDIO_HEALTH_FAILED, why);
+            audio_health_set(false, AUDIO_HEALTH_FAILED, why);
+            pulse_init_failed = true;
+        }
     }
 #endif
 
-    pthread_create(&s_radio_capture, NULL, radio_capture_thread, (void *) s_capture_dev);
-    pthread_create(&s_radio_playback, NULL, radio_playback_thread, (void *) s_playback_dev);
+    if (pulse_init_failed)
+    {
+        pthread_create(&s_radio_capture, NULL, noop_thread, NULL);
+        pthread_create(&s_radio_playback, NULL, noop_thread, NULL);
+    }
+    else
+    {
+        pthread_create(&s_radio_capture, NULL, radio_capture_thread, (void *) s_capture_dev);
+        pthread_create(&s_radio_playback, NULL, radio_playback_thread, (void *) s_playback_dev);
+    }
+    s_threads_started = true;
 
 #if defined(AUDIOIO_ALSA_PULSE)
-    if (was_pulse || audio_subsystem == AUDIO_SUBSYSTEM_PULSE)
+    if (lock_pulse)
         pthread_mutex_unlock(&s_pulse_lock);
 #endif
 
@@ -3736,13 +3855,34 @@ int audioio_restart(const char *capture_dev, const char *playback_dev,
     return 0;
 }
 
+void audioio_abort_failed(const char *reason)
+{
+    audioio_stop_threads();
+
+#if defined(AUDIOIO_ALSA_PULSE)
+    if (audio_subsystem == AUDIO_SUBSYSTEM_PULSE)
+    {
+        pthread_mutex_lock(&s_pulse_lock);
+        pulse_shared_uninit();
+        pthread_mutex_unlock(&s_pulse_lock);
+    }
+#endif
+
+    pthread_mutex_lock(&s_health_lock);
+    s_cap_health = AUDIO_HEALTH_FAILED;
+    s_play_health = AUDIO_HEALTH_FAILED;
+    snprintf(s_cap_reason, sizeof(s_cap_reason), "%s",
+             (reason && reason[0]) ? reason : "audio initialization failed");
+    s_play_reason[0] = '\0';
+    pthread_mutex_unlock(&s_health_lock);
+}
+
 int audioio_deinit(pthread_t *radio_capture, pthread_t *radio_playback)
 {
     // The external thread handles may be stale after a restart; use internal statics instead.
     (void) radio_capture;
     (void) radio_playback;
-    pthread_join(s_radio_capture, NULL);
-    pthread_join(s_radio_playback, NULL);
+    audioio_stop_threads();
 
 #if defined(AUDIOIO_ALSA_PULSE)
     if (audio_subsystem == AUDIO_SUBSYSTEM_PULSE)

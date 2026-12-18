@@ -150,6 +150,21 @@ bool audioio_rings_external(int audio_system);
  * runtime choice; a UI should hide its subsystem picker then. */
 int audioio_available_subsystems(int *subsystems, int max);
 
+/* Fill subsystems[0..max-1] with the compiled-in local audio backends in
+ * automatic startup-probe order (excluding network/virtual backends such as
+ * hl2/shm/null/fifo/sock/rtp).  Returns the number written. */
+int audioio_auto_subsystems(int *subsystems, int max);
+
+/* Stop any audio threads left running after a failed startup probe, tear down
+ * any partially initialized backend state, and record both paths FAILED with
+ * `reason` so the UI surfaces one combined error while staying open. */
+void audioio_abort_failed(const char *reason);
+
+/* Mark whether audioio is currently running a startup auto-probe.  While true,
+ * ALSA opens use SND_PCM_NONBLOCK (restoring blocking mode once opened) so a
+ * busy exclusive PCM fails immediately instead of blocking pthread_join(). */
+void audioio_set_probing(bool probing);
+
 /* The Hermes-Lite 2's radio settings (-x hl2): frequency (0 = unset, never
  * transmits), RX gain -12..+48 dB, TX drive 0..255, the 5 W PA.  Live: a
  * running transport picks them up within a few ms.  The daemon build has no

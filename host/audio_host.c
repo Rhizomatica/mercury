@@ -160,6 +160,22 @@ int audioio_available_subsystems(int *subsystems, int max)
     return 0;
 }
 
+int audioio_auto_subsystems(int *subsystems, int max)
+{
+    (void) subsystems; (void) max;
+    return 0;
+}
+
+void audioio_abort_failed(const char *reason)
+{
+    (void) reason;
+}
+
+void audioio_set_probing(bool probing)
+{
+    (void) probing;
+}
+
 int audioio_restart(const char *capture_dev, const char *playback_dev,
                     int audio_subsys, int capture_channel_layout)
 {

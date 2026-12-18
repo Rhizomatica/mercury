@@ -165,13 +165,10 @@ static ui_ctx_t       *g_ui_ctx = NULL;
 static int ui_apply_ptt_config(ui_ctx_t *ctx, const ptt_config_t *config)
 {
     int rc = radio_io_restart(config);
-    if (rc != 0)
-    {
-        HLOGE(UI_LOG_TAG, "PTT restart failed (method=%s device=%s rc=%d)",
-              cfg_ptt_method_name(config->method), config->device, rc);
-        return rc;
-    }
 
+    /* Persist valid settings even if the radio is currently off or unplugged so
+     * the operator does not lose their radio model / port selection on restart.
+     * Invalid inputs were already rejected before calling this helper. */
     pthread_mutex_lock(&ctx->cfg_mutex);
     ctx->cfg.ptt = *config;
     if (ctx->cfg_path[0] && cfg_write(&ctx->cfg, ctx->cfg_path))
@@ -179,6 +176,13 @@ static int ui_apply_ptt_config(ui_ctx_t *ctx, const ptt_config_t *config)
     pthread_mutex_unlock(&ctx->cfg_mutex);
 
     ctx->radio_list_pending = 1;
+    if (rc != 0)
+    {
+        HLOGE(UI_LOG_TAG, "PTT restart failed (method=%s device=%s rc=%d); settings saved for next start",
+              cfg_ptt_method_name(config->method), config->device, rc);
+        return rc;
+    }
+
     HLOGI(UI_LOG_TAG, "PTT restarted (method=%s device=%s)",
           cfg_ptt_method_name(config->method),
           config->device[0] ? config->device : "none");
