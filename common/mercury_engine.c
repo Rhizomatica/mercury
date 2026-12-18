@@ -428,6 +428,7 @@ int mercury_engine_init(const mercury_config *cfg,
     if (!audioio_rings_external(g_audio_system))
     {
         int candidates[8];
+        bool probe_failed = false;
         int n_cand = auto_probe ? audioio_auto_subsystems(candidates, 8) : 0;
         if (auto_probe && n_cand > 1)
         {
@@ -449,6 +450,7 @@ int mercury_engine_init(const mercury_config *cfg,
             audioio_set_probing(false);
             if (probe_rc != 0)
             {
+                probe_failed = true;
                 if (pctx.fatal_init_err)
                 {
                     fprintf(stderr, "mercury_engine: audio I/O init failed\n");
@@ -489,10 +491,13 @@ int mercury_engine_init(const mercury_config *cfg,
         char resolved_play[sizeof(g_output_dev)] = "";
         audioio_get_resolved_devices(resolved_cap, sizeof(resolved_cap),
                                      resolved_play, sizeof(resolved_play));
-        if (g_input_dev[0] != '\0' && resolved_cap[0] != '\0' &&
+        /* Not after a failed probe: audioio still holds the last candidate's
+         * devices (e.g. the OSS node resolve_device_string() picked), which
+         * must not be paired with the default subsystem shown in the UI. */
+        if (!probe_failed && g_input_dev[0] != '\0' && resolved_cap[0] != '\0' &&
             strcmp(resolved_cap, g_input_dev) != 0)
             snprintf(g_input_dev, sizeof(g_input_dev), "%s", resolved_cap);
-        if (g_output_dev[0] != '\0' && resolved_play[0] != '\0' &&
+        if (!probe_failed && g_output_dev[0] != '\0' && resolved_play[0] != '\0' &&
             strcmp(resolved_play, g_output_dev) != 0)
             snprintf(g_output_dev, sizeof(g_output_dev), "%s", resolved_play);
     }

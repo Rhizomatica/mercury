@@ -90,7 +90,7 @@ int audio_fallback_select(const int *candidates, int n,
 
     for (int i = 0; i < n; i++)
     {
-        char errbuf[192];
+        char errbuf[AUDIO_FALLBACK_ERR_MAX];
         errbuf[0] = '\0';
 
         int rc = try_fn(candidates[i], errbuf, sizeof(errbuf), ctx);

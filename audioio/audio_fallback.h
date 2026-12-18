@@ -24,6 +24,11 @@
 #include <stdbool.h>
 #include <stddef.h>
 
+/* Size of the per-candidate error buffer handed to try_fn: matches the
+ * 256-byte health reasons audioio.c keeps, so a backend's reason reaches
+ * the summary uncut. */
+#define AUDIO_FALLBACK_ERR_MAX 256
+
 typedef int (*audio_fallback_try_fn)(int subsys, char *errbuf, size_t errsz, void *ctx);
 typedef const char *(*audio_fallback_name_fn)(int subsys);
 

@@ -165,6 +165,25 @@ void test_select_single_candidate_omits_all_prefix(void)
     TEST_ASSERT_EQUAL_STRING("no audio endpoint", summary);
 }
 
+void test_select_long_reason_is_not_cut_at_192(void)
+{
+    /* 240 chars: audioio keeps reasons in 256-byte buffers, and the
+     * engine's why[256] must not be cut again by audio_fallback_select. */
+    char longreason[241];
+    memset(longreason, 'x', 240);
+    longreason[240] = '\0';
+    int cands[] = {0};
+    mock_ctx_t m = { .pass_subsys = -99, .errors = {longreason} };
+    int chosen = -1;
+    char summary[256];
+
+    int rc = audio_fallback_select(cands, 1, mock_try, &m, mock_name,
+                                   &chosen, summary, sizeof(summary));
+    TEST_ASSERT_EQUAL_INT(-1, rc);
+    TEST_ASSERT_EQUAL_size_t(240, strlen(summary));
+    TEST_ASSERT_EQUAL_STRING(longreason, summary);
+}
+
 void test_select_empty_candidates_safe(void)
 {
     mock_ctx_t m = {.pass_subsys = 0};
@@ -290,6 +309,7 @@ int main(void)
     RUN_TEST(test_select_all_fail_sanitizes_json_chars);
     RUN_TEST(test_select_empty_error_falls_back_to_default_phrase);
     RUN_TEST(test_select_single_candidate_omits_all_prefix);
+    RUN_TEST(test_select_long_reason_is_not_cut_at_192);
     RUN_TEST(test_select_empty_candidates_safe);
     RUN_TEST(test_select_timeout_rc_minus_two_uses_timed_out_phrase);
     RUN_TEST(test_select_busy_exclusive_pcm_moves_to_next_backend_without_releasing);
