@@ -759,7 +759,8 @@ func main() {
 			})
 		}
 		if uiLog != nil {
-			_, _ = uiLog.WriteString(msg)
+			ts := time.Now().Format("2006-01-02 15:04:05.000 ")
+			_, _ = uiLog.WriteString(formatTimestampedLog(ts, msg))
 		}
 	}
 
@@ -1018,10 +1019,7 @@ func main() {
 		// use, otherwise leaves the UI showing a healthy station that hears
 		// nothing -- so surface it as a dialog on the transition to failure.
 		if !status.AudioOk && (!seenStatus || prevAudioOk) {
-			msg := status.AudioError
-			if msg == "" {
-				msg = "The audio device could not be started."
-			}
+			msg := formatAudioError(status.AudioError)
 			runOnUI(func() {
 				dialog.ShowInformation("Audio Device Error", msg, myWindow)
 			})
@@ -1173,10 +1171,12 @@ func main() {
 				case DeviceListEvent:
 					switch e.Kind {
 					case DeviceCapture:
+						e.Items = withMissingSelected(e.Items, e.Selected)
 						state.captureItems = e.Items
 						state.captureSelected = e.Selected
 						refreshSelect(bindings.captureSelect, e.Items, e.Selected, true)
 					case DevicePlayback:
+						e.Items = withMissingSelected(e.Items, e.Selected)
 						state.playbackItems = e.Items
 						state.playbackSelected = e.Selected
 						refreshSelect(bindings.playbackSelect, e.Items, e.Selected, true)
@@ -1642,6 +1642,47 @@ func main() {
 			} else {
 				appendLog(fmt.Sprintf("Sent PTT config: method=%s model=%s path=%s baud=%s line=%s invert=%s gpio=%s\n",
 					method, modelID, devPath, serialSpeed, pttLine, pttInvert, cm108GPIO))
+				if method == "hamlib" {
+					modelName := bindings.radioSelect.Selected
+					for _, it := range state.radioItems {
+						if it.ID == modelID {
+							modelName = it.Name
+							break
+						}
+					}
+					newCap, newPlay, capName, playName, changed := autoSelectAudioForRadio(
+						modelName, state.captureSelected, state.playbackSelected,
+						state.captureItems, state.playbackItems)
+					if changed {
+						if newCap == "" {
+							newCap = "default"
+						}
+						if newPlay == "" {
+							newPlay = "default"
+						}
+						ch := bindings.channelSelect.Selected
+						if ch == "" {
+							ch = "left"
+						}
+						if err := sendWSCommand("set_audio_config", newCap, newPlay, ch, "", "", "", ""); err != nil {
+							appendLog(fmt.Sprintf("Failed to auto-select sound card for %s: %v\n", modelName, err))
+						} else {
+							appendLog(fmt.Sprintf("Auto-selected sound card for %s (capture=%s playback=%s)\n",
+								modelName, newCap, newPlay))
+							label := capName
+							if label == "" {
+								label = playName
+							}
+							if label == "" {
+								label = newCap
+							}
+							dialog.ShowInformation("Sound Card Auto-Selected",
+								fmt.Sprintf("Automatically selected \"%s\" for %s.\nYou can change this anytime in Settings -> Soundcards.",
+									label, modelName),
+								myWindow)
+						}
+					}
+				}
 			}
 		})
 
@@ -1981,6 +2022,14 @@ func main() {
 		saveWindowGeometry(myWindow, myApp.Preferences())
 		shutdownOnce.Do(func() {
 			go func() {
+				// Outer watchdog: mercuryGoodbye() is bounded at 40 s and the
+				// inner teardown watchdog below gives 5 s for unkeying/joins.
+				// 50 s leaves full margin for normal teardown while ensuring
+				// a wedged goodbye never strands the background process.
+				go func() {
+					time.Sleep(50 * time.Second)
+					os.Exit(0)
+				}()
 				// A session up is ended on the air first (up to 40 s, the
 				// window already closed); the 5 s watchdog below is for the
 				// teardown's joins and must not count it.
@@ -2087,6 +2136,14 @@ func main() {
 		}
 		engineReady.Store(true)
 		connectLink()
+		if !mercuryRadioOK() {
+			appendLog("Configured radio/PTT could not be opened at startup — check Settings -> Radio Config.\n")
+			runOnUI(func() {
+				dialog.ShowInformation("Radio Connection",
+					"Could not connect to the configured radio.\nCheck that your radio is powered on and connected via USB, then open Settings -> Radio Config and press Apply to reconnect.",
+					myWindow)
+			})
+		}
 		if !micGranted {
 			whenMicGranted(func() {
 				// Empty devices keep the engine's; the channel is the one shown.

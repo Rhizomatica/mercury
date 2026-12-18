@@ -323,6 +323,31 @@ Results:
   `Connects` failed on a tie with the caller giving up, in the old code too:
   the reason for 0.25 s.  The floor call interval is safe from 21 s up (the
   code's is 24 s).
+- `ScanN`, `arq:call_scanning` (#807), a caller for a callee that scans: every
+  CALL on fast but each 8th, on the floor; 5 and 7 s in turn between them
+  (`IvScan`), the floor's interval before and after a floor CALL.  Off (0)
+  in every other config, whose counts it does not change.  `R` = 16, the
+  code's least; a horizon that takes in the first floor CALL.
+  - `ConnectCarrier_scan.cfg` (every path "any", decoders always on an
+    ACCEPT): `NoOverlap` holds.  `_scan_early`: `Early` holds.
+  - `Mut_scansense.cfg` (not a mutant of the code: `Sense` "any"): violates
+    `NoOverlap`.  This is the price: a floor ACCEPT the decoders miss is
+    keyed over, as before `call_interval_s` (#536).
+  - `ConnectCarrier_scan_floor.cfg` (the floor delivering, `Sense` "any"):
+    `Connects` holds all the same, on the floor CALL.
+  - `Mut_scanrush.cfg` (the CALL before a floor CALL waits `IvScan` too):
+    violates `Connects`, the floor CALL meeting a floor ACCEPT.  In the
+    connect sim (SIM_HD=1, asym:-4:-9) 16 of 40 connected; with the wait, 40.
+  - An MFSK-only caller (`MfskTx` "C") with `ScanN`: every CALL on the floor
+    (`ScanCarriers`), with `Deep` too, where without `ScanN` it rotates to
+    deep.  `ConnectCarrier_scan_cmfsk.cfg` (`Deep`, every path and `Sense`
+    "any"): `NoOverlap` and `FloorOnly` hold, 1159331 states; `_scan_cemfsk`
+    (both ends), 1159331; `_scan_cmfsk_floor` (the floor delivering):
+    `Connects`, 363489.  `Mut_scandeep.cfg` (that rotation kept, as this
+    model had it at first, unlike the code): violates `ScanCarriers`.
+  - An MFSK-only callee: `_scan_emfsk` (`Sense` "always"), `NoOverlap` and
+    `FloorOnly`, 580349; `_scan_emfsk_floor` (`Sense` "any"), `Connects`,
+    291549.
 - `Deep`, a caller wider than 500 Hz (the deep floor): a third carrier,
   `"deep"` (the 500 Hz MFSK, `LD` 108 = 27 s, call interval `IvDeep` 150 =
   37.5 s, the floor's decode allowance), joins the rotation after the fast

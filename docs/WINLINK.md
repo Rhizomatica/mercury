@@ -104,21 +104,27 @@ for example, gives "Enhanced" and "Standard".
 ## Calling a scanning gateway
 
 **If you mostly call gateways that scan (RMS Trimode, BPQ32 with a scan
-list), set `call_mfsk500 = false` in the `[arq]` section of `mercury.ini`**
+list), set `call_scanning = true` in the `[arq]` section of `mercury.ini`**
 (see [Configuration File](../README.md#configuration-file); on Windows it is
 the `mercury.ini` next to `mercury-ui.exe`).
 
-At BW2300 or BW2750, after its first DATAC16 CALLs, Mercury calls on the
-1 kHz MFSK and then twice on the 500 Hz MFSK, a 27 s frame.  A scanning
-gateway stays only 4 to 17 s on each frequency, so it never catches one of
-those CALLs.  On Nov 28, 2026 the scanning BPQ32 gateways K7EK and KG9NI
-decoded 1 of the 30 500 Hz CALLs keyed at them (that one while a scanner
-had stopped for 40 s); the calls that connected at K7EK that day all did on
-DATAC16 or the 1 kHz MFSK.  With the setting off, the CALLs after the
+Mercury then calls every 9 to 13 s on DATAC16, which a scanning gateway can
+catch and stop for, and every 8th time on the slow MFSK for a weak path
+(#807).  Restart Mercury after the change.  Leave it off if you mostly call
+stations that listen on one frequency: weak ones take longer to connect.
+
+A milder setting, which only stops the CALLs no scanner can catch, is
+`call_mfsk500 = false`. At BW2300 or BW2750, after its first DATAC16 CALLs,
+Mercury calls on the 1 kHz MFSK and then twice on the 500 Hz MFSK, a 27 s
+frame. A scanning gateway stays only 4 to 17 s on each frequency, so it never
+catches one of those CALLs. On Nov 28, 2026 the scanning BPQ32 gateways K7EK
+and KG9NI decoded 1 of the 30 500 Hz CALLs keyed at them (that one while a
+scanner had stopped for 40 s); the calls that connected at K7EK that day all
+did on DATAC16 or the 1 kHz MFSK. With the setting off, the CALLs after the
 DATAC16 ones are the 1 kHz MFSK and DATAC16 in turn, both of which stop a
 scan.
 
-The setting is on by default because it reaches about 3 dB further to a
+`call_mfsk500` is on by default because it reaches about 3 dB further to a
 station that listens on one frequency.  Leave it on if that is whom you
 call.  It changes nothing at BW500, nor for the gateway.  The details are
 in [Calling a scanning gateway](TNC.md#calling-a-scanning-gateway).

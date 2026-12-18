@@ -304,8 +304,14 @@ int ffalsa_open(ffaudio_buf *b, ffaudio_conf *conf, ffuint flags)
 		dev += FFS_LEN("plug");
 
 	int mode = ((flags & 0x0f) == FFAUDIO_DEV_PLAYBACK) ? SND_PCM_STREAM_PLAYBACK : SND_PCM_STREAM_CAPTURE;
-	if (0 != (e = snd_pcm_open(&b->pcm, dev, mode, 0/*SND_PCM_NONBLOCK*/))) {
+	int open_mode = (flags & FFAUDIO_O_NONBLOCK_OPEN) ? SND_PCM_NONBLOCK : 0;
+	if (0 != (e = snd_pcm_open(&b->pcm, dev, mode, open_mode))) {
 		b->errfunc = "snd_pcm_open";
+		b->err = e;
+		goto end;
+	}
+	if ((open_mode & SND_PCM_NONBLOCK) && 0 != (e = snd_pcm_nonblock(b->pcm, 0))) {
+		b->errfunc = "snd_pcm_nonblock";
 		b->err = e;
 		goto end;
 	}

@@ -4429,6 +4429,17 @@ uint64_t car_answer_due_ms(const car_t *c, uint64_t keyed_by)
     return due;
 }
 
+uint64_t car_peer_keydown_until(const car_t *c)
+{
+    /* A frame of M's round, decoded with more of the keydown still to come
+     * (its left; a poll carrying its round, the round's size), anchors the
+     * keydown's end, and my first slot after it (s_on_data, s_on_ctl).  Not
+     * yet into that slot, M is on the air until then. */
+    if (!c || c->master || !c->anc.on || c->anc.i != 0) return 0;
+    if (c->anc.kind != ANC_ROUND && c->anc.kind != ANC_BOTH) return 0;
+    return c->anc.eh;
+}
+
 uint32_t car_unsensed_round_ms(const car_t *c)
 {
     if (!c) return 0;

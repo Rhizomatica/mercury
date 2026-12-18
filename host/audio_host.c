@@ -160,6 +160,22 @@ int audioio_available_subsystems(int *subsystems, int max)
     return 0;
 }
 
+int audioio_auto_subsystems(int *subsystems, int max)
+{
+    (void) subsystems; (void) max;
+    return 0;
+}
+
+void audioio_abort_failed(const char *reason)
+{
+    (void) reason;
+}
+
+void audioio_set_probing(bool probing)
+{
+    (void) probing;
+}
+
 int audioio_restart(const char *capture_dev, const char *playback_dev,
                     int audio_subsys, int capture_channel_layout)
 {
@@ -222,6 +238,21 @@ void audioio_set_android_devices(const char *list)
 void audioio_set_saved_device_names(const char *capture_name, const char *playback_name)
 {
     (void) capture_name; (void) playback_name;   /* the host's devices */
+}
+
+void audioio_get_resolved_devices(char *capture_out, size_t capture_len,
+                                  char *playback_out, size_t playback_len)
+{
+    if (capture_out && capture_len > 0)
+        capture_out[0] = '\0';
+    if (playback_out && playback_len > 0)
+        playback_out[0] = '\0';
+}
+
+bool audioio_device_unresolved(int mode)
+{
+    (void) mode;
+    return false;
 }
 
 void audioio_set_pulse_keepalive(bool on)
