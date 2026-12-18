@@ -327,6 +327,16 @@ call_max_s = 300
 ; changes: its floor is the 500 Hz MFSK.
 call_mfsk500 = true
 
+; For a station that mostly calls gateways that scan (default: false).  A
+; gateway hears a CALL only if it starts while the gateway is on that
+; frequency, and the normal CALLs are 12 to 65 s apart.  Set true to call on
+; DATAC16 every 9 to 13 s, with every 8th CALL on the MFSK floor for weak
+; paths, and none on the 500 Hz MFSK from a wider station whatever
+; call_mfsk500 says.  A call to a weak station can take longer to connect, so
+; leave it false if you mostly call stations that stay on one frequency.  See
+; "Calling a scanning gateway" in docs/TNC.md.
+call_scanning = false
+
 ; Answer CALLs from 500 Hz (BW500) stations (default: true).  Set false to
 ; refuse narrowband sessions you are called for: for wide stations in the US
 ; ACDS segments, where wideband stations must operate and narrowband ones can
