@@ -40,7 +40,11 @@ SOURCE_MODE="${MERCURY_FLATPAK_SOURCE:-head}"
 # sources (desktop, icon, go.mod.yml) resolve to packaging/flatpak/.
 RENDERED="$(mktemp "$TOP/packaging/flatpak/.rendered.XXXXXX.yml")"
 cleanup_rendered() { rm -f "$RENDERED"; }
-trap cleanup_rendered EXIT
+
+# head mode publishes this ref when HEAD is on no ref; see below.
+REACH_REF=""
+cleanup_reach_ref() { if [ -n "$REACH_REF" ]; then git -C "$TOP" update-ref -d "$REACH_REF" || true; fi; }
+trap 'cleanup_rendered; cleanup_reach_ref' EXIT
 
 case "$SOURCE_MODE" in
 head)
@@ -49,6 +53,16 @@ head)
     if ! COMMIT="$(git -C "$TOP" rev-parse --verify HEAD)"; then
         echo "error: HEAD not resolvable; run from a git checkout (or set MERCURY_FLATPAK_SOURCE=tag)" >&2
         exit 1
+    fi
+    # flatpak-builder does not read this checkout directly: it fetches it into
+    # its own clone with the refspec +refs/*:refs/*, so it receives only
+    # commits that a ref points at. A pull request checkout, and
+    # workflow_dispatch on a bare SHA, leave HEAD detached on a commit no ref
+    # contains; the fetch then never delivers it and the builder stops with
+    # "fatal: unable to read tree (<commit>)". Publish a ref for the build.
+    if [ -z "$(git -C "$TOP" for-each-ref --count=1 --contains "$COMMIT" --format='%(refname)')" ]; then
+        REACH_REF=refs/mercury-flatpak-build/head
+        git -C "$TOP" update-ref "$REACH_REF" "$COMMIT"
     fi
     # A bare filesystem path in url: is not a URI; git sources take a
     # local repository through the path property instead. The rendered
@@ -99,7 +113,7 @@ fi
 mkdir -p "${XDG_CACHE_HOME:-$HOME/.cache}"
 WORK="$(mktemp -d "${XDG_CACHE_HOME:-$HOME/.cache}/mercury-flatpak.XXXXXX")"
 cleanup_work() { if [ "${KEEP_WORK:-0}" != "1" ]; then rm -rf "$WORK"; else echo "work dir kept: $WORK"; fi; }
-trap 'cleanup_rendered; cleanup_work' EXIT
+trap 'cleanup_rendered; cleanup_reach_ref; cleanup_work' EXIT
 
 ARCH="$(uname -m)"
 OUT="$TOP/Mercury-$VERSION-$ARCH.flatpak"

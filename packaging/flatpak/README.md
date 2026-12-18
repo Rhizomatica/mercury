@@ -22,6 +22,16 @@ the repository root.
   (`release.yml` creates it only in its final job) and a PR build
   tests the commit under test. Uncommitted changes are not included;
   commit first.
+
+  The builder reads the source through its own clone, fetched with
+  the refspec `+refs/*:refs/*`, so it receives only commits that a
+  ref points at. head mode renders `commit: <HEAD>`; when HEAD is
+  detached and no ref contains it (a pull request checkout, or
+  `workflow_dispatch` on a bare SHA), that fetch cannot deliver the
+  commit and the build stops with `fatal: unable to read tree
+  (<commit>)`. head mode therefore publishes
+  `refs/mercury-flatpak-build/head` for the duration of the build and
+  deletes it afterwards, leaving the checkout as it was.
 - `tag`: build tag `v<version>` from upstream. Kept only for preparing
   a future Flathub manifest, whose sources must be the tagged
   release. CI and releases never use it.
