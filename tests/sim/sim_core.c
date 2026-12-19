@@ -520,14 +520,16 @@ void sim_set_snr(sim_t *s, double snr_db)
     s->rx_snr_dir_db[0] = s->rx_snr_dir_db[1] = NAN;
 }
 
-/* A carrier the endpoint's decoder senses from from_ms and that never ends:
- * the "busy channel" arm of the ABORT give-up test. */
+/* Each keydown that would be sensed goes unsensed whole with probability p,
+ * on its own draws from seed (sense_missed). */
 void sim_set_sense_miss(sim_t *s, double p, uint64_t seed)
 {
     s->sense_miss = p;
     s->sense_miss_rng = seed ? seed : 0x9E3779B97F4A7C15ull;
 }
 
+/* A carrier the endpoint's decoder senses from from_ms and that never ends:
+ * the "busy channel" arm of the ABORT give-up test. */
 void sim_force_carrier(sim_t *s, int idx, uint64_t from_ms)
 {
     s->forced_from[idx] = from_ms;

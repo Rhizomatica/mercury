@@ -370,9 +370,11 @@ DISCONNECT, over a second copy it no longer needs.
 at -8 dB with 20 % of frames lost, 40 ABORT moments at each of `p` = 0.5
 and 1.0.  It asserts no overlap over a keydown sensed or decoded from;
 without #815's hold, that fails (1 and 3 cases over a keydown decoded
-from).  Overlap over a keydown nothing saw is a measured tripwire:
-`MISSED_UNSEEN_MAX_HALF` 3 and `MISSED_UNSEEN_MAX_ALL` 5, against 0 when
-every keydown is sensed.  The callee sweeps (`abort_sweep`) assert
+from).  Overlap over a keydown nothing saw is a tripwire at twice what
+it measures (3 and 5 of 40, against 0 when every keydown is sensed):
+`MISSED_UNSEEN_MAX_HALF` 6 and `MISSED_UNSEEN_MAX_ALL` 10, so a change that
+only moves the sim's timing does not trip it.  It flags a residual that
+grows; the guarantee is the two asserts.  The callee sweeps (`abort_sweep`) assert
 `both_decoded` 0 as well.
 
 ## One whole keydown of silence (`AbortKey.tla`, #662)

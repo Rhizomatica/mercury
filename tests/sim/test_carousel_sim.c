@@ -1337,9 +1337,12 @@ void test_car_callee_abort_waits_out_a_keydown_it_decoded_a_frame_of(void)
  * it decoded a frame of (car_peer_keydown_until; without it, 1 and 3 cases
  * over such a keydown).  One it neither sensed nor decoded anything of,
  * nothing of the callee's could have seen: counted before the caller was
- * told, against tripwires at what this measures (sensing every keydown, 0). */
-#define MISSED_UNSEEN_MAX_HALF 3
-#define MISSED_UNSEEN_MAX_ALL  5
+ * told, against tripwires at twice what this measures (3 and 5 of 40;
+ * sensing every keydown, 0), so that a change that only moves the sim's
+ * timing does not trip them (#828 review).  The two asserts above are the
+ * guarantee; these only flag a residual that grows. */
+#define MISSED_UNSEEN_MAX_HALF 6
+#define MISSED_UNSEEN_MAX_ALL  10
 void test_car_callee_abort_missed_bursts_never_over_a_seen_keydown(void)
 {
     static uint8_t blob[20000];
