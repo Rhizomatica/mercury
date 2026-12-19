@@ -414,14 +414,10 @@ like any other app.
 
 #### Install with Homebrew
 
-The repository includes a Homebrew cask for the latest universal release.
-When a macOS release is published, CI updates the cask version and checksum
-from the signed release DMG. After the cask is merged into
-`Rhizomatica/mercury`, add the repository as a tap and install it with:
+You can also install Mercury with Homebrew by adding this repository as a tap:
 
 ```sh
 brew tap Rhizomatica/mercury https://github.com/Rhizomatica/mercury.git
-brew trust Rhizomatica/mercury
 brew install --cask Rhizomatica/mercury/mercury-hf-modem
 ```
 
