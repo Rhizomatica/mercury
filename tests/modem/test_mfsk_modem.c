@@ -1434,9 +1434,10 @@ void test_mfsk_modem_unsync_drops_a_frame_cut_by_a_hop(void)
  * long into the train, r_db weaker; r_held is how much of R past the
  * train's end the sync flag is up over (to 0.3 s before R's end).
  * no_pre0: burst 0 is sent without its preamble, so it can only decode on
- * its postamble. */
+ * its postamble.  r_hz: R's dial offset from the train's, in Hz (shift_hz):
+ * another station's radio is not tuned where the peer's is. */
 typedef struct { double after_s; double last_held; double r_held; int decoded; } train_t;
-typedef struct { double clock, r_at_s, r_db; int no_pre0; } train_opt_t;
+typedef struct { double clock, r_at_s, r_db; int no_pre0; double r_hz; } train_opt_t;
 #define TRAIN_MAX 3
 static train_t burst_train_ex(double snr_db, const int *bad, int nb, int seed, double trail_s,
                               train_opt_t o)
@@ -1472,8 +1473,13 @@ static train_t burst_train_ex(double snr_db, const int *bad, int nb, int seed, d
     ps /= (double)nb * blen;
     if (o.r_at_s >= 0.0) {
         double g = pow(10.0, -o.r_db / 20.0);
+        int16_t *rb = malloc((size_t)blen * 2);
         for (int k = 0; k < blen; k++)
-            x[r0 + k] += g * (k < np ? pre[k] : k < np + nd ? dat[nb][k - np] : post[k - np - nd]);
+            rb[k] = k < np ? pre[k] : k < np + nd ? dat[nb][k - np] : post[k - np - nd];
+        if (o.r_hz != 0.0) shift_hz(rb, blen, o.r_hz, fs);
+        for (int k = 0; k < blen; k++)
+            x[r0 + k] += g * rb[k];
+        free(rb);
     }
     double sigma = sqrt(ps * (fs / 2.0) / (3000.0 * pow(10.0, snr_db / 10.0)));
     int16_t *tx = malloc((size_t)total * 2);
@@ -1695,6 +1701,40 @@ void test_mfsk_modem_carrier_on_a_burst_behind_a_lost_one(void)
     }
 }
 
+/* Another station R, at a dial offset of its own, after a frame from the peer has locked the
+ * peer's (freq_locked): carrier sense must see R, or LBT keys over it.  Carrier sense searched
+ * the locked hypothesis alone, and R 31 Hz or more off the peer went unsensed for its whole
+ * length (#811; sim at -4 to 20 dB, both modes: sensed in none of 6 runs per cell, sync up
+ * over 0 to 30 % of R; now 6 of 6 and ~90 %, as R on the peer's dial).  -4 dB, R as strong as
+ * the peer, 1 s after the train: a hit within 5 symbols of R's start, and sync over R. */
+void test_mfsk_modem_senses_a_station_off_the_peers_dial(void)
+{
+    static const struct { int mode; double hz; } c[] = {
+        { MERCURY_MODE_MFSK, 31.0 }, { MERCURY_MODE_MFSK, -47.0 }, { MERCURY_MODE_MFSK, 94.0 },
+        { MERCURY_MODE_MFSK_N32, 31.0 }, { MERCURY_MODE_MFSK_N32, -47.0 }, { MERCURY_MODE_MFSK_N32, 94.0 },
+    };
+    static const int good[1] = {0};
+    char msg[200], acc[1200] = "";
+    for (size_t i = 0; i < sizeof c / sizeof c[0]; i++) {
+        be->close(ctx); ctx = be->open(c[i].mode);
+        int fs = be->sample_rate(ctx), tol = 5 * be->nin(ctx);
+        double at = (double)be->n_tx_samples(ctx) / fs + 1.0;
+        train_t r = burst_train_ex(-4.0, good, 1, (int)i, 3.0, (train_opt_t){ 1.0, at, 0.0, 0, c[i].hz });
+        TEST_ASSERT_TRUE_MESSAGE(r.decoded & 1, "the peer's frame did not decode: no lock, no point");
+        long hits[16], r0 = (long)(5.0 * fs + (int)(at * fs));
+        int n = mfsk_carrier_hits(ctx, hits, 16), seen = 0;
+        for (int h = 0; h < n; h++)
+            if (labs(hits[h] - r0) <= tol) seen = 1;
+        if (!seen || r.r_held < 0.8) {
+            snprintf(msg, sizeof msg, "mode %d, R %+.0f Hz off: %s, sync over %.0f %% of R; ",
+                     c[i].mode, c[i].hz, seen ? "sensed" : "no hit at its start", 100.0 * r.r_held);
+            strncat(acc, msg, sizeof acc - strlen(acc) - 1);
+        }
+    }
+    be->close(ctx); ctx = be->open(MERCURY_MODE_MFSK);
+    TEST_ASSERT_TRUE_MESSAGE(acc[0] == 0, acc);
+}
+
 /* Another station's burst R inside a lost one: carrier sense must see R,
  * the overlap being often why the first was lost.  A skip over the failed
  * burst's payload, as this fix was first written, hid R: sync over R past
@@ -1807,6 +1847,7 @@ int main(void)
     RUN_TEST(test_mfsk_modem_no_carrier_after_a_lost_frame_off_clock);
     RUN_TEST(test_mfsk_modem_senses_a_burst_inside_a_lost_one);
     RUN_TEST(test_mfsk_modem_senses_a_burst_just_after_a_released_phantom);
+    RUN_TEST(test_mfsk_modem_senses_a_station_off_the_peers_dial);
     RUN_TEST(test_mfsk_modem_carrier_on_a_burst_behind_a_lost_one);
     RUN_TEST(test_mfsk_modem_carrier_on_a_burst_inside_a_lost_one);
     RUN_TEST(test_mfsk_modem_carrier_on_a_burst_behind_a_lost_one_off_clock);
