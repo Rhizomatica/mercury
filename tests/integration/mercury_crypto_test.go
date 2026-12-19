@@ -214,6 +214,11 @@ func startCryptoLink(t *testing.T, iniA, iniB string) *cryptoLink {
 		{l.connA, l.rwA, "MYCALL TESTA", "REGISTERED TESTA"},
 		{l.connB, l.rwB, "MYCALL TESTB", "REGISTERED TESTB"},
 	}
+	// MERCURY_TEST_NO_MYCALL_B=1: B listens with no callsign of its own, as a
+	// station does between a restart and its host's MYCALL.
+	if os.Getenv("MERCURY_TEST_NO_MYCALL_B") == "1" {
+		setup = setup[:1]
+	}
 	// MERCURY_TEST_BW=500|2300: the session bandwidth, which the handshake
 	// binds both ends to (its prologue).
 	if bw := os.Getenv("MERCURY_TEST_BW"); bw != "" {
