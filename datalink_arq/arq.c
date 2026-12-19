@@ -2334,11 +2334,17 @@ bool arq_handle_incoming_connect_frame(uint8_t *data, size_t frame_size, float r
     /* Validate that DST CRC16 matches our own callsign or a secondary.
      * Record WHICH of our callsigns matched (the SSID the caller dialed) so the
      * callee reports it as the local address — a station listening on several
-     * SSIDs must show the dialed one, not just the primary. */
+     * SSIDs must show the dialed one, not just the primary.
+     *
+     * With no callsign of ours yet (a restart, before the host's MYCALL) no
+     * frame is for us.  This was skipped then, so every CALL went on as ours:
+     * LISTEN ON does not wait for MYCALL, and a station listening without a
+     * callsign answered a CALL for any other station -- PENDING to its host
+     * and ACCEPTs keyed over the real callee's (they name the CRC of "", so
+     * the caller ignored them, but they took the channel). */
     const char *dialed_call = my_call;
-    if (my_call[0] != 0)
     {
-        bool match = arq_protocol_connect_dst_matches(data, frame_size, my_call);
+        bool match = my_call[0] && arq_protocol_connect_dst_matches(data, frame_size, my_call);
         for (int i = 0; !match && i < sec_count; i++)
         {
             if (arq_protocol_connect_dst_matches(data, frame_size, sec[i]))
@@ -2362,6 +2368,8 @@ bool arq_handle_incoming_connect_frame(uint8_t *data, size_t frame_size, float r
             else
                 snprintf(dst, sizeof(dst), "?");
             const char *kind = is_accept ? "ACCEPT" : "CALL";
+            if (!my_call[0] && !is_accept)
+                HLOGI(LOG_COMP, "CALL to %s not answered: no callsign of ours yet (MYCALL)", dst);
             if (rc == 0 && is_accept)
                 HLOGD(LOG_COMP, "ACCEPT not for us: from=crc16:0x%04X to=%s",
                       acc.called_crc, dst);
