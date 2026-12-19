@@ -532,6 +532,15 @@ uint64_t car_peer_keydown_until(const car_t *c);
  * (#662) -- so only that keydown's worth of silence proves the channel
  * clear. */
 uint32_t car_peer_keydown_max_ms(const car_t *c);
+/* The callee: the latest my keydown of air_ms may key and still end inside
+ * the answer slot of a keydown of the caller's that ended at peer_end --
+ * one I sensed (a decoder in sync) but did not decode, so I know neither its
+ * kind nor the round it asked for.  Every keydown of the caller's opens a
+ * first slot it never keys over (m_free_from; m_watch frees continuations
+ * only), and the shortest is the soonest guard (a teardown keydown's), the
+ * shortest decode allowance (a pattern's) and a control answer: the caller is
+ * listening all through it.  0 for the caller, or when air_ms cannot fit. */
+uint64_t car_sensed_slot_key_by(const car_t *c, uint64_t peer_end, uint32_t air_ms);
 /* The caller: the time by which my silence has moved my control to the
  * floor and a floor poll of mine has had a chance to reach a callee that
  * heard my last frame before the move, and falls back to the floor only

@@ -247,6 +247,9 @@ typedef struct
      * arq_update_link_metrics() under g_sess_lock, read by the FSM; used to
      * avoid keying into the peer's frame. */
     uint64_t last_rx_sync_ms;
+    /* The sensed keydown end whose answer slot the out-of-turn DISCONNECT
+     * could not use, already logged (note_sensed_slot_missed): once each. */
+    uint64_t sensed_slot_noted_ms;
     /* A decoder caught a frame's preamble: the frame is on the air until
      * this, whatever its sync does meanwhile (arq_note_rx_preamble). */
     uint64_t rx_frame_busy_until_ms;
