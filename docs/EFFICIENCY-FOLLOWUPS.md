@@ -200,13 +200,12 @@ develop, because both live above the protocol layer it measures:
   VARA has no compression, so whatever the measured ratio turns out to be,
   it is a differentiator the bps tables cannot see. Sizing it — the ratio
   on captured session payloads — is the prerequisite for ranking this
-  against the modem gains in the table. A first cut is up as #562 (#506's
-  proposal on #410's CALL2 negotiation, every knob off by default): the
-  offer rides the CALL minor field, and the open wire question is that one
-  minor value cannot carry both the encryption and the compression offer —
-  the capability vector needs the ACCEPT's zero-checked bytes 10–13 back
-  by a rule change of its own. It is not costed here because it changes
-  what the tables measure — bytes per message, not bps.
+  against the modem gains in the table. It has since been sized and built
+  (#506; section H above: the measured ratios, what does not compress, the
+  CPU): the offer rides the CALL's session id and the answer an ACCEPT bit,
+  as the encryption's do, and every knob is off by default. It is not costed
+  in the tables because it changes what they measure — bytes per message,
+  not bps.
 - **Session reuse across queued messages.** The 4 KB rows run at 40–75 %
   of the 32 KB rows' bps because connect and climb amortize badly over
   short payloads. But the application layer already reuses sessions where
@@ -220,6 +219,59 @@ develop, because both live above the protocol layer it measures:
   holding a session open compounds D and A directly. Fairness, the
   lost-peer watchdog and the turns model all have a say, so it stays
   unranked until someone designs it.
+
+### H. Payload compression (#506)
+
+Not a protocol candidate of the residue above: it shortens what the carousel
+carries, not what a round costs.  The host's `COMPRESSION` command (on until
+it says `OFF`, docs/TNC.md) and the CALL's offer negotiate
+PPMd7 on a session (docs/CAROUSEL-ARQ.md); the numbers behind it, simulator and
+this machine only, nothing on the air.
+
+**Airtime to deliver 8 KB** (`CAR_PAYLOAD_FILE`, `carousel_bench`, plain
+against compressed with segments, mean over 3 seeds; the sim's `cliff:8` is a
+steady 8 dB link and `nvis` a slow, deep fade):
+
+| payload (first 8 KB of) | `cliff:8` | `nvis` |
+|---|---|---|
+| English technical prose (docs/CAROUSEL-SPEC.md) | -47.5 % | -38.5 % |
+| English technical prose (docs/MODES.md) | -47.5 % | -43.1 % |
+| an x86-64 executable (/usr/bin/ls, 159 KB) | -64.5 % | -48.7 % |
+| gzip data (`gzip -9` of docs/CAROUSEL-SPEC.md) | 0.0 % | -1.2 % (the fade, not the codec: stored blocks carry the same bytes) |
+
+Every run's payload came back intact (54 + 24 runs).  The prose saves less than
+its file ratio (2.9 to 3.5 on a whole file) says, because 8 KB is the model's
+warm-up.  Compressed blocks go out in segments (docs/CAROUSEL-ARQ.md) so that
+the application hears them as they arrive; against a flush per block that costs
+0 to 1.6 points of these figures (-47.5 / -40.1 / -47.5 / -44.1 % with one
+segment to a block), and at the longest wait the receiving application sees on
+the sim's `cliff:-3`, 14.7 s against 70.3 s (`app_gap` in `carousel_bench`).
+
+**What does not compress.**  Anything already compressed, or encrypted by the
+application: a gzip,
+a JPEG, an archive, and so a Winlink B2F message, whose own LZH
+leaves about 1.1x.  Such a payload costs the tag byte a block, and nothing else
+since the sender stops encoding it after two blocks that did not shrink (every
+8th block is encoded again to see if it has turned compressible).  Before that
+rule an incompressible payload cost 8 % more airtime in the sim (an encoded
+block that did not shrink carried ~3 % fewer bytes than a stored one, and the
+backlog hint read an empty queue); the second of those was a bug of the first
+version, found by this measurement.  Encrypting does not cost the gain:
+an encrypted session (`[crypto]`) compresses each record before it seals it.
+
+**CPU** (`make car_comp_bench && ./car_comp_bench [file ...]`).  On a
+Raspberry Pi 4, one core: prose and mail 3.0 to 3.3 MB/s each side, an
+executable 2.4 to 2.6 MB/s, incompressible data 1.4 MB/s (it is still encoded,
+or fed to the model).  On a Ryzen 9 5900XT: text 10 to 14 MB/s, incompressible
+data 4.5 to 5.8 MB/s.  The channel moves at most ~2.5 KB/s, so the codec is
+under 0.2 % of one Pi 4 core at its worst.  Memory is the
+cost that does not scale down: two models of 4 MB a compressing session, none
+otherwise (`CAR_COMP_MEM`).
+
+**Where it does not help.**  The floor rung gains least (blocks of ~275 bytes:
+the model has little to learn from in a block), and a session of short chat
+lines has too few bytes to warm a model.  Nothing in the sim measured those
+cases separately.
 
 ## What this does not say
 

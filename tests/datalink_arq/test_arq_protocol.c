@@ -406,12 +406,12 @@ void test_callsign_too_long_is_refused_not_truncated(void)
 
     TEST_ASSERT_LESS_THAN_INT(0, arq_protocol_build_call(frame, sizeof(frame),
                                                          0x42, too_long,
-                                                         "PU2UIT-3", 2300, false));
+                                                         "PU2UIT-3", 2300, false, false));
     /* The ACCEPT carries both callsigns as CRCs, so any callsign answers. */
     TEST_ASSERT_GREATER_THAN_INT(0, arq_protocol_build_accept(frame, sizeof(frame),
                                                               0x42, too_long,
                                                               "PU2UIT-3", 2300, 0, false, NAN, 0,
-                                                              false, false));
+                                                              false, false, false));
     /* Not asserted for CQ: its SRC slot is 13 bytes (ARQ_CQ_SRC_MAX_ENCODED)
      * against CALL/ACCEPT's 10, and the longest callsign that fits
      * CALLSIGN_MAX_SIZE encodes to about 10 bytes -- so the CQ encoder cannot
@@ -430,7 +430,7 @@ void test_connect_call(void)
     {
         uint8_t frame[INT_BUFFER_SIZE];
         TEST_ASSERT_GREATER_THAN_INT(0, arq_protocol_build_call(frame, sizeof(frame), 0x21,
-                                                                calls[i], "PU2UIT-3", 2300, false));
+                                                                calls[i], "PU2UIT-3", 2300, false, false));
         TEST_ASSERT_EQUAL_INT(PACKET_TYPE_ARQ_CALL2, frame_header_packet_type(frame[0]));
         TEST_ASSERT_TRUE(arq_protocol_connect_version_ok(frame, ARQ_CONTROL_FRAME_SIZE));
         uint8_t sid = 0; char src[CALLSIGN_MAX_SIZE] = {0}; int bw = 0; bool tx_mfsk = true;
@@ -460,7 +460,7 @@ void test_connect_accept(void)
                 uint16_t nonce = (uint16_t)(0x1234 * (lv + 1) + 7 + deaf);
                 TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_FRAME_SIZE,
                                       arq_protocol_build_accept(frame, sizeof(frame), 0x21, "PU2UIT-3", "PU2UIT",
-                                                                2300, lv, deaf, snr_in[k], nonce, false, false));
+                                                                2300, lv, deaf, snr_in[k], nonce, false, false, false));
                 arq_accept_t acc;
                 TEST_ASSERT_EQUAL_INT(0, arq_protocol_parse_accept(frame, sizeof(frame), &acc));
                 TEST_ASSERT_EQUAL_UINT8(0x21, acc.session_id);
@@ -484,11 +484,12 @@ void test_connect_accept(void)
                 arq_accept_t acc2;
                 TEST_ASSERT_EQUAL_INT(0, arq_protocol_parse_accept(ans, sizeof(ans), &acc2));
                 TEST_ASSERT_EQUAL_MEMORY(&acc, &acc2, sizeof(acc));
-                /* every reserved bit refuses it: the top of byte 8, bytes 10-13 */
+                /* every reserved bit refuses it: the top two bits of byte 8 (bit 5 is the
+                 * compression answer now), bytes 10-13 */
                 for (int byte = ARQ_ACCEPT_LEVEL_IDX; byte < ARQ_CONTROL_FRAME_SIZE; byte++)
                 {
                     if (byte == ARQ_ACCEPT_SNR_IDX) continue;
-                    for (int bit = (byte == ARQ_ACCEPT_LEVEL_IDX ? 5 : 0); bit < 8; bit++)
+                    for (int bit = (byte == ARQ_ACCEPT_LEVEL_IDX ? 6 : 0); bit < 8; bit++)
                     {
                         uint8_t bad[INT_BUFFER_SIZE];
                         memcpy(bad, frame, ARQ_CONTROL_FRAME_SIZE);
@@ -505,10 +506,10 @@ void test_connect_accept(void)
     uint8_t frame[INT_BUFFER_SIZE];
     TEST_ASSERT_LESS_THAN_INT(0, arq_protocol_build_accept(frame, sizeof(frame), 0x21,
                                                            "PU2UIT-3", "PU2UIT", 2300, 8, false, NAN, 0,
-                                                           false, false));
+                                                           false, false, false));
     TEST_ASSERT_LESS_THAN_INT(0, arq_protocol_build_accept(frame, sizeof(frame), 0x21,
                                                            "PU2UIT-3", "PU2UIT", 2300, -1, false, NAN, 0,
-                                                           false, false));
+                                                           false, false, false));
 }
 
 /* A 1.9.x CALL -- packet type CALL, its extension holding the bandwidth
@@ -519,7 +520,7 @@ void test_connect_other_version_refused(void)
 {
     uint8_t frame[INT_BUFFER_SIZE];
     TEST_ASSERT_GREATER_THAN_INT(0, arq_protocol_build_call(frame, sizeof(frame), 0x21,
-                                                            "PU2UIT", "PU2UIT-3", 2300, false));
+                                                            "PU2UIT", "PU2UIT-3", 2300, false, false));
     for (unsigned v = 0; v < 4; v++)
         for (unsigned car = 0; car <= 1; car++)
         {
@@ -554,7 +555,7 @@ void test_old_minor_accept_still_parses(void)
     uint8_t frame[INT_BUFFER_SIZE];
     TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_FRAME_SIZE,
         arq_protocol_build_accept(frame, sizeof(frame), 0x2A, "K7EK", "KG9NI-7", 2300, 0, true, -9.0f,
-                                  0x1234, false, false));
+                                  0x1234, false, false, false));
     for (unsigned minor = 1; minor < 4; minor++)
     {
         uint8_t old[INT_BUFFER_SIZE];
@@ -576,7 +577,7 @@ void test_connect_dst_matches_short_buf_refused(void)
 {
     uint8_t frame[INT_BUFFER_SIZE];
     TEST_ASSERT_GREATER_THAN_INT(0, arq_protocol_build_call(frame, sizeof(frame), 0x21,
-                                                            "PU2UIT", "PU2UIT-3", 2300, false));
+                                                            "PU2UIT", "PU2UIT-3", 2300, false, false));
     for (size_t n = 0; n < ARQ_CONNECT_PAYLOAD_IDX + 2; n++)
         TEST_ASSERT_FALSE(arq_protocol_connect_dst_matches(frame, n, "PU2UIT-3"));
     TEST_ASSERT_TRUE(arq_protocol_connect_dst_matches(frame, ARQ_CONNECT_PAYLOAD_IDX + 2,
@@ -592,7 +593,7 @@ void test_connect_tx_mfsk_flag(void)
     uint8_t frame[INT_BUFFER_SIZE];
     for (int tx = 0; tx <= 1; tx++) {
         TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_FRAME_SIZE,
-            arq_protocol_build_call(frame, sizeof(frame), 0x7F, "PU2UIT", "PU2UIT-3", 2300, tx));
+            arq_protocol_build_call(frame, sizeof(frame), 0x7F, "PU2UIT", "PU2UIT-3", 2300, tx, false));
         uint8_t sid = 0; char src[CALLSIGN_MAX_SIZE] = {0}; int bw = 0; bool got = !tx;
         TEST_ASSERT_EQUAL_INT(0, arq_protocol_parse_call(frame, sizeof(frame), &sid, src, &bw, &got));
         TEST_ASSERT_EQUAL_UINT8(0x7F, sid);
@@ -607,7 +608,7 @@ void test_connect_tx_mfsk_flag(void)
 
         TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_FRAME_SIZE,
             arq_protocol_build_accept(frame, sizeof(frame), 0x7F,
-                                      "PU2UIT-3", "PU2UIT", 2300, 3, true, NAN, 0x42, tx, false));
+                                      "PU2UIT-3", "PU2UIT", 2300, 3, true, NAN, 0x42, tx, false, false));
         arq_accept_t acc;
         TEST_ASSERT_EQUAL_INT(0, arq_protocol_parse_accept(frame, sizeof(frame), &acc));
         TEST_ASSERT_EQUAL_UINT8(0x7F, acc.session_id);
@@ -617,7 +618,7 @@ void test_connect_tx_mfsk_flag(void)
     }
     /* 1.9.20's CALL: the extension holds only the token */
     TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_FRAME_SIZE,
-        arq_protocol_build_call(frame, sizeof(frame), 0x21, "PU2UIT", "PU2UIT-3", 2300, false));
+        arq_protocol_build_call(frame, sizeof(frame), 0x21, "PU2UIT", "PU2UIT-3", 2300, false, false));
     write_frame_header(frame, PACKET_TYPE_ARQ_CALL2, ARQ_BW_TOKEN_2300);
     uint8_t sid = 0; char src[CALLSIGN_MAX_SIZE] = {0}; int bw = 0; bool got = true;
     TEST_ASSERT_EQUAL_INT(0, arq_protocol_parse_call(frame, sizeof(frame), &sid, src, &bw, &got));
@@ -637,7 +638,7 @@ void test_callsign_roundtrip_realistic(void)
     {
         uint8_t frame[INT_BUFFER_SIZE];
         int n = arq_protocol_build_call(frame, sizeof(frame), 0x21,
-                                        calls[i], "PU2UIT-3", 2300, false);
+                                        calls[i], "PU2UIT-3", 2300, false, false);
         TEST_ASSERT_GREATER_THAN_INT(0, n);
 
         uint8_t sid = 0;
@@ -704,7 +705,7 @@ void test_connect_crypto_bits(void)
     {
         uint8_t id = (uint8_t)(0x22 | (on ? ARQ_CALL_CRYPTO_OFFER : 0));
         int n = arq_protocol_build_call(frame, sizeof(frame), id, "PU2UIT-2",
-                                        "PU2UIT-3", 2300, false);
+                                        "PU2UIT-3", 2300, false, false);
         TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_FRAME_SIZE, n);
         TEST_ASSERT_EQUAL(on, arq_protocol_connect_crypto(frame));
         TEST_ASSERT_EQUAL_INT(ARQ_CONNECT_MINOR, arq_protocol_connect_minor(frame));
@@ -717,7 +718,7 @@ void test_connect_crypto_bits(void)
         for (int take = 0; take <= 1; take++)
         {
             n = arq_protocol_build_accept(frame, sizeof(frame), id, "PU2UIT-3", "PU2UIT-2",
-                                          500, 2, true, 3.0f, 0x1234, false, take);
+                                          500, 2, true, 3.0f, 0x1234, false, take, false);
             TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_FRAME_SIZE, n);
             TEST_ASSERT_EQUAL(take, arq_protocol_connect_crypto(frame));   /* the answer, not the id */
             TEST_ASSERT_EQUAL_INT(ARQ_CONNECT_MINOR, arq_protocol_connect_minor(frame));
@@ -729,6 +730,118 @@ void test_connect_crypto_bits(void)
             TEST_ASSERT_TRUE(acc.ctl_deaf);
             TEST_ASSERT_EQUAL_HEX16(0x1234, acc.nonce);
         }
+    }
+}
+
+/* The compression offer is a CALL's byte 13, low bit, the answer an ACCEPT's
+ * byte 8 bit 5 (#506), and they are independent of the encryption pair: all
+ * four combinations of offer and answer read back as built, the callsign and
+ * the id read back whole, and nothing else in the frame moves.  A station that
+ * offers nothing and answers nothing sends neither bit. */
+void test_connect_compression_bits(void)
+{
+    uint8_t frame[INT_BUFFER_SIZE];
+    for (int enc = 0; enc <= 1; enc++)
+        for (int comp = 0; comp <= 1; comp++)
+        {
+            uint8_t id = (uint8_t)((0x0B << 1) | (enc ? ARQ_CALL_CRYPTO_OFFER : 0));
+            uint8_t plain[INT_BUFFER_SIZE];
+            arq_protocol_build_call(plain, sizeof(plain), id, "PU2UIT-2", "PU2UIT-3", 2300, false, false);
+            int n = arq_protocol_build_call(frame, sizeof(frame), id, "PU2UIT-2",
+                                            "PU2UIT-3", 2300, false, comp);
+            TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_FRAME_SIZE, n);
+            TEST_ASSERT_EQUAL(comp, arq_protocol_connect_compress(frame));
+            TEST_ASSERT_EQUAL(enc, arq_protocol_connect_crypto(frame));
+            uint8_t sid = 0; int bw = 0; char src[CALLSIGN_MAX_SIZE]; bool tx_mfsk = true;
+            TEST_ASSERT_EQUAL_INT(0, arq_protocol_parse_call(frame, (size_t)n, &sid, src, &bw, &tx_mfsk));
+            TEST_ASSERT_EQUAL_HEX8(id, sid);
+            TEST_ASSERT_EQUAL_STRING("PU2UIT-2", src);
+            /* the rest of the frame is a release without compression's */
+            plain[ARQ_CALL_FLAGS_IDX] |= comp ? ARQ_CALL_COMPRESS_OFFER : 0;
+            plain[0] = frame[0];                                        /* the CRC6 */
+            TEST_ASSERT_EQUAL_HEX8_ARRAY(plain, frame, n);
+
+            for (int take_enc = 0; take_enc <= 1; take_enc++)
+                for (int take = 0; take <= 1; take++)
+                {
+                    n = arq_protocol_build_accept(frame, sizeof(frame), id, "PU2UIT-3", "PU2UIT-2",
+                                                  500, 2, true, 3.0f, 0x1234, false, take_enc, take);
+                    TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_FRAME_SIZE, n);
+                    TEST_ASSERT_EQUAL(take, arq_protocol_connect_compress(frame));  /* the answer, not the id */
+                    TEST_ASSERT_EQUAL(take_enc, arq_protocol_connect_crypto(frame));
+                    TEST_ASSERT_EQUAL(take ? ARQ_ACCEPT_COMPRESS_BIT : 0,
+                                      frame[ARQ_ACCEPT_LEVEL_IDX] & ARQ_ACCEPT_COMPRESS_BIT);
+                    arq_accept_t acc;
+                    TEST_ASSERT_EQUAL_INT(0, arq_protocol_parse_accept(frame, (size_t)n, &acc));
+                    TEST_ASSERT_EQUAL_HEX8(id, acc.session_id);
+                    TEST_ASSERT_EQUAL_INT(500, acc.bw_hz);
+                    TEST_ASSERT_EQUAL_INT(2, acc.start_level);
+                    TEST_ASSERT_TRUE(acc.ctl_deaf);
+                    TEST_ASSERT_EQUAL_HEX16(0x1234, acc.nonce);
+                }
+        }
+    /* A station that answers nothing sets no bit of byte 8 beyond the rung and
+     * the deaf bit: its ACCEPT is the one a release without compression sends. */
+    int n = arq_protocol_build_accept(frame, sizeof(frame), 0x2C, "PU2UIT-3", "PU2UIT-2",
+                                      500, 2, true, 3.0f, 0x1234, false, false, false);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_FRAME_SIZE, n);
+    TEST_ASSERT_EQUAL_HEX8(2 | ARQ_ACCEPT_CTL_DEAF_BIT, frame[ARQ_ACCEPT_LEVEL_IDX]);
+}
+
+/* A callsign whose code fills the frame leaves no room for the offer: its last
+ * byte is the callsign's, never read as an offer, and asking for one changes
+ * nothing.  Every callsign in use leaves room. */
+void test_a_callsign_that_fills_the_frame_offers_no_compression(void)
+{
+    static const char *const in_use[] = { "K1A", "PU2UIT-15", "N3JXB-10", "EA8ABC-15", "2E0AAA-11" };
+    uint8_t frame[INT_BUFFER_SIZE], plain[INT_BUFFER_SIZE];
+    uint8_t sid; int bw; bool tx; char src[CALLSIGN_MAX_SIZE];
+    for (size_t i = 0; i < sizeof(in_use) / sizeof(in_use[0]); i++)
+    {
+        TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_FRAME_SIZE,
+            arq_protocol_build_call(frame, sizeof(frame), 0x2C, in_use[i], "PU2UIT", 2300, false, true));
+        TEST_ASSERT_TRUE_MESSAGE(arq_protocol_connect_compress(frame), in_use[i]);
+        TEST_ASSERT_EQUAL_INT(0, arq_protocol_parse_call(frame, sizeof(frame), &sid, src, &bw, &tx));
+        TEST_ASSERT_EQUAL_STRING(in_use[i], src);
+    }
+    /* longer than any in use: the codes that fill the ten bytes, with the
+     * offer bit's value both ways among them */
+    int full = 0, odd = 0;
+    char call[CALLSIGN_MAX_SIZE];
+    for (int len = 4; len <= 12; len++)
+        for (char b = 'A'; b <= 'Z'; b++)
+        {
+            snprintf(call, sizeof(call), "%.*s%c-9", len, "QZXJWQZXJW01", b);
+            if (arq_protocol_build_call(plain, sizeof(plain), 0x2C, call, "PU2UIT", 2300, false, false) < 0)
+                continue;
+            if (plain[ARQ_CALL_FLAGS_IDX] == 0)
+                continue;
+            full++; odd += plain[ARQ_CALL_FLAGS_IDX] & 1;
+            TEST_ASSERT_FALSE_MESSAGE(arq_protocol_connect_compress(plain), call);
+            TEST_ASSERT_GREATER_THAN_INT(0,
+                arq_protocol_build_call(frame, sizeof(frame), 0x2C, call, "PU2UIT", 2300, false, true));
+            TEST_ASSERT_EQUAL_HEX8_ARRAY(plain, frame, ARQ_CONTROL_FRAME_SIZE);
+        }
+    TEST_ASSERT_GREATER_THAN_INT(0, full);
+    TEST_ASSERT_GREATER_THAN_INT(0, odd);
+}
+
+/* The two bits of byte 8 above the compression answer are still reserved: an
+ * ACCEPT with either is no ACCEPT, as it was. */
+void test_accept_rejects_the_reserved_bits_above_compression(void)
+{
+    uint8_t frame[INT_BUFFER_SIZE];
+    int n = arq_protocol_build_accept(frame, sizeof(frame), 0x2C, "PU2UIT-3", "PU2UIT-2",
+                                      500, 2, true, 3.0f, 0x1234, false, false, true);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_FRAME_SIZE, n);
+    arq_accept_t acc;
+    TEST_ASSERT_EQUAL_INT(0, arq_protocol_parse_accept(frame, (size_t)n, &acc));
+    for (uint8_t bit = 0x40; bit; bit = (uint8_t)(bit << 1))
+    {
+        uint8_t bad[INT_BUFFER_SIZE];
+        memcpy(bad, frame, sizeof bad);
+        bad[ARQ_ACCEPT_LEVEL_IDX] |= bit;
+        TEST_ASSERT_EQUAL_INT(-1, arq_protocol_parse_accept(bad, (size_t)n, &acc));
     }
 }
 
@@ -784,5 +897,8 @@ int main(void)
     RUN_TEST(test_connect_other_version_refused);
     RUN_TEST(test_connect_dst_matches_short_buf_refused);
     RUN_TEST(test_connect_crypto_bits);
+    RUN_TEST(test_connect_compression_bits);
+    RUN_TEST(test_a_callsign_that_fills_the_frame_offers_no_compression);
+    RUN_TEST(test_accept_rejects_the_reserved_bits_above_compression);
     return UNITY_END();
 }
