@@ -1222,6 +1222,15 @@ typedef struct {
                              * decoder of ep's had held sync on */
     uint64_t both_unsensed; /* ...of those, with one it had not: nothing
                              * had told ep it was there */
+    uint64_t both_decoded;  /* ...of all, with a keydown of the peer's ep had
+                             * decoded a frame of before it keyed: the frame
+                             * said whether more followed, and
+                             * car_peer_keydown_until holds the key to the
+                             * end of what it said (#815) */
+    uint64_t both_untold;   /* ...of all, before the peer was told: past
+                             * that, a keydown of its is its answer to the
+                             * DISCONNECT, keyed over a second copy the
+                             * peer no longer needs */
     uint64_t told;      /* the peer left CONNECTED this long after the ABORT; 0: not within ms */
     bool     cut;       /* ep left the session with its DISCONNECT still on the air */
 } abort_fate_t;
@@ -1231,7 +1240,7 @@ static abort_fate_t abort_fate(sim_t *s, sim_endpoint_t *ep, sim_endpoint_t *pee
     const arq_session_t *ss = sim_endpoint_session(ep);
     abort_fate_t f = { 0 };
     bool own = ss->tx_active && ss->teardown != ARQ_TD_SENT;
-    bool peer_was = false, peer_sensed = false;
+    bool peer_was = false, peer_sensed = false, peer_decoded = false;
     uint64_t peer_since = 0;
     for (uint64_t t = 0; t < ms; t += 50) {
         bool sent = ss->teardown == ARQ_TD_SENT &&
@@ -1251,13 +1260,20 @@ static abort_fate_t abort_fate(sim_t *s, sim_endpoint_t *ep, sim_endpoint_t *pee
              * loop: only a lock still held now is a witness of it. */
             peer_sensed = t == 0 && ss->last_rx_sync_ms &&
                           sim_clock_now() - ss->last_rx_sync_ms < ARQ_CHANNEL_SYNC_HOLD_MS;
+            peer_decoded = false;
         }
-        if (!peer_now) peer_sensed = false;
+        if (!peer_now) peer_sensed = peer_decoded = false;
+        /* A frame of that keydown decoded before we keyed.  One already on
+         * the air at the ABORT: its start is not known here, so a frame of
+         * it decoded before the loop is not counted (the class errs small). */
+        if (peer_now && !sim_keyed(s, ep) && ss->car_last_rx_ms >= peer_since) peer_decoded = true;
         if (peer_now && !sim_keyed(s, ep) && ss->last_rx_sync_ms >= peer_since) peer_sensed = true;
         peer_was = peer_now;
         if (on && peer_now) {
             f.both += 50;
             if (peer_sensed) f.both_sensed += 50; else f.both_unsensed += 50;
+            if (peer_decoded) f.both_decoded += 50;
+            if (!f.told) f.both_untold += 50;
         }
         if (on && ss->conn_state != ARQ_CONN_DISCONNECTING) f.cut = true;
         if (!f.told && state(peer) != ARQ_CONN_CONNECTED) f.told = t ? t : 1;
@@ -1311,8 +1327,69 @@ void test_car_callee_abort_waits_out_a_keydown_it_decoded_a_frame_of(void)
     }
 }
 
+/* A keydown of the caller's whose sync is missed whole (sim_set_sense_miss):
+ * MFSK can report sync while a burst is arriving, but detection isn't
+ * guaranteed -- on air (2026-12-17) neither of two MFSK floor frames raised
+ * sync at the callee, the first decoded (#815 review).  Data flowing at the
+ * floor's edge, 20 % of frames lost from the ABORT on so that slots go
+ * unanswered, 40 ABORT moments a draw.  What the rules promise holds: no
+ * DISCONNECT over a keydown a decoder of the callee's held sync on, or one
+ * it decoded a frame of (car_peer_keydown_until; without it, 1 and 3 cases
+ * over such a keydown).  One it neither sensed nor decoded anything of,
+ * nothing of the callee's could have seen: counted before the caller was
+ * told, against tripwires at twice what this measures (3 and 5 of 40;
+ * sensing every keydown, 0), so that a change that only moves the sim's
+ * timing does not trip them (#828 review).  The two asserts above are the
+ * guarantee; these only flag a residual that grows. */
+#define MISSED_UNSEEN_MAX_HALF 6
+#define MISSED_UNSEEN_MAX_ALL  10
+void test_car_callee_abort_missed_bursts_never_over_a_seen_keydown(void)
+{
+    static uint8_t blob[20000];
+    fill(blob, sizeof blob, 3);
+    static const double miss[] = { 0.5, 1.0 };
+    static const int max_unseen[] = { MISSED_UNSEEN_MAX_HALF, MISSED_UNSEEN_MAX_ALL };
+    for (size_t m = 0; m < sizeof miss / sizeof miss[0]; m++) {
+        int unseen = 0, cases = 0;
+        char last[200] = "";
+        for (int k = 0; k < 40; k++) {
+            sim_t *s = make_sim(500 + k, 0.0);
+            sim_set_snr(s, -8.0);
+            connect_ab(s);
+            for (int j = 0; j < 1200 && !(state(sim_a(s)) == ARQ_CONN_CONNECTED &&
+                                          state(sim_b(s)) == ARQ_CONN_CONNECTED); j++)
+                sim_run_until_idle(s, 100);
+            TEST_ASSERT_EQUAL_INT(ARQ_CONN_CONNECTED, state(sim_b(s)));
+            sim_set_sense_miss(s, miss[m], 9001 + (uint64_t)k);
+            queue(s, sim_a(s), blob, sizeof blob);
+            sim_set_per(s, 0.2);
+            sim_run_until_idle(s, 30000 + 1300 * (uint64_t)k);
+            TEST_ASSERT_EQUAL_INT(ARQ_CONN_CONNECTED, state(sim_b(s)));
+            arq_event_t ab = { .id = ARQ_EV_APP_DISCONNECT, .abort = true };
+            sim_inject(s, sim_b(s), &ab);
+            abort_fate_t f = abort_fate(s, sim_b(s), sim_a(s), 90000);
+            sim_destroy(s);
+            char msg[200];
+            snprintf(msg, sizeof msg, "miss %.1f case %d: %llu ms over the caller before it was told "
+                     "(%llu sensed, %llu decoded from)", miss[m], k, (unsigned long long)f.both_untold,
+                     (unsigned long long)f.both_sensed, (unsigned long long)f.both_decoded);
+            TEST_ASSERT_TRUE_MESSAGE(f.keyed, msg);
+            TEST_ASSERT_EQUAL_UINT64_MESSAGE(0, f.both_sensed, msg);
+            TEST_ASSERT_EQUAL_UINT64_MESSAGE(0, f.both_decoded, msg);
+            cases++;
+            if (f.both_untold) { unseen++; snprintf(last, sizeof last, "%s", msg); }
+        }
+        char msg[300];
+        snprintf(msg, sizeof msg, "miss %.1f: %d of %d DISCONNECTs over a keydown nothing saw (tripwire at %d; "
+                 "the last: %s)", miss[m], unseen, cases, max_unseen[m], last);
+        printf("  %s\n", msg);
+        TEST_ASSERT_LESS_OR_EQUAL_INT_MESSAGE(max_unseen[m], unseen, msg);
+    }
+}
+
 /* The ABORT moments' spacing; the ABORT_SWEEP harness sets it. */
 static uint64_t g_sweep_step_ms = 1700;
+
 
 /* The tripwire on what the rule cannot promise: how many of a sweep's cases
  * had the DISCONNECT on the air with a keydown of the peer's nothing of ours
@@ -1352,7 +1429,7 @@ static uint64_t abort_sweep(bool callee, int n, double snr_db, int *untold, int 
     fill(blob, sizeof(blob), 5);
     uint64_t worst = 0;
     int unsensed = 0;
-    char unsensed_msg[240] = "";
+    char unsensed_msg[300] = "";
     *untold = *cases = 0;
     for (int k = 0; k < n; k++) {
         sim_t *s = idle_session(31 + k, snr_db);
@@ -1374,14 +1451,14 @@ static uint64_t abort_sweep(bool callee, int n, double snr_db, int *untold, int 
         sim_inject(s, me, &ab);
         abort_fate_t f = abort_fate(s, me, peer, 60000);
         (*cases)++;
-        char msg[240];
+        char msg[300];
         snprintf(msg, sizeof msg, "%s case %d: DISCONNECT %s at %llu ms%s, %llu ms over the peer "
-                 "(%llu sensed, %llu not), peer told at %llu ms (our keydown ran %llu ms on)",
+                 "(%llu sensed, %llu not, %llu decoded from), peer told at %llu ms (our keydown ran %llu ms on)",
                  callee ? "callee" : "caller", k,
                  f.keyed ? "off the air" : "never keyed", (unsigned long long)f.off,
                  f.cut ? " (session left before it)" : "", (unsigned long long)f.both,
                  (unsigned long long)f.both_sensed, (unsigned long long)f.both_unsensed,
-                 (unsigned long long)f.told, (unsigned long long)f.own);
+                 (unsigned long long)f.both_decoded, (unsigned long long)f.told, (unsigned long long)f.own);
         sim_destroy(s);
         if (getenv("ABORT_SWEEP")) {         /* the harness: report, don't assert */
             printf("SW %.0f dB %s\n", snr_db, msg);
@@ -1394,6 +1471,9 @@ static uint64_t abort_sweep(bool callee, int n, double snr_db, int *untold, int 
          * could have seen coming: counted apart, against the measured
          * tripwire below. */
         TEST_ASSERT_EQUAL_UINT64_MESSAGE(0, f.both_sensed, msg);
+        /* ...nor over one it decoded a frame of: the frame said what more
+         * of it follows, sensed or not (#815). */
+        TEST_ASSERT_EQUAL_UINT64_MESSAGE(0, f.both_decoded, msg);
         if (f.both_unsensed) {
             unsensed++;
             printf("  unsensed overlap: %s\n", msg);
@@ -2332,6 +2412,7 @@ int main(void)
     RUN_TEST(test_car_callee_abort_caps_the_slot_wait);
     RUN_TEST(test_car_callee_abort_held_past_key_by_sends_one_copy);
     RUN_TEST(test_car_callee_abort_waits_out_a_keydown_it_decoded_a_frame_of);
+    RUN_TEST(test_car_callee_abort_missed_bursts_never_over_a_seen_keydown);
     RUN_TEST(test_car_callee_abort_one_disconnect);
     RUN_TEST(test_car_ctl_loss_callee_abort_tells_the_caller);
     RUN_TEST(test_car_ctl_loss_caller_abort_tells_the_callee);
