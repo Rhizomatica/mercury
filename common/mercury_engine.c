@@ -402,6 +402,11 @@ int mercury_engine_init(const mercury_config *cfg,
         fprintf(stderr, "mercury_engine: async logger unavailable\n");
     }
 
+    /* ---- ARQ payload compression (#506) ----
+     * The host's COMPRESSION command decides (on until it says OFF), unless
+     * the ini says off. */
+    arq_compression_configure(strcmp(cfg->compression_mode, "off") != 0);
+
     /* ---- ARQ session encryption ----
      * Before any audio or radio is touched: an operator who configured
      * encryption and cannot have it (no libsodium, no readable station key)

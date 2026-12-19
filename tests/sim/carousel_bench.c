@@ -57,6 +57,8 @@ int main(int argc, char **argv)
            r.max_kd_ms[0] / 1000.0, r.max_kd_ms[1] / 1000.0,
            r.air_ms[0] / 1000.0, r.air_ms[1] / 1000.0, r.keydowns,
            r.stalled ? " STALLED" : "");
+    printf("app_gap=%.1f/%.1f s (the longest time between two deliveries to each application)\n",
+           r.app_gap_ms[0] / 1000.0, r.app_gap_ms[1] / 1000.0);
     /* What the delivered frames' estimates read: the control frames' and the
      * data frames' (CAR_CTL_SNR_OFFSET moves the first). */
     if (r.ctl_frames && r.data_frames)

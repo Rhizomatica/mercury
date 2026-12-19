@@ -197,6 +197,40 @@ DATA, in a payload mode, filling the frame:
 A block is the application's bytes and then its 4-byte check: CRC-32 of the
 seed (4 bytes), the block's id and K, and those bytes.
 
+In a session that negotiated compression (`[compression]`, below), a block
+carries a tag byte first: 1 for a payload compressed with PPMd7 (`car_comp.h`),
+0 for one stored as it came (the compression did not pay for itself).  The tag
+is inside the check, and the segment header has no bit to give (its last two
+bits are the first header's flags).  A stored block is the application's bytes
+behind the tag.  A compressed block is a run of SEGMENTS behind the tag, each a
+2-byte little-endian length and then that many bytes: a 2-byte count of the
+application's bytes the segment carries and the range coder's bytes, flushed.
+A segment's coded bytes fill at most 192 (`CAR_SEG_ROOM`), about 8 pieces, so a
+block of 96 pieces holds a dozen.  The receiver decodes and delivers a segment
+as soon as all its bytes have arrived in order, as a stored block streams: on a
+weak link a block is ~60 s of airtime and a repair round after it, and a block
+decoded whole left the application silent past the 120 s NNCP gives a link
+(#803 review; `test_carousel_comp_streams_to_the_application`).  As stored
+bytes do, a segment reaches the application ahead of its block's check; a bad
+segment (a length that overruns the block, a zero length, a block ending inside
+one, or one that does not decode) or a failed check ends the session.  The
+segment size is the knee of a cost: restarting the range coder costs about 7
+bytes a segment, so at 192 a text or an executable takes 3.4-3.7 % more wire
+bytes than a flush per block (8 % at 96), and the model carrying across
+segments keeps the rest.
+
+One adaptive model per direction lives for the session, and the blocks (and the
+segments within them) go through it in order, which the window already guarantees.  The sender encodes
+as many of the queued bytes as fill the block's room (the model stops at the
+room: no trial and no ratio estimate), so the block carries more of them the
+better they compress.  A model cannot be un-fed, so a block that did not shrink
+is sent stored with the same bytes, and the receiver feeds a stored block
+through its own model (`car_comp_absorb`): the two models stay equal, and a
+stored block between compressed ones is no break.  A payload that did not shrink
+for two blocks is then cut full-size and stored, the model fed without being
+encoded, and encoded again on every 8th block, so an archive or a picture costs
+the tag byte a block and a compressible stretch after it is found again.
+
 POLL / HANDOVER / STATUS, in DATAC16 (14 bytes):
 
 | byte | field |
@@ -221,11 +255,11 @@ frame on MFSK.
 | byte | CALL | ACCEPT |
 |---|---|---|
 | 0 | framer: type CALL2, 6 (3 bits); extension: bandwidth token (2), 2.x minor revision (2, = 3), the sender transmits only MFSK (1) | the same |
-| 1 | 0, session id (7; its low bit the encryption offer) | 1, session id (7) |
+| 1 | 0, session id (7; its low bit the encryption offer, 6 bits random above it) | 1, session id (7) |
 | 2-3 | CRC16 of the callsign it calls | CRC16 of the caller's callsign |
-| 4-5 | the caller's callsign, arithmetic-coded, to byte 13 | CRC16 of the callsign the caller called (the callee's, primary or secondary) |
+| 4-5 | the caller's callsign, arithmetic-coded, to byte 13; a code that ends before byte 13 (any callsign in use: 8 bytes at most) leaves its low bit for the compression offer | CRC16 of the callsign the caller called (the callee's, primary or secondary) |
 | 6-7 | | the callee's session nonce |
-| 8 | | the caller's start rung (3 bits, 0-6), the callee hears the caller below the control mode (1; the rung is then the floor), the answer to the encryption offer (1), 3 bits zero |
+| 8 | | the caller's start rung (3 bits, 0-6), the callee hears the caller below the control mode (1; the rung is then the floor), the answer to the encryption offer (1), the answer to the compression offer (1), 2 bits zero |
 | 9 | | the SNR the callee read the CALL at, dB + 128 (0: unknown) |
 | 10-13 | | zero |
 
@@ -294,6 +328,30 @@ frame on MFSK.
   The offer is part of the session id, which the ACCEPT echoes, so an ACCEPT
   answers the offer of the CALLs of its id; a CONNECT that offers and one
   that does not never share an id.  specs/connect `Agree`.
+- The payload compression offer (the CALL's byte 13, low bit) and answer
+  (ACCEPT byte 8, bit 5), PPMd7 of order 6 and 4 MB a model, two models a
+  compressing session.  As in VARA the caller decides, for both directions:
+  it offers unless its program said `COMPRESSION OFF` (docs/TNC.md), once per
+  CONNECT, and the callee takes whatever is offered.  `[compression] mode =
+  off` keeps a station out: it offers and takes nothing.  Byte 13 is the last
+  of the ten the callsign's code may fill, and that code ends itself: a
+  1.9.28 callee reads the callsign, never the bit, and answers without bit 5;
+  a 1.9.28 caller sends a 0 there, so it is never answered with bit 5, which
+  it would refuse.  A callsign whose code reaches byte 13 offers nothing.
+  The offer is not part of the session id, as the encryption's is, because a
+  DISCONNECT names its session by the id alone: marked by an id of its own,
+  every compressed session on a frequency would share it, and one ending
+  would end the others (`specs/teardown/Foreign.cfg`; the first form of #803
+  did that).  Two CONNECTs may then share an id and differ in the offer, 1 in
+  63: the callee repeats the first one's answer, the caller ignores an
+  ACCEPT that took an offer it did not make, and both ends still agree
+  (specs/connect `AgreeZ`).  An encrypted session compresses in its
+  records, each before it is sealed (`arq_crypto.h`, COMPRESSION), and its
+  blocks, which then carry ciphertext, go as they are, with no tag byte; the
+  handshake's prologue says the session compresses, so an offer or answer
+  altered on the air ends the call before any data.  A listener learns from a
+  record's length how well its text compresses, besides how much there is of
+  it.  The minor stays 0.
 - An ACCEPT with a reserved bit set is dropped.  The caller takes an ACCEPT
   only if its session id, its own CRC and the called station's CRC all
   match: 39 bits, and every one of them full.

@@ -597,6 +597,22 @@ channels = 1
 ; not answered.
 delay_ms = 300
 
+[compression]
+; Payload compression (PPMd7), as VARA's: the calling station decides, for
+; both directions of the session.
+;
+;   host   (default) the COMPRESSION command of the program connected to
+;          Mercury decides for the calls it makes: OFF, or TEXT / FILES (ON).
+;          Before any command it is on, as VARA's.  A call we answer follows
+;          the station that called.
+;   off    never compress, whatever the program or the peer asks.
+;
+; The payload arrives the same either way.  A block that does not shrink goes
+; as it came, so data already compressed (Winlink, images) costs one byte a
+; block.  An encrypted session is compressed too, before it is encrypted.  One
+; with a Mercury 1.9.28 or older never is.  A compressing session uses 8 MB of memory.
+mode = host
+
 [crypto]
 ; Encryption of ARQ sessions (Noise_KK_25519_ChaChaPoly_SHA256).
 ;

@@ -512,4 +512,16 @@ void call_remote();
  */
 void callee_accept_connection();
 
+/* ---- Payload compression (#506) ----
+ * Configured before arq_init (the engine, next to the crypto backend's
+ * configuration): on (the default) means the host's COMPRESSION command
+ * decides whether this station's CALLs offer it, and that it takes a peer's
+ * offer.  Off, a station sends both bits 0 and ignores them. */
+void arq_compression_configure(bool on);
+bool arq_compression_enabled(void);
+/* The host's COMPRESSION command, from the next CONNECT on: offer it on our
+ * CALLs (TEXT, FILES, ON, and before any command) or not (OFF). */
+void arq_compression_set_host(bool on);
+bool arq_compression_host(void);
+
 #endif

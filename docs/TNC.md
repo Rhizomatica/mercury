@@ -66,7 +66,7 @@ its own responses always end in CR alone.
 Command names are matched as **whole words**: `ABORTX` is not `ABORT`, and
 `MONITORING` is not `MONITOR`.  Extra words where a command takes none, or a
 word after its last argument, are `WRONG` (`ABORT SESSION`, `DISCONNECT
-NOW`, `MONITOR ON junk`); the no-ops `COMPRESSION`, `IGNOREKISSDCD` and
+NOW`, `MONITOR ON junk`); `COMPRESSION` and the no-ops `IGNOREKISSDCD` and
 `GATEWAY` take whatever follows without checking it.
 
 ---
@@ -234,17 +234,38 @@ station.
 
 ### COMPRESSION
 
-No-op for VARA client compatibility.
+Compress the payload of the sessions this station calls, as VARA's command.
 
 ```
-COMPRESSION ON\r
 COMPRESSION OFF\r
+COMPRESSION TEXT\r
+COMPRESSION FILES\r
 ```
 
-**Response:** `OK\r` (always).
+**Response:** `OK\r`.
 
-Mercury does not use compression; this command exists so VARA-compatible
-clients can connect without errors.
+| Command | Calls this station makes |
+|---|---|
+| none sent | compressed |
+| `COMPRESSION OFF` | not compressed |
+| `COMPRESSION TEXT`, `COMPRESSION ON` | compressed |
+| `COMPRESSION FILES` | compressed, the same way: one coder serves both |
+
+- The **calling** station decides, for both directions of the session.  A
+  call this station answers follows its caller, whatever the program here
+  sent.
+- It counts from the next `CONNECT`, and lasts while the program stays
+  connected to the control port: the next one starts at the default.
+- Nothing changes for the program: it writes and reads the same bytes, and
+  `BUFFER` counts the bytes it wrote.  Data that does not shrink is sent as
+  it came, at a cost of one byte a block.  A program that compresses its own
+  data (Winlink's B2F) can send `OFF`, as Pat does.
+- It works with encryption: the data is compressed, then encrypted.
+- A session is never compressed if the other station is Mercury 1.9.28 or
+  older, or if either station has `[compression] mode =
+  off` in its ini.
+- Any other argument (BPQ32 sends `COMPRESSION 1`) is answered `OK` and
+  changes nothing.
 
 ---
 

@@ -39,6 +39,8 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 #include "carousel.h"
+#include "car_comp.h"
+#include "defines_modem.h"
 #include "arq.h"                   /* ARQ_BANDWIDTH_* */
 #include "arq_protocol.h"
 #include "freedv_api.h"
@@ -50,6 +52,7 @@ _Static_assert(ARQ_CONTROL_MODE_FAST == MERCURY_MODE_PSKC, "the short control fr
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
 
 /* ---- parameters ---------------------------------------------------------- *
  * Data pieces per block (CAR_MAX_K): K + repair <= 256, so K is kept well
@@ -108,6 +111,63 @@ void car_set_nav_ms(uint32_t ms) { g_nav_ms = ms; }
  * older peer leaves zero: it is never asked to do anything new. */
 static bool g_short_rung = true;
 void car_set_short_rung(bool on) { g_short_rung = on; }
+
+/* Payload compression (#506).  On: a block's payload compresses through
+ * the session's stream before its check, and a block whose compression did
+ * not pay for itself is stored as it came -- the segment header's bit says
+ * which, and the stored path leaves the session stream untouched, so both
+ * ends stay in sync.  The peer's decompressor runs one stream per
+ * direction, fed in block order, which the window already guarantees.
+ * Off frees the streams. */
+/* How much of the application's bytes one block may carry when they are
+ * compressed (#506).  A compressed block holds more of them than the wire
+ * does -- the window counts blocks, so without this the in-flight bytes
+ * would fall with the compression and the session would get slower. */
+#define CAR_COMP_READ_MAX (8 * CAR_MAX_K * CAR_PIECE)
+
+/* A compressed block is a tag byte (1) and a run of segments, each [length u16 LE]
+ * and then that many bytes, car_comp_encode's output (a raw count and the coder's
+ * bytes).  CAR_SEG_ROOM is what one segment's coded bytes may fill, its raw count
+ * included: 192 is the knee of the cost (3.4-3.7 % more wire bytes than a flush
+ * per block on text and an executable, 8 % at 96).  CAR_SEG_MIN is the least room
+ * worth a segment: its count, a few coder bytes and the flush. */
+#ifndef CAR_SEG_ROOM
+#define CAR_SEG_ROOM 192
+#endif
+#define CAR_SEG_HDR  2
+#define CAR_SEG_MIN  12
+
+bool car_set_comp(car_t *c, bool on)
+{
+    if (!c) return true;
+    if (on == c->comp) return true;
+    car_comp_free(c->comp_cs);
+    c->comp_cs = on ? car_comp_open() : NULL;
+    car_comp_free(c->comp_ds);
+    c->comp_ds = on ? car_comp_open() : NULL;
+    free(c->comp_buf);
+    c->comp_buf = NULL; c->comp_len = c->comp_pos = 0; c->comp_run = 0;
+    free(c->comp_app);
+    c->comp_app = NULL;
+    if (on) {
+        c->comp_buf = malloc(CAR_COMP_READ_MAX);
+        c->comp_app = malloc(CAR_COMP_READ_MAX);
+        if (!c->comp_buf || !c->comp_app || !c->comp_cs || !c->comp_ds) {
+            /* Allocation failed.  The peer took the offer and will compress,
+             * so running plain here would hand the host garbage with no error:
+             * the session must fail (car_failed), not fall back quietly. */
+            free(c->comp_buf); c->comp_buf = NULL;
+            free(c->comp_app); c->comp_app = NULL;
+            car_comp_free(c->comp_cs); c->comp_cs = NULL;
+            car_comp_free(c->comp_ds); c->comp_ds = NULL;
+            c->comp = false;
+            c->failed = "could not allocate the compression models";
+            return false;
+        }
+    }
+    c->comp = on;
+    return true;
+}
 enum { BL_NONE, BL_SMALL, BL_MEDIUM, BL_LARGE };
 #define BL_SMALL_BYTES  90    /* one DATAC3 frame's pieces, with the check and a margin */
 #define BL_MEDIUM_BYTES 460   /* ...one DATAC1 frame's */
@@ -289,9 +349,30 @@ bool car_is_drained(const car_t *c)
     return !has_data(c) && (peer_direction_done(c) || peer_direction_unread(c));
 }
 
+/* The bytes the car took from the application and not yet delivered: the open
+ * blocks', and, with compression on, those read into comp_buf and not yet cut
+ * into a block (they are the host's still, as far as BUFFER and the "bytes
+ * dropped" warnings go: #803 review). */
+static size_t comp_unopened(const car_t *c)
+{
+    return (c->comp && c->comp_len > c->comp_pos) ? c->comp_len - c->comp_pos : 0;
+}
+
+/* The host cleaned its transmit buffer (CLEANTXBUFFER): drop what the car had read
+ * from the application into comp_buf and no block has taken.  Those bytes have not
+ * reached the model (car_comp_encode and car_comp_absorb consume only what a block
+ * carries, and comp_pos advances by exactly that), so dropping them keeps the two
+ * models equal.  Returns how many (#803 review). */
+size_t car_drop_unopened(car_t *c)
+{
+    size_t n = comp_unopened(c);
+    c->comp_pos = c->comp_len = 0;
+    return n;
+}
+
 size_t car_tx_inflight(const car_t *c)
 {
-    size_t n = 0;
+    size_t n = comp_unopened(c);
     for (int b = 0; b < c->nsb; b++) n += (size_t)c->sb[b].app_len;
     return n;
 }
@@ -305,7 +386,7 @@ size_t car_tx_inflight(const car_t *c)
  * otherwise un-stops it (apply_need) and puts it back in this count. */
 size_t car_tx_inflight_unstopped(const car_t *c)
 {
-    size_t n = 0;
+    size_t n = comp_unopened(c);
     for (int b = 0; b < c->nsb; b++)
         if (!c->sb[b].stopped) n += (size_t)c->sb[b].app_len;
     return n;
@@ -870,13 +951,30 @@ static void bind_rx(car_t *c, int lv)
  * rungs it had to be re-encoded and its progress was lost, which left runs
  * unfinished.  Instead a round carries up to CAR_WIN blocks, each of small
  * pieces that fit every mode, and the poll reports what each still needs. */
+/* The application's bytes not yet in a block: still with the application, and,
+ * with compression on, those the car has already read into its own buffer
+ * (#506) -- the backlog hint and the frames a keydown asks for must see them,
+ * or a transfer reads as empty the moment its first block is opened. */
+static size_t app_pending(const car_t *c)
+{
+    size_t b = c->io.tx_pending ? c->io.tx_pending(c->io.ctx) : 0;
+    if (c->comp && c->comp_len > c->comp_pos) b += c->comp_len - c->comp_pos;
+    return b;
+}
+
 static bool has_data(const car_t *c)
 {
-    return c->nsb > 0 || (c->io.tx_pending && c->io.tx_pending(c->io.ctx) > 0);
+    if (c->nsb > 0) return true;
+    if (c->comp && c->comp_len > c->comp_pos) return true;   /* #506: in the car's buffer */
+    return c->io.tx_pending && c->io.tx_pending(c->io.ctx) > 0;
 }
 
 static bool unopened(const car_t *c)
 {
+    /* The application's bytes waiting in the car's buffer (#506) count as
+     * unopened: they are read out of the application already, so the
+     * application has nothing pending, but a block is still owed. */
+    if (c->comp && c->comp_len > c->comp_pos) return true;
     return c->io.tx_pending && c->io.tx_pending(c->io.ctx) > 0;
 }
 
@@ -902,12 +1000,104 @@ static void open_block(car_t *c, int max_k)
 {
     int P = piece_of(c);
     uint8_t buf[CAR_MAX_K * CAR_PIECE];
-    size_t len = c->io.tx_read(c->io.ctx, buf, (size_t)max_k * P - BLOCK_CHECK);
-    if (!len) return;
+    size_t len, plen = 0;
+    const uint8_t *pay = NULL;
+    size_t app_len = 0;              /* the application's bytes this block carries */
+
+    if (c->comp) {
+        /* The application's bytes wait in the car's buffer until they fill a
+         * block: a compressed block holds many of them, and the window
+         * counts blocks -- read one block's worth and the in-flight bytes
+         * would fall with the compression. */
+        if (c->comp_pos >= c->comp_len) {
+            c->comp_pos = c->comp_len = 0;
+            size_t n = c->io.tx_read(c->io.ctx, c->comp_buf, CAR_COMP_READ_MAX);
+            if (!n) return;
+            c->comp_len = n;
+        }
+        const uint8_t *app = c->comp_buf + c->comp_pos;
+        size_t avail = c->comp_len - c->comp_pos;
+        /* The block's room past its tag byte.  The model encodes as many of
+         * the queued bytes as fill it -- whatever the ratio, with no trial
+         * and no estimate: a window sized to the stored bytes left a text
+         * block 40 % full, and one sized to a guessed ratio can overshoot,
+         * and an overshoot cannot be undone (the model has consumed the
+         * bytes).  The block then carries exactly the bytes the model took,
+         * compressed, or stored if it did not shrink; the receiver feeds a
+         * stored block through its own model (car_comp_absorb), so the two
+         * stay equal. */
+        size_t room = (size_t)max_k * P - BLOCK_CHECK - 1;
+        uint8_t enc[CAR_MAX_K * CAR_PIECE];
+        size_t used = 0, clen = 0;     /* clen: the segments' bytes, lengths included */
+        /* A payload that did not shrink the last blocks (an archive, a JPEG,
+         * ciphertext) is cut full-size and stored without being encoded: an
+         * encoded block that did not shrink carries only the bytes its output
+         * filled the room with, ~3 % short, which is ~8 % more airtime on a
+         * session of them.  The model is fed the bytes all the same
+         * (car_comp_absorb: the receiver feeds a stored block the same way),
+         * and every 8th block is encoded again, so a payload that turns
+         * compressible is found again within a few blocks. */
+        bool skip = c->comp_run >= 2 && (c->comp_run & 7) != 0;
+        /* The coded bytes go out as a run of SEGMENTS, each its own flush of the
+         * range coder, [length u16][raw count u16, coder bytes]: the receiver
+         * decodes and delivers a segment as soon as its bytes have arrived in
+         * order, as it streams a stored block, instead of waiting for the whole
+         * block -- on a weak link a block is ~60 s of airtime and a repair round
+         * after it, and the application sat silent past NNCP's 120 s (#803
+         * review).  The model carries across segments, so both ends' models stay
+         * equal; only the coder restarts, which costs ~3.5 % of the wire bytes at
+         * CAR_SEG_ROOM. */
+        while (!skip && used < avail) {
+            size_t left = room - clen;
+            if (left < CAR_SEG_HDR + CAR_SEG_MIN) break;
+            size_t cap = left - CAR_SEG_HDR < CAR_SEG_ROOM ? left - CAR_SEG_HDR : CAR_SEG_ROOM, u = 0;
+            size_t cl = car_comp_encode(c->comp_cs, app + used, avail - used, enc + clen + CAR_SEG_HDR, cap, &u);
+            if (cl == (size_t)-1) {  /* the encoder overran: cannot happen, and cannot be undone */
+                if (!c->failed) c->failed = "the compression encoder overran its block";
+                c->comp_pos = c->comp_len;   /* nothing more to open: no spin */
+                return;
+            }
+            if (!u) break;
+            enc[clen] = (uint8_t)cl; enc[clen + 1] = (uint8_t)(cl >> 8);
+            clen += CAR_SEG_HDR + cl;
+            used += u;
+        }
+        if (!used) {                 /* skipped, or not even one byte fits the room: store what does */
+            size_t take = avail < room ? avail : room;
+            if (!take) return;
+            car_comp_absorb(c->comp_cs, app, take);
+            used = take; clen = 0;
+        }
+        if (clen && clen < used) {   /* it shrank: the block carries every byte the model took */
+            buf[0] = 1;
+            memcpy(buf + 1, enc, clen);
+            plen = clen + 1;
+            c->comp_run = 0;
+        } else {                     /* stored: the tag says so */
+            if (c->comp_run < 1000000) c->comp_run++;
+            if (used > room) {       /* cannot happen: a block that did not shrink fits its room */
+                if (!c->failed) c->failed = "a stored block overflowed its room";
+                c->comp_pos = c->comp_len;   /* nothing more to open: no spin */
+                return;
+            }
+            buf[0] = 0;
+            memcpy(buf + 1, app, used);
+            plen = used + 1;
+        }
+        pay = buf;
+        app_len = used;
+        c->comp_pos += used;
+    } else {
+        len = c->io.tx_read(c->io.ctx, buf, (size_t)max_k * P - BLOCK_CHECK);
+        if (!len) return;
+        size_t app = c->io.tx_read_app ? c->io.tx_read_app(c->io.ctx) : 0;
+        pay = buf; plen = len; app_len = app ? app : len;
+    }
+
     car_sblock_t *s = &c->sb[c->nsb++];
     s->id = c->next_blk_id++;
-    s->app_len = (int)len;
-    s->len = (int)len + BLOCK_CHECK;
+    s->app_len = (int)app_len;
+    s->len = (int)plen + BLOCK_CHECK;
     s->K = (s->len + P - 1) / P;
     s->next = 0;
     s->need = s->K;
@@ -915,10 +1105,11 @@ static void open_block(car_t *c, int max_k)
     s->sent = 0;
     s->stopped = false;
     memset(s->data, 0, sizeof(s->data));
-    for (size_t o = 0; o < len; o++) s->data[o / P][o % P] = buf[o];   /* rows of P */
-    uint32_t chk = block_check(c, s->id, s->K, (const uint8_t (*)[CAR_PIECE])s->data, (int)len);
-    for (int i = 0; i < BLOCK_CHECK; i++, len++)
-        s->data[len / P][len % P] = (uint8_t)(chk >> (8 * i));
+    for (size_t o = 0; o < plen; o++) s->data[o / P][o % P] = pay[o];   /* rows of P */
+    size_t wlen = plen;
+    uint32_t chk = block_check(c, s->id, s->K, (const uint8_t (*)[CAR_PIECE])s->data, (int)wlen);
+    for (int i = 0; i < BLOCK_CHECK; i++, wlen++)
+        s->data[wlen / P][wlen % P] = (uint8_t)(chk >> (8 * i));
 }
 
 static void piece_bytes(const car_sblock_t *s, int idx, uint8_t *out, int P)
@@ -976,7 +1167,10 @@ static int build_round(car_t *c, int lv, int n, uint32_t poll_id, car_frame_t *f
     int live = 0;                             /* the oldest block no BREAK stopped */
     while (live < c->nsb && c->sb[live].stopped) live++;
     for (int b = 0; b < c->nsb; b++) queued += (int)ceil(c->sb[b].need * (1.0 + margin));
-    while (queued < n * ppf && c->nsb < CAR_WIN && unopened(c) && !(floor && live < c->nsb) &&
+    /* A failed car opens no block: one that could not allocate its compression
+     * models would key plain blocks at a peer that reads them as compressed
+     * (#803 review). */
+    while (!c->failed && queued < n * ppf && c->nsb < CAR_WIN && unopened(c) && !(floor && live < c->nsb) &&
            (c->nsb == 0 || (uint8_t)(c->next_blk_id - c->sb[0].id) < CAR_WIN))
     {
         open_block(c, block_k_for(c, lv));
@@ -1874,6 +2068,67 @@ static void deliver_in_order(car_t *c)
         car_rblock_t *r = &c->rb[c->rbase % CAR_WIN];
         if (!r->known) break;
         int len = r->len - BLOCK_CHECK, upto;   /* the check is not the application's */
+        /* A compressed block (#506) is tagged with a 1 in its first byte: it
+         * waits for the whole block, then goes through the session's
+         * decompressor.  A stored block is tagged 0 and delivers its bytes
+         * past the tag, the way it always did.  A session that negotiated
+         * nothing has no tags at all. */
+        int tag = c->comp ? r->piece[0][0] : -1;
+        if (tag > 1) {
+            /* Not a tag this build writes: the peer is not running the same
+             * block layout, or the models disagree.  Delivered as stored, the
+             * tag byte would reach the application with the rest. */
+            car_trace(c, "rx block %d has an unknown tag %d", r->id, tag);
+            if (!c->failed) c->failed = "a block has an unknown compression tag";
+            break;
+        }
+        if (tag == 1) {
+            /* The segments (CAR_SEG_ROOM): decode and deliver each as soon as all
+             * its bytes have arrived in order, as a stored block streams.  Like
+             * stored bytes they reach the application ahead of the block's check;
+             * a failed check or decode ends the session.  r->delivered is the
+             * offset of the next segment's length (0: just past the tag). */
+            if (!c->comp_app) break;            /* no buffer: nothing to deliver into */
+            int have;
+            if (r->done) {
+                have = len;
+            } else {
+                int j = 0;
+                while (j < r->K && r->got[j]) j++;
+                have = j * P < len ? j * P : len;
+            }
+            int pos = r->delivered ? r->delivered : 1;
+            bool bad = false;
+            while (pos + CAR_SEG_HDR <= have) {
+                int slen = r->piece[pos / P][pos % P] | r->piece[(pos + 1) / P][(pos + 1) % P] << 8;
+                if (slen < 1 || pos + CAR_SEG_HDR + slen > len) { bad = true; break; }
+                if (pos + CAR_SEG_HDR + slen > have) break;      /* its bytes have not all come */
+                int n = 0;
+                for (int off = pos + CAR_SEG_HDR; off < pos + CAR_SEG_HDR + slen; off++, n++)
+                    buf[n] = r->piece[off / P][off % P];
+                size_t app_len = car_comp_decode(c->comp_ds, buf, (size_t)n, c->comp_app, CAR_COMP_READ_MAX);
+                if (app_len == (size_t)-1) { bad = true; break; }
+                /* In chunks the host's buffer takes (INT_BUFFER_SIZE): a segment's
+                 * worth can be more than the host's buffer. */
+                for (size_t off = 0; off < app_len; off += INT_BUFFER_SIZE) {
+                    size_t chunk = app_len - off < INT_BUFFER_SIZE ? app_len - off : INT_BUFFER_SIZE;
+                    if (c->io.deliver) c->io.deliver(c->io.ctx, c->comp_app + off, chunk);
+                }
+                c->rx_run += app_len;
+                c->deliver_seq++;
+                pos += CAR_SEG_HDR + slen;
+            }
+            r->delivered = pos;
+            if (bad || (r->done && pos != len)) {
+                car_trace(c, "rx block %d: a bad compressed segment at %d", r->id, pos);
+                if (!c->failed) c->failed = "a block did not decompress";
+                break;
+            }
+            if (!r->done) break;
+            memset(r, 0, sizeof(*r));
+            c->rbase++;
+            continue;
+        }
         if (r->done) {
             upto = len;
         } else {
@@ -1881,11 +2136,13 @@ static void deliver_in_order(car_t *c)
             while (j < r->K && r->got[j]) j++;
             upto = j * P < len ? j * P : len;
         }
-        if (upto > r->delivered) {
+        int skip = tag == 0 && r->delivered == 0 ? 1 : 0;   /* the tag is not the application's */
+        if (upto > r->delivered + skip) {
             int n = 0;
-            for (int off = r->delivered; off < upto; off++, n++)
+            for (int off = r->delivered + skip; off < upto; off++, n++)
                 buf[n] = r->piece[off / P][off % P];
             if (c->io.deliver) c->io.deliver(c->io.ctx, buf, (size_t)n);
+            if (tag == 0) car_comp_absorb(c->comp_ds, buf, (size_t)n);   /* the model sees what was stored */
             c->rx_run += (size_t)n;
             r->delivered = upto;
             c->deliver_seq++;
@@ -1935,7 +2192,7 @@ static bool peer_ended(const car_t *c, bool ending)
  * block and what the receiver still needs of the open ones. */
 static uint8_t my_backlog(const car_t *c)
 {
-    size_t b = c->io.tx_pending ? c->io.tx_pending(c->io.ctx) : 0;
+    size_t b = app_pending(c);
     for (int i = 0; i < c->nsb; i++) b += (size_t)c->sb[i].need * (size_t)piece_of(c);
     return !b ? BL_NONE : b <= BL_SMALL_BYTES ? BL_SMALL : b <= BL_MEDIUM_BYTES ? BL_MEDIUM : BL_LARGE;
 }
@@ -2477,7 +2734,7 @@ static int round_n(const car_t *c)
     double margin = c->tx_loss * 1.3 + 0.05;
     int pieces = 0;
     for (int b = 0; b < c->nsb; b++) pieces += (int)ceil(c->sb[b].need * (1.0 + margin));
-    size_t pend = c->io.tx_pending ? c->io.tx_pending(c->io.ctx) : 0;
+    size_t pend = app_pending(c);
     if (pend) pieces += (int)ceil((double)(pend + BLOCK_CHECK) / piece_of(c) * (1.0 + margin)) + 1;
     int ppf = pieces_per_frame(c, c->tx_level);
     return pieces > n * ppf && pieces <= (n + 1) * ppf ? n + 1 : n;
@@ -3897,6 +4154,7 @@ int car_start_level(float snr_db)
 
 void car_init(car_t *c, const car_io_t *io, int rx_level, int tx_level)
 {
+    car_set_comp(c, false);              /* a reused car's streams go first */
     memset(c, 0, sizeof(*c));
     c->io = *io;
     c->loss_est = c->tx_loss = 0.1;

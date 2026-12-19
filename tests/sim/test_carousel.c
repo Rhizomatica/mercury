@@ -31,6 +31,7 @@ void tearDown(void)
     unsetenv("CAR_SCRIPT"); unsetenv("CAR_MFSK_TX"); unsetenv("CAR_KBD");
     unsetenv("CAR_CTL_SNR_OFFSET"); unsetenv("CAR_NOISE"); unsetenv("CAR_MAX_LEVEL");
     unsetenv("CAR_RUNG7");
+    unsetenv("CAR_COMP"); unsetenv("CAR_RANDOM_PAYLOAD"); unsetenv("CAR_PROSE_PAYLOAD"); unsetenv("CAR_MIXED_PAYLOAD");
 }
 
 static void check(uint64_t seed, const char *chan, bool bidir)
@@ -986,6 +987,133 @@ static void test_carousel_noise_does_not_hold_the_caller(void)
     unsetenv("CAR_NOISE");
 }
 
+/* #506: payload compression.  With the knob on, the blocks go out
+ * compressed and the bytes come back the same; with a payload that does not
+ * compress, the blocks go out stored (the tag says so) and the bytes still
+ * come back the same.  The compressed run is also the shorter one: fewer
+ * pieces, fewer keydowns. */
+static void test_carousel_comp_round_trip(void)
+{
+    car_sim_result_t plain, comp;
+    char what[96];
+
+    carousel_sim_run(3, "cliff:8", false, LIMIT_MS, &plain);
+    setenv("CAR_COMP", "1", 1);
+    carousel_sim_run(3, "cliff:8", false, LIMIT_MS, &comp);
+    unsetenv("CAR_COMP");
+
+    snprintf(what, sizeof(what), "compressed: a2b %d intact %d done %llu against %llu",
+             (int)comp.a2b, (int)comp.intact, (unsigned long long)comp.done_ms,
+             (unsigned long long)plain.done_ms);
+    TEST_ASSERT_TRUE_MESSAGE(comp.intact, what);
+    TEST_ASSERT_EQUAL_MESSAGE(CAR_SIM_BYTES, comp.a2b, what);
+    /* the compressed session carries the same bytes in less air */
+    TEST_ASSERT_LESS_THAN_UINT64_MESSAGE(plain.done_ms, comp.done_ms, what);
+}
+
+/* #803 review: a compressed block used to reach the application only once it had decoded
+ * whole, so on a weak link (a block is ~60 s of airtime, and a lost piece waits for a
+ * repair round after it) the application heard nothing for as long as a block took: NNCP
+ * hangs up on a link silent for 120 s.  Compressed blocks stream by segment now.  At
+ * cliff:-3 the longest wait the receiving application sees is 14.7 s; with one segment to
+ * a block (CAR_SEG_ROOM 2400) it was 70.3 s on every seed. */
+static void test_carousel_comp_streams_to_the_application(void)
+{
+    car_sim_result_t r;
+    char what[160];
+    setenv("CAR_PROSE_PAYLOAD", "1", 1);
+    setenv("CAR_COMP", "1", 1);
+    for (uint64_t seed = 1; seed <= 3; seed++) {
+        carousel_sim_run(seed, "cliff:-3", false, LIMIT_MS, &r);
+        snprintf(what, sizeof what, "seed %llu: intact %d, a2b %d, the application waited %.1f s",
+                 (unsigned long long)seed, (int)r.intact, (int)r.a2b, r.app_gap_ms[1] / 1000.0);
+        TEST_ASSERT_TRUE_MESSAGE(r.intact, what);
+        TEST_ASSERT_EQUAL_MESSAGE(CAR_SIM_BYTES, r.a2b, what);
+        TEST_ASSERT_LESS_THAN_UINT64_MESSAGE(30000, r.app_gap_ms[1], what);
+    }
+    unsetenv("CAR_COMP");
+    unsetenv("CAR_PROSE_PAYLOAD");
+}
+
+/* The stored fallback: a payload that does not shrink is sent as it came
+ * (tagged 0), and the peer delivers it byte for byte. */
+static void test_carousel_comp_stores_what_does_not_compress(void)
+{
+    car_sim_result_t plain, comp;
+    char what[96];
+
+    setenv("CAR_RANDOM_PAYLOAD", "1", 1);
+    carousel_sim_run(3, "cliff:8", false, LIMIT_MS, &plain);
+    setenv("CAR_COMP", "1", 1);
+    carousel_sim_run(3, "cliff:8", false, LIMIT_MS, &comp);
+    unsetenv("CAR_COMP");
+    unsetenv("CAR_RANDOM_PAYLOAD");
+
+    snprintf(what, sizeof(what), "stored: a2b %d intact %d done %llu against %llu",
+             (int)comp.a2b, (int)comp.intact, (unsigned long long)comp.done_ms,
+             (unsigned long long)plain.done_ms);
+    TEST_ASSERT_TRUE_MESSAGE(comp.intact, what);
+    TEST_ASSERT_EQUAL_MESSAGE(CAR_SIM_BYTES, comp.a2b, what);
+    /* the tag byte per block is the whole cost: not 5 % longer than a session
+     * that never compressed (it was 8 % when a block that did not shrink was cut
+     * short, and when the backlog hint did not see the car's own buffer) */
+    TEST_ASSERT_LESS_THAN_UINT64_MESSAGE(plain.done_ms + plain.done_ms / 20, comp.done_ms, what);
+}
+
+/* Stored blocks between compressed ones: text with an incompressible
+ * stretch in it.  With a model that carries across blocks, the receiver has
+ * to feed what was stored through its own model -- without that every
+ * compressed block after the first stored one decodes wrong (#506). */
+static void test_carousel_comp_mixed_stored_and_compressed(void)
+{
+    static const char *chans[] = { "cliff:8", "nvis" };
+    for (size_t i = 0; i < sizeof chans / sizeof *chans; i++)
+        for (int seed = 1; seed <= 3; seed++)
+        {
+            car_sim_result_t r;
+            char what[96];
+            setenv("CAR_MIXED_PAYLOAD", "1", 1);
+            setenv("CAR_COMP", "1", 1);
+            carousel_sim_run(seed, chans[i], false, LIMIT_MS, &r);
+            unsetenv("CAR_COMP");
+            unsetenv("CAR_MIXED_PAYLOAD");
+            snprintf(what, sizeof(what), "mixed %s seed %d: a2b %d intact %d",
+                     chans[i], seed, (int)r.a2b, (int)r.intact);
+            TEST_ASSERT_TRUE_MESSAGE(r.intact, what);
+            TEST_ASSERT_EQUAL_MESSAGE(CAR_SIM_BYTES, r.a2b, what);
+        }
+}
+
+/* Bulk depth: English-like text fills the buffer when the first block opens,
+ * which is the depth a real transfer runs at.  Two ways that goes wrong, both
+ * seen on the way here: asking one block to carry the compression of the whole
+ * queue (the fit check fails and the transfer goes stored: ~1.0x on a 388 KB
+ * text), and windowing at the stored block's size (a text block left ~40 %
+ * full: ~30 % of the session saved).  The model encodes as many queued bytes
+ * as fill the block, so a compressible payload gets the whole of its ratio:
+ * on this payload more than half the session's air is saved, which the
+ * stored-size window did not reach. */
+static void test_carousel_comp_engages_at_bulk_depth(void)
+{
+    car_sim_result_t plain, comp;
+    char what[96];
+
+    setenv("CAR_PROSE_PAYLOAD", "1", 1);
+    carousel_sim_run(3, "cliff:8", false, LIMIT_MS, &plain);
+    setenv("CAR_COMP", "1", 1);
+    carousel_sim_run(3, "cliff:8", false, LIMIT_MS, &comp);
+    unsetenv("CAR_COMP");
+    unsetenv("CAR_PROSE_PAYLOAD");
+
+    snprintf(what, sizeof(what), "bulk: a2b %d intact %d done %llu against %llu",
+             (int)comp.a2b, (int)comp.intact, (unsigned long long)comp.done_ms,
+             (unsigned long long)plain.done_ms);
+    TEST_ASSERT_TRUE_MESSAGE(comp.intact, what);
+    TEST_ASSERT_EQUAL_MESSAGE(CAR_SIM_BYTES, comp.a2b, what);
+    /* engaged and filling its blocks: over half the session's air saved */
+    TEST_ASSERT_LESS_THAN_UINT64_MESSAGE(plain.done_ms / 2, comp.done_ms, what);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -1023,6 +1151,11 @@ int main(void)
     RUN_TEST(test_carousel_estimate_step_is_not_a_channel_step);
     RUN_TEST(test_carousel_drop_below_the_control_mode_stays_at_the_floor);
     RUN_TEST(test_carousel_idle_keeps_hearing_the_peer);
+    RUN_TEST(test_carousel_comp_round_trip);
+    RUN_TEST(test_carousel_comp_streams_to_the_application);
+    RUN_TEST(test_carousel_comp_stores_what_does_not_compress);
+    RUN_TEST(test_carousel_comp_engages_at_bulk_depth);
+    RUN_TEST(test_carousel_comp_mixed_stored_and_compressed);
     RUN_TEST(test_carousel_bw500_control_loss_does_not_stall);
     RUN_TEST(test_carousel_noise_does_not_hold_the_caller);
     return UNITY_END();

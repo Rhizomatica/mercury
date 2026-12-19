@@ -105,6 +105,7 @@ void arq_fsm_set_timing(arq_timing_ctx_t *timing)
 void arq_fsm_init(arq_session_t *sess)
 {
     car_t *car = sess->car;
+    if (car) car_set_comp(car, false);     /* a session that ended without a disconnect callback */
     memset(sess, 0, sizeof(*sess));
     sess->car = car ? car : calloc(1, sizeof(car_t));
     sess->conn_state     = ARQ_CONN_DISCONNECTED;
@@ -120,6 +121,7 @@ void arq_fsm_init(arq_session_t *sess)
 
 void arq_fsm_release(arq_session_t *sess)
 {
+    if (sess->car) car_set_comp(sess->car, false);
     free(sess->car);
     sess->car = NULL;
 }
@@ -523,9 +525,12 @@ static void send_call_accept(arq_session_t *sess, bool is_accept)
     char my_call[CALLSIGN_MAX_SIZE];
     arq_conn_get_calls(my_call, NULL, NULL, sizeof(my_call));
     int bw_hz = is_accept ? arq_reported_bandwidth_hz() : arq_get_bw();
-    /* a CALL's offer is its session id's low bit (ARQ_EV_APP_CONNECT) */
+    /* a CALL's encryption offer is its session id's low bit (ARQ_EV_APP_CONNECT) */
     bool crypto = is_accept && g_cbs.crypto_negotiate &&
                   g_cbs.crypto_negotiate(ARQ_NEG_ACCEPT_OUT, sess->remote_call, sess->session_id, false);
+    bool compress = g_cbs.compression_negotiate &&
+                    g_cbs.compression_negotiate(is_accept ? ARQ_NEG_ACCEPT_OUT : ARQ_NEG_CALL_TX,
+                                                sess->remote_call, sess->session_id, false);
     if (is_accept)
     {
         /* The callsign the caller dialed: a station answering on a secondary
@@ -535,7 +540,7 @@ static void send_call_accept(arq_session_t *sess, bool is_accept)
                                       called, sess->remote_call, bw_hz,
                                       accept_level(sess), sess->car_ctl_deaf,
                                       sess->car_call_snr != 0.0f ? sess->car_call_snr : NAN,
-                                      sess->car_nonce, ARQ_TX_MFSK_ONLY, crypto);
+                                      sess->car_nonce, ARQ_TX_MFSK_ONLY, crypto, compress);
         /* The ACCEPT is the carousel's first poll: from here the caller's
          * frames carry the session seed, and its first round comes on the rung
          * the ACCEPT names. */
@@ -546,7 +551,7 @@ static void send_call_accept(arq_session_t *sess, bool is_accept)
     else
         n = arq_protocol_build_call(frame, sizeof(frame), sess->session_id,
                                     my_call, sess->remote_call, bw_hz,
-                                    ARQ_TX_MFSK_ONLY);
+                                    ARQ_TX_MFSK_ONLY, compress);
     if (n > 0)
     {
         /* A CALL escalates to the MFSK floor once the fast slots are spent; an
@@ -963,6 +968,13 @@ static size_t car_io_tx_read(void *ctx, uint8_t *buf, size_t max)
     return n > 0 ? (size_t)n : 0;
 }
 
+static size_t car_io_tx_read_app(void *ctx)
+{
+    (void)ctx;
+    int n = g_cbs.tx_read_app ? g_cbs.tx_read_app() : 0;
+    return n > 0 ? (size_t)n : 0;
+}
+
 static size_t car_io_tx_pending(void *ctx)
 {
     int n = session_tx_backlog((arq_session_t *)ctx);
@@ -1120,7 +1132,7 @@ static void car_start(arq_session_t *sess, bool is_caller, uint64_t now)
 {
     car_io_t io = {
         .keydown = car_io_keydown, .bind_rx = car_io_bind_rx, .peer_keyed = car_io_peer_keyed,
-        .tx_read = car_io_tx_read, .tx_pending = car_io_tx_pending, .deliver = car_io_deliver,
+        .tx_read = car_io_tx_read, .tx_read_app = car_io_tx_read_app, .tx_pending = car_io_tx_pending, .deliver = car_io_deliver,
         .tx_confirmed = car_io_tx_confirmed, .ctx = sess,
         .pattern = g_cbs.send_pattern ? car_io_pattern : NULL,
         .trace = car_io_trace,
@@ -1148,6 +1160,18 @@ static void car_start(arq_session_t *sess, bool is_caller, uint64_t now)
     car_seed_ctl_deaf(sess->car, sess->car_ctl_deaf,
                       ARQ_TX_MFSK_ONLY ? CAR_DEAF_MFSK_TX : sess->car_peer_ctl_deaf);
     car_seed_snr(sess->car, sess->car_my_snr, is_caller ? sess->car_call_snr : NAN);
+    /* The session's compression decision reaches the car only now, after
+     * car_init (which would wipe it), on both ends: what was offered and
+     * answered is the same at both (#506). */
+    if (g_cbs.compression_negotiate &&
+        g_cbs.compression_negotiate(ARQ_NEG_SESSION_UP, sess->remote_call, sess->session_id, false))
+    {
+        if (car_set_comp(sess->car, true))
+            HLOGI(LOG_COMP, "carousel: payload compression on (PPMd7, both ends took it)");
+        else
+            HLOGE(LOG_COMP, "carousel: payload compression: no memory for the models; "
+                  "the peer took it, so this session cannot run plain and will close");
+    }
     sess->ctl_floor_at_stop = false;
     sess->car_active = true;
     sess->car_session = true;
@@ -1683,12 +1707,17 @@ static void fsm_disconnected(arq_session_t *sess, const arq_event_t *ev)
          * incoming CALL dialed, which retry_deadline_from_s would otherwise
          * rank this call with. */
         sess->local_call[0] = '\0';
-        /* 2..126: never 0; the low bit is the encryption offer, decided
-         * here once, so every CALL of the session offers the same */
+        /* 2..126 even: six random bits above the encryption offer (the low
+         * bit).  Both offers are decided here once, so every CALL of the
+         * session offers the same; the compression one, which is not in the
+         * id, is kept under the final id and put in each CALL
+         * (ARQ_NEG_CALL_TX). */
         sess->session_id      = (uint8_t)((time_now_ms() % 63 + 1) << 1);
         if (g_cbs.crypto_negotiate &&
             g_cbs.crypto_negotiate(ARQ_NEG_CALL_OUT, ev->remote_call, sess->session_id, false))
             sess->session_id |= ARQ_CALL_CRYPTO_OFFER;
+        if (g_cbs.compression_negotiate)
+            g_cbs.compression_negotiate(ARQ_NEG_CALL_OUT, ev->remote_call, sess->session_id, false);
         /* The first CALL is TIMER_RETRY's, as every other: it counts it, so
          * one slot more, and it waits as they do (call_held_for_rival: the
          * station we call was just heard taking another caller;
@@ -1794,6 +1823,8 @@ static void fsm_listening(arq_session_t *sess, const arq_event_t *ev)
              * answer's ACCEPT still in the air). */
             if (g_cbs.crypto_negotiate)
                 g_cbs.crypto_negotiate(ARQ_NEG_CALL_IN, ev->remote_call, ev->session_id, ev->crypto);
+            if (g_cbs.compression_negotiate)
+                g_cbs.compression_negotiate(ARQ_NEG_CALL_IN, ev->remote_call, ev->session_id, ev->compress);
             /* A new session takes the CALL's bandwidth; a repeat keeps the
              * session's, like its nonce and rung: the caller adopts whatever
              * an ACCEPT of it says (specs/connect/ConnectHandshake.tla). */
@@ -2161,6 +2192,8 @@ static void fsm_calling(arq_session_t *sess, const arq_event_t *ev)
         sess->car_my_snr   = ev->rx_snr;
         if (g_cbs.crypto_negotiate)
             g_cbs.crypto_negotiate(ARQ_NEG_ACCEPT_IN, sess->remote_call, sess->session_id, ev->crypto);
+        if (g_cbs.compression_negotiate)
+            g_cbs.compression_negotiate(ARQ_NEG_ACCEPT_IN, sess->remote_call, sess->session_id, ev->compress);
         if (g_cbs.notify_connected)
             g_cbs.notify_connected(sess->remote_call, sess->local_call, true);
         sess_enter(sess, ARQ_CONN_CONNECTED, UINT64_MAX, ARQ_EV_TIMER_CAROUSEL);
@@ -2172,6 +2205,11 @@ static void fsm_calling(arq_session_t *sess, const arq_event_t *ev)
             arq_timing_record_connect(g_timing, sess->call_rx_mode > 0 ? sess->call_rx_mode : sess->control_mode);
         car_set_seed(sess, car_seed(sess, true));
         car_start(sess, true, time_now_ms());
+        /* A car that could not start (the compression models did not allocate,
+         * and the peer took the offer) ends the session now, before the first
+         * round is keyed: that round would be plain blocks at a peer that reads
+         * them as compressed (#803 review). */
+        car_fail_closed(sess, time_now_ms());
         break;
 
     case ARQ_EV_RX_ACCEPT_OLD:

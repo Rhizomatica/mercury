@@ -41,6 +41,16 @@ What it models:
   required caller (`CReq`) calls only to offer and hangs up on an ACCEPT
   that did not take it; a required callee (`EReq`) answers only a CALL it
   takes.
+- Compression (`car_comp.h`, `compression_negotiate`, #506): the same shape.
+  The offer is a bit of the CALL of its own (byte 13), so two CONNECTs of one
+  id may differ in it (`cZoffer`: the client's `COMPRESSION` command), and the
+  answer is the ACCEPT's byte 8 bit 5, set only when the CALL offered.  The
+  callee compares ids alone: a CALL of the id it is answering gets the first
+  answer, whatever it offers, and the caller ignores an ACCEPT that took an
+  offer it did not make.  A session compresses if both ends took it,
+  encrypted or not (an encrypted one in its records, before they are sealed).
+  `ConnectHandshake_oneid.cfg` gives every CONNECT the same id, offering or
+  not: the two ends always agree (`AgreeZ`).
 - `arq:answer_bw500 = false` (`ENarrowOff`; bandwidth 1 is the 500 Hz
   token): the callee does not answer a 500 Hz CALL of a session it does not
   hold (`refuses_narrow`).  Unlike the required callee's refusal, which
@@ -79,6 +89,10 @@ Properties:
 - `Agree`: a connected callee and its caller both took the session to be
   encrypted, or both clear.  Otherwise one end waits for a handshake the
   other never sends, and the session fails closed.
+- `AgreeZ`: a connected callee and its caller both took the session to be
+  compressed, or both clear (the callee reads the same offer and answer the
+  caller does, and both leave an encrypted session clear), and a caller is
+  never both encrypted and compressed.
 - `ReqGate`: a required end that is connected is encrypted.
 - `NarrowOff`: a callee with `ENarrowOff` never holds or runs a 500 Hz
   session.
@@ -139,6 +153,14 @@ Results:
   answered a repeat anew).  Violates `Agree`: the callee's answer changes
   between two CALLs of the session (its key, or its client's ENCRYPT), and
   the caller decodes an ACCEPT of the old answer still in the air.
+- `Mut_zreanswer.cfg`: a repeated CALL gets a fresh answer to its compression
+  offer (the caller's `COMPRESSION` changed between two CONNECTs of one id, or the
+  callee's `[compression]`).  Violates
+  `AgreeZ`: the caller decodes an ACCEPT of the old answer still in the air.
+- `Mut_zanyaccept.cfg`: the caller takes an ACCEPT that took a compression
+  offer its CONNECT did not make.  Violates `AgreeZ`: the callee answers an
+  earlier CONNECT of the same id, which did offer, and compresses; the caller
+  goes plain.
 - `Mut_anyaccept.cfg`: the caller takes an ACCEPT that took an offer its
   CONNECT did not make (one of an earlier CONNECT of the same id).  No
   error since the offer is the id's low bit: an ACCEPT of the id answered

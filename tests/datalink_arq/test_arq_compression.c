@@ -1,0 +1,196 @@
+/*
+ * The compression negotiation's rules in the session glue (arq.c,
+ * cb_compression_negotiate, #506): a station with [compression] off offers
+ * nothing and answers nothing; one that is on offers on its CALLs, answers
+ * what a CALL offered, and the car compresses only when both ends said yes --
+ * and not on an encrypted session, whose payload is ciphertext.
+ *
+ * arq.c is included for its static callbacks, as test_arq_reactor_lock.c does.
+ * No ARQ thread is started.
+ *
+ * Copyright (C) 2026 Rhizomatica
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+#include "../../datalink_arq/arq.c"
+
+#include <stdio.h>
+#include <unistd.h>
+
+#include "unity.h"
+
+/* ---- what arq.c takes from the modem and its threads ---- */
+
+cbuf_handle_t data_rx_buffer_arq;
+cbuf_handle_t data_tx_buffer_arq;
+cbuf_handle_t data_tx_buffer_arq_control;
+
+int  arq_modem_queue_init(size_t capacity) { (void)capacity; return 0; }
+void arq_modem_queue_shutdown(void) { }
+int  arq_modem_enqueue(const arq_action_t *action) { (void)action; return 0; }
+bool arq_modem_dequeue(arq_action_t *action, int timeout_ms) { (void)action; (void)timeout_ms; return false; }
+void arq_modem_set_event_fn(void (*fn)(int mode, bool ptt_on)) { (void)fn; }
+bool arq_modem_channel_busy(void) { return false; }
+void arq_modem_crc_seed(uint16_t seed) { (void)seed; }
+void arq_modem_floor_mode(int mode) { (void)mode; }
+void arq_modem_ptt_off(void) { }
+void arq_modem_cut_tx(const char *why) { (void)why; }
+int  arq_modem_preferred_rx_mode(const arq_session_t *sess) { (void)sess; return 0; }
+int  arq_modem_preferred_tx_mode(const arq_session_t *sess) { (void)sess; return 0; }
+bool tnc_rx_reader_attached(void) { return false; }
+
+/* a session id: random bits (6, nonzero) above the encryption offer */
+#define ID(r, enc) ((uint8_t)(((r) << 1) | ((enc) ? ARQ_CALL_CRYPTO_OFFER : 0)))
+
+void setUp(void)
+{
+    arq_compression_configure(true);
+    arq_compression_set_host(true);
+    memset(&g_neg, 0, sizeof g_neg);
+    memset(&g_cneg, 0, sizeof g_cneg);
+}
+void tearDown(void) { arq_compression_configure(false); }
+
+void test_a_station_with_it_off_offers_and_answers_nothing(void)
+{
+    arq_compression_configure(false);
+    uint8_t id = ID(7, false);
+    TEST_ASSERT_FALSE(cb_compression_negotiate(ARQ_NEG_CALL_OUT, "B", id, false));
+    TEST_ASSERT_FALSE(cb_compression_negotiate(ARQ_NEG_CALL_IN, "A", ID(7, false), true));
+    TEST_ASSERT_FALSE(cb_compression_negotiate(ARQ_NEG_ACCEPT_OUT, "A", ID(7, false), false));
+    TEST_ASSERT_FALSE(cb_compression_negotiate(ARQ_NEG_SESSION_UP, "A", ID(7, false), false));
+}
+
+/* The caller: it offers, hears the answer, and the session compresses only if
+ * the ACCEPT took the offer. */
+void test_the_caller_compresses_when_the_accept_took_the_offer(void)
+{
+    uint8_t id = ID(7, false);
+    TEST_ASSERT_TRUE(cb_compression_negotiate(ARQ_NEG_CALL_OUT, "B", id, false));
+    TEST_ASSERT_TRUE(cb_compression_negotiate(ARQ_NEG_CALL_TX, "B", id, false));
+    TEST_ASSERT_FALSE(cb_compression_negotiate(ARQ_NEG_SESSION_UP, "B", id, false));   /* not answered yet */
+    cb_compression_negotiate(ARQ_NEG_ACCEPT_IN, "B", id, true);
+    TEST_ASSERT_TRUE(cb_compression_negotiate(ARQ_NEG_SESSION_UP, "B", id, false));
+}
+
+void test_the_caller_does_not_compress_when_the_accept_did_not(void)
+{
+    uint8_t id = ID(9, false);
+    cb_compression_negotiate(ARQ_NEG_CALL_OUT, "B", id, false);
+    cb_compression_negotiate(ARQ_NEG_ACCEPT_IN, "B", id, false);
+    TEST_ASSERT_FALSE(cb_compression_negotiate(ARQ_NEG_SESSION_UP, "B", id, false));
+}
+
+/* An ACCEPT of another id answers another CONNECT. */
+void test_an_accept_of_another_id_is_not_ours(void)
+{
+    uint8_t id = ID(9, false), other = ID(9, true);
+    cb_compression_negotiate(ARQ_NEG_CALL_OUT, "B", id, false);
+    cb_compression_negotiate(ARQ_NEG_ACCEPT_IN, "B", other, true);
+    TEST_ASSERT_FALSE(cb_compression_negotiate(ARQ_NEG_SESSION_UP, "B", id, false));
+}
+
+/* A CALL that did not offer: the caller (a release without compression, or one
+ * with it off) gets no answer bit, and the session does not compress. */
+void test_the_callee_answers_only_what_was_offered(void)
+{
+    uint8_t id = ID(5, false);
+    cb_compression_negotiate(ARQ_NEG_CALL_IN, "A", id, false);
+    TEST_ASSERT_FALSE(cb_compression_negotiate(ARQ_NEG_ACCEPT_OUT, "A", id, false));
+    TEST_ASSERT_FALSE(cb_compression_negotiate(ARQ_NEG_SESSION_UP, "A", id, false));
+
+    id = ID(6, false);
+    cb_compression_negotiate(ARQ_NEG_CALL_IN, "A", id, true);
+    TEST_ASSERT_TRUE(cb_compression_negotiate(ARQ_NEG_ACCEPT_OUT, "A", id, false));
+    TEST_ASSERT_TRUE(cb_compression_negotiate(ARQ_NEG_SESSION_UP, "A", id, false));
+    /* ...and not for another session's id */
+    TEST_ASSERT_FALSE(cb_compression_negotiate(ARQ_NEG_ACCEPT_OUT, "A", ID(7, false), false));
+}
+
+/* The host's COMPRESSION OFF: its CONNECTs do not offer, decided at the CONNECT
+ * (a change in the middle of a call waits for the next one), and an ACCEPT that
+ * took an offer all the same does not turn it on. */
+void test_the_host_decides_for_the_calls_it_makes(void)
+{
+    uint8_t id = ID(7, false);
+    arq_compression_set_host(false);
+    TEST_ASSERT_FALSE(cb_compression_negotiate(ARQ_NEG_CALL_OUT, "B", id, false));
+    arq_compression_set_host(true);
+    TEST_ASSERT_FALSE(cb_compression_negotiate(ARQ_NEG_CALL_TX, "B", id, false));
+    cb_compression_negotiate(ARQ_NEG_ACCEPT_IN, "B", id, true);
+    TEST_ASSERT_FALSE(cb_compression_negotiate(ARQ_NEG_SESSION_UP, "B", id, false));
+
+    id = ID(8, false);
+    TEST_ASSERT_TRUE(cb_compression_negotiate(ARQ_NEG_CALL_OUT, "B", id, false));
+    arq_compression_set_host(false);
+    TEST_ASSERT_TRUE(cb_compression_negotiate(ARQ_NEG_CALL_TX, "B", id, false));
+}
+
+/* The caller decides, for both directions: the callee's host said OFF, the
+ * caller offers, the session compresses. */
+void test_a_call_answered_follows_its_caller(void)
+{
+    uint8_t id = ID(6, false);
+    arq_compression_set_host(false);
+    cb_compression_negotiate(ARQ_NEG_CALL_IN, "A", id, true);
+    TEST_ASSERT_TRUE(cb_compression_negotiate(ARQ_NEG_ACCEPT_OUT, "A", id, false));
+    TEST_ASSERT_TRUE(cb_compression_negotiate(ARQ_NEG_SESSION_UP, "A", id, false));
+}
+
+/* An encrypted session compresses in its records, before they are sealed, and
+ * not in the car, where the payload is ciphertext. */
+void test_an_encrypted_session_compresses_in_its_records(void)
+{
+    uint8_t id = ID(5, true);
+    cb_compression_negotiate(ARQ_NEG_CALL_IN, "A", id, true);
+    TEST_ASSERT_TRUE(cb_compression_negotiate(ARQ_NEG_ACCEPT_OUT, "A", id, false));   /* answered ... */
+    g_neg.valid = true; g_neg.caller = false; g_neg.session_id = id; g_neg.offer = true; g_neg.accept = true;
+    TEST_ASSERT_FALSE(cb_compression_negotiate(ARQ_NEG_SESSION_UP, "A", id, false));  /* ... not in the car */
+    g_neg.accept = false;                                /* the encryption was not taken: it is plaintext */
+    TEST_ASSERT_TRUE(cb_compression_negotiate(ARQ_NEG_SESSION_UP, "A", id, false));
+}
+
+/* CLEANTXBUFFER (#803 review): the host's clean command drops what the car had read out of
+ * the application's buffer into its own and no block has taken -- up to ~18 KB with
+ * compression on -- not only what is still in the application's buffer.  BPQ32 sends it
+ * right before DISCONNECT at its session time limit; the drain would otherwise wait for
+ * the rest, minutes at the floor.  The bytes in the open blocks stay: they are on their way. */
+void test_cleantxbuffer_drops_the_bytes_the_car_holds(void)
+{
+    static car_t car;
+    car_io_t io;
+    memset(&io, 0, sizeof io);
+    car_init(&car, &io, 4, 4);
+    car.comp = true;
+    car.nsb = 1;
+    car.sb[0].app_len = 700;
+    car.comp_len = 6000; car.comp_pos = 1500;
+    g_app_tx_buf = circular_buf_init(g_app_tx_storage, APP_TX_BUF_SIZE);
+    TEST_ASSERT_NOT_NULL(g_app_tx_buf);
+    g_sess.car = &car;
+
+    arq_cmd_msg_t m;
+    memset(&m, 0, sizeof m);
+    m.type = ARQ_CMD_CLEAN_TX_BUFFER;
+    handle_cmd(&m);
+
+    g_sess.car = NULL;
+    car.comp = false;
+    TEST_ASSERT_EQUAL_size_t_MESSAGE(0, car.comp_len, "the car's held bytes survived the clean");
+    TEST_ASSERT_EQUAL_size_t(700, car_tx_inflight(&car));
+}
+
+int main(void)
+{
+    UNITY_BEGIN();
+    RUN_TEST(test_a_station_with_it_off_offers_and_answers_nothing);
+    RUN_TEST(test_the_caller_compresses_when_the_accept_took_the_offer);
+    RUN_TEST(test_the_caller_does_not_compress_when_the_accept_did_not);
+    RUN_TEST(test_an_accept_of_another_id_is_not_ours);
+    RUN_TEST(test_the_callee_answers_only_what_was_offered);
+    RUN_TEST(test_the_host_decides_for_the_calls_it_makes);
+    RUN_TEST(test_a_call_answered_follows_its_caller);
+    RUN_TEST(test_an_encrypted_session_compresses_in_its_records);
+    RUN_TEST(test_cleantxbuffer_drops_the_bytes_the_car_holds);
+    return UNITY_END();
+}

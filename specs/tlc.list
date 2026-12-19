@@ -87,6 +87,7 @@ connect   ConnectHandshake_oldC            ConnectHandshake   ok                
 connect   ConnectHandshake_oldC20          ConnectHandshake   SameLadder             quick
 connect   ConnectHandshake_oldC24          ConnectHandshake   ok                     quick
 connect   ConnectHandshake_oldE            ConnectHandshake   ok                     quick
+connect   ConnectHandshake_oneid           ConnectHandshake   ok                     quick
 connect   Mut_anyaccept                    ConnectHandshake   ok                     quick
 connect   Mut_anyframe                     CallHold           Bounded                quick
 connect   Mut_bwleak                       ConnectHandshake   NoDoom                 quick
@@ -117,6 +118,8 @@ connect   Mut_remeasure                    ConnectHandshake   NoDoom            
 connect   Mut_renonce                      ConnectHandshake   NoDoom                 quick
 connect   Mut_samerelease                  CallHold           NoOverlap              quick
 connect   Mut_staletake                    ConnectHandshake   NoDeadAnswer           quick
+connect   Mut_zanyaccept                   ConnectHandshake   AgreeZ                 quick
+connect   Mut_zreanswer                    ConnectHandshake   AgreeZ                 quick
 ctldeaf   CtlDeaf                          CtlDeaf            ok                     quick
 ctldeaf   Mut_fellback                     CtlDeaf            LossNeedsAsks          quick
 ctldeaf   Mut_nohold                       CtlDeaf            LossEnds               quick
@@ -224,6 +227,7 @@ teardown  SessionTeardown_abort_lossy      SessionTeardown    ok                
 teardown  SessionTeardown_linger           SessionTeardown    ok                     long
 teardown  SessionTeardown_linger_lossy     SessionTeardown    ok                     huge
 teardown  SessionTeardown_lossy            SessionTeardown    ok                     long
+teardown  SessionTeardown_oneid            SessionTeardown    ok                     quick
 turns     AbortKey                         AbortKey           ok                     quick
 turns     AbortMiss                        AbortKey           ok                     quick
 # the residual the README records (a keydown nothing senses or decodes): not a mutant, expected to violate

@@ -424,6 +424,14 @@ func TestMercuryARQEncrypted(t *testing.T) {
 		}
 	}
 
+	// MERCURY_TEST_HOST_CMD_A: one more line from the caller's host.
+	hostCmd := os.Getenv("MERCURY_TEST_HOST_CMD_A")
+	if hostCmd != "" {
+		if got := sendControlCommand(t, l.connA, l.rwA, hostCmd); !strings.HasPrefix(got, "OK") {
+			l.failWithLogs("%s -> %q", hostCmd, got)
+		}
+	}
+
 	t0 := time.Now()
 	if got := sendControlCommand(t, l.connA, l.rwA, "CONNECT TESTA TESTB"); !strings.HasPrefix(got, "OK") {
 		l.failWithLogs("CONNECT -> %q", got)
@@ -505,6 +513,17 @@ func TestMercuryARQEncrypted(t *testing.T) {
 		}
 	}
 
+	// Compressed before it is encrypted, unless the caller's host said OFF.
+	// A build from before compression (MERCURY_TEST_BIN_A / _B) does neither.
+	if mode != "off" && os.Getenv("MERCURY_TEST_BIN_A")+os.Getenv("MERCURY_TEST_BIN_B") == "" {
+		want := hostCmd != "COMPRESSION OFF"
+		for name, logs := range map[string][]string{"A": l.logsA, "B": l.logsB} {
+			if got := logContains(logs, "Session encrypted, its payload compressed", time.Second); got != want {
+				l.failWithLogs("%s: compressed %v, want %v", name, got, want)
+			}
+		}
+	}
+
 	// Several records' worth in each direction, so records span frames.
 	var ab []byte
 	if payloadN > 0 {
@@ -549,6 +568,13 @@ func TestMercuryARQEncrypted(t *testing.T) {
 	if got := readExactly(t, l.dataA, len(ba), l.clampToDeadline(t, 6*time.Minute)); string(got) != string(ba) {
 		l.failWithLogs("B->A: got %d bytes, want %d", len(got), len(ba))
 	}
+}
+
+// The caller's host says COMPRESSION OFF: encrypted, and not compressed.
+func TestMercuryARQEncryptedCompressionOff(t *testing.T) {
+	t.Setenv("MERCURY_TEST_CRYPTO", "required")
+	t.Setenv("MERCURY_TEST_HOST_CMD_A", "COMPRESSION OFF")
+	TestMercuryARQEncrypted(t)
 }
 
 // A requires encryption; B has it off.  B answers in the clear, so A must
