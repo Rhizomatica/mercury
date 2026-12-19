@@ -569,6 +569,9 @@ static bool single_int_word(const char *word, long *out)
  * against the previous callsign.  False until a MYCALL says otherwise, so a
  * callsign set only in the ini is not checked, as before. */
 static atomic_bool mycall_cannot_call = false;
+
+/* How long MYCALL's OK waits for the ARQ layer to take the callsigns. */
+#define MYCALL_APPLY_WAIT_MS 1000
 static bool callsign_encodable(const char *call, size_t max_len)
 {
     size_t n = strlen(call);
@@ -793,6 +796,17 @@ static void execute_control_command(char *buffer)
                          CALLSIGN_MAX_SIZE, "%s", tok);
         }
 
+        /* The callsigns reach the ARQ layer through its command queue, but a
+         * host takes OK and REGISTERED to mean they are set: Pat and the
+         * tests ask CWID right after, and its answer needs the callsign.
+         * Answered first, that CWID read the previous one, empty at startup,
+         * and said OFF (#818).  Bounded: a command thread held up by
+         * something else delays the reply by at most this much, and then it
+         * goes out as before. */
+        if (!arq_wait_tcp_cmds_handled(MYCALL_APPLY_WAIT_MS))
+            HLOGW("tcp-ctl", "MYCALL %s: answered before the ARQ layer applied it "
+                  "(no reply from its command thread in %d ms)",
+                  primary_call, MYCALL_APPLY_WAIT_MS);
         tcp_write(CTL_TCP_PORT, (uint8_t *)"OK\r", 3);
 
         /* REGISTERED is emitted here, on this thread, rather than from the ARQ

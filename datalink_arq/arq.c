@@ -454,6 +454,26 @@ static void crypto_session_start(const char *remote_call, const char *local_call
     HLOGI(LOG_COMP, "Connected to %s (not encrypted)", remote_call);
 }
 
+/* Commands put on the bus, and those the command bridge has handled: for
+ * arq_wait_tcp_cmds_handled(), so a reply on the control port can wait until
+ * what its command queued has taken effect (#818). */
+static atomic_uint g_cmd_sent, g_cmd_handled;
+
+/* Put a command on the bus and count it, as one step: a command on the bus
+ * but not yet counted, from another thread, would be counted as handled in
+ * the place of one queued after it, and end the wait before that one took
+ * effect.  Never waits for room, so any thread may call it, under any lock. */
+static int bus_send_cmd(const arq_cmd_msg_t *cmd)
+{
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_lock(&lock);
+    int rc = arq_channel_bus_try_send_cmd(&g_bus, cmd);
+    if (rc == 0)
+        atomic_fetch_add(&g_cmd_sent, 1);
+    pthread_mutex_unlock(&lock);
+    return rc;
+}
+
 /* Received bytes this session dropped: the ring was full with nothing
  * reading it.  Once non-zero, nothing more of the session is delivered (the
  * stream would have a hole in it), and the session is ended with the host's
@@ -485,7 +505,7 @@ static void rx_end_session_for_no_reader(void)
     arq_cmd_msg_t cmd;
     memset(&cmd, 0, sizeof(cmd));
     cmd.type = ARQ_CMD_ABORT;
-    if (arq_channel_bus_try_send_cmd(&g_bus, &cmd) == 0)
+    if (bus_send_cmd(&cmd) == 0)
     {
         g_rx_abort_sent = true;
         HLOGW(LOG_COMP, "Ending the session (ABORT): it can't deliver what it receives");
@@ -1425,7 +1445,10 @@ static void *arq_cmd_bridge_worker(void *arg)
     arq_cmd_msg_t msg;
     (void)arg;
     while (arq_channel_bus_recv_cmd(&g_bus, &msg) == 0)
+    {
         handle_cmd(&msg);
+        atomic_fetch_add(&g_cmd_handled, 1);
+    }
     return NULL;
 }
 
@@ -2205,21 +2228,20 @@ static void sid_tick(uint64_t now)
 
 void arq_notify_station_id_sent(bool sent)
 {
-    char call[CALLSIGN_MAX_SIZE];
     pthread_mutex_lock(&g_sess_lock);
     station_id_aired(&g_sid);
-    snprintf(call, sizeof(call), "%s", g_sid_call);
-    pthread_mutex_unlock(&g_sess_lock);
     if (sent)
     {
-        HLOGI(LOG_COMP, "Station ID sent: CALL=%s", call);
+        HLOGI(LOG_COMP, "Station ID sent: CALL=%s", g_sid_call);
         /* To a host that has asked for the ID (CWID ON): a new line, which a
-         * host that never did need not know. */
+         * host that never did need not know.  Under the lock, so it goes
+         * before the CANCELPENDING the event loop sends once the ID is out. */
         if (atomic_load(&g_sid_host_on))
-            arq_tnc_send_idsent(call);
+            arq_tnc_send_idsent(g_sid_call);
     }
     else
         HLOGW(LOG_COMP, "Station ID not sent: the modem did not key it");
+    pthread_mutex_unlock(&g_sess_lock);
     arq_notify_virtual_time();   /* wake the event loop: a CONNECT may wait */
 }
 
@@ -3168,7 +3190,21 @@ bool arq_get_runtime_snapshot(arq_runtime_snapshot_t *snapshot)
 int arq_submit_tcp_cmd(const arq_cmd_msg_t *cmd)
 {
     if (!cmd || !g_initialized) return -1;
-    return arq_channel_bus_try_send_cmd(&g_bus, cmd);
+    return bus_send_cmd(cmd);
+}
+
+bool arq_wait_tcp_cmds_handled(int timeout_ms)
+{
+    if (!g_initialized)
+        return false;
+    unsigned target = atomic_load(&g_cmd_sent);
+    for (int i = 0; (int)(atomic_load(&g_cmd_handled) - target) < 0; i++)
+    {
+        if (i >= timeout_ms)
+            return false;
+        hermes_usleep(1000);
+    }
+    return true;
 }
 
 int arq_submit_tcp_payload(const uint8_t *data, size_t len)
