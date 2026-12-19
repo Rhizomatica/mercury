@@ -219,7 +219,7 @@ and by 1 dB on CCIR Moderate (+1 against +2), and PSKC by 1 dB on CCIR Poor (+1
 against +2): it is the faster frame, not the more robust one.  #629 reports 0.865 of the session time on
 the Go harness (8 kB, white noise and CCIR Moderate, 5-15 dB, 3 seeds; 17 of 18
 faster) and 0.952 on the sim matrix, and has on-air runs; the control share in
-FINDINGS §2 predates it (see its 1.9.28 subset).  What is not built is the
+FINDINGS §2 predates it (see its 1.9.28 table).  What is not built is the
 ~0.5-1 s burst this section asked for, nor one that reaches the weak links where
 control still costs 3.74 s a frame.
 

@@ -48,9 +48,9 @@ protocol around the data, not the modem.** Concretely:
 - **A message-session's airtime is mostly not data.** An 8 KB bulk transfer
   spends 68-89 % of its on-air time on data frames; an exchange of short
   messages on the same channel spends 23-72 %, the rest going to control
-  frames (23-69 %), the floor and patterns (5-10 %), and silence (17-44 %)
+  frames (23-69 %), the keying overhead (5-10 %; see the note under the table), and silence (17-44 %)
   -- message traffic only; the bulk rows sit at the bottom of each range
-  (floor 3-10 %, silence 6-44 % overall).
+  (overhead 3-10 %, silence 6-44 % overall).
 - **The modem is nowhere near the CPU wall.** Listening costs 1.5-3.3 % of
   a core per mode on x86; talking (encode + in-sync decode) 1.1-4.5 % as
   captured on 2026-11-16, QAM16C2 the expensive one. These are per-mode
@@ -173,8 +173,13 @@ Method: `carousel_bench` with `SIM_STATS=1`, 10 seeds per cell, on six
 channels; traffic is an 8 KB one-way transfer ("bulk"), an 8-message
 exchange with turns every 2-4 s ("dense"), and five 30-byte writes spaced
 ~9 s ("sparse" -- a request/response or typed-terminal session). SIM_STATS
-separates the control mode's (DATAC16) air from the data modes'; the floor
-and patterns are the residual against each station's total air. Raw rows in
+separates the control mode's (DATAC16) air from the data modes'; the "floor"
+column is the residual against each station's total air: the MFSK floor frames,
+if any, **plus the keying overhead** (110 ms head and 200 ms tail of every
+keydown, the gaps between frames, the rounding of SIM_STATS).  No run in this
+table sent a floor frame (the 1.9.28 rerun below shows it for every cell), so
+its "floor" column is overhead alone.  The patterns are not in it: the sim's
+`air=` total leaves pattern keydowns out. Raw rows in
 `efficiency_airtime.csv`; the table is each seed's shares of both stations'
 total air, mean over the 10 seeds (the csv's clean pass -- see the note at
 the top).
@@ -225,53 +230,100 @@ What it says:
   -- no integration log records air per mode today. A `-L` timing log
   parsed the way `onair_logs.py` does would close that; not done here.
 
-### At 1.9.28 (2026-12-17): a subset, three seeds
+### At 1.9.28 (2026-12-19): the whole grid again
 
-The same driver (`airtime_sweep.sh`, `airtime_parse.py`) on `mercuryv2` at
-`d150d077`, three channels (`cliff:8`, `fade:3:0.5`, `nvis`), seeds 1-3 only,
-against the table's own rows for the same cells and seeds.  Every run's payload
-came back intact.  **It needs the `SIM_STATS` fix** that counts every mode id:
-`sim_channel.c` used to keep counters for ids below 32 only, so the MFSK modes
-(100-104), PSK3 (110) and the short control frame PSKC (111) were never counted
-and their airtime fell into the "floor and patterns" residual.  Rows made before
-the fix read control and data low (the committed csv's rows are of
-`237481e7`, which has neither PSK3 nor PSKC, so they are not affected).  The
-parser now counts DATAC16 and PSKC as control, 100-104 as floor and every other
-listed mode as data.
+The same grid (`airtime_sweep.sh`, `airtime_parse.py`: six channels, bulk, dense
+and sparse, seeds 1-10, 180 runs) on `mercuryv2` at `0e0ada31` with #812 (the
+`SIM_STATS` fix, `99067716`).  All 180 payloads came back intact.  Before that
+fix `sim_channel.c` kept counters for mode ids below 32 only, so the MFSK modes
+(100-104), PSK3 (110), the short control frame PSKC (111) and QAM64C2W (32) were
+never counted and their airtime fell into the residual; a run made on `mercuryv2`
+then read control and data low.  The table's own rows (`237481e7`, which has
+neither PSK3 nor PSKC) are not affected by that.  Raw rows:
+`efficiency_airtime_1.9.28.csv`, with two columns more than the old file
+(`floor_air`, the floor frames alone, and `pattern_air`).  Reproducing it needs
+#812.
 
-Each cell is shown old -> head.  Shares are of both stations' on-air time; silent
-is the share of the session's wall time with nobody on the air.
+The parser's classes: control is DATAC16 (23) and PSKC (111); the floor is the
+MFSK floors (100, 102, 103); every other listed mode is data, PSK3 (110) and the
+2 kHz MFSK (104, rung 1 of BW2300 and BW2750) included.  Each cell is old -> head;
+shares are of both stations' on-air time (`air_a + air_b`), and silent is the
+share of the session's wall time with nobody on the air, as before.
 
-| channel | traffic | session s | data % | control % | floor + patterns % | silent % |
+| channel | traffic | session s | data % | control % | floor + overhead % | silent % |
 |---|---|---|---|---|---|---|
-| cliff:8 | bulk | 75 -> 59 | 81 -> 85 | 16 -> 11 | 3 -> 4 | 6 -> 8 |
-| cliff:8 | dense | 226 -> 192 | 48 -> 62 | 47 -> 29 | 6 -> 9 | 25 -> 36 |
-| cliff:8 | sparse | 140 -> 118 | 25 -> 38 | 67 -> 51 | 8 -> 11 | 41 -> 53 |
-| fade:3:0.5 | bulk | 591 -> 512 | 88 -> 88 | 8 -> 8 | 4 -> 4 | 12 -> 12 |
-| fade:3:0.5 | dense | 923 -> 720 | 70 -> 76 | 25 -> 18 | 5 -> 6 | 21 -> 18 |
-| fade:3:0.5 | sparse | 201 -> 195 | 30 -> 38 | 63 -> 51 | 7 -> 11 | 42 -> 55 |
-| nvis | bulk | 1707 -> 594 | 79 -> 87 | 17 -> 9 | 4 -> 5 | 16 -> 19 |
-| nvis | dense | 2526 -> 819 | 66 -> 80 | 29 -> 14 | 5 -> 6 | 26 -> 22 |
-| nvis | sparse | 389 -> 246 | 32 -> 46 | 56 -> 44 | 12 -> 10 | 43 -> 54 |
+| awgn:0.02 | bulk | 53 -> 43 | 68 -> 77 | 24 -> 16 | 7 -> 8 | 9 -> 12 |
+| awgn:0.02 | dense | 202 -> 167 | 40 -> 54 | 53 -> 36 | 7 -> 10 | 29 -> 40 |
+| awgn:0.02 | sparse | 147 -> 122 | 29 -> 40 | 64 -> 49 | 7 -> 11 | 39 -> 52 |
+| cliff:8 | bulk | 76 -> 60 | 80 -> 84 | 16 -> 11 | 3 -> 5 | 6 -> 8 |
+| cliff:8 | dense | 232 -> 197 | 48 -> 63 | 46 -> 29 | 6 -> 8 | 26 -> 36 |
+| cliff:8 | sparse | 142 -> 120 | 25 -> 38 | 68 -> 51 | 8 -> 11 | 40 -> 53 |
+| cliff:3 | bulk | 368 -> 361 | 89 -> 92 | 7 -> 4 | 4 -> 4 | 10 -> 10 |
+| cliff:3 | dense | 572 -> 545 | 72 -> 81 | 23 -> 13 | 5 -> 6 | 17 -> 21 |
+| cliff:3 | sparse | 140 -> 118 | 23 -> 35 | 69 -> 53 | 8 -> 12 | 41 -> 54 |
+| fade:8:0.5 | bulk | 242 -> 214 | 79 -> 87 | 17 -> 9 | 4 -> 4 | 15 -> 15 |
+| fade:8:0.5 | dense | 446 -> 415 | 57 -> 73 | 37 -> 20 | 6 -> 7 | 26 -> 28 |
+| fade:8:0.5 | sparse | 160 -> 130 | 27 -> 38 | 66 -> 51 | 8 -> 11 | 41 -> 54 |
+| fade:3:0.5 | bulk | 567 -> 481 | 87 -> 89 | 9 -> 8 | 4 -> 4 | 11 -> 10 |
+| fade:3:0.5 | dense | 895 -> 722 | 70 -> 77 | 25 -> 18 | 5 -> 5 | 19 -> 18 |
+| fade:3:0.5 | sparse | 193 -> 182 | 31 -> 35 | 62 -> 55 | 7 -> 10 | 40 -> 52 |
+| nvis | bulk | 1470 -> 743 | 78 -> 85 | 18 -> 10 | 4 -> 5 | 17 -> 21 |
+| nvis | dense | 2226 -> 805 | 65 -> 80 | 30 -> 14 | 5 -> 6 | 25 -> 22 |
+| nvis | sparse | 381 -> 266 | 32 -> 46 | 58 -> 44 | 10 -> 11 | 44 -> 54 |
+
+The residual is split in the head runs, which the old rows cannot be (they have
+no `floor_air`):
+
+| channel | traffic | floor frames % | keying overhead % | pattern air s (not in the shares) | keys |
+|---|---|---|---|---|---|
+| awgn:0.02 | bulk | 0.0 | 7.8 | 0.0 | 7 |
+| awgn:0.02 | dense | 0.0 | 10.0 | 0.1 | 30 |
+| awgn:0.02 | sparse | 0.0 | 10.9 | 0.0 | 20 |
+| cliff:8 | bulk | 0.0 | 4.9 | 0.0 | 7 |
+| cliff:8 | dense | 0.0 | 8.1 | 0.1 | 32 |
+| cliff:8 | sparse | 0.0 | 11.3 | 0.0 | 20 |
+| cliff:3 | bulk | 0.0 | 4.0 | 4.5 | 28 |
+| cliff:3 | dense | 0.0 | 5.7 | 3.4 | 64 |
+| cliff:3 | sparse | 0.0 | 11.7 | 0.0 | 20 |
+| fade:8:0.5 | bulk | 0.0 | 4.4 | 0.8 | 20 |
+| fade:8:0.5 | dense | 0.0 | 6.5 | 0.8 | 56 |
+| fade:8:0.5 | sparse | 0.0 | 11.3 | 0.0 | 22 |
+| fade:3:0.5 | bulk | 0.0 | 3.9 | 5.1 | 38 |
+| fade:3:0.5 | dense | 0.0 | 5.3 | 3.0 | 80 |
+| fade:3:0.5 | sparse | 0.0 | 10.2 | 0.0 | 28 |
+| nvis | bulk | 0.0 | 4.8 | 3.8 | 73 |
+| nvis | dense | 0.0 | 5.6 | 3.4 | 94 |
+| nvis | sparse | 0.0 | 10.7 | 0.0 | 42 |
 
 What it says, and what it cannot:
 
-- **The control share fell** on every cell but `fade:3:0.5` bulk (8 -> 8), the
-  most on `cliff:8` (dense 47 -> 29 %) and `nvis` (dense 29 -> 14 %), where the
-  bench reports control readings of 8 and 10 dB, above the 3 dB at which the short
-  control frame (#629) is used.  That fits the short frame, but this run did not
-  switch it off to see.
-- **The silent share rose on the cells whose session shrank**, because the
-  silence did not shrink with it: `cliff:8` sparse silent seconds 57 -> 62,
-  `fade:3:0.5` sparse 84 -> 107, `nvis` sparse 166 -> 132.  On message traffic
-  silence is now the largest single cost, as the sparse and dense rows show.  The
-  sparse script's own 9 s gaps (36 s) are part of that silence, so it is not all the
-  protocol's.
+- **The control share fell in all 18 cells and the data share rose in all 18.**
+  The biggest drops are the dense rows, 17 points on `awgn:0.02` (53 -> 36),
+  `cliff:8` (46 -> 29) and `fade:8:0.5` (37 -> 20) and 16 on `nvis` (30 -> 14);
+  the sparse rows go from 58-69 % to 44-55 %.  The bench's readings (bulk, seed 1)
+  are 12 dB on `awgn:0.02`, 8 on `cliff:8`, 3.0 on `cliff:3`, 7.5-9.9 on
+  `fade:8:0.5`, 1.9-4.3 on `fade:3:0.5` and 10 on `nvis`, so the short control
+  frame (#629, used from 3 dB) carries the control on all six, and only on
+  `fade:3:0.5`, which straddles the threshold, does some still go on DATAC16: it
+  has the smallest drop (bulk 9 -> 8 %, dense 25 -> 18 %).  That fits the short
+  frame, but this run did not switch it off to see.
+- **No run sent a floor frame.** The old "floor" column (3-10 %) was the keying
+  overhead, which is 4-12 % of the on-air time in the head runs: about 0.31 s a
+  keydown (110 ms head, 200 ms tail) plus the gaps between frames and the rounding.
+  On a channel that reaches the MFSK floor (`cliff:-5` is one) the column would
+  hold floor frames too; none of these six does.
+- **On sparse traffic silence is now over half the session**, 52-54 % on all six
+  channels (39-44 % before), because the sessions shrank and the silence did not.
+  Dense: silence rose on `awgn:0.02`, `cliff:8`, `cliff:3` and `fade:8:0.5`, and
+  fell on `fade:3:0.5` (19 -> 18) and `nvis` (25 -> 22).  The sparse script's own
+  9 s gaps (36 s) are part of the silence, so it is not all the protocol's.
+- **Pattern air is counted as silence.** The patterns are in no total: up to 5.1 s
+  a session (`fade:3:0.5` bulk), about 1 % of it, on the channels that use them.
 - **Which change moved what is not separated.**  Between `237481e7` and now
   came the rung changes (#599, #602, #621), PSK3 (#628), PSKC (#629), the climb
   and fall-back work of 2026-12-15 and more; this is two points, not an
-  attribution.  Three seeds on three channels is also not the table's ten on six;
-  `awgn:0.02` and `cliff:3` were not rerun.
+  attribution.  `nvis` shows it most: bulk 1470 -> 743 s, dense 2226 -> 805 s,
+  with PSK3 carrying data there.
 - **The mode split is the sim's**, as before; no integration log records air per
   mode.
 
