@@ -53,18 +53,6 @@ func (d *diversityTap) Close() {
 	d.wg.Wait()
 }
 
-// freeUDPPort finds a UDP port nobody holds right now.
-func freeUDPPort(t *testing.T) int {
-	t.Helper()
-	c, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("udp port: %v", err)
-	}
-	p := c.LocalAddr().(*net.UDPAddr).Port
-	c.Close()
-	return p
-}
-
 // writeDiversityIni writes B's config: everything default but [diversity].
 func writeDiversityIni(t *testing.T, port int) string {
 	t.Helper()
