@@ -1435,9 +1435,10 @@ void test_mfsk_modem_unsync_drops_a_frame_cut_by_a_hop(void)
  * train's end the sync flag is up over (to 0.3 s before R's end).
  * no_pre0: burst 0 is sent without its preamble, so it can only decode on
  * its postamble.  r_hz: R's dial offset from the train's, in Hz (shift_hz):
- * another station's radio is not tuned where the peer's is. */
+ * another station's radio is not tuned where the peer's is.  pat > 0: the frames' contents,
+ * burst b's bytes i * 13 + 3 + 31 * (pat + b), in place of the default ones. */
 typedef struct { double after_s; double last_held; double r_held; int decoded; } train_t;
-typedef struct { double clock, r_at_s, r_db; int no_pre0; double r_hz; } train_opt_t;
+typedef struct { double clock, r_at_s, r_db; int no_pre0; double r_hz; int pat; } train_opt_t;
 #define TRAIN_MAX 3
 static train_t burst_train_ex(double snr_db, const int *bad, int nb, int seed, double trail_s,
                               train_opt_t o)
@@ -1453,7 +1454,8 @@ static train_t burst_train_ex(double snr_db, const int *bad, int nb, int seed, d
     int nf = nb + (o.r_at_s >= 0.0 ? 1 : 0);    /* R's frame is the last */
     for (int b = 0; b < nf; b++) {
         fr[b] = malloc(bytes); dat[b] = calloc(cap, 2);
-        for (int i = 0; i < bytes - 2; i++) fr[b][i] = (uint8_t)(i * (7 + 6 * b) + 3 + 2 * b);
+        for (int i = 0; i < bytes - 2; i++)
+            fr[b][i] = (uint8_t)(o.pat > 0 ? i * 13 + 3 + 31 * (o.pat + b) : i * (7 + 6 * b) + 3 + 2 * b);
         uint16_t crc = freedv_gen_crc16(fr[b], bytes - 2);
         fr[b][bytes - 2] = crc >> 8;
         fr[b][bytes - 1] = (uint8_t)((crc & 0xff) ^ (b < nb && bad[b] ? 0x55 : 0));
@@ -1516,6 +1518,34 @@ static train_t burst_train_ex(double snr_db, const int *bad, int nb, int seed, d
 static train_t burst_train(double snr_db, const int *bad, int nb, int seed, double trail_s)
 {
     return burst_train_ex(snr_db, bad, nb, seed, trail_s, (train_opt_t){ 1.0, -1.0, 0.0 });
+}
+
+/* One good MFSK500 frame, then noise: no carrier.  The frame decodes before its postamble is
+ * all in, the window is cleared, and the rest of the postamble arrived as new signal: carrier
+ * sense took a match on it for a burst, and sync stayed up for a phantom's length (Rafael's
+ * #827 review: 15 of 750 runs on mercuryv2, 29 with every dial searched; here 18 and 40 of
+ * 750, and none once carrier sense starts behind the decoded burst).  The frame contents that
+ * held: seeds 10, 70 and 92 on mercuryv2 as well; 25, 49 since #811; 70 and 155 at 20 dB with
+ * a quarter symbol of slack. */
+void test_mfsk_modem_no_carrier_after_a_decoded_frame(void)
+{
+    static const struct { double snr; int seed; } c[] = {
+        { 5.0, 10 }, { 5.0, 25 }, { 5.0, 49 }, { 5.0, 70 }, { 5.0, 92 }, { 20.0, 70 }, { 20.0, 155 },
+    };
+    static const int good[1] = {0};
+    char msg[96], acc[800] = "";
+    for (size_t i = 0; i < sizeof c / sizeof c[0]; i++) {
+        be->close(ctx); ctx = be->open(MERCURY_MODE_MFSK_N32);
+        train_t r = burst_train_ex(c[i].snr, good, 1, c[i].seed, 4.0,
+                                   (train_opt_t){ 1.0, -1.0, 0.0, 0, 0.0, c[i].seed });
+        TEST_ASSERT_TRUE_MESSAGE(r.decoded & 1, "the frame did not decode");
+        if (r.after_s >= 0.5) {
+            snprintf(msg, sizeof msg, "%.0f dB seed %d: sync %.1f s after it; ", c[i].snr, c[i].seed, r.after_s);
+            strncat(acc, msg, sizeof acc - strlen(acc) - 1);
+        }
+    }
+    be->close(ctx); ctx = be->open(MERCURY_MODE_MFSK);
+    TEST_ASSERT_TRUE_MESSAGE(acc[0] == 0, acc);
 }
 
 /* A burst that fails stays in the window, and carrier sense took a preamble
@@ -1843,6 +1873,7 @@ int main(void)
     RUN_TEST(test_mfsk_modem_sync_soon_after_open);
     RUN_TEST(test_mfsk_modem_no_carrier_in_noise);
     RUN_TEST(test_mfsk_modem_unsync_drops_a_frame_cut_by_a_hop);
+    RUN_TEST(test_mfsk_modem_no_carrier_after_a_decoded_frame);
     RUN_TEST(test_mfsk_modem_no_carrier_after_a_lost_frame);
     RUN_TEST(test_mfsk_modem_no_carrier_after_a_lost_frame_off_clock);
     RUN_TEST(test_mfsk_modem_senses_a_burst_inside_a_lost_one);
