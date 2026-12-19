@@ -12,7 +12,12 @@
 
 /* Rayleigh fading: a sum of sinusoids per direction (Jakes-style). */
 #define FADE_OSC 8
-#define SIM_STAT_MODES 32
+#define SIM_STAT_MODES 128   /* every mode id: the Mercury modes (MFSK 100-104, PSK 110-111) sit above 32 */
+/* A frame of a mode whose id is not below SIM_STAT_MODES is not counted, and its airtime is
+ * missing from every SIM_STATS table: at 32 the MFSK floors, PSK3 and the short control frame
+ * all were, and the control and data shares read wrong.  So the bound must clear the highest. */
+_Static_assert(SIM_STAT_MODES > MERCURY_MODE_PSKC && SIM_STAT_MODES > MERCURY_MODE_MFSK_W2,
+               "SIM_STAT_MODES must cover every mode id (sim_channel.c counts frames per mode)");
 
 struct sim_channel {
     uint64_t state;
