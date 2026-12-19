@@ -63,9 +63,14 @@ codelets at runtime, so older CPUs still work.
 - `--device=all` passes sound cards and serial/GPIO/CM108 PTT devices
   through (Flatpak has no portal for them); it already includes
   `dri`, so no separate `--device=dri`.
-- `--filesystem=xdg-download` makes the default broadcast receive
-  directory the host `~/Downloads`; without it, received files land
-  in the ephemeral sandbox home and are lost on exit.
+- `--filesystem=xdg-download` gives the app the host download
+  directory, whose name is localised (`~/Transferências`,
+  `~/Téléchargements`) and therefore cannot be guessed from the home
+  directory. The default broadcast receive directory is the one
+  `XDG_DOWNLOAD_DIR` or `user-dirs.dirs` names, with `~/Downloads` and
+  then the home directory as fallbacks; inside the sandbox the home
+  directory is temporary, so a received file that lands there is gone
+  on exit.
 - `--persist=.local/state` with `--unset-env=XDG_STATE_HOME` keeps
   state on Flatpak < 1.13 as well.
 - The Fyne UI is built with `FYNE_UI_TAGS=flatpak`, so its file
@@ -81,7 +86,13 @@ runtime: headers, `.la` files, pkg-config files, man pages, the
 bundled `rigctld`/`rotctl` clients (the app links Hamlib as a library
 and talks TCP to a user-run rigctld) and `fftwf-wisdom`. Licence
 files for Mercury and FreeDV are installed under
-`/app/share/licenses/org.rhizomatica.mercury/`.
+`/app/share/licenses/org.rhizomatica.mercury/`, next to the licence of
+every library the bundle redistributes: `hamlib-COPYING`,
+`hamlib-COPYING.LIB`, `hamlib-LICENSE`, `libgpiod-COPYING`,
+`libsodium-LICENSE`, `hidapi-LICENSE.txt`, `hidapi-LICENSE-bsd.txt`,
+`hidapi-LICENSE-gpl3.txt`, `hidapi-LICENSE-orig.txt`, `fftw3f-COPYING`
+and `fftw3f-COPYRIGHT`. Each module installs its own in `post-install`,
+so the `/share/doc` cleanups cannot be the only copy.
 
 The `.desktop` and `.metainfo.xml.in` files are canonical under
 `packaging/appimage/` and shared with the AppImage build; the

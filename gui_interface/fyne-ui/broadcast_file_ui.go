@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 
 	"fyne.io/fyne/v2"
@@ -132,8 +133,13 @@ func newBroadcastFilePanel(win fyne.Window, prefs fyne.Preferences,
 	return p
 }
 
-// defaultBroadcastRxDir picks somewhere sensible to put received files.
+// defaultBroadcastRxDir picks a folder received files survive in: the
+// desktop's download directory when there is one, else ~/Downloads, else the
+// home directory.
 func defaultBroadcastRxDir() string {
+	if dir, ok := xdgDownloadDir(); ok {
+		return dir
+	}
 	if home, err := os.UserHomeDir(); err == nil {
 		dl := filepath.Join(home, "Downloads")
 		if st, err := os.Stat(dl); err == nil && st.IsDir() {
@@ -147,6 +153,64 @@ func defaultBroadcastRxDir() string {
 		return home
 	}
 	return "."
+}
+
+// xdgDownloadDir reports the download directory the desktop configured.  Its
+// name is localised ("~/Transferências", "~/Téléchargements"), so it cannot be
+// guessed from the home directory, and inside a Flatpak sandbox the home
+// directory is temporary: a received file written there is gone on exit.
+// XDG_DOWNLOAD_DIR is rarely exported, so user-dirs.dirs is the real source.
+func xdgDownloadDir() (string, bool) {
+	if dir := os.Getenv("XDG_DOWNLOAD_DIR"); dir != "" && isDir(dir) {
+		return dir, true
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", false
+	}
+	conf := os.Getenv("XDG_CONFIG_HOME")
+	if conf == "" {
+		conf = filepath.Join(home, ".config")
+	}
+	data, err := os.ReadFile(filepath.Join(conf, "user-dirs.dirs"))
+	if err != nil {
+		return "", false
+	}
+	dir, ok := parseUserDirsDownload(string(data), home)
+	if !ok || !isDir(dir) {
+		return "", false
+	}
+	return dir, true
+}
+
+// parseUserDirsDownload reads XDG_DOWNLOAD_DIR out of user-dirs.dirs.  The
+// values are double-quoted and spell the home directory as $HOME; a literal
+// $ in a folder name is not unescaped, and such a folder falls back instead.
+func parseUserDirsDownload(text, home string) (string, bool) {
+	const key = "XDG_DOWNLOAD_DIR="
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, key) {
+			continue
+		}
+		val := strings.Trim(strings.TrimSpace(strings.TrimPrefix(line, key)), `"`)
+		val = strings.ReplaceAll(val, "${HOME}", home)
+		val = strings.ReplaceAll(val, "$HOME", home)
+		if val == "" {
+			return "", false
+		}
+		if !filepath.IsAbs(val) {
+			val = filepath.Join(home, val)
+		}
+		return filepath.Clean(val), true
+	}
+	return "", false
+}
+
+// isDir reports whether path exists and is a directory.
+func isDir(path string) bool {
+	st, err := os.Stat(path)
+	return err == nil && st.IsDir()
 }
 
 // content builds the panel. Kept separate so the widgets exist before layout.

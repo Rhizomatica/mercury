@@ -90,6 +90,12 @@ modules:
       - --without-readline
       - --without-indi
       - --without-xml-support
+    # The bundle redistributes Hamlib, so its licence texts ship with
+    # the app instead of only in /share/doc, which is cleaned up.
+    post-install:
+      - install -Dm644 COPYING /app/share/licenses/org.rhizomatica.mercury/hamlib-COPYING
+      - install -Dm644 COPYING.LIB /app/share/licenses/org.rhizomatica.mercury/hamlib-COPYING.LIB
+      - install -Dm644 LICENSE /app/share/licenses/org.rhizomatica.mercury/hamlib-LICENSE
     sources:
       - type: archive
         url: https://github.com/Hamlib/Hamlib/releases/download/4.7.2/hamlib-4.7.2.tar.gz
@@ -106,6 +112,8 @@ modules:
       - --enable-shared
       - --disable-static
       - --disable-tools
+    post-install:
+      - install -Dm644 COPYING /app/share/licenses/org.rhizomatica.mercury/libgpiod-COPYING
     sources:
       - type: archive
         url: https://cdn.kernel.org/pub/software/libs/libgpiod/libgpiod-2.2.1.tar.xz
@@ -121,6 +129,8 @@ modules:
       - /share/doc
     config-opts:
       - --disable-static
+    post-install:
+      - install -Dm644 LICENSE /app/share/licenses/org.rhizomatica.mercury/libsodium-LICENSE
     sources:
       - type: archive
         url: https://download.libsodium.org/libsodium/releases/libsodium-1.0.22.tar.gz
@@ -135,6 +145,13 @@ modules:
       - /share/man
     config-opts:
       - -DHIDAPI_WITH_TESTS=OFF
+    # Four texts: the HIDAPI licence, the BSD and GPL-3 variants of the
+    # backends, and the original.
+    post-install:
+      - install -Dm644 LICENSE.txt /app/share/licenses/org.rhizomatica.mercury/hidapi-LICENSE.txt
+      - install -Dm644 LICENSE-bsd.txt /app/share/licenses/org.rhizomatica.mercury/hidapi-LICENSE-bsd.txt
+      - install -Dm644 LICENSE-gpl3.txt /app/share/licenses/org.rhizomatica.mercury/hidapi-LICENSE-gpl3.txt
+      - install -Dm644 LICENSE-orig.txt /app/share/licenses/org.rhizomatica.mercury/hidapi-LICENSE-orig.txt
     sources:
       - type: archive
         url: https://github.com/libusb/hidapi/archive/refs/tags/hidapi-0.16.0.tar.gz
@@ -167,6 +184,9 @@ modules:
         aarch64:
           config-opts:
             - --enable-neon
+    post-install:
+      - install -Dm644 COPYING /app/share/licenses/org.rhizomatica.mercury/fftw3f-COPYING
+      - install -Dm644 COPYRIGHT /app/share/licenses/org.rhizomatica.mercury/fftw3f-COPYRIGHT
     sources:
       - type: archive
         url: https://www.fftw.org/fftw-3.3.10.tar.gz
