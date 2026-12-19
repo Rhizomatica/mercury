@@ -1289,6 +1289,20 @@ static bool mfsk_cs_in_failed_burst(const mfsk_modem_t *h, long at_abs)
     return d >= -2L * h->P * h->Nr && d <= h->Nr / 2;
 }
 
+/* The same stretch for the burst anchored and not yet decided (its payload not resident at
+ * the slowest clock searched): where its postamble will be, if it fails.  Until then the
+ * lock it was found under stands, and mfsk_cs_in_failed_burst knows nothing of it.  Only an
+ * off-dial match is held to this: on the peer's dial, carrier sense is as it was.  -1 if the
+ * position is not in it, else where the stretch ends. */
+static long mfsk_cs_pending_tail(const mfsk_modem_t *h, long at_abs)
+{
+    if (h->anchor_abs < 0 || h->tried_abs == h->anchor_abs)
+        return -1;
+    long pst = h->anchor_abs + lround((double)(h->P + h->NPAY) * h->Nr * h->rate);
+    long d = at_abs - pst;
+    return d >= -2L * h->P * h->Nr && d <= h->Nr / 2 ? pst + h->Nr / 2 + 1 : -1;
+}
+
 /* Record a carrier hit (input samples) for the tests: the last 16 are kept, in a ring. */
 static void mfsk_cs_hit(mfsk_modem_t *h, long abs_)
 {
@@ -1357,24 +1371,48 @@ static int mfsk_cs_alive(mfsk_modem_t *h, long *abs_p, bool *judged, long end_ab
 }
 
 /* The best preamble from from_abs to the end of the window, over the dial hypotheses:
- * its offset from from_abs, -1 if none, -2 if too little is in view to look.  With the
- * peer's dial locked (freq_locked, from a decode until a payload fails its CRC) only that
- * hypothesis is searched -- also while a burst is held: searching them all there accepted
- * weak matches (metric 0.09-0.24) on other dials inside a lost payload and held sync for
- * 10 s at 30 dB (test_mfsk_modem_no_carrier_after_a_lost_frame, case 0), where a real
- * burst scores 0.5-0.9.  So another station's burst at another dial offset goes unsensed
- * while the lock stands (#802 review, open). */
-static int mfsk_cs_best(mfsk_modem_t *h, long from_abs)
+ * its offset from from_abs, -1 if none, -2 if too little is in view to look.  held: a burst
+ * is held, and this looks inside it.
+ *
+ * With the peer's dial locked (freq_locked, from a decode until a payload fails its CRC),
+ * the look while nothing is held searches every hypothesis all the same: another station is
+ * not tuned where the peer is, and searching the locked one alone left a burst 31 Hz or more
+ * off the peer's dial unsensed for its whole length, so LBT keyed over it (#811; sim at -4
+ * to 20 dB, both modes: sensed in none of 6 runs per cell, now in 6 of 6).  It costs what a
+ * listener with no lock already spends.  One thing there is the peer's own: the postamble
+ * of the burst anchored and not yet decided, which matches 1 to 2 half-bins off the lock
+ * (0.2-1.0 s of sync after a lost frame), so an off-dial match in that stretch
+ * (mfsk_cs_pending_tail) is passed over and the search goes on behind it.
+ *
+ * Inside a held burst the lock still holds.  The lost payload's preamble-shaped stretches on
+ * other dials score 0.08-0.38, where another station's preamble under it scores 0.08-0.48:
+ * at the usual threshold they held sync 10-15 s after a lost frame on both modes
+ * (test_mfsk_modem_no_carrier_after_a_lost_frame, case 0: 10.1 s), and a bar of 0.30, which
+ * senses that station on MFSK500 at 20 dB, still let one through for 14.9 s in 300 runs
+ * (#811, open). */
+static int mfsk_cs_best(mfsk_modem_t *h, long from_abs, int held)
 {
     int base = (int)(from_abs - h->b_abs), len = h->bf_len - base, best = -1;
     if (len < (h->P + 1) * h->Nr)
         return -2;
+    int lock = h->freq_locked ? h->freq_hb - h->hyp_lo : -1;
     double best_metric = -1.0;
     for (int hy = 0; hy < h->nhyp; hy++) {
-        if (h->freq_locked && hy != h->freq_hb - h->hyp_lo) continue;
+        bool off_dial = lock >= 0 && hy != lock;
+        if (off_dial && held) continue;
         double m = 0.0;
         int o = mfsk_sync_search(h->bf + base, len, 1, h->preT_hyp[hy], h->preE, h->preN,
                                  h->Nr, 0, &m);
+        long past = o >= 0 && off_dial ? mfsk_cs_pending_tail(h, from_abs + o) : -1;
+        if (past >= 0) {
+            int b2 = (int)(past - h->b_abs), l2 = h->bf_len - b2;
+            o = -1;
+            if (l2 >= (h->P + 1) * h->Nr) {
+                o = mfsk_sync_search(h->bf + b2, l2, 1, h->preT_hyp[hy], h->preE, h->preN,
+                                     h->Nr, 0, &m);
+                if (o >= 0) o += b2 - base;
+            }
+        }
         if (o >= 0 && m > best_metric) { best_metric = m; best = o; }
     }
     return best;
@@ -1385,11 +1423,11 @@ static int mfsk_cs_best(mfsk_modem_t *h, long from_abs)
  * start; *from_abs moves there.  The offset from *from_abs, -1 if none (or too little is in
  * view).  The held and unheld looks both use it: a real preamble later in the same window
  * than an alias at the lost burst's postamble must not go unexamined (#802 review). */
-static int mfsk_cs_find(mfsk_modem_t *h, long *from_abs)
+static int mfsk_cs_find(mfsk_modem_t *h, long *from_abs, int held)
 {
     int best = -1;
     for (int pass = 0; pass < 2; pass++) {
-        best = mfsk_cs_best(h, *from_abs);
+        best = mfsk_cs_best(h, *from_abs, held);
         if (best == -2) { best = -1; break; }
         if (best < 0 || !mfsk_cs_in_failed_burst(h, *from_abs + best))
             break;
@@ -1454,7 +1492,7 @@ static int mfsk_carrier_sense(mfsk_modem_t *h, int search_len)
         long min_from = latest + (long)(h->P + 1) * h->Nr;
         if (from_abs < min_from) from_abs = min_from;
         if (from_abs < h->b_abs) from_abs = h->b_abs;
-        int best = mfsk_cs_find(h, &from_abs);
+        int best = mfsk_cs_find(h, &from_abs, 1);
         if (best >= 0)
             mfsk_cs_add(h, from_abs + best);
         h->carrier_scan_abs = end_abs - (long)(h->P + 2) * h->Nr;
@@ -1466,7 +1504,7 @@ static int mfsk_carrier_sense(mfsk_modem_t *h, int search_len)
     long from_abs = h->b_abs + (resident_end > 0 ? resident_end : 0);
     if (h->carrier_scan_abs - CS_OVERLAP_SYMB * h->Nr > from_abs)
         from_abs = h->carrier_scan_abs - CS_OVERLAP_SYMB * h->Nr;
-    int best = mfsk_cs_find(h, &from_abs);
+    int best = mfsk_cs_find(h, &from_abs, 0);
     /* Positions within P symbols of the end cannot be tested yet.  Only forward: after a
      * decode carrier_scan_abs sits past the decoded burst's end (mfsk_rx_consume). */
     if (end_abs - (long)(h->P + 2) * h->Nr > h->carrier_scan_abs)
