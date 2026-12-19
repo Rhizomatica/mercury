@@ -1,6 +1,8 @@
 #!/bin/bash
 # Phase 2: airtime accounting.  Run from anywhere in the repo.
-# CSV: chan,traffic,seed,intact,done_s,air_a,air_b,keys,ofdm_air,ctl_air,data_air,floor_residual
+# CSV: chan,traffic,seed,intact,done_s,air_a,air_b,keys,ofdm_air,ctl_air,data_air,floor_residual,floor_air,pattern_air
+# (floor_residual is floor frames plus keying overhead; floor_air the floor frames alone; pattern_air is
+# not in air_a/air_b.  See airtime_parse.py.  Rows from before these two columns have twelve.)
 ROOT="$(git rev-parse --show-toplevel)"
 cd "$ROOT/tests" || exit 1
 B=./carousel_bench
