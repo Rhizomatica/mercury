@@ -176,7 +176,7 @@ typedef struct {
     bool     tls_enabled;           /* false = ws, true = wss */
     char     tls_cert[512];         /* PEM certificate chain, wss only */
     char     tls_key[512];          /* PEM private key, wss only */
-    char     compression_mode[16];  /* "off" | "optional" (#506) */
+    char     compression_mode[16];  /* "host" | "off" (#506) */
     char     crypto_mode[16];       /* "off" | "optional" | "required" */
     char     crypto_key_file[512];
     char     crypto_peers_dir[512];

@@ -111,6 +111,10 @@ int  arq_get_trx(void)    { return arq_conn.TRX; }
 static int  mock_cwid_host = -1;      /* -1: never said */
 static bool mock_station_id_on;
 void arq_station_id_host(bool cwid_on) { mock_cwid_host = cwid_on; }
+
+/* The host's COMPRESSION, as arq.c gets it. */
+static bool mock_compression_host;
+void arq_compression_set_host(bool on) { mock_compression_host = on; }
 bool arq_station_id_query(void) { return mock_station_id_on; }
 
 void arq_conn_get_calls(char *my_call, char *src_addr, char *dst_addr, size_t bufsz)
@@ -678,12 +682,26 @@ void test_cmd_public_on(void)
     TEST_ASSERT_TRUE(captured_cmd.flag);
 }
 
+/* VARA's COMPRESSION: OFF and TEXT / FILES (ON) set it, and any other argument
+ * (BPQ32 sends "COMPRESSION 1") is answered OK and changes nothing. */
 void test_cmd_compression(void)
 {
-    char cmd[] = "COMPRESSION TEXT";
-    execute_control_command(cmd);
-
-    assert_ok_response();
+    static const struct { const char *line; int set; } c[] = {
+        { "COMPRESSION OFF", 0 }, { "COMPRESSION TEXT", 1 }, { "COMPRESSION FILES", 1 },
+        { "COMPRESSION ON", 1 }, { "COMPRESSION 1", -1 }, { "COMPRESSION", -1 },
+        { "COMPRESSION OFF NOW", -1 },
+    };
+    for (size_t i = 0; i < sizeof(c) / sizeof(c[0]); i++)
+        for (int was = 0; was <= 1; was++)
+        {
+            char cmd[64];
+            snprintf(cmd, sizeof(cmd), "%s", c[i].line);
+            mock_compression_host = was;
+            tcp_write_call_count = 0;
+            execute_control_command(cmd);
+            assert_ok_response();
+            TEST_ASSERT_EQUAL_MESSAGE(c[i].set < 0 ? was : c[i].set, mock_compression_host, c[i].line);
+        }
     TEST_ASSERT_EQUAL(0, captured_cmd_count);
 }
 

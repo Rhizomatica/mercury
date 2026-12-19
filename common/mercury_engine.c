@@ -403,9 +403,8 @@ int mercury_engine_init(const mercury_config *cfg,
     }
 
     /* ---- ARQ payload compression (#506) ----
-     * Off by default.  Unlike encryption nothing here can be refused: the
-     * backend is vendored, and a station that cannot compress simply never
-     * offers. */
+     * The host's COMPRESSION command decides (on until it says OFF), unless
+     * the ini says off. */
     arq_compression_configure(strcmp(cfg->compression_mode, "off") != 0);
 
     /* ---- ARQ session encryption ----

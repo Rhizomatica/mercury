@@ -223,7 +223,8 @@ develop, because both live above the protocol layer it measures:
 ### H. Payload compression (#506)
 
 Not a protocol candidate of the residue above: it shortens what the carousel
-carries, not what a round costs.  `[compression]` (off by default) negotiates
+carries, not what a round costs.  The host's `COMPRESSION` command (on until
+it says `OFF`, docs/TNC.md) and the CALL's offer negotiate
 PPMd7 on a session (docs/CAROUSEL-ARQ.md); the numbers behind it, simulator and
 this machine only, nothing on the air.
 

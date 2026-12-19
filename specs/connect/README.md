@@ -42,20 +42,15 @@ What it models:
   that did not take it; a required callee (`EReq`) answers only a CALL it
   takes.
 - Compression (`car_comp.h`, `compression_negotiate`, #506): the same shape.
-  The offer is the session id's random part (bits 1-6) being zero -- the real
-  id 0, or 1 with the encryption offer; `ZOffers` is the model's 2 and 3, the
-  model's ids being the real ones plus 2 so that 0 stays "no id" -- and the
-  answer the ACCEPT's byte 8 bit 5, set only when the CALL offered.  A caller
-  that does not offer picks a nonzero random part, so it never reads as one
-  (a 1.9.28 caller included), and an offering caller has no random id: all its
-  sessions to one callee carry the same one.  The stations compare the whole
-  id, offers included (`SameId`; `Rnd` is the id without its encryption bit).  A session compresses only if both
-  ends took it and it is not encrypted -- an encrypted payload is
-  ciphertext -- which both ends read from the same two answers.
-  `ConnectHandshake_sameid.cfg` mixes offering and non-offering ids with both
-  encryption states, and `ConnectHandshake_oneid.cfg` repeats the very same
-  offering id on every CONNECT (a caller redialling the callee it just left):
-  a repeated id cannot revive or cross a session.
+  The offer is a bit of the CALL of its own (byte 13), so two CONNECTs of one
+  id may differ in it (`cZoffer`: the client's `COMPRESSION` command), and the
+  answer is the ACCEPT's byte 8 bit 5, set only when the CALL offered.  The
+  callee compares ids alone: a CALL of the id it is answering gets the first
+  answer, whatever it offers, and the caller ignores an ACCEPT that took an
+  offer it did not make.  A session compresses only if both ends took it and
+  it is not encrypted -- an encrypted payload is ciphertext.
+  `ConnectHandshake_oneid.cfg` gives every CONNECT the same id, offering or
+  not: the two ends always agree (`AgreeZ`).
 - `arq:answer_bw500 = false` (`ENarrowOff`; bandwidth 1 is the 500 Hz
   token): the callee does not answer a 500 Hz CALL of a session it does not
   hold (`refuses_narrow`).  Unlike the required callee's refusal, which
@@ -159,13 +154,13 @@ Results:
   between two CALLs of the session (its key, or its client's ENCRYPT), and
   the caller decodes an ACCEPT of the old answer still in the air.
 - `Mut_zreanswer.cfg`: a repeated CALL gets a fresh answer to its compression
-  offer (the callee's `[compression]` changed between two CALLs).  Violates
+  offer (the caller's `COMPRESSION` changed between two CONNECTs of one id, or the
+  callee's `[compression]`).  Violates
   `AgreeZ`: the caller decodes an ACCEPT of the old answer still in the air.
-- `Mut_randonly.cfg`: the caller takes an ACCEPT of the same random part of
-  the session id, its offers apart -- the id compared by its top 5 bits, not
-  whole.  Violates `NoDeadAnswer`: the caller connects in a session the
-  callee is not answering.  This is why the stations compare the whole id,
-  and why a narrower random part is safe only with the offers inside it.
+- `Mut_zanyaccept.cfg`: the caller takes an ACCEPT that took a compression
+  offer its CONNECT did not make.  Violates `AgreeZ`: the callee answers an
+  earlier CONNECT of the same id, which did offer, and compresses; the caller
+  goes plain.
 - `Mut_anyaccept.cfg`: the caller takes an ACCEPT that took an offer its
   CONNECT did not make (one of an earlier CONNECT of the same id).  No
   error since the offer is the id's low bit: an ACCEPT of the id answered

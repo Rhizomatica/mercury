@@ -88,7 +88,6 @@ connect   ConnectHandshake_oldC20          ConnectHandshake   SameLadder        
 connect   ConnectHandshake_oldC24          ConnectHandshake   ok                     quick
 connect   ConnectHandshake_oldE            ConnectHandshake   ok                     quick
 connect   ConnectHandshake_oneid           ConnectHandshake   ok                     quick
-connect   ConnectHandshake_sameid          ConnectHandshake   ok                     quick
 connect   Mut_anyaccept                    ConnectHandshake   ok                     quick
 connect   Mut_anyframe                     CallHold           Bounded                quick
 connect   Mut_bwleak                       ConnectHandshake   NoDoom                 quick
@@ -114,12 +113,12 @@ connect   Mut_nodecwait                    ConnectCarrier     ok                
 connect   Mut_nohold                       ConnectCarrier     ok                     quick -deadlock
 connect   Mut_nolisten                     ConnectCarrier     NoOverlap              quick -deadlock
 connect   Mut_old                          ConnectCarrier     Early                  quick -deadlock
-connect   Mut_randonly                     ConnectHandshake   NoDeadAnswer           quick
 connect   Mut_reanswer                     ConnectHandshake   Agree                  quick
 connect   Mut_remeasure                    ConnectHandshake   NoDoom                 quick
 connect   Mut_renonce                      ConnectHandshake   NoDoom                 quick
 connect   Mut_samerelease                  CallHold           NoOverlap              quick
 connect   Mut_staletake                    ConnectHandshake   NoDeadAnswer           quick
+connect   Mut_zanyaccept                   ConnectHandshake   AgreeZ                 quick
 connect   Mut_zreanswer                    ConnectHandshake   AgreeZ                 quick
 ctldeaf   CtlDeaf                          CtlDeaf            ok                     quick
 ctldeaf   Mut_fellback                     CtlDeaf            LossNeedsAsks          quick

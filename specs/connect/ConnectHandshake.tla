@@ -55,16 +55,14 @@
 (* that did not take its offer.                                            *)
 (*                                                                         *)
 (* Compression (car_comp.h, compression_negotiate, #506): the same shape,  *)
-(* the offer being the session id's random part (bits 1-6) all zero        *)
-(* (ZOffers: the model's ids 2, 3 are the real 0, 1; every caller that     *)
-(* does not offer, 1.9.28 included, picks a nonzero one) and the answer    *)
-(* the ACCEPT's byte 8 bit 5.  An offering caller has no random id: all    *)
-(* its sessions to one callee carry the same one (ConnectHandshake_oneid); *)
-(* what the stations compare is the whole id, offers included, and a       *)
-(* session compresses only if both ends took it and it is not encrypted    *)
-(* (the payload is ciphertext).  Mutant "randonly" compares the random      *)
-(* part alone: an ACCEPT of an earlier CONNECT with the same random part   *)
-(* and another offer is taken for this one.                                *)
+(* the offer being a bit of the CALL of its own (byte 13), not of the id:  *)
+(* each CONNECT offers or not (cZoffer: the client's COMPRESSION, which may *)
+(* change between two CONNECTs of one id), and the answer is the ACCEPT's  *)
+(* byte 8 bit 5.  E compares ids alone, so a CALL of the id it answers gets *)
+(* the first answer whatever it offers.  A session compresses only if both *)
+(* ends took it and it is not encrypted (the payload is ciphertext).       *)
+(* Mutant "zanyaccept": C takes an ACCEPT that took                        *)
+(* a compression offer it did not make.                                    *)
 (*                                                                         *)
 (* Properties:                                                            *)
 (*   NoDoom         C never holds an ACCEPT E no longer stands by (its   *)
@@ -124,9 +122,8 @@ CONSTANTS Sids,     \* session ids C may pick
                     \*                the air)
                     \*   "zreanswer": a repeated CALL gets a fresh answer to its
                     \*                compression offer
-                    \*   "randonly": C takes an ACCEPT of the same random part of the
-                    \*                session id, offers apart (the id compared
-                    \*                by its top 5 bits, not whole)
+                    \*   "zanyaccept": C takes an ACCEPT that took a compression
+                    \*                offer this CONNECT did not make
                     \*   "anyaccept": C takes an ACCEPT that took an offer this
                     \*                CONNECT did not make (one of an earlier
                     \*                CONNECT of the same id)
@@ -158,7 +155,7 @@ VARIABLES
     cEnc,     \* C connected: the session is encrypted (offer and its ACCEPT's bit)
     eOffer,   \* the offer of the CALL E took for its session
     eTake,    \* E's answer to it, in every ACCEPT of the session
-    cZoffer,  \* this CONNECT's CALLs offer compression (the id's bit 1)
+    cZoffer,  \* this CONNECT's CALLs offer compression (byte 13)
     cZ,       \* C connected: the session is compressed (offer, ACCEPT's bit, not encrypted)
     eZOffer,  \* the compression offer of the CALL E took for its session
     eZTake    \* E's answer to it, in every ACCEPT of the session
@@ -199,18 +196,6 @@ Ladder(r) == IF r <= 24 THEN 1 ELSE r
 \* The offer is the session id's low bit (ARQ_CALL_CRYPTO_OFFER): an ACCEPT,
 \* echoing the id, answers that id's offer.
 Offers(s) == s % 2 = 1
-\* The compression offer is the id's random part (bits 1-6) being zero
-\* (ARQ_CALL_ID_OFFERS_COMPRESS): the real id 0, or 1 with the encryption offer.
-\* A caller that does not offer picks bits 1-6 from 1 to 63, so it never reads as
-\* one.  The model's ids are the real ones plus 2, so that 0 stays "no id" in
-\* Init: the real 0 and 1 are the model's 2 and 3, and the real random part r
-\* is the model's s \div 2 - 1.
-ZOffers(s) == s \div 2 = 1
-Rnd(s) == s \div 2
-\* The ids two stations take to be one session: the whole id, or (Mutant
-\* "randonly") its random part only.
-SameId(a, b) == IF Mutant = "randonly" THEN Rnd(a) = Rnd(b) ELSE a = b
-
 \* E holds a session's seed: answering its CALLs, or keeping it after them.
 EHolds == eSt \in {"accepting", "fallback"}
 
@@ -223,14 +208,14 @@ AppConnect ==
     \* A required C calls only to offer (arq_crypto_may_call).
     /\ cOffer' = Offers(cSid') /\ (CReq => cOffer')
     /\ cEnc' = FALSE
-    /\ cZoffer' = ZOffers(cSid') /\ cZ' = FALSE
+    /\ cZoffer' \in BOOLEAN /\ cZ' = FALSE
     /\ UNCHANGED <<eSt, eSid, eNonce, eLevel, eBw, sent>>
     /\ UNCHANGED <<eLeft, deaf, cPast, eOffer, eTake, eZOffer, eZTake>>
 
 \* E's answer to a CALL of session s: the ACCEPT it would send, and its state.
 \* Fresh: a new nonce and a new measurement.  The same session: the same
 \* ACCEPT (unless a mutant re-picks).
-EAnswer(s, nonce, level, take, ztake) ==
+EAnswer(s, zoffer, nonce, level, take, ztake) ==
     /\ eSt' = "accepting" /\ eSid' = s
     /\ IF EHolds /\ eSid = s
        THEN /\ eNonce' = (IF Mutant = "renonce" THEN nonce ELSE eNonce)
@@ -239,12 +224,12 @@ EAnswer(s, nonce, level, take, ztake) ==
             \* ...and its answer to the offer (its nonce's companion)
             /\ eOffer' = (IF Mutant = "reanswer" THEN cOffer ELSE eOffer)
             /\ eTake' = (IF Mutant = "reanswer" THEN cOffer /\ take ELSE eTake)
-            /\ eZOffer' = (IF Mutant = "zreanswer" THEN ZOffers(s) ELSE eZOffer)
-            /\ eZTake' = (IF Mutant = "zreanswer" THEN ZOffers(s) /\ ztake ELSE eZTake)
+            /\ eZOffer' = (IF Mutant = "zreanswer" THEN zoffer ELSE eZOffer)
+            /\ eZTake' = (IF Mutant = "zreanswer" THEN zoffer /\ ztake ELSE eZTake)
        ELSE /\ eNonce' = nonce /\ eLevel' = level
             /\ eBw' = cBw            \* the CALL's (min with E's own: folded into Bws)
             /\ eOffer' = cOffer /\ eTake' = (cOffer /\ take)
-            /\ eZOffer' = ZOffers(s) /\ eZTake' = (ZOffers(s) /\ ztake)
+            /\ eZOffer' = zoffer /\ eZTake' = (zoffer /\ ztake)
 
 \* C keys a CALL; E may hear it and ACCEPT.
 Call ==
@@ -282,7 +267,7 @@ Call ==
              /\ sent' = (IF eSt' # eSt THEN {} ELSE sent)
              /\ eLeft' = FALSE /\ deaf' = deaf /\ cPast' = cPast
              /\ UNCHANGED <<eSid, eNonce, eLevel, eBw, eOffer, eTake, eZOffer, eZTake>>
-        ELSE /\ EAnswer(cSid, nonce, level, take, ztake)
+        ELSE /\ EAnswer(cSid, cZoffer, nonce, level, take, ztake)
              \* ACCEPTs of E's current session only: an older one's left the air
              /\ sent' = (IF EHolds /\ eSid = cSid THEN sent ELSE {})
                         \cup {[sid |-> cSid, nonce |-> eNonce', level |-> eLevel', bw |-> eBw', crypto |-> eTake', comp |-> eZTake']}
@@ -295,9 +280,10 @@ Call ==
 HearAccept ==
     /\ cSt = "calling"
     /\ \E a \in sent :
-        /\ SameId(a.sid, cSid)
+        /\ a.sid = cSid
         /\ (a.crypto => cOffer) \/ Mutant = "anyaccept"
-        /\ (a.comp => cZoffer)       \* an ACCEPT taking a compression offer we did not make: ignored
+        \* an ACCEPT taking a compression offer we did not make: ignored
+        /\ (a.comp => cZoffer) \/ Mutant = "zanyaccept"
         /\ Takes(CRel, Minor(ERel))
         /\ IF CReq /\ ~a.crypto
            THEN cSt' = "idle" /\ UNCHANGED <<cNonce, cLevel, cBw, cEnc, cZ>>
@@ -409,7 +395,7 @@ StaleCall ==
     /\ eSt = "accepting"
     /\ \E s \in cPast \ {cSid}, nonce \in Nonces, level \in Levels, take \in BOOLEAN, ztake \in BOOLEAN :
         IF Mutant = "staletake"
-        THEN /\ EAnswer(s, nonce, level, take, ztake)
+        THEN /\ EAnswer(s, cZoffer, nonce, level, take, ztake)
              /\ sent' = {[sid |-> s, nonce |-> eNonce', level |-> eLevel', bw |-> eBw', crypto |-> eTake', comp |-> eZTake']}
              /\ eLeft' = FALSE
         ELSE UNCHANGED <<eSt, eSid, eNonce, eLevel, eBw, sent, eLeft, eOffer, eTake, eZOffer, eZTake>>

@@ -474,6 +474,14 @@ func TestMercuryARQTransfer(t *testing.T) {
 	if bw := os.Getenv("MERCURY_TEST_BW_B"); bw != "" {
 		setup = append(setup, setupCmd{connB, rwB, "BW" + bw, ""})
 	}
+	// MERCURY_TEST_HOST_CMD_A / _B=<command>: one more line from that
+	// station's host before the call (COMPRESSION OFF).
+	if c := os.Getenv("MERCURY_TEST_HOST_CMD_A"); c != "" {
+		setup = append(setup, setupCmd{connA, rwA, c, ""})
+	}
+	if c := os.Getenv("MERCURY_TEST_HOST_CMD_B"); c != "" {
+		setup = append(setup, setupCmd{connB, rwB, c, ""})
+	}
 	// MERCURY_TEST_LISTEN_DELAY_S=<s>: B starts listening that long after A's
 	// CONNECT, so A's fast CALLs go unheard and the connect goes on MFSK on a
 	// channel where the control mode works (a busy or late callee).

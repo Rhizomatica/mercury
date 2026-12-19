@@ -201,8 +201,8 @@ typedef enum {
     ARQ_NEG_CALL_IN,      /* we take a CALL: what it offered               */
     ARQ_NEG_ACCEPT_OUT,   /* our ACCEPT is built: take the offer?          */
     ARQ_NEG_ACCEPT_IN,    /* the ACCEPT of our CALL: what it took          */
-    ARQ_NEG_CALL_ID,      /* the CALL's id is final, every offer bit in:
-                             record it (compression only, #506)           */
+    ARQ_NEG_CALL_TX,      /* a CALL is built: did its CONNECT offer?
+                             (compression only, #506)                     */
     ARQ_NEG_SESSION_UP,   /* the carousel is up: does the session compress?
                              (compression only, #506)                     */
 } arq_neg_step_t;

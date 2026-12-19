@@ -598,25 +598,20 @@ channels = 1
 delay_ms = 300
 
 [compression]
-; Payload compression on the carousel (PPMd7, vendored: no library, no build
-; flag), negotiated like the encryption offer: both ends take it or the
-; session runs uncompressed.
+; Payload compression (PPMd7), as VARA's: the calling station decides, for
+; both directions of the session.
 ;
-;   off       never compress (default).  Nothing on the air differs from a
-;             release without compression.
-;   optional  compress whenever both ends can: the offer is the CALL's
-;             session id being 0 (1 with encryption offered) -- so every
-;             session to one station carries the same id -- and the answer the
-;             ACCEPT's byte 8 bit 5; a peer that does not answer takes the
-;             session uncompressed.
+;   host   (default) the COMPRESSION command of the program connected to
+;          Mercury decides for the calls it makes: OFF, or TEXT / FILES (ON).
+;          Before any command it is on, as VARA's.  A call we answer follows
+;          the station that called.
+;   off    never compress, whatever the program or the peer asks.
 ;
-; An encrypted session is never compressed (ciphertext does not shrink).
-; The payload is compressed before its block's check and the peer's
-; decompressed after it: erasure coding and compression never meet.  A block
-; that does not shrink is stored as it came, so the worst case is one tag byte
-; per block.  A compressing session holds two models of 4 MB each.
-;
-mode = off
+; The payload arrives the same either way.  A block that does not shrink goes
+; as it came, so data already compressed (Winlink, images) costs one byte a
+; block.  An encrypted session is never compressed, nor is one with a Mercury
+; 1.9.28 or older.  A compressing session uses 8 MB of memory.
+mode = host
 
 [crypto]
 ; Encryption of ARQ sessions (Noise_KK_25519_ChaChaPoly_SHA256).

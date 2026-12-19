@@ -411,9 +411,7 @@ Results:
   silence after an M_END, 21 317 before the caller's drain, 10 645 before the callee's owed ack, 4 957 before the
   last word, 2 069 before M_END).
 - `SessionTeardown_oneid.cfg`: `SessionTeardown.cfg` with every session on the
-  very same id (`SIDS = {1}`) -- a repeated id at its worst, which is what an
-  offering caller sends since #506 (compression offered is the id's random part
-  zero, so every offering session between one pair carries the same id).  No
+  very same id (`SIDS = {1}`) -- a repeated id at its worst.  No
   error, 333 090 distinct states: a DISCONNECT
   of one session cannot end the next, and none is revived.  (`SIDS = {1, 2}`
   there already repeated an id; this is the whole pool.)

@@ -665,13 +665,16 @@ int arq_protocol_build_disconnect(uint8_t *buf, size_t buf_len,
  * session carry; an ACCEPT of the id answers that id's offer.  A station
  * with [crypto] off sends both 0 and ignores them.
  *
- * The compression offer and answer (car_comp.h; [compression], off by
- * default) are the same pattern: the offer is the session id's bits 1-6 all
- * zero (ARQ_CALL_ID_OFFERS_COMPRESS), decided with the id, and the answer is
- * ACCEPT byte 8 bit 5, set only when the CALL offered.  Any other id has a
- * nonzero random part (1..63), as every 1.9.28 caller's does.  A
- * station with [compression] off sends both 0 and ignores them: nothing on
- * the air changes for it. */
+ * The compression offer and answer (car_comp.h; the host's COMPRESSION
+ * command, [compression]): the offer is byte 13's low bit of the CALL
+ * (ARQ_CALL_COMPRESS_OFFER), decided once per CONNECT, and the answer is
+ * ACCEPT byte 8 bit 5, set only when the CALL offered.  Byte 13 is the last
+ * of the ten the caller's callsign may take.  The callsign's code ends
+ * itself, so a 1.9.28 station reads the callsign and never the bit, and
+ * answers without bit 5.  A callsign that fills the ten bytes leaves no room:
+ * that CALL offers nothing.  Not in the session id: a DISCONNECT names its
+ * session by the id alone (plain CRC), so an id that says "offers" is an id
+ * strangers share (specs/teardown, Foreign.cfg). */
 /* This station's minor.  The two bits ran out at 3 (1.9.27): 2.0 wraps to 0.
  * A station takes the minors from ARQ_CONNECT_MINOR_MIN up to its own,
  * counted round the wrap (arq_protocol_connect_compatible): with both 0,
@@ -715,24 +718,20 @@ int arq_protocol_build_disconnect(uint8_t *buf, size_t buf_len,
                                                offer (#506) */
 #define ARQ_CALL_CRYPTO_OFFER         0x01  /* in the session id: the caller
                                                offers encryption */
-#define ARQ_CALL_RANDOM_MASK          0x7E  /* the session id's bits 1-6: the random part */
-/* The compression offer (#506) is the random part being ZERO: id 0, or 1 with
- * the encryption offer.  A caller that does not offer (every 1.9.28 caller, and
- * a new one with compression off) picks (time % 63 + 1) << 1, bits 1-6 from 1 to
- * 63, never all zero, so no such caller can ever be read as offering.  An offering
- * caller gives up its random id: its sessions to one callee all carry the same id. */
-#define ARQ_CALL_COMPRESS_ID(enc)     ((uint8_t)((enc) ? ARQ_CALL_CRYPTO_OFFER : 0))
-#define ARQ_CALL_ID_OFFERS_COMPRESS(id) (((id) & ARQ_CALL_RANDOM_MASK) == 0)
+#define ARQ_CALL_FLAGS_IDX            13    /* the callsign's last byte, where it
+                                               leaves it free (a 0 there) */
+#define ARQ_CALL_COMPRESS_OFFER       0x01  /* in it: the caller offers
+                                               compression (#506) */
 #define ARQ_ACCEPT_SNR_IDX            9
 
 /** Build a CALL.  tx_mfsk: this station can only transmit MFSK.  The
- *  encryption offer is session_id's low bit (ARQ_CALL_CRYPTO_OFFER), the
- *  compression offer its bits 1-6 all zero (ARQ_CALL_ID_OFFERS_COMPRESS).
+ *  encryption offer is session_id's low bit (ARQ_CALL_CRYPTO_OFFER).
+ *  compress: offer compression (left out if the callsign fills the frame).
  *  @return ARQ_CONTROL_FRAME_SIZE (14), or -1. */
 int arq_protocol_build_call(uint8_t *buf, size_t buf_len,
                             uint8_t session_id,
                             const char *caller, const char *called,
-                            int bw_hz, bool tx_mfsk);
+                            int bw_hz, bool tx_mfsk, bool compress);
 
 /** Build an ACCEPT.  called: the callsign the CALL was addressed to (the
  *  callee's primary or a secondary); start_level 0..6; ctl_deaf: the callee
@@ -761,7 +760,7 @@ bool arq_protocol_connect_compatible(const uint8_t *buf);
  *  answer (ARQ_ACCEPT_CRYPTO_BIT). */
 bool arq_protocol_connect_crypto(const uint8_t *buf);
 
-/** A CALL's compression offer (its session id's bits 1-6 all zero) or an ACCEPT's
+/** A CALL's compression offer (ARQ_CALL_COMPRESS_OFFER) or an ACCEPT's
  *  answer (ARQ_ACCEPT_COMPRESS_BIT). */
 bool arq_protocol_connect_compress(const uint8_t *buf);
 

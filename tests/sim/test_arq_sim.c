@@ -119,7 +119,7 @@ void test_translate_older_minor_not_connected(void)
 {
     uint8_t frame[1280];
     arq_event_t ev = {0};
-    int fs = arq_protocol_build_call(frame, sizeof(frame), 0x21, "B0AAA", "B0BBB", 2300, false);
+    int fs = arq_protocol_build_call(frame, sizeof(frame), 0x21, "B0AAA", "B0BBB", 2300, false, false);
     TEST_ASSERT_TRUE(fs > 0);
     TEST_ASSERT_TRUE(sim_translate_frame(frame, (size_t)fs, 3.0f, "B0BBB", &ev));
     TEST_ASSERT_EQUAL_INT(ARQ_EV_RX_CALL, ev.id);

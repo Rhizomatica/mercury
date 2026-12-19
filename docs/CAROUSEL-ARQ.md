@@ -255,9 +255,9 @@ frame on MFSK.
 | byte | CALL | ACCEPT |
 |---|---|---|
 | 0 | framer: type CALL2, 6 (3 bits); extension: bandwidth token (2), 2.x minor revision (2, = 3), the sender transmits only MFSK (1) | the same |
-| 1 | 0, session id (7; its low bit the encryption offer, the next the compression offer, 5 bits random above them) | 1, session id (7) |
+| 1 | 0, session id (7; its low bit the encryption offer, 6 bits random above it) | 1, session id (7) |
 | 2-3 | CRC16 of the callsign it calls | CRC16 of the caller's callsign |
-| 4-5 | the caller's callsign, arithmetic-coded, to byte 13 | CRC16 of the callsign the caller called (the callee's, primary or secondary) |
+| 4-5 | the caller's callsign, arithmetic-coded, to byte 13; a code that ends before byte 13 (any callsign in use: 8 bytes at most) leaves its low bit for the compression offer | CRC16 of the callsign the caller called (the callee's, primary or secondary) |
 | 6-7 | | the callee's session nonce |
 | 8 | | the caller's start rung (3 bits, 0-6), the callee hears the caller below the control mode (1; the rung is then the floor), the answer to the encryption offer (1), the answer to the compression offer (1), 2 bits zero |
 | 9 | | the SNR the callee read the CALL at, dB + 128 (0: unknown) |
@@ -328,30 +328,26 @@ frame on MFSK.
   The offer is part of the session id, which the ACCEPT echoes, so an ACCEPT
   answers the offer of the CALLs of its id; a CONNECT that offers and one
   that does not never share an id.  specs/connect `Agree`.
-- The payload compression offer (the CALL's session id, bits 1-6 all zero) and answer
-  (ACCEPT byte 8, bit 5), `[compression]` (off by default, PPMd7 order 6 and
-  4 MB a model, two models a compressing session): decided and answered as the
-  encryption's are, once per CONNECT and once per session, and a station with it
-  off sends both 0 and ignores them, so a pair with one end off connects
-  uncompressed.  The answer is set only when the CALL offered, and an ACCEPT
-  that took an offer its caller did not make is ignored.  The offer is the
-  random part of the id (bits 1-6) being **zero**: id 0, or 1 with the
-  encryption offer.  A caller that does not offer -- every 1.9.28 caller, and a
-  new one with compression off -- picks bits 1-6 from 1 to 63 as before, never
-  all zero, so none is ever read as offering and a compressing callee never
-  answers one with bit 5, which a 1.9.28 caller would refuse.  In the other
-  direction a new caller offering to a 1.9.28 callee connects: nothing there
-  treats id 0 specially, it answers without bit 5, and the session runs plain
-  (Pedro Messetti's scheme, #803).  The cost is that an offering caller has no
-  random id: every offering session between the same pair carries the same id
-  (the encryption offer splits it in two), so a stale frame of the previous
-  session carries the current one's id; the stations compare the whole id
-  (specs/connect `AgreeZ`, `Mut_zreanswer`, `Mut_randonly`, and
-  `ConnectHandshake_sameid`, `_oneid`, `SessionTeardown_oneid` for a repeated
-  id, which the protocol already had to survive).  An encrypted session is never
-  compressed: its payload is ciphertext, and both ends read the same two
-  answers.  The minor stays 0.  For a station with it off nothing changes on
-  the air.
+- The payload compression offer (the CALL's byte 13, low bit) and answer
+  (ACCEPT byte 8, bit 5), PPMd7 of order 6 and 4 MB a model, two models a
+  compressing session.  As in VARA the caller decides, for both directions:
+  it offers unless its program said `COMPRESSION OFF` (docs/TNC.md), once per
+  CONNECT, and the callee takes whatever is offered.  `[compression] mode =
+  off` keeps a station out: it offers and takes nothing.  Byte 13 is the last
+  of the ten the callsign's code may fill, and that code ends itself: a
+  1.9.28 callee reads the callsign, never the bit, and answers without bit 5;
+  a 1.9.28 caller sends a 0 there, so it is never answered with bit 5, which
+  it would refuse.  A callsign whose code reaches byte 13 offers nothing.
+  The offer is not part of the session id, as the encryption's is, because a
+  DISCONNECT names its session by the id alone: marked by an id of its own,
+  every compressed session on a frequency would share it, and one ending
+  would end the others (`specs/teardown/Foreign.cfg`; the first form of #803
+  did that).  Two CONNECTs may then share an id and differ in the offer, 1 in
+  63: the callee repeats the first one's answer, the caller ignores an
+  ACCEPT that took an offer it did not make, and both ends still agree
+  (specs/connect `AgreeZ`).  An encrypted session is never compressed: its
+  payload is ciphertext, and both ends read the same two answers.  The minor
+  stays 0.
 - An ACCEPT with a reserved bit set is dropped.  The caller takes an ACCEPT
   only if its session id, its own CRC and the called station's CRC all
   match: 39 bits, and every one of them full.

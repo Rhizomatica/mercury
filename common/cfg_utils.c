@@ -45,7 +45,7 @@ void cfg_set_defaults(mercury_config *cfg)
     cfg->tls_enabled        = false;                 /* ws     */
     snprintf(cfg->tls_cert, sizeof(cfg->tls_cert), "%s", CFG_SSL_CERT);
     snprintf(cfg->tls_key,  sizeof(cfg->tls_key),  "%s", CFG_SSL_KEY);
-    snprintf(cfg->compression_mode, sizeof(cfg->compression_mode), "off");
+    snprintf(cfg->compression_mode, sizeof(cfg->compression_mode), "host");
     snprintf(cfg->crypto_mode, sizeof(cfg->crypto_mode), "off");
     snprintf(cfg->crypto_key_file, sizeof(cfg->crypto_key_file), "%s",
              CFG_CRYPTO_DEFAULT_KEY_FILE);
@@ -759,13 +759,12 @@ static bool cfg_read_dict(mercury_config *cfg, dictionary *ini, const char *ini_
     }
 
     /* Payload compression (#506).  An unknown mode is refused, like crypto's:
-     * a typo must not read as "off" silently -- here the cost of a typo is
-     * only that nothing compresses, but the operator should hear of it. */
+     * a typo of "off" must not leave it on. */
     s = iniparser_getstring(ini, CFG_KEY_COMPRESSION_MODE, NULL);
     if (s) {
-        if (strcmp(s, "off") && strcmp(s, "optional")) {
+        if (strcmp(s, "off") && strcmp(s, "host")) {
             fprintf(stderr, "cfg_read: invalid [compression] mode '%s' "
-                    "(use off or optional)\n", s);
+                    "(use host or off)\n", s);
             return false;     /* the caller owns ini, as with [crypto] below */
         }
         snprintf(cfg->compression_mode, sizeof(cfg->compression_mode), "%s", s);

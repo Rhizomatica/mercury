@@ -525,11 +525,12 @@ static void send_call_accept(arq_session_t *sess, bool is_accept)
     char my_call[CALLSIGN_MAX_SIZE];
     arq_conn_get_calls(my_call, NULL, NULL, sizeof(my_call));
     int bw_hz = is_accept ? arq_reported_bandwidth_hz() : arq_get_bw();
-    /* a CALL's offer is its session id's low bit (ARQ_EV_APP_CONNECT) */
+    /* a CALL's encryption offer is its session id's low bit (ARQ_EV_APP_CONNECT) */
     bool crypto = is_accept && g_cbs.crypto_negotiate &&
                   g_cbs.crypto_negotiate(ARQ_NEG_ACCEPT_OUT, sess->remote_call, sess->session_id, false);
-    bool compress = is_accept && g_cbs.compression_negotiate &&
-                    g_cbs.compression_negotiate(ARQ_NEG_ACCEPT_OUT, sess->remote_call, sess->session_id, false);
+    bool compress = g_cbs.compression_negotiate &&
+                    g_cbs.compression_negotiate(is_accept ? ARQ_NEG_ACCEPT_OUT : ARQ_NEG_CALL_TX,
+                                                sess->remote_call, sess->session_id, false);
     if (is_accept)
     {
         /* The callsign the caller dialed: a station answering on a secondary
@@ -550,7 +551,7 @@ static void send_call_accept(arq_session_t *sess, bool is_accept)
     else
         n = arq_protocol_build_call(frame, sizeof(frame), sess->session_id,
                                     my_call, sess->remote_call, bw_hz,
-                                    ARQ_TX_MFSK_ONLY);
+                                    ARQ_TX_MFSK_ONLY, compress);
     if (n > 0)
     {
         /* A CALL escalates to the MFSK floor once the fast slots are spent; an
@@ -1699,22 +1700,17 @@ static void fsm_disconnected(arq_session_t *sess, const arq_event_t *ev)
          * incoming CALL dialed, which retry_deadline_from_s would otherwise
          * rank this call with. */
         sess->local_call[0] = '\0';
-        /* 2..126 even, as ever: six random bits above the encryption offer
-         * (the low bit).  A compression offer is the six random bits ZERO
-         * (id 0, or 1 with the encryption offer), which no caller that does
-         * not offer can pick (its bits 1-6 run 1..63): so an older station's
-         * id is never read as an offer.  Decided here once, so every CALL of
-         * the session offers the same.  The id is final only once both are
-         * in: the compression negotiation is told then (ARQ_NEG_CALL_ID). */
+        /* 2..126 even: six random bits above the encryption offer (the low
+         * bit).  Both offers are decided here once, so every CALL of the
+         * session offers the same; the compression one, which is not in the
+         * id, is kept under the final id and put in each CALL
+         * (ARQ_NEG_CALL_TX). */
         sess->session_id      = (uint8_t)((time_now_ms() % 63 + 1) << 1);
-        if (g_cbs.compression_negotiate &&
-            g_cbs.compression_negotiate(ARQ_NEG_CALL_OUT, ev->remote_call, sess->session_id, false))
-            sess->session_id = ARQ_CALL_COMPRESS_ID(false);
         if (g_cbs.crypto_negotiate &&
             g_cbs.crypto_negotiate(ARQ_NEG_CALL_OUT, ev->remote_call, sess->session_id, false))
             sess->session_id |= ARQ_CALL_CRYPTO_OFFER;
         if (g_cbs.compression_negotiate)
-            g_cbs.compression_negotiate(ARQ_NEG_CALL_ID, ev->remote_call, sess->session_id, false);
+            g_cbs.compression_negotiate(ARQ_NEG_CALL_OUT, ev->remote_call, sess->session_id, false);
         /* The first CALL is TIMER_RETRY's, as every other: it counts it, so
          * one slot more, and it waits as they do (call_held_for_rival: the
          * station we call was just heard taking another caller;

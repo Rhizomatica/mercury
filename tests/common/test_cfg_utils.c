@@ -1459,11 +1459,12 @@ void test_cfg_read_refuses_a_bad_compression_mode(void)
     TEST_ASSERT_FALSE(cfg_read(&r, TMP));
     f = fopen(TMP, "w");
     TEST_ASSERT_NOT_NULL(f);
-    fputs("[compression]\nmode = optional\n", f);
+    fputs("[compression]\nmode = off\n", f);
     fclose(f);
     cfg_set_defaults(&r);
+    TEST_ASSERT_EQUAL_STRING("host", r.compression_mode);   /* the host's COMPRESSION decides */
     TEST_ASSERT_TRUE(cfg_read(&r, TMP));
-    TEST_ASSERT_EQUAL_STRING("optional", r.compression_mode);
+    TEST_ASSERT_EQUAL_STRING("off", r.compression_mode);
     remove(TMP);
 }
 

@@ -604,7 +604,15 @@ bool arq_protocol_connect_compress(const uint8_t *buf)
         return false;
     if (buf[ARQ_CONNECT_SESSION_IDX] & ARQ_CONNECT_ACCEPT_FLAG)
         return (buf[ARQ_ACCEPT_LEVEL_IDX] & ARQ_ACCEPT_COMPRESS_BIT) != 0;
-    return ARQ_CALL_ID_OFFERS_COMPRESS(buf[ARQ_CONNECT_SESSION_IDX] & ARQ_CONNECT_SESSION_MASK);
+    /* A CALL: the bit counts only where the callsign does not reach it. */
+    if (!(buf[ARQ_CALL_FLAGS_IDX] & ARQ_CALL_COMPRESS_OFFER))
+        return false;
+    uint8_t enc[ARQ_CONNECT_MAX_ENCODED];
+    char caller[CALLSIGN_MAX_SIZE], unused[CALLSIGN_MAX_SIZE];
+    if (decode_callsign_payload(buf + ARQ_CONNECT_PAYLOAD_IDX, ARQ_CONNECT_MAX_ENCODED, caller, unused) < 0)
+        return false;
+    int n = encode_callsign_payload(caller, "", enc, sizeof(enc));
+    return n > 0 && ARQ_CONNECT_PAYLOAD_IDX + n <= ARQ_CALL_FLAGS_IDX;
 }
 
 static void put_crc16(uint8_t *p, uint16_t crc) { p[0] = (uint8_t)crc; p[1] = (uint8_t)(crc >> 8); }
@@ -644,7 +652,7 @@ static int connect_bw_hz(const uint8_t *buf)
 int arq_protocol_build_call(uint8_t *buf, size_t buf_len,
                             uint8_t session_id,
                             const char *caller, const char *called,
-                            int bw_hz, bool tx_mfsk)
+                            int bw_hz, bool tx_mfsk, bool compress)
 {
     uint8_t encoded[ARQ_CONNECT_MAX_ENCODED];
     if (!buf || !caller || !called || buf_len < ARQ_CONTROL_FRAME_SIZE)
@@ -659,6 +667,8 @@ int arq_protocol_build_call(uint8_t *buf, size_t buf_len,
     memset(buf, 0, ARQ_CONTROL_FRAME_SIZE);
     buf[ARQ_CONNECT_SESSION_IDX] = (uint8_t)(session_id & ARQ_CONNECT_SESSION_MASK);
     memcpy(buf + ARQ_CONNECT_PAYLOAD_IDX, encoded, (size_t)enc_len);
+    if (compress && ARQ_CONNECT_PAYLOAD_IDX + enc_len <= ARQ_CALL_FLAGS_IDX)
+        buf[ARQ_CALL_FLAGS_IDX] = ARQ_CALL_COMPRESS_OFFER;
     write_frame_header(buf, PACKET_TYPE_ARQ_CALL2, connect_ext(bw_token, tx_mfsk));
     return ARQ_CONTROL_FRAME_SIZE;
 }

@@ -862,38 +862,43 @@ static int cb_tx_read(uint8_t *buf, size_t len)
     return n;
 }
 
-/* The compression negotiation (#506): the offer is the CALL id's random part
- * (bits 1-6) being zero, the answer the ACCEPT's byte 8 bit 5, both set only by a station with
- * [compression] on, and the session compresses when both ends said yes -- and
- * the session is not encrypted: an encrypted session carries ciphertext,
- * which does not compress, so compression stays off there on both ends (each
- * reads the same two answers). */
-static bool s_compression_on;          /* [compression] mode = optional */
+/* The compression negotiation (#506).  As VARA's, the caller decides, for
+ * both directions: it offers unless its host said COMPRESSION OFF, and the
+ * callee takes the offer whatever its own host said.  [compression] mode =
+ * off keeps a station out of it, offering nothing and taking nothing.  The
+ * session compresses when the CALL offered and the ACCEPT took it, and is
+ * not encrypted: ciphertext does not compress (each end reads the same two
+ * answers). */
+static atomic_bool s_compression_on;                  /* [compression] mode */
+static atomic_bool s_compression_host = true;         /* COMPRESSION: not OFF */
 
-void arq_compression_configure(bool on) { s_compression_on = on; }
-bool arq_compression_enabled(void) { return s_compression_on; }
+void arq_compression_configure(bool on) { atomic_store(&s_compression_on, on); }
+bool arq_compression_enabled(void) { return atomic_load(&s_compression_on); }
+void arq_compression_set_host(bool on) { atomic_store(&s_compression_host, on); }
+bool arq_compression_host(void) { return atomic_load(&s_compression_host); }
 
 static bool cb_compression_negotiate(arq_neg_step_t step, const char *remote_call,
                                      uint8_t session_id, bool peer_bit)
 {
     (void)remote_call;
     bool bit = false;
-    if (!s_compression_on)
+    if (!atomic_load(&s_compression_on))
         return false;
     pthread_mutex_lock(&g_app_tx_mtx);
     switch (step)
     {
     case ARQ_NEG_CALL_OUT:
-        bit = true;                    /* offer whenever it is on */
-        break;
-    case ARQ_NEG_CALL_ID:
+        bit = atomic_load(&s_compression_host);
         g_cneg.valid = true; g_cneg.caller = true; g_cneg.session_id = session_id;
-        g_cneg.offer = ARQ_CALL_ID_OFFERS_COMPRESS(session_id); g_cneg.accept = false;
+        g_cneg.offer = bit; g_cneg.accept = false;
+        break;
+    case ARQ_NEG_CALL_TX:
+        bit = g_cneg.valid && g_cneg.caller && g_cneg.session_id == session_id && g_cneg.offer;
         break;
     case ARQ_NEG_CALL_IN:
         g_cneg.valid = true; g_cneg.session_id = session_id; g_cneg.caller = false;
         g_cneg.offer = peer_bit;
-        g_cneg.accept = peer_bit;      /* optional: take whatever is offered */
+        g_cneg.accept = peer_bit;      /* the caller decides: take what it offers */
         break;
     case ARQ_NEG_ACCEPT_OUT:
         bit = g_cneg.valid && g_cneg.session_id == session_id && g_cneg.accept;
@@ -942,7 +947,7 @@ static bool cb_crypto_negotiate(arq_neg_step_t step, const char *remote_call,
         if (g_neg.valid && g_neg.session_id == session_id)
             g_neg.accept = g_neg.offer && peer_bit;
         break;
-    case ARQ_NEG_CALL_ID:       /* compression's steps: nothing for the key exchange */
+    case ARQ_NEG_CALL_TX:       /* compression's steps: nothing for the key exchange */
     case ARQ_NEG_SESSION_UP:
         break;
     }
