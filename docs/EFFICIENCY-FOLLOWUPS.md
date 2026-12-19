@@ -259,12 +259,12 @@ backlog hint read an empty queue); the second of those was a bug of the first
 version, found by this measurement.  Encrypting does not cost the gain:
 an encrypted session (`[crypto]`) compresses each record before it seals it.
 
-**CPU** (`make car_comp_bench && ./car_comp_bench [file ...]`; one core of a
-Ryzen 9 5900XT, **x86 only -- a Pi 4 has not been measured**, run it there):
-text 10 to 14 MB/s on a file, 28 to 43 MB/s on repetitive text, each side;
-incompressible data 4.5 to 5.8 MB/s each side (it is still encoded, or fed to
-the model).  The channel moves at most ~2.5 KB/s, so the codec is ~0.02 % of a
-core here and would stay under 1 % at 1/20th of this speed (2.5 KB/s of 500 KB/s).  Memory is the
+**CPU** (`make car_comp_bench && ./car_comp_bench [file ...]`).  On a
+Raspberry Pi 4, one core: prose and mail 3.0 to 3.3 MB/s each side, an
+executable 2.4 to 2.6 MB/s, incompressible data 1.4 MB/s (it is still encoded,
+or fed to the model).  On a Ryzen 9 5900XT: text 10 to 14 MB/s, incompressible
+data 4.5 to 5.8 MB/s.  The channel moves at most ~2.5 KB/s, so the codec is
+under 0.2 % of one Pi 4 core at its worst.  Memory is the
 cost that does not scale down: two models of 4 MB a compressing session, none
 otherwise (`CAR_COMP_MEM`).
 
