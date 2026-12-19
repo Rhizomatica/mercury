@@ -352,6 +352,18 @@ chmod +x Mercury-<version>-x86_64.AppImage
 
 On Raspberry Pi OS 64-bit or other 64-bit ARM systems, replace `x86_64` with `aarch64`. If your distribution does not ship `fusermount` (FUSE), either install your distribution's `fuse3` (or `fuse`) package or run `./Mercury-<version>-<arch>.AppImage --appimage-extract-and-run`. Your configuration is saved to `~/.config/mercury/mercury.ini` and logs to `~/.local/state/mercury/logs`.
 
+### Install via Flatpak on Linux
+
+Flatpak bundles (`Mercury-<version>-x86_64.flatpak` and `Mercury-<version>-aarch64.flatpak`) are attached to each GitHub release. The bundle needs the `org.freedesktop.Platform//26.08` runtime from Flathub, so add that remote once, then install the bundle:
+
+```bash
+flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+flatpak install --user ./Mercury-<version>-x86_64.flatpak
+flatpak run org.rhizomatica.mercury
+```
+
+The app runs sandboxed, so its files live in the per-app directory on the host, not in your home folders: the configuration is `~/.var/app/org.rhizomatica.mercury/config/mercury/mercury.ini`, and state and logs are under `~/.var/app/org.rhizomatica.mercury/.local/state/mercury/`. To use an existing `mercury.ini`, copy it to that config path. Received broadcast files are the exception: they go to your host `~/Downloads`. Sound cards and serial/GPIO/CM108 PTT devices are passed through to the sandbox.
+
 ### Install via Debian package on Linux
 
 For now just Debian 13 (Trixie) packages are built, for both arm64 (works on both RaspberryPi OS and Debian) and amd64.

@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 
 	"fyne.io/fyne/v2"
@@ -132,21 +133,151 @@ func newBroadcastFilePanel(win fyne.Window, prefs fyne.Preferences,
 	return p
 }
 
-// defaultBroadcastRxDir picks somewhere sensible to put received files.
+// defaultBroadcastRxDir picks a folder received files survive in: the
+// desktop's download directory when there is one, else ~/Downloads, else the
+// directory Flatpak granted for downloads, else the home directory.
 func defaultBroadcastRxDir() string {
-	if home, err := os.UserHomeDir(); err == nil {
-		dl := filepath.Join(home, "Downloads")
-		if st, err := os.Stat(dl); err == nil && st.IsDir() {
-			// A sandboxed Mac app's home is its container, whose Downloads
-			// is a link to the user's: show the folder the user knows.
-			if real, err := filepath.EvalSymlinks(dl); err == nil {
-				return real
-			}
-			return dl
-		}
-		return home
+	if dir, ok := xdgDownloadDir(); ok {
+		return dir
 	}
-	return "."
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "."
+	}
+	dl := filepath.Join(home, "Downloads")
+	if isDir(dl) {
+		// A sandboxed Mac app's home is its container, whose Downloads
+		// is a link to the user's: show the folder the user knows.
+		if real, err := filepath.EvalSymlinks(dl); err == nil {
+			return real
+		}
+		return dl
+	}
+	if dir, ok := sandboxDownloadMount(home); ok {
+		return dir
+	}
+	return home
+}
+
+// sandboxDownloadMount finds the download directory Flatpak granted the app.
+// Flatpak bind-mounts a granted directory at its own host path, and it exports
+// neither XDG_DOWNLOAD_DIR nor the host's user-dirs.dirs, so the mount table is
+// the only place a localised name ("Transferências") shows up.  Only a
+// directory directly under the home directory counts: the app's own persistent
+// directories are dot-directories there.
+func sandboxDownloadMount(home string) (string, bool) {
+	if _, err := os.Stat(flatpakInfoPath); err != nil {
+		return "", false
+	}
+	data, err := os.ReadFile(mountInfoPath)
+	if err != nil {
+		return "", false
+	}
+	home = filepath.Clean(home)
+	for _, target := range mountTargets(string(data)) {
+		if filepath.Dir(target) != home || strings.HasPrefix(filepath.Base(target), ".") {
+			continue
+		}
+		if isDir(target) {
+			return target, true
+		}
+	}
+	return "", false
+}
+
+// mountInfoPath is the mount table sandboxDownloadMount reads; a variable so
+// tests can point it at a fixture.
+var mountInfoPath = "/proc/self/mountinfo"
+
+// mountTargets returns the mount points of a mountinfo file, unescaped.
+func mountTargets(data string) []string {
+	var out []string
+	for _, line := range strings.Split(data, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 5 {
+			continue
+		}
+		out = append(out, unescapeMountPoint(fields[4]))
+	}
+	return out
+}
+
+// unescapeMountPoint decodes the octal escapes mountinfo uses for spaces and
+// other special characters.
+func unescapeMountPoint(s string) string {
+	if !strings.ContainsRune(s, '\\') {
+		return s
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+4 <= len(s) {
+			if n, err := strconv.ParseUint(s[i+1:i+4], 8, 8); err == nil {
+				b.WriteByte(byte(n))
+				i += 3
+				continue
+			}
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
+// xdgDownloadDir reports the download directory the desktop configured.  Its
+// name is localised ("~/Transferências", "~/Téléchargements"), so it cannot be
+// guessed from the home directory, and inside a Flatpak sandbox the home
+// directory is temporary: a received file written there is gone on exit.
+// XDG_DOWNLOAD_DIR is rarely exported, so user-dirs.dirs is the real source.
+func xdgDownloadDir() (string, bool) {
+	if dir := os.Getenv("XDG_DOWNLOAD_DIR"); dir != "" && isDir(dir) {
+		return dir, true
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", false
+	}
+	conf := os.Getenv("XDG_CONFIG_HOME")
+	if conf == "" {
+		conf = filepath.Join(home, ".config")
+	}
+	data, err := os.ReadFile(filepath.Join(conf, "user-dirs.dirs"))
+	if err != nil {
+		return "", false
+	}
+	dir, ok := parseUserDirsDownload(string(data), home)
+	if !ok || !isDir(dir) {
+		return "", false
+	}
+	return dir, true
+}
+
+// parseUserDirsDownload reads XDG_DOWNLOAD_DIR out of user-dirs.dirs.  The
+// values are double-quoted and spell the home directory as $HOME; a literal
+// $ in a folder name is not unescaped, and such a folder falls back instead.
+func parseUserDirsDownload(text, home string) (string, bool) {
+	const key = "XDG_DOWNLOAD_DIR="
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, key) {
+			continue
+		}
+		val := strings.Trim(strings.TrimSpace(strings.TrimPrefix(line, key)), `"`)
+		val = strings.ReplaceAll(val, "${HOME}", home)
+		val = strings.ReplaceAll(val, "$HOME", home)
+		if val == "" {
+			return "", false
+		}
+		if !filepath.IsAbs(val) {
+			val = filepath.Join(home, val)
+		}
+		return filepath.Clean(val), true
+	}
+	return "", false
+}
+
+// isDir reports whether path exists and is a directory.
+func isDir(path string) bool {
+	st, err := os.Stat(path)
+	return err == nil && st.IsDir()
 }
 
 // content builds the panel. Kept separate so the widgets exist before layout.
