@@ -17,7 +17,12 @@ about 2.85 s / 1185 B; `arq_mode_table`'s session slot (5.90 s / 1184 B for
 DATAC17, 3.30 s / 1183 B for QAM16C2) is that burst plus a ~0.45 s margin,
 not the same quantity. The tables below describe `237481e7`; re-running the
 grid on current trunk is a rerun of the same drivers, not a rewrite.  §1
-has that rerun for 1.9.27 ("1.9.27 (2026-12-03)").** Three instruments: the integration harness
+has that rerun for 1.9.27 ("1.9.27 (2026-12-03)").  Since that rerun, on
+2026-12-17 (`d150d077`, 1.9.28): the climb and fall-back changes of
+2026-12-15 (#785, #794, #793, #774, #795; EFFICIENCY-FOLLOWUPS lists what each
+did) went in after the grid and are not in any table here, and §2 (airtime) and
+§3 (CPU, captured 2026-11-16) were not rerun with it and still describe
+`237481e7`.** Three instruments: the integration harness
 (`TestMercuryARQTransfer`, `MERCURY_CH_ENGINE=watterson`, fixed seeds), the
 carousel simulator (`carousel_bench` with `SIM_STATS=1` and a new per-station
 air/keydown line), and two CPU probes (`utils/modem_cpu_probe`, new, next to
@@ -219,6 +224,56 @@ What it says:
   totals (their bps above is payload over the same wall) but not the split
   -- no integration log records air per mode today. A `-L` timing log
   parsed the way `onair_logs.py` does would close that; not done here.
+
+### At 1.9.28 (2026-12-17): a subset, three seeds
+
+The same driver (`airtime_sweep.sh`, `airtime_parse.py`) on `mercuryv2` at
+`d150d077`, three channels (`cliff:8`, `fade:3:0.5`, `nvis`), seeds 1-3 only,
+against the table's own rows for the same cells and seeds.  Every run's payload
+came back intact.  **It needs the `SIM_STATS` fix** that counts every mode id:
+`sim_channel.c` used to keep counters for ids below 32 only, so the MFSK modes
+(100-104), PSK3 (110) and the short control frame PSKC (111) were never counted
+and their airtime fell into the "floor and patterns" residual.  Rows made before
+the fix read control and data low (the committed csv's rows are of
+`237481e7`, which has neither PSK3 nor PSKC, so they are not affected).  The
+parser now counts DATAC16 and PSKC as control, 100-104 as floor and every other
+listed mode as data.
+
+Each cell is shown old -> head.  Shares are of both stations' on-air time; silent
+is the share of the session's wall time with nobody on the air.
+
+| channel | traffic | session s | data % | control % | floor + patterns % | silent % |
+|---|---|---|---|---|---|---|
+| cliff:8 | bulk | 75 -> 59 | 81 -> 85 | 16 -> 11 | 3 -> 4 | 6 -> 8 |
+| cliff:8 | dense | 226 -> 192 | 48 -> 62 | 47 -> 29 | 6 -> 9 | 25 -> 36 |
+| cliff:8 | sparse | 140 -> 118 | 25 -> 38 | 67 -> 51 | 8 -> 11 | 41 -> 53 |
+| fade:3:0.5 | bulk | 591 -> 512 | 88 -> 88 | 8 -> 8 | 4 -> 4 | 12 -> 12 |
+| fade:3:0.5 | dense | 923 -> 720 | 70 -> 76 | 25 -> 18 | 5 -> 6 | 21 -> 18 |
+| fade:3:0.5 | sparse | 201 -> 195 | 30 -> 38 | 63 -> 51 | 7 -> 11 | 42 -> 55 |
+| nvis | bulk | 1707 -> 594 | 79 -> 87 | 17 -> 9 | 4 -> 5 | 16 -> 19 |
+| nvis | dense | 2526 -> 819 | 66 -> 80 | 29 -> 14 | 5 -> 6 | 26 -> 22 |
+| nvis | sparse | 389 -> 246 | 32 -> 46 | 56 -> 44 | 12 -> 10 | 43 -> 54 |
+
+What it says, and what it cannot:
+
+- **The control share fell** on every cell but `fade:3:0.5` bulk (8 -> 8), the
+  most on `cliff:8` (dense 47 -> 29 %) and `nvis` (dense 29 -> 14 %), where the
+  bench reports control readings of 8 and 10 dB, above the 3 dB at which the short
+  control frame (#629) is used.  That fits the short frame, but this run did not
+  switch it off to see.
+- **The silent share rose on the cells whose session shrank**, because the
+  silence did not shrink with it: `cliff:8` sparse silent seconds 57 -> 62,
+  `fade:3:0.5` sparse 84 -> 107, `nvis` sparse 166 -> 132.  On message traffic
+  silence is now the largest single cost, as the sparse and dense rows show.  The
+  sparse script's own 9 s gaps (36 s) are part of that silence, so it is not all the
+  protocol's.
+- **Which change moved what is not separated.**  Between `237481e7` and now
+  came the rung changes (#599, #602, #621), PSK3 (#628), PSKC (#629), the climb
+  and fall-back work of 2026-12-15 and more; this is two points, not an
+  attribution.  Three seeds on three channels is also not the table's ten on six;
+  `awgn:0.02` and `cliff:3` were not rerun.
+- **The mode split is the sim's**, as before; no integration log records air per
+  mode.
 
 ## 3. CPU (utils/modem_cpu_probe, utils/idle_cpu_probe)
 

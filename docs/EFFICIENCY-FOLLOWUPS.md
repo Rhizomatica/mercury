@@ -14,6 +14,26 @@ of BW2300 and BW2750 is a 2 kHz MFSK; DATAC15 stays rung 1 of BW500 only).
 The measurements here and in FINDINGS are of the earlier build; where a
 figure moved, the text says so.
 
+**Update, 2026-12-17, `mercuryv2` at `d150d077` (1.9.28).** An audit of this
+doc against the code and the PRs, not a re-measurement: no table here or in
+FINDINGS was rerun on 1.9.28 (FINDINGS' last rerun is 1.9.27, 2026-12-03). What
+changed in the doc's claims: candidate E is partly built (#629, §E); candidate A and #603 (candidate G) were closed
+unmerged on 2026-12-03 (§A, §G); candidate B's premise does not hold in the
+carousel (§B); candidate D's main idea is already in (§D); and a new section
+(§I) holds what the code says about time to connect against a scanning
+gateway (#807).  The rung table, the control frame's size and time and the
+700 ms and 900 ms guards quoted here still match `arq_protocol.c` and
+`arq_protocol.h`; `[arq] rung7` is still off by default.  What merged since the
+1.9.27 grid, all on 2026-12-15 and none in the grid: #785 (short messages
+climb off the MFSK floor; on air, weak direction: 2 kB took 29 % less time and
+8 kB 12 % less, the strong direction a tie), #794 (a rung is dropped after a
+round that loses more than half; on air the rule fires, and transfer times did
+not separate the builds), #793 (a round's lost head frames are counted: the
+size was short in 27 % of the sim's rounds, 1.3 % after), #774 (steady-link
+climb and `deaf_mfsk_keep`, both off by default) and #795 (an end whose
+application hung up stops waiting for the peer's data).  The residue
+decomposition below is the 1.9.27 grid's and is unchanged.
+
 ## The residue, decomposed
 
 The 32 KB transfer at 25 dB AWGN measures 1954 bps. QAM16C2's raw piece rate
@@ -60,15 +80,20 @@ And two ceilings protocol work cannot move:
 
 | # | candidate | layer | expected gain | cost |
 |---|---|---|---|---|
-| A | per-peer rung memory | protocol, receiver-only, no wire change | measured below: -11 % clean, three of ten fade seeds to -17 %; +6 % cliff:8, +3..+18 % nvis — off by default | small: a state file + seeding the estimator |
-| B | HARQ in the carousel's retx path | modem + protocol glue | large at low SNR and under fading | medium: hook exists, integration open |
+| A | per-peer rung memory | protocol, receiver-only, no wire change | measured below: -11 % clean, three of ten fade seeds to -17 %; +6 % cliff:8, +3..+18 % nvis | **closed unmerged 2026-12-03 (#570)**: slower on `cliff:8` in every seed and on NVIS in four of five |
+| B | HARQ in the carousel's retx path | modem + protocol glue | large at low SNR and under fading, **if copies exist**: the carousel sends different codewords (§B) | medium, and the premise below needs a design pass |
 | C | clipped QAM16C2 (2.0/1.0) | modem config, TX-only | fading crossover vs DATAC17 ~3 dB earlier | done: #575, merged 2026-11-17 (on air, 58 of 64 frames against none) |
-| D | trim the connect handshake | protocol | ~4 s a session | small, touches the connect FSM |
-| E | a short control burst | upstream codec2 | much of the 23–69 % control share on message traffic | large: a new waveform |
+| D | trim the connect handshake | protocol | ~4 s a session (an estimate) | the ACCEPT-as-first-poll part **is in** (§D); what is left is not measured |
+| E | a short control burst | modem | much of the 23–69 % control share on message traffic | **done in part: the short control frame PSKC (#629, merged 2026-11-30)**, 14 B in 1.42 s against DATAC16's 3.30 s, to a peer that hears us at 3 dB or more; the connect and the weaker peers stay on DATAC16 |
 | F | rungs above 16-QAM | modem config + ladder | closes the VARA gap above ~21 dB (AWGN) | done: 64-QAM rung 7 on BW2300/BW2750 (QAM64C2/W), off by default (`[arq] rung7`); Go harness, rung7 on against off: 0.79 of the time on white noise, 0.80 on CCIR Good, 1.04 on CCIR Poor ([MODES.md](MODES.md)) |
-| G | the empty response slot after each keydown | protocol, turns timing | the largest single silence item on air: ~7 s per keydown (#495) | in flight: #603 (Pedro's `proto/early-slot-release` prototype) |
+| G | the empty response slot after each keydown | protocol, turns timing | the largest single silence item on air: ~7 s per keydown (#495) | **#603 closed unmerged 2026-12-03** (the turns spec's never-keyed-together guarantee stays); #495 open; #806, a narrower route, parked 2026-12-16 (§G) |
 
 ### A. Per-peer rung memory
+
+**Closed, 2026-12-03 (#570).**  Per-peer rung memory saved 11 % on a clean
+channel, but it was slower on `cliff:8` in every seed and on NVIS in four of
+five, so it was judged not to pay for the extra state; the branch (`rung-hint`)
+is kept in case the idea comes back.  What follows is the grid it was judged on.
 
 Measured against trunk, 6 channels x 5 seeds, bulk one-way, warm = the same
 seed run again after its cold run wrote the hint (the prototype branch,
@@ -128,17 +153,30 @@ data frames' readings; this is the same idea one session earlier.
 
 ### B. HARQ in the carousel's retransmission path
 
-The Chase-combining hook is in the vendored OFDM path, off by default,
-measured (HARQ-FINDINGS: ~3 dB per doubling in AWGN, more under fading,
-where copies fade independently; roughly half the frames rescued at the
-cliff where single-shot delivers none). What is missing is the ARQ half:
-mark a retransmission as a retx of the same codeword, reset the soft buffer
-on new payloads, hold one frame's LLRs. The carousel already knows exactly
-this — a block's pieces are re-sent until received — so the map from
-carousel retx to combining opportunity is one-to-one. This is the lever at
-the low-SNR fringe, where the MFSK floor lives (and DATAC15 at BW500; since
-#602 rung 1 of BW2300 and BW2750 is the 2 kHz MFSK, which has its own
-combining question).
+**Status, checked against the code on 2026-12-17: the premise this section
+was written on does not hold.**  It said the carousel's retransmissions map
+one-to-one onto combining opportunities, and that what was missing was the ARQ
+half (mark a retx of the same codeword, reset the soft buffer on new payloads,
+hold one frame's LLRs).  They do not map: Chase combining adds the soft values
+of bit-identical copies, and the carousel does not send copies.  It sends the
+pieces of a block and then repair pieces, each its own codeword, and
+`modem_apply_crc_seed` switches combining off for every carousel session for
+exactly that reason ("consecutive carousel frames are different codewords,
+never copies", `modem.c`; CAROUSEL-ARQ.md says the same).
+
+What is true: the combining hook is in the vendored OFDM path and measured
+(HARQ-FINDINGS: ~3 dB per doubling in AWGN, more under fading, where copies
+fade independently; roughly half the frames rescued at the cliff where
+single-shot delivers none).  HARQ-FINDINGS calls it off by default; `modem.c`
+returned the default to **on** on 2026-06-18 (`MERCURY_HARQ=0` turns it off),
+so it combines wherever copies exist, which in a carousel session they do not.
+What B would take is a design decision, not glue: send an identical frame
+again where the soft gain is worth more than the erasure code's repair piece,
+or a different kind of combining.  Neither is costed here, and the
+measurements above are the freedv layer's, not the carousel's.  The reason to
+look at it is unchanged: it is the lever at the low-SNR fringe, where the MFSK
+floor lives (and DATAC15 at BW500; since #602 rung 1 of BW2300 and BW2750 is
+the 2 kHz MFSK, which has its own combining question).
 
 ### C. Clipped QAM16C2
 
@@ -155,7 +193,35 @@ control frame earlier; capability bits (HARQ support, hint availability)
 could ride CALL rather than cost a separate exchange. Small money, but it
 is the fixed cost every session pays.
 
+**Status, 2026-12-17.**  The first of those is in the code: "The ACCEPT is
+the carousel's first poll" (`arq_fsm.c`; CAROUSEL-ARQ.md, Connect): the
+ACCEPT names the rung the caller's first round goes out on, and the caller
+sends that round without waiting for another control frame.  The 1.9.27 grid
+still measured the connect at 7.8–8.0 s in every cell, which is one CALL and
+one ACCEPT on DATAC16 and the guards between them, so what is left of the ~4 s
+estimate above is not measured: it is an estimate from the residue split, and
+nothing since has measured the connect alone.  Capability bits on the CALL:
+the encryption offer already rides the CALL's session id, and the
+payload-compression offer (#803, open) would; HARQ support and hint
+availability have no bit.  How long the connect takes is a different
+question from how likely it is to happen at all (§I).
+
 ### E and F. The waveform ceilings
+
+**Status of E, 2026-12-17: partly built.**  #629 (merged 2026-11-30, eleven
+days after this doc) put POLL, HANDOVER and STATUS on a short control frame,
+PSKC: the control mode's 14 bytes on PSK3's three carriers, 1.42 s instead of
+DATAC16's 3.30 s, chosen per frame when the peer says it hears us at 3 dB or
+more (`ARQ_SNR_MIN_CTL_FAST_DB`).  The connect stays on DATAC16, and below that
+S/N control stays on DATAC16 too.  Its own sweep (carrier S/N for 90 % delivered,
+lower is better) has DATAC16 more robust by 4 dB on white noise (-6 against -2)
+and by 1 dB on CCIR Moderate (+1 against +2), and PSKC by 1 dB on CCIR Poor (+1
+against +2): it is the faster frame, not the more robust one.  #629 reports 0.865 of the session time on
+the Go harness (8 kB, white noise and CCIR Moderate, 5-15 dB, 3 seeds; 17 of 18
+faster) and 0.952 on the sim matrix, and has on-air runs; the control share in
+FINDINGS §2 predates it (see its 1.9.28 subset).  What is not built is the
+~0.5-1 s burst this section asked for, nor one that reaches the weak links where
+control still costs 3.74 s a frame.
 
 Both belong upstream. E, a robust short control burst (~0.5–1 s), is what
 would actually reclaim the control tax on message traffic — the turns work
@@ -185,6 +251,45 @@ key-to-key latency, and the guards are compile-time constants
 one radio's switching latency — a guard derived from the measured peer is
 protocol-side, and the INI route is closed (`channel_guard_ms` sits in the
 config removed-keys list), so no operator knobs return.
+
+**Status, 2026-12-17.**  #603 was closed unmerged on 2026-12-03: releasing
+the empty slot early gives up the turns spec's guarantee that the two
+stations are never keyed at once, and that guarantee stays for 2.0.  #495 is
+still open.  The nearest route that keeps the guarantee, #806 (the callee's
+ABORT DISCONNECT in the answer slot of a caller keydown it sensed), was parked
+by its author on 2026-12-16: the rule takes the decoder losing sync as the
+caller's keydown ending, a fade breaks that (reproduced in the sim, and in a
+bounded variant of `AbortKey.tla`), and in 19 on-air trials it never keyed.  One thing it turned
+up stands alone: the one-copy cut for a held ABORT DISCONNECT never ran, fixed
+in #809 (merged 2026-12-17).  The guard-from-the-measured-peer lever above is
+unchanged, and so is the #714 slot margin (the burst plus 200 ms), which is
+on hold for an on-air measurement of how late a keydown end really is.
+
+### I. Time to connect against a scanning gateway (#807)
+
+Not a throughput loss: the chance that a CALL is heard at all.  A Winlink RMS
+that scans bands (BPQ32) stays on a band only for its dwell (8 s a band in the
+report, #807), and a CALL is caught only if the gateway's decoder locks onto it
+(`arq_note_call_in_flight`) while it is there: the lock raises PENDING and the
+host holds the scanner (`arrival_hold`).  The caller's schedule, from the code
+(`arq_call_carrier`, `arq_protocol_call_interval_for_mode_s`): two CALLs on
+the control mode (DATAC16, 3.74 s, 8 s interval), then a CALL on the bandwidth's
+floor (1 kHz MFSK, 13.5 s, 24 s interval), then, with `[arq] call_mfsk500` on
+(the default), two on the 500 Hz MFSK (27 s, 37.5 s interval) in each group of
+three.  The 500 Hz MFSK cannot hold a scanner at all
+(`rx_inflight_call` excludes it: no stay on a channel is that long), and with
+the default four retries (five CALLs, a 300 s cap) that leaves three that can.  The reporter saw
+attempts at 0, 15, 45, 85 and 150 s against VARA's and ARDOP's every 3–4 s.
+
+Status: open (#807); the maintainers' reply is that `call_mfsk500 = false`
+swaps the 27 s CALLs for shorter ones that a scanner can catch, and that a
+CALL every 6–9 s looks achievable (one takes 3.7 s and the reply about 5 more),
+and they asked for logs, because timing alone does not explain a connect
+chance near zero.  Nothing here is measured: the simulator has no scanning
+callee, and any number for the chance of a connect depends on the dwell, the
+lock time and the host's hold, none of which have been measured on air.  The
+CALL turn rules are modelled in `specs/connect` (`CallHold`), which a faster
+cadence would have to keep.
 
 ## Two more, outside this doc's layer
 
