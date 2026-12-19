@@ -1541,25 +1541,25 @@ void test_mfsk_modem_no_carrier_after_a_lost_frame(void)
 
 /* ...and after a lost burst at a sample clock off by a few tenths of a percent, on MFSK500
  * as well, whose 320-symbol payload hosts preamble-shaped phantoms: a hit inside it armed a
- * carrier that held sync on a quiet channel for up to a phantom's whole length (#691).
- * What the scan for a second preamble (mfsk_carrier_sense) changes here is the count of runs
- * that hold, not the worst case: MFSK500 at -4 dB, 10 seeds, runs over 0.5 s: x0.996 8 -> 5,
- * x1.000 7 -> 6, x1.004 5 -> 4, and the longest hold stays where trunk's is.  So the bounds on
- * the three MFSK500 cells (MERCURY_MODE_MFSK_N32) are trunk's, not 0.5 s: the cells are open (#691), and a bound at
- * the phantom's own length could not fail for what it watches.  Seed 0 reads 20.3 / 8.6 / 21.1 s
- * on trunk and 20.3 / 13.4 / 13.1 s here.  Two bounds per cell: `bound`, the ceiling -- trunk's
- * worst over seeds 0 to 9 with a margin, so 22 / 16 / 22 s (the x1.004 one was 15.3 s on trunk)
- * -- which trunk and this branch both pass and so cannot catch a regression from here; and `now`,
- * this branch's own seed-0 value plus 1 s, which a change that lengthens a hold fails (#802
- * review).  A change that shortens one should lower `now`. */
+ * carrier that held sync on a quiet channel for up to a phantom's whole length (#691).  The
+ * scan for a second preamble (#802) cut the count of runs that hold; the continuation test
+ * (mfsk_cs_continues) cuts how long: a phantom is noise once the host has ended, a real burst
+ * is not, so a carrier that began inside a held one is judged by its power past the host's end.
+ * MFSK500 at -4 dB, seed 0: 20.3 / 13.4 / 13.1 s before, 3.7 / 3.4 / 3.5 s now (x0.996 / x1.004
+ * / x1.000).  0.5 s cannot be reached by a test like this one: it needs K = 32 symbols of
+ * evidence past the host's postamble and margin (about 3.4 s on MFSK500), so the bound on the
+ * three MFSK500 cells (MERCURY_MODE_MFSK_N32) is that evidence time with a margin, not 0.5 s
+ * (#691, Pedro's call).  Two bounds per cell: `bound`, the ceiling, 4.5 s; and `now`, this
+ * branch's own seed-0 value plus 0.5 s, which a change that lengthens a hold fails.  A
+ * phantom that reads over the threshold (1.13 once in the tests) is still held, to its end. */
 void test_mfsk_modem_no_carrier_after_a_lost_frame_off_clock(void)
 {
     static const struct { int mode; double clock; double snr; double bound; double now; } c[] = {
         { MERCURY_MODE_MFSK,     0.996, -4.0, 0.5,  0.5  },
         { MERCURY_MODE_MFSK,     1.004, 30.0, 0.5,  0.5  },
-        { MERCURY_MODE_MFSK_N32, 0.996, -4.0, 22.0, 21.3 },
-        { MERCURY_MODE_MFSK_N32, 1.004, -4.0, 16.0, 14.4 },
-        { MERCURY_MODE_MFSK_N32, 1.0,   -4.0, 22.0, 14.1 },
+        { MERCURY_MODE_MFSK_N32, 0.996, -4.0, 4.5,  4.2  },
+        { MERCURY_MODE_MFSK_N32, 1.004, -4.0, 4.5,  3.9  },
+        { MERCURY_MODE_MFSK_N32, 1.0,   -4.0, 4.5,  4.0  },
     };
     static const int bad[1] = {1};
     char msg[128], acc[512] = "";
@@ -1715,6 +1715,33 @@ void test_mfsk_modem_carrier_on_a_burst_inside_a_lost_one(void)
     }
 }
 
+/* The continuation test must not release a real burst: R inside a lost burst, both at the
+ * channel's fringe, still holds sync over R's tail once the host has ended.  The lost burst is
+ * at -4 dB; R is 3 dB weaker on the floor mode (-7 dB: the weakest it is detected at all there,
+ * R at -10 dB reads 0 % on trunk too) and 6 dB weaker on MFSK500 (-10 dB).  K = 32 at 1.07
+ * keeps R to there; K = 16 at 1.12 released real bursts from -10 dB on the floor (#691). */
+void test_mfsk_modem_holds_a_weak_burst_inside_a_lost_one(void)
+{
+    static const struct { int mode; double snr; double r_db; } c[] = {
+        { MERCURY_MODE_MFSK,     -4.0, 3.0 },
+        { MERCURY_MODE_MFSK_N32, -4.0, 6.0 },
+    };
+    static const int bad[1] = {1};
+    static const double at[] = { 2.0, 5.0, 8.0 };
+    char msg[160], acc[640] = "";
+    for (size_t i = 0; i < sizeof c / sizeof c[0]; i++)
+        for (size_t j = 0; j < sizeof at / sizeof at[0]; j++) {
+            be->close(ctx); ctx = be->open(c[i].mode);
+            train_t r = burst_train_ex(c[i].snr, bad, 1, (int)j, 3.0, (train_opt_t){ 0.996, at[j], c[i].r_db });
+            if (r.r_held < 0.9) {
+                snprintf(msg, sizeof msg, "mode %d, R %.0f s in: held %.0f %%; ", c[i].mode, at[j], 100.0 * r.r_held);
+                strncat(acc, msg, sizeof acc - strlen(acc) - 1);
+            }
+        }
+    be->close(ctx); ctx = be->open(MERCURY_MODE_MFSK);
+    TEST_ASSERT_TRUE_MESSAGE(acc[0] == 0, acc);
+}
+
 /* ...and the burst right behind a lost one at a sample clock off by a few
  * tenths of a percent: its preamble starts P - 320 c symbols past the lost
  * one's postamble.  With the window's late edge at P - 1/2 symbols, none of
@@ -1809,6 +1836,7 @@ int main(void)
     RUN_TEST(test_mfsk_modem_senses_a_burst_just_after_a_released_phantom);
     RUN_TEST(test_mfsk_modem_carrier_on_a_burst_behind_a_lost_one);
     RUN_TEST(test_mfsk_modem_carrier_on_a_burst_inside_a_lost_one);
+    RUN_TEST(test_mfsk_modem_holds_a_weak_burst_inside_a_lost_one);
     RUN_TEST(test_mfsk_modem_carrier_on_a_burst_behind_a_lost_one_off_clock);
     RUN_TEST(test_mfsk_modem_decodes_the_burst_behind_another);
     RUN_TEST(test_mfsk_modem_decodes_the_burst_behind_a_postamble_decode);

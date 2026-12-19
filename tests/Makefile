@@ -72,7 +72,7 @@ TEST_BINS = test_ring_buffer test_arq_protocol test_mode_table test_arq_timing t
             test_mercury_prng test_bcast_file test_car_short_msg test_car_deaf_ack test_car_floor_mark \
             test_ofdm_acq test_ofdm_acq_fold test_acq_fold_switch test_rx_notch test_rx_blanker test_rx_filters_ladder test_ldpc_early_stop test_ldpc_flat test_ldpc_one_decoder test_qam64 test_tx_bpf test_crc_seed test_ui_status test_ui_devices test_ui_ptt_persist test_tx_pacing test_radio_port test_net_probe \
             test_radio_io_frequency test_mfsk test_rs_erasure test_carousel test_carousel_sim test_car_explore test_car_poll_size test_car_drop_rung test_car_pattern_late test_car_probe_up test_car_rung7 test_car_deaf_mfsk_keep \
-            test_mfsk_harq test_mfsk_modem test_psk_modem test_ctl_modem test_rx_inflight test_pattern_ack_detection \
+            test_mfsk_harq test_mfsk_modem test_mfsk_cs_power test_psk_modem test_ctl_modem test_rx_inflight test_pattern_ack_detection \
             test_message_store test_ui_history test_ws_protocol \
             test_monitor_frame test_rx_diversity test_gw_beacon test_station_id test_hermes_log test_host test_api_host test_bcast_carousel test_bcast_rx_host
 ifneq ($(strip $(CRYPTO_CFLAGS)),)
@@ -619,6 +619,10 @@ test_rx_inflight: modem/test_rx_inflight.c $(UNITY_SRC)
 # MFSK modem backend (burst TX/RX through the vtable); links libfreedvdata for CRC16
 test_mfsk_modem: modem/test_mfsk_modem.c $(UNITY_SRC) ../modem/modem_mfsk.c $(MFSK_SRC) $(FREEDV_LIB)
 	$(CC) $(CFLAGS) -I../modem -I../modem/freedv -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS) -lm
+
+# The carrier-sense continuation test's power ratio (a header-only rule)
+test_mfsk_cs_power: modem/test_mfsk_cs_power.c $(UNITY_SRC)
+	$(CC) $(CFLAGS) -I../modem -o $@ $(filter %.c,$^) $(LDFLAGS) -lm
 
 # PSK modem backend (round trip through the vtable, CRC seed, noise)
 test_psk_modem: modem/test_psk_modem.c $(UNITY_SRC) ../modem/modem_psk.c ../modem/psk/mpsk.c $(FREEDV_LIB)

@@ -8,6 +8,7 @@
 #include "mfsk.h"
 #include "mfsk_ofdm.h"
 #include "mfsk_sync.h"
+#include "mfsk_cs_power.h"
 #include "mfsk_ldpc.h"
 
 /* How much may be Chase-combined before the accumulator is abandoned.  Sized
@@ -251,6 +252,8 @@ typedef struct {
     long  carrier2_abs[MFSK_CS_SLOTS];  /* others, begun inside a burst that is held (#691), or -1 */
     bool  carrier_judged;  /* the cached carrier was re-correlated once with its whole window in view: the verdict holds */
     bool  carrier2_judged[MFSK_CS_SLOTS];
+    bool  carrier2_cont[MFSK_CS_SLOTS];   /* the continuation test (mfsk_cs_continues) passed: a burst, not a phantom */
+    long  cs_gone_start;   /* the last held carrier to expire: where it began, or -1 -- the host of one begun inside it */
     long  cs_hit_abs[16];  /* the last carrier hits, in input samples, for the tests (a ring: cs_nhits counts them all) */
     int   cs_nhits;
     long  pre_scan_abs;    /* preamble offsets below this were searched: none, or -1 */
@@ -272,7 +275,8 @@ static void mfsk_cs_forget(mfsk_modem_t *h)
 {
     h->carrier_abs = h->carrier_scan_abs = -1;
     h->carrier_judged = false;
-    for (int i = 0; i < MFSK_CS_SLOTS; i++) { h->carrier2_abs[i] = -1; h->carrier2_judged[i] = false; }
+    for (int i = 0; i < MFSK_CS_SLOTS; i++) { h->carrier2_abs[i] = -1; h->carrier2_judged[i] = false; h->carrier2_cont[i] = false; }
+    h->cs_gone_start = -1;
 }
 
 /* Windowed-sinc low-pass (matches the harness). */
@@ -1416,20 +1420,71 @@ static void mfsk_cs_add(mfsk_modem_t *h, long pos)
     }
     h->carrier2_abs[slot] = pos;
     h->carrier2_judged[slot] = false;
+    h->carrier2_cont[slot] = false;
     mfsk_cs_hit(h, pos);
+}
+
+/* The continuation test (#691, #802 follow-up).  A carrier x that began inside another held
+ * burst (its host) is still on the air once the host has ended and its postamble has gone by;
+ * a phantom -- a preamble-shaped stretch of the host's payload -- is noise there.  Once that
+ * stretch is in view, compare its power (CS_CONT_K symbols) with the channel's noise floor
+ * from before the host began: at or under CS_CONT_RATIO of it, x was a phantom.
+ * 1: x is a burst, 0: a phantom (release it), -1: no verdict -- yet, or at all (no quiet
+ * audio before the host, no host known, the burst ends before the stretch).  x stays held
+ * on -1: a real burst must not be released for want of evidence.  The hosts are the other held
+ * carriers that began before x, and the last one to expire. */
+#define CS_CONT_K      32      /* symbols of power compared (K=16 at 1.12 released real bursts at -10 dB) */
+#define CS_CONT_RATIO  1.07
+#define CS_CONT_MARGIN 12      /* symbols past the host's postamble before the stretch begins */
+static int mfsk_cs_continues(const mfsk_modem_t *h, int self, long x, int burst)
+{
+    long host_start = -1, host_end = -1;
+    long cand[MFSK_CS_SLOTS + 2];
+    int n = 0;
+    cand[n++] = h->carrier_abs;
+    for (int j = 0; j < MFSK_CS_SLOTS; j++)
+        if (j != self) cand[n++] = h->carrier2_abs[j];
+    cand[n++] = h->cs_gone_start;
+    for (int j = 0; j < n; j++)
+        if (cand[j] >= 0 && cand[j] < x) {
+            if (host_start < 0 || cand[j] < host_start) host_start = cand[j];
+            if (cand[j] + burst > host_end) host_end = cand[j] + burst;
+        }
+    if (host_start < 0)
+        return -1;
+    host_end += (long)(h->P + CS_CONT_MARGIN) * h->Nr;
+    long n0 = (host_end - x + h->Nr - 1) / h->Nr;       /* symbols into x where the stretch begins */
+    if (n0 < h->P) n0 = h->P;
+    if (n0 + CS_CONT_K > h->P + h->NPAY)
+        return -1;                                       /* x ends before there is a stretch past the host */
+    double ratio;
+    if (!mfsk_cs_power_ratio(h->bf, h->bf_len, x - h->b_abs + n0 * h->Nr, (long)CS_CONT_K * h->Nr,
+                             host_start - h->b_abs, &ratio))
+        return -1;
+    return ratio >= CS_CONT_RATIO ? 1 : 0;
 }
 
 static int mfsk_carrier_sense(mfsk_modem_t *h, int search_len)
 {
     int burst = (h->P + h->NPAY) * h->Nr;
     long end_abs = h->b_abs + h->bf_len;
+    long was = h->carrier_abs;
     int held = mfsk_cs_alive(h, &h->carrier_abs, &h->carrier_judged, end_abs, burst);
     long latest = held ? h->carrier_abs : -1;
-    for (int i = 0; i < MFSK_CS_SLOTS; i++)
+    if (!held && was >= 0 && was + burst <= end_abs) h->cs_gone_start = was;
+    for (int i = 0; i < MFSK_CS_SLOTS; i++) {
+        long was2 = h->carrier2_abs[i];
         if (mfsk_cs_alive(h, &h->carrier2_abs[i], &h->carrier2_judged[i], end_abs, burst)) {
+            if (!h->carrier2_cont[i]) {
+                int v = mfsk_cs_continues(h, i, h->carrier2_abs[i], burst);
+                if (v == 0) { h->carrier2_abs[i] = -1; h->carrier2_judged[i] = false; continue; }
+                if (v > 0) h->carrier2_cont[i] = true;
+            }
             held = 1;
             if (h->carrier2_abs[i] > latest) latest = h->carrier2_abs[i];
-        }
+        } else if (was2 >= 0 && was2 + burst <= end_abs && (h->cs_gone_start < 0 || was2 < h->cs_gone_start))
+            h->cs_gone_start = was2;
+    }
     if (held) {
         /* A burst is arriving, and another station's preamble can begin inside it: carrier
          * sense must see that one too (a lost burst is often lost because of it).  Look at
