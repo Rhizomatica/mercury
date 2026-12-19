@@ -51,7 +51,6 @@
 #include "play_recover.h"
 #include "device_resolve.h"
 #include "pcm24.h"
-#include "dev_name.h"
 #include "hl2.h"
 
 /* Must match the definition in common/mercury_engine.c: _Atomic, not
@@ -3141,19 +3140,9 @@ static bool resolve_device_string(int audio_subsys, int mode, char *buf, size_t 
                     hit = i;
                 hits++;
             }
-        /* No exact match: the codec may have moved to another USB port or
-         * computer, which renumbers its instance ("(6- USB Audio CODEC )"
-         * for a saved "(USB Audio CODEC )": K7EK 2026-12-15, started with
-         * no audio twice).  The same name but for that number finds it,
-         * again only when one device has it (dev_name.h). */
         bool by_instance = false;
         if (hits == 0) {
-            for (int i = 0; i < n; i++)
-                if (dev_name_same_but_instance(saved_name, names[i])) {
-                    if (hits == 0)
-                        hit = i;
-                    hits++;
-                }
+            hits = audio_match_windows_instances(audio_subsys, saved_name, names, n, &hit);
             by_instance = hits > 0;
         }
         if (hits == 1) {
