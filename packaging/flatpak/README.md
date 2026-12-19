@@ -67,10 +67,13 @@ codelets at runtime, so older CPUs still work.
   directory, whose name is localised (`~/Transferências`,
   `~/Téléchargements`) and therefore cannot be guessed from the home
   directory. The default broadcast receive directory is the one
-  `XDG_DOWNLOAD_DIR` or `user-dirs.dirs` names, with `~/Downloads` and
-  then the home directory as fallbacks; inside the sandbox the home
-  directory is temporary, so a received file that lands there is gone
-  on exit.
+  `XDG_DOWNLOAD_DIR` or `user-dirs.dirs` names, then `~/Downloads`,
+  then, inside Flatpak, the directory the mount gives access to: flatpak
+  1.12 exports neither the variable nor the host `user-dirs.dirs`, and
+  bind-mounts the granted directory at its own path, so the entry under
+  the home directory is the name. The home directory is the last
+  fallback, and inside the sandbox it is temporary, so a received file
+  that lands there is gone on exit.
 - `--persist=.local/state` with `--unset-env=XDG_STATE_HOME` keeps
   state on Flatpak < 1.13 as well.
 - The Fyne UI is built with `FYNE_UI_TAGS=flatpak`, so its file

@@ -120,15 +120,22 @@ when the app exited.
 4. Why was the assumption never caught? The fallback is silent and
    works on a developer's machine, where the home directory is
    persistent and usually has a `Downloads`.
+5. Why does reading the configured directory not close the sandbox
+   case? Flatpak 1.12 exports neither `XDG_DOWNLOAD_DIR` nor the host's
+   `user-dirs.dirs`, so a sandboxed app still has no name for the
+   granted directory: only the bind mount at its host path carries it.
 
 Root cause: the receive folder was derived from a folder name instead of
-from the XDG download directory the desktop configures.
+from the XDG download directory the desktop configures, and the sandboxed
+app had no other way to learn that directory's name.
 
 ## Correction
 
 `xdgDownloadDir()` reads `XDG_DOWNLOAD_DIR`, then
-`$XDG_CONFIG_HOME/user-dirs.dirs` with `$HOME` expanded; `~/Downloads` and
-the home directory remain as fallbacks. The README states the order.
+`$XDG_CONFIG_HOME/user-dirs.dirs` with `$HOME` expanded; `~/Downloads`
+follows, and inside Flatpak `sandboxDownloadMount()` reads
+`/proc/self/mountinfo` for the granted directory, which appears as a bind
+mount directly under the home directory. The README states the order.
 
 ## Prevention
 

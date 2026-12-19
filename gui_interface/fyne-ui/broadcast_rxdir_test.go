@@ -3,8 +3,10 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -129,5 +131,79 @@ func TestDefaultBroadcastRxDirFallbacks(t *testing.T) {
 	}
 	if got := defaultBroadcastRxDir(); got != want {
 		t.Fatalf("with Downloads: defaultBroadcastRxDir = %q, want %q", got, want)
+	}
+}
+
+func withMountInfo(t *testing.T, text string) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "mountinfo")
+	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	old := mountInfoPath
+	mountInfoPath = path
+	t.Cleanup(func() { mountInfoPath = old })
+}
+
+func TestMountTargets(t *testing.T) {
+	text := "1 2 3 4 /home/ana/My\\040Files rw - btrfs x rw\n" +
+		"a line too short\n" +
+		"2 3 4 5 /sys rw - sysfs y rw\n"
+	want := []string{"/home/ana/My Files", "/sys"}
+	got := mountTargets(text)
+	if len(got) != len(want) {
+		t.Fatalf("mountTargets = %q, want %q", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("mountTargets[%d] = %q, want %q", i, got[i], want[i])
+		}
+	}
+}
+
+// Inside the sandbox Flatpak exports no XDG_DOWNLOAD_DIR and hides the host's
+// user-dirs.dirs, so the granted directory is recognised by its mount.
+func TestSandboxDownloadMount(t *testing.T) {
+	withFlatpakInfo(t, true)
+	home := t.TempDir()
+	granted := filepath.Join(home, "Transferências")
+	if err := os.MkdirAll(granted, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	state := filepath.Join(home, ".var", "app", "org.rhizomatica.mercury")
+	if err := os.MkdirAll(state, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fixture := strings.Join([]string{
+		fmt.Sprintf("2533 2302 0:41 /@home/ana/.var/app/org.rhizomatica.mercury %s rw,nosuid master:53 - btrfs /dev/sda1 rw", state),
+		fmt.Sprintf("2534 2302 0:41 /@home/ana/.local/state %s rw,nosuid master:53 - btrfs /dev/sda1 rw", filepath.Join(home, ".local", "state")),
+		fmt.Sprintf("2535 2302 0:27 /@home/ana/Transferências %s rw,nosuid master:1 - btrfs /dev/sdb2 rw", granted),
+		"2536 2302 0:22 / /usr rw - overlay overlay rw",
+	}, "\n")
+	withMountInfo(t, fixture)
+
+	got, ok := sandboxDownloadMount(home)
+	if !ok || got != granted {
+		t.Fatalf("sandboxDownloadMount = %q, %v, want %q, true", got, ok, granted)
+	}
+
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_DOWNLOAD_DIR", "")
+	if dir := defaultBroadcastRxDir(); dir != granted {
+		t.Fatalf("defaultBroadcastRxDir = %q, want %q", dir, granted)
+	}
+}
+
+func TestSandboxDownloadMountOutsideFlatpak(t *testing.T) {
+	withFlatpakInfo(t, false)
+	home := t.TempDir()
+	granted := filepath.Join(home, "Transferências")
+	if err := os.MkdirAll(granted, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	withMountInfo(t, fmt.Sprintf("2535 2302 0:27 /@home/ana/Transferências %s rw - btrfs /dev/sdb2 rw", granted))
+	if dir, ok := sandboxDownloadMount(home); ok {
+		t.Fatalf("sandboxDownloadMount = %q outside Flatpak, want none", dir)
 	}
 }
