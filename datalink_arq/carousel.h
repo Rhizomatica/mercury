@@ -82,6 +82,8 @@ typedef struct {
     int    (*peer_keyed)(void *ctx);
     /* The application's queue: take up to max bytes; how many are waiting. */
     size_t (*tx_read)(void *ctx, uint8_t *buf, size_t max);
+    /* Optional: of the last tx_read's bytes, the application's; 0: as many. */
+    size_t (*tx_read_app)(void *ctx);
     size_t (*tx_pending)(void *ctx);
     /* Bytes for the application, in order. */
     void   (*deliver)(void *ctx, const uint8_t *buf, size_t len);

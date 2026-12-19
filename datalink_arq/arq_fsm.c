@@ -968,6 +968,13 @@ static size_t car_io_tx_read(void *ctx, uint8_t *buf, size_t max)
     return n > 0 ? (size_t)n : 0;
 }
 
+static size_t car_io_tx_read_app(void *ctx)
+{
+    (void)ctx;
+    int n = g_cbs.tx_read_app ? g_cbs.tx_read_app() : 0;
+    return n > 0 ? (size_t)n : 0;
+}
+
 static size_t car_io_tx_pending(void *ctx)
 {
     int n = session_tx_backlog((arq_session_t *)ctx);
@@ -1125,7 +1132,7 @@ static void car_start(arq_session_t *sess, bool is_caller, uint64_t now)
 {
     car_io_t io = {
         .keydown = car_io_keydown, .bind_rx = car_io_bind_rx, .peer_keyed = car_io_peer_keyed,
-        .tx_read = car_io_tx_read, .tx_pending = car_io_tx_pending, .deliver = car_io_deliver,
+        .tx_read = car_io_tx_read, .tx_read_app = car_io_tx_read_app, .tx_pending = car_io_tx_pending, .deliver = car_io_deliver,
         .tx_confirmed = car_io_tx_confirmed, .ctx = sess,
         .pattern = g_cbs.send_pattern ? car_io_pattern : NULL,
         .trace = car_io_trace,

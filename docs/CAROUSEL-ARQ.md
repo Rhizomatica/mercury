@@ -345,9 +345,13 @@ frame on MFSK.
   did that).  Two CONNECTs may then share an id and differ in the offer, 1 in
   63: the callee repeats the first one's answer, the caller ignores an
   ACCEPT that took an offer it did not make, and both ends still agree
-  (specs/connect `AgreeZ`).  An encrypted session is never compressed: its
-  payload is ciphertext, and both ends read the same two answers.  The minor
-  stays 0.
+  (specs/connect `AgreeZ`).  An encrypted session compresses in its
+  records, each before it is sealed (`arq_crypto.h`, COMPRESSION), and its
+  blocks, which then carry ciphertext, go as they are, with no tag byte; the
+  handshake's prologue says the session compresses, so an offer or answer
+  altered on the air ends the call before any data.  A listener learns from a
+  record's length how well its text compresses, besides how much there is of
+  it.  The minor stays 0.
 - An ACCEPT with a reserved bit set is dropped.  The caller takes an ACCEPT
   only if its session id, its own CRC and the called station's CRC all
   match: 39 bits, and every one of them full.

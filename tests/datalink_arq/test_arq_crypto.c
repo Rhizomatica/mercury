@@ -89,6 +89,7 @@ typedef struct {
     queue_t  q;                     /* plaintext the client wants to send */
     uint8_t  got[1 << 17];          /* plaintext delivered to the client */
     size_t   got_len;
+    size_t   sent_app;              /* the client's bytes tx_read said it carried */
     int      secure_events;
     int      failed_events;
 } end_t;
@@ -114,6 +115,7 @@ static arq_xs_params_t params(bool initiator)
     p.session_id = 0x2a;
     p.offer_bit = true;
     p.accept_bit = true;
+    p.compress = false;
     return p;
 }
 
@@ -125,13 +127,43 @@ static end_t *new_end(void)
     return e;
 }
 
-static void start_pair(end_t *ini, end_t *res)
+static void start_pair_comp(end_t *ini, end_t *res, bool ini_comp, bool res_comp)
 {
     arq_xs_params_t pi = params(true), pr = params(false);
+
+    pi.compress = ini_comp;
+    pr.compress = res_comp;
 
     keys();
     TEST_ASSERT_EQUAL_INT(0, arq_xs_begin_secure_with_keys(&ini->x, &pi, I_PRIV, R_PUB));
     TEST_ASSERT_EQUAL_INT(0, arq_xs_begin_secure_with_keys(&res->x, &pr, R_PRIV, I_PUB));
+}
+
+static void start_pair(end_t *ini, end_t *res) { start_pair_comp(ini, res, false, false); }
+
+/* Feed all of `in`, a record at a time as cb_deliver_rx_data does; the last
+ * event that happened is the one returned. */
+static size_t feed(arq_xs_t *x, const uint8_t *in, size_t n,
+                   uint8_t *out, size_t cap, arq_xs_event_t *ev)
+{
+    size_t got = 0;
+
+    *ev = ARQ_XS_EV_NONE;
+    while (n > 0)
+    {
+        static uint8_t rec[ARQ_CRYPTO_REC_RAW_MAX];
+        arq_xs_event_t e;
+        size_t used, p = arq_xs_rx_feed(x, in, n, &used, rec, sizeof(rec), &e);
+
+        TEST_ASSERT_TRUE(used > 0 && used <= n && got + p <= cap);
+        memcpy(out + got, rec, p);
+        got += p;
+        in += used;
+        n -= used;
+        if (e != ARQ_XS_EV_NONE) *ev = e;
+        if (e == ARQ_XS_EV_FAILED) break;
+    }
+    return got;
 }
 
 /* Carry what `from` will send to `to`, in reads of `chunk` bytes, as the
@@ -139,7 +171,7 @@ static void start_pair(end_t *ini, end_t *res)
 static size_t carry(end_t *from, end_t *to, size_t chunk)
 {
     uint8_t buf[4096];
-    uint8_t out[4096 + ARQ_CRYPTO_REC_MAX];
+    static uint8_t out[1 << 17];
     size_t on_air = 0;
 
     for (;;)
@@ -151,7 +183,8 @@ static size_t carry(end_t *from, end_t *to, size_t chunk)
         if (n == 0)
             break;
         on_air += n;
-        p = arq_xs_rx_feed(&to->x, buf, n, out, sizeof(out), &ev);
+        from->sent_app += from->x.tx_app;
+        p = feed(&to->x, buf, n, out, sizeof(out), &ev);
         memcpy(to->got + to->got_len, out, p);
         to->got_len += p;
         if (ev == ARQ_XS_EV_SECURE) to->secure_events++;
@@ -251,7 +284,7 @@ static void test_any_chunking_of_the_stream_reassembles(void)
         {
             arq_xs_event_t ev;
             size_t k = len - o < chunks[c] ? len - o : chunks[c];
-            size_t p = arq_xs_rx_feed(&res->x, wire + o, k, out, sizeof(out), &ev);
+            size_t p = feed(&res->x, wire + o, k, out, sizeof(out), &ev);
             memcpy(res->got + res->got_len, out, p);
             res->got_len += p;
             TEST_ASSERT_NOT_EQUAL(ARQ_XS_EV_FAILED, ev);
@@ -317,7 +350,7 @@ static void test_tampered_record_is_never_delivered(void)
     TEST_ASSERT_EQUAL_UINT(1 + 19 + 16, n);
 
     buf[5] ^= 0x01;
-    p = arq_xs_rx_feed(&res->x, buf, n, out, sizeof(out), &ev);
+    p = feed(&res->x, buf, n, out, sizeof(out), &ev);
     TEST_ASSERT_EQUAL_UINT(0, p);
     TEST_ASSERT_EQUAL_INT(ARQ_XS_EV_FAILED, ev);
     TEST_ASSERT_EQUAL_INT(ARQ_XS_FAILED, res->x.state);
@@ -336,7 +369,7 @@ static void test_oversized_length_is_refused_on_the_header(void)
     handshake(ini, res);
 
     arq_crypto_varint_put(ARQ_CRYPTO_REC_MAX + 1, hdr);
-    arq_xs_rx_feed(&res->x, hdr, 2, out, sizeof(out), &ev);
+    feed(&res->x, hdr, 2, out, sizeof(out), &ev);
     TEST_ASSERT_EQUAL_INT(ARQ_XS_EV_FAILED, ev);
     free(ini); free(res);
 }
@@ -352,7 +385,7 @@ static void test_data_before_the_reply_is_refused(void)
     start_pair(ini, res);
     arq_xs_tx_read(&ini->x, buf, 48, q_pull, &ini->q);
     buf[48] = 0x05;
-    arq_xs_rx_feed(&res->x, buf, 49, out, sizeof(out), &ev);
+    feed(&res->x, buf, 49, out, sizeof(out), &ev);
     TEST_ASSERT_EQUAL_INT(ARQ_XS_EV_FAILED, ev);
     free(ini); free(res);
 }
@@ -395,6 +428,141 @@ static void test_bulk_overhead_per_mode(void)
         printf("    %s\n", msg);
         free(ini); free(res);
     }
+}
+
+/* ---- compression (#506): the records carry the client's bytes compressed -- */
+
+static void end_pair(end_t *ini, end_t *res)
+{
+    arq_xs_end(&ini->x); arq_xs_end(&res->x);
+    free(ini); free(res);
+}
+
+static void fill_text(uint8_t *p, size_t size)
+{
+    size_t len = 0;
+
+    while (len < size)
+    {
+        char line[96];
+        int n = snprintf(line, sizeof(line), "Message %zu from the clinic: %zu patients, road %s.\n",
+                         len, len * 7919 % 43, len % 3 ? "open" : "closed");
+        for (int k = 0; k < n && len < size; k++)
+            p[len++] = (uint8_t) line[k];
+    }
+}
+
+/* Text and data that does not shrink, both ways, in blocks of every size the
+ * carousel reads: what arrives is what was written, text takes far fewer bytes
+ * on air, the rest almost none more, and tx_app counts the client's bytes. */
+static void test_compressed_records_carry_the_same_bytes(void)
+{
+    static const size_t blocks[] = { 24, 60, 183, 500, 700, 2300 };
+    static uint8_t text[30000], noise[30000];
+    size_t i;
+
+    fill_text(text, sizeof(text));
+    fill(noise, sizeof(noise), 3);
+    for (i = 0; i < sizeof(blocks) / sizeof(blocks[0]); i++)
+    {
+        end_t *ini = new_end(), *res = new_end();
+        size_t t, z;
+
+        start_pair_comp(ini, res, true, true);
+        handshake(ini, res);
+        ini->sent_app = res->sent_app = 0;
+        q_put(&ini->q, text, sizeof(text));
+        q_put(&res->q, noise, sizeof(noise));
+        t = carry(ini, res, blocks[i]);
+        z = carry(res, ini, blocks[i]);
+        q_put(&ini->q, noise, 5000);               /* the model goes on from one kind to the other */
+        q_put(&ini->q, text, 5000);
+        carry(ini, res, blocks[i]);
+
+        TEST_ASSERT_EQUAL_INT(0, ini->failed_events + res->failed_events);
+        TEST_ASSERT_EQUAL_UINT(sizeof(text) + 10000, res->got_len);
+        TEST_ASSERT_EQUAL_MEMORY(text, res->got, sizeof(text));
+        TEST_ASSERT_EQUAL_MEMORY(noise, res->got + sizeof(text), 5000);
+        TEST_ASSERT_EQUAL_MEMORY(text, res->got + sizeof(text) + 5000, 5000);
+        TEST_ASSERT_EQUAL_UINT(sizeof(noise), ini->got_len);
+        TEST_ASSERT_EQUAL_MEMORY(noise, ini->got, sizeof(noise));
+        TEST_ASSERT_EQUAL_UINT(sizeof(text) + 10000, ini->sent_app);
+        TEST_ASSERT_EQUAL_UINT(sizeof(noise), res->sent_app);
+        if (blocks[i] >= 183)
+        {
+            TEST_ASSERT_LESS_THAN_UINT(sizeof(text) / 2, t);
+            TEST_ASSERT_LESS_THAN_UINT(sizeof(noise) * 118 / 100, z);
+        }
+        end_pair(ini, res);
+    }
+}
+
+/* A record sealed by a read fits in it, compressed too, and is delivered at
+ * once. */
+static void test_a_compressed_record_fits_the_read(void)
+{
+    static const size_t reads[] = { 100, 24, 18, 600, 128, 129, 300 };
+    end_t *ini = new_end(), *res = new_end();
+    static uint8_t buf[600], out[1 << 17], text[30000];
+    size_t i;
+
+    start_pair_comp(ini, res, true, true);
+    handshake(ini, res);
+    fill_text(text, sizeof(text));
+    q_put(&ini->q, text, sizeof(text));
+    for (i = 0; i < sizeof(reads) / sizeof(reads[0]); i++)
+    {
+        arq_xs_event_t ev;
+        size_t n = arq_xs_tx_read(&ini->x, buf, reads[i], q_pull, &ini->q), app = ini->x.tx_app;
+
+        TEST_ASSERT_TRUE(n <= reads[i]);
+        TEST_ASSERT_EQUAL_UINT(app, feed(&res->x, buf, n, out, sizeof(out), &ev));
+        TEST_ASSERT_EQUAL(reads[i] > ARQ_CRYPTO_REC_OVERHEAD + 1, app > 0);
+    }
+    end_pair(ini, res);
+}
+
+/* The two ends must agree that the session compresses: a CALL or ACCEPT
+ * altered on the air fails the handshake, before any data. */
+static void test_compression_on_one_side_fails_the_handshake(void)
+{
+    for (int i = 0; i <= 1; i++)
+    {
+        end_t *ini = new_end(), *res = new_end();
+
+        start_pair_comp(ini, res, i, !i);
+        carry(ini, res, 48);
+        TEST_ASSERT_EQUAL_INT(0, res->secure_events);
+        TEST_ASSERT_EQUAL_INT(1, res->failed_events);
+        end_pair(ini, res);
+    }
+}
+
+/* CLEANTXBUFFER: the client's bytes read ahead of the records are still the
+ * client's to drop, and the session goes on. */
+static void test_held_bytes_are_pending_and_can_be_dropped(void)
+{
+    end_t *ini = new_end(), *res = new_end();
+    static uint8_t a[4000], buf[300], out[1 << 17];
+    arq_xs_event_t ev;
+    size_t n, app;
+
+    start_pair_comp(ini, res, true, true);
+    handshake(ini, res);
+    fill(a, sizeof(a), 9);
+    q_put(&ini->q, a, sizeof(a));
+    n = arq_xs_tx_read(&ini->x, buf, sizeof(buf), q_pull, &ini->q);
+    app = ini->x.tx_app;
+    TEST_ASSERT_GREATER_OR_EQUAL_UINT(sizeof(a) - app, arq_xs_tx_pending(&ini->x, 0));
+    TEST_ASSERT_EQUAL_UINT(sizeof(a) - app, arq_xs_drop_held(&ini->x));
+    TEST_ASSERT_EQUAL_UINT(0, arq_xs_tx_pending(&ini->x, 0));
+    TEST_ASSERT_EQUAL_UINT(app, feed(&res->x, buf, n, out, sizeof(out), &ev));
+    res->got_len = 0;
+    q_put(&ini->q, (const uint8_t *) "after", 5);
+    carry(ini, res, 200);
+    TEST_ASSERT_EQUAL_UINT(5, res->got_len);
+    TEST_ASSERT_EQUAL_MEMORY("after", res->got, 5);
+    end_pair(ini, res);
 }
 
 /* Lazy sealing: many small client writes queued before ARQ pulls cost one
@@ -457,7 +625,7 @@ static void test_a_record_fits_the_read(void)
     {
         arq_xs_event_t ev;
         size_t n = arq_xs_tx_read(&ini->x, buf, reads[i], q_pull, &ini->q);
-        size_t p = arq_xs_rx_feed(&res->x, buf, n, out, sizeof(out), &ev);
+        size_t p = feed(&res->x, buf, n, out, sizeof(out), &ev);
 
         TEST_ASSERT_TRUE(n <= reads[i]);
         if (reads[i] <= ARQ_CRYPTO_REC_OVERHEAD)
@@ -771,6 +939,10 @@ int main(void)
     RUN_TEST(test_data_before_the_reply_is_refused);
     RUN_TEST(test_bulk_overhead_per_mode);
     RUN_TEST(test_small_writes_coalesce_into_one_record);
+    RUN_TEST(test_compressed_records_carry_the_same_bytes);
+    RUN_TEST(test_a_compressed_record_fits_the_read);
+    RUN_TEST(test_compression_on_one_side_fails_the_handshake);
+    RUN_TEST(test_held_bytes_are_pending_and_can_be_dropped);
     RUN_TEST(test_varint_is_minimal_and_bounded);
     RUN_TEST(test_a_record_fits_the_read);
     RUN_TEST(test_prologue_is_unambiguous);

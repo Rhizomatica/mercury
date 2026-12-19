@@ -260,8 +260,9 @@ COMPRESSION FILES\r
   `BUFFER` counts the bytes it wrote.  Data that does not shrink is sent as
   it came, at a cost of one byte a block.  A program that compresses its own
   data (Winlink's B2F) can send `OFF`, as Pat does.
-- A session is never compressed if it is encrypted, if the other station is
-  Mercury 1.9.28 or older, or if either station has `[compression] mode =
+- It works with encryption: the data is compressed, then encrypted.
+- A session is never compressed if the other station is Mercury 1.9.28 or
+  older, or if either station has `[compression] mode =
   off` in its ini.
 - Any other argument (BPQ32 sends `COMPRESSION 1`) is answered `OK` and
   changes nothing.

@@ -60,7 +60,8 @@
 (* change between two CONNECTs of one id), and the answer is the ACCEPT's  *)
 (* byte 8 bit 5.  E compares ids alone, so a CALL of the id it answers gets *)
 (* the first answer whatever it offers.  A session compresses only if both *)
-(* ends took it and it is not encrypted (the payload is ciphertext).       *)
+(* ends took it, encrypted or not: an encrypted one in its records, before *)
+(* they are sealed, so both ends must agree there too.                     *)
 (* Mutant "zanyaccept": C takes an ACCEPT that took                        *)
 (* a compression offer it did not make.                                    *)
 (*                                                                         *)
@@ -81,8 +82,7 @@
 (*                  handshake the other never sends, and the session      *)
 (*                  fails closed);                                        *)
 (*   AgreeZ         E connected: both ends took the session to be         *)
-(*                  compressed, or both clear (and never both encrypted    *)
-(*                  and compressed);                                       *)
+(*                  compressed, or both not;                               *)
 (*   ReqGate        a required end connected is encrypted;                *)
 (*   SameLadder     C connected: both ends map the ladder's levels to the *)
 (*                  same modes (1.9.20-1.9.24 share a ladder; 1.9.25-     *)
@@ -156,7 +156,7 @@ VARIABLES
     eOffer,   \* the offer of the CALL E took for its session
     eTake,    \* E's answer to it, in every ACCEPT of the session
     cZoffer,  \* this CONNECT's CALLs offer compression (byte 13)
-    cZ,       \* C connected: the session is compressed (offer, ACCEPT's bit, not encrypted)
+    cZ,       \* C connected: the session is compressed (offer, ACCEPT's bit)
     eZOffer,  \* the compression offer of the CALL E took for its session
     eZTake    \* E's answer to it, in every ACCEPT of the session
 
@@ -289,8 +289,8 @@ HearAccept ==
            THEN cSt' = "idle" /\ UNCHANGED <<cNonce, cLevel, cBw, cEnc, cZ>>
            ELSE /\ cSt' = "connected" /\ cNonce' = a.nonce /\ cLevel' = a.level /\ cBw' = a.bw
                 /\ cEnc' = (cOffer /\ a.crypto)
-                \* compressed: offered, taken, and not encrypted (the payload is ciphertext)
-                /\ cZ' = (cZoffer /\ a.comp /\ ~(cOffer /\ a.crypto))
+                \* compressed: offered and taken
+                /\ cZ' = (cZoffer /\ a.comp)
     /\ UNCHANGED <<cSid, cCalls, cSessions, eSt, eSid, eNonce, eLevel, eBw, sent>>
     /\ UNCHANGED <<eLeft, deaf, cPast, cOffer, eOffer, eTake, cZoffer, eZOffer, eZTake>>
 
@@ -440,10 +440,9 @@ NoDeafRedial == ~deaf
 NoDeadAnswer == ~(cSt = "connected" /\ EHolds /\ eSid # cSid)
 Settles == <>[]((cSt = "connected" /\ eSt = "connected") \/ (cSt = "idle" /\ ~EHolds))
 Agree == eSt = "connected" /\ ~eLeft => cEnc = (eOffer /\ eTake)
-\* The session is compressed at both ends or neither -- E reads the same offer and
-\* answer C does, and both leave an encrypted session clear -- and never both.
-AgreeZ == /\ (eSt = "connected" /\ ~eLeft => cZ = (eZOffer /\ eZTake /\ ~(eOffer /\ eTake)))
-          /\ ~(cSt = "connected" /\ cZ /\ cEnc)
+\* The session is compressed at both ends or neither: E reads the same offer and
+\* answer C does.
+AgreeZ == eSt = "connected" /\ ~eLeft => cZ = (eZOffer /\ eZTake)
 ReqGate == /\ (CReq /\ cSt = "connected") => cEnc
            /\ (EReq /\ eSt = "connected") => (eOffer /\ eTake)
 SameLadder == cSt = "connected" => Ladder(CRel) = Ladder(ERel)

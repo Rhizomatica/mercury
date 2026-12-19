@@ -137,15 +137,15 @@ void test_a_call_answered_follows_its_caller(void)
     TEST_ASSERT_TRUE(cb_compression_negotiate(ARQ_NEG_SESSION_UP, "A", id, false));
 }
 
-/* An encrypted session's payload is ciphertext: both ends agree on the offer
- * and the answer, and neither compresses. */
-void test_an_encrypted_session_is_not_compressed(void)
+/* An encrypted session compresses in its records, before they are sealed, and
+ * not in the car, where the payload is ciphertext. */
+void test_an_encrypted_session_compresses_in_its_records(void)
 {
     uint8_t id = ID(5, true);
     cb_compression_negotiate(ARQ_NEG_CALL_IN, "A", id, true);
     TEST_ASSERT_TRUE(cb_compression_negotiate(ARQ_NEG_ACCEPT_OUT, "A", id, false));   /* answered ... */
     g_neg.valid = true; g_neg.caller = false; g_neg.session_id = id; g_neg.offer = true; g_neg.accept = true;
-    TEST_ASSERT_FALSE(cb_compression_negotiate(ARQ_NEG_SESSION_UP, "A", id, false));  /* ... but clear */
+    TEST_ASSERT_FALSE(cb_compression_negotiate(ARQ_NEG_SESSION_UP, "A", id, false));  /* ... not in the car */
     g_neg.accept = false;                                /* the encryption was not taken: it is plaintext */
     TEST_ASSERT_TRUE(cb_compression_negotiate(ARQ_NEG_SESSION_UP, "A", id, false));
 }
@@ -190,7 +190,7 @@ int main(void)
     RUN_TEST(test_the_callee_answers_only_what_was_offered);
     RUN_TEST(test_the_host_decides_for_the_calls_it_makes);
     RUN_TEST(test_a_call_answered_follows_its_caller);
-    RUN_TEST(test_an_encrypted_session_is_not_compressed);
+    RUN_TEST(test_an_encrypted_session_compresses_in_its_records);
     RUN_TEST(test_cleantxbuffer_drops_the_bytes_the_car_holds);
     return UNITY_END();
 }

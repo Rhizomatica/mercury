@@ -1090,7 +1090,8 @@ static void open_block(car_t *c, int max_k)
     } else {
         len = c->io.tx_read(c->io.ctx, buf, (size_t)max_k * P - BLOCK_CHECK);
         if (!len) return;
-        pay = buf; plen = len; app_len = len;
+        size_t app = c->io.tx_read_app ? c->io.tx_read_app(c->io.ctx) : 0;
+        pay = buf; plen = len; app_len = app ? app : len;
     }
 
     car_sblock_t *s = &c->sb[c->nsb++];

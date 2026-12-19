@@ -422,6 +422,10 @@ typedef struct
     /** Read up to len bytes from the TX buffer; returns bytes actually read. */
     int  (*tx_read)(uint8_t *buf, size_t len);
 
+    /** Optional: of what the last tx_read returned, the application's bytes
+     *  (an encrypted record is longer, a compressed one shorter). */
+    int  (*tx_read_app)(void);
+
     /** Send BUFFER status (bytes remaining) to TCP interface. */
     void (*send_buffer_status)(int backlog_bytes);
 

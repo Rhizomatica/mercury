@@ -246,11 +246,11 @@ test_arq_fsm: datalink_arq/test_arq_fsm.c $(UNITY_SRC) $(ARQ_STUBS) \
 test_tcp_interfaces: data_interfaces/test_tcp_interfaces.c $(UNITY_SRC) ../modem/framer.c \
                      ../datalink_arq/arq_tnc.c ../data_interfaces/tcp_interfaces.c \
                      ../common/ring_buffer_posix.c ../common/shm_posix.c ../common/os_interop.c \
-                     ../common/mercury_modes.c $(ARQ_CRYPTO_SRC)
+                     ../common/mercury_modes.c $(ARQ_CRYPTO_SRC) $(CAR_COMP_SRC)
 	$(CC) $(CFLAGS) -I../modem/freedv -o $@ \
 	    data_interfaces/test_tcp_interfaces.c $(UNITY_SRC) ../modem/framer.c \
 	    ../datalink_arq/arq_tnc.c ../common/shm_posix.c ../common/os_interop.c \
-	    ../common/mercury_modes.c $(ARQ_CRYPTO_SRC) $(LDFLAGS)
+	    ../common/mercury_modes.c $(ARQ_CRYPTO_SRC) $(CAR_COMP_SRC) $(LDFLAGS)
 
 # Noise_KK_25519_ChaChaPoly_SHA256 against the published test vector.
 test_noise_kk: common/test_noise_kk.c common/noise_kk_vectors.h $(UNITY_SRC) \
@@ -263,7 +263,7 @@ test_bcast_aead: datalink_broadcast/test_bcast_aead.c $(UNITY_SRC) \
 	$(CC) $(CFLAGS) -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS)
 
 # ARQ session encryption: handshake sequencing, records, negotiation, overhead.
-test_arq_crypto: datalink_arq/test_arq_crypto.c $(UNITY_SRC) $(ARQ_CRYPTO_SRC) \
+test_arq_crypto: datalink_arq/test_arq_crypto.c $(UNITY_SRC) $(ARQ_CRYPTO_SRC) $(CAR_COMP_SRC) \
                  ../common/hermes_log.c ../datalink_arq/arq_crypto.h
 	$(CC) $(CFLAGS) -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS)
 

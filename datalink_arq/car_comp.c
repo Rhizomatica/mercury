@@ -62,10 +62,16 @@ void *car_comp_open(void)
     return s;
 }
 
+/* A memset the compiler keeps though the memory is freed next. */
+static void *(*const volatile wipe_fn)(void *, int, size_t) = memset;
+static void wipe(void *p, size_t n) { wipe_fn(p, 0, n); }
+
 void car_comp_free(void *model)
 {
     comp_t *s = model;
     if (!s) return;
+    /* It holds the session's text, an encrypted session's included. */
+    if (s->p.Base) wipe(s->p.Base, s->p.Size);
     Ppmd7_Free(&s->p, &g_alloc);
     free(s);
 }

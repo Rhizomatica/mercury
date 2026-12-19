@@ -247,16 +247,17 @@ the application hears them as they arrive; against a flush per block that costs
 segment to a block), and at the longest wait the receiving application sees on
 the sim's `cliff:-3`, 14.7 s against 70.3 s (`app_gap` in `carousel_bench`).
 
-**What does not compress.**  Anything already compressed or encrypted: a gzip,
-a JPEG, an archive, ciphertext, and so a Winlink B2F message, whose own LZH
+**What does not compress.**  Anything already compressed, or encrypted by the
+application: a gzip,
+a JPEG, an archive, and so a Winlink B2F message, whose own LZH
 leaves about 1.1x.  Such a payload costs the tag byte a block, and nothing else
 since the sender stops encoding it after two blocks that did not shrink (every
 8th block is encoded again to see if it has turned compressible).  Before that
 rule an incompressible payload cost 8 % more airtime in the sim (an encoded
 block that did not shrink carried ~3 % fewer bytes than a stored one, and the
 backlog hint read an empty queue); the second of those was a bug of the first
-version, found by this measurement.  An encrypted session is never compressed
-(`[crypto]`): its payload is ciphertext, and both ends skip it.
+version, found by this measurement.  Encrypting does not cost the gain:
+an encrypted session (`[crypto]`) compresses each record before it seals it.
 
 **CPU** (`make car_comp_bench && ./car_comp_bench [file ...]`; one core of a
 Ryzen 9 5900XT, **x86 only -- a Pi 4 has not been measured**, run it there):

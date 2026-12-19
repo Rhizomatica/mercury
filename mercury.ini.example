@@ -609,8 +609,8 @@ delay_ms = 300
 ;
 ; The payload arrives the same either way.  A block that does not shrink goes
 ; as it came, so data already compressed (Winlink, images) costs one byte a
-; block.  An encrypted session is never compressed, nor is one with a Mercury
-; 1.9.28 or older.  A compressing session uses 8 MB of memory.
+; block.  An encrypted session is compressed too, before it is encrypted.  One
+; with a Mercury 1.9.28 or older never is.  A compressing session uses 8 MB of memory.
 mode = host
 
 [crypto]

@@ -374,6 +374,7 @@ static void crypto_session_start(const char *remote_call, const char *local_call
     bool initiator  = g_neg.caller;
     bool negotiated = g_neg.valid && g_neg.session_id == g_sess.session_id &&
                       g_neg.offer && g_neg.accept;
+    bool compress   = g_cneg.valid && g_cneg.session_id == g_sess.session_id && g_cneg.accept;
     pthread_mutex_unlock(&g_app_tx_mtx);
     const char *why = NULL;
     bool secure = false;
@@ -398,6 +399,7 @@ static void crypto_session_start(const char *remote_call, const char *local_call
         p.session_id     = g_sess.session_id;
         p.offer_bit      = true;
         p.accept_bit     = true;
+        p.compress       = compress;
 
         if (arq_crypto_peer_key(remote_call, peer_pub) != 0)
             why = "the peer's key is no longer readable";
@@ -783,11 +785,8 @@ static void deliver_plaintext(const uint8_t *data, size_t len)
 static void cb_deliver_rx_data(const uint8_t *data, size_t len)
 {
     /* Only ever called from the event loop, so one static buffer is enough;
-     * it holds a record's worth more than the input (arq_xs_rx_feed). */
-    static uint8_t plain[INT_BUFFER_SIZE + ARQ_CRYPTO_REC_MAX];
-    char fp[ARQ_CRYPTO_FP_HEXLEN + 1] = { 0 };
-    arq_xs_event_t ev = ARQ_XS_EV_NONE;
-    size_t n;
+     * it holds a record's client bytes (arq_xs_rx_feed). */
+    static uint8_t plain[ARQ_CRYPTO_REC_RAW_MAX];
 
     if (!data || len == 0 || len > INT_BUFFER_SIZE)
         return;
@@ -798,30 +797,45 @@ static void cb_deliver_rx_data(const uint8_t *data, size_t len)
         return;
     }
 
-    pthread_mutex_lock(&g_app_tx_mtx);
-    n = arq_xs_rx_feed(&g_xs, data, len, plain, sizeof(plain), &ev);
-    if (ev == ARQ_XS_EV_SECURE)
-        memcpy(fp, g_xs.fingerprint, sizeof(fp));
-    pthread_mutex_unlock(&g_app_tx_mtx);
-
-    if (ev == ARQ_XS_EV_SECURE)
+    while (len > 0)
     {
-        arq_event_t e = { .id = ARQ_EV_APP_DATA_READY };
+        char fp[ARQ_CRYPTO_FP_HEXLEN + 1] = { 0 };
+        arq_xs_event_t ev = ARQ_XS_EV_NONE;
+        size_t n, used;
+        bool comp;
 
-        g_pending_ms = 0;
-        arq_tnc_send_connected();
-        arq_tnc_send_encryption(true);
-        HLOGI(LOG_COMP, "Session encrypted; peer key fingerprint %s", fp);
-        /* The responder's reply is queued now, and the client may start
-         * sending: either way ARQ has something to transmit. */
-        evq_push(&e);
+        pthread_mutex_lock(&g_app_tx_mtx);
+        n = arq_xs_rx_feed(&g_xs, data, len, &used, plain, sizeof(plain), &ev);
+        comp = g_xs.comp;
+        if (ev == ARQ_XS_EV_SECURE)
+            memcpy(fp, g_xs.fingerprint, sizeof(fp));
+        pthread_mutex_unlock(&g_app_tx_mtx);
+        data += used;
+        len -= used;
+
+        if (ev == ARQ_XS_EV_SECURE)
+        {
+            arq_event_t e = { .id = ARQ_EV_APP_DATA_READY };
+
+            g_pending_ms = 0;
+            arq_tnc_send_connected();
+            arq_tnc_send_encryption(true);
+            HLOGI(LOG_COMP, "Session encrypted%s; peer key fingerprint %s",
+                  comp ? ", its payload compressed" : "", fp);
+            /* The responder's reply is queued now, and the client may start
+             * sending: either way ARQ has something to transmit. */
+            evq_push(&e);
+        }
+
+        if (n > 0)
+            deliver_plaintext(plain, n);
+
+        if (ev == ARQ_XS_EV_FAILED)
+        {
+            crypto_abort("authentication failed");
+            return;
+        }
     }
-
-    if (n > 0)
-        deliver_plaintext(plain, n);
-
-    if (ev == ARQ_XS_EV_FAILED)
-        crypto_abort("authentication failed");
 }
 
 /* The crypto layer's view of the client queue.  g_app_tx_mtx is held. */
@@ -882,13 +896,23 @@ static int cb_tx_read(uint8_t *buf, size_t len)
     return n;
 }
 
+/* Of the bytes cb_tx_read just gave, the client's: a record that compresses
+ * carries more than its own length.  For BUFFER and the bytes in flight. */
+static int cb_tx_read_app(void)
+{
+    pthread_mutex_lock(&g_app_tx_mtx);
+    int n = (int)g_xs.tx_app;
+    pthread_mutex_unlock(&g_app_tx_mtx);
+    return n;
+}
+
 /* The compression negotiation (#506).  As VARA's, the caller decides, for
  * both directions: it offers unless its host said COMPRESSION OFF, and the
  * callee takes the offer whatever its own host said.  [compression] mode =
  * off keeps a station out of it, offering nothing and taking nothing.  The
- * session compresses when the CALL offered and the ACCEPT took it, and is
- * not encrypted: ciphertext does not compress (each end reads the same two
- * answers). */
+ * session compresses when the CALL offered and the ACCEPT took it: an
+ * encrypted one in its records (arq_crypto.h, COMPRESSION), any other in the
+ * carousel. */
 static atomic_bool s_compression_on;                  /* [compression] mode */
 static atomic_bool s_compression_host = true;         /* COMPRESSION: not OFF */
 
@@ -1154,6 +1178,7 @@ static void handle_cmd(const arq_cmd_msg_t *msg)
             pthread_mutex_lock(&g_app_tx_mtx);
             dropped += size_buffer(g_app_tx_buf);
             clear_buffer(g_app_tx_buf);
+            dropped += arq_xs_drop_held(&g_xs);
             pthread_mutex_unlock(&g_app_tx_mtx);
             /* With compression on the car has read up to ~18 KB of them out of
              * that buffer into its own, ahead of the blocks (#803 review): they are
@@ -2713,6 +2738,7 @@ int arq_init(size_t frame_size, int mode)
         .deliver_rx_data     = cb_deliver_rx_data,
         .tx_backlog          = cb_fsm_tx_backlog,
         .tx_read             = cb_tx_read,
+        .tx_read_app         = cb_tx_read_app,
         .crypto_negotiate    = cb_crypto_negotiate,
         .compression_negotiate = cb_compression_negotiate,
         .send_buffer_status  = cb_send_buffer_status,

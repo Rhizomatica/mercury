@@ -47,8 +47,8 @@ What it models:
   answer is the ACCEPT's byte 8 bit 5, set only when the CALL offered.  The
   callee compares ids alone: a CALL of the id it is answering gets the first
   answer, whatever it offers, and the caller ignores an ACCEPT that took an
-  offer it did not make.  A session compresses only if both ends took it and
-  it is not encrypted -- an encrypted payload is ciphertext.
+  offer it did not make.  A session compresses if both ends took it,
+  encrypted or not (an encrypted one in its records, before they are sealed).
   `ConnectHandshake_oneid.cfg` gives every CONNECT the same id, offering or
   not: the two ends always agree (`AgreeZ`).
 - `arq:answer_bw500 = false` (`ENarrowOff`; bandwidth 1 is the 500 Hz

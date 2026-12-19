@@ -59,6 +59,15 @@
  * blocks.  Records are sealed lazily, at the moment ARQ pulls bytes to send,
  * from everything the client has queued -- so a burst of small writes costs one
  * record, not one per write.
+ *
+ * COMPRESSION (car_comp.h, #506), when the session negotiated it too, is the
+ * record's: what is sealed is a tag byte and the client's bytes, through the
+ * session's model (1) or as they came where that did not shrink them (0).
+ * Compressed first, since ciphertext does not shrink; so a listener learns from
+ * a record's length how well its text compresses, besides how much there is.
+ * The carousel's own compression is off in an encrypted session.  The prologue
+ * says the session compresses, so a CALL or ACCEPT altered on the air fails the
+ * handshake.
  */
 
 #ifndef ARQ_CRYPTO_H_
@@ -84,6 +93,8 @@
 #define ARQ_CRYPTO_REC_MAX        4096
 #define ARQ_CRYPTO_REC_HDR_MAX    2
 #define ARQ_CRYPTO_REC_OVERHEAD   (ARQ_CRYPTO_REC_HDR_MAX + ARQ_CRYPTO_TAGLEN)
+/* Most client bytes one record carries: compressed, more than REC_MAX. */
+#define ARQ_CRYPTO_REC_RAW_MAX    18432
 
 #define ARQ_CRYPTO_FP_HEXLEN      16    /* first 8 bytes of SHA-256, in hex */
 #define ARQ_CRYPTO_KEY_HEXLEN     (2 * ARQ_CRYPTO_KEYLEN)
@@ -203,6 +214,7 @@ typedef struct {
     uint8_t     session_id;
     bool        offer_bit;
     bool        accept_bit;
+    bool        compress;         /* both ends took the compression offer */
 } arq_xs_params_t;
 
 typedef struct {
@@ -232,6 +244,16 @@ typedef struct {
     uint8_t        rbuf[ARQ_CRYPTO_REC_OVERHEAD + ARQ_CRYPTO_REC_MAX];
     size_t         rlen;
     size_t         rneed;      /* total bytes of the current record, 0 = unknown */
+
+    /* Compression: the two models, the client's bytes read and not yet in a
+     * record, and the records in a row that did not shrink. */
+    bool           comp;
+    void          *comp_tx, *comp_rx;
+    uint8_t       *held;
+    size_t         held_len, held_off;
+    unsigned       stored_run;
+
+    size_t         tx_app;     /* client bytes the last tx_read carried */
 } arq_xs_t;
 
 /* A session without encryption. */
@@ -265,10 +287,16 @@ size_t arq_xs_tx_pending(const arq_xs_t *x, size_t plaintext_waiting);
 size_t arq_xs_tx_read(arq_xs_t *x, uint8_t *buf, size_t len,
                       arq_xs_pull_fn pull, void *ctx);
 
-/* Consume stream bytes from ARQ.  Plaintext goes to `out`, which must hold
- * in_len + ARQ_CRYPTO_REC_MAX bytes.  Returns the plaintext length and sets
- * *ev when the handshake completes or authentication fails. */
-size_t arq_xs_rx_feed(arq_xs_t *x, const uint8_t *in, size_t in_len,
+/* Drop the client's bytes read from its queue and not yet in a record
+ * (CLEANTXBUFFER).  Returns how many. */
+size_t arq_xs_drop_held(arq_xs_t *x);
+
+/* Consume stream bytes from ARQ, up to the end of one record: *used says how
+ * many, and the caller comes back with the rest.  Plaintext goes to `out`,
+ * which must hold ARQ_CRYPTO_REC_RAW_MAX bytes.  Returns the plaintext length
+ * and sets *ev when the handshake completes or authentication fails (the rest
+ * of the input is then nothing to come back with). */
+size_t arq_xs_rx_feed(arq_xs_t *x, const uint8_t *in, size_t in_len, size_t *used,
                       uint8_t *out, size_t out_cap, arq_xs_event_t *ev);
 
 /* ---- helpers, exposed for tests ---------------------------------------- */

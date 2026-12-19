@@ -13,10 +13,12 @@
 #include <dirent.h>
 #include <stdatomic.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 
 #include "arq_crypto.h"
+#include "car_comp.h"
 #include "hermes_log.h"
 
 #if defined(ARQ_HAVE_CRYPTO)
@@ -477,7 +479,7 @@ size_t arq_crypto_prologue(const arq_xs_params_t *p, uint8_t *out, size_t cap)
     size_t ic = strlen(p->initiator_call);
     size_t rc = strlen(p->responder_call);
 
-    if (cap < tag_len + 2 + ic + rc + 4 || ic > 255 || rc > 255)
+    if (cap < tag_len + 2 + ic + rc + 5 || ic > 255 || rc > 255)
         return 0;
 
     /* Length-prefixed callsigns, so "AB"+"C" and "A"+"BC" cannot collide.
@@ -499,6 +501,9 @@ size_t arq_crypto_prologue(const arq_xs_params_t *p, uint8_t *out, size_t cap)
      * grows more meanings. */
     out[n++] = p->offer_bit ? 1 : 0;
     out[n++] = p->accept_bit ? 1 : 0;
+    /* Only when it compresses: any other session's prologue is 1.9.28's. */
+    if (p->compress)
+        out[n++] = 'z';
     return n;
 }
 
@@ -531,7 +536,15 @@ void arq_xs_end(arq_xs_t *x)
     if (x == NULL)
         return;
     /* Keys, the partial inbound record and any unsent sealed bytes all go:
-     * a record cut off by a disconnect never delivers its plaintext prefix. */
+     * a record cut off by a disconnect never delivers its plaintext prefix.
+     * The models hold the session's text, and car_comp_free wipes them. */
+    if (x->held != NULL)
+    {
+        wipe(x->held, ARQ_CRYPTO_REC_RAW_MAX);
+        free(x->held);
+    }
+    car_comp_free(x->comp_tx);
+    car_comp_free(x->comp_rx);
     wipe(x, sizeof(*x));
     x->state = ARQ_XS_IDLE;
 }
@@ -559,6 +572,20 @@ int arq_xs_begin_secure_with_keys(arq_xs_t *x, const arq_xs_params_t *p,
     arq_xs_end(x);
     x->initiator = p->initiator;
     arq_crypto_fingerprint(peer_pub, x->fingerprint);
+    if (p->compress)
+    {
+        x->comp    = true;
+        x->comp_tx = car_comp_open();
+        x->comp_rx = car_comp_open();
+        x->held    = malloc(ARQ_CRYPTO_REC_RAW_MAX);
+        if (x->comp_tx == NULL || x->comp_rx == NULL || x->held == NULL)
+        {
+            /* The peer took the offer and will compress: no plain session. */
+            HLOGE(LOG_COMP, "no memory for the compression models");
+            xs_fail(x, NULL);
+            return -1;
+        }
+    }
 
     plen = arq_crypto_prologue(p, prologue, sizeof(prologue));
     if (plen == 0 ||
@@ -619,6 +646,7 @@ size_t arq_xs_tx_pending(const arq_xs_t *x, size_t plaintext_waiting)
         return x->hs_out_len - x->hs_out_off;
     case ARQ_XS_SECURE:
         n = (x->hs_out_len - x->hs_out_off) + (x->sealed_len - x->sealed_off);
+        plaintext_waiting += x->held_len - x->held_off;
         /* One record's overhead per ARQ_CRYPTO_REC_MAX of plaintext: tx_read
          * seals at most that much a record (#410 review). */
         if (plaintext_waiting > 0)
@@ -630,6 +658,71 @@ size_t arq_xs_tx_pending(const arq_xs_t *x, size_t plaintext_waiting)
     }
 }
 
+/* The least room worth another record in the same block: 18 bytes of it are
+ * the record's own. */
+#define COMP_RECORD_MIN 32
+
+size_t arq_xs_drop_held(arq_xs_t *x)
+{
+    size_t n = x->held_len - x->held_off;
+
+    x->held_len = x->held_off = 0;
+    return n;
+}
+
+#if defined(ARQ_HAVE_CRYPTO)
+/* A record's plaintext with compression on, at most `cap` bytes: the tag and
+ * the client's bytes that fill it (the carousel's open_block does the same for
+ * a session in the clear).  *app is how many of the client's bytes it carries;
+ * 0, and returns 0, when there are none. */
+static size_t fill_compressed(arq_xs_t *x, uint8_t *pt, size_t cap,
+                              arq_xs_pull_fn pull, void *ctx, size_t *app)
+{
+    const uint8_t *in;
+    size_t avail, used = 0, n = 0;
+
+    *app = 0;
+    if (x->held_off == x->held_len)
+    {
+        x->held_off = 0;
+        x->held_len = pull(x->held, ARQ_CRYPTO_REC_RAW_MAX, ctx);
+    }
+    in = x->held + x->held_off;
+    avail = x->held_len - x->held_off;
+    if (avail == 0 || cap < 2)
+        return 0;
+
+    /* Data that did not shrink in the last records is stored without trying,
+     * but for one record in eight. */
+    if (x->stored_run < 2 || (x->stored_run & 7) == 0)
+    {
+        n = car_comp_encode(x->comp_tx, in, avail, pt + 1, cap - 1, &used);
+        if (n == (size_t) -1)
+            return (size_t) -1;
+    }
+    if (used > 0 && n < used)
+    {
+        pt[0] = 1;
+        x->stored_run = 0;
+    }
+    else
+    {
+        if (used == 0)
+        {
+            used = avail < cap - 1 ? avail : cap - 1;
+            car_comp_absorb(x->comp_tx, in, used);
+        }
+        pt[0] = 0;
+        memcpy(pt + 1, in, used);       /* used <= n <= cap - 1 */
+        n = used;
+        x->stored_run++;
+    }
+    x->held_off += used;
+    *app = used;
+    return n + 1;
+}
+#endif
+
 size_t arq_xs_tx_read(arq_xs_t *x, uint8_t *buf, size_t len,
                       arq_xs_pull_fn pull, void *ctx)
 {
@@ -637,9 +730,10 @@ size_t arq_xs_tx_read(arq_xs_t *x, uint8_t *buf, size_t len,
 
     if (x == NULL || buf == NULL || len == 0)
         return 0;
+    x->tx_app = 0;
 
     if (x->state == ARQ_XS_CLEAR)
-        return pull != NULL ? pull(buf, len, ctx) : 0;
+        return x->tx_app = pull != NULL ? pull(buf, len, ctx) : 0;
 
     /* Our handshake message goes first, ahead of anything else. */
     while (n < len && x->hs_out_off < x->hs_out_len)
@@ -652,7 +746,7 @@ size_t arq_xs_tx_read(arq_xs_t *x, uint8_t *buf, size_t len,
     while (n < len)
     {
         uint8_t pt[ARQ_CRYPTO_REC_MAX];
-        size_t cap, got, hdr;
+        size_t cap, got, app, hdr;
         int ct;
 
         if (x->sealed_off < x->sealed_len)
@@ -676,9 +770,25 @@ size_t arq_xs_tx_read(arq_xs_t *x, uint8_t *buf, size_t len,
         cap = len - n - ARQ_CRYPTO_REC_OVERHEAD;
         if (cap > ARQ_CRYPTO_REC_MAX)
             cap = ARQ_CRYPTO_REC_MAX;
-        got = pull(pt, cap, ctx);
+        if (x->comp)
+        {
+            /* What a compressed record left of the block is a few bytes: not
+             * worth a record of their own. */
+            if (n > 0 && cap < COMP_RECORD_MIN)
+                break;
+            got = fill_compressed(x, pt, cap, pull, ctx, &app);
+            if (got == (size_t) -1)
+            {
+                HLOGE(LOG_COMP, "the compression encoder overran a record");
+                xs_fail(x, NULL);
+                break;
+            }
+        }
+        else
+            got = app = pull(pt, cap, ctx);
         if (got == 0)
             break;
+        x->tx_app += app;
 
         hdr = arq_crypto_varint_put(got, x->sealed);
         ct = noise_cipher_encrypt(&x->tx, x->sealed, hdr, pt, got, x->sealed + hdr);
@@ -699,15 +809,31 @@ size_t arq_xs_tx_read(arq_xs_t *x, uint8_t *buf, size_t len,
     return n;
 }
 
-size_t arq_xs_rx_feed(arq_xs_t *x, const uint8_t *in, size_t in_len,
+#if defined(ARQ_HAVE_CRYPTO)
+/* The client's bytes of a record's plaintext, or (size_t)-1. */
+static size_t open_compressed(arq_xs_t *x, const uint8_t *pt, size_t n,
+                              uint8_t *out, size_t out_cap)
+{
+    if (n < 2 || pt[0] > 1 || (pt[0] == 0 && n - 1 > out_cap))
+        return (size_t) -1;
+    if (pt[0] == 1)
+        return car_comp_decode(x->comp_rx, pt + 1, n - 1, out, out_cap);
+    memcpy(out, pt + 1, n - 1);
+    car_comp_absorb(x->comp_rx, out, n - 1);
+    return n - 1;
+}
+#endif
+
+size_t arq_xs_rx_feed(arq_xs_t *x, const uint8_t *in, size_t in_len, size_t *used,
                       uint8_t *out, size_t out_cap, arq_xs_event_t *ev)
 {
-    size_t produced = 0;
+    const uint8_t *start = in;
     arq_xs_event_t local_ev = ARQ_XS_EV_NONE;
 
     if (ev == NULL)
         ev = &local_ev;
     *ev = ARQ_XS_EV_NONE;
+    *used = in_len;
 
     if (x == NULL || in == NULL || out == NULL)
         return 0;
@@ -717,6 +843,7 @@ size_t arq_xs_rx_feed(arq_xs_t *x, const uint8_t *in, size_t in_len,
         size_t take = in_len < out_cap ? in_len : out_cap;
 
         memcpy(out, in, take);
+        *used = take;
         return take;
     }
 
@@ -798,7 +925,7 @@ size_t arq_xs_rx_feed(arq_xs_t *x, const uint8_t *in, size_t in_len,
             {
                 HLOGW(LOG_COMP, "invalid record length; ending the session");
                 xs_fail(x, ev);
-                return produced;
+                return 0;
             }
             x->rneed = (size_t) hdr + v + ARQ_CRYPTO_TAGLEN;
             continue;
@@ -817,35 +944,49 @@ size_t arq_xs_rx_feed(arq_xs_t *x, const uint8_t *in, size_t in_len,
 
         if (x->rlen == x->rneed)
         {
+            uint8_t body[ARQ_CRYPTO_REC_MAX];
             int pt;
+            size_t n;
 
             hdr = arq_crypto_varint_get(x->rbuf, x->rlen, &v);
-            if (hdr <= 0 || produced + v > out_cap)
+            if (hdr <= 0 || v > out_cap)
             {
                 xs_fail(x, ev);
-                return produced;
+                return 0;
             }
 
             pt = noise_cipher_decrypt(&x->rx, x->rbuf, (size_t) hdr,
                                       x->rbuf + hdr, v + ARQ_CRYPTO_TAGLEN,
-                                      out + produced);
+                                      x->comp ? body : out);
             if (pt < 0)
             {
-                /* Fail closed.  Records already opened in this call passed
-                 * their own tags and stay delivered; this one never is. */
+                /* Fail closed.  Records opened before passed their own tags
+                 * and stay delivered; this one never is. */
                 HLOGW(LOG_COMP, "record failed authentication; ending the session");
                 xs_fail(x, ev);
-                return produced;
+                return 0;
             }
-            produced += (size_t) pt;
             wipe(x->rbuf, x->rlen);
             x->rlen = 0;
             x->rneed = 0;
+            *used = (size_t) (in - start);
+            if (!x->comp)
+                return (size_t) pt;
+
+            n = open_compressed(x, body, (size_t) pt, out, out_cap);
+            wipe(body, (size_t) pt);
+            if (n == (size_t) -1)
+            {
+                HLOGW(LOG_COMP, "a record did not decompress; ending the session");
+                xs_fail(x, ev);
+                return 0;
+            }
+            return n;
         }
     }
 #else
-    (void) out_cap;
+    (void) out_cap; (void) start;
 #endif
 
-    return produced;
+    return 0;
 }
