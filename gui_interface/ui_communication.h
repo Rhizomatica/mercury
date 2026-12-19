@@ -68,6 +68,8 @@ struct ui_ctx {
     bool tls_enabled;           // false = plain WS (default), true = WSS
 
     pthread_t pub_tid;
+    _Atomic bool pub_run;       // drives the status publisher loop (0 = stop)
+    bool pub_started;           // pub_tid is joinable (joined by ui_comm_shutdown)
     pthread_t spec_tid;         // dedicated spectrum publisher thread (20 fps)
     _Atomic bool spec_run;      // drives the spectrum publisher loop (0 = stop)
     int waterfall_enabled;      // 1 = send spectrum data to UI, 0 = disabled
@@ -81,13 +83,13 @@ struct ui_ctx {
     int rx_input_channel;            // LEFT=0, RIGHT=1, STEREO=2
 
     // Radio list is sent once at startup and again after a PTT config change
-    volatile int radio_list_pending;      // 1 = need to (re-)send radio list to UI
+    _Atomic int radio_list_pending;      // 1 = need to (re-)send radio list to UI
 
     // Soundcard lists and input_channel are sent when a new UI client connects
-    volatile int soundcard_list_pending;  // 1 = need to send capture/playback/input_channel to UI
+    _Atomic int soundcard_list_pending;  // 1 = need to send capture/playback/input_channel to UI
 
     // Persisted chat history is sent when a new UI client connects
-    volatile int history_pending;         // 1 = need to send message history to UI
+    _Atomic int history_pending;         // 1 = need to send message history to UI
 
     // Persistent configuration (written back to INI on UI changes)
     pthread_mutex_t cfg_mutex;

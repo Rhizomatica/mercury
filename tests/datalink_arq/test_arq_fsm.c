@@ -158,6 +158,7 @@ void tearDown(void)
     atomic_store(&arq_call_retry_slots, ARQ_CALL_RETRY_SLOTS_DEFAULT);
     arq_protocol_set_call_max_s(ARQ_CALL_MAX_S_DEFAULT);
     arq_protocol_set_call_mfsk500(ARQ_CALL_MFSK500_DEFAULT);
+    arq_protocol_set_call_scanning(ARQ_CALL_SCANNING_DEFAULT);
     unsetenv("MERCURY_CONNECT_DEAF_DB");
     arq_protocol_set_answer_bw500(ARQ_ANSWER_BW500_DEFAULT);
 }
@@ -1701,6 +1702,143 @@ void test_call_mfsk500_off_alternates_floor_and_control_mode(void)
     }
     atomic_store(&arq_tx_mfsk_only, 0);
     arq_conn.bw = 0;
+}
+
+/* arq:call_scanning (#807): the control mode, every 8th CALL on the
+ * bandwidth's floor, none of a wider caller's on the 500 Hz MFSK. */
+void test_call_scanning_carriers(void)
+{
+    arq_protocol_set_call_scanning(true);
+    sess.control_mode = FREEDV_MODE_DATAC16;
+    static const int bws[]    = { ARQ_BANDWIDTH_FULL_HZ, ARQ_BANDWIDTH_TACTICAL_HZ, ARQ_BANDWIDTH_NARROW_HZ };
+    static const int floors[] = { MERCURY_MODE_MFSK, MERCURY_MODE_MFSK, MERCURY_MODE_MFSK_N32 };
+    for (size_t b = 0; b < 3; b++) {
+        arq_conn.bw = bws[b];
+        for (int i = 0; i < 24; i++) {
+            sess.call_sends_done = i;
+            TEST_ASSERT_EQUAL_INT(i % 8 == 7 ? floors[b] : FREEDV_MODE_DATAC16, arq_call_carrier(&sess));
+        }
+        /* A station that transmits only MFSK: its floor every time. */
+        atomic_store(&arq_tx_mfsk_only, 1);
+        for (int i = 0; i < 24; i++) {
+            sess.call_sends_done = i;
+            TEST_ASSERT_EQUAL_INT(floors[b], arq_call_carrier(&sess));
+        }
+        atomic_store(&arq_tx_mfsk_only, 0);
+    }
+    arq_conn.bw = 0;
+}
+
+/* Runs an unanswered call to its end: the wait set after each CALL's end, in
+ * ms, into waits.  Returns the CALLs keyed. */
+static int run_unanswered_call(uint64_t *waits, int max)
+{
+    arq_protocol_set_call_max_s(0);
+    atomic_store(&arq_retry_stagger_ms, 0);
+    arq_event_t ev = make_event(ARQ_EV_APP_CONNECT);
+    snprintf(ev.remote_call, CALLSIGN_MAX_SIZE, "%s", "REMOTE1");
+    arq_fsm_dispatch(&sess, &ev);
+    int n = 0;
+    while (sess.conn_state == ARQ_CONN_CALLING && n < max) {
+        ev = make_event(ARQ_EV_TX_COMPLETE);
+        arq_fsm_dispatch(&sess, &ev);
+        waits[n++] = sess.deadline_ms - time_now_ms();
+        ev = make_event(ARQ_EV_TIMER_RETRY);
+        arq_fsm_dispatch(&sess, &ev);
+    }
+    atomic_store(&arq_retry_stagger_ms, ARQ_RETRY_STAGGER_MS_DEFAULT);
+    arq_protocol_set_call_max_s(ARQ_CALL_MAX_S_DEFAULT);
+    return n;
+}
+
+/* ...5 and 7 s apart in turn, but the floor CALL has the floor's wait before
+ * it as well as after it, or it meets a floor ACCEPT the caller did not
+ * catch (conn_bench asym:-4:-9, 24 of 40 calls lost).  And 16 CALLs at the
+ * default RETRIES, where 5 at this rate would be over in 45 s. */
+void test_call_scanning_cadence_and_count(void)
+{
+    uint64_t w[40];
+    arq_protocol_set_call_scanning(true);
+    arq_conn.bw = ARQ_BANDWIDTH_FULL_HZ;
+    TEST_ASSERT_EQUAL_INT(16, run_unanswered_call(w, 40));
+    for (int i = 0; i < 16; i++)
+        TEST_ASSERT_UINT64_WITHIN(50, i % 8 >= 6 ? 24000 : i % 2 ? 7000 : 5000, w[i]);
+    arq_conn.bw = 0;
+}
+
+/* A station that transmits only MFSK has no control-mode CALL to follow
+ * quickly: the floor's wait after every one, from the first (specs/connect,
+ * ConnectCarrier_scan_cmfsk). */
+void test_call_scanning_mfsk_only_cadence(void)
+{
+    uint64_t w[40];
+    arq_protocol_set_call_scanning(true);
+    atomic_store(&arq_tx_mfsk_only, 1);
+    arq_conn.bw = ARQ_BANDWIDTH_FULL_HZ;
+    int n = run_unanswered_call(w, 40);
+    atomic_store(&arq_tx_mfsk_only, 0);
+    arq_conn.bw = 0;
+    TEST_ASSERT_EQUAL_INT(16, n);
+    for (int i = 0; i < n; i++)
+        TEST_ASSERT_UINT64_WITHIN(50, 24000, w[i]);
+}
+
+/* The 16 CALLs are what a call may send; call_max_s (300 s) can end it first.
+ * Unanswered calls on a clock that runs through every keydown and wait, with
+ * the default cap and stagger: docs/TNC.md, "Calling a scanning gateway". */
+static int calls_in_airtime(const char *me, int bw, bool mfsk_only)
+{
+    arq_fsm_init(&sess);
+    snprintf(arq_conn.my_call_sign, CALLSIGN_MAX_SIZE, "%s", me);
+    sess.control_mode = FREEDV_MODE_DATAC16;
+    arq_conn.bw = bw;
+    atomic_store(&arq_tx_mfsk_only, mfsk_only ? 1 : 0);
+    arq_event_t ev = make_event(ARQ_EV_APP_CONNECT);
+    snprintf(ev.remote_call, CALLSIGN_MAX_SIZE, "%s", "REMOTE1");
+    arq_fsm_dispatch(&sess, &ev);
+    int n = 0;
+    while (sess.conn_state == ARQ_CONN_CALLING && n < 40) {
+        n++;
+        const arq_mode_timing_t *tm = arq_protocol_mode_timing(sess.call_carrier);
+        mock_set_uptime_ms(time_now_ms() + (uint64_t)(tm->frame_duration_s * 1000.0f));
+        ev = make_event(ARQ_EV_TX_COMPLETE);
+        arq_fsm_dispatch(&sess, &ev);
+        mock_set_uptime_ms(sess.deadline_ms);
+        ev = make_event(ARQ_EV_TIMER_RETRY);
+        arq_fsm_dispatch(&sess, &ev);
+    }
+    atomic_store(&arq_tx_mfsk_only, 0);
+    arq_conn.bw = 0;
+    return n;
+}
+
+void test_call_scanning_count_under_call_max_s(void)
+{
+    arq_protocol_set_call_scanning(true);
+    /* Either side of the retry stagger, which the callsigns' order decides. */
+    static const char *const me[] = { "A0AAA", "Z9ZZZ" };
+    for (int i = 0; i < 2; i++) {
+        TEST_ASSERT_EQUAL_INT(16, calls_in_airtime(me[i], ARQ_BANDWIDTH_FULL_HZ, false));
+        TEST_ASSERT_EQUAL_INT(16, calls_in_airtime(me[i], ARQ_BANDWIDTH_NARROW_HZ, false));
+        TEST_ASSERT_EQUAL_INT(8, calls_in_airtime(me[i], ARQ_BANDWIDTH_FULL_HZ, true));
+        TEST_ASSERT_EQUAL_INT(5, calls_in_airtime(me[i], ARQ_BANDWIDTH_NARROW_HZ, true));
+    }
+}
+
+void test_call_scanning_yields_to_callint_and_longer_retries(void)
+{
+    uint64_t w[40];
+    arq_protocol_set_call_scanning(true);
+    arq_conn.bw = ARQ_BANDWIDTH_FULL_HZ;
+    atomic_store(&arq_callint_override_s, 10.0f);
+    atomic_store(&arq_call_retry_slots, 20);
+    int n = run_unanswered_call(w, 40);
+    atomic_store(&arq_callint_override_s, 0.0f);
+    atomic_store(&arq_call_retry_slots, ARQ_CALL_RETRY_SLOTS_DEFAULT);
+    arq_conn.bw = 0;
+    TEST_ASSERT_EQUAL_INT(21, n);
+    for (int i = 0; i < n; i++)
+        TEST_ASSERT_UINT64_WITHIN(50, 10000, w[i]);
 }
 
 /* A wider session connected on the 500 Hz MFSK keeps it as its floor, at
@@ -4769,6 +4907,11 @@ int main(void)
     RUN_TEST(test_repeat_on_control_mode_is_answered_on_the_floor);
     RUN_TEST(test_wide_caller_also_calls_on_the_500_hz_mfsk);
     RUN_TEST(test_call_mfsk500_off_alternates_floor_and_control_mode);
+    RUN_TEST(test_call_scanning_carriers);
+    RUN_TEST(test_call_scanning_cadence_and_count);
+    RUN_TEST(test_call_scanning_mfsk_only_cadence);
+    RUN_TEST(test_call_scanning_count_under_call_max_s);
+    RUN_TEST(test_call_scanning_yields_to_callint_and_longer_retries);
     RUN_TEST(test_connect_on_the_500_hz_mfsk_is_the_deep_floor);
     RUN_TEST(test_call_after_a_repeat_listens_on_the_floor_and_waits_for_a_frame);
     RUN_TEST(test_busy_detector_does_not_hold_a_call);

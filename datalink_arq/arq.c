@@ -42,6 +42,7 @@
 #include "../data_interfaces/tcp_interfaces.h"
 #include "../modem/framer.h"
 #include "../modem/freedv/freedv_api.h"
+#include "../modem/station_id.h"
 
 #define LOG_COMP "arq"
 
@@ -146,6 +147,31 @@ static bool g_host_told;
 
 static bool notice_owed(void);
 static bool keydown_tells_peer(void);
+
+/* Station ID (#754): the state is with its code, after arrival_hold; the
+ * session callbacks below tell it where a session starts and ends, and
+ * whether a CONNECT is held behind it.  Under g_sess_lock: the event loop,
+ * and the command bridge's CONNECT, DISCONNECT, ABORT and LISTEN OFF. */
+static char g_sid_connect[CALLSIGN_MAX_SIZE];   /* the CONNECT held; "": none */
+static uint64_t g_sid_hold_ms;     /* the host held for the ID: first PENDING; 0: none */
+static uint64_t g_sid_hold_last;   /* its last PENDING */
+static station_id_sched_t g_sid;
+static bool     g_sid_session;     /* a session reached CONNECTED and its end
+                                    * has not been seen */
+static bool     g_sid_callee;      /* ...and this station answered it */
+static bool     g_sid_keyed_end;   /* the ID on the air is a session's end */
+static uint64_t g_sid_keyed_ms;
+static char     g_sid_call[CALLSIGN_MAX_SIZE];   /* the callsign keyed */
+/* Read on any thread. */
+static _Atomic int  g_sid_mode = STATION_ID_MODE_DEFAULT;
+static _Atomic bool g_sid_host_on;      /* the host's last CWID was ON */
+static _Atomic bool g_sid_warned;       /* a MYCALL that does not fit, said */
+static bool sid_hold_connect(const char *call);
+static bool sid_cancel_connect(const char *why);
+static void sid_session_started(bool callee);
+static void sid_session_ended(void);
+static void sid_answered(const char *remote_call);
+static bool sid_hold_take(uint64_t first, uint64_t last, const char *from);
 /* When an ABORT last left our DISCONNECT on the air (0: none).  Another ABORT
  * within ABORT_AGAIN_MS, longer than any keydown, cuts it.  The command
  * bridge worker's alone (handle_cmd).  Left stale, it can only make a later
@@ -491,6 +517,7 @@ static void cb_notify_connected(const char *remote_call, const char *local_call,
                                CALLSIGN_MAX_SIZE);
     arq_conn.TRX = RX;
     pthread_mutex_unlock(&g_conn_lock);
+    sid_session_started(!we_called);
     /* Flush any stale RX bytes from the previous session before notifying
      * UUCP.  Moved here from cb_notify_disconnected so that the last bytes
      * of the previous session have time to drain to the TCP socket before
@@ -526,6 +553,8 @@ static void cb_notify_pending(const char *remote_call, const char *local_call)
     abort_hold_release(time_now_ms());
     /* A linger's hold is this PENDING's now: no CANCELPENDING of its own. */
     linger_hold_drop();
+    /* ...and so is the station ID's, whose ID owed this call drops. */
+    sid_answered(remote_call);
     /* An incoming call makes us the callee, whatever an earlier session left
      * behind.  cb_notify_connected takes a set src_addr to mean "we called",
      * so addresses left over from an outgoing session that ended without
@@ -578,6 +607,39 @@ static void cb_notify_cancelpending(void)
 static void cb_notify_disconnected(bool to_no_client)
 {
     (void)to_no_client;
+    /* The session is over for the host: its station ID is owed from here,
+     * keyed once the ARQ has finished (sid_tick). */
+    sid_session_ended();
+    if (g_sid_connect[0])
+    {
+        /* A CONNECT is held behind the station ID: as the FSM does for one it
+         * defers (notify_session_ended), the old session's DISCONNECTED is
+         * left out, read after the CONNECT as "your call failed", and so are
+         * the clearing of the new call's addresses and the host's bytes for
+         * it.  What was the old session's goes. */
+        pthread_mutex_lock(&g_app_tx_mtx);
+        arq_xs_end(&g_xs);
+        g_neg.valid = false;
+        pthread_mutex_unlock(&g_app_tx_mtx);
+        msg_store_reset(MSG_PLANE_ARQ, MSG_DIR_RX);
+        g_pending_ms = 0;
+        rx_dropped_summary("Session ended");
+        pthread_mutex_lock(&g_conn_lock);
+        bool told_held = g_host_told;
+        g_host_told = false;
+        pthread_mutex_unlock(&g_conn_lock);
+        if (told_held)
+        {
+            if (arq_fsm_lingers_next(&g_sess))
+                abort_hold_to_linger(time_now_ms());
+            else
+                abort_hold_release(time_now_ms());
+        }
+        HLOGI(LOG_COMP, "Disconnected (the host's CONNECT to %s is held: no DISCONNECTED)",
+              g_sid_connect);
+        ARQ_TRACE_DUMP("disconnected");
+        return;
+    }
     pthread_mutex_lock(&g_conn_lock);
     bool was_connected = arq_conn.dst_addr[0] != '\0';
     memset(arq_conn.src_addr, 0, sizeof(arq_conn.src_addr));
@@ -766,9 +828,21 @@ static int cb_tx_backlog(void)
     return n;
 }
 
+/* A CONNECT held for the station ID (sid_hold_connect): from it on, the
+ * host's bytes are for the new call, and the session still ending takes no
+ * more of them (STATION-ID-PLAN.md, "The host's bytes").  The FSM's view
+ * only: BUFFER still counts them for the host. */
+static _Atomic bool g_sid_holding;
+
+static int cb_fsm_tx_backlog(void)
+{
+    return atomic_load(&g_sid_holding) ? 0 : cb_tx_backlog();
+}
+
 static int cb_tx_read(uint8_t *buf, size_t len)
 {
     if (!buf || len == 0) return 0;
+    if (atomic_load(&g_sid_holding)) return 0;
     pthread_mutex_lock(&g_app_tx_mtx);
     int n = 0;
     if (arq_crypto_mode() == ARQ_CRYPTO_OFF)
@@ -1106,6 +1180,15 @@ static void handle_cmd(const arq_cmd_msg_t *msg)
         pthread_mutex_lock(&g_conn_lock);
         arq_conn.listen = false;
         pthread_mutex_unlock(&g_conn_lock);
+        /* The host takes the radio: an ID owed after a session would go on
+         * a channel it may have left (STATION-ID-PLAN.md). */
+        pthread_mutex_lock(&g_sess_lock);
+        if (g_sid.owed == STATION_ID_OWED_END)
+        {
+            station_id_unowe(&g_sid, STATION_ID_OWED_END);
+            HLOGI(LOG_COMP, "Station ID dropped: LISTEN OFF, the host has the radio");
+        }
+        pthread_mutex_unlock(&g_sess_lock);
         ev.id = ARQ_EV_APP_STOP_LISTEN;
         break;
 
@@ -1145,6 +1228,9 @@ static void handle_cmd(const arq_cmd_msg_t *msg)
         bool tearing_down = (g_sess.conn_state == ARQ_CONN_DISCONNECTING) ||
                             (g_sess.conn_state == ARQ_CONN_CONNECTED &&
                              g_sess.teardown == ARQ_TD_DRAINING);
+        /* With the station ID on, held here until the ID is out (sid_tick):
+         * the FSM never sees it during a teardown, which runs to its end. */
+        bool held = sid_hold_connect(msg->arg1);
         pthread_mutex_unlock(&g_sess_lock);
         if (tearing_down)
         {
@@ -1152,6 +1238,11 @@ static void handle_cmd(const arq_cmd_msg_t *msg)
             clear_buffer(g_app_tx_buf);
             pthread_mutex_unlock(&g_app_tx_mtx);
             HLOGI(LOG_COMP, "CONNECT during teardown: flushed previous session's TX queue");
+        }
+        if (held)
+        {
+            arq_notify_virtual_time();   /* the event loop acts on it now */
+            return;
         }
 
         snprintf(ev.remote_call, CALLSIGN_MAX_SIZE, "%s", msg->arg1);
@@ -1210,6 +1301,11 @@ static void handle_cmd(const arq_cmd_msg_t *msg)
          * ended on the peer's DISCONNECT is no longer active, but its notice
          * waits for our reply to go out, and answering here too said it
          * twice. */
+        /* A CONNECT held for the station ID is the host's call: it is off,
+         * and the session still ending, if any, says DISCONNECTED again. */
+        pthread_mutex_lock(&g_sess_lock);
+        sid_cancel_connect("DISCONNECT");
+        pthread_mutex_unlock(&g_sess_lock);
         if (!notice_owed())
             arq_tnc_send_disconnected();
         wait_payload_written();
@@ -1232,6 +1328,9 @@ static void handle_cmd(const arq_cmd_msg_t *msg)
          * VE4KLM 5 Nov, a second one came 58 s later, after the unanswered
          * DISCONNECT frames, when JNOS had already moved on. */
         clear_connection_data();
+        pthread_mutex_lock(&g_sess_lock);
+        sid_cancel_connect("ABORT");
+        pthread_mutex_unlock(&g_sess_lock);
         if (notice_owed())
         {
             pthread_mutex_lock(&g_conn_lock);
@@ -1279,6 +1378,9 @@ static void handle_cmd(const arq_cmd_msg_t *msg)
         break;
 
     case ARQ_CMD_CLIENT_DISCONNECT:
+        pthread_mutex_lock(&g_sess_lock);
+        sid_cancel_connect("The control client left");
+        pthread_mutex_unlock(&g_sess_lock);
         wait_payload_written();
         ev.id = ARQ_EV_APP_DISCONNECT;
         break;
@@ -1542,6 +1644,8 @@ static void linger_hold(uint64_t now)
         if (g_arrival_ms || (seen && now - seen < ARQ_ARRIVAL_STALE_MS))
             HLOGI(LOG_COMP, "The linger is over: the scanner stays held for the frame arriving (%llu s held)",
                   (unsigned long long)((now - g_linger_hold_ms) / 1000));
+        else if (sid_hold_take(g_linger_hold_ms, g_linger_hold_last, "The linger is over"))
+            ;
         else
         {
             arq_tnc_send_cancelpending();
@@ -1579,6 +1683,11 @@ static void abort_hold_release(uint64_t now)
 {
     if (!g_abort_hold_ms)
         return;
+    if (sid_hold_take(g_abort_hold_ms, g_abort_hold_last, "ABORT: our DISCONNECT is out"))
+    {
+        g_abort_hold_ms = 0;
+        return;
+    }
     arq_tnc_send_cancelpending();
     HLOGI(LOG_COMP, "ABORT: the scanner released (%llu s held)",
           (unsigned long long)((now - g_abort_hold_ms) / 1000));
@@ -1756,7 +1865,7 @@ static void arrival_hold(uint64_t now)
         g_arrival_gone_ms = now;
     if (now - g_arrival_gone_ms >= ARQ_ARRIVAL_GRACE_MS)
     {
-        if (!g_linger_hold_ms)               /* the linger's hold goes on */
+        if (!g_linger_hold_ms && !g_sid_hold_ms)   /* the linger's or the ID's hold goes on */
             arq_tnc_send_cancelpending();
         /* "To answer": a CALL for us that we refuse (arq:answer_bw500 off,
          * another protocol version) ends here too. */
@@ -1768,6 +1877,354 @@ static void arrival_hold(uint64_t now)
                   (unsigned long long)((now - g_arrival_ms) / 1000));
         g_arrival_ms = g_arrival_gone_ms = 0;
     }
+}
+
+/* ======================================================================
+ * Station ID (#754, datalink_arq/STATION-ID-PLAN.md, step 2)
+ *
+ * The ID is its own keydown, sent only when this station has no session
+ * (arq_fsm_finished): nothing in the ARQ, its frames, slots or timers
+ * changes for it (Rafael, #791).  One goes before a call of ours, the host's
+ * CONNECT held here until it is out, and one after a session that reached
+ * CONNECTED, once its ARQ has finished.  station_id.h has the waits;
+ * specs/teardown/IdIdle.tla is the rule this follows, EndId.tla the waits.
+ *
+ *  - A CONNECT is held when the station has no session, or is ending one (a
+ *    drain, the DISCONNECT exchange, a reply owed, a linger): the teardown
+ *    runs to its end as if no CONNECT had come, and the FSM gets the CONNECT
+ *    once the ID is out or dropped.  So one ID ends the last session and
+ *    starts the new call, and none is carried past a call of ours.  The old
+ *    session's DISCONNECTED is left out meanwhile (cb_notify_disconnected).
+ *  - A CONNECT while we answer another station's CALL ends that answer at
+ *    once, through the host's hang-up path (APP_DISCONNECT): it waits for no
+ *    caller.  Then the ID, then the call.
+ *  - A CALL answered drops an ID owed from the last session (sid_answered):
+ *    the one owed at the end of the new session covers it.
+ *  - From a session's end the host is held on PENDING until the ID is out or
+ *    dropped (sid_hold), as a linger holds it; a linger's or an ABORT's hold
+ *    hands over to it with no CANCELPENDING in between.
+ *  - Never keyed over a signal; dropped, with a log line, after 10 s owed
+ *    before a call and 60 s after a session.
+ *
+ * With the ID off nothing here acts: CONNECTs go to the FSM as before.
+ * ====================================================================== */
+
+/* The 5 s of quiet before the ID is the CALL decode wait: an MFSK CALL
+ * decodes up to 4.5 s after its end, and an ID keyed sooner would be on the
+ * air as that session begins (Rafael, #791). */
+_Static_assert(STATION_ID_QUIET_MS == ARQ_CALL_DECODE_WAIT_MS,
+               "the station ID's quiet must be ARQ_CALL_DECODE_WAIT_MS");
+
+/* A keydown whose end the modem never reported: the call held behind it
+ * goes anyway.  The ID is 3.7 s on DATAC16 and 27 s at most on the MFSK
+ * floor, behind at most a keydown of anything else queued. */
+#define ARQ_SID_AIR_BACKSTOP_MS 90000
+
+void arq_station_id_configure(int mode)
+{
+    if (mode < STATION_ID_DISABLED || mode > STATION_ID_ALWAYS_ON)
+        mode = STATION_ID_MODE_DEFAULT;
+    atomic_store(&g_sid_mode, mode);
+}
+
+void arq_station_id_host(bool cwid_on)
+{
+    atomic_store(&g_sid_host_on, cwid_on);
+}
+
+/* The ID is on (the setting and the host's CWID) and MYCALL fits it: the
+ * frame built into `frame` and the callsign into `call` when not NULL.  A
+ * MYCALL of 14 or 15 characters does not fit: no ID, and with `log` a line
+ * that says why, once. */
+static bool sid_on(uint8_t *frame, char call_out[CALLSIGN_MAX_SIZE], bool log)
+{
+    if (!station_id_mode_on((station_id_mode_t)atomic_load(&g_sid_mode),
+                            atomic_load(&g_sid_host_on)))
+        return false;
+    char call[CALLSIGN_MAX_SIZE];
+    pthread_mutex_lock(&g_conn_lock);
+    snprintf(call, sizeof(call), "%s", arq_conn.my_call_sign);
+    pthread_mutex_unlock(&g_conn_lock);
+    uint8_t f[STATION_ID_LEN];
+    if (station_id_build(f, call) < 0)
+    {
+        if (log && !atomic_exchange(&g_sid_warned, true))
+            HLOGW(LOG_COMP, "Station ID not sent: MYCALL '%s' does not fit it "
+                  "(1 to %d characters, A-Z 0-9 - /)", call, STATION_ID_CALL_MAX);
+        return false;
+    }
+    if (log)
+        atomic_store(&g_sid_warned, false);
+    if (frame)
+        memcpy(frame, f, STATION_ID_LEN);
+    if (call_out)
+        snprintf(call_out, CALLSIGN_MAX_SIZE, "%s", call);
+    return true;
+}
+
+bool arq_station_id_query(void)
+{
+    return sid_on(NULL, NULL, false);
+}
+
+static void sid_session_started(bool callee)
+{
+    g_sid_session = true;
+    g_sid_callee  = callee;
+    /* Never carried into a session (IdIdle, NoCarry): a CALL answered
+     * dropped it already (sid_answered), and our own call waited for it. */
+    if (g_sid.owed != STATION_ID_OWED_NONE)
+    {
+        HLOGI(LOG_COMP, "Station ID dropped: a session has begun");
+        g_sid.owed = STATION_ID_OWED_NONE;
+    }
+}
+
+static void sid_session_ended(void)
+{
+    if (!g_sid_session)
+        return;
+    g_sid_session = false;
+    if (!sid_on(NULL, NULL, true))
+        return;
+    station_id_owe_end(&g_sid, g_sid_callee, time_now_ms());
+    HLOGI(LOG_COMP, "Station ID owed: once the session's ARQ has finished, %d s and a quiet channel",
+          (g_sid_callee ? STATION_ID_CALLEE_WAIT_MS : STATION_ID_CALLER_WAIT_MS) / 1000);
+}
+
+/* The FSM has taken a CALL (cb_notify_pending).  With a CONNECT held the
+ * answer is ended at once (sid_tick) and the ID still goes before the call;
+ * otherwise an ID owed from the last session is dropped, and its hold is the
+ * call's PENDING's now (no CANCELPENDING). */
+static void sid_answered(const char *remote_call)
+{
+    if (g_sid_connect[0])
+        return;
+    if (g_sid.owed == STATION_ID_OWED_END)
+    {
+        station_id_unowe(&g_sid, STATION_ID_OWED_END);
+        HLOGI(LOG_COMP, "Station ID dropped: a CALL from %s is answered first, and the ID at "
+              "the end of that session stands for it", remote_call ? remote_call : "?");
+    }
+    g_sid_hold_ms = 0;
+}
+
+/* The host is to stay held for the ID: one owed after a session or on the
+ * air, or a hold handed over before the session's end (an ABORT's).  Not
+ * while the host waits on its own CONNECT. */
+static bool sid_hold_owed(void)
+{
+    if (g_sid_connect[0])
+        return false;
+    return g_sid.owed == STATION_ID_OWED_END || (g_sid.on_air && g_sid_keyed_end) ||
+           (g_sid_session && g_sid_hold_ms);
+}
+
+/* A linger's or an ABORT's hold is over: the station ID's carries on from
+ * it, with no CANCELPENDING, if an ID is owed or will be. */
+static bool sid_hold_take(uint64_t first, uint64_t last, const char *from)
+{
+    if (g_sid_connect[0])
+        return false;
+    bool owed = g_sid.owed == STATION_ID_OWED_END || (g_sid.on_air && g_sid_keyed_end) ||
+                (g_sid_session && sid_on(NULL, NULL, false));
+    if (!owed)
+        return false;
+    if (!g_sid_hold_ms)
+    {
+        g_sid_hold_ms   = first;
+        g_sid_hold_last = last;
+    }
+    HLOGI(LOG_COMP, "%s: the scanner stays held for the station ID", from);
+    return true;
+}
+
+static void sid_hold(uint64_t now)
+{
+    if (!sid_hold_owed())
+    {
+        if (!g_sid_hold_ms)
+            return;
+        uint64_t seen = atomic_load(&g_call_seen_ms);
+        if (g_arrival_ms || (seen && now - seen < ARQ_ARRIVAL_STALE_MS))
+            HLOGI(LOG_COMP, "The station ID is done: the scanner stays held for the frame arriving (%llu s held)",
+                  (unsigned long long)((now - g_sid_hold_ms) / 1000));
+        else
+        {
+            arq_tnc_send_cancelpending();
+            HLOGI(LOG_COMP, "The station ID is done: the scanner released (%llu s held)",
+                  (unsigned long long)((now - g_sid_hold_ms) / 1000));
+        }
+        g_sid_hold_ms = 0;
+        return;
+    }
+    if (g_linger_hold_ms || g_abort_hold_ms)
+        return;                          /* theirs goes on, and hands over */
+    if (!g_sid_hold_ms)
+    {
+        /* In the pass that ended the session, after its DISCONNECTED, which
+         * clears a pending connect at the host. */
+        g_sid_hold_ms = now;
+        HLOGI(LOG_COMP, "Holding a scanning host for the station ID (PENDING)");
+    }
+    else if (now - g_sid_hold_last < ARQ_PENDING_HOLD_MS)
+        return;
+    arq_tnc_send_pending();
+    g_sid_hold_last = now;
+}
+
+/* Answering another station's CALL: ACCEPTING, or the ACCEPT fallback
+ * after it. */
+static bool sid_answering(void)
+{
+    return g_sess.conn_state == ARQ_CONN_ACCEPTING ||
+           (g_sess.conn_state == ARQ_CONN_LISTENING && g_sess.accept_fallback && g_sess.crc_seed);
+}
+
+/* The host's CONNECT: held behind the ID (true), or for the FSM as before.
+ * Under g_sess_lock, on the command bridge. */
+static bool sid_hold_connect(const char *call)
+{
+    /* A session that is not ending: the FSM's, as before (ignored). */
+    bool live = g_sess.conn_state == ARQ_CONN_CALLING ||
+                (g_sess.conn_state == ARQ_CONN_CONNECTED && g_sess.teardown != ARQ_TD_DRAINING);
+    if (live && !g_sid_connect[0])
+        return false;
+    if (!sid_on(NULL, NULL, true))
+    {
+        if (!g_sid_connect[0])
+        {
+            /* Switched off since a session ended: its ID is not sent. */
+            if (g_sid.owed == STATION_ID_OWED_END)
+            {
+                station_id_unowe(&g_sid, STATION_ID_OWED_END);
+                HLOGI(LOG_COMP, "Station ID dropped: it is off, and the host calls");
+            }
+            return false;
+        }
+        /* switched off while one was held: this one goes as the held one
+         * will, once the station has no session */
+    }
+    bool added = station_id_owe_call(&g_sid, time_now_ms());
+    snprintf(g_sid_connect, sizeof(g_sid_connect), "%s", call);
+    atomic_store(&g_sid_holding, true);
+    HLOGI(LOG_COMP, "CONNECT to %s held: %s first", call,
+          added ? "the station ID" :
+          g_sid.on_air ? "the station ID on the air" : "the station ID owed from the last session");
+    return true;
+}
+
+/* The host hangs up before its held CONNECT has gone: the call is off, and
+ * so is the ID owed for it, if not yet keyed.  Under g_sess_lock. */
+static bool sid_cancel_connect(const char *why)
+{
+    if (!g_sid_connect[0])
+        return false;
+    HLOGI(LOG_COMP, "%s: the CONNECT to %s held for the station ID is cancelled", why, g_sid_connect);
+    g_sid_connect[0] = '\0';
+    atomic_store(&g_sid_holding, false);
+    station_id_unowe(&g_sid, STATION_ID_OWED_CALL);
+    return true;
+}
+
+static void sid_key(uint64_t now, station_id_owed_t was)
+{
+    uint8_t frame[STATION_ID_LEN];
+    if (!sid_on(frame, g_sid_call, true))
+    {
+        station_id_aired(&g_sid);
+        HLOGI(LOG_COMP, "Station ID not sent: it was switched off");
+        return;
+    }
+    int mode = ARQ_TX_MFSK_ONLY ? arq_floor_mode(normalize_bandwidth_hz(arq_get_bw()))
+                                : ARQ_CONTROL_MODE;
+    g_sid_keyed_ms  = now;
+    g_sid_keyed_end = was == STATION_ID_OWED_END;
+    HLOGI(LOG_COMP, "Station ID %s: keying CALL=%s",
+          g_sid_keyed_end ? "after the session" : "before the call", g_sid_call);
+    cb_send_tx_frame(PACKET_TYPE_STATION, mode, STATION_ID_LEN, frame, 0);
+}
+
+/* A CONNECT held while we answer another station's CALL ends the answer at
+ * once (Rafael, #791), through the host's hang-up path, whose DISCONNECTED
+ * is left out (cb_notify_disconnected).  Right after the pass's events, so
+ * the answer's timers never fire: no ACCEPT is keyed for it. */
+static void sid_end_answer(void)
+{
+    if (!g_sid_connect[0] || !sid_answering())
+        return;
+    HLOGI(LOG_COMP, "CONNECT to %s held: the answer to %s ends", g_sid_connect, g_sess.remote_call);
+    arq_event_t ev = { .id = ARQ_EV_APP_DISCONNECT };
+    count_listen_end(arq_fsm_dispatch_ends_listening(&g_sess, &ev));
+}
+
+static void sid_tick(uint64_t now)
+{
+    if (g_sid.on_air && now - g_sid_keyed_ms >= ARQ_SID_AIR_BACKSTOP_MS)
+    {
+        HLOGW(LOG_COMP, "Station ID: its keydown's end never came, %d s on", ARQ_SID_AIR_BACKSTOP_MS / 1000);
+        station_id_aired(&g_sid);
+    }
+    /* A session whose end the host was never told (the FSM's own deferred
+     * CONNECT): it is over once the ARQ is. */
+    if (g_sid_session && arq_fsm_finished(&g_sess))
+        sid_session_ended();
+    bool idle = arq_fsm_finished(&g_sess);
+    bool sensed = g_sess.tx_active || arq_fsm_channel_keyed(&g_sess) != 0;
+    station_id_owed_t was = g_sid.owed;
+    switch (station_id_step(&g_sid, now, idle, sensed))
+    {
+    case STATION_ID_KEY:
+        sid_key(now, was);
+        break;
+    case STATION_ID_DROP:
+        HLOGI(LOG_COMP, "Station ID dropped: the channel stayed busy for %d s %s",
+              (was == STATION_ID_OWED_END ? STATION_ID_END_DROP_MS : STATION_ID_CALL_DROP_MS) / 1000,
+              was == STATION_ID_OWED_END ? "after the session" : "before the call");
+        break;
+    default:
+        break;
+    }
+
+    /* The ID is out or dropped: the CONNECT goes to the FSM, which calls. */
+    if (g_sid_connect[0] && idle && station_id_clear(&g_sid) && !g_sess.tx_active)
+    {
+        arq_event_t ev = { .id = ARQ_EV_APP_CONNECT };
+        snprintf(ev.remote_call, CALLSIGN_MAX_SIZE, "%s", g_sid_connect);
+        g_sid_connect[0] = '\0';
+        atomic_store(&g_sid_holding, false);
+        HLOGI(LOG_COMP, "Placing the call to %s", ev.remote_call);
+        count_listen_end(arq_fsm_dispatch_ends_listening(&g_sess, &ev));
+    }
+}
+
+void arq_notify_station_id_sent(bool sent)
+{
+    char call[CALLSIGN_MAX_SIZE];
+    pthread_mutex_lock(&g_sess_lock);
+    station_id_aired(&g_sid);
+    snprintf(call, sizeof(call), "%s", g_sid_call);
+    pthread_mutex_unlock(&g_sess_lock);
+    if (sent)
+    {
+        HLOGI(LOG_COMP, "Station ID sent: CALL=%s", call);
+        /* To a host that has asked for the ID (CWID ON): a new line, which a
+         * host that never did need not know. */
+        if (atomic_load(&g_sid_host_on))
+            arq_tnc_send_idsent(call);
+    }
+    else
+        HLOGW(LOG_COMP, "Station ID not sent: the modem did not key it");
+    arq_notify_virtual_time();   /* wake the event loop: a CONNECT may wait */
+}
+
+void arq_station_id_heard(const char *call, float snr)
+{
+    if (!call || !call[0])
+        return;
+    HLOGI(LOG_COMP, "Station ID heard: CALL=%s (%.1f dB)", call, snr);
+    if (atomic_load(&g_sid_host_on))
+        arq_tnc_send_idheard(call, (int)lroundf(snr));
 }
 
 static void *arq_event_loop_worker(void *arg)
@@ -1810,6 +2267,7 @@ static void *arq_event_loop_worker(void *arg)
             arrival_note_rival(&events[i]);
             count_listen_end(arq_fsm_dispatch_ends_listening(&g_sess, &events[i]));
         }
+        sid_end_answer();
 
         /* Fire deadline */
         now = time_now_ms();
@@ -1823,6 +2281,9 @@ static void *arq_event_loop_worker(void *arg)
         pending_hold(now);
         abort_hold(now);
         linger_hold(now);
+        sid_end_answer();   /* an answer the deadline began */
+        sid_tick(now);
+        sid_hold(now);
         rx_abort_tick();
         arrival_hold(now);
         pthread_mutex_unlock(&g_sess_lock);
@@ -2223,7 +2684,7 @@ int arq_init(size_t frame_size, int mode)
         .notify_cancelpending = cb_notify_cancelpending,
         .notify_disconnected = cb_notify_disconnected,
         .deliver_rx_data     = cb_deliver_rx_data,
-        .tx_backlog          = cb_tx_backlog,
+        .tx_backlog          = cb_fsm_tx_backlog,
         .tx_read             = cb_tx_read,
         .crypto_negotiate    = cb_crypto_negotiate,
         .compression_negotiate = cb_compression_negotiate,

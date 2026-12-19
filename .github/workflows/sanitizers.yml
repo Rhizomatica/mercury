@@ -31,7 +31,13 @@ jobs:
       # Privileged so the step below can lower vm.mmap_rnd_bits (a host-wide
       # sysctl, not namespaced).
       options: --privileged
-    timeout-minutes: 30
+    # The suite takes 15-29 minutes on a hosted runner, most of it in the
+    # modem tests (test_ofdm_acq alone runs 7-10 minutes under TSan), and a
+    # slow runner adds about 30% to every one of them.  At 30 the job was
+    # cancelled in test_mfsk_modem with no race reported, which blocks the
+    # PR for nothing.  45 leaves room for a slow runner and still stops a
+    # hung test.
+    timeout-minutes: 45
     continue-on-error: true
     steps:
       - name: Lower ASLR entropy for TSan
@@ -71,7 +77,8 @@ jobs:
     name: ASan+UBSan (unit + one integration session, Linux amd64)
     runs-on: ubuntu-latest
     container: debian:trixie
-    timeout-minutes: 30
+    # 18-26 minutes today: the same headroom as TSan above.
+    timeout-minutes: 45
     continue-on-error: true
     steps:
       - name: Install build dependencies

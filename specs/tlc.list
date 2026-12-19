@@ -66,6 +66,14 @@ connect   ConnectCarrier_f4_emfsk          ConnectCarrier     ok                
 connect   ConnectCarrier_f4_emfsk_floor    ConnectCarrier     ok                     quick -deadlock
 connect   ConnectCarrier_f4_floor          ConnectCarrier     ok                     quick -deadlock
 connect   ConnectCarrier_floor             ConnectCarrier     ok                     quick -deadlock
+connect   ConnectCarrier_scan              ConnectCarrier     ok                     quick -deadlock
+connect   ConnectCarrier_scan_cemfsk       ConnectCarrier     ok                     quick -deadlock
+connect   ConnectCarrier_scan_cmfsk        ConnectCarrier     ok                     quick -deadlock
+connect   ConnectCarrier_scan_cmfsk_floor  ConnectCarrier     ok                     quick -deadlock
+connect   ConnectCarrier_scan_early        ConnectCarrier     ok                     quick -deadlock
+connect   ConnectCarrier_scan_emfsk        ConnectCarrier     ok                     quick -deadlock
+connect   ConnectCarrier_scan_emfsk_floor  ConnectCarrier     ok                     quick -deadlock
+connect   ConnectCarrier_scan_floor        ConnectCarrier     ok                     quick -deadlock
 connect   ConnectCarrier_sense             ConnectCarrier     ok                     quick -deadlock
 connect   ConnectHandshake                 ConnectHandshake   ok                     quick
 connect   ConnectHandshake_big             ConnectHandshake   ok                     quick
@@ -97,6 +105,9 @@ connect   Mut_mixed                        ConnectHandshake   SameLadder        
 connect   Mut_nowindow                     ConnectHandshake   SameLadder             quick
 connect   Mut_narrowanswer                 ConnectHandshake   NarrowOff              quick
 connect   Mut_narrowinarq                  ConnectHandshake   NoDeafRedial           quick
+connect   Mut_scandeep                     ConnectCarrier     ScanCarriers           quick -deadlock
+connect   Mut_scanrush                     ConnectCarrier     Connects               quick -deadlock
+connect   Mut_scansense                    ConnectCarrier     NoOverlap              quick -deadlock
 connect   Mut_noalt                        ConnectCarrier     ok                     quick -deadlock
 connect   Mut_noceiling                    CallHold           Bounded                quick
 connect   Mut_nodecwait                    ConnectCarrier     ok                     quick -deadlock

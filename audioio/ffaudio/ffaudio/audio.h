@@ -93,6 +93,11 @@ enum FFAUDIO_OPEN {
 	/** WASAPI will set 'ffaudio_conf.event_h'
 	 and let the user perform the signal-delivering work via signal() */
 	FFAUDIO_O_USER_EVENTS = 0x0400,
+
+	/** Open ALSA PCM with SND_PCM_NONBLOCK so a busy exclusive device fails
+	 immediately with -EBUSY instead of blocking inside snd_pcm_open(),
+	 then restore blocking stream mode once opened. */
+	FFAUDIO_O_NONBLOCK_OPEN = 0x0800,
 };
 
 typedef struct ffaudio_init_conf {

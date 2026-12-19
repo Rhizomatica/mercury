@@ -337,6 +337,7 @@ int main(int argc, char *argv[])
         fprintf(stderr, "Warning: async logger unavailable\n");
     }
 
+    mercury_engine_set_keep_on_radio_fail(cli.keep_on_audio_fail);
     if (mercury_engine_init(&cli.cfg, cli.cfg_path, cli.log_file_path, cli.log_file_jsonl,
                             cli.startup_mode, cli.test_mode) != 0)
     {

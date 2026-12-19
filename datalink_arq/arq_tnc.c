@@ -71,3 +71,13 @@ void arq_tnc_send_cleantxbuffer(bool dropped_any)
 {
     if (g_tnc && g_tnc->send_cleantxbuffer) g_tnc->send_cleantxbuffer(dropped_any);
 }
+
+void arq_tnc_send_idsent(const char *call)
+{
+    if (g_tnc && g_tnc->send_idsent) g_tnc->send_idsent(call);
+}
+
+void arq_tnc_send_idheard(const char *call, int snr_db)
+{
+    if (g_tnc && g_tnc->send_idheard) g_tnc->send_idheard(call, snr_db);
+}

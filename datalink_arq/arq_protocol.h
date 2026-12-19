@@ -259,6 +259,41 @@ void arq_protocol_set_call_max_s(int seconds);
 extern _Atomic int arq_call_mfsk500;
 void arq_protocol_set_call_mfsk500(bool on);
 
+/* Calling a gateway that scans (#807): a caller that expects one repeats the
+ * control-mode CALL quickly, so that one starts while the gateway is on the
+ * channel (its lock holds the scanner, arq.c arrival_hold).  Off (the
+ * default), the wait after every repeat is the floor's 24 s, and the two
+ * 27 s CALLs on the 500 Hz MFSK cannot be caught: 5 CALLs in 150 s, of which
+ * 3 can stop a scanner.  On:
+ *   - the CALL after one on the control mode is due ARQ_CALL_SCAN_INTERVAL_S
+ *     after that ends (and the retry stagger), or ARQ_CALL_SCAN_STEP_S
+ *     later in turn, so that the CALLs do not keep step with the scan: 8.7 s
+ *     apart, they caught a 2 x 4.5 s one from 56 % of its phases, 100 % so
+ *     (timing model).  The callee's ACCEPT is on
+ *     the air by then -- its decode bound (1 s) and guard (0.7 s) after our
+ *     CALL -- and a decoder of ours on it holds the CALL (call_must_wait),
+ *     on either carrier.  A floor ACCEPT our decoders are not on is keyed
+ *     over, which the 24 s was for;
+ *   - so every ARQ_CALL_SCAN_FLOOR_EVERY-th CALL is on the bandwidth's floor
+ *     (arq_call_carrier), with the full wait before it and after it: the
+ *     callee is not keying when it comes, and its ACCEPT is not keyed over.
+ *     A path that needs the floor connects there.  Without the wait before
+ *     it, 24 of 40 calls with a weak return path and no decoder on the
+ *     ACCEPT failed (conn_bench, asym:-4:-9).  A caller wider than 500 Hz
+ *     keys none on the 500 Hz MFSK;
+ *   - the call may make at least ARQ_CALL_SCAN_RETRY_SLOTS repeats, whatever
+ *     smaller RETRIES says, unless it ends earlier (arq_call_max_s too: an
+ *     MFSK-only caller, on the floor every time, gets 8 CALLs at 2300 Hz and
+ *     5 at 500 Hz in the default 300 s).
+ * CALLINT overrides the interval, as it does without this. */
+#define ARQ_CALL_SCANNING_DEFAULT  0
+#define ARQ_CALL_SCAN_INTERVAL_S   5.0f
+#define ARQ_CALL_SCAN_STEP_S       2.0f
+#define ARQ_CALL_SCAN_FLOOR_EVERY  8
+#define ARQ_CALL_SCAN_RETRY_SLOTS  15
+extern _Atomic int arq_call_scanning;
+void arq_protocol_set_call_scanning(bool on);
+
 /* Whether a listening station answers a CALL for a new session that
  * advertises 500 Hz (BW500).  Off, such a CALL is not answered (fsm_listening):
  * no ACCEPT on the air, no CONNECTED to the host (a scanner held while the

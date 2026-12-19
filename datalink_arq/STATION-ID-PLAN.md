@@ -1,8 +1,9 @@
 # Plan: station ID during and after an ARQ session (#754)
 
 Status: step 1 (the frame) is merged (#759).  Step 2, the ID before a call and
-after a session, has its models (`specs/teardown/IdIdle.tla`, `EndId.tla`) and
-no code yet.  Step 3, the ID during a long session, changes the ARQ and gets
+after a session, has its models (`specs/teardown/IdIdle.tla`, `EndId.tla`,
+#791) and its code (#800): `datalink_arq/arq.c` ("Station ID"), the schedule in
+`modem/station_id.c`, `docs/STATION-ID.md`.  Step 3, the ID during a long session, changes the ARQ and gets
 its own plan and model later; what is here about it is a draft.  Unparked
 2026-12-09: station ID is legally required for amateur use, and Mercury sends
 none.  Reply on the issue:
@@ -185,7 +186,13 @@ CONNECT during the teardown:
   session takes no more bytes from the queue: what the host writes next is for
   the new call, and must not go out in the old session's drain.
 - **The host's connect timeout** now covers the rest of the teardown or the
-  linger, then 5 s and the ID.  Check Pat's and BPQ32's before the release.
+  linger, then 5 s and the ID.  Checked (2026-12-17): neither has one.
+  Pat's VARA driver (n8jja/Pat-Vara v1.2.0, `vara/transport.go`) waits for
+  `CONNECTED` or `DISCONNECTED` with no deadline; Pat cancels it only when
+  the user aborts.  LinBPQ's (`VARA.c`) waits out a busy channel before
+  it sends the CONNECT, then waits for the answer, bounded only by the
+  port's session time limit.  Pat drops the TNC after 2 min with no line,
+  but Mercury's `IAMALIVE` goes from the TCP thread whatever the ARQ does.
 - **An answer in progress (`ACCEPTING`, or the ACCEPT fallback after it).**
   Held, the CONNECT would wait for the caller, or up to 240 s
   (`ARQ_CAR_PEER_LOST_MS`) for the fallback to end.  Instead (Rafael,
@@ -265,8 +272,14 @@ ID has ended (`car_on_tx_done`).
   - `IDSENT <call>`: this station's ID has left the radio (on TX-complete).
   - `IDHEARD <call> <snr>`: a layout-3 station message from another station,
     in or out of a session.
-  Both are new lines.  Hosts that don't know them ignore unknown lines
-  (check Pat and BPQ32 do; otherwise send them only after a `CWID ON`).
+  Both are new lines, sent only after a `CWID ON` (the step 2 code).
+  Checked (2026-12-17): Pat-Vara only debug-logs a line it doesn't know,
+  and ignores `PENDING`/`CANCELPENDING`.  LinBPQ passes an unknown line to
+  a user attached to the port and not connected, as `VARA} IDSENT <call>`,
+  and never sends `CWID` itself (a sysop could add it to the port's init
+  lines), so under `allow` a BPQ32 station sends no ID unless asked.  Its
+  scanner holds 6 scan intervals from each `PENDING`, which Mercury repeats
+  while it holds the host after a session.
 - Update `docs/TNC.md` "CWID", `mercury.1`, `mercury.ini.example`, and add
   a `docs/STATION-ID.md` that says what is and isn't covered, as
   `GATEWAY-BEACON.md` does.
@@ -288,7 +301,8 @@ who keys and when (Verification).
 2. **The ID before a call and after a session**, with no session on this
    station ("Outside the session" above).  This covers the callee, which today
    never identifies, and the "end of each communication" rule, with no ARQ
-   change.  The models come before the code (done).
+   change.  The models come before the code (done, #791); the code follows
+   them (`arq.c`, "Station ID").
    Also in this step, since it turns the ID on:
    - the switch: `[arq] station_id = disabled|allow|always_on`, default
      `allow`, with `CWID ON|OFF` acting only under `allow`, and the bare
@@ -325,10 +339,18 @@ who keys and when (Verification).
     no session, the host held until it is out.  `EndId.tla` (done): the two ends'
     waits.  Their mutants are in the README.  `SessionTeardown.tla` and
     `specs/turns` do not change for step 2.
-- Unit, step 2: no ID in each "not finished" state above, and the 5 s, 8 s,
-  10 s and 60 s.
-- Mixed versions: a new caller with an old callee and the reverse.  No
-  failed sessions; the old end shows `STATION LAYOUT=3` as unknown.
+- Unit, step 2 (`tests/modem/test_station_id.c`, the schedule): no ID while
+  the station has a session, and the 5 s, 8 s, 10 s and 60 s.
+- Two daemons, step 2 (`tests/integration/mercury_station_id_test.go`): the
+  caller's ID before its CALL, both IDs after the session in order, the
+  callee's host held until its ID is out, and a redial during the teardown
+  told no DISCONNECTED, with one ID between the two calls.
+- Mixed versions (`tests/integration/mercury_station_id_mixed_test.go`,
+  run with `MERCURY_OLD_BIN`): a new caller with an old callee and the
+  reverse, both sending `CWID ON`.  Against v1.9.28 (2026-12-17) both
+  sessions connected, carried data both ways and ended; the new end's ID
+  went out 8.7 s (caller) and 11.7 s (callee) after its `DISCONNECTED`;
+  the old end said no `IDSENT`/`IDHEARD` and still answered after.
 - Over the air: armysarge offered to test with MercuryChat.
 
 ## Open questions
