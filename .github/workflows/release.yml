@@ -746,6 +746,11 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: mercuryv2
+          fetch-depth: 0
+
       - name: Download signed zip
         uses: actions/download-artifact@v4
         with: { name: windows-signed }
@@ -777,6 +782,10 @@ jobs:
           pattern: linux-appimage-*
           merge-multiple: true
 
+      - name: Generate Homebrew cask for this release
+        if: ${{ inputs.build_macos }}
+        run: .github/scripts/generate-homebrew-cask.sh "${{ inputs.version }}" Mercury-${{ inputs.version }}-universal.dmg
+
       - name: Create release
         env: { GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
         run: |
@@ -805,3 +814,16 @@ jobs:
           gh release create "v${{ inputs.version }}" $ASSETS \
             --repo Rhizomatica/mercury --target mercuryv2 --generate-notes \
             --notes "$NOTES" --title "Mercury ${{ inputs.version }}"
+
+      - name: Publish updated Homebrew cask to mercuryv2
+        if: ${{ inputs.build_macos }}
+        run: |
+          git config user.name "GitHub Actions"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add Casks/mercury-hf-modem.rb
+          if git diff --cached --quiet; then
+            echo "Homebrew cask already matches release ${{ inputs.version }}"
+          else
+            git commit -m "Update Homebrew cask for ${{ inputs.version }}"
+            git push origin mercuryv2
+          fi
