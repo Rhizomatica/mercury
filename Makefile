@@ -269,7 +269,7 @@ FYNE_UI_BIN   = mercury-ui.exe
 MINGW_GO_CC   = x86_64-w64-mingw32-gcc
 
 .PHONY: check-host-link host-ldflags ios-app fyne-ui-ios fyne-ui-ios-ipa fyne-ui-android fyne-ui-android-aab android-prep
-.PHONY: all install internal_deps utils clean doxygen doxygen-clean windows windows-zip windows-installer-signed windows-installer-stage check-installer-names fyne-ui fyne-ui-appimage fyne-ui-macos fyne-ui-macos-dmg macos-universal fyne-ui-macos-universal fyne-ui-macos-universal-dmg fyne-ui-macos-appstore-pkg sign-macos-bin macos-notarize-dmg fyne-ui-windows windows-installer test integration-test integration-test-random tla tla-quick FORCE
+.PHONY: all install internal_deps utils clean doxygen doxygen-clean windows windows-zip windows-installer-signed windows-installer-stage check-installer-names fyne-ui fyne-ui-test fyne-ui-appimage fyne-ui-macos fyne-ui-macos-dmg macos-universal fyne-ui-macos-universal fyne-ui-macos-universal-dmg fyne-ui-macos-appstore-pkg sign-macos-bin macos-notarize-dmg fyne-ui-windows windows-installer test integration-test integration-test-random tla tla-quick FORCE
 
 prefix ?= /usr
 bindir ?= $(prefix)/bin
@@ -629,6 +629,17 @@ fyne-ui: libmercury_core.a
 		-ldflags "-X main.coreBuildID=$$(cksum $(abspath libmercury_core.a) | cut -d' ' -f1)" \
 		-o $(abspath mercury-ui) .
 	@echo "  -> mercury-ui"
+
+# The UI package's unit tests link the same C libraries as the binary, so they
+# need the same CGO_LDFLAGS.  A bare `go test` in that directory misses
+# sodium, gpiod, fftw3f, hidapi and the TLS libraries and fails to link.
+fyne-ui-test: libmercury_core.a
+	@echo "Testing Mercury UI package..."
+	cd $(FYNE_UI_DIR) && CGO_ENABLED=1 \
+		CGO_CPPFLAGS="$(EXTRA_CPPFLAGS)" \
+		CGO_CFLAGS="$(or $(strip $(EXTRA_CFLAGS)),-g -O2)" \
+		CGO_LDFLAGS="$(FYNE_NATIVE_LDFLAGS)" \
+		go test -count=1 -tags mercury_embedded$(if $(FYNE_UI_TAGS),$(comma)$(FYNE_UI_TAGS)) ./...
 
 # Linux AppImage bundle (x86_64 or aarch64).  Bundles mercury-ui and its
 # non-system shared libraries into Mercury-<version>-<arch>.AppImage.

@@ -437,6 +437,13 @@ jobs:
           file mercury-ui
           echo "OK: native Fyne UI build"
 
+      # The package holds the UI's unit tests: configuration hints, device
+      # mapping, TCP ports, the broadcast receive directory. Until this step
+      # existed no workflow ran them, because `make test` only covers tests/.
+      # The target supplies the CGO_LDFLAGS the package needs to link.
+      - name: Test the Fyne UI package
+        run: make fyne-ui-test
+
       # osk_hybris.go and tls_hybris.go build only with Sailfish OS's tags
       # (sailfish/build-mercury-ui.sh), which no other job passes.
       - name: Vet the Sailfish OS variant (hybris tags)

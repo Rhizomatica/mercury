@@ -140,5 +140,7 @@ mount directly under the home directory. The README states the order.
 ## Prevention
 
 `broadcast_rxdir_test.go` covers a localised name, a braced `$HOME`, an
-absolute path and both fallbacks, so a change that drops the XDG lookup fails
-the unit test instead of losing files on a localised desktop.
+absolute path, the sandbox mount and both fallbacks, so a change that drops
+the lookup fails the unit test instead of losing files on a localised
+desktop. `make fyne-ui-test` runs the package's tests in the Linux UI job of
+`build.yml`; before that target no workflow ran them.
