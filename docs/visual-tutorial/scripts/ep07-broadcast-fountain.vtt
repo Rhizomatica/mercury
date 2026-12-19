@@ -1,0 +1,37 @@
+WEBVTT
+
+1
+00:00:00.000 --> 00:00:07.380
+How do you send a file over HF to 100 listeners at once — when NONE of them can transmit back?
+
+2
+00:00:07.380 --> 00:00:14.940
+Mercury uses RaptorQ fountain coding: like catching water droplets in a bucket — it doesn't matter WHICH droplets you catch!
+
+3
+00:00:14.940 --> 00:00:26.590
+Every frame carries its own 8-byte recipe (OTI) + fixed 41-byte symbols in one single block — so late joiners decode too!
+
+4
+00:00:26.590 --> 00:00:37.600
+Both stations MUST set the same mode by hand! Only modes with ≥ 53-byte frames carry files: DATAC4 up to QAM16C2.
+
+5
+00:00:37.600 --> 00:00:53.200
+Pick for the path you have: QAM16C2 moves 5 KB in 17 seconds (+17 dB), while DATAC4 takes 695 seconds but reaches −6.8 dB!
+
+6
+00:00:53.200 --> 00:01:03.030
+Send files right from the Fyne GUI's Broadcast file panel, or on Linux/macOS with utils/bcast_file_tool (up to 1.44 MB).
+
+7
+00:01:03.030 --> 00:01:15.800
+Need to send GPS or station status? Mercury also supports HERMES beacons (0x07) via BEACONMODE (defaults to DATAC16 so everyone hears it).
+
+8
+00:01:15.800 --> 00:01:26.960
+Want your radio out by the antenna? Run headless mercury -G on a Raspberry Pi to open its built-in WebSocket &amp; HTTP server on port 10000.
+
+9
+00:01:26.960 --> 00:01:39.927
+Open the built-in Browser Web UI / PWA from any laptop or phone for a 20 fps waterfall, live SNR, and remote audio/PTT control!

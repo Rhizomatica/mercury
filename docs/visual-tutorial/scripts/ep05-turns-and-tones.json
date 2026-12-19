@@ -1,0 +1,120 @@
+{
+  "slug": "ep05-turns-and-tones",
+  "episodeNum": 5,
+  "diataxis": "explanation",
+  "title": "Zero Collisions in the Fog: Turns, Slots & Tone Patterns",
+  "scenes": [
+    {
+      "id": "s1",
+      "label": "Foggy Bridge Problem"
+    },
+    {
+      "id": "s2",
+      "label": "Master M & Slots S"
+    },
+    {
+      "id": "s3",
+      "label": "0.64 s Tone Patterns"
+    },
+    {
+      "id": "s4",
+      "label": "Cross-BW & TLA+ Proofs"
+    }
+  ],
+  "cues": [
+    {
+      "scene": "s1",
+      "dur": 9.71,
+      "reveal": "fog",
+      "text": "Imagine a single-lane mountain bridge in thick fog. On HF radio, 'I hear silence' does NOT mean the other station is quiet!",
+      "audioDur": 9.36,
+      "padAfter": 0.35,
+      "spokenText": "Imagine a single-lane mountain bridge in thick fog. On HF radio, 'I hear silence' does NOT mean the other station is quiet!"
+    },
+    {
+      "scene": "s1",
+      "dur": 8.69,
+      "reveal": "crash",
+      "text": "When both radios keep their own retry timers, they key up at the exact same second during fades — crashing head-on.",
+      "audioDur": 8.04,
+      "padAfter": 0.65,
+      "spokenText": "When both radios keep their own retry timers, they key up at the exact same second during fades — crashing head-on."
+    },
+    {
+      "scene": "s2",
+      "dur": 7.37,
+      "reveal": "master",
+      "text": "Mercury's solution is brilliantly simple: the <span class='sub-hi'>Caller is the ONLY Timing Master (M)</span> for the entire session.",
+      "audioDur": 7.02,
+      "padAfter": 0.35,
+      "spokenText": "Mercury's solution is brilliantly simple: the Caller is the ONLY Timing Master (M) for the entire session."
+    },
+    {
+      "scene": "s2",
+      "dur": 8.55,
+      "reveal": "slots",
+      "text": "The <span class='sub-hi'>Callee (S)</span> has NO blind timers. It only transmits inside reserved time slots anchored to an M frame it decoded.",
+      "audioDur": 8.2,
+      "padAfter": 0.35,
+      "spokenText": "The Callee (S) has NO blind timers. It only transmits inside reserved time slots anchored to an M frame it decoded."
+    },
+    {
+      "scene": "s2",
+      "dur": 10.37,
+      "reveal": "zero",
+      "text": "M knows every slot it opened and stays clear of them — achieving <span class='sub-hi'>0 collisions in 960 deep-fade runs</span> (no NAV headers needed!).",
+      "audioDur": 9.72,
+      "padAfter": 0.65,
+      "spokenText": "M knows every slot it opened and stays clear of them — achieving 0 collisions in 960 deep-fade runs (no NAV headers needed!)."
+    },
+    {
+      "scene": "s3",
+      "dur": 9.67,
+      "reveal": "tones",
+      "text": "What if static drops below −10 dB, where even DATAC16 control frames fail? Mercury switches to <span class='sub-hi'>Welch-Costas tone patterns</span>.",
+      "audioDur": 9.32,
+      "padAfter": 0.35,
+      "spokenText": "What if static drops below minus 10 decibels, where even DATAC16 control frames fail? Mercury switches to Welch-Costas tone patterns."
+    },
+    {
+      "scene": "s3",
+      "dur": 11.95,
+      "reveal": "keyed",
+      "text": "Just 16 MFSK tones lasting <span class='sub-hi'>0.64 seconds</span> — detected down to <span class='sub-hi'>−14 dB SNR</span>! Each session derives its own unique tone sequence.",
+      "audioDur": 11.6,
+      "padAfter": 0.35,
+      "spokenText": "Just 16 M F S K tones lasting 0.64 seconds — detected down to minus 14 decibels S N R! Each session derives its own unique tone sequence."
+    },
+    {
+      "scene": "s3",
+      "dur": 10.69,
+      "reveal": "ackbrk",
+      "text": "Patterns send ultra-fast floor ACKs, BREAK hints, and instant DISCONNECT replies — 4.8× shorter than a DATAC16 frame.",
+      "audioDur": 10.04,
+      "padAfter": 0.65,
+      "spokenText": "Patterns send ultra-fast floor ACKs, BREAK hints, and instant DISCONNECT replies — 4.8 times shorter than a DATAC16 frame."
+    },
+    {
+      "scene": "s4",
+      "dur": 14.03,
+      "reveal": "call",
+      "text": "Even connecting is smart: callers try 2–4 fast DATAC16 CALLs first, then alternate with MFSK; listeners hear BOTH 1 kHz &amp; 500 Hz floors.",
+      "audioDur": 13.68,
+      "padAfter": 0.35,
+      "spokenText": "Even connecting is smart: callers try 2 to 4 fast DATAC16 CALLs first, then alternate with M F S K; listeners hear BOTH 1 kilohertz and 500 hertz floors."
+    },
+    {
+      "scene": "s4",
+      "dur": 13.846,
+      "reveal": "tla",
+      "text": "Best of all: Mercury's blocks, turns, rungs, connects, and teardowns are <span class='sub-hi'>formally verified in TLA+ &amp; TLAPS</span> (823 mathematical proofs)!",
+      "audioDur": 13.04,
+      "padAfter": 0.8,
+      "spokenText": "Best of all: Mercury's blocks, turns, rungs, connects, and teardowns are formally verified in T L A plus and T L A P S (823 mathematical proofs)!"
+    }
+  ],
+  "audio": "../audio/ep05-turns-and-tones.opus",
+  "ttsModel": "google/gemini-3.8-flash-tts",
+  "ttsVoice": "Sulafat",
+  "totalAudioDur": 104.876
+}

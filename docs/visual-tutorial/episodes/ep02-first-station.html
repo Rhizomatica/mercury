@@ -1,0 +1,457 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Ep 02 · Your First Mercury Station: Audio, Waterfall &amp; First Link</title>
+<link rel="stylesheet" href="../assets/theme.css">
+</head>
+<body>
+<div class="app-shell">
+  <header class="top-bar">
+    <div class="top-left">
+      <a class="nav-btn" href="../index.html">← Hub</a>
+      <a class="nav-btn" href="../mindmap/diataxis-mindmap.html">Mindmap</a>
+      <span class="ep-badge tutorials">🎓 Tutorial · Ep 02</span>
+      <span class="top-title">Your First Mercury Station: Audio, Waterfall &amp; First Link</span>
+    </div>
+    <div class="top-right">
+      <a class="nav-btn" href="ep01-meet-mercury.html">← Ep 01</a>
+      <button class="nav-btn" id="dlSrtBtn">⬇ .SRT</button>
+      <button class="nav-btn" id="dlVttBtn">⬇ .VTT</button>
+      <button class="nav-btn" id="recBtn">🎬 Record (R)</button>
+      <a class="nav-btn primary" href="ep03-speed-ladder.html">Ep 03 →</a>
+    </div>
+  </header>
+
+  <div class="stage-viewport">
+    <div class="stage" id="stage">
+      <div class="stage-hud">
+        <div class="stage-brand"><span class="dot"></span> MERCURY v1.9.27 · EP 02</div>
+        <div class="stage-scene-tag" id="stageSceneTag">Launch mercury-ui</div>
+      </div>
+
+      <!-- SCENE 1: mercury-ui Anatomy -->
+      <div class="scene active" data-scene="s1">
+        <svg viewBox="0 0 1280 720" xmlns="http://www.w3.org/2000/svg">
+          <text x="640" y="96" fill="#eef4fc" font-size="33" font-weight="900" text-anchor="middle">Inside the Single-Binary Mercury GUI (mercury-ui)</text>
+
+          <!-- Mockup of real Fyne Mercury Modem window -->
+          <g data-reveal="launch" transform="translate(150,126)">
+            <rect width="640" height="432" rx="14" fill="#181c24" stroke="#3b4d68" stroke-width="2.2"/>
+            <!-- Titlebar -->
+            <rect width="640" height="36" rx="14" fill="#252c38"/>
+            <circle cx="22" cy="18" r="5" fill="#f87171"/>
+            <circle cx="38" cy="18" r="5" fill="#fbbf24"/>
+            <circle cx="54" cy="18" r="5" fill="#4ade80"/>
+            <text x="320" y="23" fill="#e2e8f0" font-size="13" font-weight="700" text-anchor="middle">Mercury Modem (v1.9.27)</text>
+            <!-- Menu row -->
+            <text x="20" y="56" fill="#93a7c4" font-size="12" font-weight="600">Remote Control  ·  Settings (Soundcards / Radio / TCP Ports / Waterfall)  ·  Logs  ·  Help</text>
+
+            <!-- Top cards: TX Gain + Telemetry -->
+            <g data-reveal="inapp">
+              <rect x="16" y="70" width="230" height="128" rx="8" fill="#11161f" stroke="#2c3a50"/>
+              <text x="30" y="92" fill="#ff7a1a" font-size="12.5" font-weight="800">TX AUDIO DRIVE</text>
+              <rect x="30" y="108" width="200" height="8" rx="4" fill="#253247"/>
+              <rect x="30" y="108" width="118" height="8" rx="4" fill="#ff7a1a"/>
+              <circle cx="148" cy="112" r="7" fill="#fff"/>
+              <text x="30" y="138" fill="#cbd5e1" font-size="12">Gain: 0.0 dB  |  Peak: -9.4 dBFS</text>
+              <rect x="30" y="150" width="200" height="14" rx="3" fill="#090d14" stroke="#2c3a50"/>
+              <rect x="32" y="152" width="128" height="10" rx="2" fill="#4ade80"/>
+              <text x="30" y="182" fill="#93a7c4" font-size="11">Adjust drive without touching OS mixer</text>
+
+              <rect x="260" y="70" width="364" height="128" rx="8" fill="#11161f" stroke="#2c3a50"/>
+              <text x="276" y="92" fill="#38bdf8" font-size="12.5" font-weight="800">LIVE TELEMETRY</text>
+              <text x="276" y="116" fill="#e2e8f0" font-family="monospace" font-size="12.5">Bitrate: 976 bps (DATAC1)</text>
+              <text x="276" y="136" fill="#4ade80" font-family="monospace" font-size="12.5">SNR: +8.4 dB  ·  Offset: +6 Hz</text>
+              <text x="276" y="156" fill="#ffd2ad" font-family="monospace" font-size="12.5">Call: PU2UIT → K7EK  [RX]</text>
+              <rect x="276" y="168" width="142" height="22" rx="6" fill="#143524" stroke="#4ade80"/>
+              <text x="347" y="183" fill="#4ade80" font-size="11.5" font-weight="800" text-anchor="middle">TCP: In app</text>
+              <rect x="434" y="166" width="174" height="26" rx="6" fill="#ff7a1a"/>
+              <text x="521" y="183" fill="#0b111c" font-size="11.5" font-weight="900" text-anchor="middle">Launch Mercury Client</text>
+            </g>
+
+            <!-- Spectrum + Waterfall area -->
+            <rect x="16" y="210" width="608" height="206" rx="8" fill="#070c14" stroke="#2c3a50"/>
+            <!-- Spectrum trace -->
+            <path d="M24 275 L150 273 L220 270 L260 232 L300 226 L340 232 L380 271 L614 275" fill="none" stroke="#38bdf8" stroke-width="2"/>
+            <line x1="312" y1="216" x2="312" y2="410" stroke="#ff7a1a" stroke-dasharray="4 4" stroke-width="1.5"/>
+            <text x="320" y="232" fill="#ff7a1a" font-size="11" font-weight="800">1500 Hz</text>
+            <!-- Stylized scrolling waterfall stripes -->
+            <g opacity="0.88">
+              <rect x="24" y="290" width="590" height="118" fill="#091529"/>
+              <rect x="262" y="290" width="100" height="118" fill="#ff7a1a" fill-opacity="0.35" class="anim-fade-rf"/>
+              <rect x="282" y="290" width="60" height="118" fill="#fde047" fill-opacity="0.45" class="anim-fade-rf"/>
+            </g>
+          </g>
+
+          <!-- Right callout card: In-App advantage -->
+          <g data-reveal="ports" transform="translate(822,165)">
+            <rect width="340" height="350" rx="16" fill="#101d2d" stroke="#4ade80" stroke-width="2.2"/>
+            <text x="170" y="40" fill="#4ade80" font-size="18" font-weight="900" text-anchor="middle">Why "In app" Rocks</text>
+            <text x="24" y="82" fill="#e2e8f0" font-size="14" font-weight="700">1. Zero setup friction</text>
+            <text x="24" y="104" fill="#93a7c4" font-size="13">Engine is linked right inside the GUI.</text>
+            <text x="24" y="148" fill="#e2e8f0" font-size="14" font-weight="700">2. TNC ports stay free</text>
+            <text x="24" y="170" fill="#93a7c4" font-size="13">Ports 8300, 8301 &amp; 8100 remain open</text>
+            <text x="24" y="188" fill="#93a7c4" font-size="13">for Pat, VarAC, BPQ32, or Reticulum.</text>
+            <text x="24" y="232" fill="#e2e8f0" font-size="14" font-weight="700">3. Automatic handoff</text>
+            <text x="24" y="254" fill="#93a7c4" font-size="13">If an external app connects to 8300,</text>
+            <text x="24" y="272" fill="#93a7c4" font-size="13">the chat window politely yields.</text>
+            <rect x="24" y="298" width="292" height="34" rx="8" fill="#172d22" stroke="#4ade80"/>
+            <text x="170" y="320" fill="#86efac" font-size="12.5" font-weight="800" text-anchor="middle">Or attach remotely via WebSocket!</text>
+          </g>
+        </svg>
+      </div>
+
+      <!-- SCENE 2: Audio & PTT Safety Check -->
+      <div class="scene" data-scene="s2">
+        <svg viewBox="0 0 1280 720" xmlns="http://www.w3.org/2000/svg">
+          <text x="640" y="98" fill="#eef4fc" font-size="34" font-weight="900" text-anchor="middle">Step-by-Step: Audio, PTT &amp; Safe Test</text>
+
+          <!-- Step 1: Soundcard -->
+          <g data-reveal="audio" transform="translate(75,148)">
+            <rect width="352" height="395" rx="16" fill="#111d2e" stroke="#38bdf8" stroke-width="2.2"/>
+            <circle cx="42" cy="40" r="20" fill="#38bdf8"/>
+            <text x="42" y="47" fill="#0b111c" font-size="18" font-weight="900" text-anchor="middle">1</text>
+            <text x="76" y="46" fill="#38bdf8" font-size="20" font-weight="900">Pick Audio Device</text>
+            <g transform="translate(24,84)" font-size="13.5" fill="#dce6f5">
+              <text y="16" font-weight="700" fill="#fff">Default OS Audio Backends:</text>
+              <text y="46">• Linux: <tspan fill="#4ade80" font-weight="700">ALSA</tspan> (or PulseAudio)</text>
+              <text y="74">• Windows: <tspan fill="#38bdf8" font-weight="700">WASAPI</tspan> (or DirectSound)</text>
+              <text y="102">• macOS: <tspan fill="#c084fc" font-weight="700">CoreAudio</tspan> (persistent UID)</text>
+              <text y="130">• Android: <tspan fill="#fbbf24" font-weight="700">AAudio</tspan> (Google Play · OTG)</text>
+              <rect y="162" width="304" height="58" rx="9" fill="#0a1220" stroke="#2d4566"/>
+              <text x="152" y="186" fill="#7dd3fc" font-family="monospace" font-size="13" font-weight="700" text-anchor="middle">$ mercury -z</text>
+              <text x="152" y="207" fill="#93a7c4" font-size="12" text-anchor="middle">Lists every soundcard ID on CLI</text>
+              <text y="256" fill="#93a7c4" font-size="12.5">Tip: Pick your radio's "USB Audio CODEC",</text>
+              <text y="276" fill="#93a7c4" font-size="12.5">not your laptop's built-in speakers!</text>
+            </g>
+          </g>
+
+          <!-- Step 2: PTT -->
+          <g data-reveal="ptt" transform="translate(464,148)">
+            <rect width="352" height="395" rx="16" fill="#111d2e" stroke="#ff7a1a" stroke-width="2.2"/>
+            <circle cx="42" cy="40" r="20" fill="#ff7a1a"/>
+            <text x="42" y="47" fill="#0b111c" font-size="18" font-weight="900" text-anchor="middle">2</text>
+            <text x="76" y="46" fill="#ff7a1a" font-size="20" font-weight="900">Choose PTT Method</text>
+            <g transform="translate(24,84)" font-size="13.5" fill="#dce6f5">
+              <text y="16" font-weight="700" fill="#fff">5 Built-in Radio Keying Options:</text>
+              <text y="48">• <tspan fill="#ffd2ad" font-weight="700">hamlib:</tspan> CAT cable, rigctld, Direct USB</text>
+              <text y="78">• <tspan fill="#ffd2ad" font-weight="700">serial:</tspan> RTS/DTR (DigiRig, AIOC)</text>
+              <text y="108">• <tspan fill="#ffd2ad" font-weight="700">cm108:</tspan> USB HID GPIO pin (AIOC/dongle)</text>
+              <text y="138">• <tspan fill="#ffd2ad" font-weight="700">hermes_shm:</tspan> sBitx shared memory</text>
+              <text y="168">• <tspan fill="#93a7c4" font-weight="700">none (default):</tspan> Let host app/VOX key</text>
+              <rect y="198" width="304" height="72" rx="9" fill="#1e150c" stroke="#ff7a1a" stroke-opacity="0.6"/>
+              <text x="152" y="222" fill="#ffd2ad" font-size="13" font-weight="800" text-anchor="middle">Bonus: Hermes-Lite 2 (-x hl2)</text>
+              <text x="152" y="244" fill="#cbd5e1" font-size="12" text-anchor="middle">No soundcard or PTT wire needed —</text>
+              <text x="152" y="260" fill="#cbd5e1" font-size="12" text-anchor="middle">I/Q &amp; MOX keying travel over Ethernet!</text>
+            </g>
+          </g>
+
+          <!-- Step 3: Safe Verification -->
+          <g data-reveal="safety" transform="translate(853,148)">
+            <rect width="352" height="395" rx="16" fill="#111d2e" stroke="#4ade80" stroke-width="2.2"/>
+            <circle cx="42" cy="40" r="20" fill="#4ade80"/>
+            <text x="42" y="47" fill="#0b111c" font-size="18" font-weight="900" text-anchor="middle">3</text>
+            <text x="76" y="46" fill="#4ade80" font-size="20" font-weight="900">Safe TX Check</text>
+            <g transform="translate(24,86)">
+              <rect width="304" height="92" rx="10" fill="#0d2219" stroke="#4ade80" stroke-width="1.5"/>
+              <text x="16" y="26" fill="#4ade80" font-family="monospace" font-size="14" font-weight="800">$ mercury -C mercury.ini -Q</text>
+              <text x="16" y="52" fill="#e2e8f0" font-size="13">Keys your radio for exactly 1 second,</text>
+              <text x="16" y="72" fill="#e2e8f0" font-size="13">unkeys cleanly, and exits.</text>
+
+              <rect y="112" width="304" height="122" rx="10" fill="#181b28" stroke="#fbbf24" stroke-width="1.5"/>
+              <text x="16" y="138" fill="#fbbf24" font-family="monospace" font-size="14" font-weight="800">TUNE -15   /   TUNE OFF</text>
+              <text x="16" y="164" fill="#e2e8f0" font-size="13">Steady 1000 Hz tone for antenna tuners</text>
+              <text x="16" y="184" fill="#e2e8f0" font-size="13">and setting clean ALC / drive level.</text>
+              <text x="16" y="212" fill="#fde68a" font-size="12.5" font-weight="800">🛡 Hard 60-second auto-unkey safety!</text>
+
+              <text x="152" y="274" fill="#93a7c4" font-size="12.5" text-anchor="middle">Set tx_delay_ms (default 10 ms) if slow relay.</text>
+            </g>
+          </g>
+        </svg>
+      </div>
+
+      <!-- SCENE 3: Reading the 1500 Hz Waterfall -->
+      <div class="scene" data-scene="s3">
+        <svg viewBox="0 0 1280 720" xmlns="http://www.w3.org/2000/svg">
+          <text x="640" y="96" fill="#eef4fc" font-size="34" font-weight="900" text-anchor="middle">Reading the Waterfall &amp; Dialing In</text>
+
+          <!-- Large Waterfall Display -->
+          <g data-reveal="wf" transform="translate(90,130)">
+            <rect width="740" height="420" rx="14" fill="#070d17" stroke="#38bdf8" stroke-width="2.2"/>
+            <!-- Frequency axis -->
+            <rect width="740" height="36" rx="14" fill="#111d2e"/>
+            <g fill="#93a7c4" font-family="monospace" font-size="12.5" text-anchor="middle">
+              <text x="70" y="23">500 Hz</text>
+              <text x="220" y="23">1000 Hz</text>
+              <text x="370" y="23" fill="#ff7a1a" font-weight="900">1500 Hz ★</text>
+              <text x="520" y="23">2000 Hz</text>
+              <text x="670" y="23">2500 Hz</text>
+            </g>
+            <!-- Passband bracket (300..2700 Hz) -->
+            <rect x="30" y="42" width="680" height="122" fill="#091322"/>
+            <!-- Live Spectrum Curve -->
+            <path d="M 35 152 L 150 150 L 210 148 L 222 86 L 260 80 L 370 76 L 480 80 L 518 86 L 530 148 L 705 152" fill="rgba(56,189,248,0.16)" stroke="#38bdf8" stroke-width="2.5"/>
+
+            <!-- Scrolling Waterfall Box -->
+            <clipPath id="wfClip"><rect x="30" y="172" width="680" height="232" rx="6"/></clipPath>
+            <rect x="30" y="172" width="680" height="232" rx="6" fill="#071226" stroke="#1f3454"/>
+            <g clip-path="url(#wfClip)">
+              <!-- DATAC16 narrow burst -->
+              <rect x="342" y="182" width="56" height="42" fill="#4ade80" fill-opacity="0.72" class="anim-fade-rf"/>
+              <text x="370" y="208" fill="#06120c" font-size="11.5" font-weight="900" text-anchor="middle">DATAC16</text>
+              <!-- DATAC1 wide burst -->
+              <rect x="218" y="242" width="304" height="66" fill="#ff7a1a" fill-opacity="0.78" class="anim-fade-rf"/>
+              <text x="370" y="280" fill="#0b111c" font-size="14" font-weight="900" text-anchor="middle">DATAC1 (1687 Hz wide)</text>
+              <!-- MFSK 32-tone burst -->
+              <rect x="276" y="324" width="188" height="66" fill="#c084fc" fill-opacity="0.68" class="anim-fade-rf"/>
+              <text x="370" y="362" fill="#0b111c" font-size="13" font-weight="900" text-anchor="middle">MFSK (1000 Hz · 32 tones)</text>
+            </g>
+
+            <!-- 1500 Hz Centerline -->
+            <g data-reveal="center">
+              <line x1="370" y1="36" x2="370" y2="412" stroke="#ff7a1a" stroke-width="2.5" stroke-dasharray="6 4"/>
+              <rect x="272" y="114" width="196" height="26" rx="13" fill="#2b1507" stroke="#ff7a1a"/>
+              <text x="370" y="131" fill="#ffd2ad" font-size="12" font-weight="800" text-anchor="middle">ALL Modes Centered @ 1500 Hz</text>
+            </g>
+          </g>
+
+          <!-- Right: Key Operator Gauges -->
+          <g data-reveal="meters" transform="translate(860,130)">
+            <rect width="340" height="420" rx="16" fill="#111d2e" stroke="#4ade80" stroke-width="2"/>
+            <text x="170" y="40" fill="#eef4fc" font-size="19" font-weight="900" text-anchor="middle">3 Numbers to Watch</text>
+
+            <rect x="22" y="64" width="296" height="96" rx="10" fill="#132236" stroke="#4ade80"/>
+            <text x="38" y="92" fill="#4ade80" font-size="15" font-weight="800">1. SNR (Signal-to-Noise)</text>
+            <text x="38" y="116" fill="#cbd5e1" font-size="13">How loud the signal is vs static.</text>
+            <text x="38" y="138" fill="#86efac" font-size="12.5" font-weight="700">Works from +20 dB down to −14 dB!</text>
+
+            <rect x="22" y="178" width="296" height="106" rx="10" fill="#24160c" stroke="#ff7a1a"/>
+            <text x="38" y="206" fill="#ff7a1a" font-size="15" font-weight="800">2. Carrier Freq Offset</text>
+            <text x="38" y="230" fill="#cbd5e1" font-size="13">How close your dial is to peer's dial.</text>
+            <text x="38" y="252" fill="#ffd2ad" font-size="12.5" font-weight="700">OFDM needs ±50 Hz · MFSK ±100 Hz</text>
+            <text x="38" y="272" fill="#93a7c4" font-size="11.5">Always use USB (Upper Sideband)!</text>
+
+            <rect x="22" y="302" width="296" height="96" rx="10" fill="#132236" stroke="#38bdf8"/>
+            <text x="38" y="330" fill="#38bdf8" font-size="15" font-weight="800">3. TX Peak Level (dBFS)</text>
+            <text x="38" y="354" fill="#cbd5e1" font-size="13">Keep audio clean (no red clipping).</text>
+            <text x="38" y="376" fill="#7dd3fc" font-size="12.5" font-weight="700">Watch radio ALC meter: minimal/zero!</text>
+          </g>
+        </svg>
+      </div>
+
+      <!-- SCENE 4: First Connection Sequence -->
+      <div class="scene" data-scene="s4">
+        <svg viewBox="0 0 1280 720" xmlns="http://www.w3.org/2000/svg">
+          <text x="640" y="96" fill="#eef4fc" font-size="34" font-weight="900" text-anchor="middle">Making Your Very First ARQ Connection</text>
+
+          <!-- Left station steps -->
+          <g data-reveal="steps" transform="translate(86,144)">
+            <rect width="340" height="400" rx="16" fill="#121e30" stroke="#4ade80" stroke-width="2.2"/>
+            <text x="170" y="38" fill="#4ade80" font-size="18" font-weight="900" text-anchor="middle">YOU (PU2UIT)</text>
+            <g transform="translate(22,64)" font-family="monospace" font-size="13.5">
+              <rect width="296" height="44" rx="8" fill="#0b1524" stroke="#4ade80"/>
+              <text x="14" y="27" fill="#86efac" font-weight="800">1. MYCALL PU2UIT</text>
+              <rect y="60" width="296" height="44" rx="8" fill="#0b1524" stroke="#38bdf8"/>
+              <text x="14" y="87" fill="#7dd3fc" font-weight="800">2. BW2300  (or BW500)</text>
+              <rect y="120" width="296" height="44" rx="8" fill="#0b1524" stroke="#ff7a1a"/>
+              <text x="14" y="147" fill="#ffd2ad" font-weight="800">3. CONNECT PU2UIT K7EK</text>
+              <rect y="196" width="296" height="114" rx="10" fill="#13251e" stroke="#4ade80" stroke-dasharray="4 4"/>
+              <text x="148" y="224" fill="#fff" font-family="sans-serif" font-size="14" font-weight="800" text-anchor="middle">In Mercury Client GUI:</text>
+              <text x="148" y="250" fill="#cbd5e1" font-family="sans-serif" font-size="13" text-anchor="middle">Just type your callsign &amp; peer callsign</text>
+              <text x="148" y="272" fill="#cbd5e1" font-family="sans-serif" font-size="13" text-anchor="middle">and press Connect — Mercury sends</text>
+              <text x="148" y="294" fill="#86efac" font-family="sans-serif" font-size="13" font-weight="700" text-anchor="middle">these TNC commands for you!</text>
+            </g>
+          </g>
+
+          <!-- Middle Air Exchange -->
+          <g data-reveal="qso" transform="translate(454,154)">
+            <text x="186" y="16" fill="#93a7c4" font-size="13" font-weight="800" text-anchor="middle" letter-spacing="1.2">OVER HF RADIO (AUTOMATIC)</text>
+
+            <!-- Step A: CALL2 -->
+            <line x1="16" y1="68" x2="354" y2="68" stroke="#ff7a1a" stroke-width="4" class="anim-flow"/>
+            <rect x="66" y="40" width="240" height="32" rx="16" fill="#2b1507" stroke="#ff7a1a"/>
+            <text x="186" y="61" fill="#ffd2ad" font-size="13" font-weight="800" text-anchor="middle">CALL2 (DATAC16 · BW2300)</text>
+
+            <!-- Step B: ACCEPT -->
+            <line x1="354" y1="146" x2="16" y2="146" stroke="#38bdf8" stroke-width="4" class="anim-flow-rev"/>
+            <rect x="44" y="118" width="284" height="32" rx="16" fill="#0d2538" stroke="#38bdf8"/>
+            <text x="186" y="139" fill="#7dd3fc" font-size="13" font-weight="800" text-anchor="middle">ACCEPT (Start Rung + Nonce + SNR)</text>
+
+            <!-- Step C: CONNECTED -->
+            <rect x="24" y="190" width="324" height="46" rx="10" fill="#123020" stroke="#4ade80" stroke-width="2"/>
+            <text x="186" y="219" fill="#4ade80" font-family="monospace" font-size="14.5" font-weight="900" text-anchor="middle">CONNECTED PU2UIT K7EK 2300</text>
+
+            <!-- Step D: Carousel Data -->
+            <line x1="16" y1="286" x2="354" y2="286" stroke="#4ade80" stroke-width="4" class="anim-flow"/>
+            <line x1="354" y1="308" x2="16" y2="308" stroke="#c084fc" stroke-width="3.5" class="anim-flow-rev"/>
+            <text x="186" y="275" fill="#86efac" font-size="13" font-weight="800" text-anchor="middle">Chat &amp; Files ride the Carousel!</text>
+
+            <!-- Step E: DISCONNECT -->
+            <rect x="76" y="336" width="220" height="34" rx="17" fill="#1e1930" stroke="#c084fc"/>
+            <text x="186" y="358" fill="#e9d5ff" font-size="12.5" font-weight="800" text-anchor="middle">Clean Drain → DISCONNECTED</text>
+          </g>
+
+          <!-- Right station -->
+          <g data-reveal="qso" transform="translate(854,144)">
+            <rect width="340" height="400" rx="16" fill="#121e30" stroke="#38bdf8" stroke-width="2.2"/>
+            <text x="170" y="38" fill="#38bdf8" font-size="18" font-weight="900" text-anchor="middle">PEER (K7EK)</text>
+            <g transform="translate(22,64)" font-family="monospace" font-size="13.5">
+              <rect width="296" height="44" rx="8" fill="#0b1524" stroke="#38bdf8"/>
+              <text x="14" y="27" fill="#7dd3fc" font-weight="800">MYCALL K7EK</text>
+              <rect y="60" width="296" height="44" rx="8" fill="#0b1524" stroke="#4ade80"/>
+              <text x="14" y="87" fill="#86efac" font-weight="800">LISTEN ON</text>
+              <rect y="128" width="296" height="182" rx="10" fill="#0f1d2e" stroke="#2d496e"/>
+              <text x="148" y="158" fill="#eef4fc" font-family="sans-serif" font-size="14" font-weight="800" text-anchor="middle">Waiting Station Listens On:</text>
+              <text x="20" y="190" fill="#4ade80" font-family="sans-serif" font-size="13.5">• DATAC16 (fast 3.74 s CALL)</text>
+              <text x="20" y="218" fill="#c084fc" font-family="sans-serif" font-size="13.5">• MFSK 1 kHz (weak-signal CALL)</text>
+              <text x="20" y="246" fill="#38bdf8" font-family="sans-serif" font-size="13.5">• MFSK 500 Hz (narrow CALL)</text>
+              <text x="20" y="286" fill="#ffd2ad" font-family="sans-serif" font-size="12.5" font-weight="700">All 3 simultaneously — auto-answers!</text>
+            </g>
+          </g>
+        </svg>
+      </div>
+
+      <div class="subtitle-wrap" id="subtitleWrap"><div class="subtitle-box" id="subtitleBox"></div></div>
+      <div class="stage-progress"><div class="stage-progress-fill" id="stageProgressFill"></div></div>
+    </div>
+  </div>
+
+  <footer class="controls-bar">
+    <button class="nav-btn primary" id="playBtn">▶ Play</button>
+    <div class="scrubber-wrap">
+      <input type="range" class="scrubber" id="scrubber" min="0" max="1000" value="0">
+      <div class="scene-pips" id="scenePips"></div>
+    </div>
+    <span class="time-readout" id="timeReadout">00:00 / 00:00</span>
+    <button class="nav-btn" id="speedBtn">1×</button>
+    <button class="nav-btn" id="subBtn">CC: ON</button>
+    <button class="nav-btn" id="fsBtn">⛶</button>
+  </footer>
+</div>
+<div class="rec-toast" id="recToast"></div>
+
+<script>
+window.EPISODE_DATA = {
+  "slug": "ep02-first-station",
+  "episodeNum": 2,
+  "diataxis": "tutorials",
+  "title": "Your First Mercury Station: Audio, Waterfall & First Link",
+  "scenes": [
+    {
+      "id": "s1",
+      "label": "Launch mercury-ui"
+    },
+    {
+      "id": "s2",
+      "label": "Audio & PTT Check"
+    },
+    {
+      "id": "s3",
+      "label": "Reading the Waterfall"
+    },
+    {
+      "id": "s4",
+      "label": "Your First ARQ Link"
+    }
+  ],
+  "cues": [
+    {
+      "scene": "s1",
+      "dur": 5.45,
+      "reveal": "launch",
+      "text": "Ready to get on the air? The easiest starting point is <span class='sub-hi'>mercury-ui</span> — the all-in-one app.",
+      "audioDur": 5.1,
+      "padAfter": 0.35
+    },
+    {
+      "scene": "s1",
+      "dur": 8.03,
+      "reveal": "inapp",
+      "text": "The modem engine runs right inside the window. You see live telemetry, the waterfall, and a built-in chat client.",
+      "audioDur": 7.68,
+      "padAfter": 0.35
+    },
+    {
+      "scene": "s1",
+      "dur": 11.45,
+      "reveal": "ports",
+      "text": "Best part: its <span class='sub-hi'>In app</span> mode leaves TCP ports 8300, 8301, and 8100 free for Pat, VarAC, or UUCP!",
+      "audioDur": 10.8,
+      "padAfter": 0.65
+    },
+    {
+      "scene": "s2",
+      "dur": 10.35,
+      "reveal": "audio",
+      "text": "Step 1: Open Settings → Soundcards and pick your radio's USB audio device (ALSA on Linux, WASAPI on Windows, CoreAudio on Mac).",
+      "audioDur": 10.0,
+      "padAfter": 0.35
+    },
+    {
+      "scene": "s2",
+      "dur": 11.51,
+      "reveal": "ptt",
+      "text": "Step 2: Pick how Mercury keys your radio (PTT) — Hamlib CAT, Serial RTS, CM108 GPIO, or None if another app keys it.",
+      "audioDur": 11.16,
+      "padAfter": 0.35
+    },
+    {
+      "scene": "s2",
+      "dur": 10.21,
+      "reveal": "safety",
+      "text": "Test safely first! Run <span class='sub-hi'>mercury -Q</span> for a 1-second key check, or use <span class='sub-hi'>TUNE</span> (1 kHz tone with a hard 60-second safety stop).",
+      "audioDur": 9.56,
+      "padAfter": 0.65
+    },
+    {
+      "scene": "s3",
+      "dur": 8.63,
+      "reveal": "wf",
+      "text": "Now watch the live <span class='sub-hi'>Waterfall</span>: frequency runs left-to-right, time scrolls down, and bright colors mean radio signals.",
+      "audioDur": 8.28,
+      "padAfter": 0.35
+    },
+    {
+      "scene": "s3",
+      "dur": 10.39,
+      "reveal": "center",
+      "text": "Every Mercury mode sits right on <span class='sub-hi'>1500 Hz</span>! Keep your radio in USB (Upper Sideband) with a wide filter (≥ 2.4 kHz).",
+      "audioDur": 10.04,
+      "padAfter": 0.35
+    },
+    {
+      "scene": "s3",
+      "dur": 9.72,
+      "reveal": "meters",
+      "text": "Watch two numbers: <span class='sub-hi'>SNR</span> (signal above noise) and <span class='sub-hi'>Freq Offset</span> (keep within ±50 Hz for OFDM modes).",
+      "audioDur": 9.07,
+      "padAfter": 0.65
+    },
+    {
+      "scene": "s4",
+      "dur": 8.91,
+      "reveal": "steps",
+      "text": "Time for your first link! Open <span class='sub-hi'>Mercury Client</span>, type your callsign (<span class='sub-hi'>MYCALL</span>), and turn <span class='sub-hi'>LISTEN ON</span>.",
+      "audioDur": 8.56,
+      "padAfter": 0.35
+    },
+    {
+      "scene": "s4",
+      "dur": 7.967,
+      "reveal": "qso",
+      "text": "Click <span class='sub-hi'>CONNECT</span> to call a peer. Mercury sends CALL2 frames, locks in a session, and delivers your messages cleanly!",
+      "audioDur": 7.16,
+      "padAfter": 0.8
+    }
+  ],
+  "audio": "../audio/ep02-first-station.opus",
+  "ttsModel": "google/gemini-3.8-flash-tts",
+  "ttsVoice": "Sulafat",
+  "totalAudioDur": 102.617
+};
+</script>
+<script src="../assets/player.js"></script>
+</body>
+</html>

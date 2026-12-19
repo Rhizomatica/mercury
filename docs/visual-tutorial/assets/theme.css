@@ -1,0 +1,415 @@
+/* Mercury Visual Tutorial — Shared 16:9 YouTube Stage & Animation Framework
+ * Reusable across all HTML+SVG animated episodes.
+ */
+:root {
+  --bg-page: #06090f;
+  --bg-stage: #0b111c;
+  --bg-panel: #121b2b;
+  --border: #23324a;
+  --text: #eef4fc;
+  --muted: #93a7c4;
+  --orange: #ff7a1a;
+  --green: #4ade80;
+  --cyan: #38bdf8;
+  --purple: #c084fc;
+  --cream: #fff6c0;
+  --red: #f87171;
+  --amber: #fbbf24;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+html, body {
+  width: 100%;
+  height: 100%;
+  background: var(--bg-page);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, "Noto Sans", sans-serif;
+  overflow: hidden;
+}
+
+.app-shell {
+  display: flex;
+  flex-direction: column;
+  width: 100vw;
+  height: 100vh;
+}
+
+/* Top bar (hidden in Recording Mode) */
+.top-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 18px;
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+  z-index: 20;
+}
+
+.top-left, .top-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.ep-badge {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.7px;
+  text-transform: uppercase;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid currentColor;
+}
+.ep-badge.tutorials { color: var(--green); background: rgba(74,222,128,0.12); }
+.ep-badge.explanation { color: var(--orange); background: rgba(255,122,26,0.14); }
+.ep-badge.howto { color: var(--cyan); background: rgba(56,189,248,0.14); }
+.ep-badge.reference { color: var(--purple); background: rgba(192,132,252,0.14); }
+
+.top-title {
+  font-size: 14.5px;
+  font-weight: 700;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nav-btn {
+  background: #182336;
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 5px 10px;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  transition: border-color 0.15s, background 0.15s;
+}
+.nav-btn:hover { border-color: #60789e; background: #203048; }
+.nav-btn.primary { background: var(--orange); color: #0b111c; border-color: var(--orange); font-weight: 800; }
+.nav-btn.primary:hover { filter: brightness(1.08); }
+
+/* Stage Viewport — always centered 16:9 */
+.stage-viewport {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+  background: radial-gradient(circle at 50% 45%, #111b2c 0%, #06090f 85%);
+}
+
+.stage {
+  position: relative;
+  width: min(100%, calc((100vh - 122px) * 16 / 9));
+  aspect-ratio: 16 / 9;
+  background: var(--bg-stage);
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid #253650;
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.65);
+  container-type: inline-size;
+}
+
+/* Subtle radio grid background */
+.stage::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(rgba(56, 189, 248, 0.04) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(56, 189, 248, 0.04) 1px, transparent 1px);
+  background-size: 40px 40px;
+  pointer-events: none;
+  z-index: 0;
+}
+
+/* Watermark & chapter pill inside 16:9 frame */
+.stage-hud {
+  position: absolute;
+  top: 2.4%;
+  left: 2.5%;
+  right: 2.5%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  pointer-events: none;
+  z-index: 10;
+}
+
+.stage-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.7cqw;
+  font-size: 1.15cqw;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: rgba(238, 244, 252, 0.78);
+  text-transform: uppercase;
+  background: rgba(11, 17, 28, 0.72);
+  border: 1px solid rgba(255, 122, 26, 0.35);
+  padding: 0.4cqw 0.9cqw;
+  border-radius: 999px;
+}
+
+.stage-brand .dot {
+  width: 0.65cqw;
+  height: 0.65cqw;
+  border-radius: 50%;
+  background: var(--orange);
+  box-shadow: 0 0 8px var(--orange);
+}
+
+.stage-scene-tag {
+  font-size: 1.1cqw;
+  font-weight: 700;
+  color: rgba(238, 244, 252, 0.82);
+  background: rgba(11, 17, 28, 0.72);
+  border: 1px solid rgba(147, 167, 196, 0.25);
+  padding: 0.4cqw 0.95cqw;
+  border-radius: 999px;
+}
+
+/* Scene layers (embedded SVGs live here, viewBox="0 0 1280 720") */
+.scene {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  transform: scale(1.015);
+  transition: opacity 0.45s ease, transform 0.55s ease;
+  pointer-events: none;
+  z-index: 2;
+}
+.scene.active {
+  opacity: 1;
+  transform: scale(1);
+  pointer-events: auto;
+  z-index: 4;
+}
+.scene svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+/* Subtitle Safe Zone (lower third, y ≈ 590..710 of 720) */
+.subtitle-wrap {
+  position: absolute;
+  left: 5%;
+  right: 5%;
+  bottom: 3.4%;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+  z-index: 15;
+  transition: opacity 0.2s;
+}
+.subtitle-wrap.hidden { opacity: 0; }
+
+.subtitle-box {
+  background: rgba(6, 10, 17, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.7);
+  backdrop-filter: blur(6px);
+  color: #ffffff;
+  font-size: 1.95cqw;
+  font-weight: 600;
+  line-height: 1.35;
+  text-align: center;
+  padding: 0.95cqw 1.8cqw;
+  border-radius: 0.85cqw;
+  max-width: 88%;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
+}
+
+.subtitle-box .sub-hi {
+  color: var(--cream);
+  font-weight: 800;
+}
+
+/* Thin in-stage timeline progress bar at the very bottom edge */
+.stage-progress {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 4px;
+  background: rgba(255, 255, 255, 0.08);
+  z-index: 16;
+}
+.stage-progress-fill {
+  height: 100%;
+  width: 0%;
+  background: linear-gradient(90deg, var(--orange), var(--amber));
+  transition: width 0.1s linear;
+}
+
+/* Bottom Controls (hidden in Recording Mode) */
+.controls-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 18px;
+  background: var(--bg-panel);
+  border-top: 1px solid var(--border);
+  flex-shrink: 0;
+  z-index: 20;
+}
+
+.scrubber-wrap {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.scrubber {
+  width: 100%;
+  accent-color: var(--orange);
+  cursor: pointer;
+}
+
+.scene-pips {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.scene-pip {
+  font-size: 11px;
+  color: var(--muted);
+  background: #172235;
+  border: 1px solid transparent;
+  padding: 2px 7px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+.scene-pip:hover { color: var(--text); border-color: #465e82; }
+.scene-pip.active { color: #0b111c; background: var(--orange); font-weight: 800; }
+
+.time-readout {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+  color: var(--muted);
+  min-width: 96px;
+  text-align: center;
+}
+
+/* Clean YouTube Recording Mode (press R) */
+body.record-mode .top-bar,
+body.record-mode .controls-bar {
+  display: none !important;
+}
+body.record-mode .stage-viewport {
+  padding: 0;
+  background: #000;
+}
+body.record-mode .stage {
+  width: min(100vw, calc(100vh * 16 / 9));
+  border-radius: 0;
+  border: none;
+  box-shadow: none;
+}
+
+.rec-toast {
+  position: fixed;
+  top: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: rgba(11, 17, 28, 0.92);
+  color: var(--cream);
+  border: 1px solid var(--orange);
+  padding: 8px 16px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 700;
+  z-index: 100;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.3s;
+}
+.rec-toast.show { opacity: 1; }
+
+/* ====== Reusable SVG Animation Utilities ====== */
+@keyframes dashFlow {
+  to { stroke-dashoffset: -48; }
+}
+@keyframes dashRev {
+  to { stroke-dashoffset: 48; }
+}
+@keyframes pulseSoft {
+  0%, 100% { opacity: 0.45; transform: scale(1); }
+  50% { opacity: 1; transform: scale(1.04); }
+}
+@keyframes floatY {
+  0%, 100% { transform: translateY(0px); }
+  50% { transform: translateY(-6px); }
+}
+@keyframes fadeWave {
+  0%, 100% { opacity: 0.95; }
+  45% { opacity: 0.2; }
+  65% { opacity: 0.85; }
+}
+@keyframes blinkLed {
+  0%, 49% { opacity: 1; }
+  50%, 100% { opacity: 0.25; }
+}
+@keyframes packetSlideX {
+  0% { transform: translateX(0px); opacity: 0; }
+  12% { opacity: 1; }
+  88% { opacity: 1; }
+  100% { transform: translateX(260px); opacity: 0; }
+}
+@keyframes packetSlideLeft {
+  0% { transform: translateX(0px); opacity: 0; }
+  12% { opacity: 1; }
+  88% { opacity: 1; }
+  100% { transform: translateX(-260px); opacity: 0; }
+}
+@keyframes dropFall {
+  0% { transform: translateY(-24px); opacity: 0; }
+  20% { opacity: 1; }
+  85% { opacity: 1; }
+  100% { transform: translateY(155px); opacity: 0; }
+}
+@keyframes waterfallScroll {
+  0% { transform: translateY(0px); }
+  100% { transform: translateY(44px); }
+}
+
+.anim-flow { stroke-dasharray: 10 6; animation: dashFlow 1.2s linear infinite; }
+.anim-flow-slow { stroke-dasharray: 10 6; animation: dashFlow 2.2s linear infinite; }
+.anim-flow-rev { stroke-dasharray: 10 6; animation: dashRev 1.4s linear infinite; }
+.anim-pulse { animation: pulseSoft 2.4s ease-in-out infinite; transform-box: fill-box; transform-origin: center; }
+.anim-float { animation: floatY 3.2s ease-in-out infinite; }
+.anim-fade-rf { animation: fadeWave 3.5s ease-in-out infinite; }
+.anim-blink { animation: blinkLed 1.1s steps(1) infinite; }
+.anim-pkt-r { animation: packetSlideX 2.6s linear infinite; }
+.anim-pkt-l { animation: packetSlideLeft 2.6s linear infinite; }
+.anim-drop { animation: dropFall 2.2s ease-in infinite; }
+.anim-wf { animation: waterfallScroll 2.2s linear infinite; }
+
+/* Cue-driven reveal / spotlight inside scenes */
+[data-reveal] {
+  opacity: 0.18;
+  transition: opacity 0.45s ease, filter 0.45s ease;
+}
+[data-reveal].revealed {
+  opacity: 1;
+}
+[data-reveal].spotlight {
+  opacity: 1;
+  filter: drop-shadow(0 0 10px rgba(255, 122, 26, 0.55));
+}
+
+/* Pause CSS animations when timeline is paused */
+.stage.paused * {
+  animation-play-state: paused !important;
+}

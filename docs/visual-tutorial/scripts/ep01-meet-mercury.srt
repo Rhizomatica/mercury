@@ -1,0 +1,43 @@
+1
+00:00:00,000 --> 00:00:06,020
+What happens when the internet, cell towers, and power grid all go dark?
+
+2
+00:00:06,020 --> 00:00:14,130
+Shortwave HF radio bounces off the sky — reaching hundreds or thousands of kilometers with zero infrastructure.
+
+3
+00:00:14,130 --> 00:00:20,940
+Mercury is a free, open-source software modem built by Rhizomatica for the HERMES project.
+
+4
+00:00:20,940 --> 00:00:29,820
+Think of Mercury as a smart bridge: it turns an ordinary SSB (voice) HF radio into a reliable computer data link.
+
+5
+00:00:29,820 --> 00:00:36,850
+Mercury handles the radio tones, error correction, retries, and PTT (Push-To-Talk) keying automatically.
+
+6
+00:00:36,850 --> 00:00:45,010
+To your apps — like email, chat, Winlink, or BBS — Mercury looks like an ordinary TCP network port.
+
+7
+00:00:45,010 --> 00:00:53,710
+Mercury gives you two lanes. First: Carousel ARQ on ports 8300/8301 — a reliable one-to-one link.
+
+8
+00:00:53,710 --> 00:01:03,020
+It adapts speed from deep static whispers up to 3.9 kbps, guaranteeing files arrive byte-for-byte intact.
+
+9
+00:01:03,020 --> 00:01:12,030
+Second: Broadcast mode on port 8100 — one-way group chat, RaptorQ files, beacons, and Reticulum mesh.
+
+10
+00:01:12,030 --> 00:01:24,540
+Mercury v1.9.27 runs on Linux, Raspberry Pi, Windows, macOS — plus iOS, Android on Google Play, and Sailfish OS.
+
+11
+00:01:24,540 --> 00:01:33,107
+Choose the single-binary Fyne GUI, the zero-install Web App, or headless CLI — ready for Episode 2!

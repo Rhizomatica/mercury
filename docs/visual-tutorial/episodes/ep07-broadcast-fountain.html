@@ -1,0 +1,401 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Ep 07 · One-Way Broadcasting: RaptorQ Files, Beacons &amp; Remote Pi</title>
+<link rel="stylesheet" href="../assets/theme.css">
+</head>
+<body>
+<div class="app-shell">
+  <header class="top-bar">
+    <div class="top-left">
+      <a class="nav-btn" href="../index.html">← Hub</a>
+      <a class="nav-btn" href="../mindmap/diataxis-mindmap.html">Mindmap</a>
+      <span class="ep-badge howto">🛠️ How-To + 💡 · Ep 07</span>
+      <span class="top-title">One-Way Broadcasting: RaptorQ Files, Beacons &amp; Remote Pi</span>
+    </div>
+    <div class="top-right">
+      <a class="nav-btn" href="ep06-radios-and-apps.html">← Ep 06</a>
+      <button class="nav-btn" id="dlSrtBtn">⬇ .SRT</button>
+      <button class="nav-btn" id="dlVttBtn">⬇ .VTT</button>
+      <button class="nav-btn" id="recBtn">🎬 Record (R)</button>
+      <a class="nav-btn primary" href="ep08-reference-and-lab.html">Ep 08 →</a>
+    </div>
+  </header>
+
+  <div class="stage-viewport">
+    <div class="stage" id="stage">
+      <div class="stage-hud">
+        <div class="stage-brand"><span class="dot"></span> MERCURY v1.9.27 · EP 07</div>
+        <div class="stage-scene-tag" id="stageSceneTag">Water Fountain Math</div>
+      </div>
+
+      <!-- SCENE 1: RaptorQ Water Fountain Analogy -->
+      <div class="scene active" data-scene="s1">
+        <svg viewBox="0 0 1280 720" xmlns="http://www.w3.org/2000/svg">
+          <text x="640" y="94" fill="#eef4fc" font-size="34" font-weight="900" text-anchor="middle">One-Way Files: The RaptorQ Water Fountain</text>
+
+          <!-- Fountain Nozzle -->
+          <g data-reveal="fountain" transform="translate(390,130)">
+            <rect width="500" height="70" rx="14" fill="#0d2538" stroke="#38bdf8" stroke-width="2.4"/>
+            <text x="250" y="30" fill="#38bdf8" font-size="18" font-weight="900" text-anchor="middle">SENDER · Endless Stream of 41-Byte Symbols</text>
+            <text x="250" y="54" fill="#cbd5e1" font-size="13" text-anchor="middle">Wire-compatible with hermes-broadcast · Max 1.44 MB bundle</text>
+          </g>
+
+          <!-- Animated Falling Droplets into 3 Listener Buckets -->
+          <g data-reveal="bucket">
+            <!-- Left stream -->
+            <circle cx="240" cy="240" r="8" fill="#38bdf8" class="anim-drop"/>
+            <circle cx="268" cy="260" r="8" fill="#4ade80" class="anim-drop" style="animation-delay:0.6s"/>
+            <circle cx="222" cy="252" r="8" fill="#ff7a1a" class="anim-drop" style="animation-delay:1.2s"/>
+
+            <!-- Center stream (with fade loss) -->
+            <circle cx="640" cy="240" r="8" fill="#38bdf8" class="anim-drop" style="animation-delay:0.3s"/>
+            <text x="640" y="316" fill="#f87171" font-size="14" font-weight="800" text-anchor="middle">✕ Fade loses 30%</text>
+            <circle cx="668" cy="255" r="8" fill="#c084fc" class="anim-drop" style="animation-delay:1.1s"/>
+
+            <!-- Right stream (late joiner) -->
+            <circle cx="1020" cy="240" r="8" fill="#ff7a1a" class="anim-drop" style="animation-delay:0.5s"/>
+            <circle cx="1048" cy="260" r="8" fill="#4ade80" class="anim-drop" style="animation-delay:1.3s"/>
+
+            <!-- 3 Buckets -->
+            <g transform="translate(115,380)">
+              <rect width="250" height="92" rx="12" fill="#10251c" stroke="#4ade80" stroke-width="2.2"/>
+              <rect x="8" y="42" width="234" height="42" rx="6" fill="#4ade80" fill-opacity="0.28"/>
+              <text x="125" y="32" fill="#4ade80" font-size="15" font-weight="900" text-anchor="middle">Listener 1 (Clean)</text>
+              <text x="125" y="68" fill="#fff" font-size="13" font-weight="700" text-anchor="middle">Bucket Full → Decoded! ✓</text>
+            </g>
+
+            <g transform="translate(515,380)">
+              <rect width="250" height="92" rx="12" fill="#21160c" stroke="#ff7a1a" stroke-width="2.2"/>
+              <rect x="8" y="54" width="234" height="30" rx="6" fill="#ff7a1a" fill-opacity="0.32"/>
+              <text x="125" y="32" fill="#ff7a1a" font-size="15" font-weight="900" text-anchor="middle">Listener 2 (Fading)</text>
+              <text x="125" y="72" fill="#ffd2ad" font-size="12.5" font-weight="700" text-anchor="middle">Catches 1.4× rounds → Decoded! ✓</text>
+            </g>
+
+            <g transform="translate(915,380)">
+              <rect width="250" height="92" rx="12" fill="#1a132c" stroke="#c084fc" stroke-width="2.2"/>
+              <rect x="8" y="48" width="234" height="36" rx="6" fill="#c084fc" fill-opacity="0.32"/>
+              <text x="125" y="32" fill="#c084fc" font-size="15" font-weight="900" text-anchor="middle">Listener 3 (Joined Late)</text>
+              <text x="125" y="70" fill="#e9d5ff" font-size="12.5" font-weight="700" text-anchor="middle">Starts mid-stream → Decoded! ✓</text>
+            </g>
+          </g>
+
+          <!-- Self-Describing Frame Bar -->
+          <g data-reveal="oti" transform="translate(90,492)">
+            <rect width="1100" height="64" rx="12" fill="#121e30" stroke="#38bdf8" stroke-width="1.8"/>
+            <text x="550" y="27" fill="#7dd3fc" font-size="15" font-weight="900" text-anchor="middle">Every Frame Is Self-Describing: [1 B Type+SID] [8 B OTI] [3 B SBN+ESI] [N × 41-Byte Symbols]</text>
+            <text x="550" y="49" fill="#cbd5e1" font-size="13" text-anchor="middle">Uses Z = 1 single source block (saves 5–17% overhead &amp; prevents periodic-loss starvation). Safe basename-only filenames!</text>
+          </g>
+        </svg>
+      </div>
+
+      <!-- SCENE 2: File-Capable Modes & Measured 5 KB Benchmarks -->
+      <div class="scene" data-scene="s2">
+        <svg viewBox="0 0 1280 720" xmlns="http://www.w3.org/2000/svg">
+          <text x="640" y="92" fill="#eef4fc" font-size="33" font-weight="900" text-anchor="middle">Broadcast File Modes: 41× Speed vs. 24 dB Reach</text>
+          <text x="640" y="120" fill="#93a7c4" font-size="14.5" text-anchor="middle">Measured 5 KB file over AWGN (docs/BROADCAST-FILE.md) — BOTH stations must select the same mode!</text>
+
+          <!-- Table Card -->
+          <g data-reveal="table" transform="translate(80,145)">
+            <rect width="1120" height="316" rx="16" fill="#101a2a" stroke="#38bdf8" stroke-width="2"/>
+            <!-- Header -->
+            <rect width="1120" height="46" rx="16" fill="#162740"/>
+            <g fill="#7dd3fc" font-size="14" font-weight="900">
+              <text x="34" y="29">Mode (-m)</text>
+              <text x="235" y="29">Frame Size</text>
+              <text x="390" y="29">Symbols/Frame</text>
+              <text x="570" y="29">5 KB Time</text>
+              <text x="720" y="29">Goodput</text>
+              <text x="880" y="29">Works Down To (AWGN)</text>
+            </g>
+
+            <!-- Rows -->
+            <g font-family="monospace" font-size="14.5" fill="#e2e8f0">
+              <rect x="14" y="56" width="1092" height="44" rx="8" fill="#2a1509" stroke="#ff7a1a" stroke-opacity="0.5"/>
+              <text x="34" y="83" fill="#ff7a1a" font-weight="800">10 · QAM16C2</text>
+              <text x="235" y="83">1213 B</text>
+              <text x="390" y="83">29 sym</text>
+              <text x="570" y="83" fill="#4ade80" font-weight="900">17 s</text>
+              <text x="720" y="83">2353 bps</text>
+              <text x="880" y="83" fill="#ffd2ad">+17.2 dB (41× faster!)</text>
+
+              <rect x="14" y="108" width="1092" height="44" rx="8" fill="#132236"/>
+              <text x="34" y="135" fill="#4ade80" font-weight="800"> 9 · DATAC17</text>
+              <text x="235" y="135">1180 B</text>
+              <text x="390" y="135">28 sym</text>
+              <text x="570" y="135" font-weight="800">31 s</text>
+              <text x="720" y="135">1290 bps</text>
+              <text x="880" y="135">+7.2 dB</text>
+
+              <rect x="14" y="160" width="1092" height="44" rx="8" fill="#132236"/>
+              <text x="34" y="187" fill="#fbbf24" font-weight="800"> 0 · DATAC1</text>
+              <text x="235" y="187"> 510 B</text>
+              <text x="390" y="187">12 sym</text>
+              <text x="570" y="187" font-weight="800">50 s</text>
+              <text x="720" y="187"> 800 bps</text>
+              <text x="880" y="187">+5.2 dB</text>
+
+              <rect x="14" y="212" width="1092" height="44" rx="8" fill="#14293d" stroke="#38bdf8" stroke-opacity="0.6"/>
+              <text x="34" y="239" fill="#38bdf8" font-weight="800"> 1 · DATAC3 ★</text>
+              <text x="235" y="239"> 126 B</text>
+              <text x="390" y="239"> 2 sym</text>
+              <text x="570" y="239" font-weight="800">167 s</text>
+              <text x="720" y="239"> 240 bps</text>
+              <text x="880" y="239" fill="#7dd3fc">+0.2 dB (Default mode)</text>
+
+              <rect x="14" y="264" width="1092" height="44" rx="8" fill="#12271e" stroke="#4ade80" stroke-opacity="0.6"/>
+              <text x="34" y="291" fill="#4ade80" font-weight="800"> 3 · DATAC4</text>
+              <text x="235" y="291">  54 B</text>
+              <text x="390" y="291"> 1 sym</text>
+              <text x="570" y="291" font-weight="800">695 s</text>
+              <text x="720" y="291">  58 bps</text>
+              <text x="880" y="291" fill="#86efac">−6.8 dB (Robust file floor!)</text>
+            </g>
+          </g>
+
+          <!-- Bottom Warning / Rule -->
+          <g data-reveal="cliff" transform="translate(80,480)">
+            <rect width="1120" height="72" rx="14" fill="#23141a" stroke="#f87171" stroke-width="2"/>
+            <text x="560" y="29" fill="#fca5a5" font-size="15.5" font-weight="900" text-anchor="middle">Minimum File Frame = 53 B (12 B header + 41 B symbol) · DATAC15/16/13/0/14 &amp; MFSK carry Chat/Beacons only</text>
+            <text x="560" y="53" fill="#cbd5e1" font-size="13.5" text-anchor="middle">Send extra cycles on fading links (-c 0 repeats until stopped) — overshoot costs 1 frame, coming up short costs the whole file!</text>
+          </g>
+        </svg>
+      </div>
+
+      <!-- SCENE 3: Sending Files & HERMES Position Beacons -->
+      <div class="scene" data-scene="s3">
+        <svg viewBox="0 0 1280 720" xmlns="http://www.w3.org/2000/svg">
+          <text x="640" y="94" fill="#eef4fc" font-size="34" font-weight="900" text-anchor="middle">Sending Files &amp; HERMES Position Beacons</text>
+
+          <!-- Left: GUI + CLI bcast_file_tool -->
+          <g data-reveal="send" transform="translate(80,145)">
+            <rect width="540" height="404" rx="16" fill="#111d2e" stroke="#4ade80" stroke-width="2.2"/>
+            <text x="270" y="40" fill="#4ade80" font-size="19.5" font-weight="900" text-anchor="middle">Broadcast Files (GUI or CLI)</text>
+
+            <rect x="24" y="64" width="492" height="122" rx="10" fill="#12271e" stroke="#4ade80"/>
+            <text x="42" y="92" fill="#86efac" font-size="15" font-weight="800">Option A: Built-in Fyne GUI</text>
+            <text x="42" y="118" fill="#e2e8f0" font-size="13.5">• Mercury Client → Broadcast file panel</text>
+            <text x="42" y="142" fill="#e2e8f0" font-size="13.5">• Pick file &amp; cycles (or "Until stopped")</text>
+            <text x="42" y="166" fill="#86efac" font-size="13">• Tick "Receive broadcast files" once — survives restarts!</text>
+
+            <rect x="24" y="206" width="492" height="174" rx="10" fill="#09111d" stroke="#38bdf8"/>
+            <text x="42" y="234" fill="#7dd3fc" font-size="15" font-weight="800">Option B: CLI (utils/bcast_file_tool)</text>
+            <g font-family="monospace" font-size="12.5" fill="#dce6f5">
+              <text x="42" y="264" fill="#93a7c4"># Receiver (DATAC1, port 8100):</text>
+              <text x="42" y="286" fill="#4ade80">bcast_file_tool recv ./inbox -m 0 -p 8100</text>
+              <text x="42" y="318" fill="#93a7c4"># Sender (12 cycles, same mode!):</text>
+              <text x="42" y="340" fill="#ffd2ad">bcast_file_tool send report.pdf -m 0 -c 12</text>
+            </g>
+            <text x="42" y="368" fill="#93a7c4" font-size="12">Note: Starting an ARQ session automatically stops a host carousel.</text>
+          </g>
+
+          <!-- Right: HERMES Position Beacons (0x07) -->
+          <g data-reveal="beacon" transform="translate(660,145)">
+            <rect width="540" height="404" rx="16" fill="#111d2e" stroke="#ff7a1a" stroke-width="2.2"/>
+            <text x="270" y="40" fill="#ff7a1a" font-size="19.5" font-weight="900" text-anchor="middle">HERMES Station Beacons (0x07)</text>
+
+            <rect x="24" y="68" width="492" height="92" rx="10" fill="#29160a" stroke="#ff7a1a"/>
+            <text x="42" y="96" fill="#ffd2ad" font-size="15" font-weight="800">Packet Type 0x07 (PACKET_TYPE_STATION)</text>
+            <text x="42" y="122" fill="#e2e8f0" font-size="13.5">Sent over KISS port 8100 with command <tspan font-family="monospace" fill="#ff7a1a">0x03</tspan>.</text>
+            <text x="42" y="144" fill="#cbd5e1" font-size="13">Compact 14-byte position/telemetry beacons for HERMES!</text>
+
+            <rect x="24" y="180" width="492" height="198" rx="10" fill="#0d1726" stroke="#c084fc"/>
+            <text x="42" y="208" fill="#e9d5ff" font-size="15" font-weight="800">TNC Command: BEACONMODE</text>
+            <g font-family="monospace" font-size="13" fill="#dce6f5">
+              <text x="42" y="238" fill="#4ade80">BEACONMODE 8    # DATAC16 (Default!)</text>
+              <text x="42" y="264" fill="#c084fc">BEACONMODE 11   # MFSK 1 kHz (98 B)</text>
+              <text x="42" y="290" fill="#38bdf8">BEACONMODE -1   # Use listen mode</text>
+            </g>
+            <text x="42" y="326" fill="#cbd5e1" font-size="13">Why DATAC16 default? Every running Mercury keeps</text>
+            <text x="42" y="346" fill="#cbd5e1" font-size="13">its control ear on DATAC16 — so EVERY station hears</text>
+            <text x="42" y="366" fill="#86efac" font-size="13" font-weight="700">your beacon regardless of its listen mode!</text>
+          </g>
+        </svg>
+      </div>
+
+      <!-- SCENE 4: Headless Raspberry Pi + WebSocket + PWA -->
+      <div class="scene" data-scene="s4">
+        <svg viewBox="0 0 1280 720" xmlns="http://www.w3.org/2000/svg">
+          <text x="640" y="94" fill="#eef4fc" font-size="34" font-weight="900" text-anchor="middle">Remote Station: Raspberry Pi + WebSocket (-G) + PWA</text>
+
+          <!-- Left: Pi at the Antenna -->
+          <g data-reveal="pi" transform="translate(80,152)">
+            <rect width="415" height="390" rx="16" fill="#12212b" stroke="#4ade80" stroke-width="2.2"/>
+            <text x="207" y="40" fill="#4ade80" font-size="19" font-weight="900" text-anchor="middle">Raspberry Pi at the Antenna</text>
+            <rect x="24" y="64" width="367" height="92" rx="10" fill="#09111d" stroke="#4ade80"/>
+            <g font-family="monospace" font-size="12.5" fill="#86efac">
+              <text x="38" y="92">$ mercury -C mercury.ini -G</text>
+              <text x="38" y="116" fill="#7dd3fc"># Add -T for WSS (OpenSSL TLS)</text>
+              <text x="38" y="140" fill="#ffd2ad"># Add -W to save Pi CPU (no waterfall)</text>
+            </g>
+            <g transform="translate(26,184)" font-size="13.5" fill="#dce6f5">
+              <text y="16">• Built-in RFC 6455 WebSocket + HTTP server</text>
+              <text y="46">• Default port <tspan font-family="monospace" fill="#4ade80">10000</tspan> (<tspan font-family="monospace">/websocket</tspan>)</text>
+              <text y="76">• Up to 32 simultaneous UI viewers</text>
+              <text y="106">• JSON status every 500 ms</text>
+              <text y="136">• Binary spectrum frames every 50 ms (20 fps)</text>
+              <text y="166" fill="#93a7c4" font-size="12.5">• Zero external web server needed!</text>
+            </g>
+          </g>
+
+          <!-- LAN / Wi-Fi / VPN Link -->
+          <g data-reveal="pwa">
+            <line x1="500" y1="316" x2="730" y2="316" stroke="#38bdf8" stroke-width="4.5" class="anim-flow"/>
+            <line x1="730" y1="364" x2="500" y2="364" stroke="#ff7a1a" stroke-width="4" class="anim-flow-rev"/>
+            <rect x="526" y="248" width="180" height="52" rx="10" fill="#0d2538" stroke="#38bdf8"/>
+            <text x="616" y="272" fill="#7dd3fc" font-size="13" font-weight="900" text-anchor="middle">WS / WSS :10000</text>
+            <text x="616" y="290" fill="#cbd5e1" font-size="11.5" text-anchor="middle">LAN · Wi-Fi · Tailscale</text>
+            <text x="616" y="394" fill="#ffd2ad" font-size="12" font-weight="700" text-anchor="middle">Commands + Live Waterfall</text>
+          </g>
+
+          <!-- Right: Any Browser / Phone / Remote Fyne -->
+          <g data-reveal="pwa" transform="translate(738,152)">
+            <rect width="462" height="390" rx="16" fill="#111d2e" stroke="#38bdf8" stroke-width="2.2"/>
+            <text x="231" y="40" fill="#38bdf8" font-size="19" font-weight="900" text-anchor="middle">Control From Any Device</text>
+
+            <rect x="26" y="68" width="410" height="94" rx="10" fill="#17273b" stroke="#38bdf8"/>
+            <text x="44" y="96" fill="#fff" font-size="15" font-weight="800">🌐 Embedded Web UI &amp; Installable PWA</text>
+            <text x="44" y="122" fill="#7dd3fc" font-family="monospace" font-size="13">http://&lt;pi-ip&gt;:10000/</text>
+            <text x="44" y="146" fill="#cbd5e1" font-size="12.5">Or rhizomatica.github.io/mercury/app/</text>
+
+            <rect x="26" y="180" width="410" height="86" rx="10" fill="#17273b" stroke="#4ade80"/>
+            <text x="44" y="208" fill="#fff" font-size="15" font-weight="800">🖥 Remote Fyne GUI / Mercury-qt</text>
+            <text x="44" y="234" fill="#cbd5e1" font-size="13">Remote Control → enter host IP &amp; port 10000.</text>
+            <text x="44" y="254" fill="#86efac" font-size="12.5">Same 6 commands: audio, PTT, HL2, gain, waterfall, call!</text>
+
+            <rect x="26" y="284" width="410" height="80" rx="10" fill="#23160c" stroke="#ff7a1a"/>
+            <text x="44" y="312" fill="#ffd2ad" font-size="14.5" font-weight="800">💾 Built-In Chat Persistence ([store])</text>
+            <text x="44" y="336" fill="#cbd5e1" font-size="12.5">Up to 500 ARQ &amp; broadcast messages saved in JSONL</text>
+            <text x="44" y="354" fill="#cbd5e1" font-size="12.5">and synced automatically when any UI connects!</text>
+          </g>
+        </svg>
+      </div>
+
+      <div class="subtitle-wrap" id="subtitleWrap"><div class="subtitle-box" id="subtitleBox"></div></div>
+      <div class="stage-progress"><div class="stage-progress-fill" id="stageProgressFill"></div></div>
+    </div>
+  </div>
+
+  <footer class="controls-bar">
+    <button class="nav-btn primary" id="playBtn">▶ Play</button>
+    <div class="scrubber-wrap">
+      <input type="range" class="scrubber" id="scrubber" min="0" max="1000" value="0">
+      <div class="scene-pips" id="scenePips"></div>
+    </div>
+    <span class="time-readout" id="timeReadout">00:00 / 00:00</span>
+    <button class="nav-btn" id="speedBtn">1×</button>
+    <button class="nav-btn" id="subBtn">CC: ON</button>
+    <button class="nav-btn" id="fsBtn">⛶</button>
+  </footer>
+</div>
+<div class="rec-toast" id="recToast"></div>
+
+<script>
+window.EPISODE_DATA = {
+  "slug": "ep07-broadcast-fountain",
+  "episodeNum": 7,
+  "diataxis": "howto",
+  "title": "One-Way Broadcasting: RaptorQ Files, Beacons & Remote Pi",
+  "scenes": [
+    {
+      "id": "s1",
+      "label": "Water Fountain Math"
+    },
+    {
+      "id": "s2",
+      "label": "Modes & Cycle Math"
+    },
+    {
+      "id": "s3",
+      "label": "GUI, CLI & Beacons"
+    },
+    {
+      "id": "s4",
+      "label": "Remote Pi + Web PWA"
+    }
+  ],
+  "cues": [
+    {
+      "scene": "s1",
+      "dur": 7.38,
+      "reveal": "fountain",
+      "text": "How do you send a file over HF to 100 listeners at once — when NONE of them can transmit back?",
+      "audioDur": 7.03,
+      "padAfter": 0.35
+    },
+    {
+      "scene": "s1",
+      "dur": 7.56,
+      "reveal": "bucket",
+      "text": "Mercury uses <span class='sub-hi'>RaptorQ fountain coding</span>: like catching water droplets in a bucket — it doesn't matter WHICH droplets you catch!",
+      "audioDur": 7.21,
+      "padAfter": 0.35
+    },
+    {
+      "scene": "s1",
+      "dur": 11.65,
+      "reveal": "oti",
+      "text": "Every frame carries its own 8-byte recipe (OTI) + fixed <span class='sub-hi'>41-byte symbols</span> in one single block — so late joiners decode too!",
+      "audioDur": 11.0,
+      "padAfter": 0.65
+    },
+    {
+      "scene": "s2",
+      "dur": 11.01,
+      "reveal": "table",
+      "text": "Both stations MUST set the same mode by hand! Only modes with ≥ 53-byte frames carry files: <span class='sub-hi'>DATAC4</span> up to <span class='sub-hi'>QAM16C2</span>.",
+      "audioDur": 10.66,
+      "padAfter": 0.35
+    },
+    {
+      "scene": "s2",
+      "dur": 15.6,
+      "reveal": "cliff",
+      "text": "Pick for the path you have: QAM16C2 moves 5 KB in 17 seconds (+17 dB), while DATAC4 takes 695 seconds but reaches −6.8 dB!",
+      "audioDur": 14.95,
+      "padAfter": 0.65
+    },
+    {
+      "scene": "s3",
+      "dur": 9.83,
+      "reveal": "send",
+      "text": "Send files right from the Fyne GUI's <span class='sub-hi'>Broadcast file</span> panel, or on Linux/macOS with <span class='sub-hi'>utils/bcast_file_tool</span> (up to 1.44 MB).",
+      "audioDur": 9.48,
+      "padAfter": 0.35
+    },
+    {
+      "scene": "s3",
+      "dur": 12.77,
+      "reveal": "beacon",
+      "text": "Need to send GPS or station status? Mercury also supports <span class='sub-hi'>HERMES beacons (0x07)</span> via <span class='sub-hi'>BEACONMODE</span> (defaults to DATAC16 so everyone hears it).",
+      "audioDur": 12.12,
+      "padAfter": 0.65
+    },
+    {
+      "scene": "s4",
+      "dur": 11.16,
+      "reveal": "pi",
+      "text": "Want your radio out by the antenna? Run headless <span class='sub-hi'>mercury -G</span> on a Raspberry Pi to open its built-in WebSocket &amp; HTTP server on port 10000.",
+      "audioDur": 10.81,
+      "padAfter": 0.35
+    },
+    {
+      "scene": "s4",
+      "dur": 12.967,
+      "reveal": "pwa",
+      "text": "Open the built-in <span class='sub-hi'>Browser Web UI / PWA</span> from any laptop or phone for a 20 fps waterfall, live SNR, and remote audio/PTT control!",
+      "audioDur": 12.16,
+      "padAfter": 0.8
+    }
+  ],
+  "audio": "../audio/ep07-broadcast-fountain.opus",
+  "ttsModel": "google/gemini-3.8-flash-tts",
+  "ttsVoice": "Sulafat",
+  "totalAudioDur": 99.927
+};
+</script>
+<script src="../assets/player.js"></script>
+</body>
+</html>

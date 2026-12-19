@@ -1,0 +1,478 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Ep 01 · Meet Mercury — Internet-Free Messaging Over HF Radio</title>
+<link rel="stylesheet" href="../assets/theme.css">
+</head>
+<body>
+<div class="app-shell">
+  <header class="top-bar">
+    <div class="top-left">
+      <a class="nav-btn" href="../index.html">← Hub</a>
+      <a class="nav-btn" href="../mindmap/diataxis-mindmap.html">Mindmap</a>
+      <span class="ep-badge tutorials">🎓 Tutorial · Ep 01</span>
+      <span class="top-title">Meet Mercury: Internet-Free Messaging Over HF Radio</span>
+    </div>
+    <div class="top-right">
+      <button class="nav-btn" id="dlSrtBtn" title="Download YouTube .SRT subtitles">⬇ .SRT</button>
+      <button class="nav-btn" id="dlVttBtn" title="Download WebVTT subtitles">⬇ .VTT</button>
+      <button class="nav-btn" id="recBtn" title="Hide UI for clean 16:9 YouTube recording (R)">🎬 Record (R)</button>
+      <a class="nav-btn primary" href="ep02-first-station.html">Ep 02 →</a>
+    </div>
+  </header>
+
+  <div class="stage-viewport">
+    <div class="stage" id="stage">
+      <div class="stage-hud">
+        <div class="stage-brand"><span class="dot"></span> MERCURY v1.9.27 · EP 01</div>
+        <div class="stage-scene-tag" id="stageSceneTag">Off-Grid Problem</div>
+      </div>
+
+      <!-- SCENE 1: Off-Grid Skywave -->
+      <div class="scene active" data-scene="s1">
+        <svg viewBox="0 0 1280 720" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <linearGradient id="sky1" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="#0d1b33"/>
+              <stop offset="65%" stop-color="#0b111c"/>
+              <stop offset="100%" stop-color="#0d1522"/>
+            </linearGradient>
+            <linearGradient id="ionoGrad" x1="0" y1="0" x2="1" y2="0">
+              <stop offset="0%" stop-color="#38bdf8" stop-opacity="0"/>
+              <stop offset="50%" stop-color="#38bdf8" stop-opacity="0.35"/>
+              <stop offset="100%" stop-color="#38bdf8" stop-opacity="0"/>
+            </linearGradient>
+          </defs>
+          <rect width="1280" height="720" fill="url(#sky1)"/>
+
+          <!-- Title banner -->
+          <g data-reveal="hook">
+            <text x="640" y="106" fill="#eef4fc" font-size="38" font-weight="900" text-anchor="middle">When the Internet &amp; Cell Grid Go Dark</text>
+            <!-- Dead Wi-Fi / Cell badges -->
+            <g transform="translate(425,126)">
+              <rect width="130" height="34" rx="17" fill="#2a141b" stroke="#f87171" stroke-width="1.5"/>
+              <text x="65" y="22" fill="#fca5a5" font-size="13.5" font-weight="700" text-anchor="middle">✕ No Wi-Fi / Fiber</text>
+            </g>
+            <g transform="translate(575,126)">
+              <rect width="130" height="34" rx="17" fill="#2a141b" stroke="#f87171" stroke-width="1.5"/>
+              <text x="65" y="22" fill="#fca5a5" font-size="13.5" font-weight="700" text-anchor="middle">✕ No Cell Towers</text>
+            </g>
+            <g transform="translate(725,126)">
+              <rect width="130" height="34" rx="17" fill="#2a141b" stroke="#f87171" stroke-width="1.5"/>
+              <text x="65" y="22" fill="#fca5a5" font-size="13.5" font-weight="700" text-anchor="middle">✕ No Power Grid</text>
+            </g>
+          </g>
+
+          <!-- Ionosphere Sky Bounce -->
+          <g data-reveal="iono">
+            <path d="M 110 230 Q 640 160 1170 230 L 1170 264 Q 640 198 110 264 Z" fill="url(#ionoGrad)"/>
+            <text x="640" y="218" fill="#7dd3fc" font-size="15" font-weight="800" text-anchor="middle" letter-spacing="2">IONOSPHERE (100–350 km UP · NATURAL SKY MIRROR)</text>
+
+            <!-- Curved Earth Horizon -->
+            <path d="M 40 530 Q 640 465 1240 530 L 1240 578 L 40 578 Z" fill="#10201a" stroke="#4ade80" stroke-opacity="0.4" stroke-width="2"/>
+
+            <!-- Left Station (Remote Village / Portable Ham) -->
+            <g transform="translate(175,418)">
+              <path d="M35 12 L20 92 M35 12 L50 92 M24 72 L46 72 M28 50 L42 50" stroke="#93a7c4" stroke-width="2.5"/>
+              <circle cx="35" cy="10" r="6" fill="#ff7a1a" class="anim-pulse"/>
+              <rect x="-45" y="96" width="160" height="44" rx="8" fill="#132234" stroke="#4ade80" stroke-width="1.8"/>
+              <text x="35" y="116" fill="#eef4fc" font-size="13" font-weight="800" text-anchor="middle">Station A (Off-Grid)</text>
+              <text x="35" y="132" fill="#4ade80" font-size="11" font-weight="600" text-anchor="middle">Solar + HF Radio + Mercury</text>
+            </g>
+
+            <!-- Right Station (Gateway / Distant Ham) -->
+            <g transform="translate(1035,418)">
+              <path d="M35 12 L20 92 M35 12 L50 92 M24 72 L46 72 M28 50 L42 50" stroke="#93a7c4" stroke-width="2.5"/>
+              <circle cx="35" cy="10" r="6" fill="#38bdf8" class="anim-pulse"/>
+              <rect x="-45" y="96" width="160" height="44" rx="8" fill="#132234" stroke="#38bdf8" stroke-width="1.8"/>
+              <text x="35" y="116" fill="#eef4fc" font-size="13" font-weight="800" text-anchor="middle">Station B (500+ km)</text>
+              <text x="35" y="132" fill="#38bdf8" font-size="11" font-weight="600" text-anchor="middle">Ham / Gateway / Community</text>
+            </g>
+
+            <!-- Animated Skywave Path -->
+            <path d="M 214 424 Q 440 245 640 232 Q 840 245 1066 424" fill="none" stroke="#ff7a1a" stroke-width="4" class="anim-flow"/>
+            <path d="M 1066 424 Q 840 265 640 250 Q 440 265 214 424" fill="none" stroke="#38bdf8" stroke-width="3" stroke-opacity="0.85" class="anim-flow-rev"/>
+            <rect x="520" y="328" width="240" height="36" rx="18" fill="#1b140d" stroke="#ff7a1a" stroke-width="1.5"/>
+            <text x="640" y="351" fill="#ffd2ad" font-size="13.5" font-weight="800" text-anchor="middle">3 – 30 MHz Shortwave (HF)</text>
+          </g>
+
+          <!-- HERMES / Rhizomatica Badge -->
+          <g data-reveal="hermes" transform="translate(410,390)">
+            <rect width="460" height="72" rx="14" fill="#141e30" stroke="#ff7a1a" stroke-width="2"/>
+            <text x="230" y="30" fill="#ff7a1a" font-size="18" font-weight="900" text-anchor="middle">MERCURY · Free &amp; Open-Source (GPLv3)</text>
+            <text x="230" y="54" fill="#cdd9ea" font-size="13.5" font-weight="600" text-anchor="middle">Created by Rhizomatica for HERMES · Sponsored by ARDC</text>
+          </g>
+        </svg>
+      </div>
+
+      <!-- SCENE 2: Radio-to-TCP Bridge -->
+      <div class="scene" data-scene="s2">
+        <svg viewBox="0 0 1280 720" xmlns="http://www.w3.org/2000/svg">
+          <text x="640" y="102" fill="#eef4fc" font-size="34" font-weight="900" text-anchor="middle">The Mental Model: Radio-to-TCP Bridge</text>
+
+          <!-- Left: User Apps -->
+          <g data-reveal="apps" transform="translate(80,175)">
+            <rect width="265" height="335" rx="16" fill="#111d2e" stroke="#4ade80" stroke-width="2.2"/>
+            <rect width="265" height="44" rx="16" fill="#133324"/>
+            <text x="132" y="28" fill="#4ade80" font-size="16" font-weight="800" text-anchor="middle">1. YOUR APPS</text>
+            <g transform="translate(22,68)" font-size="14" font-weight="700" fill="#eef4fc">
+              <rect width="221" height="44" rx="9" fill="#17283d" stroke="#2d4c70"/>
+              <text x="110" y="27" text-anchor="middle">💬 Built-in Mercury Chat</text>
+              <rect y="58" width="221" height="44" rx="9" fill="#17283d" stroke="#2d4c70"/>
+              <text x="110" y="85" text-anchor="middle">📧 Winlink / Pat / UUCP</text>
+              <rect y="116" width="221" height="44" rx="9" fill="#17283d" stroke="#2d4c70"/>
+              <text x="110" y="143" text-anchor="middle">📡 BPQ32 / JNOS / VarAC</text>
+              <rect y="174" width="221" height="44" rx="9" fill="#17283d" stroke="#2d4c70"/>
+              <text x="110" y="201" text-anchor="middle">🕸️ Reticulum Mesh (RNS)</text>
+            </g>
+            <text x="132" y="314" fill="#93a7c4" font-size="12" text-anchor="middle">Just talks over standard TCP!</text>
+          </g>
+
+          <!-- Arrow Apps <-> Mercury -->
+          <g data-reveal="apps">
+            <line x1="348" y1="315" x2="462" y2="315" stroke="#4ade80" stroke-width="4" class="anim-flow"/>
+            <line x1="462" y1="355" x2="348" y2="355" stroke="#38bdf8" stroke-width="4" class="anim-flow-rev"/>
+            <text x="405" y="302" fill="#4ade80" font-size="12.5" font-weight="800" text-anchor="middle">TCP Sockets</text>
+            <text x="405" y="376" fill="#93a7c4" font-size="11.5" font-family="monospace" text-anchor="middle">8300 · 8301 · 8100</text>
+          </g>
+
+          <!-- Center: MERCURY Engine -->
+          <g data-reveal="bridge" transform="translate(468,155)">
+            <rect width="344" height="375" rx="20" fill="#21150b" stroke="#ff7a1a" stroke-width="3"/>
+            <rect width="344" height="50" rx="20" fill="#ff7a1a"/>
+            <text x="172" y="32" fill="#0b111c" font-size="19" font-weight="900" text-anchor="middle">2. MERCURY MODEM</text>
+            <g data-reveal="handles" transform="translate(22,72)">
+              <rect width="300" height="56" rx="10" fill="#141e2e" stroke="#ff7a1a" stroke-opacity="0.6"/>
+              <text x="150" y="24" fill="#ffd2ad" font-size="14" font-weight="800" text-anchor="middle">Digital Waveforms (1500 Hz)</text>
+              <text x="150" y="43" fill="#93a7c4" font-size="12" text-anchor="middle">Turns bytes into robust OFDM &amp; MFSK tones</text>
+
+              <rect y="72" width="300" height="56" rx="10" fill="#141e2e" stroke="#4ade80" stroke-opacity="0.6"/>
+              <text x="150" y="96" fill="#86efac" font-size="14" font-weight="800" text-anchor="middle">Error Correction &amp; Carousel ARQ</text>
+              <text x="150" y="115" fill="#93a7c4" font-size="12" text-anchor="middle">LDPC + Reed-Solomon fix lost chunks</text>
+
+              <rect y="144" width="300" height="56" rx="10" fill="#141e2e" stroke="#38bdf8" stroke-opacity="0.6"/>
+              <text x="150" y="168" fill="#7dd3fc" font-size="14" font-weight="800" text-anchor="middle">Auto Speed Adaptation</text>
+              <text x="150" y="187" fill="#93a7c4" font-size="12" text-anchor="middle">7 rungs: −14 dB whispers to 3.9 kbps</text>
+
+              <rect y="216" width="300" height="56" rx="10" fill="#141e2e" stroke="#c084fc" stroke-opacity="0.6"/>
+              <text x="150" y="240" fill="#e9d5ff" font-size="14" font-weight="800" text-anchor="middle">Audio I/O + PTT Radio Keying</text>
+              <text x="150" y="259" fill="#93a7c4" font-size="12" text-anchor="middle">Soundcard / HL2 SDR + Hamlib / DigiRig</text>
+            </g>
+          </g>
+
+          <!-- Arrow Mercury <-> Radio -->
+          <g data-reveal="bridge">
+            <line x1="816" y1="315" x2="932" y2="315" stroke="#ff7a1a" stroke-width="4" class="anim-flow"/>
+            <line x1="932" y1="355" x2="816" y2="355" stroke="#c084fc" stroke-width="3.5" class="anim-flow-rev"/>
+            <text x="874" y="302" fill="#ffb178" font-size="12.5" font-weight="800" text-anchor="middle">Audio + PTT</text>
+            <text x="874" y="376" fill="#c084fc" font-size="11.5" text-anchor="middle">(or HL2 Ethernet)</text>
+          </g>
+
+          <!-- Right: SSB HF Transceiver -->
+          <g data-reveal="bridge" transform="translate(938,195)">
+            <rect width="262" height="295" rx="16" fill="#111d2e" stroke="#38bdf8" stroke-width="2.2"/>
+            <rect width="262" height="44" rx="16" fill="#112b42"/>
+            <text x="131" y="28" fill="#38bdf8" font-size="16" font-weight="800" text-anchor="middle">3. HF SSB RADIO</text>
+            <!-- Stylized transceiver face -->
+            <rect x="24" y="68" width="214" height="118" rx="10" fill="#0b1320" stroke="#38bdf8" stroke-width="1.8"/>
+            <rect x="38" y="82" width="122" height="46" rx="5" fill="#061914" stroke="#4ade80" stroke-width="1.4"/>
+            <text x="99" y="110" fill="#4ade80" font-family="monospace" font-size="19" font-weight="800" text-anchor="middle">7.074 USB</text>
+            <circle cx="198" cy="112" r="24" fill="#172336" stroke="#ff7a1a" stroke-width="2.5"/>
+            <circle cx="206" cy="102" r="4" fill="#ff7a1a"/>
+            <rect x="38" y="142" width="38" height="18" rx="4" fill="#ff7a1a" class="anim-blink"/>
+            <text x="57" y="155" fill="#0b111c" font-size="10" font-weight="900" text-anchor="middle">PTT</text>
+            <text x="131" y="224" fill="#eef4fc" font-size="13.5" font-weight="700" text-anchor="middle">Any SSB Transceiver</text>
+            <text x="131" y="246" fill="#93a7c4" font-size="12" text-anchor="middle">Icom · Yaesu · Kenwood · sBitx</text>
+            <text x="131" y="266" fill="#93a7c4" font-size="12" text-anchor="middle">QRP QDX · Hermes-Lite 2 SDR</text>
+          </g>
+        </svg>
+      </div>
+
+      <!-- SCENE 3: Two Data Planes -->
+      <div class="scene" data-scene="s3">
+        <svg viewBox="0 0 1280 720" xmlns="http://www.w3.org/2000/svg">
+          <text x="640" y="102" fill="#eef4fc" font-size="34" font-weight="900" text-anchor="middle">Two Independent Data Lanes Built In</text>
+
+          <!-- Lane 1: ARQ -->
+          <g data-reveal="arq" transform="translate(80,150)">
+            <rect width="535" height="395" rx="18" fill="#121e2e" stroke="#ff7a1a" stroke-width="2.5"/>
+            <rect width="535" height="54" rx="18" fill="#2c1709"/>
+            <text x="267" y="34" fill="#ff7a1a" font-size="20" font-weight="900" text-anchor="middle">LANE 1 · CAROUSEL ARQ (Point-to-Point)</text>
+            <text x="267" y="84" fill="#ffd2ad" font-family="monospace" font-size="15" font-weight="700" text-anchor="middle">TCP 8300 (Control) + TCP 8301 (Data)</text>
+
+            <!-- Two-way animation -->
+            <g transform="translate(46,110)">
+              <rect width="120" height="62" rx="10" fill="#17273b" stroke="#ff7a1a" stroke-width="1.8"/>
+              <text x="60" y="37" fill="#eef4fc" font-size="14" font-weight="800" text-anchor="middle">PU2UIT</text>
+              <line x1="128" y1="22" x2="314" y2="22" stroke="#ff7a1a" stroke-width="3.5" class="anim-flow"/>
+              <line x1="314" y1="44" x2="128" y2="44" stroke="#4ade80" stroke-width="3.5" class="anim-flow-rev"/>
+              <text x="221" y="13" fill="#ffb178" font-size="11.5" font-weight="700" text-anchor="middle">RS-Coded Data Bursts</text>
+              <text x="221" y="61" fill="#86efac" font-size="11.5" font-weight="700" text-anchor="middle">Receiver POLLs &amp; Checks</text>
+              <rect x="322" width="120" height="62" rx="10" fill="#17273b" stroke="#4ade80" stroke-width="1.8"/>
+              <text x="382" y="37" fill="#eef4fc" font-size="14" font-weight="800" text-anchor="middle">K7EK</text>
+            </g>
+
+            <g data-reveal="arq2" transform="translate(36,204)" font-size="14.5" fill="#dce6f5">
+              <text y="22">✓  <tspan font-weight="800" fill="#fff">100% Reliable:</tspan> Email, files, BBS, Winlink, chat</text>
+              <text y="54">✓  <tspan font-weight="800" fill="#fff">Auto-Adaptive:</tspan> Per-BW 7 rungs, MFSK to 3.9 kbps</text>
+              <text y="86">✓  <tspan font-weight="800" fill="#fff">VARA-Compatible TNC:</tspan> Plugs into Pat, BPQ32, JNOS</text>
+              <text y="118">✓  <tspan font-weight="800" fill="#fff">Fail-Closed Integrity:</tspan> Seeded CRC-16 + block CRC-32</text>
+              <text y="150" fill="#ff7a1a" font-weight="700">→ Either arrives 100% intact, or tells you cleanly.</text>
+            </g>
+          </g>
+
+          <!-- Lane 2: Broadcast -->
+          <g data-reveal="bcast" transform="translate(665,150)">
+            <rect width="535" height="395" rx="18" fill="#121e2e" stroke="#38bdf8" stroke-width="2.5"/>
+            <rect width="535" height="54" rx="18" fill="#0d2538"/>
+            <text x="267" y="34" fill="#38bdf8" font-size="20" font-weight="900" text-anchor="middle">LANE 2 · BROADCAST (One-to-Many)</text>
+            <text x="267" y="84" fill="#7dd3fc" font-family="monospace" font-size="15" font-weight="700" text-anchor="middle">TCP 8100 (KISS Framing)</text>
+
+            <!-- One-to-many fanout -->
+            <g transform="translate(46,104)">
+              <rect y="20" width="110" height="54" rx="10" fill="#17273b" stroke="#38bdf8" stroke-width="1.8"/>
+              <text x="55" y="52" fill="#eef4fc" font-size="13.5" font-weight="800" text-anchor="middle">Sender</text>
+              <line x1="116" y1="47" x2="316" y2="14" stroke="#38bdf8" stroke-width="3" class="anim-flow"/>
+              <line x1="116" y1="47" x2="316" y2="47" stroke="#38bdf8" stroke-width="3" class="anim-flow"/>
+              <line x1="116" y1="47" x2="316" y2="80" stroke="#38bdf8" stroke-width="3" class="anim-flow"/>
+              <rect x="322" y="0" width="120" height="26" rx="6" fill="#17273b" stroke="#4ade80"/>
+              <text x="382" y="17" fill="#eef4fc" font-size="11.5" font-weight="700" text-anchor="middle">Listener 1</text>
+              <rect x="322" y="34" width="120" height="26" rx="6" fill="#17273b" stroke="#4ade80"/>
+              <text x="382" y="51" fill="#eef4fc" font-size="11.5" font-weight="700" text-anchor="middle">Listener 2</text>
+              <rect x="322" y="68" width="120" height="26" rx="6" fill="#17273b" stroke="#4ade80"/>
+              <text x="382" y="85" fill="#eef4fc" font-size="11.5" font-weight="700" text-anchor="middle">Listener N</text>
+            </g>
+
+            <g transform="translate(36,214)" font-size="14.5" fill="#dce6f5">
+              <text y="12">✓  <tspan font-weight="800" fill="#fff">No Return Path Needed:</tspan> Unlimited listeners at once</text>
+              <text y="44">✓  <tspan font-weight="800" fill="#fff">RaptorQ File Fountain:</tspan> Up to 1.44 MB files (any order)</text>
+              <text y="76">✓  <tspan font-weight="800" fill="#fff">Reticulum (RNS) Mesh:</tspan> Plug-and-play over KISS 8100</text>
+              <text y="108">✓  <tspan font-weight="800" fill="#fff">HERMES Beacons (0x07):</tspan> Position/status frames</text>
+              <text y="140" fill="#38bdf8" font-weight="700">→ Pick one fixed mode on both ends (default DATAC3).</text>
+            </g>
+          </g>
+        </svg>
+      </div>
+
+      <!-- SCENE 4: Platforms & 3 UIs -->
+      <div class="scene" data-scene="s4">
+        <svg viewBox="0 0 1280 720" xmlns="http://www.w3.org/2000/svg">
+          <text x="640" y="100" fill="#eef4fc" font-size="34" font-weight="900" text-anchor="middle">Runs Everywhere · 3 Ways to Operate</text>
+
+          <!-- Platforms Row -->
+          <g data-reveal="platforms" transform="translate(75,134)">
+            <text x="565" y="18" fill="#93a7c4" font-size="14" font-weight="800" text-anchor="middle" letter-spacing="1.2">SUPPORTED PLATFORMS (MERCURY v1.9.27)</text>
+            <g transform="translate(0,34)" font-size="14" font-weight="800">
+              <rect x="0" width="176" height="72" rx="12" fill="#132234" stroke="#4ade80" stroke-width="1.8"/>
+              <text x="88" y="32" fill="#fff" text-anchor="middle">🐧 Linux &amp; Pi</text>
+              <text x="88" y="54" fill="#86efac" font-size="11.5" text-anchor="middle">Debian 13 · Pi 4/5</text>
+
+              <rect x="191" width="176" height="72" rx="12" fill="#132234" stroke="#38bdf8" stroke-width="1.8"/>
+              <text x="279" y="32" fill="#fff" text-anchor="middle">🪟 Windows</text>
+              <text x="279" y="54" fill="#7dd3fc" font-size="11.5" text-anchor="middle">Signed Setup.exe</text>
+
+              <rect x="382" width="176" height="72" rx="12" fill="#132234" stroke="#c084fc" stroke-width="1.8"/>
+              <text x="470" y="32" fill="#fff" text-anchor="middle">🍎 macOS</text>
+              <text x="470" y="54" fill="#e9d5ff" font-size="11.5" text-anchor="middle">Universal DMG</text>
+
+              <rect x="573" width="176" height="72" rx="12" fill="#132234" stroke="#ff7a1a" stroke-width="1.8"/>
+              <text x="661" y="32" fill="#fff" text-anchor="middle">📱 iOS / iPadOS</text>
+              <text x="661" y="54" fill="#ffd2ad" font-size="11.5" text-anchor="middle">App Store &amp; AltStore</text>
+
+              <rect x="764" width="176" height="72" rx="12" fill="#132234" stroke="#fbbf24" stroke-width="1.8"/>
+              <text x="852" y="32" fill="#fff" text-anchor="middle">🤖 Android</text>
+              <text x="852" y="54" fill="#fde68a" font-size="11.5" text-anchor="middle">Google Play · Direct USB</text>
+
+              <rect x="955" width="176" height="72" rx="12" fill="#132234" stroke="#93a7c4" stroke-width="1.8"/>
+              <text x="1043" y="32" fill="#fff" text-anchor="middle">⛵ Sailfish OS</text>
+              <text x="1043" y="54" fill="#cbd5e1" font-size="11.5" text-anchor="middle">ARM64 RPM Preview</text>
+            </g>
+          </g>
+
+          <!-- 3 UIs Row -->
+          <g data-reveal="uis" transform="translate(75,280)">
+            <text x="565" y="14" fill="#93a7c4" font-size="14" font-weight="800" text-anchor="middle" letter-spacing="1.2">PICK YOUR INTERFACE</text>
+
+            <!-- UI 1: Fyne -->
+            <g transform="translate(0,32)">
+              <rect width="356" height="232" rx="16" fill="#12212b" stroke="#4ade80" stroke-width="2.2"/>
+              <text x="178" y="38" fill="#4ade80" font-size="18" font-weight="900" text-anchor="middle">1. Built-in Fyne GUI</text>
+              <text x="178" y="62" fill="#fff" font-size="13.5" font-weight="700" text-anchor="middle">mercury-ui · Simplest All-in-One</text>
+              <text x="24" y="100" fill="#cbd5e1" font-size="13.5">• Engine + UI in a single binary</text>
+              <text x="24" y="128" fill="#cbd5e1" font-size="13.5">• Live waterfall, SNR &amp; audio setup</text>
+              <text x="24" y="156" fill="#cbd5e1" font-size="13.5">• Built-in ARQ/Broadcast chat &amp; files</text>
+              <text x="24" y="184" fill="#86efac" font-size="13" font-weight="700">• Leaves ports 8300/8301/8100 free!</text>
+            </g>
+
+            <!-- UI 2: Web PWA -->
+            <g transform="translate(387,32)">
+              <rect width="356" height="232" rx="16" fill="#121e30" stroke="#38bdf8" stroke-width="2.2"/>
+              <text x="178" y="38" fill="#38bdf8" font-size="18" font-weight="900" text-anchor="middle">2. Browser Web UI / PWA</text>
+              <text x="178" y="62" fill="#fff" font-size="13.5" font-weight="700" text-anchor="middle">Zero Install · Remote Radio Control</text>
+              <text x="24" y="100" fill="#cbd5e1" font-size="13.5">• Start daemon with -G (port 10000)</text>
+              <text x="24" y="128" fill="#cbd5e1" font-size="13.5">• Control a Raspberry Pi at the antenna</text>
+              <text x="24" y="156" fill="#cbd5e1" font-size="13.5">• Custom RFC 6455 WebSocket + TLS</text>
+              <text x="24" y="184" fill="#7dd3fc" font-size="13" font-weight="700">• 20 fps binary waterfall in any browser</text>
+            </g>
+
+            <!-- UI 3: Headless CLI / Qt -->
+            <g transform="translate(774,32)">
+              <rect width="356" height="232" rx="16" fill="#1d182b" stroke="#c084fc" stroke-width="2.2"/>
+              <text x="178" y="38" fill="#c084fc" font-size="18" font-weight="900" text-anchor="middle">3. Headless CLI &amp; Qt</text>
+              <text x="178" y="62" fill="#fff" font-size="13.5" font-weight="700" text-anchor="middle">mercury · Gateways &amp; Automation</text>
+              <text x="24" y="100" fill="#cbd5e1" font-size="13.5">• Ideal for 24/7 BPQ32 &amp; Winlink nodes</text>
+              <text x="24" y="128" fill="#cbd5e1" font-size="13.5">• Configured via mercury.ini + CLI flags</text>
+              <text x="24" y="156" fill="#cbd5e1" font-size="13.5">• Also works with Mercury-qt desktop</text>
+              <text x="24" y="184" fill="#e9d5ff" font-size="13" font-weight="700">• Embeddable C library (libmercury_host)</text>
+            </g>
+          </g>
+        </svg>
+      </div>
+
+      <!-- Subtitle Safe Zone -->
+      <div class="subtitle-wrap" id="subtitleWrap">
+        <div class="subtitle-box" id="subtitleBox"></div>
+      </div>
+      <div class="stage-progress"><div class="stage-progress-fill" id="stageProgressFill"></div></div>
+    </div>
+  </div>
+
+  <footer class="controls-bar">
+    <button class="nav-btn primary" id="playBtn">▶ Play</button>
+    <div class="scrubber-wrap">
+      <input type="range" class="scrubber" id="scrubber" min="0" max="1000" value="0">
+      <div class="scene-pips" id="scenePips"></div>
+    </div>
+    <span class="time-readout" id="timeReadout">00:00 / 00:00</span>
+    <button class="nav-btn" id="speedBtn" title="Playback speed ([ / ])">1×</button>
+    <button class="nav-btn" id="subBtn" title="Toggle subtitles (C)">CC: ON</button>
+    <button class="nav-btn" id="fsBtn" title="Fullscreen (F)">⛶</button>
+  </footer>
+</div>
+<div class="rec-toast" id="recToast"></div>
+
+<script>
+window.EPISODE_DATA = {
+  "slug": "ep01-meet-mercury",
+  "episodeNum": 1,
+  "diataxis": "tutorials",
+  "title": "Meet Mercury: Internet-Free Messaging Over HF Radio",
+  "scenes": [
+    {
+      "id": "s1",
+      "label": "Off-Grid Problem"
+    },
+    {
+      "id": "s2",
+      "label": "Radio-to-TCP Bridge"
+    },
+    {
+      "id": "s3",
+      "label": "Two Data Lanes"
+    },
+    {
+      "id": "s4",
+      "label": "Platforms & 3 UIs"
+    }
+  ],
+  "cues": [
+    {
+      "scene": "s1",
+      "dur": 6.02,
+      "reveal": "hook",
+      "text": "What happens when the internet, cell towers, and power grid all go dark?",
+      "audioDur": 5.67,
+      "padAfter": 0.35
+    },
+    {
+      "scene": "s1",
+      "dur": 8.11,
+      "reveal": "iono",
+      "text": "Shortwave <span class='sub-hi'>HF radio</span> bounces off the sky — reaching hundreds or thousands of kilometers with zero infrastructure.",
+      "audioDur": 7.76,
+      "padAfter": 0.35
+    },
+    {
+      "scene": "s1",
+      "dur": 6.81,
+      "reveal": "hermes",
+      "text": "<span class='sub-hi'>Mercury</span> is a free, open-source software modem built by Rhizomatica for the HERMES project.",
+      "audioDur": 6.16,
+      "padAfter": 0.65
+    },
+    {
+      "scene": "s2",
+      "dur": 8.88,
+      "reveal": "bridge",
+      "text": "Think of Mercury as a smart bridge: it turns an ordinary <span class='sub-hi'>SSB</span> (voice) HF radio into a reliable computer data link.",
+      "audioDur": 8.53,
+      "padAfter": 0.35
+    },
+    {
+      "scene": "s2",
+      "dur": 7.03,
+      "reveal": "handles",
+      "text": "Mercury handles the radio tones, error correction, retries, and <span class='sub-hi'>PTT</span> (Push-To-Talk) keying automatically.",
+      "audioDur": 6.68,
+      "padAfter": 0.35
+    },
+    {
+      "scene": "s2",
+      "dur": 8.16,
+      "reveal": "apps",
+      "text": "To your apps — like email, chat, Winlink, or BBS — Mercury looks like an ordinary <span class='sub-hi'>TCP network port</span>.",
+      "audioDur": 7.51,
+      "padAfter": 0.65
+    },
+    {
+      "scene": "s3",
+      "dur": 8.7,
+      "reveal": "arq",
+      "text": "Mercury gives you two lanes. First: <span class='sub-hi'>Carousel ARQ</span> on ports 8300/8301 — a reliable one-to-one link.",
+      "audioDur": 8.35,
+      "padAfter": 0.35
+    },
+    {
+      "scene": "s3",
+      "dur": 9.31,
+      "reveal": "arq2",
+      "text": "It adapts speed from deep static whispers up to 3.9 kbps, guaranteeing files arrive byte-for-byte intact.",
+      "audioDur": 8.96,
+      "padAfter": 0.35
+    },
+    {
+      "scene": "s3",
+      "dur": 9.01,
+      "reveal": "bcast",
+      "text": "Second: <span class='sub-hi'>Broadcast mode</span> on port 8100 — one-way group chat, RaptorQ files, beacons, and Reticulum mesh.",
+      "audioDur": 8.36,
+      "padAfter": 0.65
+    },
+    {
+      "scene": "s4",
+      "dur": 12.51,
+      "reveal": "platforms",
+      "text": "Mercury v1.9.27 runs on Linux, Raspberry Pi, Windows, macOS — plus iOS, Android on Google Play, and Sailfish OS.",
+      "audioDur": 12.16,
+      "padAfter": 0.35
+    },
+    {
+      "scene": "s4",
+      "dur": 8.567,
+      "reveal": "uis",
+      "text": "Choose the single-binary <span class='sub-hi'>Fyne GUI</span>, the zero-install <span class='sub-hi'>Web App</span>, or headless CLI — ready for Episode 2!",
+      "audioDur": 7.76,
+      "padAfter": 0.8
+    }
+  ],
+  "audio": "../audio/ep01-meet-mercury.opus",
+  "ttsModel": "google/gemini-3.8-flash-tts",
+  "ttsVoice": "Sulafat",
+  "totalAudioDur": 93.106
+};
+</script>
+<script src="../assets/player.js"></script>
+</body>
+</html>
