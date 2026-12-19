@@ -1467,8 +1467,10 @@ static int mfsk_carrier_sense(mfsk_modem_t *h, int search_len)
     if (h->carrier_scan_abs - CS_OVERLAP_SYMB * h->Nr > from_abs)
         from_abs = h->carrier_scan_abs - CS_OVERLAP_SYMB * h->Nr;
     int best = mfsk_cs_find(h, &from_abs);
-    /* Positions within P symbols of the end cannot be tested yet. */
-    h->carrier_scan_abs = end_abs - (long)(h->P + 2) * h->Nr;
+    /* Positions within P symbols of the end cannot be tested yet.  Only forward: after a
+     * decode carrier_scan_abs sits past the decoded burst's end (mfsk_rx_consume). */
+    if (end_abs - (long)(h->P + 2) * h->Nr > h->carrier_scan_abs)
+        h->carrier_scan_abs = end_abs - (long)(h->P + 2) * h->Nr;
     if (best < 0) return 0;
     h->carrier_abs = from_abs + best;
     h->carrier_judged = false;
@@ -1534,7 +1536,13 @@ static void mfsk_rx_consume(mfsk_modem_t *h, int pay8, int ref)
     double end = st + ((double)h->NPAY + h->P) * h->Nofdm * h->rate - h->Nofdm;
     int drop = end > 0.0 ? (int)end : 0;
     drop = drop / h->dec * h->dec;
-    if (drop >= h->rxlen) { mfsk_rx_window_clear(h); return; }
+    /* A frame can decode before its postamble is all in.  The rest of it then arrives after
+     * the window was cleared, and carrier sense took a match on it for a new burst (MFSK500:
+     * sync up to 24 s after a good frame).  So carrier sense starts behind the burst's end,
+     * less an eighth of a symbol of slack for the next burst's preamble. */
+    long past = h->n_abs / h->dec + (long)((end + h->Nofdm) / h->dec) - h->Nr / 8
+              + CS_OVERLAP_SYMB * h->Nr;
+    if (drop >= h->rxlen) { mfsk_rx_window_clear(h); h->carrier_scan_abs = past; return; }
     mfsk_rx_drop(h, drop);
     mfsk_cs_forget(h);
     h->pre_scan_abs = h->pst_scan_abs = -1;
@@ -1542,6 +1550,7 @@ static void mfsk_rx_consume(mfsk_modem_t *h, int pay8, int ref)
     h->tried_abs  = -1;
     h->reject_abs = -1;
     h->pre_fail_abs = -1;
+    h->carrier_scan_abs = past;
 }
 
 static int mfsk_be_rawdata_rx(void *ctx, uint8_t *bytes_out, const int16_t *demod_in)
