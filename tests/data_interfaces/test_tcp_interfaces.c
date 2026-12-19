@@ -443,8 +443,26 @@ arq_info arq_conn = {0};
 
 /* ---- setUp / tearDown ---- */
 
+/* arq_wait_tcp_cmds_handled(): what had happened when MYCALL waited. */
+static int  wait_calls;
+static int  wait_seen_cmds;       /* commands submitted before the wait */
+static int  wait_seen_writes;     /* tcp_write() calls before the wait */
+static int  wait_seen_queued;     /* queued lines before the wait */
+static bool wait_return = true;
+bool arq_wait_tcp_cmds_handled(int timeout_ms)
+{
+    (void)timeout_ms;
+    wait_calls++;
+    wait_seen_cmds   = captured_cmd_count;
+    wait_seen_writes = tcp_write_call_count;
+    wait_seen_queued = queued_line_count;
+    return wait_return;
+}
+
 void setUp(void)
 {
+    wait_calls = wait_seen_cmds = wait_seen_writes = wait_seen_queued = 0;
+    wait_return = true;
     for (int i = 0; i < 8; i++)
         mock_net_status[i] = NET_CONNECTED;
     atomic_store(&host_holds_tnc, false);
@@ -590,6 +608,48 @@ void test_cmd_mycall_registered_follows_ok(void)
     /* First line out is the primary; the secondaries follow it. */
     TEST_ASSERT_EQUAL_STRING("REGISTERED TEST1\r", queued_lines[0]);
     TEST_ASSERT_GREATER_THAN_INT(0, queued_after_tcp_writes);
+}
+
+/* #818: OK and REGISTERED tell the host its callsigns are set, and it may
+ * ask CWID at once, which reads the callsign in the ARQ layer.  So MYCALL
+ * waits for the ARQ command thread after queueing every callsign (the primary
+ * and both secondaries) and before it writes anything. */
+void test_cmd_mycall_waits_for_arq_before_ok(void)
+{
+    char cmd[] = "MYCALL TEST1 SEC1 SEC2";
+    execute_control_command(cmd);
+
+    TEST_ASSERT_EQUAL_INT(1, wait_calls);
+    TEST_ASSERT_EQUAL_INT(3, wait_seen_cmds);
+    TEST_ASSERT_EQUAL_INT(0, wait_seen_writes);
+    TEST_ASSERT_EQUAL_INT(0, wait_seen_queued);
+    assert_ok_response();
+    TEST_ASSERT_EQUAL_STRING("REGISTERED TEST1\r", queued_lines[0]);
+}
+
+/* A command thread that does not answer in time only delays the reply: OK
+ * and REGISTERED still go out, as before #818. */
+void test_cmd_mycall_answers_when_arq_wait_times_out(void)
+{
+    wait_return = false;
+    char cmd[] = "MYCALL TEST1";
+    execute_control_command(cmd);
+
+    TEST_ASSERT_EQUAL_INT(1, wait_calls);
+    assert_ok_response();
+    TEST_ASSERT_EQUAL_INT(1, queued_line_count);
+    TEST_ASSERT_EQUAL_STRING("REGISTERED TEST1\r", queued_lines[0]);
+}
+
+/* A refused MYCALL queued nothing to wait for. */
+void test_cmd_refused_mycall_does_not_wait(void)
+{
+    arq_submit_return = -1;
+    char cmd[] = "MYCALL TEST1";
+    execute_control_command(cmd);
+
+    assert_wrong_response();
+    TEST_ASSERT_EQUAL_INT(0, wait_calls);
 }
 
 /* "REGISTERED <Call>" is per call sign in VARA, and MYCALL can carry
@@ -3480,6 +3540,9 @@ int main(void)
     RUN_TEST(test_cmd_mycall);
     RUN_TEST(test_cmd_buffer_query_always_answers);
     RUN_TEST(test_cmd_mycall_registered_follows_ok);
+    RUN_TEST(test_cmd_mycall_waits_for_arq_before_ok);
+    RUN_TEST(test_cmd_mycall_answers_when_arq_wait_times_out);
+    RUN_TEST(test_cmd_refused_mycall_does_not_wait);
     RUN_TEST(test_cmd_mycall_registers_every_callsign);
     RUN_TEST(test_cmd_mycall_does_not_register_dropped_secondaries);
     RUN_TEST(test_cmd_listen_on);

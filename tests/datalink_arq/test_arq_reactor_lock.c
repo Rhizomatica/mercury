@@ -150,6 +150,8 @@ void setUp(void)
     g_rx_dropped = 0;
     g_rx_abort_sent = false;
     TEST_ASSERT_EQUAL_INT(0, arq_channel_bus_init(&g_bus));
+    atomic_store(&g_cmd_sent, 0);             /* a test may leave commands unhandled */
+    atomic_store(&g_cmd_handled, 0);
     atomic_store(&reader_attached, true);
     received = calloc(1, TOTAL);
 }
@@ -386,6 +388,54 @@ void test_an_abort_the_full_bus_refused_goes_on_the_event_loops_next_pass(void)
     TEST_ASSERT_EQUAL_INT(ARQ_CMD_ABORT, types[0]);
 }
 
+/* ---- #818: MYCALL's OK waits for the command thread ----
+ * arq_wait_tcp_cmds_handled() with the real command thread: once it says yes,
+ * what was queued before it is in effect. */
+static int submit_call(arq_cmd_type_t type, const char *call)
+{
+    arq_cmd_msg_t cmd;
+    memset(&cmd, 0, sizeof(cmd));
+    cmd.type = type;
+    snprintf(cmd.arg0, sizeof(cmd.arg0), "%s", call);
+    return arq_submit_tcp_cmd(&cmd);
+}
+
+void test_wait_returns_once_the_queued_callsigns_are_set(void)
+{
+    pthread_t bridge;
+    pthread_create(&bridge, NULL, arq_cmd_bridge_worker, NULL);
+
+    int refused = 0, timeouts = 0, early = 0;
+    for (int i = 0; i < 500; i++)
+    {
+        char first[CALLSIGN_MAX_SIZE], second[CALLSIGN_MAX_SIZE];
+        snprintf(first, sizeof(first), "T%d", i);
+        snprintf(second, sizeof(second), "T%d-1", i);
+        refused += submit_call(ARQ_CMD_SET_CALLSIGN, first) != 0;
+        refused += submit_call(ARQ_CMD_ADD_SECONDARY_CALLSIGN, second) != 0;
+        timeouts += !arq_wait_tcp_cmds_handled(5000);
+        pthread_mutex_lock(&g_conn_lock);
+        early += strcmp(arq_conn.my_call_sign, first) != 0 ||
+                 arq_conn.secondary_call_count != 1 ||
+                 strcmp(arq_conn.secondary_calls[0], second) != 0;
+        pthread_mutex_unlock(&g_conn_lock);
+    }
+
+    arq_channel_bus_close(&g_bus);            /* ends the command thread */
+    pthread_join(bridge, NULL);
+    TEST_ASSERT_EQUAL_INT(0, refused);
+    TEST_ASSERT_EQUAL_INT(0, timeouts);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, early, "the wait ended before the callsigns were set");
+}
+
+/* A command thread that is held up: the wait ends at its limit, and says so. */
+void test_wait_gives_up_at_its_limit(void)
+{
+    TEST_ASSERT_TRUE(arq_wait_tcp_cmds_handled(0));            /* nothing queued */
+    TEST_ASSERT_EQUAL_INT(0, submit_call(ARQ_CMD_SET_CALLSIGN, "TESTA"));   /* and no thread to take it */
+    TEST_ASSERT_FALSE(arq_wait_tcp_cmds_handled(50));
+}
+
 /* ---- #410 review: a late connect's handshake holds the scanning host ----
  * The ACCEPT fallback's hold ended (CANCELPENDING, g_pending_ms 0), and the
  * caller connected later, inside the fallback: as the responder, the
@@ -470,6 +520,8 @@ int main(void)
     RUN_TEST(test_a_drop_ends_the_session_with_one_abort);
     RUN_TEST(test_nothing_is_delivered_after_a_drop_even_to_a_returning_reader);
     RUN_TEST(test_an_abort_the_full_bus_refused_goes_on_the_event_loops_next_pass);
+    RUN_TEST(test_wait_returns_once_the_queued_callsigns_are_set);
+    RUN_TEST(test_wait_gives_up_at_its_limit);
     RUN_TEST(test_late_connect_handshake_sends_pending_again);
     return UNITY_END();
 }

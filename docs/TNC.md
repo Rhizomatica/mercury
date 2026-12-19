@@ -85,7 +85,10 @@ MYCALL <callsign> [<secondary1> <secondary2> ...]\r
 
 **Response:** `OK\r` on success, `WRONG\r` on error.  After `OK`, an
 asynchronous `REGISTERED <callsign>\r` notification confirms the callsign is
-recognised (VARA compatibility).
+recognised (VARA compatibility).  Both are sent once the callsigns are in
+effect, so whatever the host asks next (`CWID\r`, for example) is answered for
+them.  If Mercury is too busy to apply them within 1 s, it answers anyway and
+logs a warning.
 
 The first token is the **primary callsign**, used as the
 source address for outgoing `CALL` and `ACCEPT` frames.  Any additional
