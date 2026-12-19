@@ -225,6 +225,9 @@ teardown  SessionTeardown_linger           SessionTeardown    ok                
 teardown  SessionTeardown_linger_lossy     SessionTeardown    ok                     huge
 teardown  SessionTeardown_lossy            SessionTeardown    ok                     long
 turns     AbortKey                         AbortKey           ok                     quick
+turns     AbortMiss                        AbortKey           ok                     quick
+# the residual the README records (a keydown nothing senses or decodes): not a mutant, expected to violate
+turns     AbortMiss_unseen                 AbortKey           NoOverlap              quick
 turns     CarouselTurns                    CarouselTurns      ok                     long
 turns     CarouselTurns_div                CarouselTurns      ok                     quick
 turns     CarouselTurns_div_mfsk           CarouselTurns      ok                     quick
@@ -253,6 +256,7 @@ turns     Mut_late                         CarouselTurns      NoOverlap         
 turns     Mut_lingerdecode                 CarouselTurns      NoOverlap              quick
 turns     Mut_lingerfit                    CarouselTurns      NoOverlap              quick
 turns     Mut_long                         CarouselTurns      NoOverlap              quick
+turns     Mut_nodecode                     AbortKey           NoOverlapSeen          quick
 turns     Mut_nogrid                       CarouselTurns      NoOverlap              quick
 turns     Mut_nologdisc                    CarouselTurns      NoOverlap              quick
 turns     Mut_noreopen                     CarouselTurns      NoKnownContOverlap     quick

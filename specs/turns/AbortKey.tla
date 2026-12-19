@@ -80,15 +80,30 @@
 (* Mutant "stalesync": no silence rule -- S keys on ClearAt alone, the    *)
 (* rule before #662, whose lock was the previous round's.  Violates       *)
 (* NoOverlap: M's idle-timer keydown begins inside S's DISCONNECT.        *)
+(*                                                                         *)
+(* Missed bursts (#815 review).  A decoder can miss a keydown on a rung it *)
+(* syncs on whole: on air (2026-12-17) neither of two MFSK floor frames    *)
+(* raised sync at the callee, the first decoded.  With Miss, M's answer    *)
+(* on such a rung may go unsensed (synced = FALSE), and a reply-window     *)
+(* answer can run past the silence bound (it starts as late as Tg+W), so   *)
+(* S keys over it.  What holds it then: S decoded the round's first frame, *)
+(* which says how much of it follows (dec, a round of more than one tick;  *)
+(* left in the code), and S keys no earlier than one guard past the        *)
+(* keydown's end, the opening of its slot after it -- car_peer_keydown_until *)
+(* in channel_clear_at.  NoOverlapSeen: never over M's answer when S       *)
+(* sensed it or decoded a frame of it.  NoOverlap, with Miss, is violated: *)
+(* a keydown S neither senses nor decodes anything of, nothing of S's can  *)
+(* see -- the residual, recorded.  Mutant "nodecode": no hold (#815        *)
+(* before the fix): NoOverlapSeen is violated.                             *)
 (***************************************************************************)
 EXTENDS Naturals
 
-CONSTANTS Tg, W, Acq, R, C, Ld, H, Mutant
+CONSTANTS Tg, W, Acq, R, C, Ld, H, Mutant, Miss
 
 Asks  == {"ofdm", "psk", "nothing"}
 
-VARIABLES t, asked, idle, hears, front, mKind, mLen, mStart, m2Kind, m2Len, m2Start, sKey
-vars == <<t, asked, idle, hears, front, mKind, mLen, mStart, m2Kind, m2Len, m2Start, sKey>>
+VARIABLES t, asked, idle, hears, front, mKind, mLen, mStart, m2Kind, m2Len, m2Start, sKey, synced, dec
+vars == <<t, asked, idle, hears, front, mKind, mLen, mStart, m2Kind, m2Len, m2Start, sKey, synced, dec>>
 
 None == H + 1                       \* not keyed (yet)
 
@@ -109,6 +124,8 @@ TypeOK == /\ t \in 0..H
           /\ m2Len \in 1..R
           /\ m2Start \in 0..H \cup {None}
           /\ sKey \in 0..H \cup {None}
+          /\ synced \in BOOLEAN
+          /\ dec \in BOOLEAN
 
 \* What M answers with: the round asked for, control, or nothing (it lost
 \* the poll, or has nothing to say in time); behind the short frame, or the
@@ -128,6 +145,10 @@ Init == /\ t = 0
         /\ m2Len \in 1..R
         /\ m2Start = None
         /\ sKey = None
+        \* With Miss, a decoder may hold no sync on M's answer at all; S may
+        \* decode the round's first frame either way.
+        /\ synced \in (IF Miss THEN BOOLEAN ELSE {TRUE})
+        /\ dec \in BOOLEAN
 
 \* M's keydown ends at MEnd: the short frame, then the round.
 MEnd == mStart + front + (IF mKind = "ctl" THEN 0 ELSE mLen)
@@ -145,7 +166,7 @@ Silence == Rm + Tg
 Bound  == IF ClearAt > Silence THEN ClearAt ELSE Silence
 
 \* S's decoder held sync at tt: the FSM's Sensed, at an arbitrary time.
-SensedAt(tt) == \/ /\ mStart # None /\ mKind = "ofdm"
+SensedAt(tt) == \/ /\ mStart # None /\ mKind = "ofdm" /\ synced
                    /\ mStart + front + Acq <= tt /\ tt < MEnd
                 \* lateabort: S senses M's idle keydown too when it is OFDM,
                 \* from its first tick (no acquisition race), so that only
@@ -154,28 +175,37 @@ SensedAt(tt) == \/ /\ mStart # None /\ mKind = "ofdm"
                    /\ m2Start # None /\ m2Kind = "ofdm"
                    /\ m2Start <= tt /\ tt < M2End
 
+\* S decoded the first frame of M's round (one tick long), and it said more
+\* of the round follows: S knows the keydown's end from then on.
+Known == dec /\ mKind \in {"ofdm", "psk"} /\ mLen > 1
+DecAt == mStart + front + 1
+\* car_peer_keydown_until: one guard past the end of a keydown S decoded a
+\* frame of, the opening of S's slot after it.  Mutant "nodecode": none.
+Hold(tt) == IF Mutant # "nodecode" /\ Known /\ mStart # None /\ tt >= DecAt
+            THEN MEnd + Tg ELSE 0
+Clear(tt) == ~SensedAt(tt) /\ tt >= Hold(tt)
+
 \* S keys at its first opportunity, as the FSM's defer loop does: at the
-\* bound, unless a decoder holds sync there, then at the first tick after a
-\* held sync ends.  Mutant "stalesync" is the rule this replaces, whose
-\* defer loop keyed at any tick its (wrong) clear time had passed.
+\* bound, unless the channel is not clear there (a decoder holds sync, or a
+\* keydown S decoded a frame of is not over), then at the first tick it is.
+\* Mutant "stalesync" is the rule this replaces, whose defer loop keyed at
+\* any tick its (wrong) clear time had passed.
 SKey == /\ sKey = None
-        /\ ~SensedAt(t)
         /\ IF Mutant = "stalesync"
-           THEN t >= ClearAt
+           THEN ~SensedAt(t) /\ t >= ClearAt
            \* lateabort: the ABORT (or the key-by time) comes after the
            \* bound, so S keys at any tick past it where it senses nothing.
            ELSE IF Mutant = "lateabort"
-           THEN t >= Bound
-           ELSE (\/ t = Bound
-                 \/ /\ t > Bound
-                    /\ t - 1 >= Bound
-                    /\ SensedAt(t - 1))
+           THEN ~SensedAt(t) /\ t >= Bound
+           ELSE /\ t >= Bound
+                /\ Clear(t)
+                /\ (t = Bound \/ ~Clear(t - 1))
         /\ sKey' = t
-        /\ UNCHANGED <<t, asked, idle, hears, front, mKind, mLen, mStart, m2Kind, m2Len, m2Start>>
+        /\ UNCHANGED <<t, asked, idle, hears, front, mKind, mLen, mStart, m2Kind, m2Len, m2Start, synced, dec>>
 
 MKey == /\ mStart = None /\ mKind # "none" /\ t >= Tg /\ t <= Tg + W
         /\ mStart' = t
-        /\ UNCHANGED <<t, asked, idle, hears, front, mKind, mLen, m2Kind, m2Len, m2Start, sKey>>
+        /\ UNCHANGED <<t, asked, idle, hears, front, mKind, mLen, m2Kind, m2Len, m2Start, sKey, synced, dec>>
 
 \* M's idle-timer keydown: one exchange past its last activity -- the end
 \* of the keydown its answer window owed, or that window's end if it keyed
@@ -186,13 +216,13 @@ M2Key == /\ m2Start = None /\ m2Kind # "none"
          \* lateabort: M hears S's DISCONNECT and does not key over it.
          /\ ~(Mutant = "lateabort" /\ sKey # None /\ sKey <= t)
          /\ m2Start' = t
-         /\ UNCHANGED <<t, asked, idle, hears, front, mKind, mLen, mStart, m2Kind, m2Len, sKey>>
+         /\ UNCHANGED <<t, asked, idle, hears, front, mKind, mLen, mStart, m2Kind, m2Len, sKey, synced, dec>>
 
 \* Time passes.
 Tick == /\ t < H
         /\ ~(mStart = None /\ mKind # "none" /\ t = Tg + W)
         /\ t' = t + 1
-        /\ UNCHANGED <<asked, idle, hears, front, mKind, mLen, mStart, m2Kind, m2Len, m2Start, sKey>>
+        /\ UNCHANGED <<asked, idle, hears, front, mKind, mLen, mStart, m2Kind, m2Len, m2Start, sKey, synced, dec>>
 
 Next == MKey \/ SKey \/ M2Key \/ Tick
 Spec == Init /\ [][Next]_vars
@@ -201,4 +231,6 @@ Meet(a, b, c, d) == a < d /\ c < b
 NoOverlap == sKey = None
            \/ ( (mStart = None \/ ~Meet(sKey, sKey + Ld, mStart, MEnd))
               /\ (m2Start = None \/ ~Meet(sKey, sKey + Ld, m2Start, M2End)) )
+\* ...whenever S sensed M's answer or decoded a frame of it.
+NoOverlapSeen == (synced \/ Known) => NoOverlap
 =============================================================================
