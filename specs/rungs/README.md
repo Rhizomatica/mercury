@@ -601,3 +601,32 @@ carries.
   `Kills = 0` it holds (3597 states), so the kill is what the rule is for.
 
 Give each TLC run its own `-metadir`.
+
+## HintSize
+
+The callee's backlog hint and the size of the polls made by it
+(`HintSize.tla`; `my_backlog`, `short_rung`, #830).  S has `N` pieces, one to
+a frame.  M polls, which tells S what M has and asks for as many frames as
+the last hint it heard calls for; or M takes its turn with a round that
+carries no poll, which S acks with a fresh hint.  In that ack S leaves out
+the blocks its last round covered, if it also has pieces not yet opened.
+Any frame, poll or ack may be lost, at most `L` exchanges in a row bring
+nothing, and M takes at most `T` turns between polls.
+
+    java -cp /opt/TLA+Toolbox/tla2tools.jar tlc2.TLC -workers 4 \
+        -metadir /tmp/tlc-hintsize -config HintSize.cfg HintSize.tla
+
+- `Delivered`: everything gets through, however wrong the hint.
+- `NeverNone`: S never says it holds nothing while it has pieces not opened
+  or blocks not retired.
+
+Results:
+
+- `HintSize.cfg`: the code's rule.  Both hold: no error, 755 distinct states
+  (`N = 5`, `L = 2`, `T = 2`); `N = 6`, `L = 3`, `T = 3`: 1941 states, no
+  error.
+- `HintSize_old.cfg`: every block not retired counted, as before #830.  Both
+  hold: 570 states.  The old hint was safe, only too large: what it cost is
+  time, which the model does not show (the sim does).
+- `Mut_noguard.cfg`: the blocks left out with nothing new beside them too.
+  Violates `NeverNone`.
