@@ -2189,7 +2189,8 @@ static bool peer_ended(const car_t *c, bool ending)
 }
 
 /* What I hold, as the hint says it: the application's bytes not yet in a
- * block and what the receiver still needs of the open ones. */
+ * block and what the receiver still needs of the open ones, less what it has
+ * most likely had already (below). */
 static uint8_t my_backlog(const car_t *c)
 {
     size_t b = app_pending(c);
@@ -2199,7 +2200,8 @@ static uint8_t my_backlog(const car_t *c)
      * backlog: on air (KG9NI <- K7EK, 18 Dec 2026 14:11:58Z) the 86-byte
      * banner before it did, the caller asked for 7 DATAC3 frames, the one
      * sent was lost, and it waited 30 s for the other six.  Only beside bytes
-     * not yet in a block: with none, M knows better than I what it misses. */
+     * not yet in a block: with none the hint would say I hold nothing, while
+     * blocks M may still miss are not retired (specs/rungs/HintSize.tla). */
     bool in = b && !c->master && c->anc.on && c->anc.kind == ANC_ROUND;
     for (int i = 0; i < c->nsb; i++)
         if (!in || c->sb[i].round_sent < c->sb[i].need) b += (size_t)c->sb[i].need * (size_t)piece_of(c);

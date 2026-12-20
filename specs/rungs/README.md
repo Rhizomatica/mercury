@@ -406,7 +406,9 @@ Which model covers the other 2.0 changes:
   `CarouselTurns` bounds keydowns by the cap).
 - a short poll on the rung it already chose asks only for the frames the
   backlog takes (`short_rung`): it only lowers how many frames a poll asks
-  for, never raises them, which no model constrains (as for `level_earned`).
+  for, never raises them, which `RungAgreement` and `PollRung` do not
+  constrain (as for `level_earned`); `HintSize` (below) models the hint it
+  goes by.
 - a round's overhead charged at the poll it really costs, the floor frame
   when the poll goes on the floor (`round_overhead`): it changes only the
   goodput S scores rungs by, so S's choice; `RungAgreement` lets S name any
