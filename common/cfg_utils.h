@@ -85,8 +85,8 @@
 #define CFG_KEY_RX_ACQ_FOLD         "audio:rx_acq_fold"
 #define CFG_KEY_RT_PRIORITY         "audio:rt_priority"
 
-/* Keep in step with AUDIO_RT_DEFAULT_PRIORITY (common/audio_rt.h). */
-#define CFG_RT_PRIORITY_DEFAULT     20
+/* Keep in step with AUDIO_RT_DEFAULT_PRIORITY (common/audio_rt.h).  0: off. */
+#define CFG_RT_PRIORITY_DEFAULT     0
 #define CFG_KEY_TNC_KEEPALIVE_S     "tnc:keepalive_s"
 #define CFG_KEY_TNC_BUFFER_REPORT_MS "tnc:buffer_report_ms"
 #define CFG_KEY_TNC_ABSORB_IDLE_DISCONNECT_S "tnc:absorb_idle_disconnect_s"
@@ -285,8 +285,8 @@ typedef struct {
                                     * (default): the stock search. */
     int      rt_priority;           /* SCHED_FIFO priority for the threads
                                     * that move audio to and from the device
-                                    * (Linux and FreeBSD).  0 = off, 1..99,
-                                    * default CFG_RT_PRIORITY_DEFAULT.  The
+                                    * (Linux and FreeBSD).  0 = off (the
+                                    * default), 1..99; 20 is suggested.  The
                                     * MERCURY_RT_PRIORITY environment variable
                                     * overrides it.  See common/audio_rt.h. */
     int      tnc_keepalive_s;       /* IAMALIVE interval on the TNC control

@@ -1468,12 +1468,13 @@ void test_cfg_read_refuses_a_bad_compression_mode(void)
     remove(TMP);
 }
 
-/* audio:rt_priority: default 20, round-trips 0 (off) to 99, and an out-of-range
- * value keeps what was there. */
+/* audio:rt_priority: default 0 (off, #481), round-trips 0 to 99, and an
+ * out-of-range value keeps what was there. */
 void test_rt_priority_roundtrips_and_rejects_out_of_range(void)
 {
     mercury_config w, r;
     cfg_set_defaults(&r);
+    TEST_ASSERT_EQUAL_INT(0, CFG_RT_PRIORITY_DEFAULT);
     TEST_ASSERT_EQUAL_INT(CFG_RT_PRIORITY_DEFAULT, r.rt_priority);
 
     int values[] = { 0, 1, 20, 99 };

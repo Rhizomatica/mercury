@@ -30,6 +30,42 @@ void audio_rt_set_priority(int prio)
     atomic_store(&g_rt_priority, prio);
 }
 
+#if defined(AUDIO_RT_SUPPORTED)
+/* The priority in effect: MERCURY_RT_PRIORITY if it is set and valid, else
+ * the configured one.  *bad_env is set to an invalid MERCURY_RT_PRIORITY. */
+static int resolve_priority(bool *from_env, const char **bad_env)
+{
+    int prio = atomic_load(&g_rt_priority);
+    *from_env = false;
+    *bad_env = NULL;
+    const char *env = getenv("MERCURY_RT_PRIORITY");
+    if (env && env[0] != '\0')
+    {
+        char *end = NULL;
+        long v = strtol(env, &end, 10);
+        if (*end != '\0' || v < 0)
+            *bad_env = env;
+        else
+        {
+            prio = v > 99 ? 99 : (int)v;
+            *from_env = true;
+        }
+    }
+    return prio;
+}
+#endif
+
+bool audio_rt_wanted(void)
+{
+#if defined(AUDIO_RT_SUPPORTED)
+    bool from_env;
+    const char *bad_env;
+    return resolve_priority(&from_env, &bad_env) > 0;
+#else
+    return false;
+#endif
+}
+
 void audio_rt_enter(const char *log_tag)
 {
 #if defined(AUDIO_RT_SUPPORTED)
@@ -39,30 +75,19 @@ void audio_rt_enter(const char *log_tag)
     static _Atomic bool off_logged     = false;
     static _Atomic bool refusal_logged = false;
 
-    int prio = atomic_load(&g_rt_priority);
-    const char *source = "[audio] rt_priority";
-    const char *env = getenv("MERCURY_RT_PRIORITY");
-    if (env && env[0] != '\0')
-    {
-        char *end = NULL;
-        long v = strtol(env, &end, 10);
-        if (*end != '\0' || v < 0)
-        {
-            if (!atomic_exchange(&env_warned, true))
-                HLOGW(log_tag, "ignoring MERCURY_RT_PRIORITY=\"%s\" "
-                      "(want 0 to disable, or 1-99); using %d", env, prio);
-        }
-        else
-        {
-            prio = v > 99 ? 99 : (int)v;
-            source = "MERCURY_RT_PRIORITY";
-        }
-    }
+    bool from_env;
+    const char *bad_env;
+    int prio = resolve_priority(&from_env, &bad_env);
+    if (bad_env && !atomic_exchange(&env_warned, true))
+        HLOGW(log_tag, "ignoring MERCURY_RT_PRIORITY=\"%s\" "
+              "(want 0 to disable, or 1-99); using %d", bad_env, prio);
 
+    /* Off, the default: nothing changes, and nothing is logged unless the
+     * environment asked for it. */
     if (prio == 0)
     {
-        if (!atomic_exchange(&off_logged, true))
-            HLOGI(log_tag, "real-time scheduling off (%s = 0)", source);
+        if (from_env && !atomic_exchange(&off_logged, true))
+            HLOGI(log_tag, "real-time scheduling off (MERCURY_RT_PRIORITY = 0)");
         return;
     }
 

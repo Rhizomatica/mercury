@@ -3407,8 +3407,13 @@ static int audioio_init_local_buffers(void)
         return -1;
     }
 
-    capture_buffer = circular_buf_init_rt(buffer_cap, SIGNAL_BUFFER_SIZE);
-    playback_buffer = circular_buf_init_rt(buffer_play, SIGNAL_BUFFER_SIZE);
+    /* A priority-inheriting lock only when the audio threads will run
+     * SCHED_FIFO (see common/audio_rt.h); off, the rings are as before. */
+    bool rt = audio_rt_wanted();
+    capture_buffer = rt ? circular_buf_init_rt(buffer_cap, SIGNAL_BUFFER_SIZE)
+                        : circular_buf_init(buffer_cap, SIGNAL_BUFFER_SIZE);
+    playback_buffer = rt ? circular_buf_init_rt(buffer_play, SIGNAL_BUFFER_SIZE)
+                         : circular_buf_init(buffer_play, SIGNAL_BUFFER_SIZE);
     if (!capture_buffer || !playback_buffer)
     {
         if (capture_buffer)
@@ -3450,8 +3455,12 @@ int audioio_init_buffers(void)
         // Named cross-process SHM: the transport to an EXTERNAL signal source
         // (the radio daemon, e.g. sbitx_controller, via -x shm).  Only this
         // backend needs the fixed SHM names.
-        capture_buffer  = circular_buf_init_shm_rt(SIGNAL_BUFFER_SIZE, (char *) SIGNAL_INPUT);
-        playback_buffer = circular_buf_init_shm_rt(SIGNAL_BUFFER_SIZE, (char *) SIGNAL_OUTPUT);
+        // A priority-inheriting lock only when the audio threads will run
+        // SCHED_FIFO (see common/audio_rt.h); off, the rings are as before.
+        cbuf_handle_t (*init_shm)(size_t, char *) =
+            audio_rt_wanted() ? circular_buf_init_shm_rt : circular_buf_init_shm;
+        capture_buffer  = init_shm(SIGNAL_BUFFER_SIZE, (char *) SIGNAL_INPUT);
+        playback_buffer = init_shm(SIGNAL_BUFFER_SIZE, (char *) SIGNAL_OUTPUT);
         if (!capture_buffer || !playback_buffer)
         {
             HLOGE("audio-shm", "failed to initialize SHM audio buffers");

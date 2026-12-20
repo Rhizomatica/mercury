@@ -21,11 +21,13 @@
  * normal thread on its core.  Never use it for the modem/decoder threads:
  * they are CPU-bound by design.
  *
- * The default priority, 20, sits below the threaded interrupt handlers (50)
- * on a PREEMPT_RT kernel, so this never delays the USB/sound IRQ that brings
- * our own samples in, and below a sound server's own real-time thread.
- * [audio] rt_priority in mercury.ini sets it (audio_rt_set_priority()), and
- * MERCURY_RT_PRIORITY in the environment overrides that; 0 turns this off.
+ * Off by default (priority 0): the audio threads run at normal priority and
+ * the audio rings keep the ordinary lock, as before this was added.
+ * [audio] rt_priority in mercury.ini turns it on (audio_rt_set_priority()),
+ * and MERCURY_RT_PRIORITY in the environment overrides that.  20 is the
+ * suggested value: it sits below the threaded interrupt handlers (50) on a
+ * PREEMPT_RT kernel, so this never delays the USB/sound IRQ that brings our
+ * own samples in, and below a sound server's own real-time thread.
  *
  * An unprivileged process needs an rtprio limit of at least the priority
  * (limits.conf / the "realtime" or "audio" group, or LimitRTPRIO= in a
@@ -40,16 +42,24 @@
 #ifndef AUDIO_RT_H
 #define AUDIO_RT_H
 
+#include <stdbool.h>
+
 #if (defined(__linux__) && !defined(__ANDROID__)) || defined(__FreeBSD__)
 #define AUDIO_RT_SUPPORTED 1
 #endif
 
-/* Keep in step with CFG_RT_PRIORITY_DEFAULT (common/cfg_utils.h). */
-#define AUDIO_RT_DEFAULT_PRIORITY 20
+/* Keep in step with CFG_RT_PRIORITY_DEFAULT (common/cfg_utils.h).  0: off. */
+#define AUDIO_RT_DEFAULT_PRIORITY 0
 
 /* The configured priority ([audio] rt_priority): 0 for off, 1-99.  Call it
  * before the audio threads start; out-of-range values are clamped. */
 void audio_rt_set_priority(int prio);
+
+/* Whether audio_rt_enter() will try SCHED_FIFO: the configured priority, or
+ * MERCURY_RT_PRIORITY if that is set, is above 0, on a supported platform.
+ * The audio rings take a priority-inheriting lock only when it is, so with
+ * real-time scheduling off they are exactly as before. */
+bool audio_rt_wanted(void);
 
 /* Move the calling thread to SCHED_FIFO at the configured priority, or at
  * MERCURY_RT_PRIORITY if that is set.  Does nothing where unsupported. */
