@@ -12,6 +12,7 @@ It contains:
 2. How the universal static libs were built (reproducible recipe).
 3. The **proposed** Makefile changes to consume them.
 4. The exact commands that were verified end-to-end, with proof output.
+5. Building for an older macOS than the release supports (e.g. Monterey).
 
 > Status: the vendored artifacts under `radio_io/hamlib-macos/` are in place.
 > The Makefile changes below are a **proposal** — they are written here but not
@@ -384,3 +385,105 @@ $ otool -L mercury-ui | grep -c /usr/local          # 0 (no Homebrew refs)
 All remaining `otool -L` entries for `mercury-ui` are macOS **system**
 frameworks (AppKit, Cocoa, OpenGL, CoreVideo, Foundation, IOKit, Security, …)
 plus `libSystem`/`libobjc` — i.e. nothing outside the base OS.
+
+---
+
+## 5. Building for an older macOS
+
+The released app needs macOS 15 because the vendored libraries in
+`radio_io/hamlib-macos/lib` are built for 15.0: every object in both archives
+records `minos 15.0`, in both slices.  Changing Mercury's own deployment target
+does not change that, so a build for an older macOS (an Intel Mac on Monterey,
+issue #819) needs its own copies of the two libraries.
+
+The link uses `radio_io/hamlib-macos/lib/libhamlib.a` and `libusb-1.0.a` by
+path, from the Makefile and from the cgo flags in
+`gui_interface/fyne-ui/mercury_link_darwin.go`.  Those paths point inside the
+Mercury source tree, so replacing the two files in your checkout affects
+nothing else on the machine: a Hamlib installed by MacPorts (`/opt/local`) or
+Homebrew stays as it is, and Mercury does not link against it.
+
+Before linking, the build checks the archives against the macOS it is building
+for (`macos/check-hamlib-minos.sh`).  If they are built for a newer macOS, it
+stops and points here.
+
+### Rebuild the two libraries for your macOS
+
+On the Mac itself, with the Xcode command line tools, build for the host
+architecture only (no `--host`, no `lipo`).  Use a scratch directory and a
+private prefix, never `/usr/local` or `/opt/local`.  Download the libusb
+1.0.30 and Hamlib 4.7.2 source tarballs from their release pages, then:
+
+```sh
+export MACOSX_DEPLOYMENT_TARGET=12.0       # the oldest macOS to run on
+OUT=$HOME/mercury-deps
+
+# libusb
+cd libusb-1.0.30
+./configure --prefix=$OUT/libusb --enable-static --disable-shared --disable-udev
+make -j4 && make install
+cd ..
+
+# hamlib: library only, libusb as -L/-l (see the section 2 notes on why)
+cd hamlib-4.7.2
+./configure --prefix=$OUT/hamlib --enable-static --disable-shared \
+  --without-cxx-binding --disable-maintainer-mode \
+  CPPFLAGS="-I$OUT/libusb/include/libusb-1.0" \
+  LIBUSB_CFLAGS="-I$OUT/libusb/include/libusb-1.0" \
+  LIBUSB_LIBS="-L$OUT/libusb/lib -lusb-1.0 -framework IOKit -framework CoreFoundation -framework Security"
+make -C src libhamlib.la
+cd ..
+```
+
+`configure` must report `Enable USB backends  yes`.  Check that both archives
+are built for your target (each line should print `minos 12.0`):
+
+```sh
+otool -l hamlib-4.7.2/src/.libs/libhamlib.a | grep minos | sort -u
+otool -l $OUT/libusb/lib/libusb-1.0.a       | grep minos | sort -u
+```
+
+Copy them into your Mercury checkout:
+
+```sh
+cp hamlib-4.7.2/src/.libs/libhamlib.a  mercury/radio_io/hamlib-macos/lib/
+cp $OUT/libusb/lib/libusb-1.0.a        mercury/radio_io/hamlib-macos/lib/
+```
+
+The headers in `radio_io/hamlib-macos/include` are Hamlib 4.7.2's and stay as
+they are; if you build a different Hamlib version, copy its
+`include/hamlib/*.h` there too.  Git now shows the two archives as modified;
+`git checkout radio_io/hamlib-macos/lib` puts the released ones back.
+
+### Build Mercury
+
+```sh
+cd mercury
+make WS_TLS=0 ARQ_CRYPTO=0 FREEDV_FFTW=0                 # the mercury CLI
+make fyne-ui-macos WS_TLS=0 ARQ_CRYPTO=0 FREEDV_FFTW=0   # Mercury.app (needs Go + fyne)
+```
+
+On the Mac you will run it on, this targets that Mac's macOS.  To build on a
+newer Mac for an older one, add `MACOS_MIN=12.0`.  That sets the deployment
+target for the host-architecture targets (`mercury`, `fyne-ui`,
+`fyne-ui-macos`, `fyne-ui-macos-dmg`) and writes it into the app's
+`LSMinimumSystemVersion`; run `make clean` first so nothing built for another
+target is reused.
+
+`WS_TLS=0 ARQ_CRYPTO=0 FREEDV_FFTW=0` keep the build from picking up OpenSSL,
+libsodium and FFTW from Homebrew or MacPorts, so the result depends on nothing
+outside macOS.  They cost `wss://` for the websocket server, ARQ encryption and
+the FFTW speed-up.  Leave a flag out if you want the feature and have the
+library built for the same macOS.
+
+The `mercury` CLI offers the same VARA-style TCP TNC interface as the app and
+needs neither Go nor fyne, so it is the simpler choice when only a Winlink
+client will drive the modem.
+
+Limits:
+
+* Go 1.26 (required by `gui_interface/fyne-ui/go.mod`) is the last Go release
+  that runs on macOS 12.  Once Mercury moves to Go 1.27, the app can no longer
+  be built for Monterey; the CLI is C and is not affected.
+* This path is not tested by the project, which builds on macOS 15.
+
