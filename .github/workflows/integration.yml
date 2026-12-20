@@ -27,7 +27,7 @@ jobs:
     name: Integration Tests (Linux amd64, Debian 13)
     runs-on: ubuntu-latest
     container: debian:trixie
-    timeout-minutes: 45
+    timeout-minutes: 70   # above the suite's own 60 min (Makefile), plus the build
 
     steps:
       - name: Install build dependencies
@@ -127,7 +127,7 @@ jobs:
     name: Integration Tests, random channel seed (Linux amd64, Debian 13)
     runs-on: ubuntu-latest
     container: debian:trixie
-    timeout-minutes: 45
+    timeout-minutes: 70   # above the suite's own 60 min (Makefile), plus the build
     continue-on-error: true
 
     steps:

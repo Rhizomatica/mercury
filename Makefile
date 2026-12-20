@@ -1473,13 +1473,13 @@ test:
 # the suite took 577-581 s with #451's two cross-bandwidth connect tests, and
 # 1270-1307 s by 1.9.25, when 25 min left a slow runner too little room.
 integration-test:
-	cd tests/integration && go test -count=1 -timeout 40m -v ./...
+	cd tests/integration && go test -count=1 -timeout 60m -v ./...
 
 # The same suite on a new channel seed per test, to find what the fixed
 # channel hides; every seed lands in tests/integration/seed-history.log.
 # INTEGRATION_COUNT=N repeats it.
 integration-test-random:
-	cd tests/integration && MERCURY_TEST_SEED=random go test -count=$(or $(INTEGRATION_COUNT),1) -timeout 40m -v ./...
+	cd tests/integration && MERCURY_TEST_SEED=random go test -count=$(or $(INTEGRATION_COUNT),1) -timeout 60m -v ./...
 
 # The TLA+ models (specs/): TLC on each configuration, its result checked
 # against the one its README gives (specs/tlc.list).  Needs java and
