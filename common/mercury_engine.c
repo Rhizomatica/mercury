@@ -406,6 +406,7 @@ int mercury_engine_init(const mercury_config *cfg,
      * The host's COMPRESSION command decides (on until it says OFF), unless
      * the ini says off. */
     arq_compression_configure(strcmp(cfg->compression_mode, "off") != 0);
+    car_set_comp_fill_trial(cfg->compression_fill_trial);
 
     /* ---- ARQ session encryption ----
      * Before any audio or radio is touched: an operator who configured

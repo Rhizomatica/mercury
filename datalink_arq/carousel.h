@@ -463,6 +463,7 @@ void car_set_deaf_mfsk_keep(bool on); /* a deaf receiver keeps an MFSK rung that
 /* Payload compression (#506): on, blocks compress before their check and the
  * peer's decompress after theirs (the negotiation said yes).  Off frees the
  * models.  The backend is car_comp (PPMd7), always built. */
+void car_set_comp_fill_trial(bool on);  /* tx: a trial block that did not shrink is stored full ([compression] fill_trial, off) */
 size_t car_drop_unopened(car_t *c);     /* CLEANTXBUFFER: the bytes held for compression that no block took; dropped, counted */
 bool car_set_comp(car_t *c, bool on);   /* false: turning it on ran out of memory, and the car has failed (car_failed) */
 /* The longest keydown this station keys, in ms (0: the protocol's 30 s

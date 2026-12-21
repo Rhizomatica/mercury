@@ -1468,6 +1468,26 @@ void test_cfg_read_refuses_a_bad_compression_mode(void)
     remove(TMP);
 }
 
+/* [compression] fill_trial: off unless asked for, and kept by a save. */
+void test_cfg_compression_fill_trial_off_by_default(void)
+{
+    FILE *f = fopen(TMP, "w");
+    TEST_ASSERT_NOT_NULL(f);
+    fputs("[compression]\nmode = host\n", f);
+    fclose(f);
+    mercury_config r;
+    cfg_set_defaults(&r);
+    TEST_ASSERT_FALSE(r.compression_fill_trial);
+    TEST_ASSERT_TRUE(cfg_read(&r, TMP));
+    TEST_ASSERT_FALSE(r.compression_fill_trial);
+    r.compression_fill_trial = true;
+    TEST_ASSERT_TRUE(cfg_write(&r, TMP));
+    cfg_set_defaults(&r);
+    TEST_ASSERT_TRUE(cfg_read(&r, TMP));
+    TEST_ASSERT_TRUE(r.compression_fill_trial);
+    remove(TMP);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -1524,6 +1544,7 @@ int main(void)
     RUN_TEST(test_gpio_ptt_config_roundtrips);
     RUN_TEST(test_cm108_report_encoding);
     RUN_TEST(test_cfg_read_refuses_a_bad_compression_mode);
+    RUN_TEST(test_cfg_compression_fill_trial_off_by_default);
     RUN_TEST(test_cm108_linux_device_path_validation);
     return UNITY_END();
 }

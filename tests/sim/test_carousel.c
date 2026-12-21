@@ -1060,6 +1060,36 @@ static void test_carousel_comp_stores_what_does_not_compress(void)
     TEST_ASSERT_LESS_THAN_UINT64_MESSAGE(plain.done_ms + plain.done_ms / 20, comp.done_ms, what);
 }
 
+/* [compression] fill_trial: a trial block (the first two, every 8th) whose
+ * encoding did not shrink is stored with only the bytes the encoder took, and
+ * random bytes outgrow their room: on the 500 Hz MFSK floor, a few blocks to a
+ * session, that is a fifth of what arrives.  Off is as before the switch (443
+ * bytes in 180 s); filled, the block carries its room, and the peer's model,
+ * fed every stored byte, stays equal: the run is intact. */
+static void test_carousel_comp_fill_trial_stores_a_full_block(void)
+{
+    car_sim_result_t off, on;
+    char what[96];
+
+    setenv("CAR_RANDOM_PAYLOAD", "1", 1);
+    setenv("CAR_COMP", "1", 1);
+    setenv("CAR_BW", "500", 1);
+    carousel_sim_run(1, "cliff:-12", false, 180000, &off);
+    setenv("CAR_COMP_FILL_TRIAL", "1", 1);
+    carousel_sim_run(1, "cliff:-12", false, 180000, &on);
+    unsetenv("CAR_COMP_FILL_TRIAL");
+    unsetenv("CAR_BW");
+    unsetenv("CAR_COMP");
+    unsetenv("CAR_RANDOM_PAYLOAD");
+    car_set_comp_fill_trial(false);
+
+    snprintf(what, sizeof(what), "off a2b %d intact %d, on a2b %d intact %d",
+             (int)off.a2b, (int)off.intact, (int)on.a2b, (int)on.intact);
+    TEST_ASSERT_TRUE_MESSAGE(off.intact && on.intact, what);
+    TEST_ASSERT_EQUAL_MESSAGE(443, off.a2b, what);
+    TEST_ASSERT_GREATER_THAN_MESSAGE(off.a2b * 11 / 10, on.a2b, what);
+}
+
 /* Stored blocks between compressed ones: text with an incompressible
  * stretch in it.  With a model that carries across blocks, the receiver has
  * to feed what was stored through its own model -- without that every
@@ -1154,6 +1184,7 @@ int main(void)
     RUN_TEST(test_carousel_comp_round_trip);
     RUN_TEST(test_carousel_comp_streams_to_the_application);
     RUN_TEST(test_carousel_comp_stores_what_does_not_compress);
+    RUN_TEST(test_carousel_comp_fill_trial_stores_a_full_block);
     RUN_TEST(test_carousel_comp_engages_at_bulk_depth);
     RUN_TEST(test_carousel_comp_mixed_stored_and_compressed);
     RUN_TEST(test_carousel_bw500_control_loss_does_not_stall);

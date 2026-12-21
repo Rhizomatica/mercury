@@ -612,6 +612,11 @@ delay_ms = 300
 ; block.  An encrypted session is compressed too, before it is encrypted.  One
 ; with a Mercury 1.9.28 or older never is.  A compressing session uses 8 MB of memory.
 mode = host
+; The first two blocks and every 8th are tried for compression.  On data that
+; does not compress, a tried block goes out short: it carries only the bytes the
+; coder took.  true fills it to its size.  Sender only: the peer needs nothing,
+; and an encrypted session is not affected.
+fill_trial = false
 
 [crypto]
 ; Encryption of ARQ sessions (Noise_KK_25519_ChaChaPoly_SHA256).

@@ -46,6 +46,7 @@ void cfg_set_defaults(mercury_config *cfg)
     snprintf(cfg->tls_cert, sizeof(cfg->tls_cert), "%s", CFG_SSL_CERT);
     snprintf(cfg->tls_key,  sizeof(cfg->tls_key),  "%s", CFG_SSL_KEY);
     snprintf(cfg->compression_mode, sizeof(cfg->compression_mode), "host");
+    cfg->compression_fill_trial = false;
     snprintf(cfg->crypto_mode, sizeof(cfg->crypto_mode), "off");
     snprintf(cfg->crypto_key_file, sizeof(cfg->crypto_key_file), "%s",
              CFG_CRYPTO_DEFAULT_KEY_FILE);
@@ -769,6 +770,8 @@ static bool cfg_read_dict(mercury_config *cfg, dictionary *ini, const char *ini_
         }
         snprintf(cfg->compression_mode, sizeof(cfg->compression_mode), "%s", s);
     }
+    cfg->compression_fill_trial = (bool) iniparser_getboolean(ini, CFG_KEY_COMPRESSION_FILL_TRIAL,
+                                                              cfg->compression_fill_trial ? 1 : 0);
     /* An unknown crypto mode is refused, never read as "off": a typo such as
      * "requierd" from an operator who meant to encrypt must not quietly give
      * them cleartext. */
@@ -991,6 +994,7 @@ bool cfg_write(const mercury_config *cfg, const char *ini_path)
 
     fprintf(f, "\n[compression]\n");
     fprintf(f, "mode = %s\n", cfg->compression_mode);
+    fprintf(f, "fill_trial = %s\n", cfg->compression_fill_trial ? "true" : "false");
 
     fprintf(f, "\n[crypto]\n");
     fprintf(f, "mode = %s\n", cfg->crypto_mode);
@@ -1158,6 +1162,7 @@ bool cfg_write_template(const char *ini_path)
     X(HL2_TX_DRIVE,        hl2_tx_drive,            CFG_INT,     CFG_AS_INT) \
     X(HL2_PA,              hl2_pa,                  CFG_BOOL,    CFG_AS_BOOL) \
     X(COMPRESSION_MODE,    compression_mode,        CFG_STR,     CFG_AS_WRITTEN) \
+    X(COMPRESSION_FILL_TRIAL, compression_fill_trial, CFG_BOOL,  CFG_AS_BOOL) \
     X(CRYPTO_MODE,         crypto_mode,             CFG_STR,     CFG_AS_WRITTEN) \
     X(CRYPTO_KEY_FILE,     crypto_key_file,         CFG_STR,     CFG_AS_WRITTEN) \
     X(CRYPTO_PEERS_DIR,    crypto_peers_dir,        CFG_STR,     CFG_AS_WRITTEN) \

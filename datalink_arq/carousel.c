@@ -137,6 +137,18 @@ void car_set_short_rung(bool on) { g_short_rung = on; }
 #define CAR_SEG_HDR  2
 #define CAR_SEG_MIN  12
 
+/* [compression] fill_trial (car_set_comp_fill_trial, off; sender only, no wire
+ * change).  The first two blocks and every 8th are encoded as a trial.  On data
+ * that does not compress the coder's output outgrows its input, so the trial
+ * takes only the bytes whose output fits the room, and the block is stored with
+ * just those.  On: the stored block is topped up to its room, and the extra
+ * bytes go through the model unsent (car_comp_absorb).  The receiver feeds every
+ * stored byte it delivers through its own model, so both stay equal and an
+ * unmodified peer reads it as any stored block.  Matters where a session is a
+ * few blocks long, on the MFSK floors. */
+static bool g_comp_fill_trial = false;
+void car_set_comp_fill_trial(bool on) { g_comp_fill_trial = on; }
+
 bool car_set_comp(car_t *c, bool on)
 {
     if (!c) return true;
@@ -1075,6 +1087,11 @@ static void open_block(car_t *c, int max_k)
             c->comp_run = 0;
         } else {                     /* stored: the tag says so */
             if (c->comp_run < 1000000) c->comp_run++;
+            if (g_comp_fill_trial && used < room && used < avail) {   /* top up the trial */
+                size_t extra = avail - used < room - used ? avail - used : room - used;
+                car_comp_absorb(c->comp_cs, app + used, extra);
+                used += extra;
+            }
             if (used > room) {       /* cannot happen: a block that did not shrink fits its room */
                 if (!c->failed) c->failed = "a stored block overflowed its room";
                 c->comp_pos = c->comp_len;   /* nothing more to open: no spin */
