@@ -50,6 +50,7 @@ extern void mock_set_uptime_ms(uint64_t ms);
 
 FAKE_VOID_FUNC(fake_send_tx_frame, int, int, size_t, const uint8_t *, int);
 FAKE_VOID_FUNC(fake_notify_connected, const char *, const char *, bool);
+FAKE_VALUE_FUNC(bool, fake_notify_connected_early, const char *, const char *);
 FAKE_VOID_FUNC(fake_notify_pending, const char *, const char *);
 FAKE_VOID_FUNC(fake_notify_pending_again, const char *);
 FAKE_VOID_FUNC(fake_notify_cancelpending);
@@ -133,6 +134,8 @@ void setUp(void)
     RESET_FAKE(fake_notify_pending_again);
     RESET_FAKE(fake_notify_cancelpending);
     RESET_FAKE(fake_notify_disconnected);
+    RESET_FAKE(fake_notify_connected_early);
+    test_callbacks.notify_connected_early = NULL;
     RESET_FAKE(fake_deliver_rx_data);
     RESET_FAKE(fake_tx_backlog);
     RESET_FAKE(fake_cut_tx);
@@ -1981,6 +1984,192 @@ void test_short_connect_frames_answer_on_themselves_and_set_the_floor(void)
         arq_protocol_set_short_connect(false);
     }
     arq_conn.bw = 0;
+}
+
+/* arq:short_connect: answer a CALL on the 500 Hz short frame; the ACCEPT ends
+ * at t = 1 s. */
+static void answer_on(int mode)
+{
+    arq_conn.bw = ARQ_BANDWIDTH_FULL_HZ;
+    test_callbacks.notify_connected_early = fake_notify_connected_early;
+    arq_fsm_set_callbacks(&test_callbacks);
+    arq_event_t ev = make_event(ARQ_EV_APP_LISTEN);
+    arq_fsm_dispatch(&sess, &ev);
+    ev = make_event(ARQ_EV_RX_CALL);
+    ev.session_id = 0x42;
+    ev.mode = mode;
+    ev.bw_hz = ARQ_BANDWIDTH_FULL_HZ;
+    strncpy(ev.remote_call, "REMOTE1", CALLSIGN_MAX_SIZE);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(1, fake_notify_pending_fake.call_count);
+    mock_set_uptime_ms(1000);
+    TEST_ASSERT_EQUAL_INT(1, accepts_after_guard());
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_ACCEPTING, sess.conn_state);
+}
+
+static void answer_short(void)
+{
+    fake_notify_connected_early_fake.return_val = true;
+    answer_on(MERCURY_MODE_MFSK_N32_SC);
+    TEST_ASSERT_EQUAL_INT(1, fake_notify_connected_early_fake.call_count);
+    TEST_ASSERT_TRUE(sess.host_connected_early);
+}
+
+static void repeat_call(uint8_t session_id, const char *from, int mode)
+{
+    arq_event_t ev = make_event(ARQ_EV_RX_CALL);
+    ev.session_id = session_id;
+    ev.mode = mode;
+    ev.bw_hz = ARQ_BANDWIDTH_FULL_HZ;
+    strncpy(ev.remote_call, from, CALLSIGN_MAX_SIZE);
+    arq_fsm_dispatch(&sess, &ev);
+}
+
+static void expect_notices(int connected, int cancelpending, int disconnected)
+{
+    TEST_ASSERT_EQUAL_INT_MESSAGE(connected, fake_notify_connected_fake.call_count, "CONNECTED");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(cancelpending, fake_notify_cancelpending_fake.call_count, "CANCELPENDING");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(disconnected, fake_notify_disconnected_fake.call_count, "DISCONNECTED");
+}
+
+/* The host hears CONNECTED as the short ACCEPT ends, and the caller's first
+ * frame says it no second time. */
+void test_short_accept_tells_the_host_connected_once(void)
+{
+    answer_short();
+    arq_event_t ev = make_event(ARQ_EV_RX_CAROUSEL);
+    ev.session_id  = 0x42;
+    ev.payload_len = 8;
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_CONNECTED, sess.conn_state);
+    TEST_ASSERT_FALSE(sess.host_connected_early);
+    expect_notices(0, 0, 0);
+}
+
+/* Any other ACCEPT -- all there are with the setting off -- waits for the
+ * caller's first frame, as does one whose host is not to be told (encryption). */
+void test_other_accepts_wait_for_the_callers_first_frame(void)
+{
+    const int modes[] = { FREEDV_MODE_DATAC16, MERCURY_MODE_MFSK, MERCURY_MODE_MFSK_N32, MERCURY_MODE_MFSK_SC };
+    for (int i = 0; i < 4; i++) {
+        arq_fsm_init(&sess);
+        RESET_FAKE(fake_notify_pending);
+        RESET_FAKE(fake_notify_connected);
+        RESET_FAKE(fake_notify_connected_early);   /* false: not told */
+        answer_on(modes[i]);
+        TEST_ASSERT_EQUAL_INT(modes[i] == MERCURY_MODE_MFSK_SC, fake_notify_connected_early_fake.call_count);
+        TEST_ASSERT_FALSE(sess.host_connected_early);
+        arq_event_t ev = make_event(ARQ_EV_RX_CAROUSEL);
+        ev.session_id  = 0x42;
+        ev.payload_len = 8;
+        arq_fsm_dispatch(&sess, &ev);
+        expect_notices(1, 0, 0);
+    }
+}
+
+/* The caller did not take it and calls again: answered again, with no PENDING
+ * and no second CONNECTED, in ACCEPTING and in the fallback's hold. */
+void test_short_accept_repeat_says_nothing_new(void)
+{
+    answer_short();
+    repeat_call(0x42, "REMOTE1", MERCURY_MODE_MFSK_SC);
+    TEST_ASSERT_EQUAL_INT(1, accepts_after_guard());
+    accept_until_fallback();
+    TEST_ASSERT_EQUAL_INT(ARQ_TD_HOLDING, sess.teardown);
+    repeat_call(0x42, "REMOTE1", MERCURY_MODE_MFSK_N32_SC);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_ACCEPTING, sess.conn_state);
+    TEST_ASSERT_EQUAL_INT(1, accepts_after_guard());
+    TEST_ASSERT_EQUAL_INT(1, fake_notify_connected_early_fake.call_count);
+    TEST_ASSERT_EQUAL_INT(1, fake_notify_pending_fake.call_count);
+    TEST_ASSERT_EQUAL_INT(0, fake_notify_pending_again_fake.call_count);
+    expect_notices(0, 0, 0);
+}
+
+/* The caller never comes: DISCONNECTED at the hold's end, not CANCELPENDING,
+ * and the call is over: a frame after it connects nothing. */
+void test_short_accept_caller_never_comes(void)
+{
+    answer_short();
+    accept_until_fallback();
+    TEST_ASSERT_TRUE(arq_fsm_notice_owed(&sess));
+    expect_notices(0, 0, 0);
+    mock_set_uptime_ms(1000 + ARQ_ACCEPT_FALLBACK_HOLD_MS);
+    arq_event_t ev = make_event(ARQ_EV_TIMER_RETRY);
+    arq_fsm_dispatch(&sess, &ev);
+    expect_notices(0, 0, 1);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_LISTENING, sess.conn_state);
+    TEST_ASSERT_EQUAL(0, sess.crc_seed);
+    TEST_ASSERT_EQUAL_UINT64(UINT64_MAX, sess.deadline_ms);
+    TEST_ASSERT_FALSE(arq_fsm_notice_owed(&sess));
+    ev = make_event(ARQ_EV_RX_CAROUSEL);
+    ev.session_id  = 0x42;
+    ev.payload_len = 8;
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_LISTENING, sess.conn_state);
+    expect_notices(0, 0, 1);
+}
+
+/* ...nor by the end of ACCEPT retries that outlast the hold. */
+void test_short_accept_retries_past_the_hold(void)
+{
+    answer_short();
+    mock_set_uptime_ms(1000 + ARQ_ACCEPT_FALLBACK_HOLD_MS + 1);
+    for (int i = 0; i < ARQ_ACCEPT_RETRY_SLOTS + 2 && sess.conn_state != ARQ_CONN_LISTENING; i++) {
+        arq_event_t ev = make_event(ARQ_EV_TIMER_RETRY);
+        arq_fsm_dispatch(&sess, &ev);
+    }
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_LISTENING, sess.conn_state);
+    TEST_ASSERT_EQUAL(0, sess.crc_seed);
+    expect_notices(0, 0, 1);
+}
+
+/* Whatever ends the call, answering or in the hold, the host hears one
+ * DISCONNECTED -- and none before its own CONNECT, which would read as that
+ * call failing. */
+void test_short_accept_one_disconnected_per_call(void)
+{
+    const arq_event_id_t end[] = { ARQ_EV_APP_DISCONNECT, ARQ_EV_RX_DISCONNECT, ARQ_EV_APP_STOP_LISTEN, ARQ_EV_APP_CONNECT };
+    for (int held = 0; held < 2; held++)
+        for (int i = 0; i < 4; i++) {
+            arq_fsm_init(&sess);
+            mock_set_uptime_ms(0);
+            RESET_FAKE(fake_notify_pending);
+            RESET_FAKE(fake_notify_connected_early);
+            RESET_FAKE(fake_notify_cancelpending);
+            RESET_FAKE(fake_notify_disconnected);
+            answer_short();
+            if (held)
+                accept_until_fallback();
+            else
+                mock_set_uptime_ms(1000 + ARQ_LISTEN_OFF_GRACE_MS);
+            arq_event_t ev = make_event(end[i]);
+            ev.session_id = 0x42;
+            strncpy(ev.remote_call, "OTHER1", CALLSIGN_MAX_SIZE);
+            arq_fsm_dispatch(&sess, &ev);
+            TEST_ASSERT_FALSE(sess.host_connected_early);
+            expect_notices(0, 0, end[i] == ARQ_EV_APP_CONNECT ? 0 : 1);
+        }
+}
+
+/* Another call taken while the host still has this one: its DISCONNECTED, then
+ * the new call's PENDING, and that call is told CONNECTED at its own ACCEPT. */
+void test_short_accept_another_call_ends_this_one(void)
+{
+    answer_short();
+    accept_until_fallback();
+    repeat_call(0x51, "REMOTE2", MERCURY_MODE_MFSK_N32_SC);
+    expect_notices(0, 0, 1);
+    TEST_ASSERT_EQUAL_INT(2, fake_notify_pending_fake.call_count);
+    TEST_ASSERT_FALSE(sess.host_connected_early);
+    TEST_ASSERT_EQUAL_INT(1, accepts_after_guard());
+    TEST_ASSERT_EQUAL_INT(2, fake_notify_connected_early_fake.call_count);
+    /* and a redial of it, once its ACCEPT can no longer be answered */
+    arq_event_t ev = make_event(ARQ_EV_TIMER_RETRY);
+    arq_fsm_dispatch(&sess, &ev);
+    repeat_call(0x52, "REMOTE2", MERCURY_MODE_MFSK_N32_SC);
+    expect_notices(0, 0, 2);
+    TEST_ASSERT_EQUAL_INT(3, fake_notify_pending_fake.call_count);
+    TEST_ASSERT_EQUAL_INT(0x52, sess.session_id);
 }
 
 /* The caller listens on the floor from its first repeat on, where the callee
@@ -5005,6 +5194,13 @@ int main(void)
     RUN_TEST(test_wide_caller_also_calls_on_the_500_hz_mfsk);
     RUN_TEST(test_short_connect_calls_on_the_short_frames_first);
     RUN_TEST(test_short_connect_frames_answer_on_themselves_and_set_the_floor);
+    RUN_TEST(test_short_accept_tells_the_host_connected_once);
+    RUN_TEST(test_other_accepts_wait_for_the_callers_first_frame);
+    RUN_TEST(test_short_accept_repeat_says_nothing_new);
+    RUN_TEST(test_short_accept_caller_never_comes);
+    RUN_TEST(test_short_accept_retries_past_the_hold);
+    RUN_TEST(test_short_accept_one_disconnected_per_call);
+    RUN_TEST(test_short_accept_another_call_ends_this_one);
     RUN_TEST(test_call_mfsk500_off_alternates_floor_and_control_mode);
     RUN_TEST(test_call_scanning_carriers);
     RUN_TEST(test_call_scanning_cadence_and_count);

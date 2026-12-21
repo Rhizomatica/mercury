@@ -564,6 +564,16 @@ static void cb_notify_connected(const char *remote_call, const char *local_call,
     crypto_session_start(remote_call, local_call);
 }
 
+/* Not with [crypto] on: CONNECTED waits for the handshake there, which the
+ * caller's first frame starts (crypto_session_start). */
+static bool cb_notify_connected_early(const char *remote_call, const char *local_call)
+{
+    if (arq_crypto_mode() != ARQ_CRYPTO_OFF)
+        return false;
+    cb_notify_connected(remote_call, local_call, false);
+    return true;
+}
+
 static void abort_hold_release(uint64_t now);
 static void abort_hold_to_linger(uint64_t now);
 static void linger_hold_drop(void);
@@ -1613,6 +1623,8 @@ static void pending_hold(uint64_t now)
                      (g_sess.conn_state == ARQ_CONN_LISTENING && g_sess.teardown == ARQ_TD_HOLDING) ||
                      (g_pending_ms && crypto_handshaking(&caller) && !caller);
     if (!answering || g_sess.teardown == ARQ_TD_LISTEN_OFF)
+        return;
+    if (g_sess.host_connected_early)   /* told CONNECTED at our ACCEPT */
         return;
     if (g_pending_ms && now - g_pending_ms < ARQ_PENDING_HOLD_MS)
         return;
@@ -2740,6 +2752,7 @@ int arq_init(size_t frame_size, int mode)
     static const arq_fsm_callbacks_t cbs = {
         .send_tx_frame       = cb_send_tx_frame,
         .notify_connected    = cb_notify_connected,
+        .notify_connected_early = cb_notify_connected_early,
         .notify_pending      = cb_notify_pending,
         .notify_pending_again = cb_notify_pending_again,
         .notify_cancelpending = cb_notify_cancelpending,

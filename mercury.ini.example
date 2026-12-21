@@ -344,7 +344,9 @@ call_scanning = false
 ; sends nor hears them.  A caller with it on sends one CALL on DATAC16, not two,
 ; before the MFSK ones; a weak station without it is still reached on the normal
 ; frames, about half a minute later than with this off.  No effect on the CALLs
-; with call_scanning on.
+; with call_scanning on.  A station answering on these frames tells its host
+; CONNECTED when the answer has been sent, not when the caller's first frame
+; arrives; if the caller never comes, DISCONNECTED follows within 90 s.
 short_connect = false
 
 ; Answer CALLs from 500 Hz (BW500) stations (default: true).  Set false to

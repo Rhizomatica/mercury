@@ -784,6 +784,11 @@ bool arq_fsm_notice_owed(const arq_session_t *sess)
     case ARQ_CONN_CONNECTED:
     case ARQ_CONN_DISCONNECTING:
         return true;
+    case ARQ_CONN_LISTENING:
+        /* The ACCEPT fallback's hold of a host told CONNECTED at our ACCEPT. */
+        if (sess->host_connected_early)
+            return true;
+        return answering_peer_end(sess);
     default:
         /* DISCONNECTED, answering the peer's DISCONNECT: the notice goes once
          * the reply is out (TX_COMPLETE in fsm_disconnected). */
@@ -1795,15 +1800,51 @@ static void end_accept_fallback(arq_session_t *sess)
     arq_clear_session_bw();   /* kept for a late connect until now */
 }
 
+/* The call we answer is off: CANCELPENDING, or DISCONNECTED to a host that was
+ * told CONNECTED at our ACCEPT (accept_connects_early). */
+static void accept_cancel_host(arq_session_t *sess)
+{
+    if (sess->host_connected_early)
+    {
+        sess->host_connected_early = false;
+        HLOGI(LOG_COMP, "No session with %s: DISCONNECTED (the host was told CONNECTED at our ACCEPT)",
+              sess->remote_call);
+        if (g_cbs.notify_disconnected)
+            g_cbs.notify_disconnected(false);
+        return;
+    }
+    if (g_cbs.notify_cancelpending)
+        g_cbs.notify_cancelpending();
+}
+
+/* ...and the call's DISCONNECTED follows from the caller of this
+ * (notify_session_ended), or none may: a host's CONNECT is queued, and would
+ * be read as failed. */
+static void accept_cancel_pending(arq_session_t *sess)
+{
+    bool pending = !sess->host_connected_early;
+    sess->host_connected_early = false;
+    if (pending && g_cbs.notify_cancelpending)
+        g_cbs.notify_cancelpending();
+}
+
 /* The fallback's hold of the host ends without a connect: the CANCELPENDING
- * the ACCEPTs' end deferred (fsm_accepting, TIMER_RETRY). */
+ * the ACCEPTs' end deferred (fsm_accepting, TIMER_RETRY).  A host told
+ * DISCONNECTED here has seen the call end, so the fallback ends with it: that
+ * notice clears the session's bandwidth, which a late connect would need
+ * (arq.c, cb_notify_cancelpending). */
 static void release_fallback_hold(arq_session_t *sess)
 {
     if (sess->teardown != ARQ_TD_HOLDING)
         return;
     sess->teardown = ARQ_TD_NONE;
-    if (g_cbs.notify_cancelpending)
-        g_cbs.notify_cancelpending();
+    bool early = sess->host_connected_early;
+    accept_cancel_host(sess);
+    if (early)
+    {
+        end_accept_fallback(sess);
+        sess->deadline_ms = UINT64_MAX;
+    }
 }
 
 /* arq:answer_bw500 off: a CALL for a new session that advertises 500 Hz is
@@ -1846,6 +1887,8 @@ static void fsm_listening(arq_session_t *sess, const arq_event_t *ev)
                   ev->remote_call);
             break;
         }
+        if (!same_session && sess->host_connected_early)
+            accept_cancel_host(sess);   /* the call before this one, held until now */
         snprintf(sess->remote_call, CALLSIGN_MAX_SIZE, "%s", ev->remote_call);
         snprintf(sess->local_call, CALLSIGN_MAX_SIZE, "%s", ev->local_call);
         sess->session_id      = ev->session_id;
@@ -1903,7 +1946,7 @@ static void fsm_listening(arq_session_t *sess, const arq_event_t *ev)
         sess_enter(sess, ARQ_CONN_ACCEPTING,
                    time_now_ms() + ARQ_CHANNEL_GUARD_MS,
                    ARQ_EV_TIMER_RETRY);
-        if (g_cbs.notify_pending)
+        if (g_cbs.notify_pending && !sess->host_connected_early)
             g_cbs.notify_pending(ev->remote_call, ev->local_call);
         break;
     }
@@ -1973,7 +2016,11 @@ static void fsm_listening(arq_session_t *sess, const arq_event_t *ev)
         break;
 
     case ARQ_EV_APP_CONNECT:
-        release_fallback_hold(sess);   /* the host calls out: the call it held is gone */
+        /* the host calls out: the call it held is gone */
+        if (sess->host_connected_early)
+            accept_cancel_pending(sess);
+        else
+            release_fallback_hold(sess);
         sess_enter(sess, ARQ_CONN_DISCONNECTED, UINT64_MAX, ARQ_EV_TIMER_RETRY);
         fsm_disconnected(sess, ev);
         break;
@@ -2011,7 +2058,8 @@ static void fsm_listening(arq_session_t *sess, const arq_event_t *ev)
             HLOGI(LOG_COMP, "Nothing from %s in the %d s after our last ACCEPT: the host is released",
                   sess->remote_call, ARQ_ACCEPT_FALLBACK_HOLD_MS / 1000);
             release_fallback_hold(sess);
-            sess->deadline_ms = time_now_ms() + (ARQ_CAR_PEER_LOST_MS - ARQ_ACCEPT_FALLBACK_HOLD_MS);
+            if (sess->accept_fallback)
+                sess->deadline_ms = time_now_ms() + (ARQ_CAR_PEER_LOST_MS - ARQ_ACCEPT_FALLBACK_HOLD_MS);
             break;
         }
         /* The ACCEPT-exhaustion fallback ran out: the caller never came. */
@@ -2337,13 +2385,36 @@ static void fsm_calling(arq_session_t *sess, const arq_event_t *ev)
     }
 }
 
+/* arq:short_connect: our ACCEPT on a short frame has gone out, and the host
+ * hears CONNECTED now, not at the caller's first frame.  At the SNR these
+ * frames are for, that frame is on the MFSK floor and comes 13.5 to 27 s
+ * later: on a simulated-HF bench (-9 and -12 dB, 12 calls) the caller took the
+ * ACCEPT inside its host's 60 s in 5 of them, and the callee's host heard
+ * CONNECTED in none.  A caller that took it is connected; one that did not
+ * calls again and is answered again; and if none comes the host hears
+ * DISCONNECTED (accept_cancel_host).  Not for a host that wants the radio
+ * back. */
+static void accept_connects_early(arq_session_t *sess)
+{
+    if (sess->host_connected_early || !sess->crc_seed || sess->teardown == ARQ_TD_LISTEN_OFF ||
+        (sess->call_rx_mode != MERCURY_MODE_MFSK_SC && sess->call_rx_mode != MERCURY_MODE_MFSK_N32_SC))
+        return;
+    if (!g_cbs.notify_connected_early ||
+        !g_cbs.notify_connected_early(sess->remote_call, sess->local_call))
+        return;
+    sess->host_connected_early = true;
+    HLOGI(LOG_COMP, "ACCEPT sent on a short connect frame: CONNECTED to the host now");
+}
+
 /* The callee hears its caller's first carousel frame: the session is up.
  * From ACCEPTING, or from LISTENING after the ACCEPT-exhaustion fallback. */
 static void car_connect_callee(arq_session_t *sess, const arq_event_t *ev)
 {
     sess->accept_fallback = false;
     sess->car_tx_level = -1;          /* the caller's frames will say */
-    if (g_cbs.notify_connected)
+    if (sess->host_connected_early)
+        sess->host_connected_early = false;   /* told at our ACCEPT */
+    else if (g_cbs.notify_connected)
         g_cbs.notify_connected(sess->remote_call, sess->local_call, false);
     if (g_timing)   /* the carrier our ACCEPT went on */
         arq_timing_record_connect(g_timing, sess->call_rx_mode > 0 ? sess->call_rx_mode : sess->control_mode);
@@ -2400,7 +2471,7 @@ static void fsm_accepting(arq_session_t *sess, const arq_event_t *ev)
         if (call_too_late(sess, ev))
         {
             sess->tx_retries_left = ARQ_ACCEPT_RETRY_SLOTS;
-            if (g_cbs.notify_pending_again)
+            if (g_cbs.notify_pending_again && !sess->host_connected_early)
                 g_cbs.notify_pending_again(sess->remote_call);
             break;
         }
@@ -2443,13 +2514,14 @@ static void fsm_accepting(arq_session_t *sess, const arq_event_t *ev)
                 car_set_seed(sess, 0);
                 sess->accept_fallback = false;
                 arq_clear_session_bw();
-                if (g_cbs.notify_cancelpending)
-                    g_cbs.notify_cancelpending();
+                accept_cancel_host(sess);
                 sess_enter(sess, ARQ_CONN_LISTENING, UINT64_MAX, ARQ_EV_TIMER_RETRY);
                 break;
             }
             HLOGI(LOG_COMP, "CALL from %s in another session: it left the one we answer -- answering this one",
                   ev->remote_call);
+            if (sess->host_connected_early)
+                accept_cancel_host(sess);
             car_set_seed(sess, 0);
             sess_enter(sess, ARQ_CONN_LISTENING, UINT64_MAX, ARQ_EV_TIMER_RETRY);
             sess->accept_fallback = false;
@@ -2496,6 +2568,8 @@ static void fsm_accepting(arq_session_t *sess, const arq_event_t *ev)
          * 84 s after the first PENDING, 17 s after we had answered a repeat
          * of the CALL: the caller was still there.  A CALL we hear is the
          * proof it is, so it holds the channel for another stretch. */
+        if (sess->host_connected_early)   /* told CONNECTED: nothing to hold */
+            break;
         HLOGI(LOG_COMP, "CALL from %s again: PENDING again (holds a scanning host's channel)",
               sess->remote_call);
         if (g_cbs.notify_pending_again)
@@ -2527,14 +2601,14 @@ static void fsm_accepting(arq_session_t *sess, const arq_event_t *ev)
          * is still calling we will hear it and answer that; if we cannot hear
          * it, transmitting blind only destroys someone else's burst. */
         sess->accept_tx_pending = false;
+        accept_connects_early(sess);
         break;
 
     case ARQ_EV_TIMER_RETRY:
         if (sess->teardown == ARQ_TD_LISTEN_OFF &&
             time_now_ms() - sess->state_enter_ms >= ARQ_LISTEN_OFF_GRACE_MS)
         {
-            if (g_cbs.notify_cancelpending)
-                g_cbs.notify_cancelpending();
+            accept_cancel_pending(sess);
             notify_session_ended(sess);
             enter_idle_after_call(sess);
             break;
@@ -2576,8 +2650,12 @@ static void fsm_accepting(arq_session_t *sess, const arq_event_t *ev)
              * CANCELPENDING now lets a scanner hop before the connect. */
             uint64_t hold_until = last_accept + ARQ_ACCEPT_FALLBACK_HOLD_MS;
             bool hold = seed && keyed && hold_until > now;
-            if (!hold && g_cbs.notify_cancelpending)
-                g_cbs.notify_cancelpending();
+            if (!hold)
+            {
+                if (sess->host_connected_early)
+                    seed = 0;   /* DISCONNECTED: no fallback (release_fallback_hold) */
+                accept_cancel_host(sess);
+            }
             sess_enter_td(sess, ARQ_CONN_LISTENING, hold ? ARQ_TD_HOLDING : ARQ_TD_NONE,
                           UINT64_MAX, ARQ_EV_TIMER_RETRY);
             sess->accept_fallback = true;
@@ -2624,8 +2702,7 @@ static void fsm_accepting(arq_session_t *sess, const arq_event_t *ev)
             break;
         HLOGI(LOG_COMP, "DISCONNECT from %s while answering its CALL: the caller gave up",
               sess->remote_call);
-        if (g_cbs.notify_cancelpending)
-            g_cbs.notify_cancelpending();
+        accept_cancel_pending(sess);
         notify_session_ended(sess);
         enter_idle_after_call(sess);
         break;
@@ -2636,8 +2713,7 @@ static void fsm_accepting(arq_session_t *sess, const arq_event_t *ev)
          * given up its CALLING attempt already (its retries exhausted), so
          * continuing to send ACCEPTs is pointless.  Transition through
          * DISCONNECTED → CALLING so the new session gets a fresh ID. */
-        if (g_cbs.notify_cancelpending)
-            g_cbs.notify_cancelpending();
+        accept_cancel_pending(sess);
         sess_enter(sess, ARQ_CONN_DISCONNECTED, UINT64_MAX, ARQ_EV_TIMER_RETRY);
         fsm_disconnected(sess, ev);
         break;
@@ -2654,8 +2730,7 @@ static void fsm_accepting(arq_session_t *sess, const arq_event_t *ev)
         }
         /* fall through */
     case ARQ_EV_APP_DISCONNECT:
-        if (g_cbs.notify_cancelpending)
-            g_cbs.notify_cancelpending();
+        accept_cancel_pending(sess);
         notify_session_ended(sess);
         enter_idle_after_call(sess);
         break;

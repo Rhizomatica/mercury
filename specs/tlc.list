@@ -132,7 +132,10 @@ ctldeaf   Mut_fellback                     CtlDeaf            LossNeedsAsks     
 ctldeaf   Mut_nohold                       CtlDeaf            LossEnds               quick
 ctldeaf   Mut_pskclears                    CtlDeaf            HardNeedsOfdm          quick
 notices   CalleeNotices                    CalleeNotices      ok                     quick
+notices   CalleeNotices_early              CalleeNotices      ok                     quick
 notices   Mut_early                        CalleeNotices      LateHeld               quick
+notices   Mut_earlypend                    CalleeNotices      Settled                quick
+notices   Mut_earlysilent                  CalleeNotices      NoStrayCancel          quick
 notices   Mut_noguard                      CalleeNotices      Settled                quick
 notices   Mut_silent                       CalleeNotices      Settled                quick
 rungs     Alt_reqonly                      RungAgreement      ok                     quick
