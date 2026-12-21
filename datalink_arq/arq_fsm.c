@@ -1627,6 +1627,26 @@ static bool channel_provably_clear(const arq_session_t *sess, uint64_t now)
                   ARQ_CHANNEL_GUARD_MS;
 }
 
+/* The callee's out-of-turn DISCONNECT held by a reservation alone (a caught
+ * preamble, a NAV header; no decoder in sync, no busy detector) for longer
+ * than any keydown of the caller's: not the caller.  The carousel's rule for
+ * its own keydowns (defer_if_busy, #607), which the teardown did not have:
+ * each false preamble renews the reservation, and the DISCONNECT was given up
+ * unsent.  On air (KG9NI, 2026-12-20 23:06:28Z, MFSK500) the channel read
+ * busy for 64 s with the caller gone.  The hold counts from the blind bound's
+ * end (channel_provably_clear), not from before it: until then the bound is
+ * what waits, and the caller may still be answering my keydown. */
+static bool reservation_outlasted(const arq_session_t *sess, uint64_t now)
+{
+    int k = peer_is_transmitting(sess);
+    if (k != CAR_KEYED_PREAMBLE && k != CAR_KEYED_NAV)
+        return false;
+    uint64_t longest = (uint64_t)car_peer_keydown_max_ms(sess->car) + ARQ_CHANNEL_GUARD_MS;
+    /* the first defer is at the hold's start: n of them are n - 1 steps */
+    return (uint64_t)sess->defer_count * ARQ_CHANNEL_DEFER_MS >= longest + ARQ_CHANNEL_DEFER_MS &&
+           (!sess->last_tx_end_ms || now >= sess->last_tx_end_ms + 2 * longest);
+}
+
 static bool abort_teardown(arq_session_t *sess, uint64_t now)
 {
     if (sess->conn_state != ARQ_CONN_DISCONNECTING)
@@ -2800,8 +2820,14 @@ static void fsm_disconnecting(arq_session_t *sess, const arq_event_t *ev)
                  * caller can't hear it, and with no retries it would be lost.
                  * Held, the slots go on: the caller's keydown is followed by
                  * my slot, which carries it (car_io_end). */
-                if (!sess->tx_active && !peer_is_transmitting(sess) && channel_provably_clear(sess, now))
+                bool outlasted = reservation_outlasted(sess, now);
+                if (!sess->tx_active && (!peer_is_transmitting(sess) || outlasted) &&
+                    channel_provably_clear(sess, now))
                 {
+                    if (outlasted)
+                        HLOGI(LOG_COMP, "DISCONNECT held %u ms, longer than any keydown, by a caught preamble "
+                              "or NAV header alone: not the caller",
+                              (sess->defer_count - 1u) * ARQ_CHANNEL_DEFER_MS);
                     HLOGI(LOG_COMP, "%s: DISCONNECT keyed out of turn on a clear channel",
                           arq_td_lost(sess) ? (strcmp(lost_why(sess), "link lost") ? "Caller silent" : "Link lost") : "ABORT");
                     /* Its copies were timed to be off the air a margin
