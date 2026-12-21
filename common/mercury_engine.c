@@ -31,6 +31,7 @@
 #include "defines_modem.h"
 #include "audioio/audioio.h"
 #include "audioio/audio_fallback.h"
+#include "audio_rt.h"
 #include "tcp_interfaces.h"
 #include "hermes_log.h"
 #include "radio_io.h"
@@ -308,6 +309,7 @@ int mercury_engine_init(const mercury_config *cfg,
                             cfg->div_rtp_iface, cfg->div_rtp_port, cfg->div_rtp_ssrc);
     modem_freedv_set_early_stop(cfg->rx_early_stop ? 1 : 0);
     modem_freedv_set_acq_fold(cfg->rx_acq_fold ? 1 : 0);
+    audio_rt_set_priority(cfg->rt_priority);
     modem_set_busy_cfg((float)cfg->busy_threshold_db,
                        (float)cfg->busy_hysteresis_db,
                        (uint32_t)cfg->busy_on_debounce_ms,

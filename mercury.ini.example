@@ -262,6 +262,19 @@ rx_early_stop = false
 ; value off).
 rx_acq_fold = false
 
+; Real-time priority (SCHED_FIFO) for the threads that move audio to and
+; from the device (default: 0, off).  It may help on busy single-board
+; computers such as a Raspberry Pi, where other work can otherwise keep these
+; threads waiting long enough to lose audio.  0 leaves them at normal
+; priority; 20 is the suggested value to turn it on.
+; Linux and FreeBSD only.  Needs an rtprio limit of at least this value
+; (/etc/security/limits.conf, or LimitRTPRIO= for a systemd service) or
+; CAP_SYS_NICE; without one Mercury logs a warning once and carries on at
+; normal priority.  The MERCURY_RT_PRIORITY environment variable, if set,
+; overrides this.
+; Range: 0 .. 99 (values outside are ignored).
+rt_priority = 0
+
 [arq]
 
 ; Older files may still set no_progress_timeout_s, data_retry_slots,
