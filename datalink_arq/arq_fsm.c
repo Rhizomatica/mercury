@@ -1812,6 +1812,12 @@ static bool refuses_narrow(const arq_event_t *ev)
            refuses_narrow_carrier(ev);
 }
 
+/* The log's words for a CALL refuses_narrow() refuses. */
+static const char *narrow_words(const arq_event_t *ev)
+{
+    return ev->bw_hz == ARQ_BANDWIDTH_NARROW_HZ ? "at 500 Hz" : "on the 500 Hz MFSK";
+}
+
 static void fsm_listening(arq_session_t *sess, const arq_event_t *ev)
 {
     switch (ev->id)
@@ -1840,8 +1846,7 @@ static void fsm_listening(arq_session_t *sess, const arq_event_t *ev)
         if (!same_session && refuses_narrow(ev))
         {
             HLOGI(LOG_COMP, "CALL from %s %s: not answered (arq:answer_bw500 is off)",
-                  ev->remote_call,
-                  ev->bw_hz == ARQ_BANDWIDTH_NARROW_HZ ? "at 500 Hz" : "on the 500 Hz MFSK");
+                  ev->remote_call, narrow_words(ev));
             break;
         }
         /* A repeat on the 500 Hz MFSK: the fallback goes on, and its CALLs on
@@ -2219,17 +2224,26 @@ static void fsm_calling(arq_session_t *sess, const arq_event_t *ev)
          * The call ends: it answers every CALL of this session the same way.
          * On air, K7EK (BW2300, off) -> KG9NI, 2026-12-19 16:35Z: the CALL
          * fell in a BW500 slot of KG9NI's scanner, and K7EK keyed five 27 s
-         * MFSK500 polls.  A host that set BW500 itself asked for 500 Hz.  No
-         * DISCONNECT, as for RX_ACCEPT_OLD: the host is told at once and may
-         * retune, and the callee's ACCEPTs run out. */
+         * MFSK500 polls.  A host that set BW500 itself asked for 500 Hz.
+         *
+         * One DISCONNECT, a reply guard later, frees the callee, as the
+         * answer to a stale ACCEPT does (fsm_accepting, RX_DISCONNECT): it
+         * would hold its scanner in that slot until its ACCEPTs ran out
+         * (90 s, #843 review).  From DISCONNECTING, not from idle: BPQ32
+         * calls with LISTEN OFF, and the host, told once the DISCONNECT is
+         * out, does not retune under it. */
         if (ev->bw_hz == ARQ_BANDWIDTH_NARROW_HZ &&
             arq_get_bw() != ARQ_BANDWIDTH_NARROW_HZ && !atomic_load(&arq_answer_bw500))
         {
             HLOGI(LOG_COMP, "CALL: %s answered at 500 Hz -- giving up, not connecting "
                   "(arq:answer_bw500 is off)", sess->remote_call);
             sess->tx_retries_left = 0;
-            notify_session_ended(sess);
-            enter_idle_after_call(sess);
+            /* On the control mode: an earlier session's floor, which may be
+             * the 500 Hz MFSK, is not this call's (session_ctl_mode). */
+            sess->ctl_floor_at_stop = false;
+            sess->floor_mode = arq_floor_mode(arq_get_bw());
+            sess_enter(sess, ARQ_CONN_DISCONNECTING,
+                       time_now_ms() + ARQ_CHANNEL_GUARD_MS, ARQ_EV_TIMER_ACK);
             break;
         }
         arq_set_session_bw(ev->bw_hz, false);
@@ -2462,8 +2476,9 @@ static void fsm_accepting(arq_session_t *sess, const arq_event_t *ev)
              * bandwidth it set cleared -- and the redial is not answered. */
             if (refuses_narrow(ev))
             {
-                HLOGI(LOG_COMP, "CALL from %s in another session at 500 Hz: it left the one we answer, "
-                      "and this one is not answered (arq:answer_bw500 is off)", ev->remote_call);
+                HLOGI(LOG_COMP, "CALL from %s in another session %s: it left the one we answer, "
+                      "and this one is not answered (arq:answer_bw500 is off)",
+                      ev->remote_call, narrow_words(ev));
                 car_set_seed(sess, 0);
                 sess->accept_fallback = false;
                 arq_clear_session_bw();
@@ -2931,6 +2946,13 @@ static void fsm_disconnecting(arq_session_t *sess, const arq_event_t *ev)
                 car_log_disconnect(sess->car, now, ARQ_CHANNEL_GUARD_MS);
             else
                 car_log_ctl(sess->car, now, ARQ_CHANNEL_GUARD_MS);
+        }
+        /* The DISCONNECT that refused an ACCEPT (fsm_calling): no session, so
+         * no seed, and the callee does not answer it. */
+        if (!sess->car_session && sess->crc_seed == 0 && arq_td_sent(sess))
+        {
+            notify_session_ended(sess);
+            enter_idle_after_call(sess);
         }
         break;
 

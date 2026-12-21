@@ -5091,25 +5091,49 @@ static void call_answered_at(int own_bw, int accept_bw)
     arq_conn.bw = saved_bw;
 }
 
-/* Off: a wide call of ours that a BW500 callee answers ends there: the host
- * told once, no session, nothing more keyed.  On air, K7EK -> KG9NI
- * 2026-12-19 16:35Z, it ran as a 500 Hz session. */
+/* Off: a wide call of ours that a BW500 callee answers ends there: no
+ * session, one DISCONNECT a reply guard later to free the callee, on the
+ * control mode, and the host told once it is out.  With LISTEN OFF too: BPQ32
+ * sends it before a CONNECT.  On air, K7EK -> KG9NI 2026-12-19 16:35Z, it ran
+ * as a 500 Hz session. */
 void test_answer_bw500_off_ends_a_wide_call_answered_narrow(void)
 {
     const int bws[] = { ARQ_BANDWIDTH_FULL_HZ, ARQ_BANDWIDTH_TACTICAL_HZ };
-    for (size_t i = 0; i < 2; i++)
+    for (size_t i = 0; i < 4; i++)
     {
         setUp();
         arq_protocol_set_answer_bw500(false);
-        call_answered_at(bws[i], ARQ_BANDWIDTH_NARROW_HZ);
-        TEST_ASSERT_EQUAL_INT(ARQ_CONN_LISTENING, sess.conn_state);
+        bool listen = i < 2;
+        /* an earlier session's floor must not carry the DISCONNECT */
+        sess.ctl_floor_at_stop = true;
+        sess.floor_mode = MERCURY_MODE_MFSK_N32;
+        call_answered_at(bws[i % 2], ARQ_BANDWIDTH_NARROW_HZ);
+        sess.listen_enabled = listen;
+        TEST_ASSERT_EQUAL_INT(ARQ_CONN_DISCONNECTING, sess.conn_state);
+        TEST_ASSERT_EQUAL_INT(0, fake_send_tx_frame_fake.call_count);
+        TEST_ASSERT_EQUAL_INT(ARQ_EV_TIMER_ACK, sess.deadline_event);
+        TEST_ASSERT_EQUAL_UINT64(time_now_ms() + ARQ_CHANNEL_GUARD_MS, sess.deadline_ms);
+
+        for (int n = 0; n < 20 && !fake_send_tx_frame_fake.call_count; n++)
+        {
+            mock_set_uptime_ms(sess.deadline_ms);
+            arq_event_t t = make_event(sess.deadline_event);
+            arq_fsm_dispatch(&sess, &t);
+        }
+        TEST_ASSERT_EQUAL_INT(1, fake_send_tx_frame_fake.call_count);
+        TEST_ASSERT_EQUAL_INT(FREEDV_MODE_DATAC16, fake_send_tx_frame_fake.arg1_val);
+        TEST_ASSERT_EQUAL_INT(0, fake_notify_disconnected_fake.call_count);
+        arq_event_t ev = make_event(ARQ_EV_TX_STARTED);
+        arq_fsm_dispatch(&sess, &ev);
+        ev = make_event(ARQ_EV_TX_COMPLETE);
+        arq_fsm_dispatch(&sess, &ev);
+
+        TEST_ASSERT_EQUAL_INT(listen ? ARQ_CONN_LISTENING : ARQ_CONN_DISCONNECTED, sess.conn_state);
+        TEST_ASSERT_EQUAL_UINT64(UINT64_MAX, sess.deadline_ms);
         TEST_ASSERT_EQUAL_INT(0, fake_notify_connected_fake.call_count);
         TEST_ASSERT_EQUAL_INT(1, fake_notify_disconnected_fake.call_count);
+        TEST_ASSERT_EQUAL_INT(1, fake_send_tx_frame_fake.call_count);
         TEST_ASSERT_EQUAL_INT(0, sess.crc_seed);
-        arq_event_t t = make_event(ARQ_EV_TIMER_RETRY);
-        mock_set_uptime_ms(120000);
-        arq_fsm_dispatch(&sess, &t);
-        TEST_ASSERT_EQUAL_INT(0, fake_send_tx_frame_fake.call_count);
     }
 }
 

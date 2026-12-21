@@ -314,7 +314,8 @@ HearAccept ==
     /\ UNCHANGED <<eLeft, deaf, cPast, cOffer, eOffer, eTake, cZoffer, eZOffer, eZTake, cAsk, eNarrowTx>>
 
 \* C off, its CALLs wide, decodes a 500 Hz ACCEPT: it ends the call and keys
-\* nothing.  E is not told: its ACCEPTs run out (fsm_calling, #843).
+\* one DISCONNECT (fsm_calling, #843): StaleAccept if E hears it; if not, E's
+\* ACCEPTs run out.
 HearNarrowAccept ==
     /\ cSt = "calling"
     /\ \E a \in sent : a.sid = cSid /\ TooNarrow(a)

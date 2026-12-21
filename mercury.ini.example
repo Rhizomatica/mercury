@@ -361,6 +361,8 @@ call_scanning = false
 ;   wide caller's other CALLs are.
 ; - a CONNECT of yours at BW2300 or BW2750 ends (DISCONNECTED) if the station
 ;   answers at 500 Hz.  One made at BW500 still connects at 500 Hz.
+; It does not override your own host's BW500: while that is set (a scanner may
+; set it per channel), a wide CALL is still answered at 500 Hz.
 ; Your own CALLs on the 500 Hz MFSK are call_mfsk500's: set that false too.
 ; docs/TNC.md, "Not taking 500 Hz sessions".
 answer_bw500 = true
