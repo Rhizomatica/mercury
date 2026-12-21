@@ -127,8 +127,10 @@ ctldeaf   Mut_pskclears                    CtlDeaf            HardNeedsOfdm     
 notices   BufferZero                       BufferZero         ok                     quick
 notices   CalleeNotices                    CalleeNotices      ok                     quick
 notices   Mut_bufbare                      BufferZero         NoFalseZero            quick
+notices   Mut_buffailed                    BufferZero         NoFalseZero            quick
 notices   Mut_bufifqueued                  BufferZero         NoFalseZero            quick
 notices   Mut_buforder                     BufferZero         NoFalseZero            quick
+notices   Mut_bufunheld                    BufferZero         NoFalseZero            quick
 notices   Mut_bufzeroed                    BufferZero         NoFalseZero            quick
 notices   Mut_early                        CalleeNotices      LateHeld               quick
 notices   Mut_noguard                      CalleeNotices      Settled                quick

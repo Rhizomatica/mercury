@@ -1700,6 +1700,11 @@ session the peer ended with bytes unacknowledged (#834).  Bytes the host itself
 discards leave the count at once: `ABORT`, `CLEANTXBUFFER`, and a `CONNECT` that
 replaces a session still ending.
 
+An encrypted session that fails (a record does not authenticate, for one) is
+ended by Mercury, and what the host has queued is dropped at once.  `BUFFER`
+then says at least `1` until `DISCONNECTED`, even if nothing was queued: what
+the host writes meanwhile is dropped too.
+
 While the peer's data is still on its way and neither data nor a `BUFFER`
 above `0` has passed for 50 s, Mercury sends `BUFFER 1` followed at once by
 the true count.  BPQ32 closes a Winlink session after about 130 s with neither,

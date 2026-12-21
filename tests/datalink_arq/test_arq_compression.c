@@ -150,6 +150,15 @@ void test_an_encrypted_session_compresses_in_its_records(void)
     TEST_ASSERT_TRUE(cb_compression_negotiate(ARQ_NEG_SESSION_UP, "A", id, false));
 }
 
+static void end_test_session(void)
+{
+    g_sess.car = NULL;
+    g_sess.car_active = false;
+    g_sess.conn_state = ARQ_CONN_DISCONNECTED;
+    g_sess.tx_lost = false;
+    g_initialized = false;
+}
+
 /* CLEANTXBUFFER (#803 review): the host's clean command drops what the car had read out of
  * the application's buffer into its own and no block has taken -- up to ~18 KB with
  * compression on -- not only what is still in the application's buffer.  BPQ32 sends it
@@ -165,19 +174,59 @@ void test_cleantxbuffer_drops_the_bytes_the_car_holds(void)
     car.nsb = 1;
     car.sb[0].app_len = 700;
     car.comp_len = 6000; car.comp_pos = 1500;
+    g_initialized = true;
     g_app_tx_buf = circular_buf_init(g_app_tx_storage, APP_TX_BUF_SIZE);
     TEST_ASSERT_NOT_NULL(g_app_tx_buf);
     g_sess.car = &car;
+    g_sess.car_active = true;
+    g_sess.conn_state = ARQ_CONN_CONNECTED;
+    arq_fsm_tx_dropped_by_host(&g_sess);                 /* the count as an event leaves it */
+    TEST_ASSERT_EQUAL_INT(5200, arq_buffer_bytes_nowait());
 
     arq_cmd_msg_t m;
     memset(&m, 0, sizeof m);
     m.type = ARQ_CMD_CLEAN_TX_BUFFER;
     handle_cmd(&m);
+    int shown = arq_buffer_bytes_nowait();
 
-    g_sess.car = NULL;
+    end_test_session();
     car.comp = false;
     TEST_ASSERT_EQUAL_size_t_MESSAGE(0, car.comp_len, "the car's held bytes survived the clean");
     TEST_ASSERT_EQUAL_size_t(700, car_tx_inflight(&car));
+    TEST_ASSERT_EQUAL_INT_MESSAGE(700, shown, "BUFFER still counts the bytes the clean dropped");
+}
+
+/* An encrypted session that fails drops the host's queue at once, and
+ * DISCONNECTED follows only after the teardown on the air.  BUFFER 0 in between
+ * would say the peer has those bytes, and the host lets its copy go (#834). */
+void test_buffer_is_not_zero_when_an_encrypted_session_fails(void)
+{
+    static car_t car;
+    car_io_t io;
+    memset(&io, 0, sizeof io);
+    car_init(&car, &io, 4, 4);
+    uint8_t queued[500] = { 0 };
+    g_app_tx_buf = circular_buf_init(g_app_tx_storage, APP_TX_BUF_SIZE);
+    TEST_ASSERT_NOT_NULL(g_app_tx_buf);
+    TEST_ASSERT_EQUAL_INT(0, write_buffer(g_app_tx_buf, queued, sizeof queued));
+    g_initialized = true;
+    arq_xs_begin_clear(&g_xs);
+    g_sess.car = &car;
+    g_sess.car_active = true;
+    g_sess.conn_state = ARQ_CONN_CONNECTED;
+    arq_fsm_tx_dropped_by_host(&g_sess);                 /* none in flight; the last test's count goes */
+    TEST_ASSERT_EQUAL_INT(500, arq_buffer_bytes_nowait());
+
+    crypto_abort("test");
+    int at_abort = arq_buffer_bytes_nowait();
+    arq_fsm_tx_dropped_by_host(&g_sess);                 /* the end of the dispatch: the exact count */
+    int after_dispatch = arq_buffer_bytes_nowait();
+    size_t left = size_buffer(g_app_tx_buf);
+
+    end_test_session();
+    TEST_ASSERT_EQUAL_size_t(0, left);
+    TEST_ASSERT_GREATER_THAN_INT_MESSAGE(0, at_abort, "BUFFER 0 for bytes the failure dropped");
+    TEST_ASSERT_GREATER_THAN_INT_MESSAGE(0, after_dispatch, "BUFFER 0 once the dispatch ended");
 }
 
 int main(void)
@@ -192,5 +241,6 @@ int main(void)
     RUN_TEST(test_a_call_answered_follows_its_caller);
     RUN_TEST(test_an_encrypted_session_compresses_in_its_records);
     RUN_TEST(test_cleantxbuffer_drops_the_bytes_the_car_holds);
+    RUN_TEST(test_buffer_is_not_zero_when_an_encrypted_session_fails);
     return UNITY_END();
 }

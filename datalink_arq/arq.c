@@ -351,13 +351,16 @@ static void cb_send_keydown(const arq_keydown_t *kd)
 /* End a session that must not continue: the handshake failed, a record failed
  * its tag, or required mode could not be met.  Nothing more is sent or
  * delivered; the client gets DISCONNECTED from the normal teardown, having
- * never been told CONNECTED if the handshake had not finished. */
+ * never been told CONNECTED if the handshake had not finished.  The queue goes
+ * now and DISCONNECTED comes only after the teardown on the air, so BUFFER is
+ * held above 0 in between: 0 says the peer has it all. */
 static void crypto_abort(const char *why)
 {
     arq_event_t ev = { .id = ARQ_EV_APP_DISCONNECT };
 
     HLOGW(LOG_COMP, "Ending the session: %s", why);
     pthread_mutex_lock(&g_app_tx_mtx);
+    arq_fsm_tx_lost(&g_sess);
     arq_xs_end(&g_xs);
     g_xs.state = ARQ_XS_FAILED;
     clear_buffer(g_app_tx_buf);
@@ -809,6 +812,10 @@ static void cb_deliver_rx_data(const uint8_t *data, size_t len)
         comp = g_xs.comp;
         if (ev == ARQ_XS_EV_SECURE)
             memcpy(fp, g_xs.fingerprint, sizeof(fp));
+        /* A failed layer counts no bytes waiting (arq_xs_tx_pending): BUFFER
+         * is held above 0 before the TCP reactor can read that. */
+        if (ev == ARQ_XS_EV_FAILED)
+            arq_fsm_tx_lost(&g_sess);
         pthread_mutex_unlock(&g_app_tx_mtx);
         data += used;
         len -= used;
@@ -1187,7 +1194,10 @@ static void handle_cmd(const arq_cmd_msg_t *msg)
              * event loop takes g_sess_lock and then g_app_tx_mtx (cb_tx_read). */
             pthread_mutex_lock(&g_sess_lock);
             if (g_sess.car)
+            {
                 dropped += car_drop_unopened(g_sess.car);
+                arq_fsm_tx_dropped_by_host(&g_sess);
+            }
             pthread_mutex_unlock(&g_sess_lock);
             if (pass == 0)
                 wait_payload_written();
