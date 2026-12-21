@@ -1524,12 +1524,12 @@ static train_t burst_train(double snr_db, const int *bad, int nb, int seed, doub
  * postamble was all in, and carrier sense took a match on the rest of it for a
  * new burst: sync up to 24 s, on about 2 % of frame contents.  Seeds that held:
  * 10, 70 and 92 at 5 dB, and at 20 dB 70, which also guards the slack in
- * mfsk_rx_consume (it holds with a quarter symbol); 155 held only with a
- * wider carrier search (#827). */
+ * mfsk_rx_consume (it holds with a quarter symbol); 25, 49 and 155 held only
+ * with every dial searched (#827). */
 void test_mfsk_modem_no_carrier_after_a_decoded_frame(void)
 {
     static const struct { double snr; int seed; } c[] = {
-        { 5.0, 10 }, { 5.0, 70 }, { 5.0, 92 }, { 20.0, 70 }, { 20.0, 155 },
+        { 5.0, 10 }, { 5.0, 25 }, { 5.0, 49 }, { 5.0, 70 }, { 5.0, 92 }, { 20.0, 70 }, { 20.0, 155 },
     };
     static const int good[1] = {0};
     char msg[96], acc[600] = "";
