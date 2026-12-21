@@ -72,6 +72,15 @@ void test_a_floor_control_frame_is_heard(void)
     TEST_ASSERT_EQUAL_UINT64(5000, car.snr_ms);
 }
 
+void test_first_mfsk_reading_below_control_replaces_connect_estimate(void)
+{
+    floor_ctl();
+    car_seed_snr(&car, 0.0f, NAN);
+    car_on_frame(&car, 5000, frame, frame_len, lmode(&car, 0), false, -9.0f, 0);
+    TEST_ASSERT_EQUAL_FLOAT(-9.0f, car.snr_ema);
+    TEST_ASSERT_EQUAL_INT(CAR_DEAF_SNR, car.ctl_deaf);
+}
+
 void test_missing_snr_does_not_replace_an_estimate(void)
 {
     floor_ctl();
@@ -104,6 +113,7 @@ int main(void)
 {
     UNITY_BEGIN();
     RUN_TEST(test_a_floor_control_frame_is_heard);
+    RUN_TEST(test_first_mfsk_reading_below_control_replaces_connect_estimate);
     RUN_TEST(test_missing_snr_does_not_replace_an_estimate);
     RUN_TEST(test_a_corrupt_floor_control_frame_is_dropped);
     RUN_TEST(test_a_corrupt_floor_control_frame_opens_no_linger_slot);

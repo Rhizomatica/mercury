@@ -345,6 +345,40 @@ static void test_carousel_dark_rounds_drop_the_rung(void)
     unsetenv("CAR_SCRIPT");
 }
 
+/* DATAC16 fails with OFDM data despite a steady reading. The first
+ * MFSK reply after silence can be a poll or a banner. At 0 dB MFSK2K
+ * can deliver the first message even though its answer is lost. */
+static void test_carousel_mfsk_after_opening_silence(void)
+{
+    const char *channels[] = { "doppler:-4", "doppler:0", "doppler:1", "doppler:2" };
+    for (int banner = 0; banner <= 1; banner++) {
+        setenv("CAR_SCRIPT", banner ? "B16,A14,B76,A36,B2048,A8,B25,A36"
+                                    : "A16+16,B14,A76,B36,A2048,B8,A25,B36", 1);
+        for (size_t i = 0; i < sizeof(channels) / sizeof(*channels); i++) {
+            car_sim_result_t r;
+            carousel_sim_run(1, channels[i], true, 1800000, &r);
+            TEST_ASSERT_TRUE_MESSAGE(r.intact && r.done_ms && !r.stalled, channels[i]);
+            TEST_ASSERT_EQUAL_INT(banner ? 94 : 2165, r.a2b);
+            TEST_ASSERT_EQUAL_INT(banner ? 2165 : 94, r.b2a);
+            TEST_ASSERT_EQUAL_INT(0, r.collisions + r.kd_overlaps + r.overruns);
+        }
+        unsetenv("CAR_SCRIPT");
+    }
+}
+
+/* B heard the caller's control even though its replies were lost.
+ * Don't keep B on MFSK after the return path recovers at 200 s:
+ * one extra MFSK answer took this seed from 249 to 259 s. */
+static void test_carousel_control_before_silence_counts(void)
+{
+    car_sim_result_t r;
+    setenv("CAR_SCRIPT", "A16,B14", 1);
+    carousel_sim_run(48, "ctlloss:2:2:0.9:200", true, 255000, &r);
+    unsetenv("CAR_SCRIPT");
+    TEST_ASSERT_TRUE(r.intact && r.done_ms && !r.stalled);
+    TEST_ASSERT_EQUAL_INT(30, r.a2b + r.b2a);
+}
+
 /* Floor polls B never heard leave nothing for A to wait out: B continues in
  * a poll's later slots only after a round of its own in its first, and
  * nothing was on the air there.  Held for them, A kept its next poll off the
@@ -1171,6 +1205,8 @@ int main(void)
     RUN_TEST(test_carousel_drop_below_control_mode);
     RUN_TEST(test_carousel_no_reprobe_below_gate);
     RUN_TEST(test_carousel_dark_rounds_drop_the_rung);
+    RUN_TEST(test_carousel_mfsk_after_opening_silence);
+    RUN_TEST(test_carousel_control_before_silence_counts);
     RUN_TEST(test_carousel_unheard_polls_free_their_slots);
     RUN_TEST(test_carousel_lost_answer_after_a_round_keeps_the_slots);
     RUN_TEST(test_carousel_req_scores_the_frames_sent);
