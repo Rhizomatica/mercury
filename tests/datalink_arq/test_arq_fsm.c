@@ -4870,6 +4870,134 @@ void test_buffer_shown_is_never_zero_while_unconfirmed(void)
     TEST_ASSERT_EQUAL_INT(0, arq_buffer_inflight_shown(-3, -1));
 }
 
+/* What BUFFER would show when the host is told DISCONNECTED. */
+static int g_shown_at_notice;
+static void note_buffer_at_notice(bool to_no_client)
+{
+    (void)to_no_client;
+    g_shown_at_notice = arq_fsm_tx_inflight_published();
+}
+
+static void peer_hangs_up(void)
+{
+    arq_event_t ev = make_event(ARQ_EV_RX_DISCONNECT);
+    ev.session_id = sess.session_id;
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_DISCONNECTED, sess.conn_state);
+}
+
+/* Connected, with 256 bytes in the carousel's open blocks; how many BUFFER
+ * counts. */
+static int goto_connected_with_bytes_in_flight(void)
+{
+    goto_connected();
+    queue_bytes(256);
+    arq_event_t ev = make_event(ARQ_EV_APP_DATA_READY);
+    arq_fsm_dispatch(&sess, &ev);
+    for (int i = 0; i < 100 && arq_fsm_tx_inflight_published() == 0; i++)
+    {
+        mock_set_uptime_ms(sess.deadline_ms);
+        ev = make_event(ARQ_EV_TIMER_CAROUSEL);
+        arq_fsm_dispatch(&sess, &ev);
+    }
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_CONNECTED, sess.conn_state);
+    TEST_ASSERT_EQUAL_INT(256, arq_fsm_tx_inflight_published());
+    return 256;
+}
+
+/* The peer hangs up with our bytes in the carousel, unconfirmed.  The host
+ * hears DISCONNECTED about a second later, once our reply is out, and BUFFER
+ * must not say 0 -- "all data has been acknowledged" -- before it (#834). */
+void test_buffer_is_not_zero_before_disconnected_when_the_peer_hangs_up(void)
+{
+    int held = goto_connected_with_bytes_in_flight();
+    fake_notify_disconnected_fake.custom_fake = note_buffer_at_notice;
+    g_shown_at_notice = -1;
+
+    peer_hangs_up();
+    TEST_ASSERT_EQUAL_INT(held, arq_fsm_tx_inflight_published());
+    TEST_ASSERT_EQUAL_INT(0, sess.tx_inflight_bytes);   /* nothing is left to send */
+
+    arq_event_t ev = make_event(ARQ_EV_TIMER_ACK);
+    arq_fsm_dispatch(&sess, &ev);
+    ev = make_event(ARQ_EV_TX_COMPLETE);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(1, fake_notify_disconnected_fake.call_count);
+    TEST_ASSERT_EQUAL_INT(held, g_shown_at_notice);
+    TEST_ASSERT_EQUAL_INT(0, arq_fsm_tx_inflight_published());   /* the next session starts at 0 */
+}
+
+/* A redial inside the reply guard: the old session's bytes are not counted
+ * in the new call. */
+void test_buffer_drops_the_old_sessions_bytes_at_a_redial(void)
+{
+    goto_connected_with_bytes_in_flight();
+    peer_hangs_up();
+    connect_to("DST2");
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_CALLING, sess.conn_state);
+    TEST_ASSERT_EQUAL_INT(0, arq_fsm_tx_inflight_published());
+}
+
+/* Bytes still in the queue, none in the carousel: arq.c drops them just before
+ * it says DISCONNECTED, and the count is not 0 in between either. */
+void test_buffer_is_not_zero_while_the_queue_is_dropped(void)
+{
+    goto_connected();
+    TEST_ASSERT_EQUAL_INT(0, arq_fsm_tx_inflight_published());
+    peer_hangs_up();
+    queue_bytes(100);
+    fake_notify_disconnected_fake.custom_fake = note_buffer_at_notice;
+    g_shown_at_notice = -1;
+    arq_event_t ev = make_event(ARQ_EV_TIMER_ACK);
+    arq_fsm_dispatch(&sess, &ev);
+    ev = make_event(ARQ_EV_TX_COMPLETE);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(1, g_shown_at_notice);
+    TEST_ASSERT_EQUAL_INT(0, arq_fsm_tx_inflight_published());
+}
+
+/* Everything confirmed: nothing holds BUFFER above 0 while our reply to the
+ * peer's DISCONNECT goes out. */
+void test_buffer_stays_zero_when_the_peer_hangs_up_after_all_was_confirmed(void)
+{
+    goto_connected();
+    peer_hangs_up();
+    TEST_ASSERT_EQUAL_INT(0, arq_fsm_tx_inflight_published());
+    arq_event_t ev = make_event(ARQ_EV_TIMER_ACK);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(0, arq_fsm_tx_inflight_published());
+    ev = make_event(ARQ_EV_TX_COMPLETE);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(0, arq_fsm_tx_inflight_published());
+}
+
+/* As the carousel takes the queue's last bytes, the TCP reactor may read an
+ * empty queue: the other count is above 0 by then. */
+static int g_shown_at_read;
+static int read_noting_buffer(uint8_t *buf, size_t len)
+{
+    int n = queued_read(buf, len);
+    if (n > 0 && g_shown_at_read < 0) g_shown_at_read = arq_fsm_tx_inflight_published();
+    return n;
+}
+void test_buffer_is_not_zero_as_the_queue_empties_into_the_carousel(void)
+{
+    goto_connected();
+    queue_bytes(256);
+    fake_tx_read_fake.custom_fake = read_noting_buffer;
+    g_shown_at_read = -1;
+    arq_event_t ev = make_event(ARQ_EV_APP_DATA_READY);
+    arq_fsm_dispatch(&sess, &ev);
+    for (int i = 0; i < 100 && g_shown_at_read < 0; i++)
+    {
+        mock_set_uptime_ms(sess.deadline_ms);
+        ev = make_event(ARQ_EV_TIMER_CAROUSEL);
+        arq_fsm_dispatch(&sess, &ev);
+    }
+    TEST_ASSERT_EQUAL_INT(1, g_shown_at_read);
+    TEST_ASSERT_EQUAL_INT(256, arq_fsm_tx_inflight_published());   /* exact again */
+}
+
 /* ---- arq:answer_bw500 (ignore narrowband CALLs; K7EK, US ACDS segments) ---- */
 
 /* A CALL for a new session from REMOTE1, at this bandwidth and carrier. */
@@ -5165,6 +5293,11 @@ int main(void)
     UNITY_BEGIN();
     RUN_TEST(test_buffer_shown_counts_break_stopped_blocks_as_in);
     RUN_TEST(test_buffer_shown_is_never_zero_while_unconfirmed);
+    RUN_TEST(test_buffer_is_not_zero_before_disconnected_when_the_peer_hangs_up);
+    RUN_TEST(test_buffer_drops_the_old_sessions_bytes_at_a_redial);
+    RUN_TEST(test_buffer_is_not_zero_while_the_queue_is_dropped);
+    RUN_TEST(test_buffer_stays_zero_when_the_peer_hangs_up_after_all_was_confirmed);
+    RUN_TEST(test_buffer_is_not_zero_as_the_queue_empties_into_the_carousel);
     /* Connection lifecycle tests */
     RUN_TEST(test_init_state_disconnected);
     RUN_TEST(test_init_mode_defaults);

@@ -100,3 +100,30 @@ Mutants (each `.cfg` gives the violated property):
 
 `CalleeNotices.cfg`: no error, 8 distinct states.
 `CalleeNotices_early.cfg` (`Early`): no error, 10 distinct states.
+
+## BufferZero
+
+`BUFFER 0` tells the host that the peer has acknowledged every byte, and a
+host gives up its copy on it. The model checks that it is never said, before
+the session's `DISCONNECTED`, while a byte is not acknowledged (#834). It has
+the steps the TCP reactor can see from its own thread:
+- its count is two reads, the queue and then the FSM's published count
+  (`arq_buffer_bytes_nowait`);
+- bytes moving from the queue to the carousel (`session_tx_read`);
+- the peer's DISCONNECT, our reply, then the notice (`ARQ_TD_REPLYING`,
+  `notify_session_ended`), and the ends that go straight to the notice.
+
+    java -cp /opt/TLA+Toolbox/tla2tools.jar tlc2.TLC -workers 2 \
+        -metadir /tmp/tlc-notices -config BufferZero.cfg BufferZero.tla
+
+Properties: `NoFalseZero`, and `CleanEnd` (the next session starts at 0).
+Not modelled: `ABORT`, `CLEANTXBUFFER` and a redial that replaces a session
+still ending, where the host itself lets its bytes go.
+
+| Configuration | Result |
+|---|---|
+| `BufferZero` | no error |
+| `Mut_bufzeroed` | violates `NoFalseZero`: the count at 0 from the peer's DISCONNECT on, about a second before the host is told (up to 1.9.28) |
+| `Mut_bufbare` | violates `NoFalseZero`: bytes leave the queue with the published count still 0 (up to 1.9.28) |
+| `Mut_bufifqueued` | violates `NoFalseZero`: the notice raises the count only if bytes are queued, and the host writes one more |
+| `Mut_buforder` | violates `NoFalseZero`: the reactor reads the published count first |

@@ -77,7 +77,7 @@ TEST_BINS = test_ring_buffer test_arq_protocol test_car_comp test_arq_compressio
             test_radio_io_frequency test_mfsk test_rs_erasure test_carousel test_carousel_sim test_car_explore test_car_poll_size test_car_drop_rung test_car_pattern_late test_car_probe_up test_car_rung7 test_car_deaf_mfsk_keep \
             test_mfsk_harq test_mfsk_modem test_psk_modem test_ctl_modem test_rx_inflight test_pattern_ack_detection \
             test_message_store test_ui_history test_ws_protocol \
-            test_monitor_frame test_rx_diversity test_gw_beacon test_station_id test_hermes_log test_host test_api_host test_bcast_carousel test_bcast_rx_host
+            test_monitor_frame test_rx_diversity test_gw_beacon test_station_id test_hermes_log test_audio_rt test_host test_api_host test_bcast_carousel test_bcast_rx_host
 ifneq ($(strip $(CRYPTO_CFLAGS)),)
 TEST_BINS += test_noise_kk test_arq_crypto test_bcast_aead
 endif
@@ -393,6 +393,10 @@ test_cfg_utils: common/test_cfg_utils.c $(UNITY_SRC) \
 
 # A -L path that cannot be opened must say so, not fail silently.
 # The test supplies the clock, to take the log past 0000Z.
+# #481: real-time audio scheduling, off by default and a no-op when off
+test_audio_rt: common/test_audio_rt.c $(UNITY_SRC) ../common/audio_rt.c ../common/hermes_log.c
+	$(CC) $(CFLAGS) -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS)
+
 test_hermes_log: common/test_hermes_log.c $(UNITY_SRC) ../common/hermes_log.c
 	$(CC) $(CFLAGS) -Dclock_gettime=test_clock_gettime -Dfclose=test_fclose -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS)
 

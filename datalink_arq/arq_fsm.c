@@ -174,8 +174,8 @@ static int car_inflight_shown(const car_t *car)
  * reactor's BUFFER figure, which must not take the session lock
  * (arq_buffer_bytes_nowait): the same blocks as BUFFER shows them
  * (car_inflight_shown), so the reactor's periodic BUFFER and the FSM's own
- * report agree.  Written only here.  One per process: the runtime has one
- * session.  NULL: none in flight. */
+ * report agree.  Written only here and in buffer_not_zero.  One per process:
+ * the runtime has one session.  NULL: none in flight. */
 static _Atomic int g_tx_inflight_pub = 0;
 /* The peer's data is still on its way and the application is still there to
  * take it: for the TCP reactor's BUFFER pulse (tnc_buffer_pulse_due), so also
@@ -247,8 +247,16 @@ static void sess_enter_td(arq_session_t *sess, arq_conn_state_t new_state, arq_t
     if (new_state == ARQ_CONN_DISCONNECTED || new_state == ARQ_CONN_LISTENING)
     {
         sess->peer_tx_mode      = sess->initial_payload_mode;
-        set_tx_inflight(sess, NULL);
     }
+    /* Nothing is in flight any more -- but BUFFER keeps its count until the
+     * host has its DISCONNECTED (enter_idle_after_call), which waits for our
+     * reply to the peer's DISCONNECT.  Zeroed here, the count said "all
+     * acknowledged" for about a second, of bytes the peer never got, and a
+     * host that waits for BUFFER 0 took them as delivered (#834). */
+    if (td == ARQ_TD_REPLYING)
+        sess->tx_inflight_bytes = 0;
+    else if (new_state != ARQ_CONN_CONNECTED && new_state != ARQ_CONN_DISCONNECTING)
+        set_tx_inflight(sess, NULL);
 }
 
 static void sess_enter(arq_session_t *sess, arq_conn_state_t new_state,
@@ -318,11 +326,24 @@ static int session_tx_backlog(const arq_session_t *sess)
     return g_cbs.tx_backlog ? g_cbs.tx_backlog() : 0;
 }
 
+/* Queued bytes are about to leave the queue, for the carousel or dropped at
+ * the end of a session.  The TCP reactor reads the queue and the published
+ * count one after the other, at any moment: with the queue empty and the
+ * count still to be set, it told the host BUFFER 0 of bytes the peer has not
+ * got (specs/notices/BufferZero.tla).  So the count is not 0 meanwhile; the
+ * exact one follows in the same dispatch. */
+static void buffer_not_zero(void)
+{
+    if (atomic_load(&g_tx_inflight_pub) == 0)
+        atomic_store(&g_tx_inflight_pub, 1);
+}
+
 static int session_tx_read(arq_session_t *sess, uint8_t *buf, size_t len)
 {
-    (void)sess;
     if (!g_cbs.tx_read)
         return 0;
+    if (session_tx_backlog(sess) > 0)
+        buffer_not_zero();
     int n = g_cbs.tx_read(buf, len);
     return n > 0 ? n : 0;
 }
@@ -839,6 +860,10 @@ static void notify_session_ended(arq_session_t *sess)
 {
     if (call_queued(sess))
         return;
+    /* arq.c drops what is queued just before it says DISCONNECTED, and the
+     * host may still write until then: whatever the queue holds now.  The
+     * caller goes idle next, which sets the count to 0. */
+    buffer_not_zero();
     if (g_cbs.notify_disconnected)
         g_cbs.notify_disconnected(false);
 }
