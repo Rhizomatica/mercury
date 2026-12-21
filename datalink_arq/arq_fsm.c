@@ -2388,7 +2388,7 @@ static void fsm_calling(arq_session_t *sess, const arq_event_t *ev)
 /* arq:short_connect: our ACCEPT on a short frame has gone out, and the host
  * hears CONNECTED now, not at the caller's first frame.  At the SNR these
  * frames are for, that frame is on the MFSK floor and comes 13.5 to 27 s
- * later: on a simulated-HF bench (-9 and -12 dB, 12 calls) the caller took the
+ * later: on a simulated-HF bench (-9 to -15 dB, 12 calls) the caller took the
  * ACCEPT inside its host's 60 s in 5 of them, and the callee's host heard
  * CONNECTED in none.  A caller that took it is connected; one that did not
  * calls again and is answered again; and if none comes the host hears
