@@ -2359,6 +2359,7 @@ static int poll_k(const car_t *c, int lv, int n) { return n > 1 && lv == 0 && c-
  * on air (20 %, both ways) each UUCP turnaround waited 10-20 s for the ask
  * the callee may no longer start itself. */
 #define IDLE_POLL_MIN_MS 3000
+#define FIRST_WRITE_MS 100
 #define IDLE_POLL_MAX_MS 60000        /* doubling up to this */
 
 enum { KD_NONE, KD_POLL, KD_ROUND, KD_PATTERN_ACK, KD_PATTERN_BREAK, KD_REQ, KD_DONE, KD_BOTH };
@@ -3422,10 +3423,11 @@ static void m_decide_idle(car_t *c, uint64_t now)
                        : c->idle_backoff_ms * 2 > IDLE_POLL_MAX_MS ? IDLE_POLL_MAX_MS : c->idle_backoff_ms * 2;
     c->plan = KD_NONE;
     c->m_state = MS_IDLE;
-    /* The session's first ask goes at once: S is connected only once it
-     * hears me, and its application often speaks first (UUCP's banner, a
-     * Winlink RMS's SID).  3 s of silence opened every session. */
-    arm(c, CAR_T_M, now + (c->m_keyed ? c->idle_backoff_ms : 0));
+    /* A caller writing immediately on CONNECTED can still be a TCP turn
+     * behind this decision. Give car_on_app_data time to replace the first
+     * empty poll: a write 16 ms late waited 9 s on the bench. S may have
+     * the opening banner, so never wait the full idle backoff here. */
+    arm(c, CAR_T_M, now + (c->m_keyed ? c->idle_backoff_ms : FIRST_WRITE_MS));
 }
 
 /* My round, offering S its turn in the same exchange: on a clean link above

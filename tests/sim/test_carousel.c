@@ -242,6 +242,30 @@ static void test_carousel_app_wait_is_said(void)
     TEST_ASSERT_GREATER_THAN_INT(0, r.app_wait_says);
 }
 
+/* A local TCP write just after CONNECTED should cost no extra keydown.
+ * A later one still waits for the poll's answer; don't hold up a peer
+ * with a banner for a full idle backoff. */
+static void test_first_write_after_connected(void)
+{
+    car_sim_result_t queued, early, late, banner;
+    setenv("CAR_SCRIPT", "A16,B14", 1);
+    carousel_sim_run(1, "asym:4:0.5", true, LIMIT_MS, &queued);
+    setenv("CAR_SCRIPT", "A16+16,B14", 1);
+    carousel_sim_run(1, "asym:4:0.5", true, LIMIT_MS, &early);
+    setenv("CAR_SCRIPT", "A16+150,B14", 1);
+    carousel_sim_run(1, "asym:4:0.5", true, LIMIT_MS, &late);
+    setenv("CAR_SCRIPT", "B14", 1);
+    carousel_sim_run(1, "cliff:12", true, LIMIT_MS, &banner);
+    unsetenv("CAR_SCRIPT");
+    TEST_ASSERT_TRUE(queued.intact && early.intact && late.intact && banner.intact);
+    TEST_ASSERT_TRUE(queued.done_ms && early.done_ms && late.done_ms && banner.done_ms);
+    TEST_ASSERT_EQUAL_INT(queued.keydowns, early.keydowns);
+    TEST_ASSERT_TRUE(early.done_ms <= queued.done_ms + 100);
+    TEST_ASSERT_TRUE(late.keydowns > early.keydowns);
+    TEST_ASSERT_EQUAL_INT(0, late.collisions + late.kd_overlaps + late.overruns);
+    TEST_ASSERT_TRUE(banner.done_ms < 10000);
+}
+
 /* Idle on a lossy link, with patterns (the floor's continuation slots): each
  * station keeps hearing the other within the 240 s after which the FSM's
  * lost-peer watchdog ends the session.  An unanswered idle poll was asked
@@ -1174,6 +1198,7 @@ int main(void)
     RUN_TEST(test_carousel_low_control_readings_do_not_hold_the_ladder);
     RUN_TEST(test_carousel_estimate_step_is_not_a_channel_step);
     RUN_TEST(test_carousel_drop_below_the_control_mode_stays_at_the_floor);
+    RUN_TEST(test_first_write_after_connected);
     RUN_TEST(test_carousel_idle_keeps_hearing_the_peer);
     RUN_TEST(test_carousel_comp_round_trip);
     RUN_TEST(test_carousel_comp_streams_to_the_application);
