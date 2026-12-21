@@ -38,9 +38,13 @@ Properties:
 Results (`KD_BOTH` on any rung, and its round lost alone, are modelled):
 
 - `RungAgreement.cfg`: the code's rules (`OkOnReq`).  `Agree`, `WastedF`
-  with `W = 1`, and `Delivered` hold: no error, 3234 distinct states.  4
-  rungs, 4 messages and `L = 3`: 17168 states, no error.  `WastedF_Zero.cfg`
-  (`W = 0`) fails: the round sent blind after a loss, the fall-back to
+  with `W = 1`, and `Delivered` hold: no error, 4116 distinct states.
+  4 rungs, 4 messages and `L = 3`: 20756 states, no error.
+  Before any payload reaches the callee, a REQ for a dead rung can
+  initialize its fallback. The model explores both loss verdicts; it
+  does not predict which mode decodes. The simulator covers persistent
+  OFDM loss with short control still working (`test_doppler_lost_first_round`).
+  `WastedF_Zero.cfg` (`W = 0`) fails: the round sent blind after a loss, the fall-back to
   `ok_lv`, can still miss.
 - `FallbacksAgree.cfg`: with `OkOnReq = FALSE` (`ok_lv` only from answers to
   rounds) the two fallbacks agree (1566 states, with `Agree`, `Delivered`).
@@ -52,7 +56,7 @@ Results (`KD_BOTH` on any rung, and its round lost alone, are modelled):
   on `nvis`, chat was 5 % faster and a UUCP-like mix 9 % slower over 60
   seeds.  The code keeps `OkOnReq`.
 - `Alt_reqonly.cfg`: not a fault: after a silence only a REQ, never a blind
-  round.  `WastedF` holds with `W = 0` (2370 states), at the cost of a
+  round.  `WastedF` holds with `W = 0` (3048 states), at the cost of a
   control round trip (13.5 s on the floor): a latency trade-off for the sim,
   not a correctness fix.
 - `Mut_*.cfg`: one rule broken each.
@@ -66,7 +70,7 @@ Results (`KD_BOTH` on any rung, and its round lost alone, are modelled):
     takes the waste after a loss from at most 2 rounds to at most 1, under
     the code's own `OkOnReq`.  This is the 2026-10-27 K7EK-VE4KLM log: a
     DATAC4 round keyed at a peer back on MFSK.
-    `Mut_norecvfb_Delivered.cfg` (`Agree`, `Delivered`): no error, 3714
+    `Mut_norecvfb_Delivered.cfg` (`Agree`, `Delivered`): no error, 4692
     states -- the silence's fall-back recovers one round later, as on air
     (the data arrived, 30-40 s late).
   - The two rules as #386 was merged, both since fixed:
