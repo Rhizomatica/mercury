@@ -207,7 +207,7 @@ func TestMercuryMFSKConnectLogon(t *testing.T) {
 	waitConnected("A", connA, rwA)
 	waitConnected("B", connB, rwB)
 	tConn := time.Since(start)
-	mode := grepLine(outB, errB, "connect mode=")
+	mode := grepLine(outA, errA, "connect mode=")   // the caller logs it (arq_timing)
 	if i := strings.Index(mode, "connect mode="); i >= 0 {
 		mode = strings.TrimSpace(mode[i+len("connect mode="):])
 	}

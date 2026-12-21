@@ -312,11 +312,15 @@ void test_mode_timing_fast_modes(void)
     /* Frame sizes stay pairwise unique across the OFDM rungs, where the
      * stop-and-wait plane once inferred the peer's TX mode from the size.
      * The two MFSK floors carry the same frame, and so do the two control
-     * modes: a frame's mode is the decoder's that produced it. */
+     * modes and the two short connect frames (a CALL or an ACCEPT, the
+     * control frame's 14 bytes): a frame's mode is the decoder's that
+     * produced it. */
     for (int i = 0; i < arq_mode_table_count; i++)
         for (int j = i + 1; j < arq_mode_table_count; j++) {
             int a = arq_mode_table[i].freedv_mode, b = arq_mode_table[j].freedv_mode;
-            if (ARQ_MODE_IS_CONTROL(a) && ARQ_MODE_IS_CONTROL(b))
+            bool ca = ARQ_MODE_IS_CONTROL(a) || mercury_mode_is_mfsk_sc(a);
+            bool cb = ARQ_MODE_IS_CONTROL(b) || mercury_mode_is_mfsk_sc(b);
+            if (ca && cb)
                 TEST_ASSERT_EQUAL(arq_mode_table[i].payload_bytes, arq_mode_table[j].payload_bytes);
             else if (!mercury_mode_is_mfsk(a) || !mercury_mode_is_mfsk(b))
                 TEST_ASSERT_NOT_EQUAL(arq_mode_table[i].payload_bytes,
@@ -324,6 +328,8 @@ void test_mode_timing_fast_modes(void)
         }
     TEST_ASSERT_EQUAL(arq_protocol_mode_timing(MERCURY_MODE_MFSK)->payload_bytes,
                       arq_protocol_mode_timing(MERCURY_MODE_MFSK_N32)->payload_bytes);
+    TEST_ASSERT_EQUAL(ARQ_CONTROL_FRAME_SIZE, arq_protocol_mode_timing(MERCURY_MODE_MFSK_SC)->payload_bytes);
+    TEST_ASSERT_EQUAL(ARQ_CONTROL_FRAME_SIZE, arq_protocol_mode_timing(MERCURY_MODE_MFSK_N32_SC)->payload_bytes);
 }
 
 /* A BW500 session's floor is the 500 Hz MFSK, any other's the 1 kHz one;

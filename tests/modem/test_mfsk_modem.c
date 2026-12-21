@@ -792,6 +792,8 @@ void test_mfsk_modem_every_geometry(void)
 {
     const struct { int mode; double tone_hz; int bw_hz; } g[] = {
         { MERCURY_MODE_MFSK, 31.25, 1000 }, { MERCURY_MODE_MFSK_N32, 15.625, 500 }, { MERCURY_MODE_MFSK_W2, 62.5, 2000 },
+        { MERCURY_MODE_MFSK_SC, 31.25, 1000 },      /* the short connect frames: */
+        { MERCURY_MODE_MFSK_N32_SC, 15.625, 500 },  /* their floors' geometries */
     };
     for (unsigned gi = 0; gi < sizeof g / sizeof g[0]; gi++) {
         const double offs[] = { 0.0, 0.5 * g[gi].tone_hz, 1.5 * g[gi].tone_hz, 94.0 };
@@ -841,6 +843,70 @@ void test_mfsk_modem_every_geometry(void)
         TEST_ASSERT_TRUE_MESSAGE(fabs(centre - MFSK_CENTRE_HZ) <= 20.0, msg);
         free(psd); free(dat); free(frame);
         be->close(c);
+    }
+}
+
+/* One burst of a mode (preamble, frame, postamble) appended at *at, after a
+ * gap of silence; the frame is CRC-valid and drawn from seed. */
+static void put_burst(void *c, int seed, int16_t *pb, int *at, uint8_t *frame_out)
+{
+    int bytes = be->bits_per_frame(c) / 8;
+    for (int i = 0; i < bytes - 2; i++) frame_out[i] = (uint8_t)(i * 13 + seed * 31 + 7);
+    uint16_t crc = freedv_gen_crc16(frame_out, bytes - 2);
+    frame_out[bytes - 2] = crc >> 8; frame_out[bytes - 1] = crc & 0xff;
+    *at += 1600;
+    *at += be->preamble_tx(c, pb + *at);
+    *at += be->rawdata_tx(c, pb + *at, frame_out);
+    *at += be->postamble_tx(c, pb + *at);
+}
+
+static int decode_all_with(void *c, int16_t *pb, int total, uint8_t *out)
+{
+    int nin = be->nin(c);
+    for (int off = 0; off + nin <= total; off += nin)
+    {
+        int n = be->rawdata_rx(c, out, &pb[off]);
+        if (n > 0) return n;
+    }
+    return 0;
+}
+
+/* The short connect frames (MERCURY_MODE_MFSK_SC, _N32_SC) carry a CALL or an
+ * ACCEPT and its CRC, 16 bytes, in under half the floor's airtime, and share
+ * the floor's preamble: a floor decoder still decodes a floor burst right
+ * behind a short one, and a short decoder a short burst behind a floor one. */
+void test_mfsk_modem_short_connect_frames(void)
+{
+    const int pairs[2][2] = { { MERCURY_MODE_MFSK, MERCURY_MODE_MFSK_SC },
+                              { MERCURY_MODE_MFSK_N32, MERCURY_MODE_MFSK_N32_SC } };
+    for (int k = 0; k < 2; k++) {
+        void *fl = be->open(pairs[k][0]), *sc = be->open(pairs[k][1]);
+        TEST_ASSERT_NOT_NULL(fl); TEST_ASSERT_NOT_NULL(sc);
+        TEST_ASSERT_EQUAL_INT(16, be->bits_per_frame(sc) / 8);
+        TEST_ASSERT_TRUE(be->n_tx_samples(sc) < 0.45 * be->n_tx_samples(fl));
+        TEST_ASSERT_EQUAL_INT(be->bandwidth_hz(fl), be->bandwidth_hz(sc));
+        int cap = 3 * (be->n_tx_samples(fl) + be->n_tx_samples(sc)) + 80000;
+        int16_t *pb = calloc((size_t)cap, 2);
+        uint8_t fa[128], fb[128], out[128];
+        for (int order = 0; order < 2; order++) {
+            memset(pb, 0, (size_t)cap * 2);
+            int at = 0;
+            void *first = order == 0 ? sc : fl, *second = order == 0 ? fl : sc;
+            put_burst(first, 1 + order, pb, &at, fa);
+            put_burst(second, 3 + order, pb, &at, fb);
+            at += 8000;
+            /* the second burst's own decoder, fresh, over both */
+            void *rx = be->open(be->get_mode(second));
+            int n = decode_all_with(rx, pb, at, out);
+            char msg[96];
+            snprintf(msg, sizeof msg, "mode %d lost its burst behind mode %d's",
+                     be->get_mode(second), be->get_mode(first));
+            TEST_ASSERT_EQUAL_INT_MESSAGE(be->bits_per_frame(second) / 8, n, msg);
+            TEST_ASSERT_EQUAL_MEMORY(fb, out, (size_t)n);
+            be->close(rx);
+        }
+        free(pb);
+        be->close(fl); be->close(sc);
     }
 }
 
@@ -1813,6 +1879,7 @@ int main(void)
     UNITY_BEGIN();
     RUN_TEST(test_mfsk_modem_roundtrip);
     RUN_TEST(test_mfsk_modem_every_geometry);
+    RUN_TEST(test_mfsk_modem_short_connect_frames);
     RUN_TEST(test_mfsk_modem_reported_bandwidth_matches_emitted_spectrum);
     RUN_TEST(test_mfsk_modem_out_of_band_emission);
     RUN_TEST(test_mfsk_modem_decodes_next_burst_after_joining_midway);

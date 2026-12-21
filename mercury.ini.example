@@ -338,6 +338,15 @@ call_mfsk500 = true
 ; "Calling a scanning gateway" in docs/TNC.md.
 call_scanning = false
 
+; Short connect frames, for weak signals (default: false).  A CALL on MFSK and
+; its answer then take 5.4 s each (10.9 s at 500 Hz) instead of 13.5 s (26 s),
+; and decode at a lower SNR.  Both stations need it on: off, a station neither
+; sends nor hears them.  A caller with it on sends one CALL on DATAC16, not two,
+; before the MFSK ones; a weak station without it is still reached on the normal
+; frames, about half a minute later than with this off.  No effect on the CALLs
+; with call_scanning on.
+short_connect = false
+
 ; Answer CALLs from 500 Hz (BW500) stations (default: true).  Set false to
 ; refuse narrowband sessions you are called for: for wide stations in the US
 ; ACDS segments, where wideband stations must operate and narrowband ones can

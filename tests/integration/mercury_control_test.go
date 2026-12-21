@@ -606,6 +606,11 @@ func sendControlCommand(t *testing.T, conn net.Conn, rw *bufio.ReadWriter, comma
 			t.Fatalf("read response for %q: %v", command, err)
 		}
 		line = strings.TrimSuffix(line, "\r")
+		// ...and the SNR reports (SN) of frames it hears, a CALL included,
+		// listening or not...
+		if strings.HasPrefix(line, "SN ") {
+			continue
+		}
 		if line == "ENCRYPTION READY" || line == "ENCRYPTION DISABLED" {
 			continue
 		}
