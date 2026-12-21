@@ -57,10 +57,13 @@ What it models:
   leaves its state as it was, this one comes after `fsm_connected` or
   `fsm_accepting` has ended the session the caller left: a connected or
   answering callee goes back to listening, and an ACCEPT fallback for
-  another session stays.  Its two other rules are not modelled: no answer on
-  the 500 Hz MFSK (the carrier is not in the model: such a CALL is a lost
-  one), and a wide caller that ends its call on a 500 Hz ACCEPT (the ACCEPT
-  has the CALL's bandwidth here; to the callee it is a caller that left).
+  another session stays.  Nor does it answer a CALL on the 500 Hz MFSK
+  (`CarrierOff`; mutant `Mut_narrowcarrier`).  A wide caller with the
+  setting off ends its call on a 500 Hz ACCEPT, from a callee whose own
+  bandwidth was 500 Hz (`ESlots`), and runs no 500 Hz session it did not
+  ask for (`CallerWide`; mutant `Mut_narrowtake`):
+  `ConnectHandshake_cnarrow.cfg`, and both ends off,
+  `ConnectHandshake_bothnarrow.cfg`.
 
 Not modelled: the carrier (DATAC16 or MFSK: a frame is lost or not;
 ConnectCarrier below has it), the session once up (its turns, rungs and
