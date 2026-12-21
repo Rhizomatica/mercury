@@ -157,6 +157,8 @@ static void end_test_session(void)
     g_sess.conn_state = ARQ_CONN_DISCONNECTED;
     g_sess.tx_lost = false;
     g_initialized = false;
+    circular_buf_free(g_app_tx_buf);                     /* each test makes its own */
+    g_app_tx_buf = NULL;
 }
 
 /* CLEANTXBUFFER (#803 review): the host's clean command drops what the car had read out of
