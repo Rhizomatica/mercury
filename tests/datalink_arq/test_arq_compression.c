@@ -12,7 +12,12 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
+/* BUFFER as the host reads it when its DISCONNECTED goes out. */
+#define arq_tnc_send_disconnected noted_disconnected
 #include "../../datalink_arq/arq.c"
+#undef arq_tnc_send_disconnected
+static int g_shown_at_disc = -1;
+void noted_disconnected(void) { g_shown_at_disc = arq_buffer_bytes_nowait(); }
 
 #include <stdio.h>
 #include <unistd.h>
@@ -155,7 +160,6 @@ static void end_test_session(void)
     g_sess.car = NULL;
     g_sess.car_active = false;
     g_sess.conn_state = ARQ_CONN_DISCONNECTED;
-    g_sess.tx_lost = false;
     g_initialized = false;
     circular_buf_free(g_app_tx_buf);                     /* each test makes its own */
     g_app_tx_buf = NULL;
@@ -224,8 +228,13 @@ void test_buffer_is_not_zero_when_an_encrypted_session_fails(void)
     arq_fsm_tx_dropped_by_host(&g_sess);                 /* the end of the dispatch: the exact count */
     int after_dispatch = arq_buffer_bytes_nowait();
     size_t left = size_buffer(g_app_tx_buf);
+    g_shown_at_disc = -1;
+    cb_notify_disconnected(false);
+    int after = arq_buffer_bytes_nowait();
 
     end_test_session();
+    TEST_ASSERT_EQUAL_INT_MESSAGE(1, g_shown_at_disc, "BUFFER 0 just before DISCONNECTED");
+    TEST_ASSERT_EQUAL_INT(0, after);
     TEST_ASSERT_EQUAL_size_t(0, left);
     TEST_ASSERT_GREATER_THAN_INT_MESSAGE(0, at_abort, "BUFFER 0 for bytes the failure dropped");
     TEST_ASSERT_GREATER_THAN_INT_MESSAGE(0, after_dispatch, "BUFFER 0 once the dispatch ended");

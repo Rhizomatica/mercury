@@ -360,7 +360,6 @@ static void crypto_abort(const char *why)
 
     HLOGW(LOG_COMP, "Ending the session: %s", why);
     pthread_mutex_lock(&g_app_tx_mtx);
-    arq_fsm_tx_lost(&g_sess);
     arq_xs_end(&g_xs);
     g_xs.state = ARQ_XS_FAILED;
     clear_buffer(g_app_tx_buf);
@@ -682,8 +681,12 @@ static void cb_notify_disconnected(bool to_no_client)
     pthread_mutex_lock(&g_app_tx_mtx);
     clear_buffer(g_app_tx_buf);
     /* Keys go, and so does any partial inbound record: its plaintext prefix
-     * is never delivered. */
+     * is never delivered.  A failed one stays so until DISCONNECTED is out:
+     * BUFFER's count goes by it (buffer_shown_locked). */
+    bool failed = g_xs.state == ARQ_XS_FAILED;
     arq_xs_end(&g_xs);
+    if (failed)
+        g_xs.state = ARQ_XS_FAILED;
     g_neg.valid = false;
     g_cneg.valid = false;
     pthread_mutex_unlock(&g_app_tx_mtx);
@@ -722,6 +725,12 @@ static void cb_notify_disconnected(bool to_no_client)
             arq_tnc_send_cancelpending();
         arq_tnc_send_disconnected();
         HLOGI(LOG_COMP, "Disconnected");
+    }
+    if (failed)
+    {
+        pthread_mutex_lock(&g_app_tx_mtx);
+        arq_xs_end(&g_xs);
+        pthread_mutex_unlock(&g_app_tx_mtx);
     }
     ARQ_TRACE_DUMP("disconnected");
     /* Return to LISTENING after any disconnection (failed call, cancelled call,
@@ -812,10 +821,6 @@ static void cb_deliver_rx_data(const uint8_t *data, size_t len)
         comp = g_xs.comp;
         if (ev == ARQ_XS_EV_SECURE)
             memcpy(fp, g_xs.fingerprint, sizeof(fp));
-        /* A failed layer counts no bytes waiting (arq_xs_tx_pending): BUFFER
-         * is held above 0 before the TCP reactor can read that. */
-        if (ev == ARQ_XS_EV_FAILED)
-            arq_fsm_tx_lost(&g_sess);
         pthread_mutex_unlock(&g_app_tx_mtx);
         data += used;
         len -= used;
@@ -858,13 +863,27 @@ static size_t xs_pull(uint8_t *dst, size_t max, void *ctx)
     return read_buffer(g_app_tx_buf, dst, avail) == 0 ? avail : 0;
 }
 
+/* BUFFER's count, from n bytes: at least 1 from a failed session until its
+ * DISCONNECTED.  The host's queue went at the failure, and what it writes
+ * until then goes too; 0 would say the peer has it all.  Not in cb_tx_backlog,
+ * which the FSM drains by.  Under g_app_tx_mtx. */
+static int buffer_shown_locked(int n)
+{
+    return n <= 0 && g_xs.state == ARQ_XS_FAILED ? 1 : n;
+}
+
+static int tx_backlog_locked(void)
+{
+    size_t plain = size_buffer(g_app_tx_buf);
+    return (arq_crypto_mode() == ARQ_CRYPTO_OFF)
+           ? (int)plain
+           : (int)arq_xs_tx_pending(&g_xs, plain);
+}
+
 static int cb_tx_backlog(void)
 {
     pthread_mutex_lock(&g_app_tx_mtx);
-    size_t plain = size_buffer(g_app_tx_buf);
-    int n = (arq_crypto_mode() == ARQ_CRYPTO_OFF)
-            ? (int)plain
-            : (int)arq_xs_tx_pending(&g_xs, plain);
+    int n = tx_backlog_locked();
     pthread_mutex_unlock(&g_app_tx_mtx);
     return n;
 }
@@ -1014,6 +1033,7 @@ static void cb_send_buffer_status(int backlog_bytes)
     {
         pthread_mutex_lock(&g_app_tx_mtx);
         bool handshaking = (g_xs.state == ARQ_XS_HANDSHAKE);
+        backlog_bytes = buffer_shown_locked(backlog_bytes);
         pthread_mutex_unlock(&g_app_tx_mtx);
         if (handshaking)
             return;
@@ -2946,7 +2966,9 @@ int arq_buffer_bytes_nowait(void)
     /* The queue first: bytes leave it only once the other count is above 0
      * (arq_fsm.c, buffer_not_zero).  Read the other way round, both could
      * read 0 with the bytes in between. */
-    int queued = arq_get_tx_backlog_bytes();
+    pthread_mutex_lock(&g_app_tx_mtx);
+    int queued = buffer_shown_locked(tx_backlog_locked());
+    pthread_mutex_unlock(&g_app_tx_mtx);
     return queued + arq_fsm_tx_inflight_published();
 }
 

@@ -19,7 +19,7 @@
 (*   the notice  buffer_not_zero; arq.c drops the queue; DISCONNECTED;    *)
 (*             the count to 0 as the station goes idle                    *)
 (*   a failure   an encrypted session fails (arq.c, crypto_abort): the     *)
-(*             count is held above 0 (arq_fsm_tx_lost), the queue is      *)
+(*             count is held above 0 (buffer_shown_locked), the queue is  *)
 (*             dropped, and what the host writes from then on is neither  *)
 (*             counted in the queue nor sent.  The teardown follows: the  *)
 (*             carousel may still be acknowledged, then the notice        *)
@@ -53,7 +53,7 @@ VARIABLES
     queue,    \* bytes in the application's queue
     car,      \* bytes in the carousel, unacknowledged
     pub,      \* g_tx_inflight_pub
-    failed,   \* the encrypted session failed (tx_lost, ARQ_XS_FAILED)
+    failed,   \* the encrypted session failed (ARQ_XS_FAILED)
     lost,     \* a byte of this session was dropped, unacknowledged
     told,     \* the host has this session's DISCONNECTED
     rd,       \* the reactor's first read, None when it is not reading

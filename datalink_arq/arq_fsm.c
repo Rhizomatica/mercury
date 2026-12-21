@@ -164,10 +164,9 @@ int arq_buffer_inflight_shown(int inflight, int unstopped)
     return unstopped > 0 ? unstopped : 1;
 }
 
-static int car_inflight_shown(const arq_session_t *sess, const car_t *car)
+static int car_inflight_shown(const car_t *car)
 {
-    int n = car ? arq_buffer_inflight_shown((int)car_tx_inflight(car), (int)car_tx_inflight_unstopped(car)) : 0;
-    return n == 0 && sess->tx_lost ? 1 : n;
+    return car ? arq_buffer_inflight_shown((int)car_tx_inflight(car), (int)car_tx_inflight_unstopped(car)) : 0;
 }
 
 /* tx_inflight_bytes, exact: the drain, the unconfirmed-bytes warnings and the
@@ -176,7 +175,7 @@ static int car_inflight_shown(const arq_session_t *sess, const car_t *car)
  * (arq_buffer_bytes_nowait): the same blocks as BUFFER shows them
  * (car_inflight_shown), so the reactor's periodic BUFFER and the FSM's own
  * report agree.  Written only here and in buffer_not_zero.  One per process:
- * the runtime has one session.  NULL: none in flight, the session is over. */
+ * the runtime has one session.  NULL: none in flight. */
 static _Atomic int g_tx_inflight_pub = 0;
 /* The peer's data is still on its way and the application is still there to
  * take it: for the TCP reactor's BUFFER pulse (tnc_buffer_pulse_due), so also
@@ -184,10 +183,8 @@ static _Atomic int g_tx_inflight_pub = 0;
 static _Atomic bool g_rx_open_pub = false;
 static void set_tx_inflight(arq_session_t *sess, const car_t *car)
 {
-    if (!car)
-        sess->tx_lost = false;
     sess->tx_inflight_bytes = car ? (int)car_tx_inflight(car) : 0;
-    atomic_store(&g_tx_inflight_pub, car_inflight_shown(sess, car));
+    atomic_store(&g_tx_inflight_pub, car_inflight_shown(car));
     atomic_store(&g_rx_open_pub, car && sess->conn_state == ARQ_CONN_CONNECTED &&
                                  sess->teardown == ARQ_TD_NONE && !sess->host_released &&
                                  car_peer_data_open(car));
@@ -339,12 +336,6 @@ static void buffer_not_zero(void)
 {
     if (atomic_load(&g_tx_inflight_pub) == 0)
         atomic_store(&g_tx_inflight_pub, 1);
-}
-
-void arq_fsm_tx_lost(arq_session_t *sess)
-{
-    sess->tx_lost = true;
-    buffer_not_zero();
 }
 
 void arq_fsm_tx_dropped_by_host(arq_session_t *sess)
@@ -1045,7 +1036,7 @@ static void car_io_tx_confirmed(void *ctx, size_t len)
     (void)len;
     set_tx_inflight(sess, sess->car);
     if (g_cbs.send_buffer_status)
-        g_cbs.send_buffer_status(session_tx_backlog(sess) + car_inflight_shown(sess, sess->car));
+        g_cbs.send_buffer_status(session_tx_backlog(sess) + car_inflight_shown(sess->car));
 }
 
 /* The callee's session nonce: unique, not secret -- a session's frames must

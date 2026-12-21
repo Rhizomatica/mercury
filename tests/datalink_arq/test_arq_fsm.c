@@ -4701,35 +4701,6 @@ void test_buffer_stays_zero_when_the_peer_hangs_up_after_all_was_confirmed(void)
     TEST_ASSERT_EQUAL_INT(0, arq_fsm_tx_inflight_published());
 }
 
-/* The session failed (arq.c, crypto_abort) and the host's queue was dropped:
- * the count holds above 0 over the events of the teardown until the host is
- * told, and the next session starts at 0. */
-void test_buffer_is_not_zero_from_a_failed_session_to_its_disconnected(void)
-{
-    goto_connected();
-    TEST_ASSERT_EQUAL_INT(0, arq_fsm_tx_inflight_published());
-    arq_fsm_tx_lost(&sess);
-    TEST_ASSERT_EQUAL_INT(1, arq_fsm_tx_inflight_published());
-    fake_notify_disconnected_fake.custom_fake = note_buffer_at_notice;
-    g_shown_at_notice = -1;
-
-    arq_event_t ev = make_event(ARQ_EV_APP_DATA_READY);   /* a dispatch that stays CONNECTED */
-    arq_fsm_dispatch(&sess, &ev);
-    TEST_ASSERT_EQUAL_INT(ARQ_CONN_CONNECTED, sess.conn_state);
-    TEST_ASSERT_EQUAL_INT(1, arq_fsm_tx_inflight_published());
-    TEST_ASSERT_EQUAL_INT(0, sess.tx_inflight_bytes);     /* the drain has nothing to wait for */
-
-    peer_hangs_up();
-    TEST_ASSERT_EQUAL_INT(1, arq_fsm_tx_inflight_published());
-    ev = make_event(ARQ_EV_TIMER_ACK);
-    arq_fsm_dispatch(&sess, &ev);
-    ev = make_event(ARQ_EV_TX_COMPLETE);
-    arq_fsm_dispatch(&sess, &ev);
-    TEST_ASSERT_EQUAL_INT(1, g_shown_at_notice);
-    TEST_ASSERT_EQUAL_INT(0, arq_fsm_tx_inflight_published());
-    TEST_ASSERT_FALSE(sess.tx_lost);
-}
-
 /* As the carousel takes the queue's last bytes, the TCP reactor may read an
  * empty queue: the other count is above 0 by then. */
 static int g_shown_at_read;
@@ -5056,7 +5027,6 @@ int main(void)
     RUN_TEST(test_buffer_drops_the_old_sessions_bytes_at_a_redial);
     RUN_TEST(test_buffer_is_not_zero_while_the_queue_is_dropped);
     RUN_TEST(test_buffer_stays_zero_when_the_peer_hangs_up_after_all_was_confirmed);
-    RUN_TEST(test_buffer_is_not_zero_from_a_failed_session_to_its_disconnected);
     RUN_TEST(test_buffer_is_not_zero_as_the_queue_empties_into_the_carousel);
     /* Connection lifecycle tests */
     RUN_TEST(test_init_state_disconnected);

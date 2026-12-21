@@ -280,10 +280,6 @@ typedef struct
 
     /* --- Data bookkeeping --- */
     int      tx_inflight_bytes;        /* bytes the carousel holds unconfirmed */
-    bool     tx_lost;                  /* the session failed with the host still
-                                        * to be told: what it has queued, or
-                                        * writes until then, is dropped, so
-                                        * BUFFER is not 0 (arq_fsm_tx_lost) */
     int      pending_burst_frames;     /* frames accumulated for current PTT burst;
                                         * written by cb_send_tx_frame under g_sess_lock
                                         * (replaces the former function-static so that
@@ -592,11 +588,6 @@ const char *arq_event_name(arq_event_id_t ev);
  * as last set with tx_inflight_bytes, readable without the session lock
  * (BUFFER from the TCP reactor). */
 int arq_fsm_tx_inflight_published(void);
-/* The session has failed, and the host's queued bytes are about to be dropped
- * ahead of its DISCONNECTED: BUFFER says at least 1 until then, whatever the
- * carousel still confirms.  Call it before they leave the queue, holding the
- * session lock. */
-void arq_fsm_tx_lost(arq_session_t *sess);
 /* The host had bytes the carousel held dropped (CLEANTXBUFFER): BUFFER's count
  * without them, now and not at the next event.  Holding the session lock. */
 void arq_fsm_tx_dropped_by_host(arq_session_t *sess);
