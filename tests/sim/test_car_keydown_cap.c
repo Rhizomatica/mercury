@@ -20,7 +20,7 @@
 void setUp(void) { }
 void tearDown(void) { }
 
-/* 1.9.27's peer_keydown_cap per rung mode -- the last release's values,
+/* 1.9.28's peer_keydown_cap per rung mode -- the last release's values,
  * from the release's own rows (MAX_KEYDOWN_MS / level_air, the slow rungs
  * at SLOW_RUNG_FRAMES, 15 on the control modes from the 4-bit field).
  * QAM16C2W's raw cap on the new row is 11: the hold, not the row, keeps
@@ -84,7 +84,7 @@ void test_peer_cap_holds_release_values(void)
     for (size_t i = 0; i < sizeof release_cap / sizeof release_cap[0]; i++)
     {
         char msg[96];
-        snprintf(msg, sizeof msg, "mode %d: on no ladder, or held below its release cap",
+        snprintf(msg, sizeof msg, "mode %d: on no ladder",
                  release_cap[i].mode);
         int lv = level_of_mode(release_cap[i].mode);
         TEST_ASSERT_TRUE_MESSAGE(lv >= 0, msg);
