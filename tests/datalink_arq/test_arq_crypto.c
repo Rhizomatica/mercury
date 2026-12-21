@@ -497,33 +497,29 @@ static void test_compressed_records_carry_the_same_bytes(void)
     }
 }
 
-/* Data that does not shrink costs a compressing session its tag byte a record,
- * and nothing else: the records are as full as the plain session's. */
+/* Data that does not shrink costs a compressing session a tag byte a record and
+ * nothing else: every record but the last is full, past the 18432 bytes a
+ * session reads of the client at once too. */
 static void test_noise_costs_a_tag_byte_a_record(void)
 {
     static const size_t blocks[] = { 60, 183, 276, 700, 2300 };
-    static uint8_t noise[30000];
+    static uint8_t noise[60000];
     size_t i;
 
     fill(noise, sizeof(noise), 3);
     for (i = 0; i < sizeof(blocks) / sizeof(blocks[0]); i++)
     {
-        size_t air[2];
+        end_t *ini = new_end(), *res = new_end();
+        const size_t own = ARQ_CRYPTO_REC_OVERHEAD + 1, full = blocks[i] - own;
+        const size_t records = (sizeof(noise) + full - 1) / full;
 
-        for (int comp = 0; comp <= 1; comp++)
-        {
-            end_t *ini = new_end(), *res = new_end();
-
-            start_pair_comp(ini, res, comp, comp);
-            handshake(ini, res);
-            q_put(&ini->q, noise, sizeof(noise));
-            air[comp] = carry(ini, res, blocks[i]);
-            TEST_ASSERT_EQUAL_UINT(sizeof(noise), res->got_len);
-            TEST_ASSERT_EQUAL_MEMORY(noise, res->got, sizeof(noise));
-            end_pair(ini, res);
-        }
-        /* a record a block, one more byte in each, and the room those take */
-        TEST_ASSERT_LESS_OR_EQUAL_UINT(air[0] + (air[0] / blocks[i] + 1) * blocks[i] / (blocks[i] - 24) + blocks[i], air[1]);
+        start_pair_comp(ini, res, true, true);
+        handshake(ini, res);
+        q_put(&ini->q, noise, sizeof(noise));
+        TEST_ASSERT_LESS_OR_EQUAL_UINT(sizeof(noise) + records * own, carry(ini, res, blocks[i]));
+        TEST_ASSERT_EQUAL_UINT(sizeof(noise), res->got_len);
+        TEST_ASSERT_EQUAL_MEMORY(noise, res->got, sizeof(noise));
+        end_pair(ini, res);
     }
 }
 

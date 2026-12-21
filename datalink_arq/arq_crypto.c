@@ -682,13 +682,16 @@ static size_t fill_compressed(arq_xs_t *x, uint8_t *pt, size_t cap,
     size_t avail, raw, used = 0, n;
 
     *app = 0;
-    if (x->held_off == x->held_len)
-    {
-        x->held_off = 0;
-        x->held_len = pull(x->held, ARQ_CRYPTO_REC_RAW_MAX, ctx);
-    }
-    in = x->held + x->held_off;
+    /* Topped up before every record, as the carousel's buffer is: one emptied
+     * first would end each read with a short record. */
     avail = x->held_len - x->held_off;
+    if (x->held_off > 0)
+        memmove(x->held, x->held + x->held_off, avail);
+    x->held_off = 0;
+    if (avail < ARQ_CRYPTO_REC_RAW_MAX)
+        avail += pull(x->held + avail, ARQ_CRYPTO_REC_RAW_MAX - avail, ctx);
+    x->held_len = avail;
+    in = x->held;
     if (avail == 0 || cap < 2)
         return 0;
 

@@ -62,7 +62,7 @@
  *
  * COMPRESSION (car_comp.h, #506), when the session negotiated it too, is the
  * record's: what is sealed is a tag byte and the client's bytes, through the
- * session's model (1) or as they came where that did not shrink them (0).
+ * session's model (1) or as they came where that carries more of them (0).
  * Compressed first, since ciphertext does not shrink; so a listener learns from
  * a record's length how well its text compresses, besides how much there is.
  * The carousel's own compression is off in an encrypted session.  The prologue

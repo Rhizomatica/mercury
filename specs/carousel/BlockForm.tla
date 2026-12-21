@@ -16,8 +16,9 @@
 (*   InOrder      the application gets the bytes in order, each once        *)
 (*   Decodes      a compressed block meets the model it was encoded on      *)
 (*   ModelsEqual  with nothing on the way the two models are equal          *)
-(*   NotBehind    a block carries at least what its room holds stored, and  *)
-(*                takes no more of the air for the same bytes               *)
+(*   NotBehind    a block carries at least what its room holds stored of    *)
+(*                all the application has written, and takes no more of the  *)
+(*                air for the same bytes                                    *)
 (*                                                                          *)
 (* Copyright (C) 2026 Rhizomatica                                           *)
 (* SPDX-License-Identifier: GPL-3.0-or-later                                *)
@@ -28,16 +29,19 @@ CONSTANTS
     Room,     \* the bytes a block holds stored
     Cost0,     \* the coder's own cost per block, in units
     Reserve,  \* what must be left for the coder to take one more byte
+    Buf,      \* the bytes the sender holds of the application's at once
     Win,      \* blocks on the way at once
     Mutant    \* "none"; "short": a block that did not shrink goes stored with
               \*   only the bytes the coder took (up to #840); "shrank":
               \*   compressed whenever it is shorter than the bytes it took;
               \*   "noabsorb": the sender's model misses the bytes the coder
               \*   did not reach; "deafrx": the receiver's model misses the
-              \*   stored bytes
+              \*   stored bytes; "drain": the sender reads the application
+              \*   again only once it holds nothing (#841 review)
 
 VARIABLES
     written,  \* bytes the application has written (byte i is just i)
+    held,     \* ...of them, read by the sender (comp_buf, up to Buf at once)
     opened,   \* ...of them, in blocks
     tx, rx,   \* what each model has been fed
     way,      \* the blocks on the way, in order
@@ -46,7 +50,7 @@ VARIABLES
     last,     \* the last block: what it carried, raw, its units (NotBehind)
     bad       \* a compressed block met another model
 
-vars == <<written, opened, tx, rx, way, part, got, last, bad>>
+vars == <<written, held, opened, tx, rx, way, part, got, last, bad>>
 
 Least(a, b) == IF a < b THEN a ELSE b
 Bytes(a, b) == [i \in 1 .. (b - a) |-> a + i]     \* bytes a+1 .. b
@@ -54,13 +58,13 @@ Bytes(a, b) == [i \in 1 .. (b - a) |-> a + i]     \* bytes a+1 .. b
 RECURSIVE Sum(_, _)
 Sum(c, k) == IF k = 0 THEN 0 ELSE c[k] + Sum(c, k - 1)
 
-Init == /\ written = 0 /\ opened = 0 /\ part = 0 /\ bad = FALSE
+Init == /\ written = 0 /\ held = 0 /\ opened = 0 /\ part = 0 /\ bad = FALSE
         /\ tx = <<>> /\ rx = <<>> /\ way = <<>> /\ got = <<>>
         /\ last = [carried |-> 0, raw |-> 0, units |-> 0]
 
 Write == /\ written < N
          /\ \E n \in 1 .. (N - written) : written' = written + n
-         /\ UNCHANGED <<opened, tx, rx, way, part, got, last, bad>>
+         /\ UNCHANGED <<held, opened, tx, rx, way, part, got, last, bad>>
 
 (* The bytes the coder takes at the costs c: one after the other while the  *)
 (* reserve is there; none if it never was.                                  *)
@@ -73,7 +77,9 @@ Taken(c, avail) ==
 Open ==
     /\ Len(way) < Win
     /\ opened < written
-    /\ LET avail == written - opened
+    /\ LET read  == IF Mutant = "drain" /\ held > opened THEN held
+                    ELSE Least(written, opened + Buf)
+           avail == read - opened
            raw   == Least(avail, Room)
        IN \E c \in [1 .. avail -> 1 .. 3] :
           LET used  == Taken(c, avail)
@@ -89,7 +95,8 @@ Open ==
                                     to |-> opened + take, on |-> tx])
              /\ tx' = tx \o Bytes(opened, opened + fed)
              /\ opened' = opened + take
-             /\ last' = [carried |-> take, raw |-> raw,
+             /\ held' = read
+             /\ last' = [carried |-> take, raw |-> Least(written - opened, Room),
                          units |-> IF wins THEN coded ELSE 2 * take]
     /\ UNCHANGED <<written, rx, part, got, bad>>
 
@@ -111,7 +118,7 @@ Deliver ==
                /\ way' = IF all THEN Tail(way) ELSE way
                /\ part' = IF all THEN 0 ELSE part + n
                /\ bad' = bad
-    /\ UNCHANGED <<written, opened, tx, last>>
+    /\ UNCHANGED <<written, held, opened, tx, last>>
 
 Done == written = N /\ opened = N /\ way = <<>> /\ UNCHANGED vars
 

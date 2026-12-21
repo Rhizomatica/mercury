@@ -332,11 +332,14 @@ model says nothing of real data, only that the rule holds whatever it is.
   (`InOrder`), a compressed block meets the model it was encoded on
   (`Decodes`), the models are equal with nothing on the way (`ModelsEqual`),
   and a block carries at least what its room holds stored, in no more air for
-  the same bytes (`NotBehind`): no error, 914 distinct states.
+  the same bytes (`NotBehind`): no error, 1004 distinct states.
 - `Mut_bf_short.cfg`: a block that did not shrink carries only the bytes the
   coder took, as the code did until #840.  Violates `NotBehind`.
 - `Mut_bf_shrank.cfg`: compressed whenever it is shorter than the bytes it
   took, though stored the block would hold more.  Violates `NotBehind`.
+- `Mut_bf_drain.cfg`: the sender reads the application again only once it holds
+  nothing, so the last block of a read is short with more waiting (#841
+  review).  Violates `NotBehind`.
 - `Mut_bf_noabsorb.cfg`: the sender's model misses the bytes the coder did not
   reach.  Violates `ModelsEqual`.
 - `Mut_bf_deafrx.cfg`: the receiver's model misses the stored bytes.  Violates

@@ -1009,14 +1009,17 @@ static void open_block(car_t *c, int max_k)
          * block: a compressed block holds many of them, and the window
          * counts blocks -- read one block's worth and the in-flight bytes
          * would fall with the compression. */
-        if (c->comp_pos >= c->comp_len) {
-            c->comp_pos = c->comp_len = 0;
-            size_t n = c->io.tx_read(c->io.ctx, c->comp_buf, CAR_COMP_READ_MAX);
-            if (!n) return;
-            c->comp_len = n;
-        }
-        const uint8_t *app = c->comp_buf + c->comp_pos;
+        /* Topped up before every block: refilled only once empty, the last
+         * block of each read went out with the few bytes left of it while more
+         * waited behind (#841 review). */
         size_t avail = c->comp_len - c->comp_pos;
+        if (c->comp_pos) memmove(c->comp_buf, c->comp_buf + c->comp_pos, avail);
+        c->comp_pos = 0;
+        if (avail < CAR_COMP_READ_MAX)
+            avail += c->io.tx_read(c->io.ctx, c->comp_buf + avail, CAR_COMP_READ_MAX - avail);
+        c->comp_len = avail;
+        if (!avail) return;
+        const uint8_t *app = c->comp_buf;
         /* The block's room past its tag byte.  The model encodes as many of
          * the queued bytes as fill it -- whatever the ratio, with no trial
          * and no estimate: a window sized to the stored bytes left a text
