@@ -5092,8 +5092,9 @@ static void call_answered_at(int own_bw, int accept_bw)
 }
 
 /* Off: a wide call of ours that a BW500 callee answers ends there: the host
- * told once, no session, nothing more keyed.  On air, K7EK -> KG9NI
- * 2026-12-19 16:35Z, it ran as a 500 Hz session. */
+ * told once, no session, and one DISCONNECT, after the reply guard, that
+ * frees the callee.  On air, K7EK -> KG9NI 2026-12-19 16:35Z, it ran as a
+ * 500 Hz session. */
 void test_answer_bw500_off_ends_a_wide_call_answered_narrow(void)
 {
     const int bws[] = { ARQ_BANDWIDTH_FULL_HZ, ARQ_BANDWIDTH_TACTICAL_HZ };
@@ -5106,10 +5107,14 @@ void test_answer_bw500_off_ends_a_wide_call_answered_narrow(void)
         TEST_ASSERT_EQUAL_INT(0, fake_notify_connected_fake.call_count);
         TEST_ASSERT_EQUAL_INT(1, fake_notify_disconnected_fake.call_count);
         TEST_ASSERT_EQUAL_INT(0, sess.crc_seed);
-        arq_event_t t = make_event(ARQ_EV_TIMER_RETRY);
-        mock_set_uptime_ms(120000);
-        arq_fsm_dispatch(&sess, &t);
         TEST_ASSERT_EQUAL_INT(0, fake_send_tx_frame_fake.call_count);
+        TEST_ASSERT_EQUAL_INT(ARQ_EV_TIMER_ACK, sess.deadline_event);
+        arq_event_t t = make_event(sess.deadline_event);
+        mock_set_uptime_ms(sess.deadline_ms);
+        arq_fsm_dispatch(&sess, &t);
+        TEST_ASSERT_EQUAL_INT(1, fake_send_tx_frame_fake.call_count);
+        TEST_ASSERT_TRUE(sess.deadline_ms == UINT64_MAX);
+        TEST_ASSERT_EQUAL_INT(ARQ_CONN_LISTENING, sess.conn_state);
     }
 }
 

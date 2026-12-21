@@ -220,9 +220,13 @@ have other places to go.
 - This station's own CONNECT at `BW2300` or `BW2750` ends with
   `DISCONNECTED` if the station it calls answers at 500 Hz, as one whose
   scanner is in a `BW500` slot does.  The log says `CALL: <call> answered at
-  500 Hz -- giving up, not connecting`.  The called station is not told: it
-  waits for the caller until its ACCEPTs run out.
+  500 Hz -- giving up, not connecting`.  It then sends the called
+  station one DISCONNECT, which frees it; with `LISTEN OFF` it sends nothing,
+  and the called station waits until its ACCEPTs run out.
 - A CONNECT made at `BW500` still connects at 500 Hz: the host asked for it.
+- So does a wide station calling this one while its own host has it at
+  `BW500`: a scanner that sets the bandwidth for each channel should set
+  `BW2300` or `BW2750` on all of them.
 - This station's own CALLs on the 500 Hz MFSK are a separate setting: set
   `call_mfsk500 = false` too.
 - DATAC16 (CALLs, ACCEPTs, control) and DATAC3 (rung 3) are narrow modes of

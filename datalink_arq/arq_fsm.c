@@ -2219,9 +2219,11 @@ static void fsm_calling(arq_session_t *sess, const arq_event_t *ev)
          * The call ends: it answers every CALL of this session the same way.
          * On air, K7EK (BW2300, off) -> KG9NI, 2026-12-19 16:35Z: the CALL
          * fell in a BW500 slot of KG9NI's scanner, and K7EK keyed five 27 s
-         * MFSK500 polls.  A host that set BW500 itself asked for 500 Hz.  No
-         * DISCONNECT, as for RX_ACCEPT_OLD: the host is told at once and may
-         * retune, and the callee's ACCEPTs run out. */
+         * MFSK500 polls.  A host that set BW500 itself asked for 500 Hz.
+         * The host is told at once; then, as for a stale ACCEPT in LISTENING,
+         * one DISCONNECT after the reply guard.  Untold, the callee held its
+         * scanner in that slot until its ACCEPTs ran out, 90 s, and a redial
+         * met the same answer.  With LISTEN off nothing is keyed. */
         if (ev->bw_hz == ARQ_BANDWIDTH_NARROW_HZ &&
             arq_get_bw() != ARQ_BANDWIDTH_NARROW_HZ && !atomic_load(&arq_answer_bw500))
         {
@@ -2230,6 +2232,11 @@ static void fsm_calling(arq_session_t *sess, const arq_event_t *ev)
             sess->tx_retries_left = 0;
             notify_session_ended(sess);
             enter_idle_after_call(sess);
+            if (sess->conn_state == ARQ_CONN_LISTENING)
+            {
+                sess->deadline_ms    = time_now_ms() + ARQ_CHANNEL_GUARD_MS;
+                sess->deadline_event = ARQ_EV_TIMER_ACK;
+            }
             break;
         }
         arq_set_session_bw(ev->bw_hz, false);
