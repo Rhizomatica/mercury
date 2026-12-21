@@ -2942,10 +2942,10 @@ void test_callee_watchdog_sends_one_disconnect_out_of_turn(void)
 }
 
 /* The callee's watchdog fires with the channel held from then on: by a caught
- * preamble's reservation, renewed by false ones (live false), or by a decoder
- * in sync (live true); my own last keydown ended tx_ago ms before.  Returns
+ * preamble's reservation, renewed by false ones, after a decoder in sync for
+ * the first live_ms; my own last keydown ended tx_ago ms before.  Returns
  * how long after the watchdog the DISCONNECT was keyed, 0 if never. */
-static uint64_t callee_teardown_held(bool live, uint64_t tx_ago)
+static uint64_t callee_teardown_held(uint64_t live_ms, uint64_t tx_ago)
 {
     arq_event_t ev = make_event(ARQ_EV_APP_LISTEN);
     arq_fsm_dispatch(&sess, &ev);
@@ -2968,7 +2968,7 @@ static uint64_t callee_teardown_held(bool live, uint64_t tx_ago)
     {
         t += 100;
         mock_set_uptime_ms(t);
-        if (live)
+        if (t - t0 < live_ms)
             sess.last_rx_sync_ms = t;
         else
             sess.rx_frame_busy_until_ms = t + 20000;
@@ -2987,7 +2987,7 @@ static uint64_t callee_teardown_held(bool live, uint64_t tx_ago)
  * after 64 s, the caller gone. */
 void test_callee_teardown_outlasts_a_false_preamble(void)
 {
-    uint64_t at = callee_teardown_held(false, 230000);
+    uint64_t at = callee_teardown_held(0, 230000);
     uint64_t longest = car_peer_keydown_max_ms(sess.car) + ARQ_CHANNEL_GUARD_MS;
     TEST_ASSERT_TRUE_MESSAGE(at >= longest, "keyed inside a keydown's length, or never");
     TEST_ASSERT_TRUE(at <= longest + 2 * ARQ_CHANNEL_DEFER_MS);
@@ -2997,15 +2997,24 @@ void test_callee_teardown_outlasts_a_false_preamble(void)
  * holds may be the caller's answer to it. */
 void test_callee_teardown_counts_the_hold_from_the_blind_bound(void)
 {
-    uint64_t at = callee_teardown_held(false, 1000);
+    uint64_t at = callee_teardown_held(0, 1000);
     uint64_t longest = car_peer_keydown_max_ms(sess.car) + ARQ_CHANNEL_GUARD_MS;
     TEST_ASSERT_TRUE_MESSAGE(at + 1000 >= 2 * longest, "keyed too early, or never");
+}
+
+/* ...and from the end of a signal a decoder was in sync with: that was not
+ * the reservation alone. */
+void test_callee_teardown_counts_the_hold_from_the_last_sync(void)
+{
+    uint64_t at = callee_teardown_held(30000, 230000);
+    uint64_t longest = car_peer_keydown_max_ms(sess.car) + ARQ_CHANNEL_GUARD_MS;
+    TEST_ASSERT_TRUE_MESSAGE(at + 200 >= 30000 + longest, "keyed too early, or never");
 }
 
 /* A decoder in sync is a signal: never keyed over, and given up as before. */
 void test_callee_teardown_never_keys_over_a_live_sync(void)
 {
-    TEST_ASSERT_EQUAL_UINT64(0, callee_teardown_held(true, 230000));
+    TEST_ASSERT_EQUAL_UINT64(0, callee_teardown_held(UINT64_MAX, 230000));
 }
 
 /* The callee's host hangs up with the caller quiet ARQ_CAR_PEER_QUIET_MS: no
@@ -5177,6 +5186,7 @@ int main(void)
     RUN_TEST(test_callee_watchdog_sends_one_disconnect_out_of_turn);
     RUN_TEST(test_callee_teardown_outlasts_a_false_preamble);
     RUN_TEST(test_callee_teardown_counts_the_hold_from_the_blind_bound);
+    RUN_TEST(test_callee_teardown_counts_the_hold_from_the_last_sync);
     RUN_TEST(test_callee_teardown_never_keys_over_a_live_sync);
     RUN_TEST(test_callee_hangup_on_a_quiet_caller_tells_it_once);
     RUN_TEST(test_callee_ends_when_a_hung_up_callers_disconnect_is_lost);

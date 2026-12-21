@@ -1635,7 +1635,9 @@ static bool channel_provably_clear(const arq_session_t *sess, uint64_t now)
  * unsent.  On air (KG9NI, 2026-12-20 23:06:28Z, MFSK500) the channel read
  * busy for 64 s with the caller gone.  The hold counts from the blind bound's
  * end (channel_provably_clear), not from before it: until then the bound is
- * what waits, and the caller may still be answering my keydown. */
+ * what waits, and the caller may still be answering my keydown.  Nor any of
+ * it with a decoder in sync: defer_count steps then too, and after a 40 s
+ * signal a preamble just caught was waited for 0.6 s (#846 review). */
 static bool reservation_outlasted(const arq_session_t *sess, uint64_t now)
 {
     int k = peer_is_transmitting(sess);
@@ -1644,6 +1646,7 @@ static bool reservation_outlasted(const arq_session_t *sess, uint64_t now)
     uint64_t longest = (uint64_t)car_peer_keydown_max_ms(sess->car) + ARQ_CHANNEL_GUARD_MS;
     /* the first defer is at the hold's start: n of them are n - 1 steps */
     return (uint64_t)sess->defer_count * ARQ_CHANNEL_DEFER_MS >= longest + ARQ_CHANNEL_DEFER_MS &&
+           now >= sess->last_rx_sync_ms + longest &&
            (!sess->last_tx_end_ms || now >= sess->last_tx_end_ms + 2 * longest);
 }
 
