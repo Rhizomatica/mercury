@@ -560,7 +560,7 @@ static void send_call_accept(arq_session_t *sess, bool is_accept)
         n = arq_protocol_build_accept(frame, sizeof(frame), sess->session_id,
                                       called, sess->remote_call, bw_hz,
                                       accept_level(sess), sess->car_ctl_deaf,
-                                      sess->car_call_snr != 0.0f ? sess->car_call_snr : NAN,
+                                      sess->car_call_snr,
                                       sess->car_nonce, ARQ_TX_MFSK_ONLY, crypto, compress);
         /* The ACCEPT is the carousel's first poll: from here the caller's
          * frames carry the session seed, and its first round comes on the rung

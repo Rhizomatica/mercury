@@ -1571,6 +1571,21 @@ static bool connect_deaf_at(bool callee, float snr, int mode, const char *env)
     return sess.car_ctl_deaf;
 }
 
+void test_accept_reports_a_call_at_zero_db(void)
+{
+    snprintf(arq_conn.my_call_sign, CALLSIGN_MAX_SIZE, "%s", "A0AAA");
+    arq_conn.bw = 2300;
+    connect_deaf_at(true, 0.0f, FREEDV_MODE_DATAC16, NULL);
+    RESET_FAKE(fake_send_tx_frame);
+    fake_send_tx_frame_fake.custom_fake = keep_sent_call;
+    arq_event_t ev = make_event(ARQ_EV_TIMER_RETRY);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(1, fake_send_tx_frame_fake.call_count);
+    arq_accept_t acc;
+    TEST_ASSERT_EQUAL_INT(0, arq_protocol_parse_accept(sent_call, sizeof(sent_call), &acc));
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, acc.call_snr_db);
+}
+
 void test_control_mode_connect_goes_deaf_at_the_carousels_line(void)
 {
     TEST_ASSERT_EQUAL_FLOAT(-7.0f, ARQ_SNR_MIN_DATAC15_DB);   /* the lines below follow it */
@@ -5187,6 +5202,7 @@ int main(void)
     RUN_TEST(test_peer_states_are_connected_and_disconnecting);
     RUN_TEST(test_mfsk_only_connect_starts_deaf_on_the_floor);
     RUN_TEST(test_floor_accept_to_a_control_mode_call_is_not_deafness);
+    RUN_TEST(test_accept_reports_a_call_at_zero_db);
     RUN_TEST(test_control_mode_connect_goes_deaf_at_the_carousels_line);
     RUN_TEST(test_non_control_mode_connect_keeps_datac15s_line);
     RUN_TEST(test_repeat_on_control_mode_is_answered_on_the_floor);
