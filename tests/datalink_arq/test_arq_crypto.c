@@ -497,6 +497,32 @@ static void test_compressed_records_carry_the_same_bytes(void)
     }
 }
 
+/* Data that does not shrink costs a compressing session a tag byte a record and
+ * nothing else: every record but the last is full, past the 18432 bytes a
+ * session reads of the client at once too. */
+static void test_noise_costs_a_tag_byte_a_record(void)
+{
+    static const size_t blocks[] = { 60, 183, 276, 700, 2300 };
+    static uint8_t noise[60000];
+    size_t i;
+
+    fill(noise, sizeof(noise), 3);
+    for (i = 0; i < sizeof(blocks) / sizeof(blocks[0]); i++)
+    {
+        end_t *ini = new_end(), *res = new_end();
+        const size_t own = ARQ_CRYPTO_REC_OVERHEAD + 1, full = blocks[i] - own;
+        const size_t records = (sizeof(noise) + full - 1) / full;
+
+        start_pair_comp(ini, res, true, true);
+        handshake(ini, res);
+        q_put(&ini->q, noise, sizeof(noise));
+        TEST_ASSERT_LESS_OR_EQUAL_UINT(sizeof(noise) + records * own, carry(ini, res, blocks[i]));
+        TEST_ASSERT_EQUAL_UINT(sizeof(noise), res->got_len);
+        TEST_ASSERT_EQUAL_MEMORY(noise, res->got, sizeof(noise));
+        end_pair(ini, res);
+    }
+}
+
 /* A record sealed by a read fits in it, compressed too, and is delivered at
  * once. */
 static void test_a_compressed_record_fits_the_read(void)
@@ -940,6 +966,7 @@ int main(void)
     RUN_TEST(test_bulk_overhead_per_mode);
     RUN_TEST(test_small_writes_coalesce_into_one_record);
     RUN_TEST(test_compressed_records_carry_the_same_bytes);
+    RUN_TEST(test_noise_costs_a_tag_byte_a_record);
     RUN_TEST(test_a_compressed_record_fits_the_read);
     RUN_TEST(test_compression_on_one_side_fails_the_handshake);
     RUN_TEST(test_held_bytes_are_pending_and_can_be_dropped);

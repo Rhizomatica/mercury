@@ -35,28 +35,36 @@ static size_t prose(uint8_t *out, size_t len)
     return pos;
 }
 
-/* A block through both models, as the data plane does: compressed if it shrank,
- * stored (and absorbed) if not.  Returns the bytes the block carried. */
-static size_t send_block(void *enc, void *dec, const uint8_t *in, size_t avail,
-                         uint8_t *out, size_t *wire, bool *stored)
+/* A block of @room through both models, as the data plane does: compressed or
+ * stored, whichever carries more (car_comp_wins).  Returns the bytes the block
+ * carried. */
+static size_t send_room(void *enc, void *dec, const uint8_t *in, size_t avail, size_t room,
+                        uint8_t *out, size_t *wire, bool *stored)
 {
     uint8_t blk[ROOM + 16];
-    size_t used = 0;
-    size_t clen = car_comp_encode(enc, in, avail, blk, ROOM, &used);
-    TEST_ASSERT_TRUE(used > 0);
-    TEST_ASSERT_TRUE(clen <= ROOM);
-    if (clen && clen < used) {
+    size_t used = 0, raw = avail < room ? avail : room;
+    size_t clen = car_comp_encode(enc, in, avail, blk, room, &used);
+    TEST_ASSERT_TRUE(clen <= room);
+    if (car_comp_wins(used, clen, raw)) {
         size_t n = car_comp_decode(dec, blk, clen, out, 0xFFFF);
         TEST_ASSERT_EQUAL_UINT(used, n);
         *wire = clen; *stored = false;
     } else {
-        TEST_ASSERT_TRUE(used <= ROOM);
+        TEST_ASSERT_TRUE(used <= raw);
+        car_comp_absorb(enc, in + used, raw - used);   /* the bytes the coder did not reach */
+        used = raw;
         memcpy(out, in, used);               /* stored: the bytes as they came */
         car_comp_absorb(dec, in, used);      /* the receiver's model sees them */
         *wire = used; *stored = true;
     }
     TEST_ASSERT_EQUAL_MEMORY(in, out, used);
     return used;
+}
+
+static size_t send_block(void *enc, void *dec, const uint8_t *in, size_t avail,
+                         uint8_t *out, size_t *wire, bool *stored)
+{
+    return send_room(enc, dec, in, avail, ROOM, out, wire, stored);
 }
 
 /* The block is filled: text comes out at its ratio, never past the room, and
@@ -82,8 +90,8 @@ void test_text_fills_the_block_and_round_trips(void)
     car_comp_free(enc); car_comp_free(dec);
 }
 
-/* Incompressible bytes: the block is stored, the stored bytes are what the
- * model took, the receiver absorbs them, and the next compressed block still
+/* Incompressible bytes: the block is stored, both models take what was stored,
+ * and the next compressed block still
  * decodes (the case a model that carries across blocks must get right). */
 void test_stored_blocks_keep_the_models_equal(void)
 {
@@ -101,6 +109,35 @@ void test_stored_blocks_keep_the_models_equal(void)
     TEST_ASSERT_TRUE(nstored > 0);
     TEST_ASSERT_TRUE(ncomp > 0);
     car_comp_free(enc); car_comp_free(dec);
+}
+
+/* No block is behind a plain one, whatever the data, the room and the queue: it
+ * carries at least the bytes the room holds as they are, and takes no more of
+ * it for the same bytes.  Text, random bytes, text with random bytes in it, and
+ * bytes just short of random (7 bits in 8), which a coder hardly shrinks. */
+void test_a_block_is_never_behind_a_plain_one(void)
+{
+    static const size_t rooms[] = { 3, 12, 24, 64, 183, 276, 700, ROOM };
+    static uint8_t data[24000], out[0x10000];
+    for (int kind = 0; kind < 4; kind++)
+        for (size_t r = 0; r < sizeof rooms / sizeof *rooms; r++) {
+            size_t len = prose(data, sizeof data), off = 0;
+            for (size_t i = 0; i < len; i++)
+                if (kind == 1 || (kind == 2 && i / 1500 % 2)) data[i] = (uint8_t)rnd();
+                else if (kind == 3) data[i] = (uint8_t)(rnd() & 0x7F);
+            if (rooms[r] < 100) len = 3000;
+            void *enc = car_comp_open(), *dec = car_comp_open();
+            while (off < len) {
+                size_t avail = 1 + rnd() % 4000, wire; bool stored;
+                if (avail > len - off) avail = len - off;
+                size_t raw = avail < rooms[r] ? avail : rooms[r];
+                size_t used = send_room(enc, dec, data + off, avail, rooms[r], out, &wire, &stored);
+                TEST_ASSERT_TRUE_MESSAGE(used >= raw, "a block carried less than its room holds");
+                TEST_ASSERT_TRUE_MESSAGE(used > raw || wire <= raw, "a block took more air than the bytes as they came");
+                off += used;
+            }
+            car_comp_free(enc); car_comp_free(dec);
+        }
 }
 
 /* Without the receiver's absorb the models drift and the next block decodes
@@ -229,6 +266,7 @@ int main(void)
     UNITY_BEGIN();
     RUN_TEST(test_text_fills_the_block_and_round_trips);
     RUN_TEST(test_stored_blocks_keep_the_models_equal);
+    RUN_TEST(test_a_block_is_never_behind_a_plain_one);
     RUN_TEST(test_an_unabsorbed_stored_block_breaks_the_next_one);
     RUN_TEST(test_the_room_is_never_exceeded);
     RUN_TEST(test_escapes_never_overrun_the_room);

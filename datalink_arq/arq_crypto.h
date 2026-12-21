@@ -62,7 +62,7 @@
  *
  * COMPRESSION (car_comp.h, #506), when the session negotiated it too, is the
  * record's: what is sealed is a tag byte and the client's bytes, through the
- * session's model (1) or as they came where that did not shrink them (0).
+ * session's model (1) or as they came where that carries more of them (0).
  * Compressed first, since ciphertext does not shrink; so a listener learns from
  * a record's length how well its text compresses, besides how much there is.
  * The carousel's own compression is off in an encrypted session.  The prologue
@@ -245,13 +245,12 @@ typedef struct {
     size_t         rlen;
     size_t         rneed;      /* total bytes of the current record, 0 = unknown */
 
-    /* Compression: the two models, the client's bytes read and not yet in a
-     * record, and the records in a row that did not shrink. */
+    /* Compression: the two models, and the client's bytes read and not yet in
+     * a record. */
     bool           comp;
     void          *comp_tx, *comp_rx;
     uint8_t       *held;
     size_t         held_len, held_off;
-    unsigned       stored_run;
 
     size_t         tx_app;     /* client bytes the last tx_read carried */
 } arq_xs_t;
