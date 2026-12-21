@@ -14,6 +14,8 @@
 #ifndef MERCURY_MODEM_PSK_H
 #define MERCURY_MODEM_PSK_H
 
+#include <stdbool.h>
+
 #include "modem_backend.h"
 
 /* Mode integer, clear of the FreeDV enum and of the MFSK modes (100..104):
@@ -30,5 +32,9 @@ static inline int mercury_mode_is_psk(int mode)
 }
 
 extern const modem_backend_t modem_backend_psk;
+
+/* [audio] tx_psk_true_peak (off): scale each PSK frame at the peak of its
+ * waveform between the 8 kHz samples, about 2 dB lower.  Transmit only. */
+void modem_psk_set_true_peak(bool on);
 
 #endif

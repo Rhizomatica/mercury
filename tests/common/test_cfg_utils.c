@@ -45,6 +45,7 @@ void test_defaults_match_constants(void)
     /* Opt-in: hosts hold transmissions while BUSY is asserted, so this must
      * never switch on under a station that did not ask for it. */
     TEST_ASSERT_FALSE(c.busy_detect);
+    TEST_ASSERT_FALSE(c.tx_psk_true_peak);
     TEST_ASSERT_EQUAL_INT(10,   c.busy_threshold_db);
     TEST_ASSERT_EQUAL_INT(3,    c.busy_hysteresis_db);
     TEST_ASSERT_EQUAL_INT(300,  c.busy_on_debounce_ms);
@@ -99,6 +100,7 @@ void test_arq_tunables_roundtrip(void)
     w.busy_hang_ms                = 2000;
     w.busy_reseed_on_hop          = true;
     w.pulse_keepalive             = true;   /* non-default: proves it round-trips */
+    w.tx_psk_true_peak            = true;
     w.rx_notch                    = true;   /* non-default: proves it round-trips */
     w.rx_early_stop               = true;   /* non-default: proves it round-trips */
     w.rx_acq_fold                 = true;   /* non-default: proves it round-trips */
@@ -127,6 +129,7 @@ void test_arq_tunables_roundtrip(void)
     TEST_ASSERT_TRUE(r.busy_reseed_on_hop);
     TEST_ASSERT_TRUE(r.pulse_keepalive);
     TEST_ASSERT_TRUE(r.rx_notch);
+    TEST_ASSERT_TRUE(r.tx_psk_true_peak);
     TEST_ASSERT_TRUE(r.rx_early_stop);
     TEST_ASSERT_TRUE(r.rx_acq_fold);
     TEST_ASSERT_FALSE(r.call_mfsk500);

@@ -4,11 +4,15 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
+#include <math.h>
+#include <stdatomic.h>
+#include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "modem_psk.h"
 #include "psk/mpsk.h"
+#include "kiss_fftr.h"
 
 /* The codec2 modes come out of their modulators at this peak; this one is
  * scaled to it, so every rung drives the radio to the same peak. */
@@ -16,11 +20,66 @@
 /* Samples the receiver takes a call: 20 ms. */
 #define PSK_NIN 160
 
+/* The true peak is measured on the frame interpolated TP_UP times (through
+ * the spectrum, zero-padded): the 8 kHz samples alone miss what lies
+ * between them. */
+#define TP_UP 4
+
 typedef struct {
     mpsk_t *m;
     int mode;
     float snr;         /* the last frame's S/N, the burst's in 3 kHz */
+    /* tx_psk_true_peak: the interpolation's plans and buffers */
+    int tp_n;                       /* the FFT length, >= one frame         */
+    kiss_fftr_cfg tp_fw, tp_bw;     /* tp_n forward, TP_UP*tp_n back        */
+    float *tp_t;                    /* TP_UP*tp_n samples                   */
+    kiss_fft_cpx *tp_X;             /* TP_UP*tp_n/2+1 bins                  */
 } psk_modem_t;
+
+/* [audio] tx_psk_true_peak (off): scale a frame to PSK_TX_PEAK at its true
+ * peak, not at its largest 8 kHz sample.  The frame is clipped and
+ * band-passed (mpsk.c, tx_clip), which leaves the samples flat-topped and the
+ * waveform between them higher: 2.21 dB (PSK3) and 2.12 dB (PSKC,
+ * test_psk_modem).  At 48 kHz (a simulated-HF bench) PSK bursts peaked at
+ * -3.9 dBFS, MFSK ones at -6.5.  A radio driven to its peak power by its
+ * loudest frame then sends every other frame about 2 dB under it.  Off: as
+ * before. */
+static atomic_bool g_true_peak = false;
+void modem_psk_set_true_peak(bool on) { atomic_store(&g_true_peak, on); }
+
+static int tp_alloc(psk_modem_t *h)
+{
+    int n = mpsk_tx_samples(h->m), N = 2;
+    while (N < n) N <<= 1;
+    h->tp_n = N;
+    h->tp_fw = kiss_fftr_alloc(N, 0, NULL, NULL);
+    h->tp_bw = kiss_fftr_alloc(TP_UP * N, 1, NULL, NULL);
+    h->tp_t = calloc((size_t)(TP_UP * N), sizeof(float));
+    h->tp_X = calloc((size_t)(TP_UP * N / 2 + 1), sizeof(kiss_fft_cpx));
+    return (h->tp_fw && h->tp_bw && h->tp_t && h->tp_X) ? 0 : -1;
+}
+
+static void tp_free(psk_modem_t *h)
+{
+    kiss_fftr_free(h->tp_fw); kiss_fftr_free(h->tp_bw);
+    free(h->tp_t); free(h->tp_X);
+}
+
+/* The frame's peak between its samples, on its own scale. */
+static double tp_measure(psk_modem_t *h, const int16_t *x, int n)
+{
+    const int N = h->tp_n, M = TP_UP * N;
+    float *t = h->tp_t;
+    kiss_fft_cpx *X = h->tp_X;
+    for (int i = 0; i < N; i++) t[i] = i < n ? (float)x[i] : 0.0f;
+    kiss_fftr(h->tp_fw, t, X);
+    X[N / 2].r *= 0.5f; X[N / 2].i *= 0.5f;      /* the Nyquist bin, split */
+    for (int k = N / 2 + 1; k <= M / 2; k++) X[k].r = X[k].i = 0.0f;
+    kiss_fftri(h->tp_bw, X, t);
+    double pk = 0.0;
+    for (int i = 0; i < TP_UP * n; i++) if (fabs(t[i]) > pk) pk = fabs(t[i]);
+    return pk / N;                               /* both transforms unscaled */
+}
 
 /* The marker estimate (mpsk_rx's *snr_db, from the markers' phase noise;
  * the control frame's, on the same carriers, read the same way)
@@ -50,6 +109,7 @@ static void *psk_be_open(int mode)
     h->mode = mode;
     h->m = mpsk_open(mpsk_level_index(mode == MERCURY_MODE_PSKC ? "pskc" : "psk3"));
     if (!h->m) { free(h); return NULL; }
+    if (tp_alloc(h) != 0) { tp_free(h); mpsk_close(h->m); free(h); return NULL; }
     mpsk_rx_reset(h->m);
     return h;
 }
@@ -58,6 +118,7 @@ static void psk_be_close(void *ctx)
 {
     psk_modem_t *h = ctx;
     if (!h) return;
+    tp_free(h);
     mpsk_close(h->m);
     free(h);
 }
@@ -87,7 +148,16 @@ static int psk_be_postamble_tx(void *ctx, int16_t *out) { (void)ctx; (void)out; 
 
 static int psk_be_rawdata_tx(void *ctx, int16_t *out, const uint8_t *frame)
 {
-    return mpsk_modulate_raw(((psk_modem_t *)ctx)->m, frame, out, PSK_TX_PEAK);
+    psk_modem_t *h = ctx;
+    int n = mpsk_modulate_raw(h->m, frame, out, PSK_TX_PEAK);
+    if (n > 0 && atomic_load(&g_true_peak)) {
+        double pk = tp_measure(h, out, n);
+        if (pk > PSK_TX_PEAK) {
+            double g = PSK_TX_PEAK / pk;
+            for (int i = 0; i < n; i++) out[i] = (int16_t)lrint(out[i] * g);
+        }
+    }
+    return n;
 }
 
 static int psk_be_nin(void *ctx) { (void)ctx; return PSK_NIN; }

@@ -11,6 +11,7 @@
 #include "freedv_api.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -19,7 +20,7 @@ static const modem_backend_t *be;
 static void *ctx;
 
 void setUp(void)    { be = &modem_backend_psk; ctx = be->open(MERCURY_MODE_PSK3); TEST_ASSERT_NOT_NULL(ctx); }
-void tearDown(void) { be->close(ctx); }
+void tearDown(void) { be->close(ctx); modem_psk_set_true_peak(false); }
 
 static uint64_t s_rng = 0x9E3779B97F4A7C15ULL;
 static double uni(void) { s_rng ^= s_rng << 13; s_rng ^= s_rng >> 7; s_rng ^= s_rng << 17; return (double)(s_rng >> 11) / 9007199254740992.0; }
@@ -91,6 +92,107 @@ void test_psk_peak(void)
     free(tx);
 }
 
+/* The peak between the samples: the waveform band-limited interpolated
+ * 8x (a Hann-windowed sinc, +/-32 input samples), as a 48 kHz path sees it.
+ * Written here independently of the modem's own true-peak measurement. */
+static double true_peak(const int16_t *x, int n)
+{
+    const int L = 8, H = 32;
+    double pk = 0.0;
+    for (int i = 0; i < n; i++) {
+        for (int p = 0; p < L; p++) {
+            double t0 = (double)p / L, y = 0.0;
+            for (int k = -H + 1; k <= H; k++) {
+                int j = i + k;
+                if (j < 0 || j >= n) continue;
+                double t = t0 - k;
+                double s = fabs(t) < 1e-12 ? 1.0 : sin(M_PI * t) / (M_PI * t);
+                double w = 0.5 + 0.5 * cos(M_PI * t / H);
+                y += x[j] * s * w;
+            }
+            if (fabs(y) > pk) pk = fabs(y);
+        }
+    }
+    return pk;
+}
+
+static double sample_peak(const int16_t *x, int n)
+{
+    int pk = 0;
+    for (int i = 0; i < n; i++) if (abs(x[i]) > pk) pk = abs(x[i]);
+    return pk;
+}
+
+/* One frame of a PSK mode: its sample peak and its true peak, in dB over
+ * 16384 (the codec2 modes' peak). */
+static void psk_peaks(int mode, double *sample_db, double *true_db)
+{
+    void *c = be->open(mode);
+    TEST_ASSERT_NOT_NULL(c);
+    uint8_t f[256];
+    int bytes = be->bits_per_frame(c) / 8;
+    for (int i = 0; i < bytes - 2; i++) f[i] = (uint8_t)(i * 7 + 3);
+    uint16_t crc = freedv_gen_crc16(f, bytes - 2);
+    f[bytes - 2] = (uint8_t)(crc >> 8);
+    f[bytes - 1] = (uint8_t)crc;
+    int n = be->n_tx_samples(c);
+    int16_t *tx = calloc((size_t)n, sizeof(int16_t));
+    be->rawdata_tx(c, tx, f);
+    *sample_db = 20.0 * log10(sample_peak(tx, n) / 16384.0);
+    *true_db = 20.0 * log10(true_peak(tx, n) / 16384.0);
+    free(tx);
+    be->close(c);
+}
+
+/* tx_psk_true_peak off, the default: the 8 kHz samples peak at 16384, but
+ * the clipped-and-filtered frame's true peak is well above it (HF bench
+ * bridge, 48 kHz: PSK bursts -3.9 dBFS against -6.0 for every other mode). */
+void test_psk_true_peak_off_overshoots(void)
+{
+    int modes[2] = { MERCURY_MODE_PSK3, MERCURY_MODE_PSKC };
+    for (int i = 0; i < 2; i++) {
+        double s, t;
+        psk_peaks(modes[i], &s, &t);
+        printf("off mode %d: sample peak %+.2f dB, true peak %+.2f dB\n", modes[i], s, t);
+        TEST_ASSERT_FLOAT_WITHIN(0.01f, 0.0f, (float)s);
+        TEST_ASSERT_TRUE(t > 1.0);
+    }
+}
+
+/* On: the true peak is the codec2 modes' peak. */
+void test_psk_true_peak_on_holds_the_peak(void)
+{
+    modem_psk_set_true_peak(true);
+    int modes[2] = { MERCURY_MODE_PSK3, MERCURY_MODE_PSKC };
+    for (int i = 0; i < 2; i++) {
+        double s, t;
+        psk_peaks(modes[i], &s, &t);
+        printf("on mode %d: sample peak %+.2f dB, true peak %+.2f dB\n", modes[i], s, t);
+        TEST_ASSERT_FLOAT_WITHIN(0.15f, 0.0f, (float)t);
+        TEST_ASSERT_TRUE(s < -1.0);
+    }
+}
+
+/* On or off it is the same frame, on a scale: a stock receiver takes it. */
+void test_psk_true_peak_only_scales(void)
+{
+    uint8_t f[256], rx[256];
+    make_frame(f, 0);
+    int n = be->n_tx_samples(ctx), pad = 2000;
+    int16_t *off = calloc((size_t)n, sizeof(int16_t)), *on = calloc((size_t)(n + 2 * pad), sizeof(int16_t));
+    TEST_ASSERT_EQUAL_INT(n, be->rawdata_tx(ctx, off, f));
+    modem_psk_set_true_peak(true);
+    TEST_ASSERT_EQUAL_INT(n, be->rawdata_tx(ctx, on + pad, f));
+    double g = sample_peak(on + pad, n) / sample_peak(off, n);
+    TEST_ASSERT_TRUE(g > 0.7 && g < 0.9);
+    for (int i = 0; i < n; i++) TEST_ASSERT_INT_WITHIN(1, (int)lrint(off[i] * g), on[pad + i]);
+    int got = 0, bytes = be->bits_per_frame(ctx) / 8, step = be->nin(ctx);
+    for (int i = 0; i + step <= n + 2 * pad && got <= 0; i += step) got = be->rawdata_rx(ctx, rx, on + i);
+    TEST_ASSERT_TRUE(got > 0);
+    TEST_ASSERT_EQUAL_MEMORY(f, rx, (size_t)(bytes - 2));
+    free(off); free(on);
+}
+
 /* A seeded receiver takes its session's frames and refuses another's. */
 void test_psk_crc_seed(void)
 {
@@ -154,6 +256,9 @@ int main(void)
     UNITY_BEGIN();
     RUN_TEST(test_psk_roundtrip);
     RUN_TEST(test_psk_peak);
+    RUN_TEST(test_psk_true_peak_off_overshoots);
+    RUN_TEST(test_psk_true_peak_on_holds_the_peak);
+    RUN_TEST(test_psk_true_peak_only_scales);
     RUN_TEST(test_psk_crc_seed);
     RUN_TEST(test_psk_reset_drops_a_cut_frame);
     RUN_TEST(test_psk_noise_never_decodes);
