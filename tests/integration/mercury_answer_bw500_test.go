@@ -125,6 +125,9 @@ func TestMercuryARQAnswerBw500OffEndsAWideCallAnsweredNarrow(t *testing.T) {
 	if got := sendControlCommand(t, l.connA, l.rwA, "BW2300"); !strings.HasPrefix(got, "OK") {
 		l.failWithLogs("A BW2300 -> %q", got)
 	}
+	if got := sendControlCommand(t, l.connA, l.rwA, "LISTEN ON"); !strings.HasPrefix(got, "OK") {
+		l.failWithLogs("A LISTEN ON -> %q", got)
+	}
 	if got := sendControlCommand(t, l.connA, l.rwA, "CONNECT TESTA TESTB"); !strings.HasPrefix(got, "OK") {
 		l.failWithLogs("CONNECT -> %q", got)
 	}
@@ -135,6 +138,11 @@ func TestMercuryARQAnswerBw500OffEndsAWideCallAnsweredNarrow(t *testing.T) {
 	}
 	if !logContains(l.logsA, "answered at 500 Hz -- giving up", 5*time.Second) {
 		l.failWithLogs("A's call ended, but not on B's 500 Hz ACCEPT")
+	}
+	// B is told, so its host is not held until its ACCEPTs run out (90 s).
+	if seen, ok := awaitLines(t, l.connB, l.rwB, []string{"CANCELPENDING", "DISCONNECTED"},
+		[]string{"CONNECTED"}, 45*time.Second); !ok {
+		l.failWithLogs("B still held after A gave up; saw %q", seen)
 	}
 }
 
