@@ -1689,6 +1689,17 @@ poll; if the poll says it is not in after all, its bytes go back on `BUFFER`.
 `0` itself is only ever sent once every byte has been acknowledged: while any
 is not, `BUFFER` says at least `1`.
 
+A session can end with bytes unacknowledged: the peer hangs up, or the link is
+lost.  Those bytes are dropped, and `DISCONNECTED` comes while `BUFFER` is still
+above `0`.  The `BUFFER 0` after `DISCONNECTED` says only that the queue is
+empty.  So a `BUFFER 0` before `DISCONNECTED` means delivered, and a last
+`BUFFER` above `0` at `DISCONNECTED` means that many bytes are not known to
+have arrived (some may have: their acknowledgement can be what was lost).  Up
+to 1.9.28 a `BUFFER 0` could come about a second before the `DISCONNECTED` of a
+session the peer ended with bytes unacknowledged (#834).  Bytes the host itself
+discards leave the count at once: `ABORT`, `CLEANTXBUFFER`, and a `CONNECT` that
+replaces a session still ending.
+
 While the peer's data is still on its way and neither data nor a `BUFFER`
 above `0` has passed for 50 s, Mercury sends `BUFFER 1` followed at once by
 the true count.  BPQ32 closes a Winlink session after about 130 s with neither,

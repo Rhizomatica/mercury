@@ -2933,7 +2933,11 @@ int arq_buffer_bytes_nowait(void)
 {
     if (!g_initialized)
         return 0;
-    return arq_get_tx_backlog_bytes() + arq_fsm_tx_inflight_published();
+    /* The queue first: bytes leave it only once the other count is above 0
+     * (arq_fsm.c, buffer_not_zero).  Read the other way round, both could
+     * read 0 with the bytes in between. */
+    int queued = arq_get_tx_backlog_bytes();
+    return queued + arq_fsm_tx_inflight_published();
 }
 
 bool arq_rx_open_nowait(void)
