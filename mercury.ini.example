@@ -351,16 +351,18 @@ call_mfsk500 = true
 ; "Calling a scanning gateway" in docs/TNC.md.
 call_scanning = false
 
-; Answer CALLs from 500 Hz (BW500) stations (default: true).  Set false to
-; refuse narrowband sessions you are called for: for wide stations in the US
-; ACDS segments, where wideband stations must operate and narrowband ones can
-; go elsewhere.  A
-; BW500 caller then gets no ACCEPT and your host no CONNECTED for it (a
-; scanner held while the CALL arrives is released after it); the caller keeps
-; calling until its call ends.  The CALL's bandwidth decides, not
-; its mode: a wide caller's CALLs on the 500 Hz MFSK are answered.  Your own
-; CONNECTs are unaffected (keep your BW wide to stay off 500 Hz yourself).
-; docs/TNC.md, "Not answering 500 Hz callers".
+; Take 500 Hz sessions (default: true).  Set false for a station that must
+; stay wide, as in the US ACDS segments, where wideband stations must operate
+; and narrowband ones can go elsewhere.  Then:
+; - a BW500 caller gets no ACCEPT and your host no CONNECTED for it (a scanner
+;   held while the CALL arrives is released after it); the caller keeps
+;   calling until its call ends.
+; - a CALL on the 500 Hz MFSK is not answered either, whoever sends it.  A
+;   wide caller's other CALLs are.
+; - a CONNECT of yours at BW2300 or BW2750 ends (DISCONNECTED) if the station
+;   answers at 500 Hz.  One made at BW500 still connects at 500 Hz.
+; Your own CALLs on the 500 Hz MFSK are call_mfsk500's: set that false too.
+; docs/TNC.md, "Not taking 500 Hz sessions".
 answer_bw500 = true
 
 ; Ask for rung 7, 64-QAM (default: false).  It is the fastest rung, for a

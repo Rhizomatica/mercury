@@ -1794,13 +1794,22 @@ static void release_fallback_hold(arq_session_t *sess)
         g_cbs.notify_cancelpending();
 }
 
-/* arq:answer_bw500 off: a CALL for a new session that advertises 500 Hz is
- * not answered (fsm_listening, and fsm_accepting's switch to a redial).  The
- * CALL's bandwidth token decides, not its carrier: a wider caller's CALLs on
- * the 500 Hz MFSK advertise its own and are answered. */
+/* arq:answer_bw500 off: a CALL on the 500 Hz MFSK is not answered, whatever
+ * bandwidth it advertises.  The ACCEPT would go on that carrier and make it
+ * the session's floor (session_floor_mode).  A wider caller also CALLs on
+ * DATAC16 and the 1 kHz MFSK, and those are answered. */
+static bool refuses_narrow_carrier(const arq_event_t *ev)
+{
+    return ev->mode == MERCURY_MODE_MFSK_N32 && !atomic_load(&arq_answer_bw500);
+}
+
+/* arq:answer_bw500 off: a CALL for a new session that advertises 500 Hz, or
+ * comes on the 500 Hz MFSK, is not answered (fsm_listening, and
+ * fsm_accepting's switch to a redial). */
 static bool refuses_narrow(const arq_event_t *ev)
 {
-    return ev->bw_hz == ARQ_BANDWIDTH_NARROW_HZ && !atomic_load(&arq_answer_bw500);
+    return (ev->bw_hz == ARQ_BANDWIDTH_NARROW_HZ && !atomic_load(&arq_answer_bw500)) ||
+           refuses_narrow_carrier(ev);
 }
 
 static void fsm_listening(arq_session_t *sess, const arq_event_t *ev)
@@ -1823,15 +1832,24 @@ static void fsm_listening(arq_session_t *sess, const arq_event_t *ev)
          * not in arq.c: a narrow peer's redial still ends the session it
          * left (fsm_connected, fsm_disconnecting), and reaches this
          * (specs/connect/ConnectHandshake.tla, ENarrowOff; Mut_narrowinarq).
-         * Not a repeat of a session we answered: with the setting ini-only
+         * Not a repeat of a session we answered (but see below): with the setting ini-only
          * that cannot happen today (a restart drops the fallback), and the
          * guard keeps the rule the model checks, ~(EHolds /\ eSid = cSid),
          * should the setting ever change at run time -- that caller may hold
          * our ACCEPT. */
         if (!same_session && refuses_narrow(ev))
         {
-            HLOGI(LOG_COMP, "CALL from %s at 500 Hz: not answered (arq:answer_bw500 is off)",
-                  ev->remote_call);
+            HLOGI(LOG_COMP, "CALL from %s %s: not answered (arq:answer_bw500 is off)",
+                  ev->remote_call,
+                  ev->bw_hz == ARQ_BANDWIDTH_NARROW_HZ ? "at 500 Hz" : "on the 500 Hz MFSK");
+            break;
+        }
+        /* A repeat on the 500 Hz MFSK: the fallback goes on, and its CALLs on
+         * the other carriers get the ACCEPT again. */
+        if (same_session && refuses_narrow_carrier(ev))
+        {
+            HLOGI(LOG_COMP, "CALL from %s again on the 500 Hz MFSK: not answered there "
+                  "(arq:answer_bw500 is off)", ev->remote_call);
             break;
         }
         snprintf(sess->remote_call, CALLSIGN_MAX_SIZE, "%s", ev->remote_call);
@@ -2196,6 +2214,24 @@ static void fsm_calling(arq_session_t *sess, const arq_event_t *ev)
         if (ev->session_id != sess->session_id ||
             ev->car_called_crc != arq_protocol_callsign_crc16(sess->remote_call))
             break;
+        /* arq:answer_bw500 off, and we called wide: the station we called
+         * listens at BW500, so its ACCEPT would make this a 500 Hz session.
+         * The call ends: it answers every CALL of this session the same way.
+         * On air, K7EK (BW2300, off) -> KG9NI, 2026-12-19 16:35Z: the CALL
+         * fell in a BW500 slot of KG9NI's scanner, and K7EK keyed five 27 s
+         * MFSK500 polls.  A host that set BW500 itself asked for 500 Hz.  No
+         * DISCONNECT, as for RX_ACCEPT_OLD: the host is told at once and may
+         * retune, and the callee's ACCEPTs run out. */
+        if (ev->bw_hz == ARQ_BANDWIDTH_NARROW_HZ &&
+            arq_get_bw() != ARQ_BANDWIDTH_NARROW_HZ && !atomic_load(&arq_answer_bw500))
+        {
+            HLOGI(LOG_COMP, "CALL: %s answered at 500 Hz -- giving up, not connecting "
+                  "(arq:answer_bw500 is off)", sess->remote_call);
+            sess->tx_retries_left = 0;
+            notify_session_ended(sess);
+            enter_idle_after_call(sess);
+            break;
+        }
         arq_set_session_bw(ev->bw_hz, false);
         sess->car_peer_ctl_deaf = ev->car_ctl_deaf;
         sess->car_tx_level = sess->car_peer_ctl_deaf ? 0 : ev->car_level;
@@ -2419,7 +2455,8 @@ static void fsm_accepting(arq_session_t *sess, const arq_event_t *ev)
                       ev->remote_call);
                 break;
             }
-            /* ...but not at 500 Hz with arq:answer_bw500 off: the call we
+            /* ...but not at 500 Hz, or on the 500 Hz MFSK, with
+             * arq:answer_bw500 off: the call we
              * answer ends without a session, as when its ACCEPTs run out with
              * no fallback -- the host's PENDING cancelled and the session
              * bandwidth it set cleared -- and the redial is not answered. */
@@ -2442,6 +2479,21 @@ static void fsm_accepting(arq_session_t *sess, const arq_event_t *ev)
             sess->accept_fallback = false;
             arq_fsm_dispatch(sess, ev);   /* the CALL, now in LISTENING */
             return;
+        }
+        /* A repeat on the 500 Hz MFSK with arq:answer_bw500 off: the caller is
+         * there, so the window stays open and the scanner held, but no ACCEPT
+         * goes on that carrier.  Its next CALL on another one gets it.  An
+         * ACCEPT still owed to an earlier CALL waits for that one too: this
+         * CALL shows the caller has moved on. */
+        if (refuses_narrow_carrier(ev))
+        {
+            HLOGI(LOG_COMP, "CALL from %s again on the 500 Hz MFSK: not answered there "
+                  "(arq:answer_bw500 is off)", ev->remote_call);
+            sess->tx_retries_left   = ARQ_ACCEPT_RETRY_SLOTS;
+            sess->accept_tx_pending = false;
+            if (g_cbs.notify_pending_again)
+                g_cbs.notify_pending_again(sess->remote_call);
+            break;
         }
         /* Caller is still retrying CALL (our previous ACCEPT was lost). Reset
          * the retry counter so the ACCEPTING window stays open long enough for
