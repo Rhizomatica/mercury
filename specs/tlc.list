@@ -124,7 +124,12 @@ ctldeaf   CtlDeaf                          CtlDeaf            ok                
 ctldeaf   Mut_fellback                     CtlDeaf            LossNeedsAsks          quick
 ctldeaf   Mut_nohold                       CtlDeaf            LossEnds               quick
 ctldeaf   Mut_pskclears                    CtlDeaf            HardNeedsOfdm          quick
+notices   BufferZero                       BufferZero         ok                     quick
 notices   CalleeNotices                    CalleeNotices      ok                     quick
+notices   Mut_bufbare                      BufferZero         NoFalseZero            quick
+notices   Mut_bufifqueued                  BufferZero         NoFalseZero            quick
+notices   Mut_buforder                     BufferZero         NoFalseZero            quick
+notices   Mut_bufzeroed                    BufferZero         NoFalseZero            quick
 notices   Mut_early                        CalleeNotices      LateHeld               quick
 notices   Mut_noguard                      CalleeNotices      Settled                quick
 notices   Mut_silent                       CalleeNotices      Settled                quick
