@@ -10,6 +10,7 @@
 #                (make tla TLA_ONLY=<config>)
 # A new .cfg gets a line here, with the result its README states.
 carousel  Adversary_Floor                  CarouselBlocks     ok                     long
+carousel  BlockForm                        BlockForm          ok                     quick
 carousel  DirDone                          DirDone            ok                     quick
 carousel  Honest_Above                     CarouselBlocks     ok                     long
 carousel  Honest_Above_W3                  CarouselBlocks     ok                     long
@@ -20,6 +21,10 @@ carousel  Live_Honest_Above                CarouselBlocks     ok                
 carousel  Live_Honest_Above_3              CarouselBlocks     ok                     long
 carousel  Live_Honest_Floor                CarouselBlocks     ok                     huge
 carousel  Live_Spurious_Floor              CarouselBlocks     ok                     long
+carousel  Mut_bf_deafrx                    BlockForm          ModelsEqual            quick
+carousel  Mut_bf_noabsorb                  BlockForm          ModelsEqual            quick
+carousel  Mut_bf_short                     BlockForm          NotBehind              quick
+carousel  Mut_bf_shrank                    BlockForm          NotBehind              quick
 carousel  Mut_dd_keepstatus                DirDone            Sound                  quick
 carousel  Mut_dd_offerany                  DirDone            Sound                  quick
 carousel  ProofCheck                       ProofCheck         ok                     quick

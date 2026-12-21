@@ -245,13 +245,12 @@ typedef struct {
     size_t         rlen;
     size_t         rneed;      /* total bytes of the current record, 0 = unknown */
 
-    /* Compression: the two models, the client's bytes read and not yet in a
-     * record, and the records in a row that did not shrink. */
+    /* Compression: the two models, and the client's bytes read and not yet in
+     * a record. */
     bool           comp;
     void          *comp_tx, *comp_rx;
     uint8_t       *held;
     size_t         held_len, held_off;
-    unsigned       stored_run;
 
     size_t         tx_app;     /* client bytes the last tx_read carried */
 } arq_xs_t;
