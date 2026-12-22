@@ -115,6 +115,11 @@ DATAC4 and DATAC3 never pass 60-68 % and ~50 % (`utils/rung_sweep`).  The
 three carriers are offset in time (0, 25 and 55 of a symbol's 80 samples)
 to lower the peaks before the clipping.
 
+Streaming reception uses only the differential pass outside a carousel
+session. The existing session seed enables optional retries, also for
+plain control accepted during a session. Offline buffer decodes (including
+`psk_sweep`) use the full receiver and do not measure idle CPU.
+
 On PSK3, if the differential pass does not satisfy all the parity checks,
 the receiver now follows the phase over each carrier's whole sequence.
 A forward-backward pass on 16 phases uses the marker positions and the

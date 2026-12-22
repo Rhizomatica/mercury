@@ -64,8 +64,9 @@ int  mpsk_level_index(const char *name);
 int  mpsk_demod(mpsk_t *m, const int16_t *in, int n, uint8_t *frame, int *found, float *snr_db);
 
 /* The streaming receiver: feed audio as it comes; 1 when a frame decoded
- * (frame[] filled), at most one per call.  mpsk_demod is a reset and one
- * call over a buffer.  mpsk_rx_reset drops what is held. */
+ * (frame[] filled), at most one per call. Optional retries are for an
+ * active session (nonzero seed) or an offline mpsk_demod buffer.
+ * mpsk_rx_reset drops what is held. */
 void mpsk_rx_reset(mpsk_t *m);
 int  mpsk_rx(mpsk_t *m, const int16_t *in, int n, uint8_t *frame, int *found, float *snr_db);
 
