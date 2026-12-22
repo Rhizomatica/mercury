@@ -1204,6 +1204,14 @@ static int build_round(car_t *c, int lv, int n, uint32_t poll_id, car_frame_t *f
         for (int r = 0; nf == 0 && r < c->nsb; r++) {
             car_sblock_t *s = &c->sb[r];
             if (s->resend < 0) continue;
+            /* A poll in the middle of a block can name the first piece
+             * not yet sent.  The normal segment below starts there, so
+             * putting a gap segment in front sends it twice in one frame.
+             * Keep the short MFSK frames' pacing (doppler:0 both ways). */
+            if (r == 0 && s->resend == s->next && !mercury_mode_is_mfsk(mode)) {
+                s->resend = -1;
+                break;
+            }
             int count = s->K - s->resend < RESEND_RUN ? s->K - s->resend : RESEND_RUN;
             if (room - pos < SEG_HDR + count * P) break;
             put_seg_hdr(x->bytes + pos, s, count, s->resend, P);

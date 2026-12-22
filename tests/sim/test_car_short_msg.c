@@ -168,6 +168,46 @@ static size_t some_read(void *ctx, uint8_t *buf, size_t max)
     return max;
 }
 
+/* DATAC3 takes five pieces. Receive the last frame of the round only:
+ * with one frame the next piece is unsent, with two the first was lost. */
+static void poll_mid_block(int frames, msg_t *out)
+{
+    car_frame_t *fr = car.txbuf;
+    car.master = true;
+    car.io.tx_read = some_read;
+    open_block(&car, 16);
+    TEST_ASSERT_EQUAL_INT(frames, build_round(&car, 3, frames, 0, fr, 0));
+    TEST_ASSERT_EQUAL_INT(5 * frames, car.sb[0].next);
+    msg_t poll = {0};
+    poll.base = car.sb[0].id;
+    poll.need[0] = car.sb[0].K - 5;
+    poll.gap = frames == 1 ? 5 : 0;
+    apply_need(&car, &poll);
+    TEST_ASSERT_EQUAL_INT(1, build_round(&car, 3, 1, 1, fr, 0));
+    TEST_ASSERT_TRUE(decode_data(fr->bytes, fr->len, out, piece_of(&car)));
+}
+
+void test_the_next_unsent_piece_goes_only_once(void)
+{
+    msg_t m;
+    poll_mid_block(1, &m);
+    TEST_ASSERT_EQUAL_INT(1, m.nseg);
+    TEST_ASSERT_EQUAL_INT(5, m.seg[0].first);
+    TEST_ASSERT_EQUAL_INT(5, m.seg[0].count);
+    TEST_ASSERT_EQUAL_INT(10, car.sb[0].next);
+    TEST_ASSERT_EQUAL_INT(-1, car.sb[0].resend);
+}
+
+void test_a_real_gap_still_precedes_fresh_pieces(void)
+{
+    msg_t m;
+    poll_mid_block(2, &m);
+    TEST_ASSERT_EQUAL_INT(2, m.nseg);
+    TEST_ASSERT_EQUAL_INT(0, m.seg[0].first);
+    TEST_ASSERT_EQUAL_INT(RESEND_RUN, m.seg[0].count);
+    TEST_ASSERT_EQUAL_INT(10, m.seg[1].first);
+}
+
 void test_a_failed_car_opens_no_block(void)
 {
     car_io_t io;
@@ -392,6 +432,8 @@ int main(void)
     RUN_TEST(test_buffer_counts_the_bytes_held_for_compression);
     RUN_TEST(test_an_unknown_compression_tag_fails_the_session);
     RUN_TEST(test_a_failed_car_opens_no_block);
+    RUN_TEST(test_the_next_unsent_piece_goes_only_once);
+    RUN_TEST(test_a_real_gap_still_precedes_fresh_pieces);
     RUN_TEST(test_a_clean_drops_the_bytes_held_for_compression);
     RUN_TEST(test_a_compressed_block_streams_by_segment);
     RUN_TEST(test_a_bad_compressed_segment_fails_closed);
