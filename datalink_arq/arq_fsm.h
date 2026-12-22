@@ -441,6 +441,7 @@ typedef struct
     void (*send_keydown)(const arq_keydown_t *kd);
     /** Key a pattern (arq_pattern_kind_t) on the air.  Optional. */
     void (*send_pattern)(int pattern_kind);
+    uint32_t (*burst_ms)(int mode);   /* one transmitted burst, without margins */
     void (*set_crc_seed)(uint16_t seed);
     /** The session's MFSK floor (arq_floor_mode), set with its seed: the
      *  geometry patterns are keyed and detected at.  Optional. */

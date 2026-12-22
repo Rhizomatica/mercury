@@ -187,12 +187,6 @@ test_arq_protocol: datalink_arq/test_arq_protocol.c $(UNITY_SRC) $(ARQ_STUBS) \
                    ../common/virtual_clock.c ../datalink_arq/arq_protocol.c ../datalink_arq/arith.c
 	$(CC) $(CFLAGS) -I../modem/freedv -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS)
 
-# arq_mode_table against the modem's own sample counts and the broadcast path
-test_mode_table: datalink_arq/test_mode_table.c $(UNITY_SRC) ../common/virtual_clock.c \
-                 ../datalink_arq/arq_protocol.c ../datalink_arq/arith.c ../modem/framer.c \
-                 ../modem/freedv/libfreedvdata.a
-	$(CC) $(CFLAGS) -I../modem/freedv -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS) -lm
-
 # Monitor-mode frame reporter: a real CALL/CQ/broadcast frame in, the MONITOR
 # line out.  Shares the protocol/framer stubs with the ARQ tests above.
 test_monitor_frame: modem/test_monitor_frame.c $(UNITY_SRC) $(ARQ_STUBS) \
@@ -634,6 +628,12 @@ test_ui_devices: gui_interface/test_ui_devices.c $(UNITY_SRC) \
 MFSK_SRC = ../modem/mfsk/mfsk.c ../modem/mfsk/mfsk_ofdm.c ../modem/mfsk/mfsk_sync.c ../modem/mfsk/mfsk_ldpc.c \
            ../modem/mfsk/mfsk_ldpc_1_16.c ../modem/mfsk/mfsk_ldpc_2_16.c ../modem/mfsk/mfsk_ldpc_3_16.c \
            ../modem/mfsk/mfsk_ldpc_5_16.c ../modem/mfsk/mfsk_ldpc_8_16.c
+
+# arq_mode_table against the modem's own sample counts and the broadcast path
+test_mode_table: datalink_arq/test_mode_table.c $(UNITY_SRC) ../common/virtual_clock.c \
+                 ../datalink_arq/arq_protocol.c ../datalink_arq/arith.c ../modem/framer.c \
+                 ../modem/modem_mfsk.c $(MFSK_SRC) ../modem/modem_psk.c ../modem/psk/mpsk.c $(FREEDV_LIB)
+	$(CC) $(CFLAGS) -I../modem -I../modem/psk -I../modem/freedv -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS) -lm
 
 # Chase combining across separated MFSK bursts: does summing LLRs from copies
 # that individually fail actually decode?

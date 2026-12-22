@@ -107,6 +107,9 @@ typedef struct {
      * the station's (car_set_max_keydown_ms).  Per end, so the sim can set
      * one. */
     uint32_t max_keydown_ms;
+    /* Time from preamble to postamble. NULL for a simulator that
+     * transmits for the whole frame budget. */
+    uint32_t (*burst_ms)(int mode);
 } car_io_t;
 
 enum { CAR_PATTERN_ACK = 0, CAR_PATTERN_BREAK = 1 };

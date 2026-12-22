@@ -19,6 +19,23 @@ The binary prints one line per test.  The full suite completes in a few
 seconds on any development machine because all time is virtual -- no wall
 clock, no `sleep`, no radio.
 
+The default fixtures transmit for the full frame timing budget. Set
+`SIM_WAVEFORM=1` for the duration computed from the modem's queued
+samples instead. Inter-frame gaps, turnaround guards and slot budgets
+do not change. This matters when only the first frame of a long round
+is heard: the receiver has to predict the rest of the keydown.
+
+```
+make -C tests carousel_bench conn_bench test_mode_table
+./tests/test_mode_table
+SIM_WAVEFORM=1 CAR_TRACE=1 CAR_COMP=0 CAR_LIMIT_S=1800 \
+  CAR_SCRIPT=A16,B14,A76,B36,A2048,B8,A25,B36 ./tests/carousel_bench 58 fade:0 bidir
+SIM_WAVEFORM=1 SIM_HD=1 SIM_CS=250 ./tests/conn_bench 71 fade:0:1
+```
+
+This is still a frame simulation, not a demodulation test. The mode
+table test checks burst lengths against all three modem backends.
+
 ## Reproducing a failing fuzz seed
 
 When `test_sim_fuzz` fails, the failure message includes the seed:
