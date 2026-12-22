@@ -1825,8 +1825,7 @@ static void abort_hold(uint64_t now)
     pthread_mutex_lock(&g_conn_lock);
     bool told = g_host_told;
     pthread_mutex_unlock(&g_conn_lock);
-    bool owed = told && g_sess.conn_state == ARQ_CONN_DISCONNECTING &&
-                !(arq_td_sent(&g_sess) && !g_sess.tx_active);
+    bool owed = told && g_sess.conn_state == ARQ_CONN_DISCONNECTING && !arq_td_out(&g_sess);
     if (owed && g_abort_hold_ms && now - g_abort_hold_ms >= ARQ_ABORT_SCAN_HOLD_MS)
     {
         /* Not reached while the FSM's ABORT bounds hold (~30 s). */
