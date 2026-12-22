@@ -242,7 +242,10 @@ What the rules became in `carousel.c`, beyond §2-§4:
   At the opening, the ACCEPT names where S listens; M can offer a reply
   in its first keydown if the request is small (at most 90 bytes) and
   fits beside the poll in the first frame, including the block check
-  and any compression tag.  M's poll names where M listens, so S can
+  and any compression tag. The proposed reply must be no more than
+  one rung faster than the request. Otherwise M waits for a separate
+  report: S hearing M poorly can hide behind a strong reverse path.
+  M's poll names where M listens, so S can
   inline the first answer too.  Neither exception applies to later
   probes.  S keeps M's opening rung for the next request, which may be
   a file rather than another short message.  M's round

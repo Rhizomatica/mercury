@@ -199,6 +199,7 @@ static void test_carousel_first_request_inline(void)
 {
     static const struct { const char *script, *channel; int comp, keys; } runs[] = {
         { "A30,B30", "cliff:12", 0, 2 },
+        { "A30,B30", "asym:10:30", 0, 4 },  /* unproven return two rungs faster */
         { "A68,B14", "cliff:0",  0, 2 },
         { "A69,B14", "cliff:0",  0, 4 },
         { "A67,B14", "cliff:0",  1, 2 },

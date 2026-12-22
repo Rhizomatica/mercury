@@ -145,6 +145,10 @@ notices   Mut_early                        CalleeNotices      LateHeld          
 notices   Mut_noguard                      CalleeNotices      Settled                quick
 notices   Mut_silent                       CalleeNotices      Settled                quick
 rungs     Alt_reqonly                      RungAgreement      ok                     quick
+rungs     OpeningPoll                      OpeningPoll        ok                     quick
+rungs     Mut_opprobe                      OpeningPoll        OnAccepted             quick
+rungs     Mut_opwide                       OpeningPoll        OnAccepted             quick
+rungs     Mut_opreopen                     OpeningPoll        Recover                quick
 rungs     FallbacksAgree                   RungAgreement      ok                     quick
 rungs     FallbacksAgree_Code              RungAgreement      FallbacksAgree         quick
 rungs     DeafPoll                         DeafPoll           ok                     quick

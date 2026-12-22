@@ -1,5 +1,11 @@
 # specs/rungs
 
+**OpeningPoll** isolates the first one-frame request after ACCEPT. It
+checks the agreed starting rung, the one-step limit on the offered reply,
+and recovery via control after a lost request even if the callee retuned
+to the floor. Three quick mutants break these rules independently.
+The one-step limit is a scheduling policy, not a proof of throughput.
+
 Rung agreement: the caller's rounds go on the rung the callee's payload
 decoder listens on, under any loss.  The rung count is a parameter of every model here
 (`Rungs`), and none of the rules depends on which rung is the top: 2.0's
