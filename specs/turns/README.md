@@ -383,9 +383,9 @@ A caught preamble or a NAV header reserves the airtime it announces, and
 each false one renews that: the DISCONNECT was given up unsent (on air,
 KG9NI, 2026-12-20).  `reservation_outlasted` keys past a reservation alone
 once it has outlasted a keydown of the caller's and the guard, counted from
-the blind bound's end.  With `Res` the reservation never ends.  How long a
-live signal before it counts is not in the model
-(`test_callee_teardown_counts_the_hold_from_the_last_sync`).
+the blind bound's end.  With `Res` the reservation never ends.  A live
+signal before the reservation is not in the model: `defer_count` counts it
+too, so the wait after one is shorter.
 
 - `AbortRes.cfg`: the DISCONNECT never meets the caller's answer to the
   callee's last keydown, sensed or not (`NoOverlapAnswer`).  No error,
