@@ -51,7 +51,7 @@ void tearDown(void) { }
 /* One burst (preamble, a frame of random payload with its CRC, postamble) of
  * `mode`, scaled clear of the int16 rail, with noise for `snr_db` (SNR3k)
  * added.  Returns its length; *sigma is the noise's, for the audio around it. */
-static int make_burst(int mode, double snr_db, unsigned seed, short **out, double *sigma,
+static int make_burst(int mode, double snr_db, unsigned seed, int echo, short **out, double *sigma,
                       unsigned char *expected)
 {
     struct freedv *tx = freedv_open(mode);
@@ -79,6 +79,15 @@ static int make_burst(int mode, double snr_db, unsigned seed, short **out, doubl
     freedv_rawdatatx(tx, burst + k, payload);
     k += ntx;
     k += freedv_rawdatapostambletx(tx, burst + k);
+
+    /* A delayed second path before the noise. Walk backwards so the
+     * delayed samples are the original ones, not echoes of echoes. */
+    if (echo > 0) {
+        for (int i = k - 1; i >= 0; i--) {
+            double delayed = i >= echo ? burst[i - echo] : 0;
+            burst[i] = (short)lrint((burst[i] + 0.8 * delayed) / 1.8);
+        }
+    }
 
     /* Normalise then add noise, so signal+noise cannot clip the int16 rail —
      * clipping would make the two paths differ for a reason unrelated to the
@@ -116,7 +125,7 @@ static short noise_sample(double sigma)
 
 /* Push one noisy burst through a decoder and report what happened.
  * acquired: reached full sync.  delivered: frame out with the CRC intact. */
-static void run_one(int mode, bool fft_en, double snr_db, unsigned seed,
+static void run_one(int mode, bool fft_en, double snr_db, unsigned seed, int echo,
                     int *acquired, int *delivered, float *snr_est)
 {
     struct freedv *rx = freedv_open(mode);
@@ -128,7 +137,7 @@ static void run_one(int mode, bool fft_en, double snr_db, unsigned seed,
     double sigma;
     int nbytes = freedv_get_bits_per_modem_frame(rx) / 8;
     unsigned char expected[nbytes];
-    int k = make_burst(mode, snr_db, seed, &burst, &sigma, expected);
+    int k = make_burst(mode, snr_db, seed, echo, &burst, &sigma, expected);
     int n = k;
     unsigned char *out = malloc((size_t)nbytes + 8);
     TEST_ASSERT_NOT_NULL(out);
@@ -175,8 +184,8 @@ void test_acq_fft_matches_brute_force(void)
             for (unsigned trial = 0; trial < 4; trial++) {
                 unsigned seed = 0x5EED + trial * 977u + s * 31u + m * 7u;
                 int a_fft, d_fft, a_bf, d_bf;
-                run_one(modes[m], true,  snrs[s], seed, &a_fft, &d_fft, NULL);
-                run_one(modes[m], false, snrs[s], seed, &a_bf,  &d_bf, NULL);
+                run_one(modes[m], true,  snrs[s], seed, 0, &a_fft, &d_fft, NULL);
+                run_one(modes[m], false, snrs[s], seed, 0, &a_bf,  &d_bf, NULL);
 
                 char msg[128];
                 snprintf(msg, sizeof(msg),
@@ -208,8 +217,8 @@ static int stale_then_burst(int mode, unsigned seed, bool unsync, int gap)
     freedv_set_frames_per_burst(rx, 1);
     short *a, *b;
     double sa, sb;
-    int ka = make_burst(mode, 10.0, seed, &a, &sa, NULL);
-    int kb = make_burst(mode, 10.0, seed + 1, &b, &sb, NULL);
+    int ka = make_burst(mode, 10.0, seed, 0, &a, &sa, NULL);
+    int kb = make_burst(mode, 10.0, seed + 1, 0, &b, &sb, NULL);
     int cut = ka * 3 / 10, tail = FS * 2;
     int total = cut + gap + kb + tail;
     short *audio = malloc(sizeof(short) * (size_t)total);
@@ -273,8 +282,8 @@ static int postamble_unsync_then_burst(int mode, unsigned seed, int gap, int *he
     freedv_set_frames_per_burst(rx, 1);
     short *a, *b;
     double sa, sb;
-    int ka = make_burst(mode, 10.0, seed, &a, &sa, NULL);
-    int kb = make_burst(mode, 10.0, seed + 1, &b, &sb, NULL);
+    int ka = make_burst(mode, 10.0, seed, 0, &a, &sa, NULL);
+    int kb = make_burst(mode, 10.0, seed + 1, 0, &b, &sb, NULL);
     int skip = freedv_get_n_tx_preamble_modem_samples(rx);
     int la = ka - skip, tail = FS * 6;
     int total = la + gap + kb + tail;
@@ -335,7 +344,7 @@ void test_datac1_at_zero_db(void)
     for (unsigned trial = 0; trial < 8; trial++) {
         int acquired, delivered;
         float db = 0.0f;
-        run_one(FREEDV_MODE_DATAC1, true, 0.0, 0x5EED + 977u * trial,
+        run_one(FREEDV_MODE_DATAC1, true, 0.0, 0x5EED + 977u * trial, 0,
                 &acquired, &delivered, &db);
         if (delivered) {
             received++;
@@ -346,14 +355,14 @@ void test_datac1_at_zero_db(void)
     TEST_ASSERT_FLOAT_WITHIN(0.5f, 0.0f, sum / received);
 }
 
-static void check_qam16_bursts(int mode, float target)
+static void check_pilot_snr(int mode, float target)
 {
     int received = 0;
     float sum = 0.0f;
     for (unsigned trial = 0; trial < 8; trial++) {
         int acquired, delivered;
         float db = 0.0f;
-        run_one(mode, true, target, 0xDADA + 701u * trial,
+        run_one(mode, true, target, 0xDADA + 701u * trial, 0,
                 &acquired, &delivered, &db);
         if (delivered) {
             received++;
@@ -366,14 +375,42 @@ static void check_qam16_bursts(int mode, float target)
 
 void test_qam16c2_pilot_paths(void)
 {
-    check_qam16_bursts(FREEDV_MODE_QAM16C2, 8.5f);
-    check_qam16_bursts(FREEDV_MODE_QAM16C2, 19.0f);
+    check_pilot_snr(FREEDV_MODE_QAM16C2, 8.5f);
+    check_pilot_snr(FREEDV_MODE_QAM16C2, 19.0f);
 }
 
 void test_qam16c2w_pilot_paths(void)
 {
-    check_qam16_bursts(FREEDV_MODE_QAM16C2W, 9.5f);
-    check_qam16_bursts(FREEDV_MODE_QAM16C2W, 19.0f);
+    check_pilot_snr(FREEDV_MODE_QAM16C2W, 9.5f);
+    check_pilot_snr(FREEDV_MODE_QAM16C2W, 19.0f);
+}
+
+/* A 3.5 ms echo inside the 4 ms cyclic prefix. The five-carrier
+ * smoother alone finds each preamble but loses every payload. */
+static void check_datac17_echo(int mode)
+{
+    int received = 0;
+    for (unsigned trial = 0; trial < 6; trial++) {
+        int acquired, delivered;
+        run_one(mode, true, 8.0, 0x7654u + 577u * trial, 28,
+                &acquired, &delivered, NULL);
+        received += delivered;
+    }
+    TEST_ASSERT_GREATER_OR_EQUAL_INT(5, received);
+}
+
+void test_datac17_pilot_residual(void)
+{
+    check_datac17_echo(FREEDV_MODE_DATAC17);
+    check_pilot_snr(FREEDV_MODE_DATAC17, 3.0f);
+    check_pilot_snr(FREEDV_MODE_DATAC17, 17.0f);
+}
+
+void test_datac17w_pilot_residual(void)
+{
+    check_datac17_echo(FREEDV_MODE_DATAC17W);
+    check_pilot_snr(FREEDV_MODE_DATAC17W, 3.5f);
+    check_pilot_snr(FREEDV_MODE_DATAC17W, 17.0f);
 }
 
 int main(void)
@@ -383,6 +420,8 @@ int main(void)
     RUN_TEST(test_datac1_at_zero_db);
     RUN_TEST(test_qam16c2_pilot_paths);
     RUN_TEST(test_qam16c2w_pilot_paths);
+    RUN_TEST(test_datac17_pilot_residual);
+    RUN_TEST(test_datac17w_pilot_residual);
     RUN_TEST(test_unsync_after_a_stale_sync_finds_the_next_burst);
     RUN_TEST(test_unsync_after_a_postamble_sync_finds_the_next_burst);
     return UNITY_END();

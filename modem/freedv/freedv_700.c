@@ -596,7 +596,23 @@ static const snr_knot_t SNR_PATH_QAM16C2W[] = {
     {14.44f, 16.55f}, {15.04f, 18.55f}, {15.52f, 20.55f}, {15.86f, 22.55f},
     {16.11f, 24.55f}, {16.28f, 26.55f}};
 
+/* DATAC17's fit plus smoothed residual (cell_est 4). Burst SNR3k
+ * from 48 AWGN frames per point. Keep the original maps below for
+ * receivers that fell back to the five-carrier smoother alone. */
+static const snr_knot_t SNR_PATH_DATAC17[] = {
+    {3.09f, 2.00f}, {4.18f, 4.00f}, {5.45f, 6.00f}, {6.79f, 8.00f},
+    {8.05f, 10.00f}, {9.15f, 12.00f}, {10.03f, 14.00f}, {10.70f, 16.00f},
+    {11.18f, 18.00f}, {11.55f, 20.00f}, {11.81f, 22.00f}, {11.96f, 24.00f}};
+static const snr_knot_t SNR_PATH_DATAC17W[] = {
+    {4.00f, 3.05f}, {5.05f, 5.05f}, {6.26f, 7.05f}, {7.50f, 9.05f},
+    {8.65f, 11.05f}, {9.63f, 13.05f}, {10.40f, 15.05f}, {10.96f, 17.05f},
+    {11.36f, 19.05f}, {11.64f, 21.05f}, {11.82f, 23.05f}};
+
 static float freedv_snr_calib(int mode, int cell_est, float snr_raw) {
+  if (cell_est == 4) {
+    if (mode == FREEDV_MODE_DATAC17) return SNR_MAP(SNR_PATH_DATAC17, snr_raw);
+    if (mode == FREEDV_MODE_DATAC17W) return SNR_MAP(SNR_PATH_DATAC17W, snr_raw);
+  }
   if (cell_est == 3) {
     if (mode == FREEDV_MODE_QAM16C2) return SNR_MAP(SNR_PATH_QAM16C2, snr_raw);
     if (mode == FREEDV_MODE_QAM16C2W) return SNR_MAP(SNR_PATH_QAM16C2W, snr_raw);

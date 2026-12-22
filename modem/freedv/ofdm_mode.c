@@ -183,10 +183,9 @@ void ofdm_init_mode(char mode[], struct OFDM_CONFIG *config) {
     config->timing_mx_thresh = 0.10;
     config->codename = "H_16200_9720";
     config->amp_est_mode = 1;
-    /* The per-cell channel estimate, as QAM16C2, over 5 carriers: 2.0 dB
-       lower on white noise, 1.5 on CCIR Good and 2.4 on CCIR Poor (over 3:
-       1.0, 1.0 and 2.0; utils/rung_sweep, 40 bursts a point). */
-    config->cell_est = 2;
+    /* Fit delayed echoes, retaining the five-carrier smoother for
+       residuals. DATAC17W inherits the same estimator. */
+    config->cell_est = 4;
     config->nuwbits = 160;
     assert(config->nuwbits <= MAX_UW_BITS);
     config->bad_uw_errors = 57;

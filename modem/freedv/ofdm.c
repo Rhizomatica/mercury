@@ -305,9 +305,10 @@ struct OFDM *ofdm_create(const struct OFDM_CONFIG *config) {
   }
 
   ofdm->cell_ifft = NULL;
-  if (ofdm->cell_est == 3) {
+  if (ofdm->cell_est == 3 || ofdm->cell_est == 4) {
     ofdm->cell_ifft = kiss_fft_alloc(2 * ofdm->nc, 1, NULL, NULL);
-    if (!ofdm->cell_ifft) ofdm->cell_est = ofdm->bps == 4 ? 1 : 0;
+    if (!ofdm->cell_ifft)
+      ofdm->cell_est = ofdm->cell_est == 4 ? 2 : (ofdm->bps == 4 ? 1 : 0);
   }
   ofdm->acq_fft_en = true; /* FFT acquisition search on by default */
   ofdm->acq_fold_en = false;
@@ -2344,7 +2345,7 @@ static void pilot_power(kiss_fft_cfg ifft, int nc, const complex float *row,
  * common to both pilot rows, but fit their complex gains independently:
  * the paths can fade and turn between rows. Subtract each fitted ramp
  * before looking for the next one (matching pursuit). */
-static void fit_pilot_paths(kiss_fft_cfg ifft, int nc, bool qam16,
+static void fit_pilot_paths(kiss_fft_cfg ifft, int nc, bool refine,
                             complex float *a,
                             complex float *b, complex float *ha,
                             complex float *hb) {
@@ -2368,11 +2369,11 @@ static void fit_pilot_paths(kiss_fft_cfg ifft, int nc, bool qam16,
     float bin = peak + (d > 0 ? 0.5f * (right - left) / d : 0);
     complex float step = cmplx(TAU * bin / bins);
     /* A parabola through the FFT bins leaves a small error between
-     * bins. On 16-QAM even a one-sample timing change then moves
+     * bins. On 16-QAM and DATAC17 even a one-sample timing change moves
      * the decision-directed SNR by a dB. Take one bounded Newton
      * step on the two rows' summed power for the dominant path.
      * The centred first and second moments give its derivatives. */
-    if (path == 0 && qam16) {
+    if (path == 0 && refine) {
       complex float sa[3] = {0}, sb[3] = {0}, phase = 1;
       for (int i = 1; i <= nc; i++) {
         float x = i - 0.5f * (nc + 1);
@@ -2403,7 +2404,7 @@ static void fit_pilot_paths(kiss_fft_cfg ifft, int nc, bool qam16,
     /* Do not fit peaks in pilot noise. A further path must account
      * for at least a quarter of the remaining power across both rows. */
     float fitted = crealf(sa * conjf(sa) + sb * conjf(sb)) / nc;
-    if (path == 0 && qam16) min_power = 0.02f * energy;
+    if (path == 0 && refine) min_power = 0.02f * energy;
     if (path && (fitted <= 0.25f * energy || fitted < min_power)) break;
     sa /= nc;
     sb /= nc;
@@ -2430,7 +2431,10 @@ static void fit_pilot_paths(kiss_fft_cfg ifft, int nc, bool qam16,
  *    the wider window takes out more noise and follows a channel that
  *    changes fast across the band (a long delay spread) less well, which
  *    costs a 16-QAM rung more than a QPSK one. Mode 3 fits the paths
- *    directly instead: a long echo need not be smooth across carriers;
+ *    directly instead: a long echo need not be smooth across carriers.
+ *    Mode 4 fits the paths and adds half the smoothed residual. Close
+ *    paths can look like one broad peak; some of the remaining signal
+ *    is then real, but adding it all would bring back more pilot noise;
  *  - in time, the estimate for data row rr is the straight line from this
  *    frame's pilot to the next one's, so a channel that turns between the
  *    two pilots is followed rather than averaged.
@@ -2441,7 +2445,8 @@ static void cell_pilot_rows(struct OFDM *ofdm, complex float *h_this,
                             complex float *h_next) {
   static const float w5[5] = {1.0f, 2.0f, 3.0f, 2.0f, 1.0f};
   static const float w3[5] = {0.0f, 1.0f, 2.0f, 1.0f, 0.0f};
-  const float *w = ofdm->cell_est == 2 ? w5 : w3;
+  const bool mixed = ofdm->cell_est == 4;
+  const float *w = ofdm->cell_est == 2 || mixed ? w5 : w3;
   int nc = ofdm->nc;
   complex float a[nc + 2], b[nc + 2];
   complex float step = 0.0f;
@@ -2460,6 +2465,10 @@ static void cell_pilot_rows(struct OFDM *ofdm, complex float *h_this,
   for (int i = 1; i < nc; i++)
     step += a[i + 1] * conjf(a[i]) + b[i + 1] * conjf(b[i]);
   step /= cabsf(step) + 1E-12f;
+  /* Use the phase step of the original pilots. The fitter leaves
+   * residuals in a and b and the fitted part in h_this and h_next. */
+  if (mixed)
+    fit_pilot_paths(ofdm->cell_ifft, nc, true, a, b, h_this, h_next);
 
   complex float r = 1.0f;
   for (int i = 1; i <= nc; i++) {
@@ -2479,8 +2488,13 @@ static void cell_pilot_rows(struct OFDM *ofdm, complex float *h_this,
       sw += w[k + 2];
     }
     r *= step;
-    h_this[i] = r * sa / sw;
-    h_next[i] = r * sb / sw;
+    if (mixed) {
+      h_this[i] += 0.5f * r * sa / sw;
+      h_next[i] += 0.5f * r * sb / sw;
+    } else {
+      h_this[i] = r * sa / sw;
+      h_next[i] = r * sb / sw;
+    }
   }
 }
 
