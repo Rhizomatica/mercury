@@ -1,6 +1,6 @@
 --------------------------- MODULE OpeningPoll --------------------------
-\* First one-frame request after ACCEPT. Rungs 1..3 represent an
-\* ordinary link above the floor; fit includes block check and tag.
+\* First one-frame request after ACCEPT. Rungs 1..4 represent consecutive
+\* rungs ending at the first QAM rung; fit includes block check and tag.
 \* Only the first exchange, up to m_decide_send's REQ after silence.
 \* The separate control decoder is independent of the payload rung.
 EXTENDS Naturals
@@ -11,8 +11,8 @@ vars == <<phase, accepted, tx, want, fit, lost, lostReply, offer, mRx,
           sRx, sTx, delivered, answered, next>>
 
 Init ==
-    /\ phase = "accept" /\ accepted \in 1..3 /\ tx \in 1..3
-    /\ want \in 1..3 /\ fit \in BOOLEAN
+    /\ phase = "accept" /\ accepted \in 1..4 /\ tx \in 1..4
+    /\ want \in 1..4 /\ fit \in BOOLEAN
     /\ lost \in BOOLEAN /\ lostReply \in BOOLEAN
     /\ sRx = accepted /\ mRx = 0 /\ sTx = 0
     /\ offer = FALSE /\ delivered = FALSE /\ answered = FALSE /\ next = "none"
@@ -21,7 +21,7 @@ Init ==
 \* embedded poll, not merely from receipt of a payload on its rung.
 Request ==
     /\ phase = "accept"
-    /\ offer' = (fit /\ (want <= tx + 1 \/ Mutant = "wide")
+    /\ offer' = (fit /\ (want < 4 \/ want <= tx + 1 \/ Mutant = "wide")
                  /\ (tx = accepted \/ Mutant = "probe"))
     /\ mRx' = IF offer' THEN want ELSE 0
     /\ phase' = IF offer' THEN "flight" ELSE "ordinary"
@@ -57,7 +57,7 @@ Next == Request \/ Receive \/ Reply \/ Decide
         \/ (phase \in {"ordinary","done"} /\ UNCHANGED vars)
 Spec == Init /\ [][Next]_vars
 
-OnAccepted == offer => tx = accepted /\ fit /\ want <= tx + 1
+OnAccepted == offer => tx = accepted /\ fit /\ (want = 4 => want <= tx + 1)
 AnswerBound == sTx # 0 => delivered /\ ~lost /\ sTx = mRx
 Recover == phase = "done" /\ next # "confirmed" /\ sRx # tx => next = "REQ"
 NoFalseAck == phase = "done" /\ next = "confirmed" => delivered /\ ~lostReply

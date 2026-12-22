@@ -3468,10 +3468,11 @@ static bool offer_both(car_t *c, uint64_t now)
     }
     int lv = no_marginal_probe(c, choose_level(c, now), want);
     if (c->ctl_deaf && c->io.pattern) lv = 0;
-    /* A strong return path need not mean S can hear another poll.
-     * If its proposed round is more than one rung above ours, get
-     * a separate report on our request before offering S that turn. */
-    if (!c->m_keyed && lv > c->tx_level + 1) return false;
+    /* A QAM return path need not mean S can hear another poll.
+     * Before a multi-rung jump to QAM, get a separate report on our
+     * request. Keep the inline exchange on slower return paths. */
+    if (!c->m_keyed && lv >= level_of_mode(FREEDV_MODE_QAM16C2) && lv > c->tx_level + 1)
+        return false;
     if (!both_ok(c, lv)) return false;
     m_enter(c, PH_RECV, now);
     c->silent_polls &= ~SILENT_ASKED;

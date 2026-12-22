@@ -1,7 +1,7 @@
 # specs/rungs
 
 **OpeningPoll** isolates the first one-frame request after ACCEPT. It
-checks the agreed starting rung, the one-step limit on the offered reply,
+checks the agreed starting rung, the one-step limit on a QAM reply,
 and recovery via control after a lost request even if the callee retuned
 to the floor. Three quick mutants break these rules independently.
 The one-step limit is a scheduling policy, not a proof of throughput.
