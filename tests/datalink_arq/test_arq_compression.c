@@ -287,6 +287,37 @@ void test_a_redial_ends_a_failed_sessions_hold_on_buffer(void)
     TEST_ASSERT_EQUAL_INT(1, again);
 }
 
+/* arq:short_connect: the host was told CONNECTED at our ACCEPT and wrote for
+ * that caller, then calls another station before the caller's first frame.
+ * The FSM ends the first call with no notice, so the CONNECT drops its bytes:
+ * they are not the new station's. */
+void test_a_connect_drops_the_bytes_of_a_call_connected_at_our_accept(void)
+{
+    size_t left[2];
+    const arq_conn_state_t st[2] = { ARQ_CONN_ACCEPTING, ARQ_CONN_LISTENING };   /* answering; the fallback's hold */
+    for (int i = 0; i < 2; i++)
+    {
+        uint8_t queued[200] = { 0 };
+        g_app_tx_buf = circular_buf_init(g_app_tx_storage, APP_TX_BUF_SIZE);
+        TEST_ASSERT_NOT_NULL(g_app_tx_buf);
+        TEST_ASSERT_EQUAL_INT(0, write_buffer(g_app_tx_buf, queued, sizeof queued));
+        g_initialized = true;
+        g_sess.conn_state = st[i];
+        g_sess.host_connected_early = true;
+        arq_cmd_msg_t m;
+        memset(&m, 0, sizeof m);
+        m.type = ARQ_CMD_CONNECT;
+        snprintf(m.arg0, sizeof m.arg0, "SRC");
+        snprintf(m.arg1, sizeof m.arg1, "DST2");
+        handle_cmd(&m);
+        left[i] = size_buffer(g_app_tx_buf);
+        g_sess.host_connected_early = false;
+        end_test_session();
+    }
+    TEST_ASSERT_EQUAL_size_t_MESSAGE(0, left[0], "the first caller's bytes would go to the new station");
+    TEST_ASSERT_EQUAL_size_t_MESSAGE(0, left[1], "the first caller's bytes would go to the new station");
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -301,5 +332,6 @@ int main(void)
     RUN_TEST(test_cleantxbuffer_drops_the_bytes_the_car_holds);
     RUN_TEST(test_buffer_is_not_zero_when_an_encrypted_session_fails);
     RUN_TEST(test_a_redial_ends_a_failed_sessions_hold_on_buffer);
+    RUN_TEST(test_a_connect_drops_the_bytes_of_a_call_connected_at_our_accept);
     return UNITY_END();
 }

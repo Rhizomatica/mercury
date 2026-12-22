@@ -100,7 +100,7 @@ void cfg_set_defaults(mercury_config *cfg)
     cfg->call_max_s                  = ARQ_CALL_MAX_S_DEFAULT;
     cfg->call_mfsk500                = ARQ_CALL_MFSK500_DEFAULT;
     cfg->call_scanning               = ARQ_CALL_SCANNING_DEFAULT;
-    cfg->short_connect               = ARQ_SHORT_CONNECT_DEFAULT;
+    cfg->short_connect                = ARQ_SHORT_CONNECT_DEFAULT;
     cfg->answer_bw500                = ARQ_ANSWER_BW500_DEFAULT;
     cfg->rung7                       = false;
     cfg->steady_climb                = false;

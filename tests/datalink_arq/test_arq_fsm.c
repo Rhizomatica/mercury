@@ -5307,6 +5307,22 @@ void test_answer_bw500_off_ignores_a_short_call_at_500(void)
     TEST_ASSERT_EQUAL_INT(ARQ_CONN_ACCEPTING, sess.conn_state);
 }
 
+/* ...and a repeat there of a call whose host was told CONNECTED at our short
+ * ACCEPT: not answered, and no PENDING after that CONNECTED. */
+void test_answer_bw500_off_short_repeat_at_500_says_nothing_new(void)
+{
+    arq_protocol_set_answer_bw500(false);
+    arq_protocol_set_short_connect(true);
+    fake_notify_connected_early_fake.return_val = true;
+    answer_on(MERCURY_MODE_MFSK_SC);
+    TEST_ASSERT_TRUE(sess.host_connected_early);
+    repeat_call(0x42, "REMOTE1", MERCURY_MODE_MFSK_N32_SC);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_ACCEPTING, sess.conn_state);
+    TEST_ASSERT_EQUAL_INT(0, fake_notify_pending_again_fake.call_count);
+    TEST_ASSERT_TRUE(sess.host_connected_early);
+    expect_notices(0, 0, 0);
+}
+
 /* Off: the caller we are answering repeats its CALL on the 500 Hz MFSK.  The
  * answer stays open and the scanner held, nothing is keyed there, and its
  * next CALL on the 1 kHz MFSK gets the ACCEPT, on that carrier. */
@@ -5632,6 +5648,7 @@ int main(void)
     RUN_TEST(test_answer_bw500_off_narrow_redial_still_ends_a_teardown);
     RUN_TEST(test_answer_bw500_off_ignores_a_wide_call_on_mfsk500);
     RUN_TEST(test_answer_bw500_off_ignores_a_short_call_at_500);
+    RUN_TEST(test_answer_bw500_off_short_repeat_at_500_says_nothing_new);
     RUN_TEST(test_answer_bw500_off_no_accept_to_a_repeat_on_mfsk500);
     RUN_TEST(test_answer_bw500_off_fallback_ignores_a_repeat_on_mfsk500);
     RUN_TEST(test_answer_bw500_off_ends_a_wide_call_answered_narrow);

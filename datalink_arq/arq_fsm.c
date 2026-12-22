@@ -1881,8 +1881,8 @@ static void release_fallback_hold(arq_session_t *sess)
 }
 
 /* arq:answer_bw500 off: a CALL on the 500 Hz MFSK, short frame or long, is
- * not answered, whatever bandwidth it advertises.  The ACCEPT would go on that carrier and make it
- * the session's floor (session_floor_mode).  A wider caller also CALLs on
+ * not answered, whatever bandwidth it advertises.  The ACCEPT would go on that
+ * carrier and make it the session's floor (session_floor_mode).  A wider caller also CALLs on
  * DATAC16 and the 1 kHz MFSK, and those are answered. */
 static bool refuses_narrow_carrier(const arq_event_t *ev)
 {
@@ -2625,7 +2625,7 @@ static void fsm_accepting(arq_session_t *sess, const arq_event_t *ev)
                   "(arq:answer_bw500 is off)", ev->remote_call);
             sess->tx_retries_left   = ARQ_ACCEPT_RETRY_SLOTS;
             sess->accept_tx_pending = false;
-            if (g_cbs.notify_pending_again)
+            if (g_cbs.notify_pending_again && !sess->host_connected_early)
                 g_cbs.notify_pending_again(sess->remote_call);
             break;
         }

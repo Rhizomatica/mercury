@@ -1325,12 +1325,17 @@ static void handle_cmd(const arq_cmd_msg_t *msg)
          * old session's unsent bytes are not delivered either way, and left
          * here they would go out on the new call.
          *
+         * And while the host has a CONNECTED told at our ACCEPT
+         * (host_connected_early): it may have written for that caller, and
+         * the FSM ends that call with no notice (accept_cancel_pending).
+         *
          * Locks are taken one at a time (never nested), keeping the leaf
          * ordering described at g_conn_lock. */
         pthread_mutex_lock(&g_sess_lock);
         bool tearing_down = (g_sess.conn_state == ARQ_CONN_DISCONNECTING) ||
                             (g_sess.conn_state == ARQ_CONN_CONNECTED &&
-                             g_sess.teardown == ARQ_TD_DRAINING);
+                             g_sess.teardown == ARQ_TD_DRAINING) ||
+                            g_sess.host_connected_early;
         /* With the station ID on, held here until the ID is out (sid_tick):
          * the FSM never sees it during a teardown, which runs to its end. */
         bool held = sid_hold_connect(msg->arg1);
