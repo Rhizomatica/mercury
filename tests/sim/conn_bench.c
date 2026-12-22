@@ -52,7 +52,9 @@ static const sim_mode_per_t NVIS[] = {
 static arq_conn_state_t st(sim_endpoint_t *ep) { return sim_endpoint_session(ep)->conn_state; }
 static bool idle(sim_endpoint_t *ep)
 {
-    return st(ep) == ARQ_CONN_DISCONNECTED || st(ep) == ARQ_CONN_LISTENING;
+    /* DISCONNECTED may still owe a reply. Include its guard and
+     * TX_COMPLETE, as a host waiting for DISCONNECTED would. */
+    return !arq_fsm_notice_owed(sim_endpoint_session(ep));
 }
 
 int main(int argc, char **argv)
