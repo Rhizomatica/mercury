@@ -679,43 +679,35 @@ static size_t fill_compressed(arq_xs_t *x, uint8_t *pt, size_t cap,
                               arq_xs_pull_fn pull, void *ctx, size_t *app)
 {
     const uint8_t *in;
-    size_t avail, used = 0, n = 0;
+    size_t avail, raw, used = 0, n;
 
     *app = 0;
-    if (x->held_off == x->held_len)
-    {
-        x->held_off = 0;
-        x->held_len = pull(x->held, ARQ_CRYPTO_REC_RAW_MAX, ctx);
-    }
-    in = x->held + x->held_off;
+    /* Topped up before every record, as the carousel's buffer is: one emptied
+     * first would end each read with a short record. */
     avail = x->held_len - x->held_off;
+    if (x->held_off > 0)
+        memmove(x->held, x->held + x->held_off, avail);
+    x->held_off = 0;
+    if (avail < ARQ_CRYPTO_REC_RAW_MAX)
+        avail += pull(x->held + avail, ARQ_CRYPTO_REC_RAW_MAX - avail, ctx);
+    x->held_len = avail;
+    in = x->held;
     if (avail == 0 || cap < 2)
         return 0;
 
-    /* Data that did not shrink in the last records is stored without trying,
-     * but for one record in eight. */
-    if (x->stored_run < 2 || (x->stored_run & 7) == 0)
-    {
-        n = car_comp_encode(x->comp_tx, in, avail, pt + 1, cap - 1, &used);
-        if (n == (size_t) -1)
-            return (size_t) -1;
-    }
-    if (used > 0 && n < used)
-    {
+    /* Compressed, or as they came, whichever carries more (car_comp_wins). */
+    n = car_comp_encode(x->comp_tx, in, avail, pt + 1, cap - 1, &used);
+    if (n == (size_t) -1)
+        return (size_t) -1;
+    raw = avail < cap - 1 ? avail : cap - 1;
+    if (car_comp_wins(used, n, raw))
         pt[0] = 1;
-        x->stored_run = 0;
-    }
     else
     {
-        if (used == 0)
-        {
-            used = avail < cap - 1 ? avail : cap - 1;
-            car_comp_absorb(x->comp_tx, in, used);
-        }
+        car_comp_absorb(x->comp_tx, in + used, raw - used);
         pt[0] = 0;
-        memcpy(pt + 1, in, used);       /* used <= n <= cap - 1 */
-        n = used;
-        x->stored_run++;
+        memcpy(pt + 1, in, raw);
+        n = used = raw;
     }
     x->held_off += used;
     *app = used;

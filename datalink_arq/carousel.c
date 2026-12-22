@@ -146,7 +146,7 @@ bool car_set_comp(car_t *c, bool on)
     car_comp_free(c->comp_ds);
     c->comp_ds = on ? car_comp_open() : NULL;
     free(c->comp_buf);
-    c->comp_buf = NULL; c->comp_len = c->comp_pos = 0; c->comp_run = 0;
+    c->comp_buf = NULL; c->comp_len = c->comp_pos = 0;
     free(c->comp_app);
     c->comp_app = NULL;
     if (on) {
@@ -1009,35 +1009,28 @@ static void open_block(car_t *c, int max_k)
          * block: a compressed block holds many of them, and the window
          * counts blocks -- read one block's worth and the in-flight bytes
          * would fall with the compression. */
-        if (c->comp_pos >= c->comp_len) {
-            c->comp_pos = c->comp_len = 0;
-            size_t n = c->io.tx_read(c->io.ctx, c->comp_buf, CAR_COMP_READ_MAX);
-            if (!n) return;
-            c->comp_len = n;
-        }
-        const uint8_t *app = c->comp_buf + c->comp_pos;
+        /* Topped up before every block: refilled only once empty, the last
+         * block of each read went out with the few bytes left of it while more
+         * waited behind (#841 review). */
         size_t avail = c->comp_len - c->comp_pos;
+        if (c->comp_pos) memmove(c->comp_buf, c->comp_buf + c->comp_pos, avail);
+        c->comp_pos = 0;
+        if (avail < CAR_COMP_READ_MAX)
+            avail += c->io.tx_read(c->io.ctx, c->comp_buf + avail, CAR_COMP_READ_MAX - avail);
+        c->comp_len = avail;
+        if (!avail) return;
+        const uint8_t *app = c->comp_buf;
         /* The block's room past its tag byte.  The model encodes as many of
          * the queued bytes as fill it -- whatever the ratio, with no trial
          * and no estimate: a window sized to the stored bytes left a text
          * block 40 % full, and one sized to a guessed ratio can overshoot,
          * and an overshoot cannot be undone (the model has consumed the
-         * bytes).  The block then carries exactly the bytes the model took,
-         * compressed, or stored if it did not shrink; the receiver feeds a
-         * stored block through its own model (car_comp_absorb), so the two
-         * stay equal. */
+         * bytes).  The block then goes compressed or stored, whichever
+         * carries more of them (car_comp_wins): what the coder made of the
+         * bytes is the measure of whether they compress. */
         size_t room = (size_t)max_k * P - BLOCK_CHECK - 1;
         uint8_t enc[CAR_MAX_K * CAR_PIECE];
         size_t used = 0, clen = 0;     /* clen: the segments' bytes, lengths included */
-        /* A payload that did not shrink the last blocks (an archive, a JPEG,
-         * ciphertext) is cut full-size and stored without being encoded: an
-         * encoded block that did not shrink carries only the bytes its output
-         * filled the room with, ~3 % short, which is ~8 % more airtime on a
-         * session of them.  The model is fed the bytes all the same
-         * (car_comp_absorb: the receiver feeds a stored block the same way),
-         * and every 8th block is encoded again, so a payload that turns
-         * compressible is found again within a few blocks. */
-        bool skip = c->comp_run >= 2 && (c->comp_run & 7) != 0;
         /* The coded bytes go out as a run of SEGMENTS, each its own flush of the
          * range coder, [length u16][raw count u16, coder bytes]: the receiver
          * decodes and delivers a segment as soon as its bytes have arrived in
@@ -1047,7 +1040,7 @@ static void open_block(car_t *c, int max_k)
          * review).  The model carries across segments, so both ends' models stay
          * equal; only the coder restarts, which costs ~3.5 % of the wire bytes at
          * CAR_SEG_ROOM. */
-        while (!skip && used < avail) {
+        while (used < avail) {
             size_t left = room - clen;
             if (left < CAR_SEG_HDR + CAR_SEG_MIN) break;
             size_t cap = left - CAR_SEG_HDR < CAR_SEG_ROOM ? left - CAR_SEG_HDR : CAR_SEG_ROOM, u = 0;
@@ -1062,24 +1055,14 @@ static void open_block(car_t *c, int max_k)
             clen += CAR_SEG_HDR + cl;
             used += u;
         }
-        if (!used) {                 /* skipped, or not even one byte fits the room: store what does */
-            size_t take = avail < room ? avail : room;
-            if (!take) return;
-            car_comp_absorb(c->comp_cs, app, take);
-            used = take; clen = 0;
-        }
-        if (clen && clen < used) {   /* it shrank: the block carries every byte the model took */
+        size_t raw = avail < room ? avail : room;   /* what the block holds stored */
+        if (car_comp_wins(used, clen, raw)) {
             buf[0] = 1;
             memcpy(buf + 1, enc, clen);
             plen = clen + 1;
-            c->comp_run = 0;
-        } else {                     /* stored: the tag says so */
-            if (c->comp_run < 1000000) c->comp_run++;
-            if (used > room) {       /* cannot happen: a block that did not shrink fits its room */
-                if (!c->failed) c->failed = "a stored block overflowed its room";
-                c->comp_pos = c->comp_len;   /* nothing more to open: no spin */
-                return;
-            }
+        } else {                     /* stored, and full: the model takes the rest too */
+            car_comp_absorb(c->comp_cs, app + used, raw - used);
+            used = raw;
             buf[0] = 0;
             memcpy(buf + 1, app, used);
             plen = used + 1;

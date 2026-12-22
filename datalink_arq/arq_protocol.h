@@ -303,16 +303,17 @@ void arq_protocol_set_short_connect(bool on);
 extern _Atomic int arq_call_scanning;
 void arq_protocol_set_call_scanning(bool on);
 
-/* Whether a listening station answers a CALL for a new session that
- * advertises 500 Hz (BW500).  Off, such a CALL is not answered (fsm_listening):
- * no ACCEPT on the air, no CONNECTED to the host (a scanner held while the
+/* Whether this station takes 500 Hz sessions.  Off, a listening station does
+ * not answer a CALL for a new session that advertises 500 Hz (BW500):
+ * (fsm_listening) no ACCEPT on the air, no CONNECTED to the host (a scanner held while the
  * CALL arrived is released, arrival_hold), as when encryption is required and
  * the caller cannot meet it.  For a station that takes only wide sessions:
  * one in the US ACDS segments, where wide stations must operate and narrow
- * ones may go elsewhere.  The CALL's own bandwidth decides, not the carrier it
- * came on: a wider caller's CALLs on the 500 Hz MFSK (arq_call_carrier)
- * advertise its own bandwidth and are answered (refuses_narrow).  Our own CALLs, and the
- * session a narrow callee's ACCEPT makes, are not affected. */
+ * ones may go elsewhere.  Nor does it answer a CALL on the 500 Hz MFSK
+ * (arq_call_carrier) from a wider caller, whose other CALLs it answers
+ * (refuses_narrow, refuses_narrow_carrier).  And a call of ours made wide ends
+ * if the callee's ACCEPT says 500 Hz (fsm_calling); one made at BW500
+ * connects.  Our own CALLs on the 500 Hz MFSK are arq_call_mfsk500's. */
 #define ARQ_ANSWER_BW500_DEFAULT 1
 extern _Atomic int arq_answer_bw500;
 void arq_protocol_set_answer_bw500(bool on);

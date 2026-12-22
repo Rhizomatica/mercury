@@ -1060,6 +1060,30 @@ static void test_carousel_comp_stores_what_does_not_compress(void)
     TEST_ASSERT_LESS_THAN_UINT64_MESSAGE(plain.done_ms + plain.done_ms / 20, comp.done_ms, what);
 }
 
+/* On the 500 Hz MFSK floor a session is a few blocks long, and the blocks that
+ * did not shrink used to go out with only the bytes the coder had taken: 443 of
+ * random data in 180 s against 544 with compression off, seed 1.  Every block is
+ * full now, and the tag bytes are all it is behind. */
+static void test_carousel_comp_keeps_up_with_plain_on_the_floor(void)
+{
+    car_sim_result_t plain, comp;
+    char what[96];
+
+    setenv("CAR_RANDOM_PAYLOAD", "1", 1);
+    setenv("CAR_BW", "500", 1);
+    carousel_sim_run(1, "cliff:-12", false, 180000, &plain);
+    setenv("CAR_COMP", "1", 1);
+    carousel_sim_run(1, "cliff:-12", false, 180000, &comp);
+    unsetenv("CAR_COMP");
+    unsetenv("CAR_BW");
+    unsetenv("CAR_RANDOM_PAYLOAD");
+
+    snprintf(what, sizeof(what), "plain a2b %d intact %d, comp a2b %d intact %d",
+             (int)plain.a2b, (int)plain.intact, (int)comp.a2b, (int)comp.intact);
+    TEST_ASSERT_TRUE_MESSAGE(plain.intact && comp.intact, what);
+    TEST_ASSERT_GREATER_OR_EQUAL_MESSAGE(plain.a2b - plain.a2b / 50, comp.a2b, what);
+}
+
 /* Stored blocks between compressed ones: text with an incompressible
  * stretch in it.  With a model that carries across blocks, the receiver has
  * to feed what was stored through its own model -- without that every
@@ -1154,6 +1178,7 @@ int main(void)
     RUN_TEST(test_carousel_comp_round_trip);
     RUN_TEST(test_carousel_comp_streams_to_the_application);
     RUN_TEST(test_carousel_comp_stores_what_does_not_compress);
+    RUN_TEST(test_carousel_comp_keeps_up_with_plain_on_the_floor);
     RUN_TEST(test_carousel_comp_engages_at_bulk_depth);
     RUN_TEST(test_carousel_comp_mixed_stored_and_compressed);
     RUN_TEST(test_carousel_bw500_control_loss_does_not_stall);

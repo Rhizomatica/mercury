@@ -174,11 +174,6 @@ typedef struct {
                                      * window counts blocks, so the in-flight
                                      * bytes must not fall with the compression */
     size_t  comp_len, comp_pos;     /* ...how many, and how many are cut in */
-    int      comp_run;              /* blocks in a row that went stored (sender): past
-                                     * 2, the next are cut full-size and stored, the
-                                     * model fed without encoding, and every 8th
-                                     * is encoded again to see if the payload turned
-                                     * compressible */
     uint8_t *comp_app;              /* the peer's decompressed bytes: as many as
                                      * a block may carry (CAR_COMP_READ_MAX) */
     bool     idle;                  /* nothing in flight either way */

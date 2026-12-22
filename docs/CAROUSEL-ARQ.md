@@ -223,13 +223,22 @@ One adaptive model per direction lives for the session, and the blocks (and the
 segments within them) go through it in order, which the window already guarantees.  The sender encodes
 as many of the queued bytes as fill the block's room (the model stops at the
 room: no trial and no ratio estimate), so the block carries more of them the
-better they compress.  A model cannot be un-fed, so a block that did not shrink
-is sent stored with the same bytes, and the receiver feeds a stored block
-through its own model (`car_comp_absorb`): the two models stay equal, and a
-stored block between compressed ones is no break.  A payload that did not shrink
-for two blocks is then cut full-size and stored, the model fed without being
-encoded, and encoded again on every 8th block, so an archive or a picture costs
-the tag byte a block and a compressible stretch after it is found again.
+better they compress.
+
+Whether a block compresses is measured, not guessed.  The coder spends
+-log2 p(byte | the bytes before it) bits on each byte, so the encoded length is
+the data's information as the model sees it, and no estimate made beforehand
+beats it.  It costs no extra CPU either: the model has to take the bytes
+whichever way they go.  The block goes compressed or stored, whichever carries
+more of the queued bytes, and the shorter one if they carry the same
+(`car_comp_wins`).  So an archive or a picture costs the tag byte a block, a
+compressible stretch in it is used at once, and there is nothing to tune.  An
+encrypted session's records follow the same rule (`arq_crypto.c`).
+
+A model cannot be un-fed, so the bytes of a stored block go through both models
+all the same (`car_comp_absorb`): the sender's takes those the coder did not
+reach, the receiver's takes them all.  The two stay equal, and a stored block
+between compressed ones is no break (`specs/carousel/BlockForm.tla`).
 
 POLL / HANDOVER / STATUS, in DATAC16 (14 bytes):
 

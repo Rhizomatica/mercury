@@ -10,6 +10,7 @@
 #                (make tla TLA_ONLY=<config>)
 # A new .cfg gets a line here, with the result its README states.
 carousel  Adversary_Floor                  CarouselBlocks     ok                     long
+carousel  BlockForm                        BlockForm          ok                     quick
 carousel  DirDone                          DirDone            ok                     quick
 carousel  Honest_Above                     CarouselBlocks     ok                     long
 carousel  Honest_Above_W3                  CarouselBlocks     ok                     long
@@ -20,6 +21,11 @@ carousel  Live_Honest_Above                CarouselBlocks     ok                
 carousel  Live_Honest_Above_3              CarouselBlocks     ok                     long
 carousel  Live_Honest_Floor                CarouselBlocks     ok                     huge
 carousel  Live_Spurious_Floor              CarouselBlocks     ok                     long
+carousel  Mut_bf_deafrx                    BlockForm          ModelsEqual            quick
+carousel  Mut_bf_drain                     BlockForm          NotBehind              quick
+carousel  Mut_bf_noabsorb                  BlockForm          ModelsEqual            quick
+carousel  Mut_bf_short                     BlockForm          NotBehind              quick
+carousel  Mut_bf_shrank                    BlockForm          NotBehind              quick
 carousel  Mut_dd_keepstatus                DirDone            Sound                  quick
 carousel  Mut_dd_offerany                  DirDone            Sound                  quick
 carousel  ProofCheck                       ProofCheck         ok                     quick
@@ -87,6 +93,10 @@ connect   ConnectHandshake_big             ConnectHandshake   ok                
 connect   ConnectHandshake_creq            ConnectHandshake   ok                     quick
 connect   ConnectHandshake_ereq            ConnectHandshake   ok                     quick
 connect   ConnectHandshake_narrow          ConnectHandshake   ok                     quick
+connect   ConnectHandshake_cnarrow         ConnectHandshake   ok                     quick
+connect   ConnectHandshake_bothnarrow      ConnectHandshake   ok                     quick
+connect   Mut_narrowtake                   ConnectHandshake   CallerWide             quick
+connect   Mut_narrowcarrier                ConnectHandshake   CarrierOff             quick
 connect   ConnectHandshake_old24           ConnectHandshake   ok                     quick
 connect   ConnectHandshake_old20           ConnectHandshake   SameLadder             quick
 connect   ConnectHandshake_old26           ConnectHandshake   ok                     quick

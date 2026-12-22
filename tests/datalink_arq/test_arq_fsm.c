@@ -5059,17 +5059,15 @@ void test_answer_bw500_off_ignores_a_narrow_call(void)
     TEST_ASSERT_EQUAL_INT(ARQ_CONN_LISTENING, sess.conn_state);
 }
 
-/* Off: wide callers are answered, whatever the carrier.  A BW2300 caller's
- * CALLs on the 500 Hz MFSK (arq_call_carrier) advertise 2300 Hz: the
- * bandwidth decides, not the carrier.  And a narrow CALL first does not stop
- * a wide one after it. */
-void test_answer_bw500_off_answers_wide_calls_on_any_carrier(void)
+/* Off: wide callers are answered on DATAC16 and the 1 kHz MFSK, and a narrow
+ * CALL first does not stop a wide one after it. */
+void test_answer_bw500_off_answers_wide_calls(void)
 {
     arq_protocol_set_answer_bw500(false);
     const int bws[]   = { ARQ_BANDWIDTH_FULL_HZ, ARQ_BANDWIDTH_TACTICAL_HZ };
-    const int modes[] = { FREEDV_MODE_DATAC16, MERCURY_MODE_MFSK, MERCURY_MODE_MFSK_N32 };
+    const int modes[] = { FREEDV_MODE_DATAC16, MERCURY_MODE_MFSK };
     for (size_t b = 0; b < 2; b++)
-        for (size_t m = 0; m < 3; m++)
+        for (size_t m = 0; m < 2; m++)
         {
             setUp();
             arq_protocol_set_answer_bw500(false);
@@ -5269,22 +5267,176 @@ void test_answer_bw500_off_narrow_redial_still_ends_a_teardown(void)
     TEST_ASSERT_EQUAL_INT(0, fake_notify_pending_fake.call_count);
 }
 
-/* Our own CALL is unaffected: a narrow callee's ACCEPT still connects. */
-void test_answer_bw500_off_does_not_refuse_a_narrow_accept(void)
+/* Off: a wide caller's CALL on the 500 Hz MFSK is not answered -- the ACCEPT
+ * would go there and make it the session's floor -- and its next one on the
+ * control mode is.  With the setting on it is answered, as before. */
+void test_answer_bw500_off_ignores_a_wide_call_on_mfsk500(void)
 {
     arq_protocol_set_answer_bw500(false);
+    listen_on();
+    arq_event_t ev = bw_call(ARQ_BANDWIDTH_FULL_HZ, MERCURY_MODE_MFSK_N32, 0x42, "W1WID");
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_LISTENING, sess.conn_state);
+    TEST_ASSERT_EQUAL_INT(0, fake_notify_pending_fake.call_count);
+    TEST_ASSERT_EQUAL_STRING("", sess.remote_call);
+    ev.mode = FREEDV_MODE_DATAC16;
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_ACCEPTING, sess.conn_state);
+
+    setUp();
+    arq_protocol_set_answer_bw500(true);
+    listen_on();
+    ev.mode = MERCURY_MODE_MFSK_N32;
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_ACCEPTING, sess.conn_state);
+}
+
+/* Off, with short connect frames on: the 500 Hz short CALL is not answered
+ * either (its ACCEPT would make the 500 Hz MFSK the floor); the 1 kHz one is. */
+void test_answer_bw500_off_ignores_a_short_call_at_500(void)
+{
+    arq_protocol_set_answer_bw500(false);
+    arq_protocol_set_short_connect(true);
+    listen_on();
+    arq_event_t ev = bw_call(ARQ_BANDWIDTH_FULL_HZ, MERCURY_MODE_MFSK_N32_SC, 0x42, "W1WID");
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_LISTENING, sess.conn_state);
+    TEST_ASSERT_EQUAL_INT(0, fake_notify_pending_fake.call_count);
+    ev.mode = MERCURY_MODE_MFSK_SC;
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_ACCEPTING, sess.conn_state);
+}
+
+/* Off: the caller we are answering repeats its CALL on the 500 Hz MFSK.  The
+ * answer stays open and the scanner held, nothing is keyed there, and its
+ * next CALL on the 1 kHz MFSK gets the ACCEPT, on that carrier. */
+void test_answer_bw500_off_no_accept_to_a_repeat_on_mfsk500(void)
+{
+    arq_protocol_set_answer_bw500(false);
+    listen_on();
+    arq_event_t ev = bw_call(ARQ_BANDWIDTH_FULL_HZ, FREEDV_MODE_DATAC16, 0x42, "W1WID");
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(1, accepts_after_guard());
+    arq_event_t window = make_event(ARQ_EV_TIMER_RETRY);
+    arq_fsm_dispatch(&sess, &window);
+    uint16_t seed = sess.crc_seed;
+    RESET_FAKE(fake_send_tx_frame);
+
+    ev.mode = MERCURY_MODE_MFSK_N32;
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_ACCEPTING, sess.conn_state);
+    TEST_ASSERT_EQUAL_UINT16(seed, sess.crc_seed);
+    TEST_ASSERT_EQUAL_INT(ARQ_ACCEPT_RETRY_SLOTS, sess.tx_retries_left);
+    TEST_ASSERT_NOT_EQUAL(MERCURY_MODE_MFSK_N32, sess.call_rx_mode);
+    TEST_ASSERT_EQUAL_INT(0, accepts_after_guard());
+
+    ev.mode = MERCURY_MODE_MFSK;
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(MERCURY_MODE_MFSK, sess.call_rx_mode);
+    TEST_ASSERT_EQUAL_INT(1, accepts_after_guard());
+}
+
+/* Likewise once our ACCEPTs have run out: the fallback is kept as it was. */
+void test_answer_bw500_off_fallback_ignores_a_repeat_on_mfsk500(void)
+{
+    arq_protocol_set_answer_bw500(false);
+    listen_on();
+    arq_event_t ev = bw_call(ARQ_BANDWIDTH_FULL_HZ, FREEDV_MODE_DATAC16, 0x42, "W1WID");
+    arq_fsm_dispatch(&sess, &ev);
+    accept_until_fallback();
+    TEST_ASSERT_TRUE(sess.accept_fallback);
+    uint16_t seed = sess.crc_seed;
+    ev.mode = MERCURY_MODE_MFSK_N32;
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_LISTENING, sess.conn_state);
+    TEST_ASSERT_TRUE(sess.accept_fallback);
+    TEST_ASSERT_EQUAL_UINT16(seed, sess.crc_seed);
+    ev.mode = FREEDV_MODE_DATAC16;
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_ACCEPTING, sess.conn_state);
+}
+
+/* Our own call at own_bw, answered by the callee at accept_bw. */
+static void call_answered_at(int own_bw, int accept_bw)
+{
     int saved_bw = arq_conn.bw;
-    arq_conn.bw = ARQ_BANDWIDTH_FULL_HZ;
+    arq_conn.bw = own_bw;
     listen_on();
     arq_event_t ev = make_event(ARQ_EV_APP_CONNECT);
     strncpy(ev.remote_call, "DST1", CALLSIGN_MAX_SIZE);
     arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_CALLING, sess.conn_state);
+    RESET_FAKE(fake_notify_connected);
+    RESET_FAKE(fake_notify_disconnected);
+    RESET_FAKE(fake_send_tx_frame);
     ev = make_event(ARQ_EV_RX_ACCEPT);
     ev.session_id = sess.session_id;
-    ev.bw_hz = ARQ_BANDWIDTH_NARROW_HZ;
+    ev.bw_hz = accept_bw;
     strncpy(ev.remote_call, "DST1", CALLSIGN_MAX_SIZE);
     arq_fsm_dispatch(&sess, &ev);
     arq_conn.bw = saved_bw;
+}
+
+/* Off: a wide call of ours that a BW500 callee answers ends there: no
+ * session, one DISCONNECT a reply guard later to free the callee, on the
+ * control mode, and the host told once it is out.  With LISTEN OFF too: BPQ32
+ * sends it before a CONNECT.  On air, K7EK -> KG9NI 2026-12-19 16:35Z, it ran
+ * as a 500 Hz session. */
+void test_answer_bw500_off_ends_a_wide_call_answered_narrow(void)
+{
+    const int bws[] = { ARQ_BANDWIDTH_FULL_HZ, ARQ_BANDWIDTH_TACTICAL_HZ };
+    for (size_t i = 0; i < 4; i++)
+    {
+        setUp();
+        arq_protocol_set_answer_bw500(false);
+        bool listen = i < 2;
+        /* an earlier session's floor must not carry the DISCONNECT */
+        sess.ctl_floor_at_stop = true;
+        sess.floor_mode = MERCURY_MODE_MFSK_N32;
+        call_answered_at(bws[i % 2], ARQ_BANDWIDTH_NARROW_HZ);
+        sess.listen_enabled = listen;
+        TEST_ASSERT_EQUAL_INT(ARQ_CONN_DISCONNECTING, sess.conn_state);
+        TEST_ASSERT_EQUAL_INT(0, fake_send_tx_frame_fake.call_count);
+        TEST_ASSERT_EQUAL_INT(ARQ_EV_TIMER_ACK, sess.deadline_event);
+        TEST_ASSERT_EQUAL_UINT64(time_now_ms() + ARQ_CHANNEL_GUARD_MS, sess.deadline_ms);
+
+        for (int n = 0; n < 20 && !fake_send_tx_frame_fake.call_count; n++)
+        {
+            mock_set_uptime_ms(sess.deadline_ms);
+            arq_event_t t = make_event(sess.deadline_event);
+            arq_fsm_dispatch(&sess, &t);
+        }
+        TEST_ASSERT_EQUAL_INT(1, fake_send_tx_frame_fake.call_count);
+        TEST_ASSERT_EQUAL_INT(FREEDV_MODE_DATAC16, fake_send_tx_frame_fake.arg1_val);
+        TEST_ASSERT_EQUAL_INT(0, fake_notify_disconnected_fake.call_count);
+        arq_event_t ev = make_event(ARQ_EV_TX_STARTED);
+        arq_fsm_dispatch(&sess, &ev);
+        ev = make_event(ARQ_EV_TX_COMPLETE);
+        arq_fsm_dispatch(&sess, &ev);
+
+        TEST_ASSERT_EQUAL_INT(listen ? ARQ_CONN_LISTENING : ARQ_CONN_DISCONNECTED, sess.conn_state);
+        TEST_ASSERT_EQUAL_UINT64(UINT64_MAX, sess.deadline_ms);
+        TEST_ASSERT_EQUAL_INT(0, fake_notify_connected_fake.call_count);
+        TEST_ASSERT_EQUAL_INT(1, fake_notify_disconnected_fake.call_count);
+        TEST_ASSERT_EQUAL_INT(1, fake_send_tx_frame_fake.call_count);
+        TEST_ASSERT_EQUAL_INT(0, sess.crc_seed);
+    }
+}
+
+/* ...but one the host made at BW500 connects, as does a wide one answered
+ * wide, and with the setting on a wide one answered at 500 Hz. */
+void test_answer_bw500_off_other_calls_connect(void)
+{
+    arq_protocol_set_answer_bw500(false);
+    call_answered_at(ARQ_BANDWIDTH_NARROW_HZ, ARQ_BANDWIDTH_NARROW_HZ);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_CONNECTED, sess.conn_state);
+    setUp();
+    arq_protocol_set_answer_bw500(false);
+    call_answered_at(ARQ_BANDWIDTH_FULL_HZ, ARQ_BANDWIDTH_FULL_HZ);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_CONNECTED, sess.conn_state);
+    setUp();
+    arq_protocol_set_answer_bw500(true);
+    call_answered_at(ARQ_BANDWIDTH_FULL_HZ, ARQ_BANDWIDTH_NARROW_HZ);
     TEST_ASSERT_EQUAL_INT(ARQ_CONN_CONNECTED, sess.conn_state);
 }
 
@@ -5470,7 +5622,7 @@ int main(void)
     RUN_TEST(test_callee_records_the_accept_carrier);
     RUN_TEST(test_answer_bw500_default_answers_a_narrow_call);
     RUN_TEST(test_answer_bw500_off_ignores_a_narrow_call);
-    RUN_TEST(test_answer_bw500_off_answers_wide_calls_on_any_carrier);
+    RUN_TEST(test_answer_bw500_off_answers_wide_calls);
     RUN_TEST(test_answer_bw500_off_leaves_an_accept_fallback_alone);
     RUN_TEST(test_answer_bw500_off_still_answers_a_repeat_of_an_answered_session);
     RUN_TEST(test_answer_bw500_off_narrow_redial_ends_the_answer);
@@ -5478,6 +5630,11 @@ int main(void)
     RUN_TEST(test_answer_bw500_on_narrow_redial_is_answered);
     RUN_TEST(test_answer_bw500_off_narrow_redial_still_ends_the_session);
     RUN_TEST(test_answer_bw500_off_narrow_redial_still_ends_a_teardown);
-    RUN_TEST(test_answer_bw500_off_does_not_refuse_a_narrow_accept);
+    RUN_TEST(test_answer_bw500_off_ignores_a_wide_call_on_mfsk500);
+    RUN_TEST(test_answer_bw500_off_ignores_a_short_call_at_500);
+    RUN_TEST(test_answer_bw500_off_no_accept_to_a_repeat_on_mfsk500);
+    RUN_TEST(test_answer_bw500_off_fallback_ignores_a_repeat_on_mfsk500);
+    RUN_TEST(test_answer_bw500_off_ends_a_wide_call_answered_narrow);
+    RUN_TEST(test_answer_bw500_off_other_calls_connect);
     return UNITY_END();
 }
