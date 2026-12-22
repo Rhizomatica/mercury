@@ -911,6 +911,17 @@ static int cb_tx_backlog(void)
     return n;
 }
 
+/* The queue as BUFFER counts it: tx_backlog_locked, but with the client's
+ * bytes counted before an encrypted session is up too (arq_xs_buffer_pending).
+ * Under g_app_tx_mtx. */
+static int buffer_backlog_locked(void)
+{
+    size_t plain = size_buffer(g_app_tx_buf);
+    return (arq_crypto_mode() == ARQ_CRYPTO_OFF)
+           ? (int)plain
+           : (int)arq_xs_buffer_pending(&g_xs, plain);
+}
+
 /* A CONNECT held for the station ID (sid_hold_connect): from it on, the
  * host's bytes are for the new call, and the session still ending takes no
  * more of them (STATION-ID-PLAN.md, "The host's bytes").  The FSM's view
@@ -3005,7 +3016,7 @@ int arq_buffer_bytes_nowait(void)
      * (arq_fsm.c, buffer_not_zero).  Read the other way round, both could
      * read 0 with the bytes in between. */
     pthread_mutex_lock(&g_app_tx_mtx);
-    int queued = buffer_shown_locked(tx_backlog_locked());
+    int queued = buffer_shown_locked(buffer_backlog_locked());
     pthread_mutex_unlock(&g_app_tx_mtx);
     return queued + arq_fsm_tx_inflight_published();
 }
