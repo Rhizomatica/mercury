@@ -348,6 +348,28 @@ static int session_tx_read(arq_session_t *sess, uint8_t *buf, size_t len)
     return n > 0 ? n : 0;
 }
 
+/* TIMER_RETRY spent this slot before asking for its carrier. Leave a
+ * DATAC16 attempt in this call, even if RETRIES changed while it was
+ * held. Budget for the normal PTT-off wait and the larger retry rank;
+ * a later busy channel can still hold the retry past the time cap. */
+static bool short_call_fits(const arq_session_t *sess)
+{
+    if (sess->tx_retries_left <= 0)
+        return false;
+    int bw = arq_get_bw();
+    if (bw != ARQ_BANDWIDTH_FULL_HZ && bw != ARQ_BANDWIDTH_TACTICAL_HZ)
+        return false;
+    int cap = atomic_load(&arq_call_max_s);
+    if (!cap)
+        return true;
+    const arq_mode_timing_t *tm = arq_protocol_mode_timing(ARQ_CONTROL_MODE_FAST);
+    if (!tm)
+        return false;
+    uint64_t slot_ms = (uint64_t)((tm->frame_duration_s + arq_protocol_call_interval_s()) * 1000.0f + 0.5f);
+    return time_now_ms() - sess->state_enter_ms + slot_ms + atomic_load(&arq_retry_stagger_ms)
+           < (uint64_t)cap * 1000;
+}
+
 int arq_call_carrier(const arq_session_t *sess)
 {
     if (!sess) return ARQ_CONTROL_MODE;
@@ -363,12 +385,17 @@ int arq_call_carrier(const arq_session_t *sess)
                           ARQ_CALL_SCAN_FLOOR_EVERY - 1;
         return mfsk_only || floor_turn ? arq_floor_mode(arq_get_bw()) : sess->control_mode;
     }
-    if (!mfsk_only && sess->call_sends_done < ARQ_CALL_FAST_SLOTS)
+    int fast_slots = ARQ_CALL_FAST_SLOTS;
+    if (!mfsk_only && sess->call_sends_done < fast_slots) {
+        if (!sess->call_sends_done && atomic_load(&arq_short_call) &&
+            fast_slots > 1 && short_call_fits(sess))
+            return ARQ_CONTROL_MODE_FAST;
         return sess->control_mode;
+    }
     /* The floor of my own bandwidth: the callee answers min(its own, mine),
      * and a BW500 station listens on the 500 Hz floor. */
     int floor = arq_floor_mode(arq_get_bw());
-    int n = sess->call_sends_done - (mfsk_only ? 0 : ARQ_CALL_FAST_SLOTS);
+    int n = sess->call_sends_done - (mfsk_only ? 0 : fast_slots);
     /* At 500 Hz, or wider with arq:call_mfsk500 off: the floor and the
      * control mode in turn.  On air (KG9NI calling K7EK, 2026-11-22) K7EK
      * scanned four channels, 16.7 s on each; every 27 s CALL of KG9NI's fell
@@ -581,6 +608,10 @@ static void send_call_accept(arq_session_t *sess, bool is_accept)
          * sends both on MFSK (arq_call_carrier, accept_keys). */
         int mode = is_accept ? (sess->call_rx_mode > 0 ? sess->call_rx_mode : sess->control_mode)
                              : arq_call_carrier(sess);
+        /* PSKC spans 1300 Hz. Both control carriers are heard in
+         * parallel, so a narrow station can still answer on DATAC16. */
+        if (is_accept && mode == ARQ_CONTROL_MODE_FAST && bw_hz == ARQ_BANDWIDTH_NARROW_HZ)
+            mode = ARQ_CONTROL_MODE;
         if (!is_accept) {
             sess->call_carrier = mode;
             sess->call_sends_done++;
@@ -593,7 +624,7 @@ static void send_call_accept(arq_session_t *sess, bool is_accept)
         /* Why an ACCEPT goes on the floor is logged where the CALL is at
          * hand (log_accept_carrier): the CALL came on it, or a repeat on the
          * control mode moved it there. */
-        if (mode != sess->control_mode)
+        if (mercury_mode_is_mfsk(mode))
         {
             if (is_accept)
                 HLOGI(LOG_COMP, "ACCEPT on the MFSK floor");

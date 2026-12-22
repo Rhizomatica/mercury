@@ -159,6 +159,7 @@ void tearDown(void)
     arq_protocol_set_call_max_s(ARQ_CALL_MAX_S_DEFAULT);
     arq_protocol_set_call_mfsk500(ARQ_CALL_MFSK500_DEFAULT);
     arq_protocol_set_call_scanning(ARQ_CALL_SCANNING_DEFAULT);
+    arq_protocol_set_short_call(ARQ_SHORT_CALL_DEFAULT);
     unsetenv("MERCURY_CONNECT_DEAF_DB");
     arq_protocol_set_answer_bw500(ARQ_ANSWER_BW500_DEFAULT);
 }
@@ -1719,6 +1720,100 @@ void test_call_mfsk500_off_alternates_floor_and_control_mode(void)
     }
     atomic_store(&arq_tx_mfsk_only, 0);
     arq_conn.bw = 0;
+}
+
+void test_short_call_accept_and_lost_answer(void)
+{
+    arq_event_t ev = make_event(ARQ_EV_APP_LISTEN);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_MODE_FAST, answer_mode(ARQ_CONTROL_MODE_FAST));
+    TEST_ASSERT_EQUAL_INT(MERCURY_MODE_MFSK, answer_mode(ARQ_CONTROL_MODE));
+}
+
+void test_short_call_gets_a_narrow_answer_at_bw500(void)
+{
+    extern int arq_test_session_bw_hz;
+    int saved = arq_test_session_bw_hz;
+    arq_test_session_bw_hz = ARQ_BANDWIDTH_NARROW_HZ;
+    arq_event_t ev = make_event(ARQ_EV_APP_LISTEN);
+    arq_fsm_dispatch(&sess, &ev);
+    int mode = answer_mode(ARQ_CONTROL_MODE_FAST);
+    arq_test_session_bw_hz = saved;
+    TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_MODE, mode);
+}
+
+void test_short_call_only_replaces_the_first_wide_slot(void)
+{
+    int saved_bw = arq_conn.bw;
+    sess.control_mode = ARQ_CONTROL_MODE;
+    sess.call_sends_done = 0;
+    sess.tx_retries_left = 1;
+    sess.state_enter_ms = time_now_ms();
+    arq_conn.bw = ARQ_BANDWIDTH_FULL_HZ;
+    TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_MODE, arq_call_carrier(&sess));
+    arq_protocol_set_short_call(true);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_MODE_FAST, arq_call_carrier(&sess));
+    arq_conn.bw = ARQ_BANDWIDTH_TACTICAL_HZ;
+    TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_MODE_FAST, arq_call_carrier(&sess));
+    arq_conn.bw = ARQ_BANDWIDTH_NARROW_HZ;
+    TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_MODE, arq_call_carrier(&sess));
+    arq_conn.bw = ARQ_BANDWIDTH_FULL_HZ;
+    atomic_store(&arq_tx_mfsk_only, 1);
+    int floor = arq_call_carrier(&sess);
+    atomic_store(&arq_tx_mfsk_only, 0);
+    TEST_ASSERT_EQUAL_INT(MERCURY_MODE_MFSK, floor);
+    arq_protocol_set_call_scanning(true);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_MODE, arq_call_carrier(&sess));
+    arq_protocol_set_call_scanning(false);
+    /* The current call has one retry, despite a new host setting. */
+    atomic_store(&arq_call_retry_slots, 0);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_MODE_FAST, arq_call_carrier(&sess));
+    atomic_store(&arq_call_retry_slots, ARQ_CALL_RETRY_SLOTS_DEFAULT);
+    sess.tx_retries_left = 0;
+    TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_MODE, arq_call_carrier(&sess));
+    arq_conn.bw = saved_bw;
+}
+
+void test_short_call_leaves_time_for_datac16_after_a_hold(void)
+{
+    int saved_bw = arq_conn.bw;
+    arq_conn.bw = ARQ_BANDWIDTH_FULL_HZ;
+    arq_protocol_set_short_call(true);
+    sess.control_mode = ARQ_CONTROL_MODE;
+    sess.state_enter_ms = time_now_ms();
+    sess.tx_retries_left = 1;
+    arq_protocol_set_call_max_s(30);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_MODE_FAST, arq_call_carrier(&sess));
+    mock_set_uptime_ms(sess.state_enter_ms + 25000);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_MODE, arq_call_carrier(&sess));
+    arq_protocol_set_call_max_s(0);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_MODE_FAST, arq_call_carrier(&sess));
+    arq_conn.bw = saved_bw;
+}
+
+void test_short_call_miss_keeps_the_long_retry_and_both_floors(void)
+{
+    int saved_bw = arq_conn.bw;
+    arq_conn.bw = ARQ_BANDWIDTH_FULL_HZ;
+    arq_protocol_set_short_call(true);
+    arq_event_t ev = make_event(ARQ_EV_APP_CONNECT);
+    snprintf(ev.remote_call, CALLSIGN_MAX_SIZE, "%s", "REMOTE1");
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_MODE_FAST, fake_send_tx_frame_fake.arg1_val);
+    uint8_t id = sess.session_id;
+    const int next[] = { ARQ_CONTROL_MODE, MERCURY_MODE_MFSK,
+                         MERCURY_MODE_MFSK_N32, MERCURY_MODE_MFSK_N32 };
+    for (size_t i = 0; i < sizeof(next) / sizeof(*next); i++) {
+        ev = make_event(ARQ_EV_TX_COMPLETE);
+        arq_fsm_dispatch(&sess, &ev);
+        RESET_FAKE(fake_send_tx_frame);
+        ev = make_event(ARQ_EV_TIMER_RETRY);
+        arq_fsm_dispatch(&sess, &ev);
+        TEST_ASSERT_EQUAL_INT(1, fake_send_tx_frame_fake.call_count);
+        TEST_ASSERT_EQUAL_INT(next[i], fake_send_tx_frame_fake.arg1_val);
+        TEST_ASSERT_EQUAL_INT(id, sess.session_id);
+    }
+    arq_conn.bw = saved_bw;
 }
 
 /* arq:call_scanning (#807): the control mode, every 8th CALL on the
@@ -5294,6 +5389,11 @@ int main(void)
     RUN_TEST(test_wide_caller_also_calls_on_the_500_hz_mfsk);
     RUN_TEST(test_call_mfsk500_off_alternates_floor_and_control_mode);
     RUN_TEST(test_call_scanning_carriers);
+    RUN_TEST(test_short_call_only_replaces_the_first_wide_slot);
+    RUN_TEST(test_short_call_leaves_time_for_datac16_after_a_hold);
+    RUN_TEST(test_short_call_accept_and_lost_answer);
+    RUN_TEST(test_short_call_gets_a_narrow_answer_at_bw500);
+    RUN_TEST(test_short_call_miss_keeps_the_long_retry_and_both_floors);
     RUN_TEST(test_call_scanning_cadence_and_count);
     RUN_TEST(test_call_scanning_mfsk_only_cadence);
     RUN_TEST(test_call_scanning_count_under_call_max_s);

@@ -351,6 +351,12 @@ call_mfsk500 = true
 ; "Calling a scanning gateway" in docs/TNC.md.
 call_scanning = false
 
+; On a good path, try PSKC (1.42 s) instead of DATAC16 on just the
+; first BW2300 or BW2750 CALL. An unanswered CALL still uses up that
+; slot: leave this off on weak or unknown paths. No effect with
+; call_scanning, MFSK-only transmit, or BW500. Default false.
+short_call = false
+
 ; Take 500 Hz sessions (default: true).  Set false for a station that must
 ; stay wide, as in the US ACDS segments, where wideband stations must operate
 ; and narrowband ones can go elsewhere.  Then:

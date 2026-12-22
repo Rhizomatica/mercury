@@ -541,7 +541,8 @@ int arq_fsm_timeout_ms(const arq_session_t *sess, uint64_t now);
  *  ARQ_CALL_FAST_SLOTS, then MFSK and the control mode alternately -- or,
  *  wider than 500 Hz with arq:call_mfsk500 on (the default), the floor and
  *  then the 500 Hz MFSK twice.  With arq:call_scanning, the control mode but
- *  for every ARQ_CALL_SCAN_FLOOR_EVERY-th, on the floor. */
+ *  for every ARQ_CALL_SCAN_FLOOR_EVERY-th, on the floor. Otherwise
+ *  arq:short_call can replace only the first wide DATAC16 CALL with PSKC. */
 int arq_call_carrier(const arq_session_t *sess);
 /** Whether a pattern can arrive now (the modem's detector runs only then). */
 bool arq_fsm_expect_pattern(const arq_session_t *sess, uint64_t now);

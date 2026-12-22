@@ -294,6 +294,12 @@ void arq_protocol_set_call_mfsk500(bool on);
 extern _Atomic int arq_call_scanning;
 void arq_protocol_set_call_scanning(bool on);
 
+/* Try the short control carrier on the first wide, non-scanning CALL.
+ * The ordinary control mode keeps at least one fast slot after it. */
+#define ARQ_SHORT_CALL_DEFAULT 0
+extern _Atomic int arq_short_call;
+void arq_protocol_set_short_call(bool on);
+
 /* Whether this station takes 500 Hz sessions.  Off, a listening station does
  * not answer a CALL for a new session that advertises 500 Hz (BW500):
  * (fsm_listening) no ACCEPT on the air, no CONNECTED to the host (a scanner held while the
