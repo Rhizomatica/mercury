@@ -3307,6 +3307,16 @@ static void m_try(car_t *c, uint64_t now)
             int sl = short_rung(c, lv, m_peer_expect(c), &n);
             if (sl != lv) car_trace(c, "tx: the poll sized for the answer -- lv=%d n=%d, not lv=%d", sl, n, lv);
             m_plan(c, KD_BOTH, sl, n);
+        } else if (!c->hung_up) {
+            /* Not both ways (both_ok: the floor, a lossy link): my round
+             * alone, as m_decide_recv sends it when the data comes before the
+             * choice; it tells S its data came as the ack would.  The ack
+             * went first and the data waited out S's slot after it: 9 to 72 s
+             * in 69 cases in K7EK's logs, 2026-11-19 to 12-21. */
+            car_trace(c, "tx: data came -- my round goes in place of the ack");
+            if (c->tx_level < 0) { c->tx_level = c->peer_snr_level; c->tx_n = 1; }
+            m_enter(c, PH_SEND, now);
+            m_plan(c, KD_ROUND, 0, 0);
         }
     }
     if (c->plan == KD_DONE && now < c->plan_not_before) {     /* waiting for my application */

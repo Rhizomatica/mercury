@@ -327,6 +327,42 @@ void test_car_callee_hangup_acks_last_bytes(void)
     }
 }
 
+/* The caller's application answers just after the caller chose to ack the
+ * callee's last bytes, before the ack is keyed (K7EK-KG9NI, 2026-12-21
+ * 23:49:22Z), on the MFSK floor, where the ack carries no round: the round
+ * goes in the ack's place.  The ack went alone, and the answer waited out the
+ * callee's slot after it: 25 s to deliver, not 14. */
+void test_car_late_answer_goes_in_place_of_the_ack(void)
+{
+    for (uint64_t seed = 1; seed <= 8; seed++) {
+        sim_t *s = idle_session(seed, -4.0);
+        uint8_t banner[35] = "B2A-thirty-five-bytes-of-banner---";
+        uint8_t answer[27] = "A2B-twenty-seven-bytes----";
+        static uint8_t rx[64];
+        queue(s, sim_b(s), banner, sizeof(banner));
+        for (int i = 0; i < 12000 && sim_endpoint_delivered(sim_a(s), rx, sizeof(rx)) < sizeof(banner); i++)
+            sim_run_until_idle(s, 50);
+        TEST_ASSERT_EQUAL_size_t(sizeof(banner), sim_endpoint_delivered(sim_a(s), rx, sizeof(rx)));
+
+        sim_run_until_idle(s, 300);       /* past the choice, before the key */
+        queue(s, sim_a(s), answer, sizeof(answer));
+        uint64_t t0 = sim_clock_now();
+        while (sim_clock_now() - t0 < 60000 && sim_endpoint_delivered(sim_b(s), rx, sizeof(rx)) < sizeof(answer))
+            sim_run_until_idle(s, 100);
+        uint64_t took = sim_clock_now() - t0;
+        TEST_ASSERT_EQUAL_size_t(sizeof(answer), sim_endpoint_delivered(sim_b(s), rx, sizeof(rx)));
+        TEST_ASSERT_EQUAL_MEMORY(answer, rx, sizeof(answer));
+        TEST_ASSERT_LESS_THAN_UINT64_MESSAGE(18000, took, "the answer waited behind an ack of its own");
+
+        /* the callee took the round for the ack: nothing of its is left over */
+        sim_run_until_idle(s, 30000);
+        TEST_ASSERT_EQUAL_size_t(0, car_tx_inflight(sim_endpoint_session(sim_b(s))->car));
+        TEST_ASSERT_EQUAL_size_t(sizeof(banner), sim_endpoint_delivered(sim_a(s), rx, sizeof(rx)));
+        TEST_ASSERT_EQUAL_INT(0, sim_collisions(s));
+        sim_destroy(s);
+    }
+}
+
 /* The mirror case (#585): the callee's last bytes reach the caller, whose
  * application hangs up on them at once, with nothing of its own left.  The
  * ack the caller owed waits APP_GRACE_MS for an answer to carry, and its
@@ -2392,6 +2428,7 @@ int main(void)
     RUN_TEST(test_car_disconnect_after_reply_is_prompt);
     RUN_TEST(test_car_winlink_tail_ends_cleanly);
     RUN_TEST(test_car_callee_hangup_acks_last_bytes);
+    RUN_TEST(test_car_late_answer_goes_in_place_of_the_ack);
     RUN_TEST(test_car_caller_hangup_acks_last_bytes);
     RUN_TEST(test_car_caller_hangup_at_floor_survives_second_disconnect);
     RUN_TEST(test_car_caller_hangup_mid_stream_ends_soon);
