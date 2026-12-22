@@ -24,8 +24,9 @@ payload in 3.70 s, minus frame and segment headers), so the session achieved
 shape of the decomposition below does not change). (A frame-time note:
 FINDINGS §3 lists the bare freedv bursts, measured at `237481e7` -- QAM16C2
 1215 B in 3.30 s, DATAC16 16 B in 3.30 s -- while this doc quotes
-`arq_mode_table`'s session slot, which is the burst plus a ~0.45 s margin,
-with the payload minus headers. Both differ on purpose, DATAC16's slot at 14
+`arq_mode_table`'s session slot, which is the burst plus a ~0.45 s margin
+(200 ms on QAM16C2, DATAC17W and QAM16C2W since #714; QAM16C2's slot is
+3.08 s now), with the payload minus headers. Both differ on purpose, DATAC16's slot at 14
 B in 3.74 s and QAM16C2's at 1183 B in 3.30 s. #599 shortened QAM16C2's
 burst to about 2.85 s (36 carriers, 1185 B), so today's 3.30 s slot shares
 its number with §3's old burst by coincidence, not because the frame time
