@@ -37,7 +37,7 @@ const int mpsk_nlevels = (int)(sizeof(mpsk_levels) / sizeof(mpsk_levels[0]));
 
 #define LPF_N   161                  /* 8 kHz decimating filter, delay 80 = 16 x DEC */
 
-/* A PSK3 retry follows one carrier at a time. Scratch stays off the
+/* A PSK3 or PSKC retry follows one carrier at a time. Scratch stays off the
  * receiver thread's stack and is reused across carriers and frames. */
 #define PHASES 16
 #define TONE_N 1024
@@ -235,13 +235,14 @@ mpsk_t *mpsk_open(int level)
     m->llr = malloc(sizeof(float) * (size_t)m->N);
     m->cw = malloc((size_t)m->N);
     if (!m->llr || !m->cw || tx_alloc(m) || rx_alloc(m)) { mpsk_close(m); return NULL; }
-    if (!strcmp(l->name, "psk3")) {
+    int psk3 = !strcmp(l->name, "psk3");
+    if (psk3 || !strcmp(l->name, "pskc")) {
         /* Optional: keep differential reception if memory is tight. */
         m->retry = malloc(sizeof(*m->retry) + sizeof(float) * (size_t)m->N);
         if (m->retry) {
             for (int j = 0; j < PHASES; j++)
                 m->retry->ref[j] = cexp(-I * 2.0 * M_PI * j / PHASES);
-            struct phase_lock *lock = malloc(sizeof(*lock));
+            struct phase_lock *lock = psk3 ? malloc(sizeof(*lock)) : NULL;
             if (lock && !(lock->fft = kiss_fft_alloc(TONE_N, 0, NULL, NULL))) {
                 free(lock);
                 lock = NULL;
@@ -540,7 +541,7 @@ static int phase_lock(mpsk_t *m, int64_t T, double complex r, double g)
 }
 
 /* The differential products see two noisy observations per decision.
- * On a failed PSK3 word, use the whole sequence instead. Remove the
+ * On a failed PSK3 or PSKC word, use the whole sequence instead. Remove the
  * frequency offset from the markers; estimate the slowly fading amplitude
  * over eleven symbols. The observation likelihood is relative to the
  * best possible phase, with a floor so an outlier cannot kill every path. */
@@ -722,11 +723,16 @@ static int decode_at(mpsk_t *m, int64_t T, uint8_t *frame, float *snr_db, int we
          * in the normalised observations: the few markers are noisy
          * here and a near-zero estimate overconfident. */
         int drifting = weak ? 0 : 2;
-        for (int i = 0; i < drifting + 5 && pcc != retry.NumberParityBits; i++) {
+        /* A short control word gets just the drifting passes. A fixed
+         * variance in the normalised samples keeps a low marker estimate
+         * from making both retries overconfident near the PSKC cliff. */
+        double drift_noise = !strcmp(l->name, "pskc") ? 0.45 : s2;
+        int passes = drifting + (m->retry->lock ? 5 : 0);
+        for (int i = 0; i < passes && pcc != retry.NumberParityBits; i++) {
             if (!weak && i == drifting && !phase_lock(m, T, r, g)) break;
             int locked = i >= drifting;
             for (int c = 0; c < l->nc; c++) {
-                phase_observations(m, c, T, r, g, locked ? 0.4 : s2, locked);
+                phase_observations(m, c, T, r, g, locked ? 0.4 : drift_noise, locked);
                 phase_llrs(m, c);
             }
             ldpc_flat_decode(m->ldpc.flat, &retry, cw, llr, &pcc, post);
