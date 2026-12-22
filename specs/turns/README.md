@@ -1,5 +1,10 @@
 # specs/turns
 
+**EndGuard** isolates the caller's hangup decision. M_END releases the
+callee's response slot only if the callee stays silent. An ordinary DONE
+still needs its unsensed tail margin. Each assumption has a collision
+mutant in the quick suite.
+
 The turn rules of `docs/CAROUSEL-TURNS.md`, timed: who may key and when, so
 that the two stations never transmit together, under any loss.
 
