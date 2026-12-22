@@ -153,7 +153,8 @@ listed).
 Opening silence (`specs/ctldeaf/OpeningDeaf.tla`): with patterns enabled
 and no local deafness, a valid MFSK frame after `S_FALLBACK_MS` can set
 HARD when the reading is steady and the peer reports deafness. The last
-payload reading must be MFSK or PSK, or no frame reading yet. A separate
+payload reading must be MFSK or PSK, or no frame reading yet. Any earlier
+successful OFDM delivery (`rung[lv].p_ok > 0`) rules it out. A separate
 peer report newer than the last payload blocks this exception unless the
 caller already moved control to the floor and has not received data.
 An inline poll and its payload have the same timestamp. An OFDM decode

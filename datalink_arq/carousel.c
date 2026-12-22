@@ -4254,12 +4254,24 @@ void car_start_receiver(car_t *c, uint64_t now)
     s_heard_m(c, now);
 }
 
+/* A later MFSK or PSK payload can replace snr_data_mode. The last
+ * successful delivery estimate survives subsequent losses on a rung. */
+static bool delivered_ofdm(const car_t *c)
+{
+    for (int lv = 1; lv <= c->max_level; lv++) {
+        int mode = lmode(c, lv);
+        if (c->rung[lv].p_ok > 0 && !mercury_mode_is_mfsk(mode) && !mercury_mode_is_psk(mode))
+            return true;
+    }
+    return false;
+}
+
 static void frame_heard(car_t *c, uint64_t now, bool opening_mfsk, bool deaf)
 {
     /* Only a validated frame can establish that both ends need the
      * floor. As at an MFSK connect, wait for OFDM evidence to leave it. */
     if (opening_mfsk && deaf && !c->ctl_deaf && c->io.pattern &&
-        now >= c->heard_ms + S_FALLBACK_MS) {
+        now >= c->heard_ms + S_FALLBACK_MS && !delivered_ofdm(c)) {
         c->ctl_deaf = CAR_DEAF_HARD;
         car_trace(c, "MFSK after initial silence: waiting for OFDM");
     }

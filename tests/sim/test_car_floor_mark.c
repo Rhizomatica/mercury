@@ -111,6 +111,19 @@ void test_inline_mfsk_poll_is_not_control_recovery(void)
     TEST_ASSERT_EQUAL_INT(CAR_DEAF_HARD, car.ctl_deaf);
 }
 
+void test_earlier_ofdm_delivery_survives_a_later_psk_reading(void)
+{
+    floor_ctl();
+    frame[1] |= 1;
+    car_seed_snr(&car, 3.0f, 3.0f);
+    car.snr_data_mode = MERCURY_MODE_PSK3;
+    car.snr_ms = car.peer_data_ms = car.heard_ms = 219200;
+    car.peer_snr_ms = 7100;
+    car.rung[level_of_mode(FREEDV_MODE_DATAC3)].p_ok = 0.45;
+    car_on_frame(&car, 395800, frame, frame_len, lmode(&car, 0), false, 3.0f, 0);
+    TEST_ASSERT_EQUAL_INT(0, car.ctl_deaf);
+}
+
 void test_opening_floor_control_holds_until_peer_recovers(void)
 {
     floor_ctl();
@@ -162,6 +175,7 @@ int main(void)
     RUN_TEST(test_opening_floor_control_needs_silence_and_a_peer_report);
     RUN_TEST(test_opening_floor_control_holds_until_peer_recovers);
     RUN_TEST(test_inline_mfsk_poll_is_not_control_recovery);
+    RUN_TEST(test_earlier_ofdm_delivery_survives_a_later_psk_reading);
     RUN_TEST(test_missing_snr_does_not_replace_an_estimate);
     RUN_TEST(test_a_corrupt_floor_control_frame_is_dropped);
     RUN_TEST(test_a_corrupt_floor_control_frame_opens_no_linger_slot);
