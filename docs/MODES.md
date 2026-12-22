@@ -103,38 +103,42 @@ single-frame bursts, 100 trials, "delivered" = acquired AND decoded.
 | **PSK3** | 1300 | 280 | 133 | (2172,1080) IRA | 3.86 | 98/100 at −5.5 dB AWGN, 99/100 at +1 CCIR Moderate, 98/100 at 0 Poor, 98/100 at +6 NVIS (7 ms) ⁶ | Rung 2 of BW2300/BW2750: three differential QPSK carriers, no preamble |
 | **QAM64C2** | 2250 | 4967 | 1192 | (16200,10800) shortened | 1.92 | 90 % reads 14.0 dB (AWGN) | BW2300's rung 7 |
 | **QAM64C2W** | 2750 | 5750 | 1150 | (16200,10800) shortened | 1.60 | 90 % reads 14.2 dB (AWGN) | BW2750's rung 7 |
-| **PSKC** | 1300 | 90 | 14 | (648,128) IRA | 1.42 | 90 % at −2 dB AWGN, +2 CCIR Moderate, +1 Poor (DATAC16: −6, +1, +2) ⁶ | The short control frame: PSK3's carriers, 24 markers a carrier; used only on good links |
+| **PSKC** | 1300 | 90 | 14 | (648,128) IRA | 1.42 | 86/104 at −8 dB AWGN, 92/104 at −4 CCIR Moderate, 89/104 at −4 Poor ⁶ | The short control frame: PSK3's carriers, 24 markers a carrier; used only on good links |
 
 ⁶ `utils/psk_sweep`, on the axis of a steady
 carrier at the transmitter's peak (the frame goes out 1.4 dB under it,
 after the peak reduction in `modem/psk/mpsk.c`).  The receiver finds the
-frame from its 12 marker symbols a carrier and the data's fourth power and
+frame from its markers (12 per carrier on PSK3, 24 on PSKC) and the data's fourth power and
 decodes it differentially, so it fades like the MFSK rungs rather than the
 coherent OFDM ones: on the NVIS channel (ITU-R mid-latitude disturbed, 7 ms)
 DATAC4 and DATAC3 never pass 60-68 % and ~50 % (`utils/rung_sweep`).  The
 three carriers are offset in time (0, 25 and 55 of a symbol's 80 samples)
 to lower the peaks before the clipping.
 
-On PSK3, if the differential pass does not satisfy all the parity checks,
+On PSK3 and PSKC, if the differential pass does not satisfy all the parity checks,
 the receiver now follows the phase over each carrier's whole sequence.
 A forward-backward pass on 16 phases uses the marker positions and the
 decoder's extrinsic information (its posterior minus the input).  At most
-two such passes, each capped at 25 LDPC iterations.
+two such passes per timing, each capped at 25 LDPC iterations.  PSKC
+uses a fixed noise variance for these passes and stops there.
 
-On a steady path the fourth power of the unscrambled QPSK symbols
+On PSK3 alone, on a steady path the fourth power of the unscrambled QPSK symbols
 reveals the residual frequency. If at least two carriers support a
 common peak, a further retry tracks just four phases at that frequency
 (up to five passes of 25 LDPC iterations). Weaker marker candidates
 are tried only with that evidence, without the drifting-phase passes,
-and count as detections only if decoded. The parity and CRC checks,
-transmitter and PSKC decoder are unchanged.
+and count as detections only if decoded. The parity and CRC checks
+and transmitter are unchanged on both modes.
 
 The PSK3 row uses 50 bursts each with payload/channel seeds 61/759834 and
 203/2512824.  For example, `utils/psk_sweep psk3 50 -6 -2 0.5 awgn 61 759834`.
 On these same bursts, at the four points in the table, differential alone
 delivered 0, 88, 74 and 93 of 100 respectively.  These are sampled points,
-not interpolated thresholds.  The PSKC figures use the original 80 frames
-per 1 dB point.
+not interpolated thresholds.  The PSKC row uses 52 bursts each with seeds
+1501/18536634 and 1511/18660084.  For example,
+`utils/psk_sweep pskc 52 -10 2 2 ccir-moderate 1501 18536634`.
+At the three points in the table differential alone delivered 34, 83
+and 82 of 104 respectively.
 
 ⁴ [MFSK-PORT.md](MFSK-PORT.md), "The fringe floor was the sync accept
 threshold"; its sections have the fading figures and the rate ladder.
