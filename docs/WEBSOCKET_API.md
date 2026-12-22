@@ -226,6 +226,21 @@ Refused with `{"status":"error",...}`, and nothing changed, when:
 The engine's log says which rule refused it. Source: `ui_communication.c`
 (`set_tcp_ports`, `ui_comm_tcp_ports_problem`).
 
+### 3.7 `set_answer_bw500`
+
+Whether 500 Hz sessions are taken (`[arq] answer_bw500`). The Fyne UI sends it
+from **Settings > Connections**.
+
+| Field | Meaning |
+|---|---|
+| `value` | `on` or `off` |
+
+It applies from the next CALL, without a restart, and is saved to mercury.ini.
+Any other value is refused with `{"status":"error",...}` and changes nothing.
+The same error with `on` or `off` means that mercury.ini could not be written:
+the setting is in use, but is lost at the next restart. `status` reports the
+setting in use as `answer_bw500`. Source: `ui_communication.c`.
+
 ---
 
 ## 4. Command replies (server → same connection)
@@ -321,7 +336,8 @@ order is a stable wire format — do not reorder.
 | `listen_mode` / `listen_mode_name` | The broadcast plane's listen mode (`MODE` index and name; `-1` and empty while unknown) |
 | `busy` | What holds the modem: `"arq"`, `"broadcast"` or `""` |
 | `broadcast` | The host's broadcast carousel: `{"state":S,"cycle":N,"cycles_total":N,"frames_sent":N}` |
-| `hl2` | On `-x hl2`, `{"frequency_hz":N,"rx_gain_db":N,"tx_drive":N,"pa":bool}`; `null` otherwise (last field) |
+| `hl2` | On `-x hl2`, `{"frequency_hz":N,"rx_gain_db":N,"tx_drive":N,"pa":bool}`; `null` otherwise |
+| `answer_bw500` | Whether 500 Hz sessions are taken (`set_answer_bw500`); absent up to 1.9.28 (last field) |
 
 See [WEBSOCKET_STATUS.md](WEBSOCKET_STATUS.md) for the full semantics of the
 ARQ-mode, frequency and peer fields.

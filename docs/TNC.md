@@ -195,8 +195,11 @@ wide token (`2300` or `2750`) and `CONNECTED ... BW` reports that negotiated val
 
 #### Not taking 500 Hz sessions
 
-A station that takes only wide sessions can refuse narrowband ones: set `answer_bw500 = false` in the `[arq]` section of
-`mercury.ini`.  It is meant for wide stations in the US ACDS segments, where
+A station that takes only wide sessions can refuse narrowband ones: untick
+**Settings > Connections > Accept 500 Hz connections** in the Mercury window,
+or set `answer_bw500 = false` in the `[arq]` section of `mercury.ini`.  The
+box is that setting: it applies from the next CALL, without a restart, and is
+saved to `mercury.ini`.  It is meant for wide stations in the US ACDS segments, where
 automatically controlled wideband stations must operate and narrowband ones
 have other places to go.
 
