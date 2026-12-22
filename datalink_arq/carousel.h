@@ -192,7 +192,6 @@ typedef struct {
     float    snr_last;              /* ...and its latest reading */
     uint64_t snr_ms;                /* ...and when it came */
     bool     snr_valid;
-    bool     heard_fast;            /* control decoder or OFDM payload heard since connect */
     float    snr_move;              /* how far a data frame's reading moves
                                      * from the one before, smoothed (dB) */
     float    snr_data_last;         /* ...the reading before, */
