@@ -292,6 +292,25 @@ const answerBW500Note = "Unchecked, CALLs from 500 Hz stations are not answered,
 	"A connection your host makes at BW500 still connects at 500 Hz. " +
 	"Takes effect at once, and is saved in mercury.ini ([arq] answer_bw500)."
 
+// errNotConnected: a command had no engine to go to.
+var errNotConnected = errors.New("not connected")
+
+// answerBW500Unsaved: the engine takes "on" and "off" at once, so it refuses
+// one only when it cannot write its mercury.ini.
+const answerBW500Unsaved = "The 500 Hz setting is in use now, but could not be saved in mercury.ini: " +
+	"it will be lost when Mercury restarts."
+
+// answerBW500Failure is what to say when set_answer_bw500 fails, and whether
+// the new setting is in use all the same.  local: the engine is in this
+// process and answers at once; to a remote one, only the sending can fail
+// here (its answer: commandReplyMessage).
+func answerBW500Failure(local bool, err error) (msg string, inUse bool) {
+	if local && !errors.Is(err, errNotConnected) {
+		return answerBW500Unsaved, true
+	}
+	return fmt.Sprintf("The 500 Hz setting was not changed: %v", err), false
+}
+
 // freqOffsetStaleMs is how old an offset may be before it is shown dimmed: by
 // then the far station may have retuned, or be another station.
 const freqOffsetStaleMs = 120000
@@ -1261,7 +1280,7 @@ func main() {
 		connected := state.wsConnected
 		state.mu.RUnlock()
 		if link == nil || !connected {
-			return fmt.Errorf("not connected")
+			return errNotConnected
 		}
 		return link.Send(Command{Name: command, Value: value, Value2: value2, Value3: value3,
 			Value4: value4, Value5: value5, Value6: value6, Value7: value7})
@@ -1855,6 +1874,7 @@ func main() {
 		state.mu.RLock()
 		tel := state.telemetry
 		connected := state.link != nil && state.wsConnected
+		_, local := state.link.(*engineLink)
 		state.mu.RUnlock()
 
 		accept := widget.NewCheck("Accept 500 Hz connections", nil)
@@ -1876,8 +1896,15 @@ func main() {
 				val = "off"
 			}
 			if err := sendWSCommand("set_answer_bw500", val, "", "", "", "", "", ""); err != nil {
-				appendLog(fmt.Sprintf("Failed to change 500 Hz connections: %v\n", err))
-				dialog.ShowError(fmt.Errorf("the setting was not changed: %v", err), myWindow)
+				msg, inUse := answerBW500Failure(local, err)
+				appendLog(msg + "\n")
+				dialog.ShowError(errors.New(msg), myWindow)
+				if !inUse {
+					// Back to what the engine still does; not SetChecked,
+					// which would send it.
+					accept.Checked = !on
+					accept.Refresh()
+				}
 				return
 			}
 			if on {
