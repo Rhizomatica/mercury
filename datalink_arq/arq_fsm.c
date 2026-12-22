@@ -1635,15 +1635,44 @@ static bool channel_provably_clear(const arq_session_t *sess, uint64_t now)
  * unsent.  On air (KG9NI, 2026-12-20 23:06:28Z, MFSK500) the channel read
  * busy for 64 s with the caller gone.  The hold counts from the blind bound's
  * end (channel_provably_clear), not from before it: until then the bound is
- * what waits, and the caller may still be answering my keydown. */
+ * what waits, and the caller may still be answering my keydown.
+ *
+ * Nor from before a live signal: after 40 s of one, a preamble just caught
+ * was waited for 0.6 s (#846 review).  But every caught preamble is a sync
+ * too (modem.c: arq_note_rx_preamble on a sync's rising edge), so the hold
+ * restarts only on a sync seen RES_LIVE_STEPS deferral steps in a row: a
+ * false preamble's lasts a moment, a frame's for its length.  Counting from
+ * the last sync of any kind, false preambles every few seconds kept the
+ * DISCONNECT off the air for good (#846 review, 5b7d5f53).
+ *
+ * Kept in the file, not in the session (no new arq_session_t members, as
+ * g_tx_inflight_pub): one per process, the runtime has one session.  Reset
+ * at the hold's first step (defer_count 0). */
+#define RES_LIVE_STEPS 4                /* 2 s at ARQ_CHANNEL_DEFER_MS */
+static uint64_t g_res_from_ms;          /* the reservation's hold counts from here */
+static uint8_t  g_res_sync_steps;       /* steps in a row a decoder was in sync */
+
 static bool reservation_outlasted(const arq_session_t *sess, uint64_t now)
 {
     int k = peer_is_transmitting(sess);
+    if (sess->defer_count == 0)
+    {
+        g_res_from_ms = now;
+        g_res_sync_steps = 0;
+    }
+    if (k == CAR_KEYED_SYNC)
+    {
+        if (g_res_sync_steps < RES_LIVE_STEPS)
+            g_res_sync_steps++;
+        if (g_res_sync_steps >= RES_LIVE_STEPS)
+            g_res_from_ms = now;
+    }
+    else
+        g_res_sync_steps = 0;
     if (k != CAR_KEYED_PREAMBLE && k != CAR_KEYED_NAV)
         return false;
     uint64_t longest = (uint64_t)car_peer_keydown_max_ms(sess->car) + ARQ_CHANNEL_GUARD_MS;
-    /* the first defer is at the hold's start: n of them are n - 1 steps */
-    return (uint64_t)sess->defer_count * ARQ_CHANNEL_DEFER_MS >= longest + ARQ_CHANNEL_DEFER_MS &&
+    return now >= g_res_from_ms + longest &&
            (!sess->last_tx_end_ms || now >= sess->last_tx_end_ms + 2 * longest);
 }
 
@@ -2827,7 +2856,7 @@ static void fsm_disconnecting(arq_session_t *sess, const arq_event_t *ev)
                     if (outlasted)
                         HLOGI(LOG_COMP, "DISCONNECT held %u ms, longer than any keydown, by a caught preamble "
                               "or NAV header alone: not the caller",
-                              (sess->defer_count - 1u) * ARQ_CHANNEL_DEFER_MS);
+                              (unsigned)(now - g_res_from_ms));
                     HLOGI(LOG_COMP, "%s: DISCONNECT keyed out of turn on a clear channel",
                           arq_td_lost(sess) ? (strcmp(lost_why(sess), "link lost") ? "Caller silent" : "Link lost") : "ABORT");
                     /* Its copies were timed to be off the air a margin
