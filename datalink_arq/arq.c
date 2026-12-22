@@ -3155,10 +3155,12 @@ void arq_update_link_metrics(int sync, float snr, int rx_status, bool frame_deco
     if (frame_decoded && snr > -100.0f && snr < 100.0f)
     {
         pthread_mutex_lock(&g_sess_lock);
-        if (g_sess.local_snr_x10 == 0)
-            g_sess.local_snr_x10 = (int)(snr * 10.0f);
-        else
-            g_sess.local_snr_x10 = (g_sess.local_snr_x10 * 3 + (int)(snr * 10.0f)) / 4;
+        if (g_sess.conn_state != ARQ_CONN_LISTENING && g_sess.conn_state != ARQ_CONN_DISCONNECTED)
+        {
+            int sample = (int)(snr * 10.0f);
+            g_sess.local_snr_x10 = g_sess.local_snr_valid ? (g_sess.local_snr_x10 * 3 + sample) / 4 : sample;
+            g_sess.local_snr_valid = true;
+        }
         pthread_mutex_unlock(&g_sess_lock);
     }
 }

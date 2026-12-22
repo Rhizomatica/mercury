@@ -2132,6 +2132,43 @@ void test_crossed_disconnect_is_answered(void)
     TEST_ASSERT_EQUAL_INT(ARQ_CONN_LISTENING, sess.conn_state);
 }
 
+static void check_disconnect_snr(uint8_t expected)
+{
+    memset(sent_call, 0xff, sizeof(sent_call));
+    fake_send_tx_frame_fake.custom_fake = keep_sent_call;
+    send_our_disconnect();
+    TEST_ASSERT_NOT_EQUAL(0, fake_send_tx_frame_fake.call_count);
+    TEST_ASSERT_EQUAL_HEX8(expected, sent_call[ARQ_HDR_SNR_IDX]);
+}
+
+void test_disconnect_reports_measured_zero_db(void)
+{
+    goto_disconnecting_caller_held();
+    sess.local_snr_x10 = 0;
+    sess.local_snr_valid = true;
+    check_disconnect_snr(128);
+}
+
+void test_disconnect_without_a_measurement_reports_unknown(void)
+{
+    goto_disconnecting_caller_held();
+    TEST_ASSERT_FALSE(sess.local_snr_valid);
+    check_disconnect_snr(0);
+}
+
+void test_disconnect_drops_the_estimate_on_return_to_idle(void)
+{
+    goto_disconnecting_caller_held();
+    sess.local_snr_x10 = -60;
+    sess.local_snr_valid = true;
+    check_disconnect_snr(122);
+    arq_event_t ev = make_event(ARQ_EV_RX_DISCONNECT);
+    ev.session_id = sess.session_id;
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_LISTENING, sess.conn_state);
+    TEST_ASSERT_FALSE(sess.local_snr_valid);
+}
+
 /* Once ours is out, the peer's DISCONNECT is the answer: nothing more is sent. */
 void test_disconnect_after_ours_is_the_answer(void)
 {
@@ -5233,6 +5270,9 @@ int main(void)
     RUN_TEST(test_disconnect_from_connected);
     RUN_TEST(test_connect_during_teardown_is_deferred_not_dropped);
     RUN_TEST(test_crossed_disconnect_is_answered);
+    RUN_TEST(test_disconnect_reports_measured_zero_db);
+    RUN_TEST(test_disconnect_without_a_measurement_reports_unknown);
+    RUN_TEST(test_disconnect_drops_the_estimate_on_return_to_idle);
     RUN_TEST(test_disconnect_after_ours_is_the_answer);
     RUN_TEST(test_peer_calling_again_ends_teardown);
     RUN_TEST(test_ending_callee_takes_a_call_from_any_callsign);

@@ -278,6 +278,7 @@ typedef struct
                                         * OFF leave CONNECTED at once, so
                                         * nothing is delivered after them. */
     int      local_snr_x10;           /* local SNR EMA * 10                   */
+    bool     local_snr_valid;         /* zero is a reading, not a sentinel    */
 
     /* --- Data bookkeeping --- */
     int      tx_inflight_bytes;        /* bytes the carousel holds unconfirmed */
