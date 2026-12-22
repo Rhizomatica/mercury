@@ -1,9 +1,11 @@
 /* psk_sweep -- delivery of a modem/psk level against the S/N of a steady
  * carrier at the transmitter's peak, as rung_sweep does for the OFDM modes:
  *
- *   psk_sweep <level> <trials> <lo> <hi> <step> [channel] [seed]
+ *   psk_sweep <level> <trials> <lo> <hi> <step> [channel] [seed] [channel_seed]
  *
- * level: psk3, psk6, psk8.  Each trial puts one frame between random
+ * level: psk3, psk6, psk8, pskc. The optional channel_seed selects the
+ * fading realization independently of the payload seed (default 1234).
+ * Each trial puts one frame between random
  * stretches of silence (so the receiver must find it, not just decode it)
  * and through AWGN or a chanutil preset (ccir-moderate, ccir-poor, ...).
  *
@@ -28,7 +30,7 @@ static bench_rng rng;
 int main(int argc, char **argv)
 {
     if (argc < 6) {
-        fprintf(stderr, "usage: %s <psk3|psk6|psk8> <trials> <lo> <hi> <step> [channel] [seed]\n"
+        fprintf(stderr, "usage: %s <psk3|psk6|psk8|pskc> <trials> <lo> <hi> <step> [channel] [seed] [channel_seed]\n"
                         "  the axis is the S/N in 3 kHz of a steady carrier at the transmitter's peak\n", argv[0]);
         return 1;
     }
@@ -38,6 +40,7 @@ int main(int argc, char **argv)
     double lo = atof(argv[3]), hi = atof(argv[4]), step = atof(argv[5]);
     const char *channame = argc > 6 ? argv[6] : "awgn";
     unsigned long long seed = argc > 7 ? strtoull(argv[7], NULL, 10) : 1357911131517ULL;
+    unsigned channel_seed = argc > 8 ? (unsigned)strtoul(argv[8], NULL, 10) : 1234u;
     int chan = CHAN_AWGN;
     if (strcmp(channame, "awgn") && (chan = chanutil_preset_from_name(channame)) < 0) {
         fprintf(stderr, "unknown channel '%s'\n", channame);
@@ -81,7 +84,7 @@ int main(int argc, char **argv)
     for (double s = lo; s <= hi + 0.001; s += step) {
         bench_rng_seed(&rng, seed + 1);
         chanutil_t *ch = NULL;
-        if (chan != CHAN_AWGN && !(ch = chanutil_open(chan, (float)(a_tone - s), 1234u))) return 1;
+        if (chan != CHAN_AWGN && !(ch = chanutil_open(chan, (float)(a_tone - s), channel_seed))) return 1;
         int del = 0, acq = 0, nest = 0;
         double est = 0.0;
         for (int t = 0; t < trials; t++) {
