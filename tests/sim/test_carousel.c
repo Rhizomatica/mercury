@@ -192,6 +192,50 @@ static void test_carousel_sender_holds_for_peer_turn(void)
         check(SEEDS[i], "fade:-5:0.5", true);
 }
 
+/* A whole opening request beside a poll: S can answer it in the same
+ * exchange. At 0 dB MFSK2K has three pieces, minus the block check and
+ * (with compression) a tag. Do not rely on the bytes compressing. */
+static void test_carousel_first_request_inline(void)
+{
+    static const struct { const char *script, *channel; int comp, keys; } runs[] = {
+        { "A30,B30", "cliff:12", 0, 2 },
+        { "A68,B14", "cliff:0",  0, 2 },
+        { "A69,B14", "cliff:0",  0, 4 },
+        { "A67,B14", "cliff:0",  1, 2 },
+        { "A68,B14", "cliff:0",  1, 4 },
+    };
+    for (size_t i = 0; i < sizeof runs / sizeof runs[0]; i++) {
+        car_sim_result_t r;
+        setenv("CAR_SCRIPT", runs[i].script, 1);
+        setenv("CAR_COMP", runs[i].comp ? "1" : "0", 1);
+        carousel_sim_force_losses(NULL, 0);
+        carousel_sim_run(1, runs[i].channel, true, LIMIT_MS, &r);
+        carousel_sim_force_losses(NULL, -1);
+        TEST_ASSERT_TRUE(r.intact && r.done_ms);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(runs[i].keys, r.keydowns, runs[i].script);
+        TEST_ASSERT_EQUAL_INT(0, r.overruns + r.kd_overlaps + r.collisions + r.bad_frames);
+        if (runs[i].keys == 2) TEST_ASSERT_EQUAL_INT(0, r.ctl_frames);
+    }
+}
+
+/* Losing the first frame loses its poll too. Still deliver exactly
+ * once after losing either of the first two frames, or both. */
+static void test_carousel_first_request_loss(void)
+{
+    static const int lost[] = { 0, 1 };
+    setenv("CAR_SCRIPT", "A16,B14,A76,B36,A512,B8", 1);
+    for (int i = 0; i < 3; i++) {
+        car_sim_result_t r;
+        carousel_sim_force_losses(i == 2 ? lost : &lost[i], i == 2 ? 2 : 1);
+        carousel_sim_run(1, "cliff:12", true, LIMIT_MS, &r);
+        carousel_sim_force_losses(NULL, -1);
+        TEST_ASSERT_TRUE(r.intact && r.done_ms);
+        TEST_ASSERT_EQUAL(604, r.a2b);
+        TEST_ASSERT_EQUAL(58, r.b2a);
+        TEST_ASSERT_EQUAL_INT(0, r.overruns + r.kd_overlaps + r.collisions + r.bad_frames);
+    }
+}
+
 /* A DISCONNECT waits for what is left to be delivered, for as long as a few
  * exchanges take on the rung in use.  A fixed 30 s dropped the final UUCP
  * reply at the floor (on air, car29), where one exchange is 40-50 s. */
@@ -240,50 +284,6 @@ static void test_carousel_app_wait_is_said(void)
     TEST_ASSERT_TRUE(r.intact);
     TEST_ASSERT_EQUAL_INT(0, r.collisions);
     TEST_ASSERT_GREATER_THAN_INT(0, r.app_wait_says);
-}
-
-/* A whole opening request beside a poll: S can answer it in the same
- * exchange. At 0 dB MFSK2K has three pieces, minus the block check and
- * (with compression) a tag. Do not rely on the bytes compressing. */
-static void test_carousel_first_request_inline(void)
-{
-    static const struct { const char *script, *channel; int comp, keys; } runs[] = {
-        { "A30,B30", "cliff:12", 0, 2 },
-        { "A68,B14", "cliff:0",  0, 2 },
-        { "A69,B14", "cliff:0",  0, 4 },
-        { "A67,B14", "cliff:0",  1, 2 },
-        { "A68,B14", "cliff:0",  1, 4 },
-    };
-    for (size_t i = 0; i < sizeof runs / sizeof runs[0]; i++) {
-        car_sim_result_t r;
-        setenv("CAR_SCRIPT", runs[i].script, 1);
-        setenv("CAR_COMP", runs[i].comp ? "1" : "0", 1);
-        carousel_sim_force_losses(NULL, 0);
-        carousel_sim_run(1, runs[i].channel, true, LIMIT_MS, &r);
-        carousel_sim_force_losses(NULL, -1);
-        TEST_ASSERT_TRUE(r.intact && r.done_ms);
-        TEST_ASSERT_EQUAL_INT_MESSAGE(runs[i].keys, r.keydowns, runs[i].script);
-        TEST_ASSERT_EQUAL_INT(0, r.overruns + r.kd_overlaps + r.collisions + r.bad_frames);
-        if (runs[i].keys == 2) TEST_ASSERT_EQUAL_INT(0, r.ctl_frames);
-    }
-}
-
-/* Losing the first frame loses its poll too. Still deliver exactly
- * once after losing either of the first two frames, or both. */
-static void test_carousel_first_request_loss(void)
-{
-    static const int lost[] = { 0, 1 };
-    setenv("CAR_SCRIPT", "A16,B14,A76,B36,A512,B8", 1);
-    for (int i = 0; i < 3; i++) {
-        car_sim_result_t r;
-        carousel_sim_force_losses(i == 2 ? lost : &lost[i], i == 2 ? 2 : 1);
-        carousel_sim_run(1, "cliff:12", true, LIMIT_MS, &r);
-        carousel_sim_force_losses(NULL, -1);
-        TEST_ASSERT_TRUE(r.intact && r.done_ms);
-        TEST_ASSERT_EQUAL(604, r.a2b);
-        TEST_ASSERT_EQUAL(58, r.b2a);
-        TEST_ASSERT_EQUAL_INT(0, r.overruns + r.kd_overlaps + r.collisions + r.bad_frames);
-    }
 }
 
 /* Idle on a lossy link, with patterns (the floor's continuation slots): each
