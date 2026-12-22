@@ -11,9 +11,8 @@ information part is placed as utils/ldpc_ira_peg.py places codec2's: by
 progressive edge growth, ties broken by a seeded choice, so a code is
 reproduced exactly from its arguments.
 
-Written for MFSK2K at rates above the v1 ladder's 8/16 (Phase 2 of
-docs/WEAK-SIGNAL-PARITY-PLAN.md): the same N=1600 codeword, so the same
-burst airtime, carrying more of the frame as data.
+The FSK ladder's 16-tone rung's code (mfsk_ldpc_10_16.c) is its N=1600 one at
+rate 10/16.
 """
 import os
 import sys
