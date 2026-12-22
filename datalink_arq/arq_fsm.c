@@ -206,7 +206,6 @@ static void sess_enter_td(arq_session_t *sess, arq_conn_state_t new_state, arq_t
                          new_state == ARQ_CONN_DISCONNECTED ? "the host's LISTEN OFF or CONNECT" :
                          arq_conn_state_name(new_state));
     sess->teardown = td;
-    sess->disconnect_queued = false;
     if (new_state == ARQ_CONN_CONNECTED && sess->conn_state != ARQ_CONN_CONNECTED)
     {
         sess->host_released  = false;        /* a new session: a new reader */
@@ -647,7 +646,8 @@ static void send_disconnect_frames(arq_session_t *sess, int copies)
     uint8_t snr_raw = 0;
     /* The event loop can run again before the TX worker keys. Keep the
      * scanner held across that gap, including on a later retry. */
-    sess->disconnect_queued = sess->conn_state == ARQ_CONN_DISCONNECTING;
+    if (sess->conn_state == ARQ_CONN_DISCONNECTING)
+        sess->teardown = arq_td_lost(sess) ? ARQ_TD_LOST_QUEUED : ARQ_TD_QUEUED;
     if (sess->local_snr_x10 != ARQ_SNR_X10_UNKNOWN)
         snr_raw = arq_protocol_encode_snr((float)sess->local_snr_x10 / 10.0f);
     int n = arq_protocol_build_disconnect(frame, sizeof(frame), sess->session_id, snr_raw);
@@ -749,7 +749,8 @@ int arq_fsm_channel_keyed(const arq_session_t *sess) { return peer_is_transmitti
  * one too. */
 bool arq_fsm_keydown_tells_peer(const arq_session_t *sess)
 {
-    return (sess->conn_state == ARQ_CONN_DISCONNECTING && sess->teardown == ARQ_TD_SENT) ||
+    return (sess->conn_state == ARQ_CONN_DISCONNECTING &&
+            (sess->teardown == ARQ_TD_QUEUED || sess->teardown == ARQ_TD_SENT)) ||
            sess->teardown == ARQ_TD_NOTIFYING ||
            (sess->teardown == ARQ_TD_LINGER && sess->tx_retries_left < ARQ_LINGER_REPLIES);
 }
@@ -1118,7 +1119,6 @@ static void car_io_end(void *ctx)
         send_disconnect_frames(sess, unretried_disconnect_copies(sess));
     else
         send_disconnect_frame(sess);
-    sess->teardown = arq_td_lost(sess) ? ARQ_TD_LOST_SENT : ARQ_TD_SENT;
     /* ABORT's: it ends at its TX_COMPLETE, not at the key-by time left in
      * teardown_deadline_ms (abort_teardown); this is the fallback. */
     if (sess->tx_retries_left == 0)
@@ -2891,7 +2891,6 @@ static void fsm_disconnecting(arq_session_t *sess, const arq_event_t *ev)
                         now >= sess->abort_key_by_ms + ARQ_CHANNEL_DEFER_MS)
                         copies = 1;
                     send_disconnect_frames(sess, copies);
-                    sess->teardown = arq_td_lost(sess) ? ARQ_TD_LOST_SENT : ARQ_TD_SENT;
                     abort_fallback(sess, now);
                     return;
                 }
@@ -3032,7 +3031,6 @@ static void fsm_disconnecting(arq_session_t *sess, const arq_event_t *ev)
         }
         else
             send_disconnect_frame(sess);
-        sess->teardown = arq_td_lost(sess) ? ARQ_TD_LOST_SENT : ARQ_TD_SENT;
         sess->deadline_event = ARQ_EV_TIMER_RETRY;
         HLOGD(LOG_COMP, "Disconnect tx (initial, after guard)");
         break;
@@ -3092,7 +3090,6 @@ static void fsm_disconnecting(arq_session_t *sess, const arq_event_t *ev)
                 break;
             sess->tx_retries_left--;
             send_disconnect_frame(sess);
-            sess->teardown = arq_td_lost(sess) ? ARQ_TD_LOST_SENT : ARQ_TD_SENT;
             tm = arq_protocol_mode_timing(session_ctl_mode(sess));
             sess->deadline_ms = retry_deadline_from_s(sess, tm ? tm->retry_interval_s : 7.0f);
             HLOGD(LOG_COMP, "Disconnect tx retry=%d", sess->tx_retries_left);
@@ -3508,7 +3505,13 @@ void arq_fsm_dispatch(arq_session_t *sess, const arq_event_t *ev)
     /* Whether we are keyed, and when we last stopped: the DISCONNECT has to
      * wait for both (see disconnect_must_wait). */
     if (ev->id == ARQ_EV_TX_STARTED || ev->id == ARQ_EV_TX_COMPLETE)
-        sess->disconnect_queued = false;
+    {
+        /* A completion alone is sufficient if TX_STARTED was missed. */
+        if (sess->teardown == ARQ_TD_QUEUED)
+            sess->teardown = ARQ_TD_SENT;
+        else if (sess->teardown == ARQ_TD_LOST_QUEUED)
+            sess->teardown = ARQ_TD_LOST_SENT;
+    }
     if (ev->id == ARQ_EV_TX_STARTED)
         sess->tx_active = true;
     else if (ev->id == ARQ_EV_TX_COMPLETE)

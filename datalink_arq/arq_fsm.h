@@ -66,7 +66,8 @@ typedef enum
                           * (ARQ_ACCEPT_FALLBACK_HOLD_MS)                   */
     ARQ_TD_DRAINING,     /* CONNECTED: the application's DISCONNECT waits
                           * for delivery, until teardown_deadline_ms       */
-    ARQ_TD_SENT,         /* DISCONNECTING: our DISCONNECT has been queued */
+    ARQ_TD_QUEUED,       /* DISCONNECTING: still waiting for the modem    */
+    ARQ_TD_SENT,         /* DISCONNECTING: started, out once !tx_active   */
     ARQ_TD_REPLYING,     /* DISCONNECTED: the reply to the peer's
                           * DISCONNECT is due when the reply guard expires */
     ARQ_TD_NOTIFYING,    /* DISCONNECTED: the reply is out; the host hears
@@ -75,8 +76,8 @@ typedef enum
     ARQ_TD_LOST,         /* DISCONNECTING: the lost-peer watchdog fired, or
                           * the host hung up a callee whose caller is quiet;
                           * its one DISCONNECT, on the control mode, is due */
-    ARQ_TD_LOST_SENT,    /* DISCONNECTING: ...and is queued: ARQ_TD_SENT
-                          * for every rule that asks whether it is out     */
+    ARQ_TD_LOST_QUEUED,  /* the same two phases for the watchdog          */
+    ARQ_TD_LOST_SENT,
     ARQ_TD_LINGER,       /* LISTENING, a callee whose DISCONNECT went
                           * unanswered (end_unanswered): the session's seed
                           * is kept ARQ_LINGER_MS from state_enter_ms, and
@@ -265,7 +266,6 @@ typedef struct
                                         * of our DISCONNECT, or our CALL    */
     bool     tx_active;                /* we are keyed (TX_STARTED seen, no
                                         * TX_COMPLETE yet)                   */
-    bool     disconnect_queued;        /* DISCONNECT awaiting TX_STARTED     */
     uint64_t last_tx_end_ms;           /* when our last transmission ended  */
     uint64_t disc_req_ms;              /* when the application asked to hang up
                                         * (diagnostics only, #442)            */
@@ -360,18 +360,21 @@ typedef struct
 /* Our DISCONNECT has been queued, the watchdog's or any other. */
 static inline bool arq_td_sent(const arq_session_t *sess)
 {
-    return sess->teardown == ARQ_TD_SENT || sess->teardown == ARQ_TD_LOST_SENT;
+    return sess->teardown == ARQ_TD_QUEUED || sess->teardown == ARQ_TD_LOST_QUEUED ||
+           sess->teardown == ARQ_TD_SENT || sess->teardown == ARQ_TD_LOST_SENT;
 }
 /* The modem has finished it, not just taken the request. */
 static inline bool arq_td_out(const arq_session_t *sess)
 {
-    return arq_td_sent(sess) && !sess->disconnect_queued && !sess->tx_active;
+    return !sess->tx_active &&
+           (sess->teardown == ARQ_TD_SENT || sess->teardown == ARQ_TD_LOST_SENT);
 }
 /* The lost-peer watchdog ended the session: one DISCONNECT, to a peer that
  * may still hear us (car_end_lost). */
 static inline bool arq_td_lost(const arq_session_t *sess)
 {
-    return sess->teardown == ARQ_TD_LOST || sess->teardown == ARQ_TD_LOST_SENT;
+    return sess->teardown == ARQ_TD_LOST || sess->teardown == ARQ_TD_LOST_QUEUED ||
+           sess->teardown == ARQ_TD_LOST_SENT;
 }
 
 /* ======================================================================
