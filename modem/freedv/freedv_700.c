@@ -710,8 +710,19 @@ int freedv_comp_short_rx_ofdm(struct freedv *f, void *demod_in_8kHz,
       int codeword_len = ldpc->CodeLength > Npayloadbitsperpacket
                              ? ldpc->CodeLength : Npayloadbitsperpacket;
       uint8_t decoded_codeword[codeword_len];
+      /* At startup the pilot average still includes its initial zero.
+       * For a ten-frame QAM64C2 burst it reaches only 1 - 0.9^10 of
+       * a constant level. Use this packet's pilot estimates for the
+       * first decode only; keep the ongoing filter and HARQ intact. */
+      float ref_amp = ofdm->mean_amp;
+      if (ofdm->bps >= 4 && *ofdm->data_mode && !freedv_get_ldpc_decodes(f)) {
+        float sum = 0.0f;
+        for (int j = 0; j < Npayloadsymsperpacket; ++j)
+          sum += payload_amps_de[j];
+        if (sum > 0.0f) ref_amp = sum / Npayloadsymsperpacket;
+      }
       symbols_to_llrs(llr, payload_syms_de, payload_amps_de, EsNo,
-                      ofdm->mean_amp, ofdm->bps, Npayloadsymsperpacket);
+                      ref_amp, ofdm->bps, Npayloadsymsperpacket);
       /* Save this-transmission-only LLRs.  HARQ combining is applied BELOW only
        * as a fallback if the single-shot decode fails, so retained soft info
        * can never corrupt a frame that would have decoded on its own. */
