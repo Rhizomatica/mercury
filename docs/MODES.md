@@ -100,7 +100,7 @@ single-frame bursts, 100 trials, "delivered" = acquired AND decoded.
 | **MFSK** | 1000 | ~60 | 98 | LDPC rate 8/16, N=1600 | ~13.5 | 50 % FER at −11.2 dB AWGN (DATAC15 −10.3 on the same harness) ⁴ | Fringe data and control (the carousel's floor) |
 | **MFSK500** | 500 | ~31 | 98 | LDPC rate 8/16, N=1600 | ~26.2 | 90 % at −14.1 dB AWGN, −14.1 behind a 500 Hz filter, −10.4 moderate fading ⁵ | The floor of a BW500 session |
 | **MFSK2K** | 2000 | ~122 | 98 | LDPC rate 8/16, N=1600 | ~6.56 | 90 % at −8 dB AWGN, −5 CCIR Moderate and Poor ⁵ | Rung 1 of BW2300/BW2750: twice the floor's rate for ~2 dB more under fading |
-| **PSK3** | 1300 | 280 | 133 | (2172,1080) IRA | 3.86 | 92/100 at −4 dB AWGN, 97/100 at +1 CCIR Moderate, 92/100 at 0 Poor, 98/100 at +6 NVIS (7 ms) ⁶ | Rung 2 of BW2300/BW2750: three differential QPSK carriers, no preamble |
+| **PSK3** | 1300 | 280 | 133 | (2172,1080) IRA | 3.86 | 98/100 at −5.5 dB AWGN, 99/100 at +1 CCIR Moderate, 98/100 at 0 Poor, 98/100 at +6 NVIS (7 ms) ⁶ | Rung 2 of BW2300/BW2750: three differential QPSK carriers, no preamble |
 | **QAM64C2** | 2250 | 4967 | 1192 | (16200,10800) shortened | 1.92 | 90 % reads 14.0 dB (AWGN) | BW2300's rung 7 |
 | **QAM64C2W** | 2750 | 5750 | 1150 | (16200,10800) shortened | 1.60 | 90 % reads 14.2 dB (AWGN) | BW2750's rung 7 |
 | **PSKC** | 1300 | 90 | 14 | (648,128) IRA | 1.42 | 90 % at −2 dB AWGN, +2 CCIR Moderate, +1 Poor (DATAC16: −6, +1, +2) ⁶ | The short control frame: PSK3's carriers, 24 markers a carrier; used only on good links |
@@ -119,13 +119,20 @@ On PSK3, if the differential pass does not satisfy all the parity checks,
 the receiver now follows the phase over each carrier's whole sequence.
 A forward-backward pass on 16 phases uses the marker positions and the
 decoder's extrinsic information (its posterior minus the input).  At most
-two more LDPC passes, each capped at 25 iterations, with the same parity
-and CRC checks.  Nothing changes on transmit or in PSKC's decoder.
+two such passes, each capped at 25 LDPC iterations.
+
+On a steady path the fourth power of the unscrambled QPSK symbols
+reveals the residual frequency. If at least two carriers support a
+common peak, a further retry tracks just four phases at that frequency
+(up to five passes of 25 LDPC iterations). Weaker marker candidates
+are tried only with that evidence, without the drifting-phase passes,
+and count as detections only if decoded. The parity and CRC checks,
+transmitter and PSKC decoder are unchanged.
 
 The PSK3 row uses 50 bursts each with payload/channel seeds 61/759834 and
 203/2512824.  For example, `utils/psk_sweep psk3 50 -6 -2 0.5 awgn 61 759834`.
 On these same bursts, at the four points in the table, differential alone
-delivered 34, 88, 74 and 93 of 100 respectively.  These are sampled points,
+delivered 0, 88, 74 and 93 of 100 respectively.  These are sampled points,
 not interpolated thresholds.  The PSKC figures use the original 80 frames
 per 1 dB point.
 

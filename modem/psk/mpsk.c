@@ -425,7 +425,8 @@ int mpsk_modulate_raw(mpsk_t *m, const uint8_t *frame, int16_t *out, double peak
  * per receiver sample: chi(T) = |A|^2/np + |B|^2/nd, A the markers' products
  * against the scrambling, B the data's fourth powers against its fourth
  * power.  A start whose score passes the level's chi_min and is not beaten for two symbols
- * is decoded (and one sample either side, for timing). */
+ * is decoded (and one sample either side, for timing). PSK3 also tries
+ * weaker scores with a common frequency peak; see phase_lock. */
 #define RX_LAG   (2 * MPSK_RSPS)
 
 static double complex unitc(double complex v) { double a = cabs(v); return a > 1e-30 ? v / a : 0; }
