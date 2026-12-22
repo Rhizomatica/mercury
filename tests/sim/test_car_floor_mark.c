@@ -72,6 +72,46 @@ void test_a_floor_control_frame_is_heard(void)
     TEST_ASSERT_EQUAL_UINT64(5000, car.snr_ms);
 }
 
+void test_first_mfsk_reading_below_control_replaces_connect_estimate(void)
+{
+    floor_ctl();
+    car_seed_snr(&car, 0.0f, NAN);
+    car_on_frame(&car, 5000, frame, frame_len, lmode(&car, 0), false, -9.0f, 0);
+    TEST_ASSERT_EQUAL_FLOAT(-9.0f, car.snr_ema);
+    TEST_ASSERT_EQUAL_INT(CAR_DEAF_SNR, car.ctl_deaf);
+}
+
+/* The silence and prior-control checks must use the state from before
+ * this frame. A good MFSK reading need not mean DATAC16 works. */
+void test_opening_floor_control_needs_silence_and_a_peer_report(void)
+{
+    floor_ctl();
+    frame[1] |= 1;   /* the peer's control-deaf bit */
+    car_seed_snr(&car, 0.0f, 0.0f);
+    uint64_t t = S_FALLBACK_MS;
+    car.heard_ms = 1;
+    car_on_frame(&car, t, frame, frame_len, lmode(&car, 0), false, 0.0f, 0);
+    TEST_ASSERT_EQUAL_INT(0, car.ctl_deaf);  /* one ms early */
+    TEST_ASSERT_TRUE(car.peer_ctl_deaf);
+    car_on_frame(&car, t * 2, frame, frame_len, lmode(&car, 0), false, 0.0f, 0);
+    TEST_ASSERT_EQUAL_INT(0, car.ctl_deaf);  /* already heard a poll */
+}
+
+void test_opening_floor_control_holds_until_peer_recovers(void)
+{
+    floor_ctl();
+    frame[1] |= 1;
+    car_seed_snr(&car, 0.0f, 0.0f);
+    uint64_t t = S_FALLBACK_MS;
+    car_on_frame(&car, t, frame, frame_len, lmode(&car, 0), false, 0.0f, 0);
+    TEST_ASSERT_EQUAL_INT(CAR_DEAF_HARD, car.ctl_deaf);
+    car_on_frame(&car, t + 1, frame, frame_len, lmode(&car, 0), false, 3.0f, 0);
+    TEST_ASSERT_EQUAL_INT(CAR_DEAF_HARD, car.ctl_deaf);
+    floor_ctl();
+    car_on_frame(&car, t + 2, frame, frame_len, lmode(&car, 0), false, 3.0f, 0);
+    TEST_ASSERT_EQUAL_INT(0, car.ctl_deaf);
+}
+
 void test_missing_snr_does_not_replace_an_estimate(void)
 {
     floor_ctl();
@@ -104,6 +144,9 @@ int main(void)
 {
     UNITY_BEGIN();
     RUN_TEST(test_a_floor_control_frame_is_heard);
+    RUN_TEST(test_first_mfsk_reading_below_control_replaces_connect_estimate);
+    RUN_TEST(test_opening_floor_control_needs_silence_and_a_peer_report);
+    RUN_TEST(test_opening_floor_control_holds_until_peer_recovers);
     RUN_TEST(test_missing_snr_does_not_replace_an_estimate);
     RUN_TEST(test_a_corrupt_floor_control_frame_is_dropped);
     RUN_TEST(test_a_corrupt_floor_control_frame_opens_no_linger_slot);

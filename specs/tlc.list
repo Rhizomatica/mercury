@@ -134,6 +134,10 @@ ctldeaf   CtlDeaf                          CtlDeaf            ok                
 ctldeaf   Mut_fellback                     CtlDeaf            LossNeedsAsks          quick
 ctldeaf   Mut_nohold                       CtlDeaf            LossEnds               quick
 ctldeaf   Mut_pskclears                    CtlDeaf            HardNeedsOfdm          quick
+ctldeaf   OpeningDeaf                      OpeningDeaf        ok                     quick
+ctldeaf   Mut_odearly                      OpeningDeaf        NoPrematureFloor       quick
+ctldeaf   Mut_oddata                       OpeningDeaf        PriorReport            quick
+ctldeaf   Mut_odsticky                     OpeningDeaf        Released               quick
 notices   BufferZero                       BufferZero         ok                     quick
 notices   CalleeNotices                    CalleeNotices      ok                     quick
 notices   Mut_bufbare                      BufferZero         NoFalseZero            quick

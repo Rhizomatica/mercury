@@ -1,0 +1,55 @@
+--------------------------- MODULE OpeningDeaf ---------------------------
+\* Companion to CtlDeaf. The latter follows local readings and asks.
+\* Here a validated MFSK frame carries the other end's deaf bit; its
+\* falling edge also releases HARD in frame_heard. Assume a pattern
+\* decoder and a valid connect reading. Enter only if the ordinary
+\* reading has NOT already selected SNR/LOSS/HARD/MFSK_TX.
+EXTENDS Naturals
+CONSTANT Mutant
+VARIABLES phase, caller, history, report, data, floor, silent, steady,
+          peer, hard, follow, other
+vars == <<phase, caller, history, report, data, floor, silent, steady,
+          peer, hard, follow, other>>
+
+Init ==
+    /\ phase = "opening" /\ hard = FALSE
+    /\ caller \in BOOLEAN
+    /\ history \in {"none", "mfsk", "other"}  \* snr_ms / snr_data_mode
+    /\ report \in BOOLEAN                     \* peer_snr_ms > 1
+    /\ data \in BOOLEAN                       \* rx_data_lv >= 0
+    /\ floor \in BOOLEAN                      \* peer_ctl_deaf before RX
+    /\ silent \in BOOLEAN                     \* elapsed >= S_FALLBACK_MS
+    /\ steady \in BOOLEAN                     \* within SNR_GATE_DB
+    /\ peer \in BOOLEAN                       \* received deaf bit
+    /\ follow \in {"mfsk","psk","ofdm"}
+    /\ other \in BOOLEAN                      \* next received deaf bit
+
+\* The initial message may itself have used MFSK. On M, the first
+\* answer on the floor may carry a report before any payload arrives.
+FirstAnswer == caller /\ floor /\ (~data \/ Mutant = "anyData")
+Frame ==
+    /\ phase = "opening" /\ phase' = "control"
+    /\ hard' = (peer /\ steady /\ history # "other" /\ (~report \/ FirstAnswer)
+                /\ (silent \/ Mutant = "early"))
+    /\ UNCHANGED <<caller, history, report, data, floor, silent, steady,
+                   peer, follow, other>>
+
+\* Holding or releasing the newly established HARD state only.
+Subsequent ==
+    /\ phase = "control" /\ phase' = "done"
+    /\ hard' = (hard /\ follow # "ofdm" /\ (other \/ Mutant = "sticky"))
+    /\ UNCHANGED <<caller, history, report, data, floor, silent, steady,
+                   peer, follow, other>>
+
+Next == Frame \/ Subsequent \/ (phase = "done" /\ UNCHANGED vars)
+Spec == Init /\ [][Next]_vars
+
+NoPrematureFloor == hard => silent /\ steady /\ peer /\ history # "other"
+PriorReport == hard /\ report => caller /\ floor /\ ~data
+Released == phase = "done" /\ (~other \/ follow = "ofdm") => ~hard
+\* On a sustained blackout, the next control request must still ask
+\* for MFSK. A PSK payload is not evidence that DATAC16 works.
+Recovers == phase # "opening" /\ history # "other" /\ ~report /\ peer
+            /\ silent /\ steady /\ (phase = "control" \/ (other /\ follow # "ofdm"))
+            => hard
+=============================================================================

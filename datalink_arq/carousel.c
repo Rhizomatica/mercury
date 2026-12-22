@@ -4254,8 +4254,16 @@ void car_start_receiver(car_t *c, uint64_t now)
     s_heard_m(c, now);
 }
 
-static void note_peer_ctl_deaf(car_t *c, bool deaf)
+static void frame_heard(car_t *c, uint64_t now, bool opening_mfsk, bool deaf)
 {
+    /* Only a validated frame can establish that both ends need the
+     * floor. As at an MFSK connect, wait for OFDM evidence to leave it. */
+    if (opening_mfsk && deaf && !c->ctl_deaf && c->io.pattern &&
+        now >= c->heard_ms + S_FALLBACK_MS) {
+        c->ctl_deaf = CAR_DEAF_HARD;
+        car_trace(c, "MFSK after initial silence: waiting for OFDM");
+    }
+    peer_heard(c, now);
     if (c->peer_ctl_deaf == CAR_DEAF_MFSK_TX) return;
     if (deaf != (c->peer_ctl_deaf != 0)) {
         c->peer_ctl_deaf = deaf;
@@ -4333,6 +4341,15 @@ bool car_on_frame(car_t *c, uint64_t now, const uint8_t *bytes, size_t len, int 
     c->rx_late = age_ms > d_of_mode(control ? ARQ_CONTROL_MODE : mode);
     if (c->rx_late) car_trace(c, "rx frame decoded %u ms late: data only", age_ms);
     now = when;
+    /* A first MFSK message can get through before its answer is lost.
+     * Check the evidence before recording this frame. A prior control
+     * report rules out an opening blackout unless we have already moved
+     * control to the floor. A large change suggests a fade instead. */
+    bool mfsk = !control && mercury_mode_is_mfsk(mode);
+    bool floor_reply = c->master && c->rx_data_lv < 0 && c->peer_ctl_deaf;
+    bool opening_mfsk = mfsk && c->snr_valid && (c->peer_snr_ms <= 1 || floor_reply) &&
+                        (!c->snr_ms || (c->snr_data_mode >= 0 && mercury_mode_is_mfsk(c->snr_data_mode))) &&
+                        fabsf(snr_db - c->snr_ema) <= SNR_GATE_DB;
     if (isfinite(snr_db)) {
         float ema = c->snr_valid ? 0.7f * c->snr_ema + 0.3f * snr_db : snr_db;
         /* A control-mode frame's reading, with a data frame of the peer's
@@ -4359,7 +4376,12 @@ bool car_on_frame(car_t *c, uint64_t now, const uint8_t *bytes, size_t len, int 
          * 10 seeds of 10).  On NW8L's IONOS MPD at -10 dB the caller, 144 s
          * without a decode, read -8.1 on DATAC16 and kept -6.8, above the
          * control mode, while the callee's answers on it went unheard. */
-        if (c->snr_valid && now >= c->heard_ms + S_FALLBACK_MS) {
+        /* The first MFSK frame can already be below the control mode.
+         * Use the same reading for the ladder as for deafness below:
+         * a 0 dB connect followed by -9 dB would average to -2.7 dB. */
+        bool fell_at_start = !c->snr_ms && mfsk && snr_db < CTL_DEAF_ON_DB &&
+                             c->snr_ema >= CTL_DEAF_ON_DB;
+        if (c->snr_valid && (fell_at_start || now >= c->heard_ms + S_FALLBACK_MS)) {
             ctl_only = false;
             if (snr_db < ema) ema = snr_db;
         }
@@ -4432,8 +4454,7 @@ bool car_on_frame(car_t *c, uint64_t now, const uint8_t *bytes, size_t len, int 
     if (marked) ctl = decode_ctl(c, bytes + 1, len - 1, &m);   /* control, on the floor */
     if (control || marked) {
         if (!ctl) return false;
-        peer_heard(c, now);
-        note_peer_ctl_deaf(c, m.ctl_deaf);
+        frame_heard(c, now, opening_mfsk, m.ctl_deaf);
         c->peer_short = m.short_rung; c->peer_backlog = m.backlog;
         if (c->master) m_on_ctl(c, now, &m);
         else           s_on_ctl(c, now, &m, control ? ARQ_CONTROL_MODE : mode);
@@ -4442,8 +4463,7 @@ bool car_on_frame(car_t *c, uint64_t now, const uint8_t *bytes, size_t len, int 
     int lv = level_of_mode(mode);
     if (lv < 0 || !decode_data(bytes, len, &m, piece_of(c))) return false;
     if (m.left >= peer_keydown_cap(c, lv)) return false;   /* corrupt: no keydown on the rung is that long */
-    peer_heard(c, now);
-    note_peer_ctl_deaf(c, m.ctl_deaf);
+    frame_heard(c, now, opening_mfsk, m.ctl_deaf);
     msg_t k;
     bool ending = false;
     if (m.has_ctl && lv == c->rx_level && decode_ctl(c, m.ctl, CAR_POLL_BYTES, &k) && k.type == M_POLL && k.h_n) {
