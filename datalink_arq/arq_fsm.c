@@ -338,6 +338,14 @@ static void buffer_not_zero(void)
         atomic_store(&g_tx_inflight_pub, 1);
 }
 
+void arq_fsm_tx_dropped_by_host(arq_session_t *sess)
+{
+    /* As at the end of a dispatch: past CONNECTED the count stays where it is
+     * until the host has its DISCONNECTED. */
+    if (sess->car_active && sess->conn_state == ARQ_CONN_CONNECTED)
+        set_tx_inflight(sess, sess->car);
+}
+
 static int session_tx_read(arq_session_t *sess, uint8_t *buf, size_t len)
 {
     if (!g_cbs.tx_read)
