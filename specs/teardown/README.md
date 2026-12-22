@@ -1,5 +1,9 @@
 # specs/teardown
 
+**ShortDisc** checks an unanswered first PSKC DISCONNECT. The caller still
+reserves the long control reply slot and falls back on retry. The two
+mutants forget the slot or repeat the short mode.
+
 How a carousel session ends, as `datalink_arq/arq_fsm.c` runs it:
 `car_begin_disconnect`, `fsm_disconnecting`, the `RX_DISCONNECT` and
 `RX_CALL` cases, and the carousel watchdogs (`ARQ_CAR_END_WAIT_MS`,

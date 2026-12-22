@@ -2476,6 +2476,14 @@ void test_short_disconnect_retries_on_the_long_mode(void)
     mock_set_uptime_ms(sent + 2200);
     arq_event_t ev = make_event(ARQ_EV_TX_COMPLETE);
     arq_fsm_dispatch(&sess, &ev);
+    /* Earliest DATAC16 timer: an unsensed late reply can still be
+     * on air. Deferral must preserve the one remaining retry. */
+    mock_set_uptime_ms(sent + 8000);
+    ev = make_event(ARQ_EV_TIMER_RETRY);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_UINT(1, fake_send_tx_frame_fake.call_count);
+    TEST_ASSERT_EQUAL_INT(1, sess.tx_retries_left);
+    TEST_ASSERT_GREATER_THAN_UINT64(sent + 8000, sess.deadline_ms);
     /* No answer. The report is still fresh, but the second try must
      * use the ordinary control mode. */
     mock_set_uptime_ms(sent + 12000);
