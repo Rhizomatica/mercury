@@ -2145,14 +2145,13 @@ void test_disconnect_reports_measured_zero_db(void)
 {
     goto_disconnecting_caller_held();
     sess.local_snr_x10 = 0;
-    sess.local_snr_valid = true;
     check_disconnect_snr(128);
 }
 
 void test_disconnect_without_a_measurement_reports_unknown(void)
 {
     goto_disconnecting_caller_held();
-    TEST_ASSERT_FALSE(sess.local_snr_valid);
+    TEST_ASSERT_EQUAL_INT(ARQ_SNR_X10_UNKNOWN, sess.local_snr_x10);
     check_disconnect_snr(0);
 }
 
@@ -2160,13 +2159,12 @@ void test_disconnect_drops_the_estimate_on_return_to_idle(void)
 {
     goto_disconnecting_caller_held();
     sess.local_snr_x10 = -60;
-    sess.local_snr_valid = true;
     check_disconnect_snr(122);
     arq_event_t ev = make_event(ARQ_EV_RX_DISCONNECT);
     ev.session_id = sess.session_id;
     arq_fsm_dispatch(&sess, &ev);
     TEST_ASSERT_EQUAL_INT(ARQ_CONN_LISTENING, sess.conn_state);
-    TEST_ASSERT_FALSE(sess.local_snr_valid);
+    TEST_ASSERT_EQUAL_INT(ARQ_SNR_X10_UNKNOWN, sess.local_snr_x10);
 }
 
 /* Once ours is out, the peer's DISCONNECT is the answer: nothing more is sent. */

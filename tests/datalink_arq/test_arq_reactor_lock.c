@@ -577,15 +577,13 @@ void test_late_connect_handshake_sends_pending_again(void)
 
 void test_decoded_zero_db_is_a_sample_for_the_next_average(void)
 {
-    g_sess.local_snr_valid = false;
-    g_sess.local_snr_x10 = 0;
+    g_sess.local_snr_x10 = ARQ_SNR_X10_UNKNOWN;
     arq_update_link_metrics(0, 5.0f, 0, false);
     arq_update_link_metrics(0, NAN, 0, true);
-    TEST_ASSERT_FALSE(g_sess.local_snr_valid);
+    TEST_ASSERT_EQUAL_INT(ARQ_SNR_X10_UNKNOWN, g_sess.local_snr_x10);
     arq_update_link_metrics(0, 0.0f, 0, true);
     arq_update_link_metrics(0, -8.0f, 0, true);
     TEST_ASSERT_EQUAL_INT(-20, g_sess.local_snr_x10);
-    TEST_ASSERT_TRUE(g_sess.local_snr_valid);
     arq_update_link_metrics(0, 6.0f, 0, true);
     TEST_ASSERT_EQUAL_INT(0, g_sess.local_snr_x10);
     arq_update_link_metrics(0, 4.0f, 0, true);
@@ -594,8 +592,7 @@ void test_decoded_zero_db_is_a_sample_for_the_next_average(void)
 
 void test_idle_decoder_does_not_seed_the_next_session(void)
 {
-    g_sess.local_snr_valid = false;
-    g_sess.local_snr_x10 = 0;
+    g_sess.local_snr_x10 = ARQ_SNR_X10_UNKNOWN;
     g_sess.conn_state = ARQ_CONN_LISTENING;
     arq_update_link_metrics(0, -8.0f, 0, true);
     g_sess.conn_state = ARQ_CONN_DISCONNECTED;

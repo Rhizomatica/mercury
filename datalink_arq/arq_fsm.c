@@ -107,6 +107,7 @@ void arq_fsm_init(arq_session_t *sess)
     car_t *car = sess->car;
     if (car) car_set_comp(car, false);     /* a session that ended without a disconnect callback */
     memset(sess, 0, sizeof(*sess));
+    sess->local_snr_x10 = ARQ_SNR_X10_UNKNOWN;
     sess->car = car ? car : calloc(1, sizeof(car_t));
     sess->conn_state     = ARQ_CONN_DISCONNECTED;
     arq_protocol_rivals_clear();
@@ -248,7 +249,7 @@ static void sess_enter_td(arq_session_t *sess, arq_conn_state_t new_state, arq_t
     if (new_state == ARQ_CONN_DISCONNECTED || new_state == ARQ_CONN_LISTENING)
     {
         sess->peer_tx_mode      = sess->initial_payload_mode;
-        sess->local_snr_valid   = false;
+        sess->local_snr_x10     = ARQ_SNR_X10_UNKNOWN;
     }
     /* Nothing is in flight any more -- but BUFFER keeps its count until the
      * host has its DISCONNECTED (enter_idle_after_call), which waits for our
@@ -647,7 +648,7 @@ static void send_disconnect_frames(arq_session_t *sess, int copies)
     /* The event loop can run again before the TX worker keys. Keep the
      * scanner held across that gap, including on a later retry. */
     sess->disconnect_queued = sess->conn_state == ARQ_CONN_DISCONNECTING;
-    if (sess->local_snr_valid)
+    if (sess->local_snr_x10 != ARQ_SNR_X10_UNKNOWN)
         snr_raw = arq_protocol_encode_snr((float)sess->local_snr_x10 / 10.0f);
     int n = arq_protocol_build_disconnect(frame, sizeof(frame), sess->session_id, snr_raw);
     if (n <= 0)
