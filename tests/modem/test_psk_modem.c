@@ -233,6 +233,7 @@ void test_pskc_weak_seeded_frames(void)
     be->close(ctx);
     ctx = be->open(MERCURY_MODE_PSKC);
     TEST_ASSERT_NOT_NULL(ctx);
+    check_idle_receiver(4200.0);
     TEST_ASSERT_GREATER_OR_EQUAL_INT(8, weak_seeded_frames(0.125, 4200.0));
 }
 
