@@ -126,14 +126,9 @@ void ofdm_init_mode(char mode[], struct OFDM_CONFIG *config) {
     config->ftwindowwidth = 80;
     config->state_machine = "data";
     config->amp_est_mode = 1;
-    /* A channel estimate per data cell (ofdm.c, cell_pilot_rows) in place
-       of one per carrier held over the frame: receive only, the frames sent
-       are the same.  utils/rung_sweep, 40 bursts a point: the 90 % point
-       0.9 dB lower on white noise, 1.4 on CCIR Good, and 8 on CCIR Poor,
-       where the channel turning between two pilots had left a 92 % floor
-       at any S/N (QAM16C2W 1.1, 1.7 and 6.7).  Over 3 carriers: over 5 it
-       gained 0.7 dB more on white noise and lost 1 on CCIR Poor. */
-    config->cell_est = 1;
+    /* Fit both pilot rows as for DATAC1, with a floor on extra
+       paths. QAM16C2W inherits the estimate; 64-QAM does not. */
+    config->cell_est = 3;
     config->tx_bpf_en = true;
     /* The preamble detector's threshold, as DATAC1, DATAC3 and DATAC17: at
        the default 0.30 a fade on the preamble and the postamble lost the
@@ -507,6 +502,7 @@ void ofdm_init_mode(char mode[], struct OFDM_CONFIG *config) {
     bool wide = strcmp(mode, "qam64c2w") == 0;
     ofdm_init_mode(wide ? "qam16c2w" : "qam16c2", config);
     strcpy(config->mode, mode);
+    config->cell_est = 1; /* retain the three-carrier smoother on 64-QAM */
     config->bps = 6;
     config->np = wide ? 8 : 10;
     config->bad_uw_errors = config->nuwbits / 4;
