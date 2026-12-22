@@ -19,12 +19,24 @@
 
 	<receiver android:name="org.golang.app.FyneNotificationReceiver"
 			  android:exported="false" />
+
+	<!-- Keeps the engine running while Mercury is not on screen
+	     (android/ModemService.java); removing the app from the recent apps
+	     stops it. -->
+	<service android:name="org.rhizomatica.mercury.ModemService"
+		android:exported="false"
+		android:stopWithTask="true"
+		android:foregroundServiceType="microphone" />
 	</application>
 
 	<!-- The modem listens to the radio: AAudio capture. -->
 	<uses-permission android:name="android.permission.RECORD_AUDIO" />
 	<!-- The TNC and status ports, for the email, chat and file applications. -->
 	<uses-permission android:name="android.permission.INTERNET" />
+	<!-- ModemService, and its ongoing notification. -->
+	<uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+	<uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+	<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 	<uses-feature android:name="android.hardware.microphone" android:required="false" />
 	<!-- CAT and PTT over the radio's USB-serial chip (usb_android.go): the
 	     operator grants each device at run time; no permission to declare. -->

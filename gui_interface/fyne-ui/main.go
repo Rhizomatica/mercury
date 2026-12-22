@@ -2022,6 +2022,7 @@ func main() {
 		saveWindowGeometry(myWindow, myApp.Preferences())
 		shutdownOnce.Do(func() {
 			go func() {
+				stopModemService()
 				// Outer watchdog: mercuryGoodbye() is bounded at 40 s and the
 				// inner teardown watchdog below gives 5 s for unkeying/joins.
 				// 50 s leaves full margin for normal teardown while ensuring
@@ -2099,6 +2100,10 @@ func main() {
 			return
 		}
 		appendLog("Mercury engine started — connecting...\n")
+		// Android: keep it running while another app is on screen.
+		if micGranted {
+			startModemService(appendLog)
+		}
 		// Where the engine log went, or why it could not be opened. stderr is
 		// invisible in the windowsgui build, so ui.log carries it instead.
 		if status := mercuryLogStatus(); status != "" {
@@ -2154,6 +2159,7 @@ func main() {
 					}
 				})
 				appendLog("Microphone permission granted: restarting audio\n")
+				startModemService(appendLog)
 				if err := sendWSCommand("set_audio_config", "", "", channel, "", "", "", ""); err != nil {
 					appendLog(fmt.Sprintf("Failed to restart audio: %v\n", err))
 				}
