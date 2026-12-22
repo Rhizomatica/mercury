@@ -98,12 +98,15 @@ connect   ConnectHandshake_oldC20          ConnectHandshake   SameLadder        
 connect   ConnectHandshake_oldC24          ConnectHandshake   ok                     quick
 connect   ConnectHandshake_oldE            ConnectHandshake   ok                     quick
 connect   ConnectHandshake_oneid           ConnectHandshake   ok                     quick
+connect   ConnectHandshake_fskc            ConnectHandshake   ok                     quick
+connect   ConnectHandshake_fske            ConnectHandshake   ok                     quick
 connect   Mut_anyaccept                    ConnectHandshake   ok                     quick
 connect   Mut_anyframe                     CallHold           Bounded                quick
 connect   Mut_bwleak                       ConnectHandshake   NoDoom                 quick
 connect   Mut_deepfloor                    ConnectCarrier     Connects               quick -deadlock
 connect   Mut_deepiv                       ConnectCarrier     NoOverlap              quick -deadlock
 connect   Mut_fallbackbw                   ConnectHandshake   NoDoom                 quick
+connect   Mut_fskanyway                    ConnectHandshake   SameLadder             quick
 connect   Mut_fastiv                       ConnectCarrier     NoOverlap              quick -deadlock
 connect   Mut_firstiv                      ConnectCarrier     NoOverlap              quick -deadlock
 connect   Mut_ignorecall                   ConnectHandshake   NoDeafRedial           quick

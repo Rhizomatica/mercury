@@ -484,12 +484,12 @@ void test_connect_accept(void)
                 arq_accept_t acc2;
                 TEST_ASSERT_EQUAL_INT(0, arq_protocol_parse_accept(ans, sizeof(ans), &acc2));
                 TEST_ASSERT_EQUAL_MEMORY(&acc, &acc2, sizeof(acc));
-                /* every reserved bit refuses it: the top two bits of byte 8 (bit 5 is the
-                 * compression answer now), bytes 10-13 */
+                /* every reserved bit refuses it: the top bit of byte 8 (bits 5 and 6 are
+                 * the compression and FSK ladder answers now), bytes 10-13 */
                 for (int byte = ARQ_ACCEPT_LEVEL_IDX; byte < ARQ_CONTROL_FRAME_SIZE; byte++)
                 {
                     if (byte == ARQ_ACCEPT_SNR_IDX) continue;
-                    for (int bit = (byte == ARQ_ACCEPT_LEVEL_IDX ? 6 : 0); bit < 8; bit++)
+                    for (int bit = (byte == ARQ_ACCEPT_LEVEL_IDX ? 7 : 0); bit < 8; bit++)
                     {
                         uint8_t bad[INT_BUFFER_SIZE];
                         memcpy(bad, frame, ARQ_CONTROL_FRAME_SIZE);
@@ -826,8 +826,60 @@ void test_a_callsign_that_fills_the_frame_offers_no_compression(void)
     TEST_ASSERT_GREATER_THAN_INT(0, odd);
 }
 
-/* The two bits of byte 8 above the compression answer are still reserved: an
- * ACCEPT with either is no ACCEPT, as it was. */
+/* The FSK ladder's offer and answer: marked, they read back and move nothing
+ * else but the CRC6; beside the compression pair, neither reads as the other;
+ * a callsign that fills the frame offers nothing. */
+void test_connect_fsk_ladder_bits(void)
+{
+    uint8_t frame[INT_BUFFER_SIZE], plain[INT_BUFFER_SIZE];
+    for (int comp = 0; comp <= 1; comp++)
+    {
+        int n = arq_protocol_build_call(plain, sizeof(plain), 0x2C, "PU2UIT-2", "PU2UIT-3", 2300, false, comp);
+        TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_FRAME_SIZE, n);
+        TEST_ASSERT_FALSE(arq_protocol_connect_fsk(plain));
+        memcpy(frame, plain, sizeof frame);
+        arq_protocol_mark_fsk(frame);
+        TEST_ASSERT_TRUE(arq_protocol_connect_fsk(frame));
+        TEST_ASSERT_EQUAL(comp, arq_protocol_connect_compress(frame));
+        uint8_t sid = 0; int bw = 0; char src[CALLSIGN_MAX_SIZE]; bool tx_mfsk = true;
+        TEST_ASSERT_EQUAL_INT(0, arq_protocol_parse_call(frame, (size_t)n, &sid, src, &bw, &tx_mfsk));
+        TEST_ASSERT_EQUAL_STRING("PU2UIT-2", src);
+        plain[ARQ_CALL_FLAGS_IDX] |= ARQ_CALL_FSK_OFFER;
+        plain[0] = frame[0];
+        TEST_ASSERT_EQUAL_HEX8_ARRAY(plain, frame, n);
+
+        n = arq_protocol_build_accept(plain, sizeof(plain), 0x2C, "PU2UIT-3", "PU2UIT-2",
+                                      2300, 2, true, 3.0f, 0x1234, false, false, comp);
+        TEST_ASSERT_FALSE(arq_protocol_connect_fsk(plain));
+        memcpy(frame, plain, sizeof frame);
+        arq_protocol_mark_fsk(frame);
+        TEST_ASSERT_TRUE(arq_protocol_connect_fsk(frame));
+        TEST_ASSERT_EQUAL(comp, arq_protocol_connect_compress(frame));
+        arq_accept_t acc;
+        TEST_ASSERT_EQUAL_INT(0, arq_protocol_parse_accept(frame, (size_t)n, &acc));
+        TEST_ASSERT_EQUAL_INT(2, acc.start_level);
+        TEST_ASSERT_EQUAL_HEX16(0x1234, acc.nonce);
+    }
+    int full = 0;
+    char call[CALLSIGN_MAX_SIZE];
+    for (int len = 4; len <= 12; len++)
+        for (char b = 'A'; b <= 'Z'; b++)
+        {
+            snprintf(call, sizeof(call), "%.*s%c-9", len, "QZXJWQZXJW01", b);
+            if (arq_protocol_build_call(plain, sizeof(plain), 0x2C, call, "PU2UIT", 2300, false, false) < 0 ||
+                plain[ARQ_CALL_FLAGS_IDX] == 0)
+                continue;
+            full++;
+            memcpy(frame, plain, sizeof frame);
+            arq_protocol_mark_fsk(frame);
+            TEST_ASSERT_EQUAL_HEX8_ARRAY(plain, frame, ARQ_CONTROL_FRAME_SIZE);
+            TEST_ASSERT_FALSE_MESSAGE(arq_protocol_connect_fsk(plain), call);
+        }
+    TEST_ASSERT_GREATER_THAN_INT(0, full);
+}
+
+/* The bit of byte 8 above the FSK ladder's answer is still reserved: an ACCEPT
+ * with it is no ACCEPT, as it was. */
 void test_accept_rejects_the_reserved_bits_above_compression(void)
 {
     uint8_t frame[INT_BUFFER_SIZE];
@@ -836,7 +888,7 @@ void test_accept_rejects_the_reserved_bits_above_compression(void)
     TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_FRAME_SIZE, n);
     arq_accept_t acc;
     TEST_ASSERT_EQUAL_INT(0, arq_protocol_parse_accept(frame, (size_t)n, &acc));
-    for (uint8_t bit = 0x40; bit; bit = (uint8_t)(bit << 1))
+    for (uint8_t bit = 0x80; bit; bit = (uint8_t)(bit << 1))
     {
         uint8_t bad[INT_BUFFER_SIZE];
         memcpy(bad, frame, sizeof bad);
@@ -899,6 +951,7 @@ int main(void)
     RUN_TEST(test_connect_crypto_bits);
     RUN_TEST(test_connect_compression_bits);
     RUN_TEST(test_a_callsign_that_fills_the_frame_offers_no_compression);
+    RUN_TEST(test_connect_fsk_ladder_bits);
     RUN_TEST(test_accept_rejects_the_reserved_bits_above_compression);
     return UNITY_END();
 }

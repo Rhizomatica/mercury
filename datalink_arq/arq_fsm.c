@@ -562,17 +562,22 @@ static void send_call_accept(arq_session_t *sess, bool is_accept)
                                       accept_level(sess), sess->car_ctl_deaf,
                                       sess->car_call_snr != 0.0f ? sess->car_call_snr : NAN,
                                       sess->car_nonce, ARQ_TX_MFSK_ONLY, crypto, compress);
+        if (n > 0 && sess->fsk_ladder)
+            arq_protocol_mark_fsk(frame);
         /* The ACCEPT is the carousel's first poll: from here the caller's
          * frames carry the session seed, and its first round comes on the rung
          * the ACCEPT names. */
         car_set_seed(sess, car_seed(sess, false));
         sess->peer_tx_mode = sess->car_rx_level == 0 ? sess->floor_mode
-                                                     : car_bw_level_mode(arq_reported_bandwidth_hz(), sess->car_rx_level);
+                                                     : car_bw_level_mode(arq_reported_bandwidth_hz(), sess->car_rx_level,
+                                                                         sess->fsk_ladder);
     }
     else
         n = arq_protocol_build_call(frame, sizeof(frame), sess->session_id,
                                     my_call, sess->remote_call, bw_hz,
                                     ARQ_TX_MFSK_ONLY, compress);
+    if (n > 0 && !is_accept && atomic_load(&arq_fsk_ladder))
+        arq_protocol_mark_fsk(frame);
     if (n > 0)
     {
         /* A CALL escalates to the MFSK floor once the fast slots are spent; an
@@ -1133,9 +1138,9 @@ static int session_max_level(void)
     return car_max_level_for_bw(arq_reported_bandwidth_hz());
 }
 
-static int session_start_level(float snr_db)
+static int session_start_level(const arq_session_t *sess, float snr_db)
 {
-    int lv = car_start_level(snr_db), top = session_max_level();
+    int lv = car_bw_start_level(arq_reported_bandwidth_hz(), snr_db, sess->fsk_ladder), top = session_max_level();
     return lv > top ? top : lv;
 }
 
@@ -1181,7 +1186,9 @@ static void car_start(arq_session_t *sess, bool is_caller, uint64_t now)
     sess->nav_busy_until_ms = 0;
     car_init(sess->car, &io, sess->car_rx_level, sess->car_tx_level);
     car_set_max_level(sess->car, session_max_level());
-    car_set_bandwidth(sess->car, arq_reported_bandwidth_hz(), sess->floor_mode);
+    car_set_ladder(sess->car, arq_reported_bandwidth_hz(), sess->floor_mode, sess->fsk_ladder);
+    if (car_fsk_ladder(sess->car))
+        HLOGI(LOG_COMP, "carousel: the FSK ladder (both ends took it)");
     car_seed_ctl_deaf(sess->car, sess->car_ctl_deaf,
                       ARQ_TX_MFSK_ONLY ? CAR_DEAF_MFSK_TX : sess->car_peer_ctl_deaf);
     car_seed_snr(sess->car, sess->car_my_snr, is_caller ? sess->car_call_snr : NAN);
@@ -1878,7 +1885,10 @@ static void fsm_listening(arq_session_t *sess, const arq_event_t *ev)
              * an ACCEPT of it says (specs/connect/ConnectHandshake.tla). */
             arq_set_session_bw(ev->bw_hz, true);
             sess->car_nonce    = session_nonce();
-            sess->car_rx_level = session_start_level(ev->rx_snr);   /* the ACCEPT names it */
+            /* once for the session, like the nonce, and before the start rung,
+             * which is on that ladder */
+            sess->fsk_ladder   = ev->fsk && atomic_load(&arq_fsk_ladder);
+            sess->car_rx_level = session_start_level(sess, ev->rx_snr);   /* the ACCEPT names it */
             /* How the caller hears us it reports in its first frame, which
              * comes before we send any control.  (Not "an MFSK CALL means it
              * cannot hear us": the caller escalates just the same when it is
@@ -2252,7 +2262,8 @@ static void fsm_calling(arq_session_t *sess, const arq_event_t *ev)
         sess->car_call_snr = ev->car_call_snr;
         if (sess->car_tx_level > session_max_level())
             sess->car_tx_level = session_max_level();
-        sess->car_rx_level = session_start_level(ev->rx_snr);
+        sess->fsk_ladder   = ev->fsk && atomic_load(&arq_fsk_ladder);
+        sess->car_rx_level = session_start_level(sess, ev->rx_snr);
         /* An ACCEPT heard only on MFSK, to an MFSK CALL: as the callee's MFSK
          * CALL above.  One to a repeat on the control mode (accept_carrier)
          * says only that an ACCEPT there was lost -- the callee decoded our

@@ -49,9 +49,10 @@
  * geometry, ~46 degrees every 128 ms, still decoded), a large one costs it
  * the burst; test_mfsk_modem's round trips cover every geometry. */
 #define MFSK_FC        (1500.0 - 0.5 * MFSK_FS / MFSK_NFFT)   /* 1484.375 Hz */
-/* 1024 holds a whole number of cycles of all three carriers: 1484.375 Hz
- * (190 cycles), for the 15.625 Hz-spaced mode 1492.1875 Hz (191), and for
- * the 62.5 Hz-spaced one (MERCURY_MODE_MFSK_W2) 1468.75 Hz (188). */
+/* 1024 holds a whole number of cycles of all four carriers: 1484.375 Hz
+ * (190 cycles), for the 15.625 Hz-spaced mode 1492.1875 Hz (191), for the
+ * 62.5 Hz-spaced one (MERCURY_MODE_MFSK_W2) 1468.75 Hz (188), and for the
+ * 125 Hz-spaced one (MERCURY_MODE_MFSK_W4) 1437.5 Hz (184). */
 #define MFSK_FC_PERIOD 1024
 #define MFSK_NCAR     50
 #define MFSK_CS_SLOTS 8                 /* carriers held at once by carrier sense */
@@ -75,7 +76,8 @@
  * it. */
 #define MFSK_TXAMP    2200.0
 /* Symbol-boundary crossfade, in samples (see mfsk_synth).  Must not exceed
- * the guard interval (MFSK_GI * MFSK_NFFT = 64), which the receiver drops. */
+ * the guard interval (MFSK_GI * MFSK_NFFT = 64), which the receiver drops;
+ * a geometry whose guard is shorter (MFSK_W4's 16) fades over its guard. */
 #define MFSK_XFADE    32
 /* SNR3k from per-bin energies: one bin is MFSK_FS/MFSK_NFFT = 31.25 Hz wide,
  * the reference band 3 kHz, so 10*log10(31.25/3000) = -19.82 dB.  The
@@ -155,8 +157,8 @@
 
 typedef struct {
     int mode;
-    int nfft;                       /* MFSK_NFFT, 512 for 15.625 Hz tones, 128 for 62.5 Hz */
-    int fcg;                        /* carrier table: 0 = MFSK_FC, 1 = the 512-point one, 2 = the 128-point one */
+    int nfft;                       /* MFSK_NFFT, 512 for 15.625 Hz tones, 128 for 62.5 Hz, 64 for 125 Hz */
+    int fcg;                        /* carrier table: 0 = MFSK_FC, 1 = the 512-point one, 2 = the 128-point one, 3 = the 64-point one */
     int nhyp, hyp_lo;               /* frequency hypotheses, in half-bins */
     double snr_bin_to_3k_db;        /* one bin's width against 3 kHz */
     mfsk_t m;
@@ -293,17 +295,23 @@ static void mklpf_n(double *lpf, double fc, int taps)
 static void mklpf(double *lpf, double fc) { mklpf_n(lpf, fc, MFSK_LPF_TAPS); }
 
 /* The carrier phasor e^(j*2*pi*fc*n/MFSK_FS), one period of it, for the
- * 256-point geometry (g 0), the 512-point one (g 1) and the 128-point one
- * (g 2).  Every way the tones are centred on 1500 Hz: fc sits half a bin
- * below it. */
-static double complex g_fc_ph[3][MFSK_FC_PERIOD];
-/* The FFT size of carrier table g: 256, 512 and (g 2) 128. */
-static int fcg_nfft(int g) { return g == 2 ? MFSK_NFFT / 2 : MFSK_NFFT << g; }
+ * 256-point geometry (g 0), the 512-point one (g 1), the 128-point one
+ * (g 2) and the 64-point one (g 3).  Every way the tones are centred on
+ * 1500 Hz: fc sits half a bin below it. */
+#define MFSK_FC_TABLES 4
+static double complex g_fc_ph[MFSK_FC_TABLES][MFSK_FC_PERIOD];
+/* The FFT size of carrier table g: 256, 512, (g 2) 128 and (g 3) 64. */
+static int fcg_nfft(int g) { return g == 3 ? MFSK_NFFT / 4 : g == 2 ? MFSK_NFFT / 2 : MFSK_NFFT << g; }
+/* ...and the table of an FFT size. */
+static int fcg_of_nfft(int nfft)
+{
+    return nfft == MFSK_NFFT ? 0 : nfft > MFSK_NFFT ? 1 : nfft == MFSK_NFFT / 2 ? 2 : 3;
+}
 static pthread_once_t g_fc_once = PTHREAD_ONCE_INIT;
 
 static void fc_table_init(void)
 {
-    for (int g = 0; g < 3; g++)
+    for (int g = 0; g < MFSK_FC_TABLES; g++)
     {
         double fc = 1500.0 - 0.5 * MFSK_FS / (double)fcg_nfft(g);   /* 1468.75 Hz at g 2: 188 cycles a period */
         for (int n = 0; n < MFSK_FC_PERIOD; n++)
@@ -336,7 +344,9 @@ static void *mfsk_be_open(int mode)
     if (mode == MERCURY_MODE_MFSK_N16) M = 16;
     if (mode == MERCURY_MODE_MFSK_N32) h->nfft = 2 * MFSK_NFFT;
     if (mode == MERCURY_MODE_MFSK_W2) h->nfft = MFSK_NFFT / 2;
-    h->fcg = h->nfft == MFSK_NFFT ? 0 : h->nfft > MFSK_NFFT ? 1 : 2;
+    /* 16 tones over MFSK2K's 2 kHz, twice its spacing. */
+    if (mode == MERCURY_MODE_MFSK_W4) { h->nfft = MFSK_NFFT / 4; M = 16; }
+    h->fcg = fcg_of_nfft(h->nfft);
     /* +/-94 Hz in half-bins of this geometry: 7 hypotheses at 62.5 Hz. */
     h->hyp_lo = MFSK_FREQ_HYP_LO * h->nfft / MFSK_NFFT;
     h->nhyp = 1 - 2 * h->hyp_lo;
@@ -352,6 +362,10 @@ static void *mfsk_be_open(int mode)
      * detector reaching its own noise floor, not the code.  Not worth 4x the
      * airtime per byte, so the fringe rung stays at rate 1/2. */
     h->code  = &mfsk_ldpc_8_16;          /* rate 1/2: 100-byte frame */
+    /* ...except the 16-tone rung: rate 5/8 carried 28.6 B/s at 0 dB under
+     * CCIR Poor where rate 1/2 carried 23.7, and both stop on white noise
+     * within 1 dB of each other (acquisition, not the code). */
+    if (mode == MERCURY_MODE_MFSK_W4) h->code = &mfsk_ldpc_10_16;   /* 125 bytes */
     h->Nofdm = ofdm_frame_nofdm(&h->o);
     /* The 500 Hz geometry's receiver at 2 kHz.  Its tones span 500 Hz and its
      * filter passes 400 Hz either side of the carrier (below), so a quarter
@@ -561,13 +575,11 @@ static uint64_t mfsk_now_ms(void)
 static int mfsk_synth(const ofdm_frame_t *o, int g, int nofdm, const mfsk_cplx *syms, int nsym,
                       int16_t *out, long *tx_n, double complex *tail, int *have_tail, int last)
 {
-    static double rise[MFSK_XFADE];
-    static int rise_init;
-    if (!rise_init) {
-        for (int j = 0; j < MFSK_XFADE; j++)
-            rise[j] = 0.5 * (1.0 - cos(M_PI * (j + 0.5) / MFSK_XFADE));
-        rise_init = 1;
-    }
+    /* Held inside the guard interval: MFSK_W4's is 16 samples. */
+    const int xf = o->Ngi < MFSK_XFADE ? o->Ngi : MFSK_XFADE;
+    double rise[MFSK_XFADE];
+    for (int j = 0; j < xf; j++)
+        rise[j] = 0.5 * (1.0 - cos(M_PI * (j + 0.5) / xf));
     int written = 0;
     for (int s = 0; s < nsym; s++)
     {
@@ -577,14 +589,14 @@ static int mfsk_synth(const ofdm_frame_t *o, int g, int nofdm, const mfsk_cplx *
         ofdm_zero_padder(o, bins, pad);
         ofdm_ifft(o, pad, t);
         ofdm_gi_adder(o, t, cp);
-        for (int j = 0; j < MFSK_XFADE; j++)
+        for (int j = 0; j < xf; j++)
             cp[j] = cp[j] * rise[j] + (*have_tail ? tail[j] : 0);
         if (last && s == nsym - 1)
-            for (int j = 0; j < MFSK_XFADE; j++)
-                cp[nofdm - MFSK_XFADE + j] *= rise[MFSK_XFADE - 1 - j];
+            for (int j = 0; j < xf; j++)
+                cp[nofdm - xf + j] *= rise[xf - 1 - j];
         /* The cyclic continuation past the symbol's end is its body's start. */
-        for (int j = 0; j < MFSK_XFADE; j++)
-            tail[j] = t[j] * rise[MFSK_XFADE - 1 - j];
+        for (int j = 0; j < xf; j++)
+            tail[j] = t[j] * rise[xf - 1 - j];
         *have_tail = !(last && s == nsym - 1);
         for (int n = 0; n < nofdm; n++)
         {

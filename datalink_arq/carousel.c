@@ -296,16 +296,53 @@ static const int LADDER_2750_DEEP[CAR_NLEVELS] = {
     FREEDV_MODE_DATAC1, FREEDV_MODE_DATAC17W, FREEDV_MODE_QAM16C2W,
     FREEDV_MODE_QAM64C2W,
 };
-static const int *ladder_for_bw(int bw_hz)
+/* The FSK ladder (arq:fsk_ladder), BW2300 and BW2750, negotiated at connect
+ * (car_set_ladder): MFSK_W4, 16 tones at 125 Hz, at level 2, in the gap
+ * between MFSK2K (15.2 B/s raw) and PSK3.  Every rung from PSK3 up moves one
+ * level up and the 64-QAM rung goes, so the levels stay 3 bits on the wire.
+ * On the HF bench at MPP 0 dB a session was decided by PSK3 surviving one
+ * fade: a 2-frame PSK3 round whole, 61-86 s for 1 KiB; one frame lost,
+ * 117-147 s.  Through the real modem under CCIR Poor MFSK_W4 carried
+ * 28.6 / 22.5 B/s at 0 / -2 dB SNR3k where MFSK2K carried 15.2 / 14.7. */
+static const int LADDER_FSK[CAR_NLEVELS] = {
+    MERCURY_MODE_MFSK,
+    MERCURY_MODE_MFSK_W2, MERCURY_MODE_MFSK_W4, MERCURY_MODE_PSK3,
+    FREEDV_MODE_DATAC3, FREEDV_MODE_DATAC1, FREEDV_MODE_DATAC17,
+    FREEDV_MODE_QAM16C2,
+};
+static const int LADDER_2750_FSK[CAR_NLEVELS] = {
+    MERCURY_MODE_MFSK,
+    MERCURY_MODE_MFSK_W2, MERCURY_MODE_MFSK_W4, MERCURY_MODE_PSK3,
+    FREEDV_MODE_DATAC3, FREEDV_MODE_DATAC1, FREEDV_MODE_DATAC17W,
+    FREEDV_MODE_QAM16C2W,
+};
+static const int LADDER_DEEP_FSK[CAR_NLEVELS] = {
+    MERCURY_MODE_MFSK_N32,
+    MERCURY_MODE_MFSK_W2, MERCURY_MODE_MFSK_W4, MERCURY_MODE_PSK3,
+    FREEDV_MODE_DATAC3, FREEDV_MODE_DATAC1, FREEDV_MODE_DATAC17,
+    FREEDV_MODE_QAM16C2,
+};
+static const int LADDER_2750_DEEP_FSK[CAR_NLEVELS] = {
+    MERCURY_MODE_MFSK_N32,
+    MERCURY_MODE_MFSK_W2, MERCURY_MODE_MFSK_W4, MERCURY_MODE_PSK3,
+    FREEDV_MODE_DATAC3, FREEDV_MODE_DATAC1, FREEDV_MODE_DATAC17W,
+    FREEDV_MODE_QAM16C2W,
+};
+/* BW500 has no 2 kHz rungs: its ladder is the same either way. */
+static const int *ladder_for_bw(int bw_hz, bool fsk)
 {
-    return bw_hz == ARQ_BANDWIDTH_NARROW_HZ ? LADDER_500 : bw_hz == ARQ_BANDWIDTH_TACTICAL_HZ ? LADDER_2750 : LADDER;
+    if (bw_hz == ARQ_BANDWIDTH_NARROW_HZ) return LADDER_500;
+    if (bw_hz == ARQ_BANDWIDTH_TACTICAL_HZ) return fsk ? LADDER_2750_FSK : LADDER_2750;
+    return fsk ? LADDER_FSK : LADDER;
 }
-static const int *ladder_for(int bw_hz, int floor_mode)
+static const int *ladder_for(int bw_hz, int floor_mode, bool fsk)
 {
     if (floor_mode != MERCURY_MODE_MFSK_N32 || bw_hz == ARQ_BANDWIDTH_NARROW_HZ)
-        return ladder_for_bw(bw_hz);
-    return bw_hz == ARQ_BANDWIDTH_TACTICAL_HZ ? LADDER_2750_DEEP : LADDER_DEEP;
+        return ladder_for_bw(bw_hz, fsk);
+    if (bw_hz == ARQ_BANDWIDTH_TACTICAL_HZ) return fsk ? LADDER_2750_DEEP_FSK : LADDER_2750_DEEP;
+    return fsk ? LADDER_DEEP_FSK : LADDER_DEEP;
 }
+bool car_fsk_ladder(const car_t *c) { return c->ladder && c->ladder[2] == MERCURY_MODE_MFSK_W4; }
 static int lmode(const car_t *c, int lv)
 {
     return (c->ladder ? c->ladder : LADDER)[lv];
@@ -327,7 +364,7 @@ static uint32_t burst_gap_ms(const car_t *c, int lv)
            mercury_mode_is_mfsk(m) ? 200 : 100;
 }
 int car_level_mode(int level) { return LADDER[level]; }
-int car_bw_level_mode(int bw_hz, int level) { return ladder_for_bw(bw_hz)[level]; }
+int car_bw_level_mode(int bw_hz, int level, bool fsk) { return ladder_for_bw(bw_hz, fsk)[level]; }
 int car_session_level_mode(const car_t *c, int level) { return lmode(c, level); }
 static bool has_data(const car_t *c);
 static bool peer_direction_done(const car_t *c);
@@ -452,6 +489,17 @@ static int level_of_mode(int mode)
     /* A mode is on one level of every ladder it is on. */
     for (int lv = 0; lv < CAR_NLEVELS; lv++)
         if (LADDER[lv] == mode || LADDER_500[lv] == mode || LADDER_2750[lv] == mode) return lv;
+    return -1;
+}
+
+/* A frame's level on the session's ladder.  On the FSK ladder a mode's level
+ * is its own there (PSK3 is 3, MFSK_W4 2), and a mode it lacks has none. */
+static int frame_level(const car_t *c, int mode)
+{
+    if (!car_fsk_ladder(c)) return level_of_mode(mode);
+    if (mode == MERCURY_MODE_MFSK || mode == MERCURY_MODE_MFSK_N32) return 0;
+    for (int lv = 1; lv < CAR_NLEVELS; lv++)
+        if (c->ladder[lv] == mode) return lv;
     return -1;
 }
 
@@ -1408,6 +1456,7 @@ static float level_min_db(const car_t *c, int lv)
     case FREEDV_MODE_DATAC4:  return ARQ_SNR_MIN_DATAC4_DB;
     case FREEDV_MODE_DATAC15: return ARQ_SNR_MIN_DATAC15_DB;
     case MERCURY_MODE_MFSK_W2: return ARQ_SNR_MIN_MFSK_W2_DB;
+    case MERCURY_MODE_MFSK_W4: return ARQ_SNR_MIN_MFSK_W4_DB;
     case MERCURY_MODE_PSK3:    return ARQ_SNR_MIN_PSK3_DB;
     default:                  return -99.0f;          /* the MFSK floor */
     }
@@ -1431,6 +1480,7 @@ static float level_min_db(const car_t *c, int lv)
  * connected.  -8.5 lies between the two. */
 #define FLOOR_LEAVE_STEADY_DB -8.5f
 static bool link_steady(const car_t *c);
+static int start_level(const car_t *c, float snr_db);
 /* How long a data frame's reading keeps control-mode readings out of the rung
  * estimate (car_on_frame, #501). */
 #define CTL_READING_DATA_MS 120000
@@ -1474,7 +1524,7 @@ static bool level_gated(const car_t *c, int lv)
            !(c->rung[lv].sent >= 3.0 && level_delivery(c, lv) >= 0.7);
 }
 
-float car_rung_gate_db(int lv) { return level_min_db(NULL, lv) - SNR_GATE_DB; }
+float car_rung_gate_db(const car_t *c, int lv) { return level_min_db(c, lv) - SNR_GATE_DB; }
 
 static bool level_allowed(const car_t *c, int lv)
 {
@@ -1719,6 +1769,45 @@ void car_note_fade(car_t *c, int mode, bool control, float fade_db)
     car_trace(c, "rx: in-frame spread %.2f dB", fade_db);
 }
 
+/* The FSK ladder's margins on a fading link (in-frame spread over
+ * FADE_STEADY_DB; unknown, none): how much more than its threshold a rung's
+ * first try wants.  The thresholds are white-noise ones or nearly.
+ *
+ * MFSK_W4 wants a reading of -2.5 dB.  Under CCIR Poor it carried 28.6 / 22.5
+ * / 3.1 B/s at 0 / -2 / -4 dB SNR3k against MFSK2K's 15.2 / 14.7 / 14.7: even
+ * at -2.8.  On air (IONOS MPP -3 dB 4243) it was tried from readings of -3.0
+ * to -3.9: probes lost 4 of 5, rounds 2/5 and 0/5 (138 B / 824 B / 133 s;
+ * 107-148 s on MFSK2K).
+ *
+ * The PSK and OFDM rungs want 3.5 dB more.  On air (MPP 0 dB 4243, 3 runs)
+ * MFSK_W4 decoded 6/6, 5/5 and 6/6 frames at -0.2 to -1.4 dB, and with no
+ * margin each session left it for PSK3 at ~0 dB, whose 2-frame round was then
+ * lost 0/2, 0/2 and 1/2: 119/127/88 s for 1 KiB, and 69 s x3 with it.  At MPP
+ * +3 dB PSK3 was still reached, from readings of 1.0 to 2.9.
+ *
+ * Off the FSK ladder there is none: the rung under PSK3 is MFSK2K there, at
+ * half MFSK_W4's rate, and waiting on it costs more than the lost rounds. */
+#define FADE_MARGIN_W4_DB   4.5f
+#define FADE_MARGIN_OFDM_DB 3.5f
+static float fade_margin(const car_t *c, int to)
+{
+    if (!car_fsk_ladder(c) || c->fade_db <= FADE_STEADY_DB) return 0.0f;
+    if (lmode(c, to) == MERCURY_MODE_MFSK_W4) return FADE_MARGIN_W4_DB;
+    return mercury_mode_is_mfsk(lmode(c, to)) ? 0.0f : FADE_MARGIN_OFDM_DB;
+}
+
+/* A silence after my poll for MFSK_W4 on a fading link, with no more room
+ * over its fading threshold than the gate, is more likely its frame lost than
+ * my poll.  On air (IONOS MPP -3 dB 4243) the receiver read -3.0 dB, 4.0 over
+ * the white-noise threshold and so "not marginal" (level_marginal); the
+ * sender heard each poll, sent the frame and lost it, and the receiver, taking
+ * its poll for the lost one, asked for the rung four more times, ~16 s each. */
+static bool fade_unsure(const car_t *c, int lv)
+{
+    return lmode(c, lv) == MERCURY_MODE_MFSK_W4 && c->snr_valid && fade_margin(c, lv) > 0.0f &&
+           c->snr_ema < level_min_db(c, lv) + fade_margin(c, lv) + SNR_GATE_DB;
+}
+
 /* How far under a rung's threshold its first try may start: half the gate.
  * From MFSK to PSK3, when the last MFSK frame held steady, the whole gate
  * (steady_climb): PSK3 decodes 90 % at -4.5 dB on white noise, 1.5 dB under
@@ -1729,6 +1818,14 @@ void car_note_fade(car_t *c, int mode, bool control, float fade_db)
  * 119.2 -> 85.9 s, PSK3 107 frames of 107. */
 static float climb_allowance(const car_t *c, int from, int to)
 {
+    /* None to the FSK ladder's 16-tone rung, whose threshold is a
+     * white-noise one: with the half gate the sim's cliff:-8 probed it from
+     * MFSK2K in every seed (-8 dB, its cliff -7).  Nor, on a fading link, from
+     * the MFSK rungs and PSK3 to the ones above (fade_margin): their first
+     * try waits for the whole margin. */
+    if (lmode(c, to) == MERCURY_MODE_MFSK_W4) return 0.0f;
+    if (fade_margin(c, to) > 0.0f && (mercury_mode_is_mfsk(lmode(c, from)) || lmode(c, from) == MERCURY_MODE_PSK3))
+        return 0.0f;
     if (mercury_mode_is_mfsk(lmode(c, from)) && lmode(c, to) == MERCURY_MODE_PSK3 && fade_says_steady(c))
         return SNR_GATE_DB;
     /* Off the floor to an MFSK rung on a steady link: from the steady
@@ -1751,10 +1848,11 @@ static float climb_allowance(const car_t *c, int from, int to)
  * MFSK2K decodes at -9 does not pay for the probe and the round back. */
 static float floor_leave_db(const car_t *c, int lv)
 {
-    if (lv > 0 && mercury_mode_is_mfsk(lmode(c, lv)) && link_steady(c)) return FLOOR_LEAVE_STEADY_DB;
+    if (lv > 0 && lmode(c, lv) == MERCURY_MODE_MFSK_W2 && link_steady(c)) return FLOOR_LEAVE_STEADY_DB;
     return ARQ_SNR_MIN_DATAC15_DB;
 }
-static int rx_top(const car_t *c) { return !g_rung7 && c->max_level > 6 ? 6 : c->max_level; }
+/* The FSK ladder's level 7 is 16-QAM: no 64-QAM rung to keep out. */
+static int rx_top(const car_t *c) { return !g_rung7 && !car_fsk_ladder(c) && c->max_level > 6 ? 6 : c->max_level; }
 /* ...and for my rounds: the floor while I transmit only MFSK.  The peer names
  * the floor for them anyway (deaf to me for good: CAR_DEAF_MFSK_TX). */
 static int cap_tx(const car_t *c, int lv) { return c->peer_ctl_deaf == CAR_DEAF_MFSK_TX ? 0 : cap_level(c, lv); }
@@ -1772,7 +1870,7 @@ static void take_peer_snr(car_t *c, uint64_t now, const msg_t *m)
     c->peer_snr_db = m->snr_db;
     c->peer_snr_ms = now;
     c->peer_snr_mine = c->snr_valid ? c->snr_ema : NAN;
-    c->peer_snr_level = cap_tx(c, car_start_level(m->snr_db));
+    c->peer_snr_level = cap_tx(c, start_level(c, m->snr_db));
     c->peer_level_known = true;
 }
 
@@ -1787,7 +1885,7 @@ static int fall_level(const car_t *c, int top)
 {
     if (!c->snr_valid) return top;
     float db = c->snr_last < c->snr_ema ? c->snr_last : c->snr_ema;
-    int lv = cap_level(c, car_start_level(db));
+    int lv = cap_level(c, start_level(c, db));
     return lv < top ? lv : top;
 }
 
@@ -1873,7 +1971,7 @@ static int choose_level(const car_t *c, uint64_t now)
          * a fade's reading started fading +10 one rung low. */
         if (c->snr_valid) {
             float db = c->snr_last < c->snr_ema ? c->snr_last : c->snr_ema;   /* as fall_level */
-            int up = cap_level(c, car_start_level(db));
+            int up = cap_level(c, start_level(c, db));
             if (climb_direct(c, up) && up > top && !c->rung[up].rounds && level_allowed(c, up)) top = up;
         }
         if (!c->rung[top].rounds) return top;
@@ -1930,8 +2028,11 @@ static int choose_level(const car_t *c, uint64_t now)
      * time its re-probe came due (sim, nvisa:-10 50 KB: +4.1 % on trunk;
      * without, a tie, 15 seeds of 30 each way). */
     if (c->snr_valid) {
-        int up = cap_level(c, car_start_level(c->snr_ema));
-        if (up > best && climb_direct(c, up) && level_potential(c, up) > best_gp &&
+        /* ...less the fading margin of the rung it lands on */
+        int up = cap_level(c, start_level(c, c->snr_ema));
+        if (up > best && climb_direct(c, up) &&
+            (c->rung[up].rounds || fade_margin(c, up) <= 0.0f ||
+             c->snr_ema >= level_min_db(c, up) + fade_margin(c, up)) && level_potential(c, up) > best_gp &&
             (level_allowed(c, up) ? !c->rung[up].rounds || c->polls - c->rung[up].round_at >= probe_every(c, up)
                                   : reprobe_due(c, up, now)))
             return up;
@@ -1948,7 +2049,18 @@ static int choose_level(const car_t *c, uint64_t now)
          * stayed on DATAC1; the build before reached DATAC17 there, and it
          * delivered. */
         if (!c->rung[up].rounds && c->snr_valid &&
-            c->snr_ema < level_min_db(c, up) - climb_allowance(c, best, up)) break;
+            c->snr_ema < level_min_db(c, up) + fade_margin(c, up) - climb_allowance(c, best, up)) break;
+        /* On a link whose last MFSK frame held steady, past the untried
+         * MFSK_W4 to PSK3 when PSK3 may be tried from here: there it holds,
+         * and the extra one-frame step cost the sim's cliff:0 4 s a session
+         * (1 KiB, 40 seeds: 59.3 s without the FSK ladder, 63.3 s with, 59.3 s
+         * with this).  A fading link climbs through it: there PSK3 is the
+         * gamble the rung is for. */
+        if (lmode(c, up) == MERCURY_MODE_MFSK_W4 && !c->rung[up].rounds && c->snr_valid &&
+            c->fade_db > 0.0f && c->fade_db <= FADE_STEADY_DB && up < rx_top(c) &&
+            !c->rung[up + 1].rounds && level_allowed(c, up + 1) &&
+            c->snr_ema >= level_min_db(c, up + 1) - climb_allowance(c, best, up + 1))
+            continue;
         if (!level_allowed(c, up)) {
             if (!reprobe_due(c, up, now)) break;
         } else if (c->rung[up].rounds && c->polls - c->rung[up].round_at < probe_every(c, up)) {
@@ -2944,7 +3056,11 @@ static size_t s_peer_expect(const car_t *c)
  * went back to the floor for good: on air (IONOS MPP -3 dB 4244 and WGN -3,
  * after a connect on MFSK) MFSK2K delivered its probe at -4.8 dB, 7 B/s
  * against the floor's 5, and the transfer ended on the floor at 548 B of
- * 1,024 in all four trials.  Receiver only. */
+ * 1,024 in all four trials.  Receiver only.
+ * Always so on the FSK ladder, whose 16-tone rung is what such a session
+ * would leave: sim, 1 KiB after an MFSK connect, 40 seeds, mean without and
+ * with it: fade:-1:1 270 -> 152 s, fade:-3:1 280 -> 178 s, cliff:-2
+ * 287 -> 202 s, cliff:-6 279 -> 178 s. */
 static bool g_deaf_mfsk_keep = false;
 void car_set_deaf_mfsk_keep(bool on) { g_deaf_mfsk_keep = on; }
 /* A rung that delivers DEAF_KEEP_P_OK of what it sends is kept, deaf by the
@@ -2954,7 +3070,7 @@ void car_set_deaf_mfsk_keep(bool on) { g_deaf_mfsk_keep = on; }
 #define DEAF_KEEP_P_OK 0.6
 static bool deaf_mfsk_keeps(const car_t *c, int lv)
 {
-    if (!g_deaf_mfsk_keep || c->master || lv <= 0 || !mercury_mode_is_mfsk(lmode(c, lv))) return false;
+    if (!(g_deaf_mfsk_keep || car_fsk_ladder(c)) || c->master || lv <= 0 || !mercury_mode_is_mfsk(lmode(c, lv))) return false;
     double sent = c->rung[lv].sent, got = sent - c->rung[lv].lost;
     /* Deaf by evidence (CAR_DEAF_HARD, _LOSS): any frame it delivered, data
      * of my own or not.  The rule below for data of my own costs here: sim,
@@ -2973,7 +3089,7 @@ static bool deaf_mfsk_keeps(const car_t *c, int lv)
     return c->ctl_deaf == CAR_DEAF_SNR && !has_data(c) && sent >= 1.0 && got >= DEAF_KEEP_P_OK * sent;
 }
 
-static int deaf_rung(const car_t *c, int lv)
+static int deaf_rung_at(const car_t *c, int lv)
 {
     if (!c->ctl_deaf || !c->io.pattern) return lv;
     if (deaf_mfsk_keeps(c, lv)) return lv;
@@ -2993,6 +3109,29 @@ static int deaf_rung(const car_t *c, int lv)
     }
     return (c->ctl_deaf == CAR_DEAF_HARD || c->ctl_deaf == CAR_DEAF_LOSS) && lv > 0 && level_earned(c, lv) <= 1
          ? lv : 0;
+}
+
+/* deaf_rung_at, and where it refuses the ladder's rung, on the FSK ladder, the
+ * highest MFSK rung below it that has delivered, not the floor.  On air (IONOS
+ * MPP +3 dB 4243): a connect on MFSK (CAR_DEAF_HARD), MFSK2K 1/1, the 16-tone
+ * rung 1/1 at 14 B/s, the PSK3 probe whole; the PSK3 round refused, the
+ * session went to the floor at 6 B/s and ended at 877 B of 1,024 in 180 s (70 s
+ * otherwise).  Only deaf by the connect's mode, and only where my reading
+ * still clears the rung's threshold: deaf by the reading, or after a drop,
+ * the rung's record is the old channel's (sim, step:0:-10:60, 30 seeds: B's
+ * longest silence a median 121 s with any deafness and no reading test,
+ * under 95 s so). */
+static int deaf_rung(const car_t *c, int lv)
+{
+    int r = deaf_rung_at(c, lv);
+    if (r || lv <= 0 || !car_fsk_ladder(c) || c->ctl_deaf != CAR_DEAF_HARD || !c->snr_valid) return r;
+    for (int k = lv - 1; k > 0; k--)
+        if (deaf_mfsk_keeps(c, k) && c->snr_ema >= level_min_db(c, k)) {
+            car_trace(c, "rx: lv=%d refused, I hear the peer below the control mode: lv=%d, an MFSK rung that delivered, not the floor",
+                      lv, k);
+            return k;
+        }
+    return 0;
 }
 
 /* What S takes the peer's next message to be, for no_marginal_probe: what
@@ -3895,7 +4034,7 @@ static int s_idle_rung(car_t *c, uint64_t now)
         /* the lower reading, as fall_level, and with the gate's margin: a
          * fade's peak lifting short messages cost 8 % (sim, fade:0, chat) */
         float db = (c->snr_last < c->snr_ema ? c->snr_last : c->snr_ema) - SNR_GATE_DB;
-        int start = cap_level(c, car_start_level(db));
+        int start = cap_level(c, start_level(c, db));
         if (start > lv && level_allowed(c, start)) lv = start;
     }
     size_t guess = peer_next_guess(c);
@@ -4145,6 +4284,20 @@ int car_start_level(float snr_db)
             return level_of_mode(START[i].mode);
     return 0;                  /* the MFSK floor */
 }
+/* The same start rung on the FSK ladder: the mode START picks, at its level
+ * there (one higher from PSK3 up), and at most 6, the top an ACCEPT can name.
+ * MFSK_W4 is no start rung: the table was measured without it. */
+static int fsk_start(int lv) { return lv < 2 ? lv : lv + 1 > 6 ? 6 : lv + 1; }
+int car_bw_start_level(int bw_hz, float snr_db, bool fsk)
+{
+    int lv = car_start_level(snr_db);
+    return fsk && bw_hz != ARQ_BANDWIDTH_NARROW_HZ ? fsk_start(lv) : lv;
+}
+static int start_level(const car_t *c, float snr_db)
+{
+    int lv = car_start_level(snr_db);
+    return car_fsk_ladder(c) ? fsk_start(lv) : lv;
+}
 
 void car_init(car_t *c, const car_io_t *io, int rx_level, int tx_level)
 {
@@ -4166,7 +4319,11 @@ void car_init(car_t *c, const car_io_t *io, int rx_level, int tx_level)
 
 void car_set_bandwidth(car_t *c, int bw_hz, int floor_mode)
 {
-    c->ladder = ladder_for(bw_hz, floor_mode);
+    car_set_ladder(c, bw_hz, floor_mode, false);
+}
+void car_set_ladder(car_t *c, int bw_hz, int floor_mode, bool fsk)
+{
+    c->ladder = ladder_for(bw_hz, floor_mode, fsk);
 }
 
 /* The top rung of each session bandwidth (car_set_bandwidth): BW500's is
@@ -4439,7 +4596,7 @@ bool car_on_frame(car_t *c, uint64_t now, const uint8_t *bytes, size_t len, int 
         else           s_on_ctl(c, now, &m, control ? ARQ_CONTROL_MODE : mode);
         return m.type == M_POLL && peer_ended(c, m.ending);
     }
-    int lv = level_of_mode(mode);
+    int lv = frame_level(c, mode);
     if (lv < 0 || !decode_data(bytes, len, &m, piece_of(c))) return false;
     if (m.left >= peer_keydown_cap(c, lv)) return false;   /* corrupt: no keydown on the rung is that long */
     peer_heard(c, now);
@@ -4637,7 +4794,7 @@ void car_on_time(car_t *c, uint64_t now)
                  * the rung at half its rate for the rest of the session.
                  * probe_at marks it held (it is 0 until a rung is measured). */
                 if (!c->rung[c->poll_level].rounds && !c->rung[c->poll_level].probe_at &&
-                    !level_marginal(c, c->poll_level)) {
+                    !level_marginal(c, c->poll_level) && !fade_unsure(c, c->poll_level)) {
                     c->rung[c->poll_level].probe_at = now ? now : 1;   /* 0 would read as unmeasured */
                 } else {
                     c->round_seen = 0; c->round_frames = asked_n(c);
@@ -4872,7 +5029,7 @@ bool car_linger_slot(const car_t *c, uint64_t now, const uint8_t *bytes, size_t 
         room = s_ctl_for(c, m.ctl_deaf);
         if (m.type == M_POLL && m.n && s_round_ms(c, m.level, m.n) > room) room = s_round_ms(c, m.level, m.n);
     } else {
-        int lv = level_of_mode(mode);
+        int lv = frame_level(c, mode);
         if (lv < 0 || !decode_data(bytes, len, &m, piece_of(c))) return false;
         if (m.left) return false;                /* the round goes on */
         room = s_ctl_for(c, m.ctl_deaf);

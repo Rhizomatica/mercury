@@ -1579,7 +1579,8 @@ static void call_progress(uint64_t now)
     /* The modem's speed levels (modem.c, bitrate_level_from_payload_mode),
      * and 16 for the control mode, which it never reports. */
     uint32_t level = mode == MERCURY_MODE_MFSK ? 100 : mode == MERCURY_MODE_MFSK_N32 ? 103 :
-                     mode == MERCURY_MODE_MFSK_W2 ? 104 : mode == MERCURY_MODE_PSK3 ? 110 : 16;
+                     mode == MERCURY_MODE_MFSK_W2 ? 104 : mode == MERCURY_MODE_MFSK_W4 ? 108 :
+                     mode == MERCURY_MODE_PSK3 ? 110 : 16;
     arq_tnc_send_bitrate(level, bps);
 }
 
@@ -2565,6 +2566,14 @@ bool arq_handle_incoming_connect_frame(uint8_t *data, size_t frame_size, float r
             return false;
         }
     }
+    /* ...nor one that takes the FSK ladder with ours off: no CALL of ours
+     * offers it then. */
+    bool fsk = arq_protocol_connect_fsk(data);
+    if (is_accept && fsk && !atomic_load(&arq_fsk_ladder))
+    {
+        HLOGI(LOG_COMP, "ACCEPT taking an FSK ladder offer we did not make: ignored");
+        return false;
+    }
     /* An ACCEPT that takes an offer we did not make is not ours: the session
      * id carries the offer, so no ACCEPT of our id should (specs/connect,
      * Agree, Mut_anyaccept). */
@@ -2613,6 +2622,7 @@ bool arq_handle_incoming_connect_frame(uint8_t *data, size_t frame_size, float r
         snprintf(ev.remote_call, CALLSIGN_MAX_SIZE, "%s", caller);
     ev.crypto     = crypto;
     ev.compress   = compress;
+    ev.fsk        = fsk;
     /* local = the one of our callsigns the caller dialed (primary or secondary) */
     snprintf(ev.local_call, CALLSIGN_MAX_SIZE, "%s", dialed_call);
     /* The bandwidth the frame advertises: the FSM makes it the session's when

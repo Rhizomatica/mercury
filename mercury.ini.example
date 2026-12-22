@@ -376,6 +376,13 @@ answer_bw500 = true
 ; two ends need not agree.  docs/MODES.md.
 rung7 = false
 
+; A 16-tone MFSK speed between the 2 kHz MFSK and PSK, for fading links around
+; 0 dB (default: false): about twice the first one's rate, and it holds through
+; fades that PSK loses.  Both stations need it on; with one off the session is
+; as before.  A session that has it runs without the 64-QAM rung (rung7).  No
+; effect at 500 Hz.
+fsk_ladder = false
+
 ; On a link that holds steady (white noise, not fading), climb sooner as a
 ; receiver (default: false): off the slowest MFSK rung to the 2 kHz one from
 ; an SNR of -8.5 dB as read, and from MFSK to PSK3 3 dB under its threshold.

@@ -223,12 +223,13 @@ void test_ldpc_encode_decode(void)
      * and noiseless LLRs decode back to the info bits (converged). */
     const mfsk_ldpc_code_t *codes[] = {
         &mfsk_ldpc_1_16, &mfsk_ldpc_2_16, &mfsk_ldpc_3_16,
-        &mfsk_ldpc_5_16, &mfsk_ldpc_8_16
+        &mfsk_ldpc_5_16, &mfsk_ldpc_8_16,
+        &mfsk_ldpc_10_16   /* generated: utils/mfsk_ldpc_gen.py */
     };
     static int info[MFSK_LDPC_MAXK], coded[MFSK_LDPC_MAXN], out[MFSK_LDPC_MAXK];
     static float llr[MFSK_LDPC_MAXN];
 
-    for (int ci = 0; ci < 5; ci++)
+    for (int ci = 0; ci < (int)(sizeof(codes) / sizeof(codes[0])); ci++)
     {
         const mfsk_ldpc_code_t *c = codes[ci];
         for (int i = 0; i < c->K; i++) info[i] = (int)(urand() < 0.5);

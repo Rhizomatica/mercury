@@ -76,6 +76,11 @@ static double mode_cliff_db(int freedv_mode)
      * at -14.1 dB against the 1 kHz floor's -11.1 (mfsk_channel_sweep) */
     case MERCURY_MODE_MFSK_N32: return -16.0;
     case MERCURY_MODE_MFSK_W2:  return -10.0;   /* the floor + 3 dB (twice the rate) */
+    /* The FSK ladder's 16-tone rung: its threshold on this scale
+     * (ARQ_SNR_MIN_MFSK_W4_DB).  Through the real modem on white noise 27/30
+     * at -5 dB SNR3k where MFSK2K decoded 30/30 at -8.  SIM_W4_CLIFF
+     * overrides: under CCIR Poor it needs about 2 dB more. */
+    case MERCURY_MODE_MFSK_W4:  return getenv("SIM_W4_CLIFF") ? atof(getenv("SIM_W4_CLIFF")) : -7.0;
     case MERCURY_MODE_PSK3:     return -3.0;    /* 90 % at -3.1 dB carrier S/N (psk_sweep) */
     case ARQ_CONTROL_MODE_FAST: return -3.0;    /* 90 % at -2 dB carrier S/N (psk_sweep pskc) */
     case SIM_MODE_PATTERN: {  /* ~10 dB below DATAC16 (mfsk-margin) */

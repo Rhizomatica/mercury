@@ -118,9 +118,9 @@ static pthread_mutex_t modem_pool_lock = PTHREAD_MUTEX_INITIALIZER;
 /* One lock per pool slot, indexed the same way the pool array is.  The pool is
  * a generic slot array now (any backend, not just freedv), so the lock a codec
  * belongs to is found by its context pointer rather than by naming the mode. */
-#define MODEM_POOL_MAX 20   /* the BW2300 ladder, control, floors, the 2.0 BW500/BW2750 rungs,
-                             * MFSK2K, PSK3, the short control frame and 64-QAM's two rung-7
-                             * modes: 20, full -- the next mode needs this raised (and a
+#define MODEM_POOL_MAX 21   /* the BW2300 ladder, control, floors, the 2.0 BW500/BW2750 rungs,
+                             * MFSK2K, PSK3, the short control frame, 64-QAM's two rung-7
+                             * modes and the FSK ladder's 16-tone rung: 21, full -- the next mode needs this raised (and a
                              * lock initializer below), or the build fails on the
                              * _Static_assert in init_mode_pool_locked */
 static pthread_mutex_t modem_inst_lock[MODEM_POOL_MAX] = {
@@ -134,6 +134,7 @@ static pthread_mutex_t modem_inst_lock[MODEM_POOL_MAX] = {
     PTHREAD_MUTEX_INITIALIZER, PTHREAD_MUTEX_INITIALIZER,
     PTHREAD_MUTEX_INITIALIZER, PTHREAD_MUTEX_INITIALIZER,
     PTHREAD_MUTEX_INITIALIZER, PTHREAD_MUTEX_INITIALIZER,
+    PTHREAD_MUTEX_INITIALIZER,
 };
 _Static_assert(sizeof(modem_inst_lock) / sizeof(modem_inst_lock[0]) == MODEM_POOL_MAX,
                "one lock per pool slot");
@@ -818,6 +819,7 @@ static bool is_supported_split_mode(int mode)
            mode == MERCURY_MODE_MFSK ||
            mode == MERCURY_MODE_MFSK_N32 ||
            mode == MERCURY_MODE_MFSK_W2 ||
+           mode == MERCURY_MODE_MFSK_W4 ||
            mode == MERCURY_MODE_PSK3;
 }
 
@@ -839,6 +841,7 @@ static bool is_payload_split_mode(int mode)
            mode == MERCURY_MODE_MFSK ||
            mode == MERCURY_MODE_MFSK_N32 ||
            mode == MERCURY_MODE_MFSK_W2 ||
+           mode == MERCURY_MODE_MFSK_W4 ||
            mode == MERCURY_MODE_PSK3;
 }
 
@@ -905,7 +908,8 @@ static int init_mode_pool_locked(int frames_per_burst, int freedv_verbosity)
         FREEDV_MODE_QAM16N1, FREEDV_MODE_QAM16N2,
         FREEDV_MODE_QAM64C2, FREEDV_MODE_QAM64C2W,   /* rung 7 */
         MERCURY_MODE_MFSK_W2,          /* BW2300/BW2750 rung 1 */
-        MERCURY_MODE_PSK3,             /* BW2300/BW2750 rung 2 */
+        MERCURY_MODE_PSK3,             /* BW2300/BW2750 rung 2 (3 on the FSK ladder) */
+        MERCURY_MODE_MFSK_W4,          /* the FSK ladder's rung 2 */
         MERCURY_MODE_PSKC,             /* the short control frame (transmit; the control
                                         * mode's decoder hears it) */
     };
@@ -1075,6 +1079,8 @@ static uint32_t bitrate_level_from_payload_mode(int mode)
         return 103;
     case MERCURY_MODE_MFSK_W2:
         return 104;
+    case MERCURY_MODE_MFSK_W4:
+        return 108;
     case MERCURY_MODE_PSK3:
         return 110;
     default:

@@ -80,6 +80,18 @@ ends derive the cap and the ladder from the bandwidth the connect negotiated (th
 min(caller, callee)), so they agree.  No rung above `max_level` is chosen,
 started on or sent (invariant I-BW, section 7).
 
+**[fsk-ladder]** A session whose connect negotiated it (§3.4, §24;
+`[arq] fsk_ladder`, off by default) runs the FSK ladder on BW2300 and BW2750
+(`car_set_ladder`): MFSK floor, MFSK2K, **MFSK_W4** (16 tones at 125 Hz,
+125-byte frame, 4.08 s; timing row 4.47 s, payload 123), PSK3, DATAC3, DATAC1,
+DATAC17 (DATAC17W), QAM16C2 (QAM16C2W): every rung from PSK3 up one level
+higher, and no 64-QAM, so level 7 is 16-QAM and `[arq] rung7` does not gate it
+(`rx_top`).  A session on the 500 Hz floor has the same above level 0; BW500
+is unchanged.  A frame's level is looked up on the session's own ladder
+(`frame_level`); the start rung is the mode the plain table picks, at its level
+there, at most 6 (`fsk_start`: MFSK_W4 is not a start).  `level_min_db` of
+MFSK_W4 is `ARQ_SNR_MIN_MFSK_W4_DB` (-7.0).
+
 ### 1.4 Global constants (C:51-124 unless noted)
 
 | Name | Value | Name | Value |
@@ -341,12 +353,16 @@ docs/CAROUSEL-ARQ.md, "Wire formats".
   minor 0, is the accepted exception (docs/CAROUSEL-ARQ.md, "Wire formats";
   specs/connect `ConnectHandshake_old20`, `Mut_nowindow`).
 - CALL: session id, CRC16 of the called callsign, the caller's callsign
-  (arithmetic-coded). No marker.
+  (arithmetic-coded).  Byte 13 carries offers when the callsign's code ends
+  before it: bit 0 payload compression, **[fsk-ladder]** bit 2
+  (`ARQ_CALL_FSK_OFFER`) the FSK ladder (§24).
 - ACCEPT (callee → caller) **is the first POLL**: session id, CRC16 of the
   caller, CRC16 of the called callsign, the callee's 16-bit session nonce,
   the caller's start rung (3 bits), **whether the callee hears the caller
   below the control mode** (1 bit; the rung is then the floor) and the SNR
-  it read the CALL at (dB). Reserved bits must be zero. The caller takes it only if session id, its own CRC and the called
+  it read the CALL at (dB); byte 8's bits 4, 5 and **[fsk-ladder]** 6
+  (`ARQ_ACCEPT_FSK_BIT`) answer the CALL's offers (encryption, compression,
+  the FSK ladder), each only to a CALL that offered. Reserved bits must be zero. The caller takes it only if session id, its own CRC and the called
   CRC all match. Plain CRC.
 - DISCONNECT: plain CRC, session-id bound (7 bits, F:3929-3937); on MFSK to a peer the carousel last saw as control-deaf (`session_ctl_mode`, F:963-969).
 
@@ -1059,3 +1075,20 @@ guard) change only when a frame goes, which those models leave untimed.
 | Rung 7 on BW2300 and BW2750: 64-QAM (QAM64C2, 1192 B in 2.37 s; QAM64C2W, 1150 B in 2.05 s: the burst, preamble and postamble included, and the table's ~0.45 s margin, held to the modem's own counts by `test_mode_table`), on QAM16C2's and QAM16C2W's carriers with the DVB-S2 rate-2/3 code.  `CAR_NLEVELS` 8; BW500 keeps rung 6 as its top (`ladder_top`; `LADDER_500[7]` is a filler), and a frame naming a level over the session's top is dropped.  Threshold 18 dB (QAM64C2W 18.5), 2 dB over the white-noise rule: under CCIR Poor the reading is 4-6 dB under Good's at the same channel S/N, and a lost 64-QAM probe costs ~13 s.  The start rung stays at most 6.  **Asked for only with `[arq] rung7` on (default off)**: off, the receiver's choice (`best_level`, the climbs and probes up in `choose_level`) stops at rung 6 (`rx_top`); the sender's cap stays the session's top (`cap_tx`), so a peer with it on is still sent rung 7, nothing on the wire changes, and a mixed pair works (`test_car_rung7`).  `MAX_PAYLOAD` and `BCAST_FILE_MAX_FRAME` 1192, so QAM64C2 also works as a listen and beacon mode.  `MODEM_POOL_MAX` 20. | `LADDER`, `LADDER_2750`, `LADDER_DEEP`, `LADDER_2750_DEEP`, `BW_TOP`, `ladder_top`, `decode_ctl`, `level_min_db`, `burst_gap_ms`, `rx_top`, `car_set_rung7`; `arq_mode_table`; `arq:rung7`; `MAX_PAYLOAD`; `ARQ_SNR_MIN_QAM64C2*_DB`; `modem/freedv` (`ofdm_mode.c`, the SNR maps); `specs/rungs` take the rung count as a parameter (`Rungs`) | needs a 2.0 peer: the level field already holds 7, but an older build drops the frame.  The 3-bit level fields are now full: a rung 8 needs a wire change.  Decoding on a Pi 4 (measured): 3-6 % of a core above the threshold, against 2-3 % on the 16-QAM rungs; 15.8 % on QAM64C2W 1 dB under its 90 % point (`docs/MODES.md`); listening costs the same.  The 200 ms burst gap is QAM16C2's; on 64-QAM 6-frame trains decode as the frames alone (`utils/burst_train_probe`, white noise 20 dB and CCIR Good ~24 dB).  Go harness, Watterson, 32 kB, time with `rung7` on against off: white noise 0.79, CCIR Good 0.80, CCIR Poor 1.04 (0.92-1.22 a cell; repeat noise ±8 %); 0.87 over the 24 cells |
 | A round of three or more frames that loses more than half of them, some of it heard, sends the next round one rung lower, on that round alone; never to the floor, and only where the ladder would have stayed on the same rung.  That round is as long as the one lost (`poll_size_of`, within a keydown and the turn), not the one frame a rung not yet measured has earned: on air (PU2UIT-7 <- PU2UIT-4, 6985 kHz, 15 Dec 2026) every drop asked for one frame, and in three of four the next poll went straight back up.  The argmax decides again after it.  Before, the goodput average took several such rounds to leave a rung: on air (N3JXB <- K7EK, 80 m, 10 Dec 2026 05:42Z) DATAC1 was asked for three minutes while most of it was lost, then DATAC3 brought 6 of 7.  The frames lost before the last one heard are counted (`rx_round_size`, next row). | `rx_next`, `poll_size_of`; `tests/sim/test_car_drop_rung.c` | on a slow fade near the rung's threshold the lower rung is not needed once the fade is over: sim, fade:6:0.1, +3-4 %; the lower rung, once scored, can keep the link after the fade (Go harness, CCIR Good 3 dB, one run: 24 kB in 368 s against 252 s); a sender that starts its round late (a busy channel) makes the round's time look longer, so a short round can read as having lost its head |
 | The frames a round lost before its last one heard are scored, in the rung's delivery, the loss estimate and the answer.  Before, a round whose last frame came was the size its last frame heard gave, `round_seen + left`: one of 5 read as "1 of 1, whole" and was answered by a pattern ACK (on air, 80 m, 10 Dec 2026).  Now its size is the largest the frames heard gave, or what fits in its time, no more than asked for, as for a round whose tail was lost (#516).  In the sim 27 % of the rounds whose last frame came were scored short; 1.3 % are now off.  **A BREAK above the floor is taken as an ACK is** by the sender: it goes on, and the next poll names what is missing. | `rx_round_size`, `rx_frame`, `rx_next`, `tx_on_pattern`; `tests/sim/test_car_drop_rung.c` | no gain in time, sim: 1.006 +-0.002 of the row above alone, 0.96 (fade:3:0.5) to 1.03 (awgn:0.25, nvis); a round its sender began late can be scored as having lost its head (1 % of rounds in the sim) |
+
+## 24. The FSK ladder
+
+Between MFSK2K (15.2 B/s raw) and PSK3 there was no rung, and near 0 dB on a
+fading link the session was decided by PSK3 surviving one fade.  `[arq]
+fsk_ladder` (off by default; both ends need it) puts a 16-tone MFSK rung
+there.  Through the real modem (`utils/mfsk_channel_sweep.sh`, 30 bursts a
+point) it carried 28.6 / 22.5 B/s at 0 / -2 dB SNR3k under CCIR Poor where
+MFSK2K carried 15.2 / 14.7; on white noise 90 % at -5 dB (MFSK2K -8).
+
+| Change | Where | Risks |
+|---|---|---|
+| Mode 108 (`MERCURY_MODE_MFSK_W4`): 16 tones at 125 Hz on MFSK2K's band (FFT 64 at 8 kHz, 2 ms guard), `mfsk_ldpc_10_16`, 125 bytes in 4.08 s; a fourth carrier table; the symbol crossfade held inside the guard. | `modem_mfsk.[ch]`, `modem.c` (pool 21), `arq_protocol.c` (4.47 s, 123 B) | `test_mfsk_modem_every_geometry` (offsets 0, +/-62.5, +/-94 Hz; bandwidth, centre, peak), `..._snr_reads_the_channel_at_every_geometry` |
+| The negotiation: the caller offers in every CALL (byte 13 bit 2); a callee with its own setting on takes it (ACCEPT byte 8 bit 6), to a CALL that offered only, once for the session as its nonce, and names the start rung on the FSK ladder; the caller ignores an ACCEPT that takes an offer it does not make.  An older callee does not read the bit and an older caller never sends it, so a mixed pair runs the plain ladder. | `arq_protocol_connect_fsk`, `arq_protocol_mark_fsk`, `arq_fsm.c` (`fsk_ladder`), `arq.c`; TLA+ `specs/connect/ConnectHandshake.tla` (`CFsk`, `EFsk`, `SameLadder`; `ConnectHandshake_fskc`, `_fske`; mutant `Mut_fskanyway`) | a callsign whose code reaches byte 13 cannot offer (any in use: 8 bytes at most) |
+| What the climbs are taught there, on a fading link (in-frame spread over `FADE_STEADY_DB`, 0.6 dB): MFSK_W4 wants 4.5 dB over its white-noise threshold (a reading of -2.5: under CCIR Poor it beats MFSK2K only above about -2.8 dB SNR3k), PSK3 and the OFDM rungs 3.5 dB over theirs, on one-rung climbs and direct jumps alike; no climb allowance to MFSK_W4.  A silence after a poll for MFSK_W4 inside that margin scores the rung lost, not the poll.  It is stepped down to, untried, only after the best rung lost a frame; on a steady link it is passed for PSK3 when PSK3 may be tried. | `fade_margin`, `fade_unsure`, `car_rung_gate_db`, `choose_level`; `tests/sim/test_car_probe_up.c` | the thresholds are of the CCIR Poor channel; the plain ladder keeps its own rules |
+| A receiver that hears the peer's control only on MFSK keeps an MFSK rung that delivers (`deaf_mfsk_keeps`, there without `[arq] deaf_mfsk_keep`); and where the ladder's choice is a rung it may not ask for (PSK3 and up, after its probe) it asks for the highest MFSK rung below that has delivered and that its reading clears, not the floor.  Only deaf by the connect's mode (`CAR_DEAF_HARD`).  Sim (`carousel_bench`, 1 KiB, 40 seeds, after an MFSK connect; mean s, plain / FSK ladder): fade:-4:1 286 / 203, fade:-2:1 285 / 162, fade:0:1 167 / 124, fade:2:1 224 / 173, cliff:-6 279 / 178, cliff:-2 269 / 182, nvis 254 / 223.  After a control-mode connect: fade:-3:1 177 / 142, fade:-2:1 177 / 95, fade:-1:1 173 / 86, fade:0:1 143 / 94, cliff:-6 158 / 130; equal from fade:2:1 and cliff:0 up. | `deaf_rung`, `deaf_mfsk_keeps`; `tests/sim/test_car_probe_up.c` | the sim's MFSK_W4 is a cliff at -7 dB on white noise; with it at -5 dB (`SIM_W4_CLIFF`) cliff:-6 loses its gain (158 -> 178 s) |
+

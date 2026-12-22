@@ -792,9 +792,13 @@ void test_mfsk_modem_every_geometry(void)
 {
     const struct { int mode; double tone_hz; int bw_hz; } g[] = {
         { MERCURY_MODE_MFSK, 31.25, 1000 }, { MERCURY_MODE_MFSK_N32, 15.625, 500 }, { MERCURY_MODE_MFSK_W2, 62.5, 2000 },
+        { MERCURY_MODE_MFSK_W4, 125.0, 2000 },
     };
     for (unsigned gi = 0; gi < sizeof g / sizeof g[0]; gi++) {
-        const double offs[] = { 0.0, 0.5 * g[gi].tone_hz, 1.5 * g[gi].tone_hz, 94.0 };
+        /* +/-94 Hz is the dial search every geometry covers; a tone and a half
+         * is inside it but for the 125 Hz tones, whose search is +/-1 of its
+         * 62.5 Hz half-bins (MFSK_FREQ_HYP_LO scaled), and the fine estimate. */
+        const double offs[] = { 0.0, 0.5 * g[gi].tone_hz, g[gi].tone_hz > 100.0 ? -94.0 : 1.5 * g[gi].tone_hz, 94.0 };
         for (unsigned oi = 0; oi < sizeof offs / sizeof offs[0]; oi++) {
             float foff = 0.0f;
             int ok = decode_at_offset(g[gi].mode, offs[oi], &foff);
@@ -1265,8 +1269,8 @@ static float fade_reading(int mode, double snr_db, double step_db, uint64_t seed
  * second half fell 6 dB does not. */
 void test_mfsk_modem_in_frame_spread(void)
 {
-    const int modes[] = { MERCURY_MODE_MFSK, MERCURY_MODE_MFSK_W2 };
-    for (int m = 0; m < 2; m++) {
+    const int modes[] = { MERCURY_MODE_MFSK, MERCURY_MODE_MFSK_W2, MERCURY_MODE_MFSK_W4 };
+    for (int m = 0; m < 3; m++) {
         for (int s = 1; s <= 2; s++) {
             uint64_t seed = 0x2545F4914F6CDD1DULL + 104729ULL * (uint64_t)s;
             float steady = fade_reading(modes[m], 3.0, 0.0, seed);
@@ -1287,11 +1291,12 @@ void test_mfsk_modem_in_frame_spread(void)
  * its noise bins lay outside the band an SSB filter passes. */
 void test_mfsk_modem_snr_reads_the_channel_at_every_geometry(void)
 {
-    const int modes[] = { MERCURY_MODE_MFSK, MERCURY_MODE_MFSK_W2, MERCURY_MODE_MFSK_N32 };
+    const int modes[] = { MERCURY_MODE_MFSK, MERCURY_MODE_MFSK_W2, MERCURY_MODE_MFSK_N32,
+                          MERCURY_MODE_MFSK_W4 };
     const double snrs[] = { -3.0, 5.0 };
     for (size_t i = 0; i < sizeof snrs / sizeof snrs[0]; i++) {
-        float white[3], ssb[3], hum[3];
-        for (int m = 0; m < 3; m++) {
+        float white[4], ssb[4], hum[4];
+        for (int m = 0; m < 4; m++) {
             white[m] = snr_reading_mean(modes[m], snrs[i], CH_WHITE, 2);
             ssb[m]   = snr_reading_mean(modes[m], snrs[i], CH_SSB_FILTER, 2);
             hum[m]   = snr_reading_mean(modes[m], snrs[i], CH_HUM, 2);
@@ -1305,7 +1310,7 @@ void test_mfsk_modem_snr_reads_the_channel_at_every_geometry(void)
             /* the filter's skirts are not news (+2.3 to +2.6 dB at 2 kHz) */
             TEST_ASSERT_TRUE_MESSAGE(fabsf(ssb[m] - white[m]) < 0.6f, msg);
         }
-        for (int m = 1; m < 3; m++) {
+        for (int m = 1; m < 4; m++) {
             char msg[128];
             snprintf(msg, sizeof msg, "mode %d at %+.0f dB against the floor: white %.2f / %.2f, hum %.2f / %.2f",
                      modes[m], snrs[i], white[m], white[0], hum[m], hum[0]);

@@ -32,12 +32,22 @@
  * Hz -- the floor's burst in half its airtime, rung 1 of the BW2300 and
  * BW2750 ladders (between the floor and the OFDM rungs). */
 #define MERCURY_MODE_MFSK_W2 104
+/* 16 tones at 125 Hz (4 bits a 10 ms symbol: an 8 ms FFT of 64 points and a
+ * 2 ms guard) on MFSK2K's band, with the rate-10/16 code: 125 bytes in
+ * 4.08 s, 30.6 B/s raw where MFSK2K carries 15.2.  Level 2 of the FSK ladder
+ * (arq:fsk_ladder; carousel.c, car_set_ladder).  Through the real modem
+ * (utils/mfsk_channel_sweep.sh, 30 bursts a point) it delivered 28.6 / 22.5 /
+ * 3.1 B/s at 0 / -2 / -4 dB SNR3k under CCIR Poor, where MFSK2K delivered
+ * 15.2 / 14.7 / 14.7; on white noise 27/30 at -5 dB, 0/30 at -7 (acquisition:
+ * rate 1/2 stops within 1 dB of it).  It held a 0-100 Hz frequency offset
+ * (25-30/30) and a 0.999-1.001 sound-card clock (27-29/30). */
+#define MERCURY_MODE_MFSK_W4 108
 
 /* Any of the MFSK backend's modes. */
 static inline int mercury_mode_is_mfsk(int mode)
 {
     return mode == MERCURY_MODE_MFSK || mode == MERCURY_MODE_MFSK_N16 || mode == MERCURY_MODE_MFSK_N32 ||
-           mode == MERCURY_MODE_MFSK_W2;
+           mode == MERCURY_MODE_MFSK_W2 || mode == MERCURY_MODE_MFSK_W4;
 }
 
 extern const modem_backend_t modem_backend_mfsk;

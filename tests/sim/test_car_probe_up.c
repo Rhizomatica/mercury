@@ -303,6 +303,151 @@ void test_steady_climb_full_rounds_not_for_a_marginal_ofdm_rung(void)
     car_set_steady_climb(false);
 }
 
+/* The FSK ladder (car_set_ladder; floor, MFSK2K, the 16-tone rung, PSK3, ...):
+ * its climbs on a fading link and on a steady one.  On air (IONOS MPP -3 dB
+ * 4243) the 16-tone rung was tried from MFSK2K at -3.0 dB in faded frames and
+ * lost; at MPP 0 dB 4243 PSK3 was tried from it at ~0 dB and lost its round. */
+static int fsk_climb(float db, float fade_db, int scored)
+{
+    car_set_ladder(&car, 2300, MERCURY_MODE_MFSK, true);
+    car.snr_ema = car.snr_last = db;
+    for (int lv = 1; lv <= scored; lv++) score(lv, 1);
+    car_note_fade(&car, lmode(&car, scored), false, fade_db);
+    return choose_level(&car, 10000);
+}
+void test_fsk_ladder_levels(void)
+{
+    static const int M[] = { MERCURY_MODE_MFSK, MERCURY_MODE_MFSK_W2, MERCURY_MODE_MFSK_W4, MERCURY_MODE_PSK3,
+                             FREEDV_MODE_DATAC3, FREEDV_MODE_DATAC1, FREEDV_MODE_DATAC17, FREEDV_MODE_QAM16C2 };
+    TEST_ASSERT_FALSE(car_fsk_ladder(&car));
+    TEST_ASSERT_EQUAL_INT(-1, frame_level(&car, MERCURY_MODE_MFSK_W4));   /* not on the standard one */
+    TEST_ASSERT_EQUAL_INT(2, frame_level(&car, MERCURY_MODE_PSK3));
+    TEST_ASSERT_EQUAL_INT(6, rx_top(&car));                               /* 64-QAM is asked for only with rung7 */
+    car_set_ladder(&car, 2300, MERCURY_MODE_MFSK, true);
+    TEST_ASSERT_TRUE(car_fsk_ladder(&car));
+    for (int lv = 0; lv < CAR_NLEVELS; lv++) {
+        TEST_ASSERT_EQUAL_INT(M[lv], lmode(&car, lv));
+        TEST_ASSERT_EQUAL_INT(lv, frame_level(&car, M[lv]));
+    }
+    TEST_ASSERT_EQUAL_INT(-1, frame_level(&car, FREEDV_MODE_QAM64C2));
+    TEST_ASSERT_EQUAL_INT(7, rx_top(&car));
+    car_set_ladder(&car, 2300, MERCURY_MODE_MFSK_N32, true);              /* the deep floor's */
+    TEST_ASSERT_EQUAL_INT(MERCURY_MODE_MFSK_N32, lmode(&car, 0));
+    TEST_ASSERT_EQUAL_INT(MERCURY_MODE_MFSK_W4, lmode(&car, 2));
+    car_set_ladder(&car, 500, MERCURY_MODE_MFSK_N32, true);               /* BW500: no such rung */
+    TEST_ASSERT_FALSE(car_fsk_ladder(&car));
+    TEST_ASSERT_EQUAL_INT(FREEDV_MODE_DATAC4, lmode(&car, 2));
+}
+/* A session starts on the same mode either way, at its level there. */
+void test_fsk_ladder_starts_on_the_same_mode(void)
+{
+    for (float db = -15.0f; db <= 25.0f; db += 0.5f) {
+        int lv = car_bw_start_level(2300, db, false), fsk = car_bw_start_level(2300, db, true);
+        TEST_ASSERT_EQUAL_INT(car_start_level(db), lv);
+        TEST_ASSERT_TRUE(fsk <= 6);
+        TEST_ASSERT_EQUAL_INT(lv, car_bw_start_level(500, db, true));
+        if (lv < 6) TEST_ASSERT_EQUAL_INT(car_bw_level_mode(2300, lv, false), car_bw_level_mode(2300, fsk, true));
+        else        TEST_ASSERT_EQUAL_INT(FREEDV_MODE_DATAC17, car_bw_level_mode(2300, fsk, true));
+    }
+}
+void test_fsk_ladder_stays_on_mfsk2k_at_minus_3_in_a_fade(void)
+{
+    TEST_ASSERT_EQUAL_INT(1, fsk_climb(-3.0f, 1.8f, 1));
+}
+void test_fsk_ladder_tries_the_16_tone_rung_at_minus_2_in_a_fade(void)
+{
+    TEST_ASSERT_EQUAL_INT(2, fsk_climb(-2.0f, 1.8f, 1));
+}
+void test_fsk_ladder_tries_the_16_tone_rung_at_minus_6_on_a_steady_frame(void)
+{
+    TEST_ASSERT_EQUAL_INT(2, fsk_climb(-6.0f, 0.3f, 1));
+}
+void test_fsk_ladder_not_the_16_tone_rung_under_its_threshold(void)
+{
+    TEST_ASSERT_EQUAL_INT(1, fsk_climb(-7.5f, 0.3f, 1));
+}
+/* On a steady frame, where PSK3 may be tried (-4.5 dB), straight to it. */
+void test_fsk_ladder_passes_the_16_tone_rung_on_a_steady_frame(void)
+{
+    TEST_ASSERT_EQUAL_INT(3, fsk_climb(-4.0f, 0.3f, 1));
+}
+void test_fsk_ladder_stays_on_the_16_tone_rung_at_0_in_a_fade(void)
+{
+    TEST_ASSERT_TRUE(fsk_climb(0.0f, 1.8f, 2) < 3);
+}
+void test_fsk_ladder_tries_psk3_from_the_16_tone_rung_at_1_in_a_fade(void)
+{
+    TEST_ASSERT_EQUAL_INT(3, fsk_climb(1.0f, 1.8f, 2));
+}
+/* The standard ladder reads no margin from the same frame. */
+void test_the_standard_ladder_has_no_fade_margin(void)
+{
+    car.snr_ema = car.snr_last = -4.0f;
+    score(1, 1);
+    car_note_fade(&car, lmode(&car, 1), false, 1.8f);
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, fade_margin(&car, 2));
+    TEST_ASSERT_EQUAL_INT(2, choose_level(&car, 10000));
+}
+/* A silence after my poll for the 16-tone rung, in a fade within its margin:
+ * the frame lost, not the poll (on air, 4 more asks). */
+void test_fsk_ladder_scores_a_silent_16_tone_probe_in_a_fade(void)
+{
+    car_set_ladder(&car, 2300, MERCURY_MODE_MFSK, true);
+    car.snr_ema = car.snr_last = -3.0f;
+    car_note_fade(&car, lmode(&car, 1), false, 1.8f);
+    TEST_ASSERT_FALSE(level_marginal(&car, 2));
+    TEST_ASSERT_TRUE(fade_unsure(&car, 2));
+    TEST_ASSERT_FALSE(fade_unsure(&car, 1));       /* MFSK2K: as before */
+    car_note_fade(&car, lmode(&car, 1), false, 0.3f);
+    TEST_ASSERT_FALSE(fade_unsure(&car, 2));       /* a steady frame: as before */
+}
+
+/* A receiver deaf by its connect's mode (CAR_DEAF_HARD) on the FSK ladder.  On
+ * air (IONOS MPP +3 dB 4243): MFSK2K 1/1, the 16-tone rung 1/1, the PSK3 probe
+ * whole at ~2 dB; the PSK3 round refused, the floor to the end (877 B of
+ * 1,024).  Now the 16-tone rung, which delivered. */
+static int deaf_after_psk3(int delivered_top, bool master)
+{
+    car_set_ladder(&car, 2300, MERCURY_MODE_MFSK, true);
+    car.ctl_deaf = CAR_DEAF_HARD;
+    car.master = master;
+    car.snr_valid = true;
+    car.snr_ema = car.snr_last = 2.0f;
+    memset(car.rung, 0, sizeof(car.rung));
+    for (int lv = 1; lv <= 3; lv++) score(lv, lv <= delivered_top || lv == 3 ? 1 : 0);
+    return deaf_rung(&car, 3);
+}
+void test_fsk_deaf_receiver_falls_back_to_the_mfsk_rung_that_delivered(void)
+{
+    TEST_ASSERT_EQUAL_INT(2, deaf_after_psk3(2, false));
+    TEST_ASSERT_EQUAL_INT(0, deaf_rung_at(&car, 3));    /* PSK3 is refused, */
+    TEST_ASSERT_EQUAL_INT(2, deaf_rung(&car, 2));       /* the rung itself kept */
+    TEST_ASSERT_EQUAL_INT(1, deaf_after_psk3(1, false));   /* 16 tones lost: MFSK2K */
+    TEST_ASSERT_EQUAL_INT(0, deaf_after_psk3(0, false));   /* none delivered: the floor */
+    TEST_ASSERT_EQUAL_INT(0, deaf_after_psk3(2, true));    /* M polling for data: as before */
+}
+/* Deaf by lost control or by the reading, the record is the old channel's; a
+ * reading under a rung's threshold rules it out too. */
+void test_fsk_deaf_fallback_only_by_the_connect_and_the_reading(void)
+{
+    deaf_after_psk3(2, false);
+    car.ctl_deaf = CAR_DEAF_LOSS;
+    TEST_ASSERT_EQUAL_INT(0, deaf_rung(&car, 3));
+    car.ctl_deaf = CAR_DEAF_HARD;
+    TEST_ASSERT_EQUAL_INT(2, deaf_rung(&car, 3));
+    car.snr_ema = car.snr_last = fminf(level_min_db(&car, 1), level_min_db(&car, 2)) - 0.1f;
+    TEST_ASSERT_EQUAL_INT(0, deaf_rung(&car, 3));
+}
+/* The plain ladder is as before: the floor, MFSK2K delivering or not. */
+void test_plain_ladder_deaf_receiver_goes_to_the_floor_as_before(void)
+{
+    deaf_after_psk3(2, false);
+    car_set_ladder(&car, 2300, MERCURY_MODE_MFSK, false);
+    car.rung[1].sent = 3; car.rung[1].lost = 0;
+    for (int lv = 1; lv <= 2; lv++) TEST_ASSERT_EQUAL_INT(deaf_rung_at(&car, lv), deaf_rung(&car, lv));
+    TEST_ASSERT_FALSE(deaf_mfsk_keeps(&car, 1));
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -328,5 +473,19 @@ int main(void)
     RUN_TEST(test_steady_climb_floor_line_on_one_steady_frame);
     RUN_TEST(test_steady_climb_not_on_the_deep_floor);
     RUN_TEST(test_steady_climb_full_rounds_not_for_a_marginal_ofdm_rung);
+    RUN_TEST(test_fsk_ladder_levels);
+    RUN_TEST(test_fsk_ladder_starts_on_the_same_mode);
+    RUN_TEST(test_fsk_ladder_stays_on_mfsk2k_at_minus_3_in_a_fade);
+    RUN_TEST(test_fsk_ladder_tries_the_16_tone_rung_at_minus_2_in_a_fade);
+    RUN_TEST(test_fsk_ladder_tries_the_16_tone_rung_at_minus_6_on_a_steady_frame);
+    RUN_TEST(test_fsk_ladder_not_the_16_tone_rung_under_its_threshold);
+    RUN_TEST(test_fsk_ladder_passes_the_16_tone_rung_on_a_steady_frame);
+    RUN_TEST(test_fsk_ladder_stays_on_the_16_tone_rung_at_0_in_a_fade);
+    RUN_TEST(test_fsk_ladder_tries_psk3_from_the_16_tone_rung_at_1_in_a_fade);
+    RUN_TEST(test_the_standard_ladder_has_no_fade_margin);
+    RUN_TEST(test_fsk_ladder_scores_a_silent_16_tone_probe_in_a_fade);
+    RUN_TEST(test_fsk_deaf_receiver_falls_back_to_the_mfsk_rung_that_delivered);
+    RUN_TEST(test_fsk_deaf_fallback_only_by_the_connect_and_the_reading);
+    RUN_TEST(test_plain_ladder_deaf_receiver_goes_to_the_floor_as_before);
     return UNITY_END();
 }

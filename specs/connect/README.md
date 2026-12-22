@@ -119,6 +119,11 @@ Properties:
   calling on, it kept the old callee answering, and a scanning gateway's
   scanner held (KG9NI -> K7EK, 2026-11-29: 18 such ACCEPTs over three calls,
   K7EK held 4 to 7 min each).
+  And on 2.0 both ends on the FSK ladder (`[arq] fsk_ladder`) or neither: the
+  caller offers it in its CALLs when its setting is on (`CFsk`), the callee
+  takes the offer with an ACCEPT bit when its own is (`EFsk`; FALSE too for a
+  release that does not know the bit), once for the session like its nonce,
+  and the caller takes the bit only with an offer of its own.
 
 Results:
 
@@ -154,6 +159,13 @@ Results:
   2.0 callee.
 - `Mut_mixed.cfg`: a 2.0 station takes any minor.  Violates `SameLadder`:
   the 2.0 caller connects on the 1.9.27 callee's ACCEPT.
+- `ConnectHandshake_fskc.cfg` (the caller offers the FSK ladder, the callee
+  does not take it) and `ConnectHandshake_fske.cfg` (the callee would, the
+  caller does not offer): no error, as many states as `ConnectHandshake.cfg`,
+  which has both on; both ends on the plain ladder.
+- `Mut_fskanyway.cfg`: the callee takes the FSK ladder on a CALL that did not
+  offer it.  Violates `SameLadder`, 140 distinct states: the caller, which did
+  not offer, stays on the plain ladder.
 - `Mut_reanswer.cfg`: a repeated CALL gets a fresh answer to its offer (the
   first port of #306 to 2.0 did this: the callee in its ACCEPT fallback
   answered a repeat anew).  Violates `Agree`: the callee's answer changes

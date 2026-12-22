@@ -189,6 +189,8 @@ static uint64_t noise_from, noise_len;
 static int noise_kind = CAR_KEYED_PREAMBLE;
 static int nav_mode;                   /* CAR_NAV: 0 off, 1 modelled header, 2 always heard */
 static uint32_t nav_air;               /* CAR_NAV_AIR: the header's lead, header + gap */
+static bool fsk;                       /* CAR_FSK_LADDER */
+static float sim_fade_db;
 /* CAR_SNR_BIAS: the estimate as the bench read it at 10 %: DATAC15, DATAC4 and
  * DATAC16 frames about 3.5 dB below DATAC3 and DATAC1 on the same link. */
 static bool snr_biased;
@@ -275,6 +277,8 @@ static void check_slot(const station_t *s)
     }
 }
 
+static int mode_keyed[CAR_NLEVELS];   /* data frames keyed, by rung (car_sim_result_t.level_frames) */
+
 static void io_keydown(void *ctx, const car_frame_t *fr, int n)
 {
     station_t *s = ctx, *peer = &S[s->id ^ 1];
@@ -312,6 +316,11 @@ static void io_keydown(void *ctx, const car_frame_t *fr, int n)
         }
         if (i) t += fr[i].gap_ms;
         if (!mercury_mode_is_mfsk(fr[i].mode)) non_mfsk[s->id]++;
+        for (int lv = 0; lv < CAR_NLEVELS; lv++)
+            if (!ARQ_MODE_IS_CONTROL(fr[i].mode) && car_session_level_mode(&s->car, lv) == fr[i].mode) {
+                mode_keyed[lv]++;
+                break;
+            }
         if (fr[i].mode == FREEDV_MODE_QAM64C2 || fr[i].mode == FREEDV_MODE_QAM64C2W) rung7_frames++;
         uint64_t air = sim_channel_airtime_ms(fr[i].mode, 0), d;
         if (trace) {
@@ -417,7 +426,7 @@ static void io_trace(void *ctx, const char *line)
         if (atoi(line + 42) < data) under_scored++;
     } else if (!strncmp(line, "rx -> poll lv=", 14) && s->round_snr_ok) {
         int lv = atoi(line + 14);
-        if (lv > 0 && round_marked_out(s, lv) && s->round_snr < car_rung_gate_db(lv)) gated_probes++;
+        if (lv > 0 && round_marked_out(s, lv) && s->round_snr < car_rung_gate_db(&s->car, lv)) gated_probes++;
     }
     /* Polls above the floor in a row with nothing of the peer heard between
      * them, the asks again included: on air (NW8L, IONOS MPP +5 -> -5 dB)
@@ -776,6 +785,13 @@ void carousel_sim_run(uint64_t seed, const char *chan, bool bidir, uint64_t limi
     car_set_rung7(getenv("CAR_RUNG7") && strcmp(getenv("CAR_RUNG7"), "0"));   /* [arq] rung7, off */
     /* [arq] deaf_mfsk_keep, off */
     car_set_deaf_mfsk_keep(getenv("CAR_DEAF_MFSK_KEEP") && strcmp(getenv("CAR_DEAF_MFSK_KEEP"), "0"));
+    /* CAR_FSK_LADDER=1: both ends on the FSK ladder ([arq] fsk_ladder, off).
+     * Its climbs read the in-frame SNR spread, here the real modem's median
+     * (utils/mfsk_burst_file: 0.2-0.36 dB on white noise, 1.2-1.75 under
+     * Watterson fading); SIM_FADE overrides. */
+    fsk = getenv("CAR_FSK_LADDER") && strcmp(getenv("CAR_FSK_LADDER"), "0");
+    sim_fade_db = !strncmp(chan, "fade:", 5) || !strncmp(chan, "nvis", 4) ? 1.5f : 0.3f;
+    if (getenv("SIM_FADE")) sim_fade_db = (float)atof(getenv("SIM_FADE"));
     car_set_steady_climb(getenv("CAR_STEADY_CLIMB") && strcmp(getenv("CAR_STEADY_CLIMB"), "0"));   /* [arq] steady_climb, off */
     car_set_nav_below_db(getenv("CAR_NAV_BELOW") ? (float)atof(getenv("CAR_NAV_BELOW")) : 99.0f);
     car_set_nav_loss(getenv("CAR_NAV_LOSS") ? atof(getenv("CAR_NAV_LOSS")) : 0.3);
@@ -789,6 +805,7 @@ void carousel_sim_run(uint64_t seed, const char *chan, bool bidir, uint64_t limi
     buffer_overclaim = 0; buffer_break_drops = 0;
     buffer_unstopped_last[0] = buffer_unstopped_last[1] = 0;
     done_polls = done_heard = floor_continues = 0;
+    memset(mode_keyed, 0, sizeof(mode_keyed));
     recv_fallbacks = 0;
     floor_blind = 0;
     app_wait_says = 0;
@@ -844,8 +861,9 @@ void carousel_sim_run(uint64_t seed, const char *chan, bool bidir, uint64_t limi
         bool known = mt && strchr(mt, 'A' + i);   /* ...and the peer knows it */
         /* CAR_MFSK_CONNECT: both directions start on the floor (arq_fsm.c) */
         bool mfsk_connect = getenv("CAR_MFSK_CONNECT") != NULL;
-        car_init(&s->car, &io, peers || mfsk_connect ? 0 : car_start_level((float)hears),
-                 known || mfsk_connect ? 0 : car_start_level((float)heard));
+        int bw = getenv("CAR_BW") ? atoi(getenv("CAR_BW")) : 2300;
+        car_init(&s->car, &io, peers || mfsk_connect ? 0 : car_bw_start_level(bw, (float)hears, fsk),
+                 known || mfsk_connect ? 0 : car_bw_start_level(bw, (float)heard, fsk));
         /* CAR_MFSK_CONNECT: the connect got through on MFSK only, whatever
          * the SNR (a scanning callee away for the fast CALLs), so each end
          * starts deaf to the other's control, as arq_fsm.c seeds it, and the
@@ -861,10 +879,9 @@ void carousel_sim_run(uint64_t seed, const char *chan, bool bidir, uint64_t limi
         if (getenv("CAR_COMP")) car_set_comp(&s->car, strcmp(getenv("CAR_COMP"), "0") != 0);
         /* CAR_BW=500 or 2750: that bandwidth's ladder (car_set_bandwidth);
          * CAR_DEEP=1: a wider session connected on the 500 Hz MFSK, its floor */
-        if (getenv("CAR_BW") || getenv("CAR_DEEP")) {
-            int bw = getenv("CAR_BW") ? atoi(getenv("CAR_BW")) : 2300;
+        if (getenv("CAR_BW") || getenv("CAR_DEEP") || fsk) {
             car_set_max_level(&s->car, car_max_level_for_bw(bw));
-            car_set_bandwidth(&s->car, bw, getenv("CAR_DEEP") ? MERCURY_MODE_MFSK_N32 : arq_floor_mode(bw));
+            car_set_ladder(&s->car, bw, getenv("CAR_DEEP") ? MERCURY_MODE_MFSK_N32 : arq_floor_mode(bw), fsk);
         }
         /* CAR_MAX_LEVEL=n: no rung above n (a test written for the ladder
          * before rung 7 keeps its frame order with 6). */
@@ -1029,6 +1046,7 @@ void carousel_sim_run(uint64_t seed, const char *chan, bool bidir, uint64_t limi
                 heard(s);
                 float snr = (float)(frame_snr(s, e.f_start, e.mode) + snr_bias(e.mode));
                 note_snr(e.mode, snr);
+                if (fsk) car_note_fade(&s->car, e.mode, false, sim_fade_db);
                 car_on_frame(&s->car, now_ms, e.bytes, e.len, e.mode, false, snr, div_age(&e, now_ms));
             }
             free(e.bytes);
@@ -1072,6 +1090,7 @@ void carousel_sim_run(uint64_t seed, const char *chan, bool bidir, uint64_t limi
     res->confirm_ms = confirm_ms;
     res->done_polls = done_polls; res->done_heard = done_heard;
     res->floor_continues = floor_continues;
+    memcpy(res->level_frames, mode_keyed, sizeof(mode_keyed));
     res->air_ms[0] = S[0].air_ms; res->air_ms[1] = S[1].air_ms;
     res->max_kd_ms[0] = S[0].max_kd_ms; res->max_kd_ms[1] = S[1].max_kd_ms;
     now_ms = confirm_ms ? confirm_ms : done_ms ? done_ms : limit_ms;   /* ...and the silence still running */

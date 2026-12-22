@@ -14,6 +14,7 @@
 
 #include "arq_fsm.h"
 #include "arq_protocol.h"
+#include "modem_mfsk.h"            /* MERCURY_MODE_MFSK_W4 */
 #include "modem_psk.h"             /* MERCURY_MODE_PSK3 */
 #include "framer.h"
 #include "arq.h"
@@ -408,6 +409,38 @@ void test_sim_fade_cliff_completes(void)
     sim_destroy(s);
 }
 
+/* arq:fsk_ladder through the real CALL and ACCEPT: both ends on it with the
+ * setting on, neither with it off, and a transfer whole either way -- on a
+ * channel where the 16-tone rung carries frames. */
+void test_sim_both_ends_agree_on_the_fsk_ladder(void)
+{
+    for (int on = 0; on <= 1; on++) {
+        arq_protocol_set_fsk_ladder(on);
+        sim_channel_cfg_t chan = { .seed = 5, .per = 0.0, .guard_ms = 100 };
+        sim_t *s = make_connected_hd(&chan);
+        arq_session_t *a = sim_endpoint_session(sim_a(s)), *b = sim_endpoint_session(sim_b(s));
+        TEST_ASSERT_EQUAL_INT(ARQ_CONN_CONNECTED, a->conn_state);
+        TEST_ASSERT_EQUAL_INT(ARQ_CONN_CONNECTED, b->conn_state);
+        TEST_ASSERT_EQUAL_INT(on, car_fsk_ladder(a->car));
+        TEST_ASSERT_EQUAL_INT(on, car_fsk_ladder(b->car));
+        uint8_t blob[2000];
+        for (int i = 0; i < (int)sizeof(blob); i++) blob[i] = (uint8_t)(i * 7 + 3);
+        sim_set_snr(s, -5.5);
+        sim_endpoint_queue_tx(sim_a(s), blob, sizeof(blob));
+        arq_event_t data = { .id = ARQ_EV_APP_DATA_READY };
+        sim_inject(s, sim_a(s), &data);
+        sim_run_until_idle(s, 900000);
+        uint8_t got[2000];
+        size_t n = sim_endpoint_delivered(sim_b(s), got, sizeof(got));
+        TEST_ASSERT_EQUAL_size_t(sizeof(blob), n);
+        TEST_ASSERT_EQUAL_MEMORY(blob, got, sizeof(blob));
+        if (on) TEST_ASSERT_GREATER_THAN_INT(0, sim_mode_frames(s, MERCURY_MODE_MFSK_W4));
+        else    TEST_ASSERT_EQUAL_INT(0, sim_mode_frames(s, MERCURY_MODE_MFSK_W4));
+        sim_destroy(s);
+    }
+    arq_protocol_set_fsk_ladder(false);
+}
+
 void test_sim_peer_loss_disconnects(void)
 {
     /* Peer-death teardown: mid-transfer the channel goes fully dark (peer
@@ -682,6 +715,7 @@ int main(void)
     RUN_TEST(test_sim_bidirectional_progress_under_collisions);
     RUN_TEST(test_sim_transfer_lossy_per20);
     RUN_TEST(test_sim_fade_cliff_completes);
+    RUN_TEST(test_sim_both_ends_agree_on_the_fsk_ladder);
     RUN_TEST(test_sim_peer_loss_disconnects);
 
     /* Task 8: seeded fuzz loop */
