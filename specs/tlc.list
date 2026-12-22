@@ -193,6 +193,9 @@ rungs     PollRung_dark                    PollRung           ok                
 rungs     RungAgreement                    RungAgreement      ok                     quick
 rungs     WastedF_Zero                     RungAgreement      WastedF                quick
 teardown  EndId                            EndId              ok                     quick
+teardown  ShortDisc                        ShortDisc          ok                     quick
+teardown  Mut_sdblind                      ShortDisc          NoOverlap              quick
+teardown  Mut_sdrepeat                     ShortDisc          Fallback               quick
 teardown  EndId_callee                     EndId              ok                     quick
 teardown  EndId_lossy                      EndId              IdsApart               quick
 teardown  EndId_mfsk                       EndId              ok                     quick
