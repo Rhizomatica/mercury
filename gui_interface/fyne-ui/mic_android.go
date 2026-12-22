@@ -10,9 +10,11 @@ package main
 #cgo LDFLAGS: -landroid
 #include <jni.h>
 #include <stdint.h>
+#include <stdlib.h>
 
-// 0: granted, 1: not granted (asked if ask != 0), -1: no answer from Java.
-static int mic_permission(uintptr_t envp, uintptr_t ctxp, int ask)
+// 0: granted, 1: not granted (asked if ask != 0; with ask 2, not when the
+// operator refused it before), -1: no answer from Java.
+static int permission(uintptr_t envp, uintptr_t ctxp, const char *name, int code, int ask)
 {
 	JNIEnv *env = (JNIEnv *) envp;
 	jobject ctx = (jobject) ctxp;
@@ -23,12 +25,17 @@ static int mic_permission(uintptr_t envp, uintptr_t ctxp, int ask)
 		(*env)->ExceptionClear(env);
 		return -1;
 	}
-	jstring perm = (*env)->NewStringUTF(env, "android.permission.RECORD_AUDIO");
+	jstring perm = (*env)->NewStringUTF(env, name);
 	int rc = (*env)->CallIntMethod(env, ctx, check, perm) == 0 ? 0 : 1;  // PERMISSION_GRANTED is 0
+	if (rc == 1 && ask == 2) {
+		jmethodID refused = (*env)->GetMethodID(env, cls, "shouldShowRequestPermissionRationale", "(Ljava/lang/String;)Z");
+		if (refused == NULL || (*env)->CallBooleanMethod(env, ctx, refused, perm))
+			ask = 0;
+	}
 	if (rc == 1 && ask) {
 		jclass str = (*env)->FindClass(env, "java/lang/String");
 		jobjectArray perms = (*env)->NewObjectArray(env, 1, str, perm);
-		(*env)->CallVoidMethod(env, ctx, req, perms, 1);
+		(*env)->CallVoidMethod(env, ctx, req, perms, code);
 		(*env)->DeleteLocalRef(env, perms);
 		(*env)->DeleteLocalRef(env, str);
 	}
@@ -45,19 +52,35 @@ import "C"
 
 import (
 	"time"
+	"unsafe"
 
 	"fyne.io/fyne/v2/driver"
 )
 
 func micPermission(ask bool) int {
+	a := permCheck
+	if ask {
+		a = permAsk
+	}
+	return androidPermission("android.permission.RECORD_AUDIO", 1, a)
+}
+
+// What androidPermission does about a permission that is not granted.
+const (
+	permCheck   = iota // nothing
+	permAsk            // ask the operator
+	permAskOnce        // ask, unless the operator refused it before
+)
+
+// androidPermission returns 0 when the permission is granted, 1 when it is
+// not, -1 when Java gave no answer.  code tells one request from another.
+func androidPermission(name string, code, ask int) int {
+	cname := C.CString(name)
+	defer C.free(unsafe.Pointer(cname))
 	rc := -1
 	_ = driver.RunNative(func(ctx any) error {
 		if ac, ok := ctx.(*driver.AndroidContext); ok {
-			a := C.int(0)
-			if ask {
-				a = 1
-			}
-			rc = int(C.mic_permission(C.uintptr_t(ac.Env), C.uintptr_t(ac.Ctx), a))
+			rc = int(C.permission(C.uintptr_t(ac.Env), C.uintptr_t(ac.Ctx), cname, C.int(code), C.int(ask)))
 		}
 		return nil
 	})

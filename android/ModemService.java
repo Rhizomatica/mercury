@@ -18,6 +18,7 @@
 // (FYNE_ANDROID).
 package org.rhizomatica.mercury;
 
+import android.Manifest;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -25,18 +26,30 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.os.Build;
 import android.os.IBinder;
+import android.util.Log;
 
 public class ModemService extends Service {
     private static final String CHANNEL = "modem";
     private static final int ID = 1;
 
-    // Called from Go.  Null, or why Android refused to start it.
+    // Called from Go, also when it already runs (it only shows its
+    // notification again).  Null, or why Android refused to start it.
+    //
+    // startService(), not startForegroundService(): the latter is a promise
+    // to call startForeground(), and Android kills an app that breaks it.
+    // startService() promises nothing, so a refusal in onStartCommand can
+    // only leave the app without the service.  Android allows it while the
+    // app is on screen, the only time a microphone service may start anyway.
     public static String start(Context ctx) {
+        if (ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            return "the microphone is not granted";
+        }
         try {
-            ctx.startForegroundService(new Intent(ctx, ModemService.class));
+            ctx.startService(new Intent(ctx, ModemService.class));
             return null;
         } catch (RuntimeException e) {
             return e.toString();
@@ -56,8 +69,10 @@ public class ModemService extends Service {
                 startForeground(ID, notification());
             }
         } catch (RuntimeException e) {
-            // Not allowed now (the microphone not granted, or the app not on
-            // screen): the engine runs as before, in the foreground only.
+            // Not allowed now (the app not on screen any more): the engine
+            // carries on without the service, and Go starts it again when
+            // Mercury is back on screen.
+            Log.w("Mercury", "ModemService: no foreground service now: " + e);
             stopSelf();
         }
         // Not sticky: only the app starts it, never Android on its own.
