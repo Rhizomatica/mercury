@@ -180,6 +180,97 @@ void test_cleantxbuffer_drops_the_bytes_the_car_holds(void)
     TEST_ASSERT_EQUAL_size_t(700, car_tx_inflight(&car));
 }
 
+/* With [crypto] on, BUFFER counts what the host has queued before the session
+ * is up and during its handshake, as with [crypto] off: docs/TNC.md says it
+ * counts bytes written while no session is up, and tells a host that needs
+ * an empty queue to check for BUFFER 0.  It read 0, and only the handshake
+ * message during the handshake. */
+#if defined(ARQ_HAVE_CRYPTO)
+#include <sys/stat.h>
+#include "noise_kk.h"
+static char g_key_dir[] = "crypto_buffer_XXXXXX";
+static void configure_crypto(arq_crypto_mode_t mode)
+{
+    static bool made;
+    char key[64];
+    if (!made)
+        TEST_ASSERT_NOT_NULL(mkdtemp(g_key_dir));
+    made = true;
+    snprintf(key, sizeof key, "%s/station.key", g_key_dir);
+    FILE *f = fopen(key, "wb");
+    uint8_t k[32];
+    memset(k, 0x41, sizeof k);
+    TEST_ASSERT_NOT_NULL(f);
+    TEST_ASSERT_EQUAL_size_t(32, fwrite(k, 1, 32, f));
+    fclose(f);
+    chmod(key, 0600);
+    TEST_ASSERT_EQUAL_INT(0, arq_crypto_configure(mode, key, g_key_dir));
+}
+#endif
+
+/* BUFFER, the FSM's figure, with 300 bytes queued and the layer as it is. */
+static void buffer_with_300_queued(int *buffer, int *fsm)
+{
+    uint8_t b[300] = { 0 };
+    if (g_app_tx_buf)                                    /* the clean test's */
+        circular_buf_free(g_app_tx_buf);
+    g_app_tx_buf = circular_buf_init(g_app_tx_storage, APP_TX_BUF_SIZE);
+    TEST_ASSERT_NOT_NULL(g_app_tx_buf);
+    TEST_ASSERT_EQUAL_INT(0, write_buffer(g_app_tx_buf, b, sizeof b));
+    g_initialized = true;
+    *buffer = arq_buffer_bytes_nowait();
+    *fsm = cb_tx_backlog();
+    g_initialized = false;
+    circular_buf_free(g_app_tx_buf);
+    g_app_tx_buf = NULL;
+}
+
+void test_buffer_counts_bytes_queued_before_an_encrypted_session(void)
+{
+#if !defined(ARQ_HAVE_CRYPTO)
+    TEST_IGNORE_MESSAGE("built without libsodium");
+#else
+    int buffer, fsm;
+    memset(&g_xs, 0, sizeof g_xs);                       /* ARQ_XS_IDLE: startup, and between sessions */
+
+    buffer_with_300_queued(&buffer, &fsm);
+    TEST_ASSERT_EQUAL_INT(300, buffer);                  /* [crypto] off, as before */
+
+    arq_crypto_mode_t modes[] = { ARQ_CRYPTO_OPTIONAL, ARQ_CRYPTO_REQUIRED };
+    int idle_buffer[2], idle_fsm[2];
+    for (size_t i = 0; i < 2; i++)
+    {
+        configure_crypto(modes[i]);
+        buffer_with_300_queued(&idle_buffer[i], &idle_fsm[i]);
+    }
+
+    /* The handshake: our message, and the host's bytes as they will go out. */
+    uint8_t priv[32], peer_priv[32], peer_pub[32];
+    memset(priv, 0x41, sizeof priv);
+    memset(peer_priv, 0x52, sizeof peer_priv);
+    TEST_ASSERT_EQUAL_INT(0, noise_pubkey(peer_priv, peer_pub));
+    arq_xs_params_t p = { .initiator = true, .initiator_call = "PU2UIT-2", .responder_call = "PU2UIT-3",
+                          .bw_token = 2, .session_id = 0x2a, .offer_bit = true, .accept_bit = true };
+    TEST_ASSERT_EQUAL_INT(0, arq_xs_begin_secure_with_keys(&g_xs, &p, priv, peer_pub));
+    int hs = (int)(g_xs.hs_out_len - g_xs.hs_out_off);
+    buffer_with_300_queued(&buffer, &fsm);
+    arq_xs_end(&g_xs);
+    arq_crypto_configure(ARQ_CRYPTO_OFF, NULL, NULL);
+    char key[64];
+    snprintf(key, sizeof key, "%s/station.key", g_key_dir);
+    remove(key);
+    rmdir(g_key_dir);
+    for (size_t i = 0; i < 2; i++)
+    {
+        TEST_ASSERT_EQUAL_INT_MESSAGE(300, idle_buffer[i], arq_crypto_mode_name(modes[i]));
+        TEST_ASSERT_EQUAL_INT(0, idle_fsm[i]);           /* the FSM: no session to send them in */
+    }
+    TEST_ASSERT_EQUAL_INT_MESSAGE(hs + 300 + ARQ_CRYPTO_REC_OVERHEAD, buffer,
+                                  "the host's bytes not counted in the handshake");
+    TEST_ASSERT_EQUAL_INT(hs, fsm);                      /* nothing of the host's goes yet */
+#endif
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -192,5 +283,6 @@ int main(void)
     RUN_TEST(test_a_call_answered_follows_its_caller);
     RUN_TEST(test_an_encrypted_session_compresses_in_its_records);
     RUN_TEST(test_cleantxbuffer_drops_the_bytes_the_car_holds);
+    RUN_TEST(test_buffer_counts_bytes_queued_before_an_encrypted_session);
     return UNITY_END();
 }

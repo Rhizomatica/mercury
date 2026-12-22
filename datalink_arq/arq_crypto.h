@@ -281,6 +281,13 @@ typedef size_t (*arq_xs_pull_fn)(uint8_t *dst, size_t max, void *ctx);
  * is SECURE: nothing leaves in the clear during the handshake. */
 size_t arq_xs_tx_pending(const arq_xs_t *x, size_t plaintext_waiting);
 
+/* What BUFFER counts: arq_xs_tx_pending, and also the client's bytes before
+ * the session is SECURE.  They are queued for it (docs/TNC.md: "BUFFER counts
+ * them"); a host that checks for an empty queue read 0 with them there.  Not
+ * for the FSM, which must not try to send them yet.  A failed session's are
+ * dropped: 0. */
+size_t arq_xs_buffer_pending(const arq_xs_t *x, size_t plaintext_waiting);
+
 /* Fill up to `len` stream bytes for ARQ: a record sealed now fits in them
  * (see RECORD SIZE).  Returns the bytes written. */
 size_t arq_xs_tx_read(arq_xs_t *x, uint8_t *buf, size_t len,
