@@ -39,6 +39,14 @@ void test_a_lost_first_round_does_not_probe_up(void)
     TEST_ASSERT_TRUE(choose_level(&car, 10000) <= 3);
 }
 
+/* A round that came whole still opens the way up, as before. */
+void test_a_delivered_round_still_probes_up(void)
+{
+    car.snr_ema = car.snr_last = 9.0f;
+    score(3, 1);
+    TEST_ASSERT_TRUE(choose_level(&car, 10000) > 3);
+}
+
 /* The optimistic prior still gives OFDM positive goodput after two
  * misses.  Sample the other waveform before declaring OFDM dead. */
 void test_two_missed_datac3_frames_try_one_psk3_frame(void)
@@ -91,14 +99,6 @@ void test_two_misses_higher_up_do_not_skip_down_to_psk3(void)
     score(5, 0);
     score(5, 0);
     TEST_ASSERT_EQUAL_INT(5, choose_level(&car, 10000));
-}
-
-/* A round that came whole still opens the way up, as before. */
-void test_a_delivered_round_still_probes_up(void)
-{
-    car.snr_ema = car.snr_last = 9.0f;
-    score(3, 1);
-    TEST_ASSERT_TRUE(choose_level(&car, 10000) > 3);
 }
 
 /* On air (sBitx bench, 2026-11-25): my poll asking for an untried rung went
