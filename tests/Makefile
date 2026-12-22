@@ -225,12 +225,13 @@ test_car_comp: datalink_arq/test_car_comp.c $(UNITY_SRC) $(CAR_COMP_SRC) ../data
 car_comp_bench: datalink_arq/car_comp_bench.c $(CAR_COMP_SRC) ../datalink_arq/car_comp.h
 	$(CC) $(CFLAGS) -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS)
 
-# ARQ FSM tests (state transitions, callback invocations)
+# The FSM test includes car_comp.c to inject model allocation failures.
+# Keep it as a prerequisite, but don't compile it a second time.
 test_arq_fsm: datalink_arq/test_arq_fsm.c $(UNITY_SRC) $(ARQ_STUBS) \
               ../datalink_arq/arq_fsm.c ../datalink_arq/carousel.c ../datalink_arq/rs_erasure.c $(CAR_COMP_SRC) ../common/virtual_clock.c \
               ../datalink_arq/arq_protocol.c ../datalink_arq/arq_timing.c \
-              ../datalink_arq/arith.c
-	$(CC) $(CFLAGS) -I../modem/freedv -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS)
+              ../datalink_arq/arith.c ../datalink_arq/car_comp.h
+	$(CC) $(CFLAGS) -I../modem/freedv -o $@ $(filter-out %/car_comp.c,$(filter %.c %.a %.o,$^)) $(LDFLAGS)
 
 # TCP TNC interface tests (command parsing, status emitters, broadcast framing)
 # Uses #include "tcp_interfaces.c" — framer.c provides write_frame_header
