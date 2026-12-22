@@ -205,6 +205,7 @@ static void sess_enter_td(arq_session_t *sess, arq_conn_state_t new_state, arq_t
                          new_state == ARQ_CONN_DISCONNECTED ? "the host's LISTEN OFF or CONNECT" :
                          arq_conn_state_name(new_state));
     sess->teardown = td;
+    sess->disconnect_queued = false;
     if (new_state == ARQ_CONN_CONNECTED && sess->conn_state != ARQ_CONN_CONNECTED)
     {
         sess->host_released  = false;        /* a new session: a new reader */
@@ -642,6 +643,9 @@ static void send_disconnect_frames(arq_session_t *sess, int copies)
 {
     uint8_t frame[INT_BUFFER_SIZE];
     uint8_t snr_raw = 0;
+    /* The event loop can run again before the TX worker keys. Keep the
+     * scanner held across that gap, including on a later retry. */
+    sess->disconnect_queued = sess->conn_state == ARQ_CONN_DISCONNECTING;
     if (sess->local_snr_x10 != 0)
         snr_raw = arq_protocol_encode_snr((float)sess->local_snr_x10 / 10.0f);
     int n = arq_protocol_build_disconnect(frame, sizeof(frame), sess->session_id, snr_raw);
@@ -862,7 +866,7 @@ bool arq_fsm_expect_pattern(const arq_session_t *sess, uint64_t now)
 {
     (void)now;
     /* My DISCONNECT is out: the answer is an ACK pattern (send_disconnect_reply). */
-    if (sess->conn_state == ARQ_CONN_DISCONNECTING && arq_td_sent(sess) && !sess->tx_active)
+    if (sess->conn_state == ARQ_CONN_DISCONNECTING && arq_td_out(sess))
         return true;
     /* ...or, lingering, it has gone again: a caller that heard it answers so. */
     if (linger_answered(sess) && !sess->tx_active)
@@ -1632,7 +1636,7 @@ static bool abort_teardown(arq_session_t *sess, uint64_t now)
     if (sess->conn_state != ARQ_CONN_DISCONNECTING)
         return false;
     sess->tx_retries_left = 0;
-    if (callee_ending(sess) && arq_td_sent(sess) && !sess->tx_active)
+    if (callee_ending(sess) && arq_td_out(sess))
     {
         HLOGI(LOG_COMP, "ABORT: our DISCONNECT is out -- ending now, the peer's answer not awaited");
         notify_session_ended(sess);
@@ -3501,6 +3505,8 @@ void arq_fsm_dispatch(arq_session_t *sess, const arq_event_t *ev)
 
     /* Whether we are keyed, and when we last stopped: the DISCONNECT has to
      * wait for both (see disconnect_must_wait). */
+    if (ev->id == ARQ_EV_TX_STARTED || ev->id == ARQ_EV_TX_COMPLETE)
+        sess->disconnect_queued = false;
     if (ev->id == ARQ_EV_TX_STARTED)
         sess->tx_active = true;
     else if (ev->id == ARQ_EV_TX_COMPLETE)

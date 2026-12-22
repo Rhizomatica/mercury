@@ -3211,9 +3211,11 @@ void test_disconnect_waits_out_a_long_keydown(void)
     mock_set_uptime_ms(start + 27000);
     ev = make_event(ARQ_EV_TX_COMPLETE);
     arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_FALSE_MESSAGE(arq_td_out(&sess), "that was the old keydown");
     uint64_t end = time_now_ms();
     uint64_t sent = run_disconnect_deferrals_until(end + 30000);
     TEST_ASSERT_EQUAL_INT(1, fake_send_tx_frame_fake.call_count);
+    TEST_ASSERT_FALSE_MESSAGE(arq_td_out(&sess), "DISCONNECT only queued");
     TEST_ASSERT_TRUE_MESSAGE(sent >= end + ARQ_ISS_POST_ACK_GUARD_MS,
         "the DISCONNECT keyed inside the reply window of our round");
 }
@@ -3329,6 +3331,32 @@ void test_keydown_tells_peer_caller_disconnect(void)
     TEST_ASSERT_FALSE_MESSAGE(arq_fsm_keydown_tells_peer(&sess), "its DISCONNECT not keyed yet");
     send_our_disconnect();
     TEST_ASSERT_TRUE_MESSAGE(arq_fsm_keydown_tells_peer(&sess), "our DISCONNECT on the air");
+}
+
+void test_disconnect_retry_has_its_own_queue_gap(void)
+{
+    goto_teardown_past_the_drain();
+    send_our_disconnect();
+    TEST_ASSERT_TRUE(sess.tx_retries_left > 0);
+    for (int attempt = 0; attempt < 2; attempt++)
+    {
+        if (attempt)
+        {
+            RESET_FAKE(fake_send_tx_frame);
+            run_disconnect_deferrals_until(time_now_ms() + 60000);
+            TEST_ASSERT_EQUAL_INT(1, fake_send_tx_frame_fake.call_count);
+        }
+        TEST_ASSERT_TRUE(arq_td_sent(&sess));
+        TEST_ASSERT_FALSE(arq_td_out(&sess));
+        TEST_ASSERT_FALSE(arq_fsm_expect_pattern(&sess, time_now_ms()));
+        arq_event_t ev = make_event(ARQ_EV_TX_STARTED);
+        arq_fsm_dispatch(&sess, &ev);
+        TEST_ASSERT_FALSE(arq_td_out(&sess));
+        ev = make_event(ARQ_EV_TX_COMPLETE);
+        arq_fsm_dispatch(&sess, &ev);
+        TEST_ASSERT_TRUE(arq_td_out(&sess));
+        TEST_ASSERT_TRUE(arq_fsm_expect_pattern(&sess, time_now_ms()));
+    }
 }
 
 /* ...the callee's, in a slot of the caller's (car_io_end): */
@@ -5253,6 +5281,7 @@ int main(void)
     RUN_TEST(test_rx_disconnect_with_backlog_ends_at_once);
     RUN_TEST(test_notice_owed_until_the_reply_is_out);
     RUN_TEST(test_keydown_tells_peer_caller_disconnect);
+    RUN_TEST(test_disconnect_retry_has_its_own_queue_gap);
     RUN_TEST(test_keydown_tells_peer_callee_disconnect);
     RUN_TEST(test_keydown_tells_peer_reply);
     RUN_TEST(test_disconnect_drain_timeout_forces_teardown);
