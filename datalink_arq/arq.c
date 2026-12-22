@@ -2758,9 +2758,9 @@ void arq_handle_incoming_frame(uint8_t *data, size_t frame_size, float rx_snr)
     arq_event_t ev = {0};
     ev.id         = ARQ_EV_RX_DISCONNECT;
     ev.session_id = hdr.session_id;
-    if (frame_size >= ARQ_CONTROL_FRAME_SIZE) {
-        memcpy(ev.payload, data + ARQ_FRAME_HDR_SIZE, CAR_RECEIPT_BYTES);
-        ev.payload_len = CAR_RECEIPT_BYTES;
+    if (frame_size <= sizeof(ev.payload)) {
+        memcpy(ev.payload, data, frame_size);
+        ev.payload_len = frame_size;
     }
 
     evq_push(&ev);

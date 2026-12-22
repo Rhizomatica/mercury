@@ -3410,9 +3410,9 @@ static void fsm_connected(arq_session_t *sess, const arq_event_t *ev)
          * DISCONNECT decoded 186 ms before the peer's TX_COMPLETE -- and a
          * reply keyed at once (40 ms) clipped it. */
         if (g_timing) arq_timing_record_disconnect(g_timing, "rx_disconnect");
-        if (sess->car_active && ev->payload_len == CAR_RECEIPT_BYTES &&
+        if (sess->car_active && ev->payload_len >= ARQ_CONTROL_FRAME_SIZE &&
             g_cbs.allow_disc_receipt && g_cbs.allow_disc_receipt() &&
-            car_accept_receipt(sess->car, ev->payload))
+            car_accept_receipt(sess->car, ev->payload + ARQ_FRAME_HDR_SIZE))
             HLOGD(LOG_COMP, "Peer's DISCONNECT confirmed our last block");
         if (sess->disc_req_ms)
             HLOGI(LOG_COMP, "Peer's DISCONNECT received %llu ms after the host's",

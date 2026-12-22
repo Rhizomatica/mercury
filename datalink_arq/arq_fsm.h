@@ -133,7 +133,7 @@ typedef struct
     arq_event_id_t id;
 
     /* RX events: the session id, the carrier the frame came on, and the
-     * frame itself (RX_CAROUSEL) or receipt bytes (RX_DISCONNECT). */
+     * frame itself (RX_CAROUSEL or RX_DISCONNECT). */
     uint8_t  session_id;
     int      mode;
     uint8_t  payload[1280];           /* >= largest user payload: DATAC17

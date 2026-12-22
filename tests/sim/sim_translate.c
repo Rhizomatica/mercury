@@ -85,9 +85,9 @@ bool sim_translate_frame(const uint8_t *frame, size_t frame_size, float rx_snr,
         return false;
     out_ev->id         = ARQ_EV_RX_DISCONNECT;
     out_ev->session_id = hdr.session_id;
-    if (frame_size >= ARQ_CONTROL_FRAME_SIZE) {
-        memcpy(out_ev->payload, frame + ARQ_FRAME_HDR_SIZE, CAR_RECEIPT_BYTES);
-        out_ev->payload_len = CAR_RECEIPT_BYTES;
+    if (frame_size <= sizeof(out_ev->payload)) {
+        memcpy(out_ev->payload, frame, frame_size);
+        out_ev->payload_len = frame_size;
     }
     out_ev->rx_snr     = rx_snr;
     return true;
