@@ -2924,11 +2924,21 @@ void test_watchdog_disconnect_waits_out_the_answer_to_the_cut_keydown(void)
     TEST_ASSERT_TRUE_MESSAGE(t <= due, "not held past its slot");
 }
 
+static void check_disconnect_copy(int ptype, int mode, size_t len, const uint8_t *frame, int left)
+{
+    (void)mode;
+    TEST_ASSERT_EQUAL_INT(PACKET_TYPE_ARQ_CONTROL, ptype);
+    TEST_ASSERT_TRUE(len >= ARQ_FRAME_HDR_SIZE);
+    TEST_ASSERT_EQUAL_UINT8(ARQ_SUBTYPE_DISCONNECT, frame[ARQ_HDR_SUBTYPE_IDX]);
+    TEST_ASSERT_EQUAL_UINT8(left ? ARQ_DISCONNECT_MORE : 0, frame[ARQ_HDR_FLAGS_IDX]);
+}
+
 /* The path can be one way: the watchdog's end sends one DISCONNECT, after the
  * cut keydown, and only then tells the host. */
 void test_watchdog_sends_one_disconnect_then_tells_the_host(void)
 {
     goto_connected();
+    fake_send_tx_frame_fake.custom_fake = check_disconnect_copy;
     fake_notify_disconnected_fake.call_count = 0;
     arq_event_t ev = make_event(ARQ_EV_TX_STARTED);
     arq_fsm_dispatch(&sess, &ev);
@@ -2956,6 +2966,8 @@ void test_watchdog_sends_one_disconnect_then_tells_the_host(void)
     }
     TEST_ASSERT_EQUAL_INT(ARQ_TD_LOST_SENT, sess.teardown);   /* out, and still the watchdog's */
     TEST_ASSERT_EQUAL_UINT_MESSAGE(sent + 2, fake_send_tx_frame_fake.call_count, "two copies");
+    TEST_ASSERT_EQUAL_INT(1, fake_send_tx_frame_fake.arg4_history[sent]);
+    TEST_ASSERT_EQUAL_INT(0, fake_send_tx_frame_fake.arg4_history[sent + 1]);
     TEST_ASSERT_EQUAL_INT_MESSAGE(sess.control_mode, fake_send_tx_frame_fake.arg1_val,
                                   "on the mode the peer's control decoder always hears");
     TEST_ASSERT_EQUAL_UINT(0, fake_notify_disconnected_fake.call_count);
@@ -3329,6 +3341,88 @@ void test_disconnect_keyed_deferral_is_bounded(void)
 
 
 
+
+static void receive_first_disconnect_copy(int mode)
+{
+    goto_connected();
+    if (mode == MERCURY_MODE_MFSK_N32)
+        sess.floor_mode = mode;
+    RESET_FAKE(fake_send_tx_frame);
+    RESET_FAKE(fake_notify_disconnected);
+    arq_event_t ev = make_event(ARQ_EV_RX_DISCONNECT);
+    ev.session_id = sess.session_id;
+    ev.payload_len = arq_protocol_mode_timing(mode)->payload_bytes;
+    ev.disconnect_more = true;
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_TD_REPLYING, sess.teardown);
+    TEST_ASSERT_EQUAL_INT(ARQ_EV_TIMER_ACK, sess.deadline_event);
+    TEST_ASSERT_EQUAL_INT(0, fake_send_tx_frame_fake.call_count);
+}
+
+/* The next copy never decodes. We still answer after one frame, and
+ * don't let a redial put that ACK over the announced frame. */
+void test_disconnect_reply_waits_out_the_announced_copy(void)
+{
+    receive_first_disconnect_copy(ARQ_CONTROL_MODE);
+    uint64_t air = (uint64_t)(arq_protocol_mode_timing(ARQ_CONTROL_MODE)->frame_duration_s * 1000.0f);
+    TEST_ASSERT_EQUAL_UINT64(time_now_ms() + air + ARQ_CHANNEL_GUARD_MS, sess.deadline_ms);
+    connect_to("DST2");
+    TEST_ASSERT_EQUAL_INT(0, fake_send_tx_frame_fake.call_count);
+    TEST_ASSERT_EQUAL_STRING("DST2", sess.pending_connect_call);
+    mock_set_uptime_ms(sess.deadline_ms);
+    arq_event_t ev = make_event(ARQ_EV_TIMER_ACK);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(1, fake_send_tx_frame_fake.call_count);
+    ev = make_event(ARQ_EV_TX_COMPLETE);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(0, fake_notify_disconnected_fake.call_count);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_CALLING, sess.conn_state);
+    TEST_ASSERT_EQUAL_STRING("DST2", sess.remote_call);
+}
+
+void test_deferred_disconnect_reply_redial_can_be_cancelled(void)
+{
+    receive_first_disconnect_copy(MERCURY_MODE_MFSK);
+    TEST_ASSERT_EQUAL_UINT64(time_now_ms() + 13500 + ARQ_CHANNEL_GUARD_MS, sess.deadline_ms);
+    connect_to("DST2");
+    TEST_ASSERT_EQUAL_STRING("DST2", sess.pending_connect_call);
+    arq_event_t ev = make_event(ARQ_EV_APP_DISCONNECT);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_STRING("", sess.pending_connect_call);
+    TEST_ASSERT_EQUAL_INT(ARQ_TD_REPLYING, sess.teardown);
+}
+
+void test_lost_link_disconnect_at_bw500_waits_one_floor_frame(void)
+{
+    receive_first_disconnect_copy(MERCURY_MODE_MFSK_N32);
+    uint64_t due = time_now_ms() + 27000 + ARQ_CHANNEL_GUARD_MS;
+    TEST_ASSERT_EQUAL_UINT64(due, sess.deadline_ms);
+    connect_to("DST2");
+    arq_event_t ev = make_event(ARQ_EV_APP_STOP_LISTEN);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_STRING("", sess.pending_connect_call);
+
+    /* A repeated announcement cannot keep extending the wait. */
+    mock_set_uptime_ms(due - 1000);
+    ev = make_event(ARQ_EV_RX_DISCONNECT);
+    ev.session_id = sess.session_id;
+    ev.disconnect_more = true;
+    ev.payload_len = arq_protocol_mode_timing(MERCURY_MODE_MFSK_N32)->payload_bytes;
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_UINT64(due, sess.deadline_ms);
+    TEST_ASSERT_EQUAL_INT(ARQ_TD_REPLYING, sess.teardown);
+}
+
+void test_unexpected_disconnect_size_cannot_reserve_a_floor_frame(void)
+{
+    goto_connected();
+    arq_event_t ev = make_event(ARQ_EV_RX_DISCONNECT);
+    ev.session_id = sess.session_id;
+    ev.disconnect_more = true;
+    ev.payload_len = ARQ_FRAME_HDR_SIZE;
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_UINT64(time_now_ms() + ARQ_CHANNEL_GUARD_MS, sess.deadline_ms);
+}
 
 /* Bench run 14: the peer's DISCONNECT decoded 186 ms before its TX_COMPLETE
  * (a frame decodes before its tail has played out), our reply keyed 40 ms
@@ -5349,6 +5443,10 @@ int main(void)
     RUN_TEST(test_disconnect_waits_out_a_long_keydown);
     RUN_TEST(test_disconnect_keyed_deferral_is_bounded);
     RUN_TEST(test_disconnect_reply_waits_one_reply_guard);
+    RUN_TEST(test_disconnect_reply_waits_out_the_announced_copy);
+    RUN_TEST(test_deferred_disconnect_reply_redial_can_be_cancelled);
+    RUN_TEST(test_lost_link_disconnect_at_bw500_waits_one_floor_frame);
+    RUN_TEST(test_unexpected_disconnect_size_cannot_reserve_a_floor_frame);
     RUN_TEST(test_rx_disconnect_with_backlog_ends_at_once);
     RUN_TEST(test_notice_owed_until_the_reply_is_out);
     RUN_TEST(test_keydown_tells_peer_caller_disconnect);

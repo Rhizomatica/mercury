@@ -83,8 +83,10 @@ bool sim_translate_frame(const uint8_t *frame, size_t frame_size, float rx_snr,
     /* The one plain session frame: the DISCONNECT (as arq_handle_incoming_frame). */
     if (hdr.packet_type != PACKET_TYPE_ARQ_CONTROL || hdr.subtype != ARQ_SUBTYPE_DISCONNECT)
         return false;
-    out_ev->id         = ARQ_EV_RX_DISCONNECT;
-    out_ev->session_id = hdr.session_id;
-    out_ev->rx_snr     = rx_snr;
+    out_ev->id              = ARQ_EV_RX_DISCONNECT;
+    out_ev->session_id      = hdr.session_id;
+    out_ev->payload_len     = frame_size;
+    out_ev->disconnect_more = (hdr.flags & ARQ_DISCONNECT_MORE) != 0;
+    out_ev->rx_snr          = rx_snr;
     return true;
 }
