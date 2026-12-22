@@ -170,6 +170,28 @@ func TestAnswerBW500FailureSaysWhetherItIsInUse(t *testing.T) {
 	}
 }
 
+// Right after connecting, before the first status, the box waits: the
+// engine is not called old for having said nothing yet.
+func TestAnswerBW500DialogWaitsForTheFirstStatus(t *testing.T) {
+	cases := []struct {
+		connected, fresh, known bool
+		usable                  bool
+		says                    string
+	}{
+		{false, false, false, false, "Not connected"},
+		{true, false, false, false, "Waiting for the engine"},
+		{true, false, true, false, "Waiting for the engine"},
+		{true, true, false, false, "older than this window"},
+		{true, true, true, true, "Unchecked, CALLs from 500 Hz stations"},
+	}
+	for _, c := range cases {
+		note, usable := answerBW500DialogState(c.connected, c.fresh, c.known)
+		if usable != c.usable || !strings.Contains(note, c.says) {
+			t.Errorf("connected=%v fresh=%v known=%v: got %q, %v", c.connected, c.fresh, c.known, note, usable)
+		}
+	}
+}
+
 func TestParseStatusMessageReportsAudioFailure(t *testing.T) {
 	payload := []byte(`{"type":"status","audio_ok":false,"audio_error":"capture: device negotiated 44100 Hz, not a multiple of 8000 Hz"}`)
 

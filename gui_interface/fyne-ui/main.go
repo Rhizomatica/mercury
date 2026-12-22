@@ -60,6 +60,9 @@ type appState struct {
 	pttInvert        string
 	cm108GPIO        string
 	telemetry        telemetryState
+	// telemetryFresh: a status came from the engine now linked; until
+	// then telemetry is the previous link's, or empty.
+	telemetryFresh   bool
 	history          []HistoryMessage
 	spectrumValues   []float32
 	spectrumRate     int
@@ -291,6 +294,23 @@ const answerBW500Note = "Unchecked, CALLs from 500 Hz stations are not answered,
 	"at 2300 or 2750 Hz that is answered at 500 Hz ends. 2300 and 2750 Hz connections work as before. " +
 	"A connection your host makes at BW500 still connects at 500 Hz. " +
 	"Takes effect at once, and is saved in mercury.ini ([arq] answer_bw500)."
+
+// answerBW500DialogState says whether Settings > Connections' box can be
+// used, and if not, the note to show in place of answerBW500Note.  fresh: a
+// status came from the engine now linked.  Until one has, an engine too old
+// to report the setting cannot be told from one that has not reported yet.
+func answerBW500DialogState(connected, fresh, known bool) (note string, usable bool) {
+	switch {
+	case !connected:
+		return "Not connected to an engine. Connect first, or wait for the local engine to start.", false
+	case !fresh:
+		return "Waiting for the engine to report its settings. Close this and open it again in a moment.", false
+	case !known:
+		return "This engine does not report the setting: it is older than this window. " +
+			"Set answer_bw500 in the [arq] section of its mercury.ini.", false
+	}
+	return answerBW500Note, true
+}
 
 // errNotConnected: a command had no engine to go to.
 var errNotConnected = errors.New("not connected")
@@ -1041,6 +1061,7 @@ func main() {
 		// segfault the app -- the race detector flags every field of it.
 		state.mu.Lock()
 		state.telemetry = status
+		state.telemetryFresh = true
 		haveSpectrum := len(state.spectrumValues) > 0
 		state.mu.Unlock()
 		refreshTelemetry()
@@ -1093,6 +1114,7 @@ func main() {
 		state.link = nil
 		state.wsCancel = nil
 		state.wsConnected = false
+		state.telemetryFresh = false
 		state.mu.Unlock()
 		if link != nil {
 			link.Close()
@@ -1155,6 +1177,7 @@ func main() {
 			state.mu.Lock()
 			state.link = link
 			state.wsConnected = true
+			state.telemetryFresh = false
 			ctx := state.wsContext
 			state.mu.Unlock()
 
@@ -1164,6 +1187,7 @@ func main() {
 				state.mu.Lock()
 				state.link = nil
 				state.wsConnected = false
+				state.telemetryFresh = false
 				state.mu.Unlock()
 				runOnUI(func() {
 					connectionButtonState = "connect"
@@ -1874,6 +1898,7 @@ func main() {
 		state.mu.RLock()
 		tel := state.telemetry
 		connected := state.link != nil && state.wsConnected
+		fresh := state.telemetryFresh
 		_, local := state.link.(*engineLink)
 		state.mu.RUnlock()
 
@@ -1881,14 +1906,9 @@ func main() {
 		accept.Checked = tel.AnswerBW500 || !tel.AnswerBW500Known
 		note := widget.NewLabel(answerBW500Note)
 		note.Wrapping = fyne.TextWrapWord
-		switch {
-		case !connected:
+		if text, ok := answerBW500DialogState(connected, fresh, tel.AnswerBW500Known); !ok {
 			accept.Disable()
-			note.SetText("Not connected to an engine. Connect first, or wait for the local engine to start.")
-		case !tel.AnswerBW500Known:
-			accept.Disable()
-			note.SetText("This engine does not report the setting: it is older than this window. " +
-				"Set answer_bw500 in the [arq] section of its mercury.ini.")
+			note.SetText(text)
 		}
 		accept.OnChanged = func(on bool) {
 			val := "on"
@@ -2132,6 +2152,7 @@ func main() {
 				state.link = nil
 				state.wsCancel = nil
 				state.wsConnected = false
+				state.telemetryFresh = false
 				state.mu.Unlock()
 				if link != nil {
 					link.Close()
