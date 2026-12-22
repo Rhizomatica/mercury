@@ -4694,13 +4694,18 @@ uint64_t car_peer_keydown_until(const car_t *c)
     return c->anc.eh;
 }
 
+bool car_sent_end_ack(const car_t *c)
+{
+    return c && c->master && c->m_kind == KD_END;
+}
+
 uint32_t car_unsensed_round_ms(const car_t *c)
 {
     if (!c) return 0;
     /* No slot after the caller's M_END ack (#585): neither the PSK
      * round of an earlier poll nor a short control reply can come.
      * channel_clear_at still observes the reply and sync guards. */
-    if (c->master && c->m_kind == KD_END) return 0;
+    if (car_sent_end_ack(c)) return 0;
     uint32_t ms = 0;
     if (c->poll_n > 0 && mercury_mode_is_psk(lmode(c, c->poll_level)))
         ms = s_round_ms(c, c->poll_level, c->poll_n);

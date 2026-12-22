@@ -392,6 +392,17 @@ void test_car_caller_end_ack_reply_window(void)
             sim_run_until_idle(s, 100);
         TEST_ASSERT_EQUAL_INT(ARQ_CONN_DISCONNECTING, state(sim_a(s)));
         TEST_ASSERT_EQUAL_INT(late, car_unsensed_round_ms(a->car) != 0);
+        const uint64_t end = a->last_tx_end_ms;
+        uint32_t guard = ARQ_ISS_POST_ACK_GUARD_MS > ARQ_CHANNEL_GUARD_MS
+                         ? ARQ_ISS_POST_ACK_GUARD_MS : ARQ_CHANNEL_GUARD_MS;
+        for (int i = 0; i < 100 && !sim_keyed(s, sim_a(s)); i++) sim_run_until_idle(s, 100);
+        TEST_ASSERT_TRUE(sim_keyed(s, sim_a(s)));
+        uint64_t gap = sim_clock_now() - end;
+        TEST_ASSERT_GREATER_OR_EQUAL_UINT64(guard, gap);
+        if (late)
+            TEST_ASSERT_GREATER_OR_EQUAL_UINT64(guard + ARQ_REPLY_WINDOW_MARGIN_MS, gap);
+        else
+            TEST_ASSERT_LESS_OR_EQUAL_UINT64(guard + 100, gap);
         sim_run_until_idle(s, 60000);
         TEST_ASSERT_EQUAL_INT(0, sim_collisions(s));
         sim_destroy(s);
