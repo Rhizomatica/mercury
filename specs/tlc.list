@@ -131,6 +131,7 @@ connect   Mut_staletake                    ConnectHandshake   NoDeadAnswer      
 connect   Mut_zanyaccept                   ConnectHandshake   AgreeZ                 quick
 connect   Mut_zreanswer                    ConnectHandshake   AgreeZ                 quick
 ctldeaf   CtlDeaf                          CtlDeaf            ok                     quick
+ctldeaf   Mut_early                        CtlDeaf            LossNeedsAsks          quick
 ctldeaf   Mut_fellback                     CtlDeaf            LossNeedsAsks          quick
 ctldeaf   Mut_nohold                       CtlDeaf            LossEnds               quick
 ctldeaf   Mut_pskclears                    CtlDeaf            HardNeedsOfdm          quick

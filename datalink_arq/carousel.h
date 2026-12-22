@@ -372,7 +372,8 @@ uint32_t car_decode_bound_ms(int mode);
  * the station itself in peer_ctl_deaf; nothing the session hears clears it. */
 /* LOSS is deaf by the peer's control going missing while the peer is heard:
  * two asks unanswered (ctl_deaf_on_asks in carousel.c), where the reading
- * sits in the band DATAC16 decodes only part of.  Only M sets it.  It ends
+ * sits in the band DATAC16 decodes only part of, or a return probe on
+ * the third ask after receiving data. Only M sets it. It ends
  * after LOSS_HOLD_MS (60 s), back to what the reading says, or sooner on a
  * reading well above that band. */
 enum { CAR_DEAF_SNR = 1, CAR_DEAF_HARD = 2, CAR_DEAF_MFSK_TX = 3, CAR_DEAF_LOSS = 4 };

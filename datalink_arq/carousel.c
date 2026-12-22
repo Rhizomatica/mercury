@@ -3517,11 +3517,19 @@ static void ctl_deaf_on_asks(car_t *c, uint64_t now)
 {
     if (c->reqs < 2 || c->ctl_deaf || !c->io.pattern || now >= c->heard_ms + SILENT_MS)
         return;
-    /* Only where my reading could be the cause: at CTL_LOSS_OFF_DB or more
-     * the next reading clears it at once, and the losses are something else
-     * -- multipath, a fade -- which MFSK control only slows (sim, nvis one
-     * way: 1417 -> 1493 s, one more of 10 runs unfinished at 30 min). */
-    if (!c->snr_valid || c->snr_ema >= CTL_LOSS_OFF_DB)
+    if (!c->snr_valid) return;
+    /* A good reading of S's data need not mean its DATAC16 polls get
+     * through. On the third ask try MFSK replies until the next good
+     * reading or the usual expiry. Not after hearing only control
+     * (step:0:-10:60), or above the short control mode's threshold:
+     * the extra wait slows fading links. Check the last keydown too:
+     * a turn change can leave reqs nonzero after a data round.
+     * While S streams on the floor, it can still be sending in its
+     * continuation slots (BW500, doppler:0). */
+    bool try_return = c->reqs == 3 && c->m_kind == KD_REQ && c->peer_data_ms &&
+                      (c->rx_data_lv > 0 || peer_direction_done(c)) &&
+                      !c->peer_ctl_deaf && c->snr_ema < ARQ_SNR_MIN_CTL_FAST_DB;
+    if (c->snr_ema >= CTL_LOSS_OFF_DB && !try_return)
         return;
     c->ctl_deaf = CAR_DEAF_LOSS;
     arm(c, CAR_T_F, now + LOSS_HOLD_MS);
@@ -3946,7 +3954,23 @@ static void s_answer(car_t *c, uint64_t now, bool req)
          * 1.9.22: 299 s against 240 s at 25 dB, #502). */
         if (c->req_mk != c->rx_mk && c->req_n > 0) {
             c->round_seen = 0; c->round_frames = c->req_n;
-            rx_score(c, c->req_lv, c->req_n, now);
+            /* With data both ways and the replies on DATAC16, another
+             * REQ for this same round means our answer was lost, not
+             * another loss of M's data. Remember its id as for a round.
+             * Not on a one-way stream: M has no data reading for the
+             * return probe, and needs the faster drop (ctlloss:0:0:1). */
+            bool return_loss = c->peer_data_ms && (c->last_nf || has_data(c)) &&
+                               my_ctl_mode(c) == ARQ_CONTROL_MODE;
+            if (return_loss) c->rx_mk = c->req_mk;
+            if (return_loss && c->req_lv > 0 && c->req_lv <= c->max_level &&
+                c->s_prev_lv > 0 && c->req_lv != c->rx_level && c->req_lv != c->poll_level) {
+                /* M fell back where we were not listening. A poll it
+                 * hears sets ok_lv to that rung (m_on_ctl): follow it
+                 * at CAR_T_W instead of penalising an untested rung. */
+                c->s_prev_lv = c->req_lv;
+            } else {
+                rx_score(c, c->req_lv, c->req_n, now);
+            }
             /* Before S decodes its first round, M's REQ says which rung
              * M will retry if it hears our poll and the next round fails
              * (m_on_ctl, ok_lv). Arm the usual fallback on a change, so

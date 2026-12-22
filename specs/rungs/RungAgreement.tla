@@ -209,7 +209,9 @@ Req(clean) ==
                  \* it missed it: a sized poll for it on rung l
                  \E l \in Rungs, lostS \in Lossy(lossS, clean) :
                    /\ sBind' = l
-                   /\ sPrev' \in (IF OkOnReq /\ sPrev = -1 THEN {lastLv, sPrev} ELSE {sPrev})
+                   \* A REQ about a missed round may reveal M's fallback
+                   \* before the first delivery or after a lost return poll.
+                   /\ sPrev' \in (IF OkOnReq THEN {lastLv, sPrev} ELSE {sPrev})
                    /\ wArmed' = (sPrev' # -1 /\ l # sPrev')
                    /\ lossS' = IF lostS THEN lossS + 1 ELSE 0
                    /\ mDone' = FALSE

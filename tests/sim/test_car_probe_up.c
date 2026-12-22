@@ -39,6 +39,91 @@ void test_a_lost_first_round_does_not_probe_up(void)
     TEST_ASSERT_TRUE(choose_level(&car, 10000) <= 3);
 }
 
+/* Try the return path alone on a link where DATAC16 would be
+ * used. Two asks at this reading, or only control heard, are not
+ * enough to infer one-way loss. */
+void test_return_probe_needs_prior_data_and_three_asks(void)
+{
+    car.master = true;
+    car.m_kind = KD_REQ;
+    car.snr_ema = 2.0f;
+    car.reqs = 3;
+    car.m_heard_ever = true;
+    ctl_deaf_on_asks(&car, 30000);
+    TEST_ASSERT_EQUAL_INT(0, car.ctl_deaf);
+    car.peer_data_ms = 1;
+    car.rx_data_lv = 3;
+    car.reqs = 2;
+    ctl_deaf_on_asks(&car, 30000);
+    TEST_ASSERT_EQUAL_INT(0, car.ctl_deaf);
+    car.reqs = 3;
+    car.snr_ema = ARQ_SNR_MIN_CTL_FAST_DB;
+    ctl_deaf_on_asks(&car, 30000);
+    TEST_ASSERT_EQUAL_INT(0, car.ctl_deaf);
+    car.snr_ema = 2.0f;
+    car.m_kind = KD_ROUND;
+    ctl_deaf_on_asks(&car, 30000);
+    TEST_ASSERT_EQUAL_INT(0, car.ctl_deaf);
+    car.m_kind = KD_REQ;
+    car.rx_data_lv = 0;
+    car.peer_unopened = true;
+    ctl_deaf_on_asks(&car, 30000);
+    TEST_ASSERT_EQUAL_INT(0, car.ctl_deaf);
+    car.peer_unopened = false;
+    car.peer_hi_known = true;
+    car.peer_hi = (uint8_t)(car.rbase - 1);
+    ctl_deaf_on_asks(&car, 30000);
+    TEST_ASSERT_EQUAL_INT(CAR_DEAF_LOSS, car.ctl_deaf);
+    TEST_ASSERT_EQUAL_INT(0, car.peer_ctl_deaf);
+    ctl_loss_expired(&car);
+    TEST_ASSERT_EQUAL_INT(0, car.ctl_deaf);
+}
+
+static void no_key(void *ctx, const car_frame_t *fr, int n) { (void)ctx; (void)fr; (void)n; }
+
+static void missed_round(int lv, bool both)
+{
+    car.io.keydown = no_key;
+    car.peer_data_ms = car.peer_snr_ms = 1;
+    car.last_nf = both ? 1 : 0;
+    car.peer_snr_db = 2.0f;
+    car.snr_last = car.snr_ema = 2.0f;
+    car.rx_level = car.poll_level = car.s_prev_lv = 3;
+    car.rx_mk = 9; car.req_mk = 10; car.req_lv = lv; car.req_n = 1;
+    s_answer(&car, 10000, true);
+}
+
+void test_repeated_req_scores_the_missing_round_once(void)
+{
+    missed_round(3, true);
+    TEST_ASSERT_EQUAL_INT(1, car.rung[3].rounds);
+    car.tx_busy = false;
+    s_answer(&car, 21000, true);
+    TEST_ASSERT_EQUAL_INT(1, car.rung[3].rounds);
+}
+
+void test_req_on_an_unheard_rung_updates_fallback_not_score(void)
+{
+    missed_round(2, true);
+    TEST_ASSERT_EQUAL_INT(0, car.rung[2].rounds);
+    TEST_ASSERT_EQUAL_INT(2, car.s_prev_lv);
+}
+
+/* A good SNR can suggest DATAC16 while the peer is actually waiting
+ * for a floor reply (Doppler). Keep the existing scoring in that case. */
+void test_req_with_floor_return_keeps_the_loss_score(void)
+{
+    car.peer_ctl_deaf = CAR_DEAF_SNR;
+    missed_round(2, true);
+    TEST_ASSERT_EQUAL_INT(1, car.rung[2].rounds);
+}
+
+void test_req_on_a_one_way_stream_keeps_the_loss_score(void)
+{
+    missed_round(2, false);
+    TEST_ASSERT_EQUAL_INT(1, car.rung[2].rounds);
+}
+
 /* A round that came whole still opens the way up, as before. */
 void test_a_delivered_round_still_probes_up(void)
 {
@@ -308,6 +393,11 @@ int main(void)
     UNITY_BEGIN();
     RUN_TEST(test_a_lost_first_round_does_not_probe_up);
     RUN_TEST(test_a_delivered_round_still_probes_up);
+    RUN_TEST(test_return_probe_needs_prior_data_and_three_asks);
+    RUN_TEST(test_repeated_req_scores_the_missing_round_once);
+    RUN_TEST(test_req_on_an_unheard_rung_updates_fallback_not_score);
+    RUN_TEST(test_req_with_floor_return_keeps_the_loss_score);
+    RUN_TEST(test_req_on_a_one_way_stream_keeps_the_loss_score);
     RUN_TEST(test_a_lost_poll_leaves_the_rung_untried);
     RUN_TEST(test_a_lost_probe_is_scored_when_the_next_round_comes);
     RUN_TEST(test_a_req_for_the_held_round_is_scored_by_the_req_alone);
