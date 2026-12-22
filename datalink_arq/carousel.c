@@ -4343,12 +4343,16 @@ bool car_on_frame(car_t *c, uint64_t now, const uint8_t *bytes, size_t len, int 
     now = when;
     /* A first MFSK message can get through before its answer is lost.
      * Check the evidence before recording this frame. A prior control
-     * report rules out an opening blackout unless we have already moved
-     * control to the floor. A large change suggests a fade instead. */
+     * report newer than the last data rules out an opening blackout,
+     * unless we already moved control to the floor. An inline poll and
+     * its payload have the same timestamp; neither a later MFSK nor
+     * a differential PSK payload shows that OFDM control works. */
     bool mfsk = !control && mercury_mode_is_mfsk(mode);
     bool floor_reply = c->master && c->rx_data_lv < 0 && c->peer_ctl_deaf;
-    bool opening_mfsk = mfsk && c->snr_valid && (c->peer_snr_ms <= 1 || floor_reply) &&
-                        (!c->snr_ms || (c->snr_data_mode >= 0 && mercury_mode_is_mfsk(c->snr_data_mode))) &&
+    bool robust_data = c->snr_data_mode >= 0 &&
+                       (mercury_mode_is_mfsk(c->snr_data_mode) || mercury_mode_is_psk(c->snr_data_mode));
+    bool opening_mfsk = mfsk && c->snr_valid && (!c->snr_ms || robust_data) &&
+                        (c->peer_snr_ms <= 1 || c->peer_snr_ms <= c->peer_data_ms || floor_reply) &&
                         fabsf(snr_db - c->snr_ema) <= SNR_GATE_DB;
     if (isfinite(snr_db)) {
         float ema = c->snr_valid ? 0.7f * c->snr_ema + 0.3f * snr_db : snr_db;

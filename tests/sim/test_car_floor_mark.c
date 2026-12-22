@@ -97,6 +97,20 @@ void test_opening_floor_control_needs_silence_and_a_peer_report(void)
     TEST_ASSERT_EQUAL_INT(0, car.ctl_deaf);  /* already heard a poll */
 }
 
+/* An inline poll reports SNR on the payload itself. No separate control
+ * frame got through (doppler:0, seed 7 with the opening inline poll). */
+void test_inline_mfsk_poll_is_not_control_recovery(void)
+{
+    floor_ctl();
+    frame[1] |= 1;
+    car_seed_snr(&car, 0.0f, 0.0f);
+    car.snr_data_mode = MERCURY_MODE_MFSK_W2;
+    car.rx_data_lv = 1;
+    car.snr_ms = car.peer_snr_ms = car.peer_data_ms = car.heard_ms = 7100;
+    car_on_frame(&car, 7100 + S_FALLBACK_MS, frame, frame_len, lmode(&car, 0), false, 0.0f, 0);
+    TEST_ASSERT_EQUAL_INT(CAR_DEAF_HARD, car.ctl_deaf);
+}
+
 void test_opening_floor_control_holds_until_peer_recovers(void)
 {
     floor_ctl();
@@ -147,6 +161,7 @@ int main(void)
     RUN_TEST(test_first_mfsk_reading_below_control_replaces_connect_estimate);
     RUN_TEST(test_opening_floor_control_needs_silence_and_a_peer_report);
     RUN_TEST(test_opening_floor_control_holds_until_peer_recovers);
+    RUN_TEST(test_inline_mfsk_poll_is_not_control_recovery);
     RUN_TEST(test_missing_snr_does_not_replace_an_estimate);
     RUN_TEST(test_a_corrupt_floor_control_frame_is_dropped);
     RUN_TEST(test_a_corrupt_floor_control_frame_opens_no_linger_slot);

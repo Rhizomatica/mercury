@@ -14,8 +14,9 @@ vars == <<phase, caller, history, report, data, floor, silent, steady,
 Init ==
     /\ phase = "opening" /\ hard = FALSE
     /\ caller \in BOOLEAN
-    /\ history \in {"none", "mfsk", "other"}  \* snr_ms / snr_data_mode
-    /\ report \in BOOLEAN                     \* peer_snr_ms > 1
+    /\ history \in {"none", "mfsk", "psk", "other"}  \* snr_ms / snr_data_mode
+    /\ report \in {"none", "separate", "inline", "older"}
+    /\ (report \in {"inline", "older"} => history \in {"mfsk", "psk"})
     /\ data \in BOOLEAN                       \* rx_data_lv >= 0
     /\ floor \in BOOLEAN                      \* peer_ctl_deaf before RX
     /\ silent \in BOOLEAN                     \* elapsed >= S_FALLBACK_MS
@@ -27,9 +28,12 @@ Init ==
 \* The initial message may itself have used MFSK. On M, the first
 \* answer on the floor may carry a report before any payload arrives.
 FirstAnswer == caller /\ floor /\ (~data \/ Mutant = "anyData")
+\* peer_snr_ms <= peer_data_ms: an embedded report, or one followed by
+\* more payload. Only a separate, newer report blocks this exception.
+NoControl == report = "none" \/ (report \in {"inline", "older"} /\ Mutant # "inline")
 Frame ==
     /\ phase = "opening" /\ phase' = "control"
-    /\ hard' = (peer /\ steady /\ history # "other" /\ (~report \/ FirstAnswer)
+    /\ hard' = (peer /\ steady /\ history # "other" /\ (NoControl \/ FirstAnswer)
                 /\ (silent \/ Mutant = "early"))
     /\ UNCHANGED <<caller, history, report, data, floor, silent, steady,
                    peer, follow, other>>
@@ -45,11 +49,11 @@ Next == Frame \/ Subsequent \/ (phase = "done" /\ UNCHANGED vars)
 Spec == Init /\ [][Next]_vars
 
 NoPrematureFloor == hard => silent /\ steady /\ peer /\ history # "other"
-PriorReport == hard /\ report => caller /\ floor /\ ~data
+PriorReport == hard /\ report = "separate" => caller /\ floor /\ ~data
 Released == phase = "done" /\ (~other \/ follow = "ofdm") => ~hard
 \* On a sustained blackout, the next control request must still ask
 \* for MFSK. A PSK payload is not evidence that DATAC16 works.
-Recovers == phase # "opening" /\ history # "other" /\ ~report /\ peer
+Recovers == phase # "opening" /\ history # "other" /\ report # "separate" /\ peer
             /\ silent /\ steady /\ (phase = "control" \/ (other /\ follow # "ofdm"))
             => hard
 =============================================================================

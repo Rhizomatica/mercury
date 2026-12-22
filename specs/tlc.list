@@ -138,6 +138,7 @@ ctldeaf   OpeningDeaf                      OpeningDeaf        ok                
 ctldeaf   Mut_odearly                      OpeningDeaf        NoPrematureFloor       quick
 ctldeaf   Mut_oddata                       OpeningDeaf        PriorReport            quick
 ctldeaf   Mut_odsticky                     OpeningDeaf        Released               quick
+ctldeaf   Mut_odinline                     OpeningDeaf        Recovers               quick
 notices   BufferZero                       BufferZero         ok                     quick
 notices   CalleeNotices                    CalleeNotices      ok                     quick
 notices   Mut_bufbare                      BufferZero         NoFalseZero            quick

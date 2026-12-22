@@ -366,6 +366,24 @@ static void test_carousel_mfsk_after_opening_silence(void)
     }
 }
 
+/* With opening inline polls enabled, seed 7 loses the first answer.
+ * Seed 23 gets both directions through on MFSK2K and later loses the
+ * separate control poll. Each stalled after seven of eight messages. */
+static void test_carousel_mfsk_only_opening_reports(void)
+{
+    const int seeds[] = {7, 23};
+    setenv("CAR_SCRIPT", "A16+16,B14,A76,B36,A2048,B8,A25,B36", 1);
+    for (size_t i = 0; i < sizeof(seeds) / sizeof(*seeds); i++) {
+        car_sim_result_t r;
+        carousel_sim_run(seeds[i], "doppler:0", true, 1800000, &r);
+        TEST_ASSERT_TRUE(r.intact && r.done_ms && !r.stalled);
+        TEST_ASSERT_EQUAL_INT(2165, r.a2b);
+        TEST_ASSERT_EQUAL_INT(94, r.b2a);
+        TEST_ASSERT_EQUAL_INT(0, r.collisions + r.kd_overlaps + r.overruns);
+    }
+    unsetenv("CAR_SCRIPT");
+}
+
 /* B heard the caller's control even though its replies were lost.
  * Don't keep B on MFSK after the return path recovers at 200 s:
  * one extra MFSK answer took this seed from 249 to 259 s. */
@@ -1206,6 +1224,7 @@ int main(void)
     RUN_TEST(test_carousel_no_reprobe_below_gate);
     RUN_TEST(test_carousel_dark_rounds_drop_the_rung);
     RUN_TEST(test_carousel_mfsk_after_opening_silence);
+    RUN_TEST(test_carousel_mfsk_only_opening_reports);
     RUN_TEST(test_carousel_control_before_silence_counts);
     RUN_TEST(test_carousel_unheard_polls_free_their_slots);
     RUN_TEST(test_carousel_lost_answer_after_a_round_keeps_the_slots);
