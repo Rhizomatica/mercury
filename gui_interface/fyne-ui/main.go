@@ -172,6 +172,10 @@ type telemetryState struct {
 	HL2RxGainDB int
 	HL2TxDrive  int
 	HL2PA       bool
+	// arq:answer_bw500, Settings > Connections; AnswerBW500Known is false
+	// for an engine too old to report it.
+	AnswerBW500      bool
+	AnswerBW500Known bool
 }
 
 type uiBindings struct {
@@ -275,8 +279,18 @@ func parseStatusMessage(payload []byte) (telemetryState, error) {
 		status.HL2TxDrive = int(toFloat64(hl2["tx_drive"]))
 		status.HL2PA = toBool(hl2["pa"])
 	}
+	if v, ok := raw["answer_bw500"]; ok {
+		status.AnswerBW500 = toBool(v)
+		status.AnswerBW500Known = true
+	}
 	return status, nil
 }
+
+// answerBW500Note explains Settings > Connections' box.
+const answerBW500Note = "Unchecked, CALLs from 500 Hz stations are not answered, and a call of yours " +
+	"at 2300 or 2750 Hz that is answered at 500 Hz ends. 2300 and 2750 Hz connections work as before. " +
+	"A connection your host makes at BW500 still connects at 500 Hz. " +
+	"Takes effect at once, and is saved in mercury.ini ([arq] answer_bw500)."
 
 // freqOffsetStaleMs is how old an offset may be before it is shown dimmed: by
 // then the far station may have retuned, or be another station.
@@ -1834,6 +1848,52 @@ func main() {
 		dialog.ShowCustom("Waterfall", "Close", padded, myWindow)
 	}
 
+	// Settings > Connections: whether 500 Hz sessions are answered
+	// (arq:answer_bw500), one box as in VARA HF's setup.  Live from the next
+	// CALL, and saved to mercury.ini by the engine.
+	showConnectionsDialog := func() {
+		state.mu.RLock()
+		tel := state.telemetry
+		connected := state.link != nil && state.wsConnected
+		state.mu.RUnlock()
+
+		accept := widget.NewCheck("Accept 500 Hz connections", nil)
+		accept.Checked = tel.AnswerBW500 || !tel.AnswerBW500Known
+		note := widget.NewLabel(answerBW500Note)
+		note.Wrapping = fyne.TextWrapWord
+		switch {
+		case !connected:
+			accept.Disable()
+			note.SetText("Not connected to an engine. Connect first, or wait for the local engine to start.")
+		case !tel.AnswerBW500Known:
+			accept.Disable()
+			note.SetText("This engine does not report the setting: it is older than this window. " +
+				"Set answer_bw500 in the [arq] section of its mercury.ini.")
+		}
+		accept.OnChanged = func(on bool) {
+			val := "on"
+			if !on {
+				val = "off"
+			}
+			if err := sendWSCommand("set_answer_bw500", val, "", "", "", "", "", ""); err != nil {
+				appendLog(fmt.Sprintf("Failed to change 500 Hz connections: %v\n", err))
+				dialog.ShowError(fmt.Errorf("the setting was not changed: %v", err), myWindow)
+				return
+			}
+			if on {
+				appendLog("500 Hz connections accepted.\n")
+			} else {
+				appendLog("500 Hz connections refused.\n")
+			}
+		}
+
+		content := container.NewVBox(accept, widget.NewSeparator(), note)
+		bg := canvas.NewRectangle(color.Transparent)
+		bg.SetMinSize(fyne.NewSize(440, 0))
+		padded := container.NewStack(bg, container.NewPadded(content))
+		dialog.ShowCustom("Connections", "Close", padded, myWindow)
+	}
+
 	// The TNC ports (issue #722): the host-protocol TCP ports that clients
 	// (Pat, BPQ32, ...) reach the modem on.  Saved to mercury.ini and used
 	// from the next start, so two modems on one PC can each have their own.
@@ -1945,7 +2005,8 @@ func main() {
 	radioConfigItem := fyne.NewMenuItem("Radio Config", showRadioDialog)
 	waterfallItem := fyne.NewMenuItem("Waterfall", showWaterfallDialog)
 	tcpPortsItem := fyne.NewMenuItem("TCP Ports", showTCPPortsDialog)
-	configMenu := fyne.NewMenu("Settings", soundcardsItem, radioConfigItem, waterfallItem, tcpPortsItem)
+	connectionsItem := fyne.NewMenuItem("Connections", showConnectionsDialog)
+	configMenu := fyne.NewMenu("Settings", soundcardsItem, radioConfigItem, waterfallItem, tcpPortsItem, connectionsItem)
 
 	openExternalURL := func(raw string) {
 		u, err := url.Parse(raw)

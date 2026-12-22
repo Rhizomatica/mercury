@@ -135,6 +135,23 @@ func TestParseStatusMessageHL2Settings(t *testing.T) {
 	}
 }
 
+// Settings > Connections reads arq:answer_bw500 from the status; an engine
+// that does not send it leaves the box disabled.
+func TestParseStatusMessageAnswerBW500(t *testing.T) {
+	status, err := parseStatusMessage([]byte(`{"type":"status","answer_bw500":false}`))
+	if err != nil || status.AnswerBW500 || !status.AnswerBW500Known {
+		t.Fatalf("answer_bw500 false: got %+v, %v", status, err)
+	}
+	status, err = parseStatusMessage([]byte(`{"type":"status","answer_bw500":true}`))
+	if err != nil || !status.AnswerBW500 || !status.AnswerBW500Known {
+		t.Fatalf("answer_bw500 true: got %+v, %v", status, err)
+	}
+	status, err = parseStatusMessage([]byte(`{"type":"status"}`))
+	if err != nil || status.AnswerBW500Known {
+		t.Fatalf("older engine: got %+v, %v", status, err)
+	}
+}
+
 func TestParseStatusMessageReportsAudioFailure(t *testing.T) {
 	payload := []byte(`{"type":"status","audio_ok":false,"audio_error":"capture: device negotiated 44100 Hz, not a multiple of 8000 Hz"}`)
 
