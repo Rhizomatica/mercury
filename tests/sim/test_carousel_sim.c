@@ -2363,6 +2363,97 @@ void test_car_lost_disconnect_retried_before_the_hosts_abort(void)
         }
 }
 
+/* Finish one block, stopping before the receiver has answered it. With
+ * either piece size its check spans the piece boundary. */
+static void last_block(sim_t *s, sim_endpoint_t *src, sim_endpoint_t *dst)
+{
+    uint8_t msg[22] = { 1, 2, 3 }, rx[sizeof(msg)];
+    queue(s, src, msg, sizeof(msg));
+    for (int i = 0; i < 6000 && sim_endpoint_delivered(dst, rx, sizeof(rx)) < sizeof(msg); i++)
+        sim_run_until_idle(s, 10);
+    TEST_ASSERT_EQUAL_size_t(sizeof(msg), sim_endpoint_delivered(dst, rx, sizeof(rx)));
+    TEST_ASSERT_EQUAL_MEMORY(msg, rx, sizeof(msg));
+    TEST_ASSERT_EQUAL_size_t(sizeof(msg), car_tx_inflight(sim_endpoint_session(src)->car));
+}
+
+void test_car_disconnect_recovers_lost_final_ack(void)
+{
+    for (int scenario = 0; scenario < 4; scenario++) {
+        bool caller = scenario & 1;
+        bool legacy = scenario >= 2;
+        sim_t *s = idle_session(1, 10.0);
+        sim_endpoint_t *src = caller ? sim_b(s) : sim_a(s);
+        sim_endpoint_t *dst = caller ? sim_a(s) : sim_b(s);
+        last_block(s, src, dst);
+        car_t *tx = sim_endpoint_session(src)->car;
+        /* Erase the acknowledging keydown but let DISCONNECT through. */
+        sim_set_per(s, 1.0);
+        arq_event_t disc = { .id = ARQ_EV_APP_DISCONNECT };
+        sim_inject(s, dst, &disc);
+        for (int i = 0; i < 6000 && !sim_keyed(s, dst); i++) sim_run_until_idle(s, 10);
+        TEST_ASSERT_TRUE(sim_keyed(s, dst));
+        for (int i = 0; i < 6000 && sim_keyed(s, dst); i++) sim_run_until_idle(s, 10);
+        TEST_ASSERT_FALSE(sim_keyed(s, dst));
+        sim_set_per(s, 0.0);
+        if (legacy)
+            memset(sim_endpoint_session(dst)->disc_receipt, 0, CAR_RECEIPT_BYTES);
+        TEST_ASSERT_EQUAL_INT(ARQ_CONN_CONNECTED, state(src));
+        TEST_ASSERT_EQUAL_size_t(22, car_tx_inflight(tx));
+        for (int i = 0; i < 6000 && state(src) == ARQ_CONN_CONNECTED; i++)
+            sim_run_until_idle(s, 10);
+        TEST_ASSERT_EQUAL_INT(ARQ_CONN_DISCONNECTED, state(src));
+        TEST_ASSERT_EQUAL_size_t(legacy ? 22 : 0, car_tx_inflight(tx));
+        TEST_ASSERT_EQUAL_INT(0, sim_collisions(s));
+        sim_destroy(s);
+    }
+}
+
+void test_car_receipt_only_confirms_the_matching_block(void)
+{
+    sim_t *s = idle_session(1, 10.0);
+    car_t *tx = sim_endpoint_session(sim_a(s))->car;
+    car_t *rx = sim_endpoint_session(sim_b(s))->car;
+    uint8_t buf[CAR_RECEIPT_BYTES] = {0};
+    TEST_ASSERT_FALSE(car_write_receipt(rx, buf));
+    last_block(s, sim_a(s), sim_b(s));
+    TEST_ASSERT_FALSE(car_accept_receipt(tx, buf));  /* legacy padding */
+    TEST_ASSERT_TRUE(car_write_receipt(rx, buf));
+    for (int i = 0; i < CAR_RECEIPT_BYTES; i++) {
+        buf[i] ^= 1;
+        TEST_ASSERT_FALSE(car_accept_receipt(tx, buf));
+        buf[i] ^= 1;
+    }
+    buf[0] ^= 0x10;   /* reflected */
+    TEST_ASSERT_FALSE(car_accept_receipt(tx, buf));
+    buf[0] ^= 0x10;
+    tx->tx_blocks += 256;   /* same id and bytes, different ordinal */
+    TEST_ASSERT_FALSE(car_accept_receipt(tx, buf));
+    tx->tx_blocks -= 256;
+    tx->nsb++;
+    TEST_ASSERT_FALSE(car_accept_receipt(tx, buf));
+    tx->nsb--;
+    int sent = tx->sb[0].sent;
+    tx->sb[0].sent = tx->sb[0].K - 1;
+    TEST_ASSERT_FALSE(car_accept_receipt(tx, buf));
+    tx->sb[0].sent = sent;
+    rx->rx_blocks = 4096;
+    TEST_ASSERT_FALSE(car_write_receipt(rx, buf));
+    TEST_ASSERT_EQUAL_size_t(22, car_tx_inflight(tx));
+    TEST_ASSERT_TRUE(car_accept_receipt(tx, buf));
+    TEST_ASSERT_FALSE(car_accept_receipt(tx, buf));
+    sim_destroy(s);
+}
+
+void test_car_abort_omits_receipt(void)
+{
+    sim_t *s = idle_session(1, 10.0);
+    last_block(s, sim_a(s), sim_b(s));
+    arq_event_t abort_ev = { .id = ARQ_EV_APP_DISCONNECT, .abort = true };
+    sim_inject(s, sim_b(s), &abort_ev);
+    TEST_ASSERT_EQUAL_UINT8(0, sim_endpoint_session(sim_b(s))->disc_receipt[0]);
+    sim_destroy(s);
+}
+
 int main(void)
 {
     /* ABORT_SWEEP=<moments>[,<spacing ms>]: the callee sweep at 0/3/6/10 dB,
@@ -2393,6 +2484,9 @@ int main(void)
     RUN_TEST(test_car_winlink_tail_ends_cleanly);
     RUN_TEST(test_car_callee_hangup_acks_last_bytes);
     RUN_TEST(test_car_caller_hangup_acks_last_bytes);
+    RUN_TEST(test_car_disconnect_recovers_lost_final_ack);
+    RUN_TEST(test_car_receipt_only_confirms_the_matching_block);
+    RUN_TEST(test_car_abort_omits_receipt);
     RUN_TEST(test_car_caller_hangup_at_floor_survives_second_disconnect);
     RUN_TEST(test_car_caller_hangup_mid_stream_ends_soon);
     RUN_TEST(test_car_caller_hangup_both_ways_delivers_its_own);

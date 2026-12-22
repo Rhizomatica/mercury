@@ -276,6 +276,8 @@ static const char *PROSE = "The carousel sends a block as pieces, and the receiv
 void test_a_compressed_block_streams_by_segment(void)
 {
     comp_rx_setup();
+    car.io.block_key = 123;
+    uint8_t receipt[CAR_RECEIPT_BYTES];
     const uint8_t *text = (const uint8_t *)PROSE;
     size_t n = strlen(PROSE), seg_end[3], raw[3];
     uint8_t blk[2048];
@@ -295,6 +297,7 @@ void test_a_compressed_block_streams_by_segment(void)
     deliver_in_order(&car);
     TEST_ASSERT_EQUAL_size_t(raw[0], g_got_len);
     TEST_ASSERT_EQUAL_MEMORY(text, g_got, raw[0]);
+    TEST_ASSERT_FALSE(car_write_receipt(&car, receipt));
 
     /* the rest, with the block done (the check has passed): all three, once, in order */
     rx_block(blk, len, (int)((len + P - 1) / P), true);
@@ -303,6 +306,8 @@ void test_a_compressed_block_streams_by_segment(void)
     TEST_ASSERT_NULL(car_failed(&car));
     TEST_ASSERT_EQUAL_size_t(raw[2], g_got_len);
     TEST_ASSERT_EQUAL_MEMORY(text, g_got, raw[2]);
+    TEST_ASSERT_TRUE(car_write_receipt(&car, receipt));
+    TEST_ASSERT_EQUAL_UINT8(1, receipt[1]);
     comp_rx_free();
 }
 

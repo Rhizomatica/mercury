@@ -416,7 +416,6 @@ typedef struct
 
     /** Deliver received data bytes to the TCP data stream. */
     void (*deliver_rx_data)(const uint8_t *data, size_t len);
-    bool (*allow_disc_receipt)(void);  /* plain session, no receive drops */
 
     /** Return bytes available in the TX buffer. */
     int  (*tx_backlog)(void);
@@ -466,6 +465,9 @@ typedef struct
     /** Stop what the modem is keying: a session that ends with no peer left
      *  to hear it does not play its keydown out.  Optional. */
     void (*cut_tx)(const char *why);
+
+    /** Plain session with no receive drops. Absent disables receipts. */
+    bool (*allow_disc_receipt)(void);
 } arq_fsm_callbacks_t;
 
 /**

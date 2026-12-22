@@ -422,7 +422,7 @@ bool car_slot_reserved(const car_t *m, uint64_t start, uint64_t end)
  * wrong piece -- a corrupt frame that passed, or a frame of an earlier
  * session with the same seed -- and the block fails its check instead of
  * reaching the application.  Room for a MAC once sessions are keyed. */
-#define BLOCK_CHECK 4
+#define BLOCK_CHECK CAR_BLOCK_CHECK_BYTES
 /* The block id wraps every 256 blocks. Use a one-based ordinal instead,
  * and stop issuing/accepting receipts rather than ever reusing one. */
 #define RECEIPT_MAX 4095
@@ -2058,7 +2058,8 @@ static void finish_rx_block(car_t *c, car_rblock_t *r)
  * covers the session seed, block id, piece count and the wire data. */
 bool car_write_receipt(const car_t *c, uint8_t out[CAR_RECEIPT_BYTES])
 {
-    if (c->failed || !c->io.block_key || !c->rx_blocks || c->rx_blocks > RECEIPT_MAX) return false;
+    if (c->failed || !c->io.block_key || !c->io.deliver || !c->rx_blocks || c->rx_blocks > RECEIPT_MAX)
+        return false;
     out[0] = (uint8_t)((c->master ? 0xD0 : 0xC0) | (c->rx_blocks >> 8));
     out[1] = (uint8_t)c->rx_blocks;
     memcpy(out + 2, c->rx_check, BLOCK_CHECK);
@@ -2072,7 +2073,8 @@ bool car_accept_receipt(car_t *c, const uint8_t in[CAR_RECEIPT_BYTES])
     const car_sblock_t *s = &c->sb[0];
     if (in[0] != ((c->master ? 0xC0 : 0xD0) | (c->tx_blocks >> 8)) ||
         in[1] != (uint8_t)c->tx_blocks || s->id != (uint8_t)(c->tx_blocks - 1) ||
-        s->sent < s->K || s->len < BLOCK_CHECK) return false;
+        s->K < 1 || s->K > CAR_MAX_K || s->sent < s->K ||
+        s->len < BLOCK_CHECK || s->len > s->K * piece_of(c)) return false;
     int P = piece_of(c);
     for (int i = 0; i < BLOCK_CHECK; i++) {
         int pos = s->len - BLOCK_CHECK + i;
