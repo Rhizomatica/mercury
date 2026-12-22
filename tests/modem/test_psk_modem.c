@@ -145,6 +145,41 @@ void test_psk_reset_drops_a_cut_frame(void)
     free(pb);
 }
 
+/* Replay the very same plain frames in and out of a session. Plain
+ * control must remain decodable when seeded. Dropping the seed must
+ * also drop the extra processing, even on a reused modem. */
+static void check_idle_receiver(double noise)
+{
+    uint64_t saved = s_rng;
+    s_rng = 0x123456789ABCDEF0ULL;
+    int extra = 0;
+    for (int i = 0; i < 12; i++) {
+        uint8_t f[256], got[256];
+        int total, bytes = make_frame(f, 0);
+        int16_t *pb = air_at_gain(f, 0.125, noise, &total);
+        int delivered[2];
+        for (int active = 1; active >= 0; active--) {
+            be->unsync(ctx);
+            be->set_crc_seed(ctx, active ? 0x5810 : 0, 1);
+            delivered[active] = feed(pb, total, got);
+            if (delivered[active]) {
+                TEST_ASSERT_EQUAL_INT(bytes, delivered[active]);
+                TEST_ASSERT_EQUAL_MEMORY(f, got, bytes);
+                TEST_ASSERT_FALSE(be->rx_crc_seeded(ctx));
+            }
+        }
+        extra += delivered[1] && !delivered[0];
+        free(pb);
+    }
+    s_rng = saved;
+    TEST_ASSERT_GREATER_THAN_INT(0, extra);
+}
+
+void test_psk_retries_only_in_session(void)
+{
+    check_idle_receiver(3330.0);
+}
+
 static int weak_seeded_frames(double gain, double sigma)
 {
     uint8_t f[256], got[256];
@@ -219,6 +254,7 @@ int main(void)
     RUN_TEST(test_psk_crc_seed);
     RUN_TEST(test_psk_reset_drops_a_cut_frame);
     RUN_TEST(test_psk_noise_never_decodes);
+    RUN_TEST(test_psk_retries_only_in_session);
     RUN_TEST(test_psk_weak_seeded_frames);
     RUN_TEST(test_psk_coherent_seeded_frames);
     RUN_TEST(test_pskc_weak_seeded_frames);
