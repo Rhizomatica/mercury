@@ -307,7 +307,7 @@ struct OFDM *ofdm_create(const struct OFDM_CONFIG *config) {
   ofdm->cell_ifft = NULL;
   if (ofdm->cell_est == 3) {
     ofdm->cell_ifft = kiss_fft_alloc(2 * ofdm->nc, 1, NULL, NULL);
-    if (!ofdm->cell_ifft) ofdm->cell_est = 0;
+    if (!ofdm->cell_ifft) ofdm->cell_est = ofdm->bps == 4 ? 1 : 0;
   }
   ofdm->acq_fft_en = true; /* FFT acquisition search on by default */
   ofdm->acq_fold_en = false;
@@ -2344,10 +2344,12 @@ static void pilot_power(kiss_fft_cfg ifft, int nc, const complex float *row,
  * common to both pilot rows, but fit their complex gains independently:
  * the paths can fade and turn between rows. Subtract each fitted ramp
  * before looking for the next one (matching pursuit). */
-static void fit_pilot_paths(kiss_fft_cfg ifft, int nc, complex float *a,
+static void fit_pilot_paths(kiss_fft_cfg ifft, int nc, bool qam16,
+                            complex float *a,
                             complex float *b, complex float *ha,
                             complex float *hb) {
   const int bins = 2 * nc;
+  float min_power = 0.0f;
   float power[bins];
   for (int i = 1; i <= nc; i++) ha[i] = hb[i] = 0;
   for (int path = 0; path < 4; path++) {
@@ -2365,6 +2367,30 @@ static void fit_pilot_paths(kiss_fft_cfg ifft, int nc, complex float *a,
     float d = (power[peak] - left) + (power[peak] - right);
     float bin = peak + (d > 0 ? 0.5f * (right - left) / d : 0);
     complex float step = cmplx(TAU * bin / bins);
+    /* A parabola through the FFT bins leaves a small error between
+     * bins. On 16-QAM even a one-sample timing change then moves
+     * the decision-directed SNR by a dB. Take one bounded Newton
+     * step on the two rows' summed power for the dominant path.
+     * The centred first and second moments give its derivatives. */
+    if (path == 0 && qam16) {
+      complex float sa[3] = {0}, sb[3] = {0}, phase = 1;
+      for (int i = 1; i <= nc; i++) {
+        float x = i - 0.5f * (nc + 1);
+        complex float u = a[i] * phase, v = b[i] * phase;
+        sa[0] += u;
+        sb[0] += v;
+        sa[1] += x * u;
+        sb[1] += x * v;
+        sa[2] += x * x * u;
+        sb[2] += x * x * v;
+        phase *= step;
+      }
+      float grad = cimagf(sa[1] * conjf(sa[0]) + sb[1] * conjf(sb[0]));
+      float bend = crealf(sa[2] * conjf(sa[0]) + sb[2] * conjf(sb[0]) -
+                          sa[1] * conjf(sa[1]) - sb[1] * conjf(sb[1]));
+      if (bend > 0 && fabsf(grad) < 0.25f * TAU / bins * bend)
+        step *= cmplx(-grad / bend);
+    }
     complex float r = 1, sa = 0, sb = 0;
     float energy = 0;
     for (int i = 1; i <= nc; i++) {
@@ -2377,7 +2403,8 @@ static void fit_pilot_paths(kiss_fft_cfg ifft, int nc, complex float *a,
     /* Do not fit peaks in pilot noise. A further path must account
      * for at least a quarter of the remaining power across both rows. */
     float fitted = crealf(sa * conjf(sa) + sb * conjf(sb)) / nc;
-    if (path && fitted <= 0.25f * energy) break;
+    if (path == 0 && qam16) min_power = 0.02f * energy;
+    if (path && (fitted <= 0.25f * energy || fitted < min_power)) break;
     sa /= nc;
     sb /= nc;
     r = 1;
@@ -2424,7 +2451,10 @@ static void cell_pilot_rows(struct OFDM *ofdm, complex float *h_this,
     b[i] = ofdm->rx_sym[ofdm->ns + 1][i] * conjf(ofdm->pilots[i]);
   }
   if (ofdm->cell_est == 3) {
-    fit_pilot_paths(ofdm->cell_ifft, nc, a, b, h_this, h_next);
+    /* On a strong 16-QAM signal even the clipper's residual can
+     * pass the relative test. Fitting it as another path makes
+     * the decision-directed SNR turn down above 18 dB. */
+    fit_pilot_paths(ofdm->cell_ifft, nc, ofdm->bps == 4, a, b, h_this, h_next);
     return;
   }
   for (int i = 1; i < nc; i++)

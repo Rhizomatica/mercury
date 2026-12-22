@@ -346,11 +346,43 @@ void test_datac1_at_zero_db(void)
     TEST_ASSERT_FLOAT_WITHIN(0.5f, 0.0f, sum / received);
 }
 
+static void check_qam16_bursts(int mode, float target)
+{
+    int received = 0;
+    float sum = 0.0f;
+    for (unsigned trial = 0; trial < 8; trial++) {
+        int acquired, delivered;
+        float db = 0.0f;
+        run_one(mode, true, target, 0xDADA + 701u * trial,
+                &acquired, &delivered, &db);
+        if (delivered) {
+            received++;
+            sum += db;
+        }
+    }
+    TEST_ASSERT_GREATER_OR_EQUAL_INT(7, received);
+    TEST_ASSERT_FLOAT_WITHIN(0.6f, target, sum / received);
+}
+
+void test_qam16c2_pilot_paths(void)
+{
+    check_qam16_bursts(FREEDV_MODE_QAM16C2, 8.5f);
+    check_qam16_bursts(FREEDV_MODE_QAM16C2, 19.0f);
+}
+
+void test_qam16c2w_pilot_paths(void)
+{
+    check_qam16_bursts(FREEDV_MODE_QAM16C2W, 9.5f);
+    check_qam16_bursts(FREEDV_MODE_QAM16C2W, 19.0f);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
     RUN_TEST(test_acq_fft_matches_brute_force);
     RUN_TEST(test_datac1_at_zero_db);
+    RUN_TEST(test_qam16c2_pilot_paths);
+    RUN_TEST(test_qam16c2w_pilot_paths);
     RUN_TEST(test_unsync_after_a_stale_sync_finds_the_next_burst);
     RUN_TEST(test_unsync_after_a_postamble_sync_finds_the_next_burst);
     return UNITY_END();

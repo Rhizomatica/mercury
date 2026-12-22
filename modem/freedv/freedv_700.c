@@ -584,7 +584,23 @@ static float snr_map(const snr_knot_t *k, int n, float x) {
 }
 #define SNR_MAP(t, x) snr_map((t), (int)(sizeof(t) / sizeof((t)[0])), (x))
 
-static float freedv_snr_calib(int mode, float snr_raw) {
+/* Decision-directed readings with fitted pilot paths. AWGN, 48
+ * bursts per point; keep the original maps below for the smoother
+ * used when the delay-search FFT could not be allocated. */
+static const snr_knot_t SNR_PATH_QAM16C2[] = {
+    {10.85f, 8.04f}, {11.53f, 10.04f}, {12.25f, 12.04f}, {13.02f, 14.04f},
+    {13.72f, 16.04f}, {14.32f, 18.04f}, {14.79f, 20.04f}, {15.13f, 22.04f},
+    {15.36f, 24.04f}, {15.52f, 26.04f}};
+static const snr_knot_t SNR_PATH_QAM16C2W[] = {
+    {11.78f, 8.55f}, {12.38f, 10.55f}, {13.04f, 12.55f}, {13.75f, 14.55f},
+    {14.44f, 16.55f}, {15.04f, 18.55f}, {15.52f, 20.55f}, {15.86f, 22.55f},
+    {16.11f, 24.55f}, {16.28f, 26.55f}};
+
+static float freedv_snr_calib(int mode, int cell_est, float snr_raw) {
+  if (cell_est == 3) {
+    if (mode == FREEDV_MODE_QAM16C2) return SNR_MAP(SNR_PATH_QAM16C2, snr_raw);
+    if (mode == FREEDV_MODE_QAM16C2W) return SNR_MAP(SNR_PATH_QAM16C2W, snr_raw);
+  }
   switch (mode) {
     case FREEDV_MODE_DATAC16: return SNR_MAP(SNR_MAP_DATAC16, 1.045f * snr_raw + 0.29f);
     case FREEDV_MODE_DATAC4:  return SNR_MAP(SNR_MAP_DATAC4,  1.071f * snr_raw + 0.33f);
@@ -891,7 +907,7 @@ int freedv_comp_short_rx_ofdm(struct freedv *f, void *demod_in_8kHz,
       if (ofdm->bps >= 4)
         f->stats.snr_est = ofdm_snr_from_esno(
             ofdm, ofdm_esno_est_dd(ofdm->bps, rx_syms, rx_amps, Nsymsperpacket));
-      f->stats.snr_est = freedv_snr_calib(f->mode, f->stats.snr_est);
+      f->stats.snr_est = freedv_snr_calib(f->mode, ofdm->cell_est, f->stats.snr_est);
       f->snr_est = f->stats.snr_est;
     } /* complete packet */
 
