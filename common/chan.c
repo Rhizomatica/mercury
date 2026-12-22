@@ -492,7 +492,7 @@ static int chan_can_recv(chan_t* chan)
     }
 
     pthread_mutex_lock(&chan->m_mu);
-    int sender = chan->w_waiting > 0;
+    int sender = !chan->closed && chan->w_waiting > 0;
     pthread_mutex_unlock(&chan->m_mu);
     return sender;
 }
