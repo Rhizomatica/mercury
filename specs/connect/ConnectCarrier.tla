@@ -25,7 +25,7 @@
 (*                                                                         *)
 (*   C, decoding an ACCEPT (up to D after its end, on a carrier it listens *)
 (*   on), is connected: it stops calling and keys its first round TG       *)
-(*   later (LM long, the longest).                                         *)
+(*   later, plus at most one tick for the first write (LM long).           *)
 (*                                                                         *)
 (* Half duplex: a frame that overlaps the receiver's own keydown is lost. *)
 (* The channel, per direction and carrier, delivers a frame always, never *)
@@ -261,12 +261,14 @@ EEnd == /\ eTx.e = t /\ cDec = -1
              ELSE cDec' = -2       \* this ACCEPT is spent
         /\ UNCHANGED <<t, cSt, k, cNext, cHeld, cTx, cListen, eTx, eDec, eDecCar, eHeard, eLast>>
 
-\* C decodes it: connected; its first round goes TG later (after the CALL it
-\* may still be keying).
+\* At m_decide_idle the initial TCP write can defer the first empty
+\* poll by up to FIRST_WRITE_MS (100 ms, rounded up to one tick).
+\* Shift the whole keydown, not the response slot relative to its end.
 CConnect == /\ cDec = t /\ cSt = "calling"
             /\ cSt' = "connected" /\ cNext' = -1 /\ cDec' = -2
-            /\ LET s0 == (IF cTx.call > 0 /\ On(cTx) THEN cTx.e ELSE t) + TG
-               IN cTx' = [s |-> s0, e |-> s0 + LM, call |-> 0]
+            /\ \E wait \in 0..1 :
+                LET s0 == (IF cTx.call > 0 /\ On(cTx) THEN cTx.e ELSE t) + TG + wait
+                IN cTx' = [s |-> s0, e |-> s0 + LM, call |-> 0]
             /\ UNCHANGED <<t, k, cHeld, cListen, eTx, eDec, eDecCar, eHeard, eLast>>
 
 \* Time passes when nothing is due now.
