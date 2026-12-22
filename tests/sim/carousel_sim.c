@@ -199,15 +199,12 @@ static bool asym;                                      /* an asym:A:B channel */
  * dates the end from its decode, sees it on time. */
 static uint64_t txend_late_ms;
 static double snr_dir[2];                              /* its SNR, by sender */
-/* Never exactly 0.0: car_on_frame takes that for "no estimate", which a
- * decoded frame always has -- at 0 dB (cliff:0, fade:0) the sim ran with no
- * SNR at all.  The control mode's offset is the channel's: this asks the
+/* The control mode's offset is the channel's: this asks the
  * channel what such a frame reads. */
 static double frame_snr(const station_t *rx, uint64_t f_start, int mode)
 {
-    double snr = sim_channel_mode_snr_db(ch, f_start, rx->id ^ 1, mode,
-                                         asym ? snr_dir[rx->id ^ 1] : snr_now);
-    return snr == 0.0 ? 0.001 : snr;
+    return sim_channel_mode_snr_db(ch, f_start, rx->id ^ 1, mode,
+                                   asym ? snr_dir[rx->id ^ 1] : snr_now);
 }
 /* CAR_SNR_OFFSET=<dB>: every estimate reads that much off, as a receiver
  * whose estimate reads low (on air estacao2 read 5-7 dB on every mode where
