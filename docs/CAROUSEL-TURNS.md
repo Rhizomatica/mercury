@@ -251,7 +251,12 @@ What the rules became in `carousel.c`, beyond §2-§4:
   a file rather than another short message.  M's round
   then *offers* S its turn: S with data answers with its round and its poll
   inline; S with none answers M's round as before (a poll or a pattern).  M
-  offers on a clean link (`both_ok`); after the opening, to a peer that
+  also makes a one-frame offer at level 0 when only the return needs
+  MFSK. The opening request still has to fit on the faster accepted rung.
+  S can then carry its ACK in the requested floor frame. A local cap on
+  S's transmitter alone does not mean M listens there. M still budgets
+  both frames for a peer sending a separate poll, including after a loss.
+  Otherwise M offers on a clean link (`both_ok`); after the opening, to a peer that
   has sent all it had and sent within 120 s -- request/response traffic,
   as UUCP's.  A peer with more to send goes by turns.  The timing rules
   are unchanged: an offering

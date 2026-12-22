@@ -3,8 +3,9 @@
 \* rungs ending at the first QAM rung; fit includes block check and tag.
 \* Only the first exchange, up to m_decide_send's REQ after silence.
 \* The separate control decoder is independent of the payload rung.
-EXTENDS Naturals
+EXTENDS Integers
 CONSTANT Mutant
+NoReply == -1  \* Level 0 is an explicit one-frame MFSK invitation.
 VARIABLES phase, accepted, tx, want, fit, lost, lostReply, offer, mRx,
           sRx, sTx, delivered, answered, next
 vars == <<phase, accepted, tx, want, fit, lost, lostReply, offer, mRx,
@@ -12,9 +13,9 @@ vars == <<phase, accepted, tx, want, fit, lost, lostReply, offer, mRx,
 
 Init ==
     /\ phase = "accept" /\ accepted \in 1..4 /\ tx \in 1..4
-    /\ want \in 1..4 /\ fit \in BOOLEAN
+    /\ want \in 0..4 /\ fit \in BOOLEAN
     /\ lost \in BOOLEAN /\ lostReply \in BOOLEAN
-    /\ sRx = accepted /\ mRx = 0 /\ sTx = 0
+    /\ sRx = accepted /\ mRx = NoReply /\ sTx = NoReply
     /\ offer = FALSE /\ delivered = FALSE /\ answered = FALSE /\ next = "none"
 
 \* M binds its decoder when it keys KD_BOTH. S learns want from the
@@ -23,7 +24,7 @@ Request ==
     /\ phase = "accept"
     /\ offer' = (fit /\ (want < 4 \/ want <= tx + 1 \/ Mutant = "wide")
                  /\ (tx = accepted \/ Mutant = "probe"))
-    /\ mRx' = IF offer' THEN want ELSE 0
+    /\ mRx' = IF offer' THEN want ELSE NoReply
     /\ phase' = IF offer' THEN "flight" ELSE "ordinary"
     /\ UNCHANGED <<accepted, tx, want, fit, lost, lostReply, sRx, sTx,
                    delivered, answered, next>>
@@ -31,7 +32,9 @@ Request ==
 Receive ==
     /\ phase = "flight" /\ phase' = "slot"
     /\ delivered' = (~lost /\ tx = sRx)
-    /\ sTx' = IF delivered' THEN want ELSE 0
+    \* A local transmit cap is not an invitation to answer on the floor.
+    /\ sTx' = IF ~delivered' THEN NoReply
+              ELSE IF Mutant = "floor" THEN 0 ELSE want
     /\ UNCHANGED <<accepted, tx, want, fit, lost, lostReply, offer, mRx,
                    sRx, answered, next>>
 
@@ -39,7 +42,7 @@ Receive ==
 \* Retuning to the floor while M's first frame was lost is possible.
 Reply ==
     /\ phase = "slot" /\ phase' = "decision"
-    /\ answered' = (sTx # 0 /\ sTx = mRx /\ ~lostReply)
+    /\ answered' = (sTx # NoReply /\ sTx = mRx /\ ~lostReply)
     /\ sRx' \in (IF delivered THEN {tx} ELSE {0, sRx})
     /\ UNCHANGED <<accepted, tx, want, fit, lost, lostReply, offer, mRx,
                    sTx, delivered, next>>
@@ -58,7 +61,7 @@ Next == Request \/ Receive \/ Reply \/ Decide
 Spec == Init /\ [][Next]_vars
 
 OnAccepted == offer => tx = accepted /\ fit /\ (want = 4 => want <= tx + 1)
-AnswerBound == sTx # 0 => delivered /\ ~lost /\ sTx = mRx
+AnswerBound == sTx # NoReply => delivered /\ ~lost /\ sTx = mRx
 Recover == phase = "done" /\ next # "confirmed" /\ sRx # tx => next = "REQ"
 NoFalseAck == phase = "done" /\ next = "confirmed" => delivered /\ ~lostReply
 =============================================================================

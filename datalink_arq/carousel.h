@@ -247,6 +247,7 @@ typedef struct {
         bool     sent_round;        /* I sent a round in this anchor's slots */
         uint32_t d;                 /* its lateness allowance: my start may be this late */
         bool     waited;            /* its slot 0 already waited for my application */
+        bool     floor_reply;       /* M's inline poll requested one frame at level 0 */
     } anc;
     uint8_t  end_req;               /* S: CAR_END_WISH, my application has hung up and my
                                      * polls say so (M_END); CAR_END_SLOT, my next slot

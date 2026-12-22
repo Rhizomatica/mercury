@@ -149,6 +149,7 @@ rungs     OpeningPoll                      OpeningPoll        ok                
 rungs     Mut_opprobe                      OpeningPoll        OnAccepted             quick
 rungs     Mut_opwide                       OpeningPoll        OnAccepted             quick
 rungs     Mut_opreopen                     OpeningPoll        Recover                quick
+rungs     Mut_opfloor                      OpeningPoll        AnswerBound            quick
 rungs     FallbacksAgree                   RungAgreement      ok                     quick
 rungs     FallbacksAgree_Code              RungAgreement      FallbacksAgree         quick
 rungs     DeafPoll                         DeafPoll           ok                     quick

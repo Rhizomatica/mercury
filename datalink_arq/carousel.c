@@ -581,6 +581,12 @@ static bool inline_ok(const car_t *c, int lv)
  * continuation (sim, fade:-5 both ways seed 20). */
 static bool inline_poll(const car_t *c)
 {
+    /* A one-frame floor answer was explicitly invited in M's opening
+     * round. M bound its payload decoder to the floor before keying.
+     * Do not infer this from a locally capped tx_level alone. */
+    if (!c->master && !c->s_tx_end && c->anc.on && c->anc.kind == ANC_BOTH &&
+        c->anc.floor_reply && c->tx_level == 0 && c->tx_n == 1 && g_short_rung)
+        return true;
     if (!inline_ok(c, c->tx_level)) return false;
     if (c->ok_lv == c->tx_level) return true;
     /* Before a round has been answered, the ACCEPT tells M where S
@@ -3473,12 +3479,16 @@ static bool offer_both(car_t *c, uint64_t now)
      * request. Keep the inline exchange on slower return paths. */
     if (!c->m_keyed && lv >= level_of_mode(FREEDV_MODE_QAM16C2) && lv > c->tx_level + 1)
         return false;
-    if (!both_ok(c, lv)) return false;
+    /* A single MFSK reply can carry the ACK in the same frame. Only
+     * offer it for a one-frame opening on a known, faster outbound
+     * rung. Keep the full KD_BOTH slot: older S may send two frames. */
+    bool floor_reply = !c->m_keyed && lv == 0 && peer_ctl_on_floor(c) && !ctl_on_floor(c);
+    if (!floor_reply && !both_ok(c, lv)) return false;
     m_enter(c, PH_RECV, now);
     c->silent_polls &= ~SILENT_ASKED;
     c->offered = true;
-    int n = poll_size(c, lv, now);
-    lv = short_rung(c, lv, want, &n);
+    int n = floor_reply ? 1 : poll_size(c, lv, now);
+    if (!floor_reply) lv = short_rung(c, lv, want, &n);
     m_plan(c, KD_BOTH, lv, n);
     return true;
 }
@@ -3898,6 +3908,7 @@ static void s_anchor(car_t *c, int kind, uint8_t mk, uint64_t eh, uint32_t d, in
     c->anc.on = true; c->anc.kind = kind; c->anc.mk = mk; c->anc.eh = eh;
     c->anc.p = k ? slot_period(c, d, rp) : 0; c->anc.k = (uint8_t)k; c->anc.i = 0;
     c->anc.sent_round = false;
+    c->anc.floor_reply = false;
     c->anc.d = d; c->anc.waited = false;
     c->idle = false;
     arm(c, CAR_T_S, eh + TG_MS);
@@ -4160,8 +4171,11 @@ static void s_on_ctl(car_t *c, uint64_t now, const msg_t *m, int mode)
             c->peer_hi = resolve16(c->rbase, m->hi);
             c->peer_hi_known = true; c->peer_unopened = m->unopened;
             uint32_t dr = d_of_mode(lmode(c, m->h_level));
-            if (m->inline_end) s_anchor(c, ANC_BOTH, (uint8_t)m->poll_id, m->inline_end, dr, 0, 0);
-            else s_anchor(c, ANC_BOTH, (uint8_t)m->poll_id, eh + CHAIN_GAP_MS + round_air(c, m->h_level, m->h_n),
+            if (m->inline_end) {
+                s_anchor(c, ANC_BOTH, (uint8_t)m->poll_id, m->inline_end, dr, 0, 0);
+                if (!c->rx_late)
+                    c->anc.floor_reply = m->level == 0 && m->n == 1 && m->h_level > 0 && m->h_n == 1;
+            } else s_anchor(c, ANC_BOTH, (uint8_t)m->poll_id, eh + CHAIN_GAP_MS + round_air(c, m->h_level, m->h_n),
                           d > dr ? d : dr, 0, 0);
         } else if (m->n) {
             c->tx_level = cap_tx(c, m->level); c->tx_n = m->n;
