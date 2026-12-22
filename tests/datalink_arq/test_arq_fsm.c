@@ -3345,11 +3345,6 @@ void test_disconnect_keyed_deferral_is_bounded(void)
     TEST_ASSERT_TRUE(sent <= start + 40000);
 }
 
-
-
-
-
-
 static void receive_first_disconnect_copy(int mode)
 {
     goto_connected();
@@ -3419,6 +3414,24 @@ void test_lost_link_disconnect_at_bw500_waits_one_floor_frame(void)
     arq_fsm_dispatch(&sess, &ev);
     TEST_ASSERT_EQUAL_UINT64(due, sess.deadline_ms);
     TEST_ASSERT_EQUAL_INT(ARQ_TD_REPLYING, sess.teardown);
+}
+
+void test_bw500_first_copy_alone_notifies_only_after_reply(void)
+{
+    receive_first_disconnect_copy(MERCURY_MODE_MFSK_N32);
+    uint64_t due = time_now_ms() + 27000 + ARQ_CHANNEL_GUARD_MS;
+    mock_set_uptime_ms(due - 1);
+    TEST_ASSERT_EQUAL_UINT64(due, sess.deadline_ms);
+    TEST_ASSERT_EQUAL_INT(0, fake_notify_disconnected_fake.call_count);
+    mock_set_uptime_ms(due);
+    arq_event_t ev = make_event(ARQ_EV_TIMER_ACK);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(1, fake_send_tx_frame_fake.call_count);
+    TEST_ASSERT_EQUAL_INT(ARQ_TD_NOTIFYING, sess.teardown);
+    TEST_ASSERT_EQUAL_INT(0, fake_notify_disconnected_fake.call_count);
+    ev = make_event(ARQ_EV_TX_COMPLETE);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(1, fake_notify_disconnected_fake.call_count);
 }
 
 void test_unexpected_disconnect_size_cannot_reserve_a_floor_frame(void)
@@ -5454,6 +5467,7 @@ int main(void)
     RUN_TEST(test_disconnect_reply_waits_out_the_announced_copy);
     RUN_TEST(test_deferred_disconnect_reply_redial_can_be_cancelled);
     RUN_TEST(test_lost_link_disconnect_at_bw500_waits_one_floor_frame);
+    RUN_TEST(test_bw500_first_copy_alone_notifies_only_after_reply);
     RUN_TEST(test_unexpected_disconnect_size_cannot_reserve_a_floor_frame);
     RUN_TEST(test_rx_disconnect_with_backlog_ends_at_once);
     RUN_TEST(test_notice_owed_until_the_reply_is_out);
