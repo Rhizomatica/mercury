@@ -547,6 +547,9 @@ static bool peer_ctl_on_floor(const car_t *c) { return c->io.pattern && c->ctl_d
 #define CTL_FAST_MARGIN_DB 3.0f      /* car_unsensed_round_ms */
 static int ctl_mode(const car_t *c)
 {
+    /* PSKC spans 1300 Hz. Check the negotiated ladder, not the floor:
+     * a wide session can also have the 500 Hz MFSK as its fallback. */
+    if (c->ladder == LADDER_500) return ARQ_CONTROL_MODE;
     float db = peer_hears_me_db(c);
     if (isnan(db) && c->peer_snr_ms) db = c->peer_snr_db;
     return db >= ARQ_SNR_MIN_CTL_FAST_DB ? ARQ_CONTROL_MODE_FAST : ARQ_CONTROL_MODE;
