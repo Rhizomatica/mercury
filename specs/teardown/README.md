@@ -4,6 +4,14 @@
 reserves the long control reply slot and falls back on retry. The two
 mutants forget the slot or repeat the short mode.
 
+**DiscCopies** checks the first-copy announcement with independent losses
+and old/new endpoints. It samples the control and floor frame budgets,
+assuming the copy spacing fits that budget and the decode tail fits the
+700 ms guard. It covers redial while an announced copy is outstanding.
+The quick mutants ignore, preempt or restart the wait. DiscCopies_mixed
+expects a counterexample: either legacy endpoint leaves the first copy
+unprotected. This model does not assert mixed-version collision freedom.
+
 How a carousel session ends, as `datalink_arq/arq_fsm.c` runs it:
 `car_begin_disconnect`, `fsm_disconnecting`, the `RX_DISCONNECT` and
 `RX_CALL` cases, and the carousel watchdogs (`ARQ_CAR_END_WAIT_MS`,

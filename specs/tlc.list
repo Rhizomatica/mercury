@@ -214,6 +214,11 @@ teardown  Mut_activeonly                   SessionTeardown    ToldOnce          
 teardown  Mut_anypattern                   SessionTeardown    ok                     long
 teardown  Mut_crossedsilent                SessionTeardown    Clean                  quick
 teardown  Mut_endheld                      SessionTeardown    NoLostWord             quick
+teardown  DiscCopies                       DiscCopies         ok                     quick
+teardown  Mut_dcignore                     DiscCopies         NoOverlap              quick
+teardown  Mut_dcrush                       DiscCopies         NoOverlap              quick
+teardown  Mut_dcrestart                    DiscCopies         OneWait                quick
+teardown  DiscCopies_mixed                 DiscCopies         MixedAlwaysSafe        quick
 teardown  Mut_endsilence                   SessionTeardown    NoCut                  quick
 teardown  Mut_holdlate                     SessionTeardown    HoldOwnSession         quick
 teardown  Mut_idcallnow                    IdIdle             NoCarry                quick
