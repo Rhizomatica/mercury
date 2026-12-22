@@ -35,6 +35,7 @@ void setUp(void)    { }
 void tearDown(void)
 {
     arq_test_session_bw_hz = ARQ_BANDWIDTH_FULL_HZ;
+    arq_protocol_set_start_mfsk2k(ARQ_START_MFSK2K_DEFAULT);
     atomic_store(&arq_silence_fallback_s, ARQ_SILENCE_FALLBACK_S_DEFAULT);
 }
 
@@ -103,6 +104,37 @@ void test_car_connect_seeds_both_ends(void)
     uint16_t sa = sim_endpoint_crc_seed(sim_a(s)), sb = sim_endpoint_crc_seed(sim_b(s));
     TEST_ASSERT_NOT_EQUAL(0, sa);
     TEST_ASSERT_EQUAL_UINT16(sa, sb);
+    sim_destroy(s);
+}
+
+/* The ACCEPT names both the first payload rung and (implicitly) the
+ * piece size. Even if that rung never gets through, both ends must
+ * keep the negotiated piece size while falling back to the floor. */
+void test_car_mfsk2k_start_recovers_on_a_blocked_rung(void)
+{
+    const sim_mode_per_t blocked[] = { { MERCURY_MODE_MFSK_W2, 1.0 } };
+    sim_t *s = make_sim(42, 0.0);
+    sim_set_mode_per(s, blocked, 1, -6.0f);
+    arq_protocol_set_start_mfsk2k(true);
+    connect_ab(s);
+    for (int i = 0; i < 1200 && state(sim_a(s)) != ARQ_CONN_CONNECTED; i++)
+        sim_run_until_idle(s, 100);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_CONNECTED, state(sim_a(s)));
+    TEST_ASSERT_EQUAL_INT(1, sim_endpoint_session(sim_a(s))->car_tx_level);
+    TEST_ASSERT_EQUAL_INT(1, sim_endpoint_session(sim_a(s))->car_rx_level);
+    uint8_t data[64], rx[64];
+    for (int dir = 0; dir < 2; dir++) {
+        sim_endpoint_t *src = dir ? sim_b(s) : sim_a(s);
+        sim_endpoint_t *dst = dir ? sim_a(s) : sim_b(s);
+        fill(data, sizeof(data), dir ? 17 : 13);
+        queue(s, src, data, sizeof(data));
+        sim_run_until_idle(s, 300000);
+        TEST_ASSERT_EQUAL_size_t(sizeof(data), sim_endpoint_delivered(dst, rx, sizeof(rx)));
+        TEST_ASSERT_EQUAL_MEMORY(data, rx, sizeof(data));
+    }
+    TEST_ASSERT_GREATER_THAN(0, sim_mode_frames(s, MERCURY_MODE_MFSK_W2));
+    TEST_ASSERT_GREATER_THAN(0, sim_mode_frames(s, MERCURY_MODE_MFSK));
+    TEST_ASSERT_EQUAL_INT(0, sim_collisions(s));
     sim_destroy(s);
 }
 
@@ -2377,6 +2409,7 @@ int main(void)
     }
     UNITY_BEGIN();
     RUN_TEST(test_car_connect_seeds_both_ends);
+    RUN_TEST(test_car_mfsk2k_start_recovers_on_a_blocked_rung);
     RUN_TEST(test_car_transfer_after_connect);
     RUN_TEST(test_car_bidirectional);
     RUN_TEST(test_car_lossy);

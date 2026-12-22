@@ -309,6 +309,11 @@ void arq_protocol_set_call_scanning(bool on);
 extern _Atomic int arq_answer_bw500;
 void arq_protocol_set_answer_bw500(bool on);
 
+/* Receive direction only: try MFSK2K at connect on wide sessions. */
+#define ARQ_START_MFSK2K_DEFAULT 0
+extern _Atomic int arq_start_mfsk2k;
+void arq_protocol_set_start_mfsk2k(bool on);
+
 /* Deterministic per-node retry rank from the exchanged callsign pair.
  * strcmp() is antisymmetric, so the two peers always disagree: one returns 0
  * (send first) and the other 1 (defer).  Returns -1 when the pair is

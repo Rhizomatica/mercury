@@ -81,6 +81,7 @@ static arq_fsm_callbacks_t test_callbacks = {
 static arq_session_t sess;
 static arq_timing_ctx_t timing;
 extern int arq_test_session_bw_clears;   /* arq_test_stubs.c */
+extern int arq_test_session_bw_hz;
 
 /* ---- Helper: create a minimal event ---- */
 static arq_event_t make_event(arq_event_id_t id)
@@ -161,6 +162,8 @@ void tearDown(void)
     arq_protocol_set_call_scanning(ARQ_CALL_SCANNING_DEFAULT);
     unsetenv("MERCURY_CONNECT_DEAF_DB");
     arq_protocol_set_answer_bw500(ARQ_ANSWER_BW500_DEFAULT);
+    arq_protocol_set_start_mfsk2k(ARQ_START_MFSK2K_DEFAULT);
+    arq_test_session_bw_hz = ARQ_BANDWIDTH_FULL_HZ;
 }
 
 /* ---- Connection lifecycle tests ---- */
@@ -1569,6 +1572,33 @@ static bool connect_deaf_at(bool callee, float snr, int mode, const char *env)
     unsetenv("MERCURY_CONNECT_DEAF_DB");   /* before any assertion can jump out */
     TEST_ASSERT_EQUAL_INT(callee ? ARQ_CONN_ACCEPTING : ARQ_CONN_CONNECTED, sess.conn_state);
     return sess.car_ctl_deaf;
+}
+
+void test_mfsk2k_start_needs_a_wide_control_connect_in_range(void)
+{
+    for (int callee = 0; callee <= 1; callee++) {
+        arq_test_session_bw_hz = ARQ_BANDWIDTH_FULL_HZ;
+        arq_protocol_set_start_mfsk2k(false);
+        connect_deaf_at(callee, -6.0f, ARQ_CONTROL_MODE, NULL);
+        TEST_ASSERT_EQUAL_INT(0, sess.car_rx_level);
+        arq_protocol_set_start_mfsk2k(true);
+        connect_deaf_at(callee, -6.5f, ARQ_CONTROL_MODE, NULL);
+        TEST_ASSERT_EQUAL_INT(1, sess.car_rx_level);
+        connect_deaf_at(callee, -6.6f, ARQ_CONTROL_MODE, NULL);
+        TEST_ASSERT_EQUAL_INT(0, sess.car_rx_level);
+        connect_deaf_at(callee, -6.5f, ARQ_CONTROL_MODE, "-6.2");
+        TEST_ASSERT_EQUAL_INT(0, sess.car_rx_level);
+        connect_deaf_at(callee, -6.0f, MERCURY_MODE_MFSK, NULL);
+        TEST_ASSERT_EQUAL_INT(0, sess.car_rx_level);
+        connect_deaf_at(callee, 12.0f, ARQ_CONTROL_MODE, NULL);
+        TEST_ASSERT_GREATER_THAN(1, sess.car_rx_level);
+        arq_test_session_bw_hz = ARQ_BANDWIDTH_TACTICAL_HZ;
+        connect_deaf_at(callee, -6.0f, ARQ_CONTROL_MODE_FAST, NULL);
+        TEST_ASSERT_EQUAL_INT(1, sess.car_rx_level);
+        arq_test_session_bw_hz = ARQ_BANDWIDTH_NARROW_HZ;
+        connect_deaf_at(callee, -6.0f, ARQ_CONTROL_MODE, NULL);
+        TEST_ASSERT_EQUAL_INT(0, sess.car_rx_level);
+    }
 }
 
 void test_control_mode_connect_goes_deaf_at_the_carousels_line(void)
@@ -5187,6 +5217,7 @@ int main(void)
     RUN_TEST(test_peer_states_are_connected_and_disconnecting);
     RUN_TEST(test_mfsk_only_connect_starts_deaf_on_the_floor);
     RUN_TEST(test_floor_accept_to_a_control_mode_call_is_not_deafness);
+    RUN_TEST(test_mfsk2k_start_needs_a_wide_control_connect_in_range);
     RUN_TEST(test_control_mode_connect_goes_deaf_at_the_carousels_line);
     RUN_TEST(test_non_control_mode_connect_keeps_datac15s_line);
     RUN_TEST(test_repeat_on_control_mode_is_answered_on_the_floor);

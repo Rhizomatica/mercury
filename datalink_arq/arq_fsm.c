@@ -1141,9 +1141,17 @@ static int session_max_level(void)
     return car_max_level_for_bw(arq_reported_bandwidth_hz());
 }
 
-static int session_start_level(float snr_db)
+static int session_start_level(const arq_event_t *ev)
 {
-    int lv = car_start_level(snr_db), top = session_max_level();
+    int lv = car_start_level(ev->rx_snr), top = session_max_level();
+    /* Only the first CALL or ACCEPT seeds this direction. A control
+     * frame just made it through; try the 6.95 s MFSK2K frame instead of
+     * the 13.5 s floor where its threshold permits. BW500 has DATAC15
+     * at level 1. Deafness and MFSK-only TX still force the floor below. */
+    if (lv == 0 && atomic_load(&arq_start_mfsk2k) && ARQ_MODE_IS_CONTROL(ev->mode) &&
+        ev->rx_snr >= ARQ_SNR_MIN_MFSK_W2_DB &&
+        car_bw_level_mode(arq_reported_bandwidth_hz(), 1) == MERCURY_MODE_MFSK_W2)
+        lv = 1;
     return lv > top ? top : lv;
 }
 
@@ -1886,7 +1894,7 @@ static void fsm_listening(arq_session_t *sess, const arq_event_t *ev)
              * an ACCEPT of it says (specs/connect/ConnectHandshake.tla). */
             arq_set_session_bw(ev->bw_hz, true);
             sess->car_nonce    = session_nonce();
-            sess->car_rx_level = session_start_level(ev->rx_snr);   /* the ACCEPT names it */
+            sess->car_rx_level = session_start_level(ev);   /* the ACCEPT names it */
             /* How the caller hears us it reports in its first frame, which
              * comes before we send any control.  (Not "an MFSK CALL means it
              * cannot hear us": the caller escalates just the same when it is
@@ -2260,7 +2268,7 @@ static void fsm_calling(arq_session_t *sess, const arq_event_t *ev)
         sess->car_call_snr = ev->car_call_snr;
         if (sess->car_tx_level > session_max_level())
             sess->car_tx_level = session_max_level();
-        sess->car_rx_level = session_start_level(ev->rx_snr);
+        sess->car_rx_level = session_start_level(ev);
         /* An ACCEPT heard only on MFSK, to an MFSK CALL: as the callee's MFSK
          * CALL above.  One to a repeat on the control mode (accept_carrier)
          * says only that an ACCEPT there was lost -- the callee decoded our
