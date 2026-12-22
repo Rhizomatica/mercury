@@ -368,6 +368,36 @@ void test_car_caller_hangup_acks_last_bytes(void)
     }
 }
 
+/* Only an ack keyed as M_END closes its slot. A host hang-up during an
+ * ordinary DONE must leave time for S's unsensed short control reply. */
+void test_car_caller_end_ack_reply_window(void)
+{
+    for (int late = 0; late <= 1; late++) {
+        sim_t *s = idle_session(1, 10.0);
+        const arq_session_t *a = sim_endpoint_session(sim_a(s));
+        uint8_t last[] = "last word", rx[64];
+        queue(s, sim_b(s), last, sizeof(last));
+        for (int i = 0; i < 6000 && sim_endpoint_delivered(sim_a(s), rx, sizeof(rx)) < sizeof(last); i++)
+            sim_run_until_idle(s, 100);
+        TEST_ASSERT_EQUAL_size_t(sizeof(last), sim_endpoint_delivered(sim_a(s), rx, sizeof(rx)));
+        TEST_ASSERT_TRUE(car_owes_ack(a->car));
+        if (late) {
+            for (int i = 0; i < 100 && !a->tx_active; i++) sim_run_until_idle(s, 100);
+            TEST_ASSERT_TRUE(a->tx_active);
+            TEST_ASSERT_FALSE(car_owes_ack(a->car));
+        }
+        arq_event_t disc = { .id = ARQ_EV_APP_DISCONNECT };
+        sim_inject(s, sim_a(s), &disc);
+        for (int i = 0; i < 100 && state(sim_a(s)) == ARQ_CONN_CONNECTED; i++)
+            sim_run_until_idle(s, 100);
+        TEST_ASSERT_EQUAL_INT(ARQ_CONN_DISCONNECTING, state(sim_a(s)));
+        TEST_ASSERT_EQUAL_INT(late, car_unsensed_round_ms(a->car) != 0);
+        sim_run_until_idle(s, 60000);
+        TEST_ASSERT_EQUAL_INT(0, sim_collisions(s));
+        sim_destroy(s);
+    }
+}
+
 /* #585 at the floor: the caller's ack of the callee's last bytes is a
  * 13.5 s MFSK keydown, and its teardown ends 31 s after the hang-up, past
  * the 30 s at which a Winlink client forces its own.  Its second DISCONNECT
@@ -2393,6 +2423,7 @@ int main(void)
     RUN_TEST(test_car_winlink_tail_ends_cleanly);
     RUN_TEST(test_car_callee_hangup_acks_last_bytes);
     RUN_TEST(test_car_caller_hangup_acks_last_bytes);
+    RUN_TEST(test_car_caller_end_ack_reply_window);
     RUN_TEST(test_car_caller_hangup_at_floor_survives_second_disconnect);
     RUN_TEST(test_car_caller_hangup_mid_stream_ends_soon);
     RUN_TEST(test_car_caller_hangup_both_ways_delivers_its_own);
