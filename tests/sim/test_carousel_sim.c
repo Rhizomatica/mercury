@@ -114,7 +114,7 @@ void test_car_mfsk2k_start_recovers_on_a_blocked_rung(void)
 {
     const sim_mode_per_t blocked[] = { { MERCURY_MODE_MFSK_W2, 1.0 } };
     sim_t *s = make_sim(42, 0.0);
-    sim_set_mode_per(s, blocked, 1, -6.0f);
+    sim_set_mode_per(s, blocked, 1, -5.0f);
     arq_protocol_set_start_mfsk2k(true);
     connect_ab(s);
     for (int i = 0; i < 1200 && state(sim_a(s)) != ARQ_CONN_CONNECTED; i++)

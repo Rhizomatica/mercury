@@ -1141,6 +1141,9 @@ static int session_max_level(void)
     return car_max_level_for_bw(arq_reported_bandwidth_hz());
 }
 
+/* MFSK2K under CCIR Moderate/Poor (arq_protocol.h). A lost first poll
+ * can strand the callee in ACCEPTING: keep the fading margin here. */
+#define MFSK2K_START_DB (ARQ_SNR_MIN_MFSK_W2_DB + 1.5f)
 static int session_start_level(const arq_event_t *ev)
 {
     int lv = car_start_level(ev->rx_snr), top = session_max_level();
@@ -1149,7 +1152,7 @@ static int session_start_level(const arq_event_t *ev)
      * the 13.5 s floor where its threshold permits. BW500 has DATAC15
      * at level 1. Deafness and MFSK-only TX still force the floor below. */
     if (lv == 0 && atomic_load(&arq_start_mfsk2k) && ARQ_MODE_IS_CONTROL(ev->mode) &&
-        ev->rx_snr >= ARQ_SNR_MIN_MFSK_W2_DB &&
+        ev->rx_snr >= MFSK2K_START_DB &&
         car_bw_level_mode(arq_reported_bandwidth_hz(), 1) == MERCURY_MODE_MFSK_W2)
         lv = 1;
     return lv > top ? top : lv;

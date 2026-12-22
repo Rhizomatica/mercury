@@ -1579,24 +1579,24 @@ void test_mfsk2k_start_needs_a_wide_control_connect_in_range(void)
     for (int callee = 0; callee <= 1; callee++) {
         arq_test_session_bw_hz = ARQ_BANDWIDTH_FULL_HZ;
         arq_protocol_set_start_mfsk2k(false);
-        connect_deaf_at(callee, -6.0f, ARQ_CONTROL_MODE, NULL);
+        connect_deaf_at(callee, -5.0f, ARQ_CONTROL_MODE, NULL);
         TEST_ASSERT_EQUAL_INT(0, sess.car_rx_level);
         arq_protocol_set_start_mfsk2k(true);
-        connect_deaf_at(callee, -6.5f, ARQ_CONTROL_MODE, NULL);
+        connect_deaf_at(callee, -5.0f, ARQ_CONTROL_MODE, NULL);
         TEST_ASSERT_EQUAL_INT(1, sess.car_rx_level);
-        connect_deaf_at(callee, -6.6f, ARQ_CONTROL_MODE, NULL);
+        connect_deaf_at(callee, -5.1f, ARQ_CONTROL_MODE, NULL);
         TEST_ASSERT_EQUAL_INT(0, sess.car_rx_level);
         connect_deaf_at(callee, -6.5f, ARQ_CONTROL_MODE, "-6.2");
         TEST_ASSERT_EQUAL_INT(0, sess.car_rx_level);
-        connect_deaf_at(callee, -6.0f, MERCURY_MODE_MFSK, NULL);
+        connect_deaf_at(callee, -5.0f, MERCURY_MODE_MFSK, NULL);
         TEST_ASSERT_EQUAL_INT(0, sess.car_rx_level);
         connect_deaf_at(callee, 12.0f, ARQ_CONTROL_MODE, NULL);
         TEST_ASSERT_GREATER_THAN(1, sess.car_rx_level);
         arq_test_session_bw_hz = ARQ_BANDWIDTH_TACTICAL_HZ;
-        connect_deaf_at(callee, -6.0f, ARQ_CONTROL_MODE_FAST, NULL);
+        connect_deaf_at(callee, -5.0f, ARQ_CONTROL_MODE_FAST, NULL);
         TEST_ASSERT_EQUAL_INT(1, sess.car_rx_level);
         arq_test_session_bw_hz = ARQ_BANDWIDTH_NARROW_HZ;
-        connect_deaf_at(callee, -6.0f, ARQ_CONTROL_MODE, NULL);
+        connect_deaf_at(callee, -5.0f, ARQ_CONTROL_MODE, NULL);
         TEST_ASSERT_EQUAL_INT(0, sess.car_rx_level);
     }
 }
