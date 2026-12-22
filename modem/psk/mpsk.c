@@ -73,6 +73,7 @@ struct mpsk {
      * would wrap after 75 h of audio and leave the receiver deaf */
     int64_t nin, ny, zn, nextT, bT;
     double best;
+    float decoded_snr;
     float *llr; uint8_t *cw;
     uint16_t seed; int accept_plain, seeded;
 };
@@ -511,9 +512,26 @@ static int decode_at(mpsk_t *m, int64_t T, uint8_t *frame, float *snr_db)
     if (pcc != m->ldpc.NumberParityBits) return 0;
     uint16_t crc = freedv_gen_crc16(frame, m->nbytes - 2);
     uint16_t got = (uint16_t)(frame[m->nbytes - 2] << 8 | frame[m->nbytes - 1]);
-    if (m->seed && (uint16_t)(crc ^ m->seed) == got) { m->seeded = 1; return 1; }
-    if ((!m->seed || m->accept_plain) && crc == got) { m->seeded = 0; return 1; }
-    return 0;
+    if (m->seed && (uint16_t)(crc ^ m->seed) == got) m->seeded = 1;
+    else if ((!m->seed || m->accept_plain) && crc == got) m->seeded = 0;
+    else return 0;
+
+    /* With a verified codeword every differential step is known. Undo it:
+     * the adjacent-symbol correlation measures signal power (the magnitude
+     * removes any common frequency offset). The excess in the two symbols'
+     * average power is noise. A changing path also adds to that excess. */
+    double complex corr = 0;
+    double total = 0;
+    for (int c = 0; c < l->nc; c++)
+        for (int k = 1; k < l->nsym; k++) {
+            int j = m->cell[c][k];
+            int step = j < 0 ? 0 : 2 * cw[m->perm[2 * j]] + cw[m->perm[2 * j + 1]];
+            corr += ds[c][k] * conj(CST[step]);
+            total += 0.5 * (pw[c][k] + pw[c][k - 1]);
+        }
+    double signal = cabs(corr);
+    m->decoded_snr = (float)(10.0 * log10(fmax(signal, 1e-12) / fmax(total - signal, 1e-12)));
+    return 1;
 }
 
 /* One receiver sample (z index j) arrived: its products, and the search at
@@ -605,6 +623,7 @@ int mpsk_demod(mpsk_t *m, const int16_t *in, int n, uint8_t *frame, int *found, 
 
 void mpsk_set_crc_seed(mpsk_t *m, uint16_t seed, int accept_plain) { m->seed = seed; m->accept_plain = accept_plain; }
 int  mpsk_rx_seeded(const mpsk_t *m) { return m->seeded; }
+float mpsk_rx_decoded_snr(const mpsk_t *m) { return m->decoded_snr; }
 
 /* Debug: the codeword of frame[] (its CRC as mpsk_modulate writes it) and the
  * receiver's last soft bits. */

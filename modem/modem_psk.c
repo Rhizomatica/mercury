@@ -22,14 +22,11 @@ typedef struct {
     float snr;         /* the last frame's S/N, the burst's in 3 kHz */
 } psk_modem_t;
 
-/* The marker estimate (mpsk_rx's *snr_db, from the markers' phase noise;
- * the control frame's, on the same carriers, read the same way)
- * against the burst's S/N in 3 kHz on white noise (utils/psk_sweep psk3, 80
- * frames a point; the burst goes out 1.4 dB under a carrier at its peak),
- * so the reading is on the scale the OFDM rungs report.  Outside the knots,
- * the nearest knot's offset. */
-static const float RAW_KNOT[]   = { 5.9f, 6.6f, 7.3f, 8.0f, 8.7f, 9.5f, 10.4f, 11.2f, 12.1f, 13.0f, 13.9f, 14.8f, 15.7f, 16.6f };
-static const float BURST_KNOT[] = { -6.4f, -5.4f, -4.4f, -3.4f, -2.4f, -1.4f, -0.4f, 0.6f, 1.6f, 2.6f, 3.6f, 4.6f, 5.6f, 6.6f };
+/* Decoded symbol S/N vs the burst's S/N in 3 kHz, PSK3 and PSKC on
+ * white noise, 80 frames a point. Clipping and filtering bend the curve
+ * at high S/N. Above the last knot keep its offset, not its steep slope. */
+static const float RAW_KNOT[]   = { 2.4f,  8.4f, 12.4f, 16.2f, 19.8f, 21.5f, 23.0f, 24.3f, 25.4f, 26.3f, 26.9f };
+static const float BURST_KNOT[] = {-7.4f, -1.4f,  2.6f,  6.6f, 10.6f, 12.6f, 14.6f, 16.6f, 18.6f, 20.6f, 22.6f };
 #define NKNOT ((int)(sizeof(RAW_KNOT) / sizeof(RAW_KNOT[0])))
 
 static float burst_snr(float raw)
@@ -95,10 +92,8 @@ static int psk_be_nin(void *ctx) { (void)ctx; return PSK_NIN; }
 static int psk_be_rawdata_rx(void *ctx, uint8_t *bytes_out, const int16_t *demod_in)
 {
     psk_modem_t *h = ctx;
-    int found = 0;
-    float raw = 0.0f;
-    int ok = mpsk_rx(h->m, demod_in, PSK_NIN, bytes_out, &found, &raw);
-    if (found) h->snr = burst_snr(raw);
+    int ok = mpsk_rx(h->m, demod_in, PSK_NIN, bytes_out, NULL, NULL);
+    if (ok) h->snr = burst_snr(mpsk_rx_decoded_snr(h->m));
     return ok ? mpsk_frame_bytes(h->m) : 0;
 }
 
