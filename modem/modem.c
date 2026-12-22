@@ -1382,7 +1382,10 @@ static int maybe_switch_modem_mode(generic_modem_t *g_modem,
                                    int arq_trx,
                                    bool force_now)
 {
-    if (!is_supported_split_mode(target_mode))
+    /* PSKC has a TX codec in the pool, but no separate split RX worker:
+     * DATAC16's decoder hears it. Both carry 14 bytes, so silently keeping
+     * DATAC16 here would also pass read_action_frames' size check. */
+    if (!is_supported_split_mode(target_mode) && target_mode != MERCURY_MODE_PSKC)
         return 0;
     if (arq_trx == TX && !force_now)
         return 0;

@@ -2416,6 +2416,95 @@ static void goto_connected(void)
     TEST_ASSERT_EQUAL_INT(ARQ_CONN_CONNECTED, sess.conn_state);
 }
 
+/* A caller with a recent two-way report and a retry to spare. The
+ * receiver listens for both control modes, even after the data stops. */
+static void start_disconnect_test(float peer_db, uint64_t reported, int retries)
+{
+    mock_set_uptime_ms(60000);
+    goto_connected();
+    sess.car->snr_valid = true;
+    sess.car->snr_last = sess.car->snr_ema = 12.0f;
+    sess.car->snr_ms = 60000;
+    sess.car->peer_snr_db = peer_db;
+    sess.car->peer_snr_mine = 12.0f;
+    sess.car->peer_snr_ms = reported;
+    sess.car_last_rx_ms = 60000;
+    arq_event_t ev = make_event(ARQ_EV_APP_DISCONNECT);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_DISCONNECTING, sess.conn_state);
+    sess.tx_retries_left = retries;
+    RESET_FAKE(fake_send_tx_frame);
+    send_our_disconnect();
+    TEST_ASSERT_EQUAL_UINT(1, fake_send_tx_frame_fake.call_count);
+}
+
+void test_short_disconnect_needs_current_readings_in_both_directions(void)
+{
+    goto_connected();
+    car_t *c = sess.car;
+    c->snr_valid = true;
+    c->snr_last = c->snr_ema = c->peer_snr_mine = c->peer_snr_db = 6.0f;
+    c->peer_snr_ms = 1;   /* the connect's reading */
+    c->snr_ms = 2000;
+    TEST_ASSERT_FALSE(car_short_disconnect(c, 3000));
+    c->peer_snr_ms = 2000;
+    TEST_ASSERT_TRUE(car_short_disconnect(c, 3000));
+    c->snr_last = 5.9f;   /* the latest frame, before the average moves */
+    TEST_ASSERT_FALSE(car_short_disconnect(c, 3000));
+    c->snr_last = 6.0f;
+    c->peer_snr_mine = 12.0f;
+    c->snr_ms = 3000;     /* the return path has fallen by 6 dB */
+    TEST_ASSERT_FALSE(car_short_disconnect(c, 3000));
+    c->peer_snr_ms = 40000;
+    TEST_ASSERT_FALSE(car_short_disconnect(c, 40000));  /* stale local reading */
+    c->snr_ms = 40000;
+    TEST_ASSERT_TRUE(car_short_disconnect(c, 40000));
+    c->ctl_deaf = true;
+    TEST_ASSERT_FALSE(car_short_disconnect(c, 40000));
+}
+
+void test_short_disconnect_retries_on_the_long_mode(void)
+{
+    start_disconnect_test(12.0f, 60000, 1);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_MODE_FAST, fake_send_tx_frame_fake.arg1_val);
+    TEST_ASSERT_EQUAL_INT(ARQ_EV_TIMER_RETRY, sess.deadline_event);
+    uint64_t sent = time_now_ms();
+    mock_set_uptime_ms(sent + 2200);
+    arq_event_t ev = make_event(ARQ_EV_TX_COMPLETE);
+    arq_fsm_dispatch(&sess, &ev);
+    /* No answer. The report is still fresh, but the second try must
+     * use the ordinary control mode. */
+    mock_set_uptime_ms(sent + 12000);
+    ev = make_event(ARQ_EV_TIMER_RETRY);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_UINT(2, fake_send_tx_frame_fake.call_count);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_MODE, fake_send_tx_frame_fake.arg1_val);
+}
+
+void test_disconnect_keeps_the_long_mode_without_a_retry(void)
+{
+    start_disconnect_test(12.0f, 60000, 0);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_MODE, fake_send_tx_frame_fake.arg1_val);
+}
+
+void test_disconnect_keeps_the_long_mode_after_a_weak_report(void)
+{
+    start_disconnect_test(0.0f, 60000, 1);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_MODE, fake_send_tx_frame_fake.arg1_val);
+}
+
+void test_disconnect_keeps_the_long_mode_after_a_stale_report(void)
+{
+    start_disconnect_test(12.0f, 20000, 1);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_MODE, fake_send_tx_frame_fake.arg1_val);
+}
+
+void test_disconnect_keeps_the_long_mode_without_a_report(void)
+{
+    start_disconnect_test(12.0f, 0, 1);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_MODE, fake_send_tx_frame_fake.arg1_val);
+}
+
 /* Session ID zero is invalid, not a wildcard.  A zero-ID DISCONNECT used to
  * bypass the mismatch check and tear down an unrelated active session. */
 void test_connected_rejects_zero_session_id(void)
@@ -5228,6 +5317,12 @@ int main(void)
     RUN_TEST(test_listen_off_in_disconnecting_ends_the_session);
     RUN_TEST(test_rx_disconnect_from_connected);
     RUN_TEST(test_connected_rejects_zero_session_id);
+    RUN_TEST(test_short_disconnect_needs_current_readings_in_both_directions);
+    RUN_TEST(test_short_disconnect_retries_on_the_long_mode);
+    RUN_TEST(test_disconnect_keeps_the_long_mode_without_a_retry);
+    RUN_TEST(test_disconnect_keeps_the_long_mode_after_a_weak_report);
+    RUN_TEST(test_disconnect_keeps_the_long_mode_after_a_stale_report);
+    RUN_TEST(test_disconnect_keeps_the_long_mode_without_a_report);
     RUN_TEST(test_app_disconnect_defers_with_backlog);
     RUN_TEST(test_repeat_disconnect_while_draining_ends_now);
     RUN_TEST(test_redial_while_draining_ends_the_drain);

@@ -57,6 +57,13 @@ noise and CCIR Moderate at 5/10/15 dB, 3 seeds) sessions took 0.865 of the
 time, 17 of 18 faster; in the sim matrix 0.952, faster from 5 dB up and on
 NVIS, unchanged at the weak end, where control stays on DATAC16.
 
+The caller can also send its first DISCONNECT on PSKC if it has a retry
+left.  This needs readings from the data exchange in both directions
+within 30 s, all at least 6 dB, with control off the floor.  It keeps
+the plain CRC, the reply window and the usual guards.  If the short
+frame goes unanswered the retry uses the ordinary control mode.  The
+callee, a lost session and a one-shot disconnect keep their old modes.
+
 **Only the receiver keeps a round timer.**  It polls again when the round's
 window closes, or when the sender's carrier drops if it heard the carrier.
 A round that brought nothing is repeated once unscored, keeping its poll id,
