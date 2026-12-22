@@ -348,6 +348,12 @@ static void cb_send_keydown(const arq_keydown_t *kd)
     }
 }
 
+/* The host replaced a failed session still ending with a CONNECT: BUFFER no
+ * longer holds above 0 for it, and counts the queue, the new call's bytes
+ * (buffer_shown_locked).  The layer stays ARQ_XS_FAILED for the old session's
+ * frames.  Under g_app_tx_mtx. */
+static bool g_failed_replaced;
+
 /* End a session that must not continue: the handshake failed, a record failed
  * its tag, or required mode could not be met.  Nothing more is sent or
  * delivered; the client gets DISCONNECTED from the normal teardown, having
@@ -360,6 +366,7 @@ static void crypto_abort(const char *why)
 
     HLOGW(LOG_COMP, "Ending the session: %s", why);
     pthread_mutex_lock(&g_app_tx_mtx);
+    g_failed_replaced = false;
     arq_xs_end(&g_xs);
     g_xs.state = ARQ_XS_FAILED;
     clear_buffer(g_app_tx_buf);
@@ -373,6 +380,7 @@ static void crypto_abort(const char *why)
 static void crypto_session_start(const char *remote_call, const char *local_call)
 {
     pthread_mutex_lock(&g_app_tx_mtx);
+    g_failed_replaced = false;
     bool initiator  = g_neg.caller;
     bool negotiated = g_neg.valid && g_neg.session_id == g_sess.session_id &&
                       g_neg.offer && g_neg.accept;
@@ -730,6 +738,7 @@ static void cb_notify_disconnected(bool to_no_client)
     {
         pthread_mutex_lock(&g_app_tx_mtx);
         arq_xs_end(&g_xs);
+        g_failed_replaced = false;
         pthread_mutex_unlock(&g_app_tx_mtx);
     }
     ARQ_TRACE_DUMP("disconnected");
@@ -869,7 +878,11 @@ static size_t xs_pull(uint8_t *dst, size_t max, void *ctx)
  * which the FSM drains by.  Under g_app_tx_mtx. */
 static int buffer_shown_locked(int n)
 {
-    return n <= 0 && g_xs.state == ARQ_XS_FAILED ? 1 : n;
+    if (g_xs.state != ARQ_XS_FAILED)
+        return n;
+    if (g_failed_replaced)
+        return (int)size_buffer(g_app_tx_buf);
+    return n <= 0 ? 1 : n;
 }
 
 static int tx_backlog_locked(void)
@@ -1316,6 +1329,12 @@ static void handle_cmd(const arq_cmd_msg_t *msg)
         {
             pthread_mutex_lock(&g_app_tx_mtx);
             clear_buffer(g_app_tx_buf);
+            /* A failed session's hold on BUFFER goes with it: the host let its
+             * bytes go, and the DISCONNECTED that would end the hold is not
+             * sent (notify_session_ended).  BUFFER counts the new call's
+             * bytes from here. */
+            if (g_xs.state == ARQ_XS_FAILED)
+                g_failed_replaced = true;
             pthread_mutex_unlock(&g_app_tx_mtx);
             HLOGI(LOG_COMP, "CONNECT during teardown: flushed previous session's TX queue");
         }

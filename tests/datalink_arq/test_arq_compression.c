@@ -240,6 +240,53 @@ void test_buffer_is_not_zero_when_an_encrypted_session_fails(void)
     TEST_ASSERT_GREATER_THAN_INT_MESSAGE(0, after_dispatch, "BUFFER 0 once the dispatch ended");
 }
 
+/* The host redials while the failed session is still ending: the FSM then
+ * skips the old session's DISCONNECTED, the end of BUFFER's hold.  The host
+ * let those bytes go (docs/TNC.md), so BUFFER drops at the CONNECT, and counts
+ * what the host writes for the new call. */
+void test_a_redial_ends_a_failed_sessions_hold_on_buffer(void)
+{
+    static car_t car;
+    car_io_t io;
+    memset(&io, 0, sizeof io);
+    car_init(&car, &io, 4, 4);
+    g_app_tx_buf = circular_buf_init(g_app_tx_storage, APP_TX_BUF_SIZE);
+    TEST_ASSERT_NOT_NULL(g_app_tx_buf);
+    g_initialized = true;
+    arq_xs_begin_clear(&g_xs);
+    g_sess.car = &car;
+    g_sess.car_active = true;
+    g_sess.conn_state = ARQ_CONN_CONNECTED;
+    arq_fsm_tx_dropped_by_host(&g_sess);
+    crypto_abort("test");
+    g_sess.teardown = ARQ_TD_DRAINING;                   /* the APP_DISCONNECT it pushed */
+    int held = arq_buffer_bytes_nowait();
+
+    arq_cmd_msg_t m;
+    memset(&m, 0, sizeof m);
+    m.type = ARQ_CMD_CONNECT;
+    snprintf(m.arg0, sizeof m.arg0, "SRC");
+    snprintf(m.arg1, sizeof m.arg1, "DST2");
+    handle_cmd(&m);
+    int at_redial = arq_buffer_bytes_nowait();
+    uint8_t next[300] = { 0 };
+    TEST_ASSERT_EQUAL_INT(0, write_buffer(g_app_tx_buf, next, sizeof next));
+    int with_bytes = arq_buffer_bytes_nowait();
+    bool still_failed = g_xs.state == ARQ_XS_FAILED;
+    crypto_abort("test again");                          /* a failure afterwards holds again */
+    int again = arq_buffer_bytes_nowait();
+
+    g_sess.teardown = ARQ_TD_NONE;
+    arq_xs_end(&g_xs);
+    g_failed_replaced = false;
+    end_test_session();
+    TEST_ASSERT_EQUAL_INT(1, held);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, at_redial, "BUFFER held for a session the host replaced");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(300, with_bytes, "the new call's bytes not counted");
+    TEST_ASSERT_TRUE_MESSAGE(still_failed, "the old session's frames must stay refused");
+    TEST_ASSERT_EQUAL_INT(1, again);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -253,5 +300,6 @@ int main(void)
     RUN_TEST(test_an_encrypted_session_compresses_in_its_records);
     RUN_TEST(test_cleantxbuffer_drops_the_bytes_the_car_holds);
     RUN_TEST(test_buffer_is_not_zero_when_an_encrypted_session_fails);
+    RUN_TEST(test_a_redial_ends_a_failed_sessions_hold_on_buffer);
     return UNITY_END();
 }

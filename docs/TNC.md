@@ -1703,7 +1703,9 @@ replaces a session still ending.
 An encrypted session that fails (a record does not authenticate, for one) is
 ended by Mercury, and what the host has queued is dropped at once.  `BUFFER`
 then says at least `1` until `DISCONNECTED`, even if nothing was queued: what
-the host writes meanwhile is dropped too.
+the host writes meanwhile is dropped too.  A `CONNECT` sent before that
+`DISCONNECTED` replaces the session, as above: `BUFFER` drops at once and
+counts the bytes written for the new call.
 
 While the peer's data is still on its way and neither data nor a `BUFFER`
 above `0` has passed for 50 s, Mercury sends `BUFFER 1` followed at once by
