@@ -40,7 +40,15 @@ const int mpsk_nlevels = (int)(sizeof(mpsk_levels) / sizeof(mpsk_levels[0]));
 /* A PSK3 retry follows one carrier at a time. Scratch stays off the
  * receiver thread's stack and is reused across carriers and frames. */
 #define PHASES 16
+#define TONE_N 1024
+struct phase_lock {
+    kiss_fft_cfg fft;
+    kiss_fft_cpx in[TONE_N], out[3][TONE_N];
+    double complex rot[3], step;
+};
+
 struct phase_retry {
+    struct phase_lock *lock;
     double complex ref[PHASES], z[400];
     double power[401], obs[400][PHASES], forward[400][PHASES], prior[400][4];
     float post[];                             /* LDPC posterior, N bits       */
@@ -230,9 +238,16 @@ mpsk_t *mpsk_open(int level)
     if (!strcmp(l->name, "psk3")) {
         /* Optional: keep differential reception if memory is tight. */
         m->retry = malloc(sizeof(*m->retry) + sizeof(float) * (size_t)m->N);
-        if (m->retry)
+        if (m->retry) {
             for (int j = 0; j < PHASES; j++)
                 m->retry->ref[j] = cexp(-I * 2.0 * M_PI * j / PHASES);
+            struct phase_lock *lock = malloc(sizeof(*lock));
+            if (lock && !(lock->fft = kiss_fft_alloc(TONE_N, 0, NULL, NULL))) {
+                free(lock);
+                lock = NULL;
+            }
+            m->retry->lock = lock;
+        }
     }
     mpsk_rx_reset(m);
     return m;
@@ -243,6 +258,10 @@ void mpsk_close(mpsk_t *m)
     if (!m) return;
     free(m->perm);
     free(m->txp);
+    if (m->retry && m->retry->lock) {
+        kiss_fft_free(m->retry->lock->fft);
+        free(m->retry->lock);
+    }
     free(m->retry);
     free(m->llr); free(m->cw);
     tx_free(m);
@@ -406,7 +425,8 @@ int mpsk_modulate_raw(mpsk_t *m, const uint8_t *frame, int16_t *out, double peak
  * per receiver sample: chi(T) = |A|^2/np + |B|^2/nd, A the markers' products
  * against the scrambling, B the data's fourth powers against its fourth
  * power.  A start whose score passes the level's chi_min and is not beaten for two symbols
- * is decoded (and one sample either side, for timing). */
+ * is decoded (and one sample either side, for timing). PSK3 also tries
+ * weaker scores with a common frequency peak; see phase_lock. */
 #define RX_LAG   (2 * MPSK_RSPS)
 
 static double complex unitc(double complex v) { double a = cabs(v); return a > 1e-30 ? v / a : 0; }
@@ -450,17 +470,88 @@ void mpsk_rx_reset(mpsk_t *m)
 
 #define ZI(a, c, i) (m->a[c][(i) & m->zmask])
 
+static double tone_power(const struct phase_lock *p, int i)
+{
+    double sum = 0;
+    for (int c = 0; c < 3; c++) {
+        kiss_fft_cpx z = p->out[c][i];
+        sum += z.r * z.r + z.i * z.i;
+    }
+    return sum;
+}
+
+/* A steady PSK3 path has one common residual frequency after the marker
+ * correction. Unscramble and raise to the fourth power to remove the
+ * QPSK symbols. Bound the weight of loud symbols and downweight nulls.
+ * The carriers can have unrelated phases, so add powers, not voltages. */
+static int phase_lock(mpsk_t *m, int64_t T, double complex r, double g)
+{
+    struct phase_lock *p = m->retry->lock;
+    if (!p) return 0;
+    const int n = m->lv->nsym;
+    double energy[3] = {0};
+    for (int c = 0; c < 3; c++) {
+        int64_t start = T + m->st[c] / MPSK_DEC;
+        double complex rot = 1.0 / sqrt(g);
+        for (int k = 0; k < n; k++) {
+            double complex z = ZI(zr, c, start + (int64_t)k * MPSK_RSPS) * m->ph[c][k] * rot;
+            double complex q = z * z / (creal(z * conj(z)) + 0.5);
+            q *= q;
+            energy[c] += creal(q * conj(q));
+            p->in[k].r = (float)creal(q);
+            p->in[k].i = (float)cimag(q);
+            rot *= r;
+        }
+        memset(&p->in[n], 0, (TONE_N - n) * sizeof(*p->in));
+        kiss_fft(p->fft, p->in, p->out[c]);
+    }
+    double peak = 0;
+    int bin = 0;
+    for (int i = 0; i < TONE_N; i++) {
+        double power = tone_power(p, i);
+        if (power > peak) { peak = power; bin = i; }
+    }
+    /* Compare the peak with the mean bin power (Parseval). */
+    if (3 * peak <= 23 * (energy[0] + energy[1] + energy[2])) return 0;
+    /* A narrow interferer in one channel can also make a peak. Look
+     * for evidence of the same shift on at least two carriers. */
+    int support = 0;
+    for (int c = 0; c < 3; c++) {
+        kiss_fft_cpx z = p->out[c][bin];
+        double power = z.r * z.r + z.i * z.i;
+        if (power > 3.0 * energy[c] && power > 0.1 * peak) support++;
+    }
+    if (support < 2) return 0;
+    double left = tone_power(p, (bin + TONE_N - 1) % TONE_N);
+    double right = tone_power(p, (bin + 1) % TONE_N);
+    double offset = 0.5 * (right - left) / (2 * peak - left - right + 1e-12);
+    double step = 2.0 * M_PI / (4 * TONE_N);
+    int signed_bin = bin < TONE_N / 2 ? bin : bin - TONE_N;
+    p->step = cexp(-I * step * (signed_bin + offset));
+    /* The FFT measures phase at the integer bin. Refer the interpolated
+     * frequency to the same phase at the centre of the frame. A constant
+     * quarter-turn ambiguity cancels in the differential steps. */
+    for (int c = 0; c < 3; c++) {
+        kiss_fft_cpx z = p->out[c][bin];
+        double angle = 0.25 * atan2(z.i, z.r) - offset * step * (n - 1) * 0.5;
+        p->rot[c] = cexp(-I * angle);
+    }
+    return 1;
+}
+
 /* The differential products see two noisy observations per decision.
  * On a failed PSK3 word, use the whole sequence instead. Remove the
  * frequency offset from the markers; estimate the slowly fading amplitude
  * over eleven symbols. The observation likelihood is relative to the
  * best possible phase, with a floor so an outlier cannot kill every path. */
-static void phase_observations(mpsk_t *m, int c, int64_t T, double complex r, double g, double s2)
+static void phase_observations(mpsk_t *m, int c, int64_t T, double complex r, double g,
+                               double s2, int locked)
 {
     struct phase_retry *p = m->retry;
     int n = m->lv->nsym;
     int64_t start = T + m->st[c] / MPSK_DEC;
     double complex rot = 1.0 / sqrt(g);
+    if (locked) { rot *= p->lock->rot[c]; r *= p->lock->step; }
     p->power[0] = 0;
     for (int k = 0; k < n; k++) {
         p->z[k] = ZI(zr, c, start + (int64_t)k * MPSK_RSPS) * m->ph[c][k] * rot;
@@ -469,9 +560,11 @@ static void phase_observations(mpsk_t *m, int c, int64_t T, double complex r, do
     }
     for (int k = 0; k < n; k++) {
         int lo = k < 5 ? 0 : k - 5, hi = k + 6 > n ? n : k + 6;
+        if (locked) { lo = 0; hi = n; }
         double amp = sqrt(fmax(0.01, (p->power[hi] - p->power[lo]) / (hi - lo) - s2));
         double peak = cabs(p->z[k]);
         for (int j = 0; j < PHASES; j++) {
+            if (locked && j % (PHASES / 4)) { p->obs[k][j] = 0; continue; }
             double dot = creal(p->z[k] * p->ref[j]);
             p->obs[k][j] = exp(fmax(-40.0, 2.0 * amp * (dot - peak) / s2));
         }
@@ -549,7 +642,7 @@ static void phase_llrs(mpsk_t *m, int c)
 
 /* Decode the frame starting at z index T.  1 with frame[] filled and its CRC
  * good (seeded or, if allowed, plain). */
-static int decode_at(mpsk_t *m, int64_t T, uint8_t *frame, float *snr_db)
+static int decode_at(mpsk_t *m, int64_t T, uint8_t *frame, float *snr_db, int weak, int allow_retry)
 {
     const mpsk_level_t *l = m->lv;
     const int R = MPSK_RSPS;
@@ -571,6 +664,7 @@ static int decode_at(mpsk_t *m, int64_t T, uint8_t *frame, float *snr_db)
     double g = 0.0; int ng = 0;
     for (int c = 0; c < l->nc; c++) for (int k = 1; k < l->nsym; k++) { ds[c][k] *= r; g += cabs(ds[c][k]); ng++; }
     g = g / ng + 1e-30;
+    if (weak && !phase_lock(m, T, r, g)) return 0;
     /* Soft bits for differential detection through a fade.  A product
      * z_k z*_(k-1) carries the signal |h|^2 and noise whose variance is
      * s2 (|z_k|^2 + |z_(k-1)|^2): each symbol's noise times the other
@@ -615,16 +709,24 @@ static int decode_at(mpsk_t *m, int64_t T, uint8_t *frame, float *snr_db)
         }
     uint8_t *cw = m->cw;
     int pcc = 0;
-    float *post = m->retry ? m->retry->post : NULL;
+    float *post = allow_retry && m->retry ? m->retry->post : NULL;
     ldpc_flat_decode(m->ldpc.flat, &m->ldpc, cw, llr, &pcc, post);
     if (post && pcc != m->ldpc.NumberParityBits && cabs(r) > 0) {
         /* Bound the extra work on a miss. Keep the original iteration
          * budget for the first pass at every timing hypothesis. */
         struct LDPC retry = m->ldpc;
         if (retry.max_iter > 25) retry.max_iter = 25;
-        for (int i = 0; i < 2 && pcc != retry.NumberParityBits; i++) {
+        /* Regular candidates get both drifting-phase passes first.
+         * Weak ones already had to show a narrow fourth-power peak.
+         * For a locked retry, use a conservative fixed noise variance
+         * in the normalised observations: the few markers are noisy
+         * here and a near-zero estimate overconfident. */
+        int drifting = weak ? 0 : 2;
+        for (int i = 0; i < drifting + 5 && pcc != retry.NumberParityBits; i++) {
+            if (!weak && i == drifting && !phase_lock(m, T, r, g)) break;
+            int locked = i >= drifting;
             for (int c = 0; c < l->nc; c++) {
-                phase_observations(m, c, T, r, g, s2);
+                phase_observations(m, c, T, r, g, locked ? 0.4 : s2, locked);
                 phase_llrs(m, c);
             }
             ldpc_flat_decode(m->ldpc.flat, &retry, cw, llr, &pcc, post);
@@ -642,7 +744,7 @@ static int decode_at(mpsk_t *m, int64_t T, uint8_t *frame, float *snr_db)
 
 /* One receiver sample (z index j) arrived: its products, and the search at
  * the newest start that fits. */
-static int rx_step(mpsk_t *m, uint8_t *frame, int *found, float *snr_db)
+static int rx_step(mpsk_t *m, uint8_t *frame, int *found, float *snr_db, int allow_retry)
 {
     const mpsk_level_t *l = m->lv;
     const int R = MPSK_RSPS;
@@ -666,22 +768,28 @@ static int rx_step(mpsk_t *m, uint8_t *frame, int *found, float *snr_db)
     }
     double chi = creal(A * conj(A)) / m->np + creal(B * conj(B)) / m->nd;
     if (chi > m->best) { m->best = chi; m->bT = T; }
-    if (m->best < m->lv->chi_min || T < m->bT + RX_LAG) {
-        if (m->best < m->lv->chi_min && T > m->bT + RX_LAG) { m->best = -1.0; m->bT = -1; }
+    double threshold = allow_retry && m->retry && m->retry->lock ? 10.0 : l->chi_min;
+    if (m->best < threshold || T < m->bT + RX_LAG) {
+        if (m->best < threshold && T > m->bT + RX_LAG) { m->best = -1.0; m->bT = -1; }
         return 0;
     }
-    /* a detection, not beaten for two symbols: decode it */
-    if (found) *found = 1;
-    m->dbg_t = (int)m->bT; m->dbg_chi = m->best;
+    /* A sub-threshold candidate is not a detection unless decoded. */
+    int weak = m->best < l->chi_min;
+    float estimate = 0;
     int ok = 0;
     for (int tryi = 0; !ok && tryi < 3; tryi++)
-        ok = decode_at(m, m->bT + (tryi == 1 ? -1 : tryi == 2 ? 1 : 0), frame, snr_db);
+        ok = decode_at(m, m->bT + (tryi == 1 ? -1 : tryi == 2 ? 1 : 0), frame, &estimate, weak, allow_retry);
+    if (!weak || ok) {
+        if (found) *found = 1;
+        if (snr_db) *snr_db = estimate;
+        m->dbg_t = (int)m->bT; m->dbg_chi = m->best;
+    }
     m->nextT = ok ? m->bT + (int64_t)l->nsym * R : m->bT + RX_LAG;
     m->best = -1.0; m->bT = -1;
     return ok;
 }
 
-int mpsk_rx(mpsk_t *m, const int16_t *in, int n, uint8_t *frame, int *found, float *snr_db)
+static int receive(mpsk_t *m, const int16_t *in, int n, uint8_t *frame, int *found, float *snr_db, int allow_retry)
 {
     const mpsk_level_t *l = m->lv;
     int got = 0;
@@ -715,16 +823,24 @@ int mpsk_rx(mpsk_t *m, const int16_t *in, int n, uint8_t *frame, int *found, flo
             ZI(zr, c, m->zn) = a;
         }
         m->zn++;
-        if (!got && rx_step(m, frame, found, snr_db)) got = 1;
+        if (!got && rx_step(m, frame, found, snr_db, allow_retry)) got = 1;
     }
     return got;
+}
+
+int mpsk_rx(mpsk_t *m, const int16_t *in, int n, uint8_t *frame, int *found, float *snr_db)
+{
+    /* car_seed is nonzero for the session, even while plain control
+     * frames are accepted. Don't spend the idle audio budget retrying
+     * noise. A standalone buffer decode has no live audio deadline. */
+    return receive(m, in, n, frame, found, snr_db, m->seed != 0);
 }
 
 int mpsk_demod(mpsk_t *m, const int16_t *in, int n, uint8_t *frame, int *found, float *snr_db)
 {
     if (found) *found = 0;
     mpsk_rx_reset(m);
-    return mpsk_rx(m, in, n, frame, found, snr_db);
+    return receive(m, in, n, frame, found, snr_db, 1);
 }
 
 void mpsk_set_crc_seed(mpsk_t *m, uint16_t seed, int accept_plain) { m->seed = seed; m->accept_plain = accept_plain; }
