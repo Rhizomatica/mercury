@@ -186,6 +186,8 @@ static void cb_deliver_rx_data(const uint8_t *data, size_t len)
     ep->rx_len += len;
 }
 
+static bool cb_allow_disc_receipt(void) { return s_active->rx_len < SIM_RX_CAP; }
+
 static int cb_tx_backlog(void)
 {
     sim_endpoint_t *ep = s_active;
@@ -213,6 +215,7 @@ const arq_fsm_callbacks_t *sim_endpoint_callbacks(void)
         .notify_cancelpending = cb_notify_cancelpending,
         .notify_disconnected  = cb_notify_disconnected,
         .deliver_rx_data      = cb_deliver_rx_data,
+        .allow_disc_receipt   = cb_allow_disc_receipt,
         .tx_backlog           = cb_tx_backlog,
         .tx_read              = cb_tx_read,
         .send_buffer_status   = cb_send_buffer_status,

@@ -655,6 +655,13 @@ static void send_disconnect_frames(arq_session_t *sess, int copies)
     int n = arq_protocol_build_disconnect(frame, sizeof(frame), sess->session_id, snr_raw);
     if (n <= 0)
         return;
+    _Static_assert(ARQ_FRAME_HDR_SIZE + CAR_RECEIPT_BYTES == ARQ_CONTROL_FRAME_SIZE,
+                   "the receipt must fit a control frame");
+    if (sess->car_session && sess->disc_receipt[0] && !arq_td_lost(sess) &&
+        !car_failed(sess->car) && g_cbs.allow_disc_receipt && g_cbs.allow_disc_receipt()) {
+        memcpy(frame + n, sess->disc_receipt, CAR_RECEIPT_BYTES);
+        n += CAR_RECEIPT_BYTES;
+    }
     for (int i = copies - 1; i >= 0; i--)
         send_frame(PACKET_TYPE_ARQ_CONTROL, session_ctl_mode(sess), (size_t)n, frame, i);
 }
@@ -1208,6 +1215,7 @@ static void car_start(arq_session_t *sess, bool is_caller, uint64_t now)
     sess->ctl_floor_at_stop = false;
     sess->car_active = true;
     sess->car_session = true;
+    memset(sess->disc_receipt, 0, sizeof(sess->disc_receipt));
     sess->car_last_rx_ms = now;
     if (is_caller)
         car_start_sender(sess->car, now);
@@ -3402,6 +3410,10 @@ static void fsm_connected(arq_session_t *sess, const arq_event_t *ev)
          * DISCONNECT decoded 186 ms before the peer's TX_COMPLETE -- and a
          * reply keyed at once (40 ms) clipped it. */
         if (g_timing) arq_timing_record_disconnect(g_timing, "rx_disconnect");
+        if (sess->car_active && ev->payload_len == CAR_RECEIPT_BYTES &&
+            g_cbs.allow_disc_receipt && g_cbs.allow_disc_receipt() &&
+            car_accept_receipt(sess->car, ev->payload))
+            HLOGD(LOG_COMP, "Peer's DISCONNECT confirmed our last block");
         if (sess->disc_req_ms)
             HLOGI(LOG_COMP, "Peer's DISCONNECT received %llu ms after the host's",
                   (unsigned long long)(time_now_ms() - sess->disc_req_ms));
@@ -3457,8 +3469,16 @@ void arq_fsm_dispatch(arq_session_t *sess, const arq_event_t *ev)
     /* The application ended the session (DISCONNECT, ABORT, or its TCP client
      * went away): whatever the air side still does, nothing more is delivered
      * to it.  See deliver_rx_checked(). */
-    if (ev->id == ARQ_EV_APP_DISCONNECT)
+    if (ev->id == ARQ_EV_APP_DISCONNECT) {
+        /* Never acknowledge bytes that arrive after the host has left,
+         * even if the carousel keeps receiving while our own queue drains. */
+        if (ev->abort || sess->host_released)
+            memset(sess->disc_receipt, 0, sizeof(sess->disc_receipt));
+        else if (sess->conn_state == ARQ_CONN_CONNECTED && sess->car_active &&
+                 g_cbs.deliver_rx_data && g_cbs.allow_disc_receipt && g_cbs.allow_disc_receipt())
+            car_write_receipt(sess->car, sess->disc_receipt);
         sess->host_released = true;
+    }
 
     HLOGD(LOG_COMP, "state=%s ev=%s",
           arq_conn_state_name(sess->conn_state),
