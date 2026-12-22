@@ -1782,6 +1782,10 @@ port only carries payload when a session is CONNECTED.
 Bytes written while no session is up are held in the TX queue (`BUFFER`
 counts them) and go out as the first payload of the next session.  A host
 may write as soon as it sends `CONNECT`; those bytes are kept for that call.
+With `[crypto]` on, `BUFFER` counts them too, while the call is placed and
+during the encryption handshake, in which they wait.  Up to 1.9.28 it left
+them out there: `0` with no session up, and only Mercury's handshake message
+during the handshake.
 Bytes are dropped when:
 
 - the data client disconnects while the station is idle or listening (no
