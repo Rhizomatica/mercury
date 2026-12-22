@@ -156,9 +156,27 @@ decodes.  A block that fails it, or fails to decode, or two frames that
 disagree on a block's size, end the session: the stream runs ahead of the
 check, so carrying on could deliver wrong data.  At the floor a BREAK pattern
 can be another station's, or a detector false alarm, so it only stops the
-sender sending a block: only a poll retires one.  And the ACK and BREAK are
+sender sending a block: a poll retires it.  And the ACK and BREAK are
 the session's own: their tone lists are derived from the seed, so another
 station's patterns -- every station once sent the same two -- do not count.
+
+**Last block at hangup.**  A final poll can be lost even when the
+DISCONNECT that follows it gets through.  In a plain session a host's
+normal hangup freezes a receipt for the last complete block delivered
+in order before that hangup.  It goes in the DISCONNECT's six padding
+bytes (layout in `arq_protocol.h`); the ordinary ACK is still sent.  The
+receipt means delivery to the modem's receive path, not that an application
+read the data.  A partial block, a failed session or a receive drop cannot
+produce a receipt for the affected data.  Sessions using encryption do not
+send or accept receipts.
+
+The connected peer can retire its sole remaining open block if it is
+the last one opened, enough pieces went out and the receipt matches the
+direction, one-based block number and session-dependent block check.
+Unopened bytes still count as unconfirmed.  Receipts stop after 4095
+blocks per direction instead of wrapping.  Older senders leave zero
+padding and older readers ignore these bytes.  The receipt does not
+authenticate a DISCONNECT or change how the session itself is identified.
 
 **Carrier sense and the NAV header.**  A station is "on the air" to its
 peer when one of the peer's decoders syncs on it.  In a deep fade, or on a
