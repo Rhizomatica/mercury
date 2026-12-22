@@ -100,12 +100,12 @@ single-frame bursts, 100 trials, "delivered" = acquired AND decoded.
 | **MFSK** | 1000 | ~60 | 98 | LDPC rate 8/16, N=1600 | ~13.5 | 50 % FER at −11.2 dB AWGN (DATAC15 −10.3 on the same harness) ⁴ | Fringe data and control (the carousel's floor) |
 | **MFSK500** | 500 | ~31 | 98 | LDPC rate 8/16, N=1600 | ~26.2 | 90 % at −14.1 dB AWGN, −14.1 behind a 500 Hz filter, −10.4 moderate fading ⁵ | The floor of a BW500 session |
 | **MFSK2K** | 2000 | ~122 | 98 | LDPC rate 8/16, N=1600 | ~6.56 | 90 % at −8 dB AWGN, −5 CCIR Moderate and Poor ⁵ | Rung 1 of BW2300/BW2750: twice the floor's rate for ~2 dB more under fading |
-| **PSK3** | 1300 | 280 | 133 | (2172,1080) IRA | 3.86 | 90 % at −3.1 dB AWGN, +1.6 CCIR Moderate, +1.8 Poor, +8 NVIS (7 ms) ⁶ | Rung 2 of BW2300/BW2750: three differential QPSK carriers, no preamble |
+| **PSK3** | 1300 | 280 | 133 | (2172,1080) IRA | 3.86 | 92/100 at −4 dB AWGN, 97/100 at +1 CCIR Moderate, 92/100 at 0 Poor, 98/100 at +6 NVIS (7 ms) ⁶ | Rung 2 of BW2300/BW2750: three differential QPSK carriers, no preamble |
 | **QAM64C2** | 2250 | 4967 | 1192 | (16200,10800) shortened | 1.92 | 90 % reads 14.0 dB (AWGN) | BW2300's rung 7 |
 | **QAM64C2W** | 2750 | 5750 | 1150 | (16200,10800) shortened | 1.60 | 90 % reads 14.2 dB (AWGN) | BW2750's rung 7 |
 | **PSKC** | 1300 | 90 | 14 | (648,128) IRA | 1.42 | 90 % at −2 dB AWGN, +2 CCIR Moderate, +1 Poor (DATAC16: −6, +1, +2) ⁶ | The short control frame: PSK3's carriers, 24 markers a carrier; used only on good links |
 
-⁶ `utils/psk_sweep psk3`, 80 frames a 1 dB point, on the axis of a steady
+⁶ `utils/psk_sweep`, on the axis of a steady
 carrier at the transmitter's peak (the frame goes out 1.4 dB under it,
 after the peak reduction in `modem/psk/mpsk.c`).  The receiver finds the
 frame from its 12 marker symbols a carrier and the data's fourth power and
@@ -114,6 +114,20 @@ coherent OFDM ones: on the NVIS channel (ITU-R mid-latitude disturbed, 7 ms)
 DATAC4 and DATAC3 never pass 60-68 % and ~50 % (`utils/rung_sweep`).  The
 three carriers are offset in time (0, 25 and 55 of a symbol's 80 samples)
 to lower the peaks before the clipping.
+
+On PSK3, if the differential pass does not satisfy all the parity checks,
+the receiver now follows the phase over each carrier's whole sequence.
+A forward-backward pass on 16 phases uses the marker positions and the
+decoder's extrinsic information (its posterior minus the input).  At most
+two more LDPC passes, each capped at 25 iterations, with the same parity
+and CRC checks.  Nothing changes on transmit or in PSKC's decoder.
+
+The PSK3 row uses 50 bursts each with payload/channel seeds 61/759834 and
+203/2512824.  For example, `utils/psk_sweep psk3 50 -6 -2 0.5 awgn 61 759834`.
+On these same bursts, at the four points in the table, differential alone
+delivered 34, 88, 74 and 93 of 100 respectively.  These are sampled points,
+not interpolated thresholds.  The PSKC figures use the original 80 frames
+per 1 dB point.
 
 ⁴ [MFSK-PORT.md](MFSK-PORT.md), "The fringe floor was the sync accept
 threshold"; its sections have the fading figures and the rate ladder.

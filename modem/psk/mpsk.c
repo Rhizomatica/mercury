@@ -37,9 +37,18 @@ const int mpsk_nlevels = (int)(sizeof(mpsk_levels) / sizeof(mpsk_levels[0]));
 
 #define LPF_N   161                  /* 8 kHz decimating filter, delay 80 = 16 x DEC */
 
+/* A PSK3 retry follows one carrier at a time. Scratch stays off the
+ * receiver thread's stack and is reused across carriers and frames. */
+#define PHASES 16
+struct phase_retry {
+    double complex ref[PHASES], z[400];
+    double power[401], obs[400][PHASES], forward[400][PHASES], prior[400][4];
+    float post[];                             /* LDPC posterior, N bits       */
+};
+
 struct mpsk {
     int dbg_t; double dbg_chi;                /* last lock (debug)            */
-    float *dbg_llr;                           /* last soft bits (debug)       */
+    struct phase_retry *retry;
     const mpsk_level_t *lv;
     int lvi;
     struct LDPC ldpc;
@@ -218,6 +227,13 @@ mpsk_t *mpsk_open(int level)
     m->llr = malloc(sizeof(float) * (size_t)m->N);
     m->cw = malloc((size_t)m->N);
     if (!m->llr || !m->cw || tx_alloc(m) || rx_alloc(m)) { mpsk_close(m); return NULL; }
+    if (!strcmp(l->name, "psk3")) {
+        /* Optional: keep differential reception if memory is tight. */
+        m->retry = malloc(sizeof(*m->retry) + sizeof(float) * (size_t)m->N);
+        if (m->retry)
+            for (int j = 0; j < PHASES; j++)
+                m->retry->ref[j] = cexp(-I * 2.0 * M_PI * j / PHASES);
+    }
     mpsk_rx_reset(m);
     return m;
 }
@@ -227,7 +243,7 @@ void mpsk_close(mpsk_t *m)
     if (!m) return;
     free(m->perm);
     free(m->txp);
-    free(m->dbg_llr);
+    free(m->retry);
     free(m->llr); free(m->cw);
     tx_free(m);
     rx_free(m);
@@ -434,6 +450,103 @@ void mpsk_rx_reset(mpsk_t *m)
 
 #define ZI(a, c, i) (m->a[c][(i) & m->zmask])
 
+/* The differential products see two noisy observations per decision.
+ * On a failed PSK3 word, use the whole sequence instead. Remove the
+ * frequency offset from the markers; estimate the slowly fading amplitude
+ * over eleven symbols. The observation likelihood is relative to the
+ * best possible phase, with a floor so an outlier cannot kill every path. */
+static void phase_observations(mpsk_t *m, int c, int64_t T, double complex r, double g, double s2)
+{
+    struct phase_retry *p = m->retry;
+    int n = m->lv->nsym;
+    int64_t start = T + m->st[c] / MPSK_DEC;
+    double complex rot = 1.0 / sqrt(g);
+    p->power[0] = 0;
+    for (int k = 0; k < n; k++) {
+        p->z[k] = ZI(zr, c, start + (int64_t)k * MPSK_RSPS) * m->ph[c][k] * rot;
+        rot *= r;
+        p->power[k + 1] = p->power[k] + creal(p->z[k] * conj(p->z[k]));
+    }
+    for (int k = 0; k < n; k++) {
+        int lo = k < 5 ? 0 : k - 5, hi = k + 6 > n ? n : k + 6;
+        double amp = sqrt(fmax(0.01, (p->power[hi] - p->power[lo]) / (hi - lo) - s2));
+        double peak = cabs(p->z[k]);
+        for (int j = 0; j < PHASES; j++) {
+            double dot = creal(p->z[k] * p->ref[j]);
+            p->obs[k][j] = exp(fmax(-40.0, 2.0 * amp * (dot - peak) / s2));
+        }
+    }
+}
+
+/* Phase can drift a bin either way between symbols, in addition to
+ * the differential QPSK step. Both recursions normalise at each step. */
+static void phase_spread(double *out, const double *in)
+{
+    for (int j = 0; j < PHASES; j++)
+        out[j] = in[j] + 0.11 * (in[(j + 1) % PHASES] + in[(j + PHASES - 1) % PHASES]);
+}
+
+static double clip_llr(double x) { return fmin(5.0, fmax(-5.0, x)); }
+
+/* Forward-backward (BCJR) on the carrier's phase. Feed back only the
+ * LDPC decoder's extrinsic information, damped and clipped: its input
+ * already came from these observations. A marker permits only step 0. */
+static void phase_llrs(mpsk_t *m, int c)
+{
+    static const int step[4] = { 0, PHASES / 4, 3 * PHASES / 4, PHASES / 2 };  /* CST */
+    struct phase_retry *p = m->retry;
+    int n = m->lv->nsym;
+    double a[PHASES], back[PHASES];
+    for (int j = 0; j < PHASES; j++) p->forward[0][j] = p->obs[0][j];
+    for (int k = 1; k < n; k++) {
+        int cell = m->cell[c][k];
+        double *q = p->prior[k];
+        q[0] = 1.0;
+        q[1] = q[2] = 0.0;
+        if (cell >= 0) {
+            int i = m->perm[2 * cell], h = m->perm[2 * cell + 1];
+            q[1] = exp(-clip_llr(0.8 * (p->post[h] - m->llr[h])));
+            q[2] = exp(-clip_llr(0.8 * (p->post[i] - m->llr[i])));
+        }
+        q[3] = q[1] * q[2];
+        phase_spread(a, p->forward[k - 1]);
+        double sum = 0.0;
+        for (int j = 0; j < PHASES; j++) {
+            double w = 0.0;
+            for (int v = 0; v < 4; v++) w += a[(j + PHASES - step[v]) % PHASES] * q[v];
+            p->forward[k][j] = p->obs[k][j] * w;
+            sum += p->forward[k][j];
+        }
+        for (int j = 0; j < PHASES; j++) p->forward[k][j] /= sum;
+    }
+
+    for (int j = 0; j < PHASES; j++) back[j] = 1.0;
+    for (int k = n - 1; k >= 1; k--) {
+        const double *q = p->prior[k];
+        for (int j = 0; j < PHASES; j++) back[j] *= p->obs[k][j];
+        phase_spread(a, back);
+        double d[4] = {0}, sum = 0.0;
+        for (int j = 0; j < PHASES; j++) {
+            double w = 0.0;
+            for (int v = 0; v < 4; v++) {
+                double b = a[(j + step[v]) % PHASES];
+                d[v] += p->forward[k - 1][j] * b;
+                w += b * q[v];
+            }
+            back[j] = w;
+            sum += w;
+        }
+        for (int j = 0; j < PHASES; j++) back[j] /= sum;
+        int cell = m->cell[c][k];
+        if (cell < 0) continue;
+        /* Marginalise over the other bit, excluding the bit's own prior. */
+        double l0 = log((d[0] + q[1] * d[1]) / (d[2] + q[1] * d[3]));
+        double l1 = log((d[0] + q[2] * d[2]) / (d[1] + q[2] * d[3]));
+        m->llr[m->perm[2 * cell]]     = (float)clip_llr(l0);
+        m->llr[m->perm[2 * cell + 1]] = (float)clip_llr(l1);
+    }
+}
+
 /* Decode the frame starting at z index T.  1 with frame[] filled and its CRC
  * good (seeded or, if allowed, plain). */
 static int decode_at(mpsk_t *m, int64_t T, uint8_t *frame, float *snr_db)
@@ -486,7 +599,6 @@ static int decode_at(mpsk_t *m, int64_t T, uint8_t *frame, float *snr_db)
     /* Soft bits clipped at 5: a few confidently wrong bits (3-5 of 4164)
      * sank frames with 0.5 % raw errors that decode clipped (psk6, AWGN:
      * 35/40 at +11 dB unclipped, 40/40 from +9 clipped; 3-5 alike). */
-    const double lclip = 5.0;
     for (int c = 0; c < l->nc; c++)
         for (int k = 1; k < l->nsym; k++) {
             int j = m->cell[c][k];
@@ -498,14 +610,26 @@ static int decode_at(mpsk_t *m, int64_t T, uint8_t *frame, float *snr_db)
             /* bit b0: v in {0,1} -> 0, {2,3} -> 1; b1: v even -> 0, odd -> 1 */
             double l0 = (fmin(dv[2], dv[3]) - fmin(dv[0], dv[1])) / nvk;
             double l1 = (fmin(dv[1], dv[3]) - fmin(dv[0], dv[2])) / nvk;
-            if (l0 > lclip) l0 = lclip; else if (l0 < -lclip) l0 = -lclip;
-            if (l1 > lclip) l1 = lclip; else if (l1 < -lclip) l1 = -lclip;
-            llr[m->perm[2 * j]] = (float)l0;
-            llr[m->perm[2 * j + 1]] = (float)l1;
+            llr[m->perm[2 * j]] = (float)clip_llr(l0);
+            llr[m->perm[2 * j + 1]] = (float)clip_llr(l1);
         }
     uint8_t *cw = m->cw;
     int pcc = 0;
-    run_ldpc_decoder(&m->ldpc, cw, llr, &pcc);
+    float *post = m->retry ? m->retry->post : NULL;
+    ldpc_flat_decode(m->ldpc.flat, &m->ldpc, cw, llr, &pcc, post);
+    if (post && pcc != m->ldpc.NumberParityBits && cabs(r) > 0) {
+        /* Bound the extra work on a miss. Keep the original iteration
+         * budget for the first pass at every timing hypothesis. */
+        struct LDPC retry = m->ldpc;
+        if (retry.max_iter > 25) retry.max_iter = 25;
+        for (int i = 0; i < 2 && pcc != retry.NumberParityBits; i++) {
+            for (int c = 0; c < l->nc; c++) {
+                phase_observations(m, c, T, r, g, s2);
+                phase_llrs(m, c);
+            }
+            ldpc_flat_decode(m->ldpc.flat, &retry, cw, llr, &pcc, post);
+        }
+    }
     memset(frame, 0, (size_t)m->nbytes);
     for (int i = 0; i < m->K; i++) if (cw[i]) frame[i >> 3] |= (uint8_t)(1 << (7 - (i & 7)));
     if (pcc != m->ldpc.NumberParityBits) return 0;
