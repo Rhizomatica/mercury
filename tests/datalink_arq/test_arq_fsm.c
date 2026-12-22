@@ -2449,6 +2449,10 @@ void test_short_disconnect_needs_current_readings_in_both_directions(void)
     TEST_ASSERT_FALSE(car_short_disconnect(c, 3000));
     c->peer_snr_ms = 2000;
     TEST_ASSERT_TRUE(car_short_disconnect(c, 3000));
+    car_set_bandwidth(c, ARQ_BANDWIDTH_NARROW_HZ, MERCURY_MODE_MFSK_N32);
+    TEST_ASSERT_FALSE(car_short_disconnect(c, 3000));
+    car_set_bandwidth(c, ARQ_BANDWIDTH_FULL_HZ, MERCURY_MODE_MFSK_N32);
+    TEST_ASSERT_TRUE(car_short_disconnect(c, 3000));   /* wide with a narrow floor */
     c->snr_last = 5.9f;   /* the latest frame, before the average moves */
     TEST_ASSERT_FALSE(car_short_disconnect(c, 3000));
     c->snr_last = 6.0f;

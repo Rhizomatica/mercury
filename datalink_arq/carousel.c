@@ -4279,7 +4279,7 @@ static void note_peer_ctl_deaf(car_t *c, bool deaf)
  * at time 1 is the connect's, not a reading from the data exchange. */
 bool car_short_disconnect(const car_t *c, uint64_t now)
 {
-    if (!c || !c->master || c->ctl_deaf || ctl_on_floor(c)) return false;
+    if (!c || !c->master || c->ladder == LADDER_500 || c->ctl_deaf || ctl_on_floor(c)) return false;
     if (c->peer_snr_ms <= 1 || now - c->peer_snr_ms > TURN_QUANTUM_MS ||
         !c->snr_valid || now - c->snr_ms > TURN_QUANTUM_MS) return false;
     const float line = ARQ_SNR_MIN_CTL_FAST_DB + CTL_FAST_MARGIN_DB;
