@@ -488,7 +488,7 @@ static int phase_lock(mpsk_t *m, int64_t T, double complex r, double g)
     struct phase_lock *p = m->retry->lock;
     if (!p) return 0;
     const int n = m->lv->nsym;
-    double energy = 0;
+    double energy[3] = {0};
     for (int c = 0; c < 3; c++) {
         int64_t start = T + m->st[c] / MPSK_DEC;
         double complex rot = 1.0 / sqrt(g);
@@ -496,7 +496,7 @@ static int phase_lock(mpsk_t *m, int64_t T, double complex r, double g)
             double complex z = ZI(zr, c, start + (int64_t)k * MPSK_RSPS) * m->ph[c][k] * rot;
             double complex q = z * z / (creal(z * conj(z)) + 0.5);
             q *= q;
-            energy += creal(q * conj(q));
+            energy[c] += creal(q * conj(q));
             p->in[k].r = (float)creal(q);
             p->in[k].i = (float)cimag(q);
             rot *= r;
@@ -511,7 +511,16 @@ static int phase_lock(mpsk_t *m, int64_t T, double complex r, double g)
         if (power > peak) { peak = power; bin = i; }
     }
     /* Compare the peak with the mean bin power (Parseval). */
-    if (3 * peak <= 23 * energy) return 0;
+    if (3 * peak <= 23 * (energy[0] + energy[1] + energy[2])) return 0;
+    /* A narrow interferer in one channel can also make a peak. Look
+     * for evidence of the same shift on at least two carriers. */
+    int support = 0;
+    for (int c = 0; c < 3; c++) {
+        kiss_fft_cpx z = p->out[c][bin];
+        double power = z.r * z.r + z.i * z.i;
+        if (power > 3.0 * energy[c] && power > 0.1 * peak) support++;
+    }
+    if (support < 2) return 0;
     double left = tone_power(p, (bin + TONE_N - 1) % TONE_N);
     double right = tone_power(p, (bin + 1) % TONE_N);
     double offset = 0.5 * (right - left) / (2 * peak - left - right + 1e-12);

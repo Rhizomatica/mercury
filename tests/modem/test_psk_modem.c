@@ -145,9 +145,7 @@ void test_psk_reset_drops_a_cut_frame(void)
     free(pb);
 }
 
-/* Keep headroom for the noise: at a peak of 4096 and 5400 rms of
- * white noise at 8 kHz, the carrier S/N in 3 kHz is -4.2 dB. */
-void test_psk_weak_seeded_frames(void)
+static int weak_seeded_frames(double gain, double sigma)
 {
     uint8_t f[256], got[256];
     int total, delivered = 0;
@@ -158,7 +156,7 @@ void test_psk_weak_seeded_frames(void)
         uint16_t seed = (uint16_t)(0x5810 + i);
         be->set_crc_seed(ctx, seed, 0);
         int bytes = make_frame(f, seed);
-        int16_t *pb = air_at_gain(f, 0.25, 5400.0, &total);
+        int16_t *pb = air_at_gain(f, gain, sigma, &total);
         int n = feed(pb, total, got);
         if (n) {
             TEST_ASSERT_EQUAL_INT(bytes, n);
@@ -175,7 +173,21 @@ void test_psk_weak_seeded_frames(void)
     }
     s_rng = saved;
     printf("# PSK3 weak: %d of 12 delivered\n", delivered);
-    TEST_ASSERT_GREATER_OR_EQUAL_INT(7, delivered);
+    return delivered;
+}
+
+/* Keep headroom for the noise: at a peak of 4096 and 5400 rms of
+ * white noise at 8 kHz, the carrier S/N in 3 kHz is -4.2 dB. */
+void test_psk_weak_seeded_frames(void)
+{
+    TEST_ASSERT_GREATER_OR_EQUAL_INT(7, weak_seeded_frames(0.25, 5400.0));
+}
+
+/* 2048 peak, 3330 rms: -6 dB carrier, about -7.4 dB burst.
+ * The marker peak alone often misses these steady frames. */
+void test_psk_coherent_seeded_frames(void)
+{
+    TEST_ASSERT_GREATER_OR_EQUAL_INT(8, weak_seeded_frames(0.125, 3330.0));
 }
 
 void test_psk_noise_never_decodes(void)
@@ -197,5 +209,6 @@ int main(void)
     RUN_TEST(test_psk_reset_drops_a_cut_frame);
     RUN_TEST(test_psk_noise_never_decodes);
     RUN_TEST(test_psk_weak_seeded_frames);
+    RUN_TEST(test_psk_coherent_seeded_frames);
     return UNITY_END();
 }
