@@ -6,6 +6,7 @@
 #include "mpsk.h"
 
 #include <complex.h>
+#include <float.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -59,7 +60,8 @@ struct mpsk {
      * clipping filter's spectrum and FFT plans */
     int ntx, nclip;
     unsigned char *tib, *tpb, *tcw;
-    double *tacc; double complex *tbb;
+    double *tacc;
+    double complex *tmix;                     /* one modulated pulse, then the symbols by carrier */
     kiss_fftr_cfg clip_fw, clip_bw;
     kiss_fft_cpx *clip_H, *clip_X; float *clip_t;
     /* streaming receiver (mpsk_rx) */
@@ -277,13 +279,14 @@ static int tx_alloc(mpsk_t *m)
     m->tpb = malloc((size_t)(m->N - m->K));
     m->tcw = malloc((size_t)m->N);
     m->tacc = malloc(sizeof(double) * (size_t)m->ntx);
-    m->tbb = malloc(sizeof(double complex) * (size_t)m->ntx);
+    int symbols = l->nc * (MPSK_LEAD + l->nsym);
+    m->tmix = malloc(sizeof(*m->tmix) * (size_t)(m->ntxp + symbols));
     m->clip_fw = kiss_fftr_alloc(N, 0, NULL, NULL);
     m->clip_bw = kiss_fftr_alloc(N, 1, NULL, NULL);
     m->clip_t = calloc((size_t)N, sizeof(float));
     m->clip_X = malloc(sizeof(kiss_fft_cpx) * (size_t)(N / 2 + 1));
     m->clip_H = malloc(sizeof(kiss_fft_cpx) * (size_t)(N / 2 + 1));
-    if (!m->tib || !m->tpb || !m->tcw || !m->tacc || !m->tbb ||
+    if (!m->tib || !m->tpb || !m->tcw || !m->tacc || !m->tmix ||
         !m->clip_fw || !m->clip_bw || !m->clip_t || !m->clip_X || !m->clip_H)
         return -1;
     const int hc = CLIP_TAPS / 2;
@@ -300,7 +303,7 @@ static int tx_alloc(mpsk_t *m)
 
 static void tx_free(mpsk_t *m)
 {
-    free(m->tib); free(m->tpb); free(m->tcw); free(m->tacc); free(m->tbb);
+    free(m->tib); free(m->tpb); free(m->tcw); free(m->tacc); free(m->tmix);
     free(m->clip_t); free(m->clip_X); free(m->clip_H);
     kiss_fftr_free(m->clip_fw); kiss_fftr_free(m->clip_bw);
 }
@@ -338,6 +341,39 @@ int mpsk_modulate(mpsk_t *m, uint8_t *frame, int16_t *out, double peak)
     return mpsk_modulate_raw(m, frame, out, peak);
 }
 
+/* Factoring the carrier changes the last bits of the sum. The clipper
+ * starts by rounding to float, and one different input can perturb the
+ * whole FFT. Use the original order at possible rounding boundaries and
+ * at every contender for the peak that sets the first clipping limit. */
+static void tx_match_rounding(const mpsk_t *m, double *acc, int n)
+{
+    const mpsk_level_t *l = m->lv;
+    int ns = MPSK_LEAD + l->nsym;
+    const double complex *sy = m->tmix + m->ntxp;
+    double pk = 0.0;
+    for (int i = 0; i < n; i++) if (fabs(acc[i]) > pk) pk = fabs(acc[i]);
+    /* Phase arguments grow with the sample index. Allow for both
+     * rotations and accumulation across all carriers. */
+    const double eps = 8.0 * DBL_EPSILON * n * l->nc;
+    for (int i = 0; i < n; i++) {
+        double v = acc[i];
+        if (fabs(v) < pk - 2 * eps && (float)(v - eps) == (float)(v + eps)) continue;
+        double sum = 0;
+        for (int c = 0; c < l->nc; c++) {
+            int z = i - m->st[c];
+            if (z < 0 || z >= (ns - 1) * MPSK_SPS + m->ntxp) continue;
+            int lo = z < m->ntxp ? 0 : (z - m->ntxp) / MPSK_SPS + 1;
+            int hi = z / MPSK_SPS;
+            if (hi >= ns) hi = ns - 1;
+            double complex bb = 0;
+            for (int k = lo; k <= hi; k++) bb += sy[c * ns + k] * m->txp[z - k * MPSK_SPS];
+            double w = 2.0 * M_PI * l->fc[c] / MPSK_FS;
+            sum += creal(bb * cexp(I * w * i));
+        }
+        acc[i] = sum;
+    }
+}
+
 int mpsk_modulate_raw(mpsk_t *m, const uint8_t *frame, int16_t *out, double peak)
 {
     const mpsk_level_t *l = m->lv;
@@ -349,11 +385,14 @@ int mpsk_modulate_raw(mpsk_t *m, const uint8_t *frame, int16_t *out, double peak
 
     int n = m->ntx;
     double *acc = m->tacc;
-    double complex *bb = m->tbb;
+    double complex *mix = m->tmix;
     memset(acc, 0, sizeof(double) * (size_t)n);
     uint32_t s = 0xC0FFEEu ^ (uint32_t)m->lvi;
     for (int c = 0; c < l->nc; c++) {
-        memset(bb, 0, sizeof(double complex) * (size_t)n);
+        double w = 2.0 * M_PI * l->fc[c] / MPSK_FS;
+        /* Split the carrier at base+t into the phase at the symbol start
+         * and the phase across the pulse, shared by every symbol. */
+        for (int t = 0; t < m->ntxp; t++) mix[t] = m->txp[t] * cexp(I * w * t);
         int nsy = MPSK_LEAD + l->nsym;
         double complex d = CST[xs32(&s) & 3];
         for (int i = 0; i < nsy; i++) {
@@ -370,11 +409,13 @@ int mpsk_modulate_raw(mpsk_t *m, const uint8_t *frame, int16_t *out, double peak
                 x = d * conj(m->ph[c][k]);
             }
             int base = m->st[c] + i * MPSK_SPS;
-            for (int t = 0; t < m->ntxp; t++) bb[base + t] += x * m->txp[t];
+            mix[m->ntxp + c * nsy + i] = x;
+            x *= cexp(I * w * base);
+            for (int t = 0; t < m->ntxp; t++)
+                acc[base + t] += creal(x) * creal(mix[t]) - cimag(x) * cimag(mix[t]);
         }
-        double w = 2.0 * M_PI * l->fc[c] / MPSK_FS;
-        for (int i = 0; i < n; i++) acc[i] += creal(bb[i] * cexp(I * w * i));
     }
+    tx_match_rounding(m, acc, n);
     tx_clip(m, acc, n);
     double pk = 0.0;
     for (int i = 0; i < n; i++) if (fabs(acc[i]) > pk) pk = fabs(acc[i]);
