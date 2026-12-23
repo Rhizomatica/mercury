@@ -225,7 +225,11 @@ What the rules became in `carousel.c`, beyond §2-§4:
   timer, while M hears no answers and falls back. After a REQ or a poll
   without a round, S also listens on the session's floor for a seeded
   repeat or a plain DISCONNECT, unless its payload decoder is already
-  there. It keeps listening on the data rung it advertised. See
+  there. S keeps the data rung it advertised until it hears M resume
+  a round on the floor with the control-deaf bit set. It then binds to
+  the floor for the rest of that round. M's final ack opens no slot:
+  the payload decoder listens at the floor for the DISCONNECT, even
+  after the extra listener has stopped. See
   [ReturnFloor](../specs/teardown/ReturnFloor.tla).
 - **Both ways in one exchange** above the floor on a clean link: M's poll
   carries M's round after it, S answers with its poll and its round.  At

@@ -251,6 +251,11 @@ teardown  Mut_rf_own                       ReturnFloor        HearDisconnect    
 teardown  Mut_rf_plain                     ReturnFloor        HearAsk                quick
 teardown  Mut_rf_zero                      ReturnFloor        OnlyAfterAsk           quick
 teardown  Mut_rf_double                    ReturnFloor        OneDecoder             quick
+teardown  Mut_rf_drop                      ReturnFloor        TakeRound              quick
+teardown  Mut_rf_late                      ReturnFloor        KeepRung               quick
+teardown  Mut_rf_reply                     ReturnFloor        KeepRung               quick
+teardown  Mut_rf_other                     ReturnFloor        KeepRung               quick
+teardown  Mut_rf_end                       ReturnFloor        AfterEnd               quick
 teardown  SessionTeardown                  SessionTeardown    ok                     long
 teardown  SessionTeardown_abort            SessionTeardown    ok                     long
 teardown  SessionTeardown_abort_lossy      SessionTeardown    ok                     huge

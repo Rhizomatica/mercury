@@ -4129,6 +4129,9 @@ static void s_on_ctl(car_t *c, uint64_t now, const msg_t *m, int mode)
             car_trace(c, "the peer's application has hung up -- no slot, its DISCONNECT follows");
             c->anc.on = false;
             c->anc.kind = ANC_END;
+            /* The last ack closes the extra listener. M's DISCONNECT can
+             * still follow on the floor, and no data round follows it. */
+            if (c->io.pattern && c->rx_level != 0) bind_rx(c, 0);
         } else {
             s_anchor(c, ANC_DONE, (uint8_t)m->poll_id, eh, d, 0, 0);
         }
@@ -4493,6 +4496,12 @@ bool car_on_frame(car_t *c, uint64_t now, const uint8_t *bytes, size_t len, int 
         else           s_on_ctl(c, now, &k, mode);
         ending = k.ending;
     }
+    /* M may resume its own round on the floor before it polls again. The
+     * extra listener heard it: bind there for the rest of the round too.
+     * Only a timely data frame from M can move us, never a reply slot. */
+    if (lv == 0 && c->rx_level != 0 && mode == lmode(c, 0) && car_listen_for_floor(c) &&
+        m.ctl_deaf && m.nseg && !m.slot && !m.pat_anchor && !m.has_ctl && !c->rx_late && !c->tx_busy)
+        bind_rx(c, 0);
     if (c->master) m_on_data(c, now, &m, lv);
     else           s_on_data(c, now, &m, lv);
     return peer_ended(c, ending);

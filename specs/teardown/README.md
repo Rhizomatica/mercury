@@ -597,11 +597,19 @@ model checks both a plain DISCONNECT and a seeded ask, not just the mode.
 It assumes the listener could be opened and the carrier is decodable.
 It does not check worker scheduling, CRC probabilities or slot timing.
 
-Run `sh specs/tlc.sh quick ReturnFloor` (348 distinct states). Mutants:
+If M instead resumes a control-deaf round, S moves its payload decoder
+to the negotiated floor on the first timely data frame. A reply slot
+is not M's round. M's final ack opens no new slot and leaves that
+decoder on the floor for a DISCONNECT, with the extra listener off.
+
+Run `sh specs/tlc.sh quick ReturnFloor` (780 distinct states). Mutants:
 `old` leaves the extra decoder off; `own` uses S's bandwidth even when
 the session is narrower; `plain` cannot hear the seeded ask; `double`
 runs two decoders on the same mode; `zero` treats an uninitialized
-anchor as a poll. Each violates its named invariant in `tlc.list`.
+anchor as a poll. `drop` discards a resumed round; `late`, `reply` and
+`other` switch on a late decode, a reply slot or a wrong-mode frame;
+`end` leaves neither decoder on the floor after the last ack. Each
+violates its named invariant in `tlc.list`.
 
 ## The station ID, outside the session (`IdIdle.tla`, `EndId.tla`, #754)
 

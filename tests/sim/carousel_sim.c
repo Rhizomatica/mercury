@@ -2,8 +2,8 @@
  * on the sim's channel; carousel_bench and test_carousel run it.
  *
  * Two carousel instances, each with what Mercury's runtime gives it: a
- * half-duplex medium, a control decoder that hears every DATAC16 frame and one
- * payload decoder that hears only the mode it is bound to, and carrier sense
+ * half-duplex medium, control and payload decoders, the callee's fallback
+ * listener after requests and polls, and carrier sense
  * (a decoder in sync from CS_ACQ_MS after the peer keys until CS_ACQ_MS after
  * its last frame ends).  Channel, airtime and guards are the sim's
  * (sim_channel.c and the ARQ mode table), as in ab_bench with SIM_CS=400.
@@ -466,6 +466,15 @@ static void io_pattern(void *ctx, int kind)
     push(e);
 }
 
+/* The extra decoder can only have heard the preamble after the keydown
+ * that enabled it. The payload decoder itself still has its own binding. */
+static bool hears_payload(const station_t *s, int mode, uint64_t start)
+{
+    if (mode == s->rx_mode) return !cs_decodable || s->bound_at <= start;
+    int floor = s->car.ladder ? s->car.ladder[0] : car_level_mode(0);
+    return mode == floor && car_listen_for_floor(&s->car) && s->car.anc.eh <= start;
+}
+
 static int io_peer_keyed(void *ctx)
 {
     const station_t *l = ctx, *p = &S[l->id ^ 1];
@@ -491,7 +500,7 @@ static int io_peer_keyed(void *ctx)
             if (!p->kd[i].sync) continue;
             if (m == SIM_MODE_PATTERN) {
                 if (mercury_mode_is_mfsk(l->rx_mode) && bound) from = p->kd[i].start;
-            } else if (ARQ_MODE_IS_CONTROL(m) || (m == l->rx_mode && bound)) {
+            } else if (ARQ_MODE_IS_CONTROL(m) || hears_payload(l, m, p->kd[i].start)) {
                 /* The MFSK preamble search takes longer to be sure: under a
                  * second at -7 dB (test_mfsk_modem), more near its floor. */
                 from = p->kd[i].start + (mercury_mode_is_mfsk(m) ? MFSK_CS_EXTRA_MS : 0);
@@ -1023,7 +1032,7 @@ void carousel_sim_run(uint64_t seed, const char *chan, bool bidir, uint64_t limi
                 float snr = (float)(frame_snr(s, e.f_start, e.mode) + snr_bias(e.mode));
                 note_snr(e.mode, snr);
                 car_on_frame(&s->car, now_ms, e.bytes, e.len, e.mode, true, snr, div_age(&e, now_ms));
-            } else if (e.mode == s->rx_mode && (!cs_decodable || s->bound_at <= e.f_start)) {
+            } else if (hears_payload(s, e.mode, e.f_start)) {
                 heard(s);
                 float snr = (float)(frame_snr(s, e.f_start, e.mode) + snr_bias(e.mode));
                 note_snr(e.mode, snr);

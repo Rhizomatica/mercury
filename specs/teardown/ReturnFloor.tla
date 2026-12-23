@@ -3,14 +3,15 @@
 (* One-way loss after a successful connect. M's polls and requests keep   *)
 (* arriving. They restart S's fallback timer but an erased answer does    *)
 (* not restart M's. At M's fallback can S hear both a seeded ask and a    *)
-(* plain DISCONNECT on the negotiated floor? Model decoder availability,  *)
+(* plain DISCONNECT on the negotiated floor, and take a resumed round?    *)
+(* Model decoder availability and a decoded data frame's handover,        *)
 (* not reception in noise, symbol timing, or the choice of a TX slot.     *)
 (***************************************************************************)
 EXTENDS Naturals
 CONSTANT Mutant
-VARIABLES local, floor, silenceM, silenceS, last, rung, anchor, aux, seeded
+VARIABLES local, floor, silenceM, silenceS, last, rung, anchor, aux, seeded, offer
 
-vars == <<local, floor, silenceM, silenceS, last, rung, anchor, aux, seeded>>
+vars == <<local, floor, silenceM, silenceS, last, rung, anchor, aux, seeded, offer>>
 Modes == {"wide", "narrow"}
 Asks == {"req", "poll", "done"}
 Init ==
@@ -18,6 +19,7 @@ Init ==
     /\ floor \in IF local = "wide" THEN Modes ELSE {"narrow"}
     /\ silenceM = 0 /\ silenceS = 0
     /\ last = "start" /\ anchor = "poll"   \* ANC_POLL is zero
+    /\ offer = "none"
     /\ rung = "data" /\ aux = "off" /\ seeded = FALSE
 
 \* The event just decoded supersedes the last anchor. M can still have
@@ -28,7 +30,9 @@ Receive ==
     /\ anchor' = last'
     /\ silenceS' = 0
     /\ silenceM' \in {0, silenceM}
-    /\ rung' \in {floor, "data"}
+    \* A caller's last acknowledgment carries no slot. The extra listener
+    \* stops, but its DISCONNECT can still be on the negotiated floor.
+    /\ rung' \in IF last' = "end" /\ Mutant # "end" THEN {floor} ELSE {floor, "data"}
     /\ UNCHANGED <<local, floor>>
 
 \* Coarse silence epochs; S's timeout moves its sole payload decoder
@@ -48,7 +52,20 @@ Dispatch ==
     IN  /\ aux' = IF need /\ (rung' # mode \/ Mutant = "double") THEN mode ELSE "off"
         /\ seeded' = (aux' # "off" /\ Mutant # "plain")
 
-Next == (Receive \/ Tick) /\ Dispatch
+\* M resumes its own data rather than asking again. The frame passed the
+\* session and format checks. Only a timely control-deaf M round moves S's
+\* payload decoder; a reply slot belongs to the opposite direction.
+Resume ==
+    /\ rung = "data" /\ aux = floor /\ seeded
+    /\ offer' \in {"deaf", "late", "busy", "normal", "reply", "empty", "inline", "other"}
+    /\ LET take == (offer' = "deaf" /\ Mutant # "drop") \/ offer' = Mutant
+       IN  /\ rung' = IF take THEN floor ELSE rung
+           /\ last' = IF take THEN "round" ELSE last
+           /\ anchor' = last'
+           /\ silenceS' = IF take THEN 0 ELSE silenceS
+    /\ UNCHANGED <<local, floor, silenceM>>
+
+Next == (Resume \/ ((Receive \/ Tick) /\ offer' = "none")) /\ Dispatch
 
 \* At the caller's fallback the decoder that hears a plain DISCONNECT
 \* must also be able to check the session CRC on an ask.
@@ -57,4 +74,7 @@ HearDisconnect == NeedFloor => (rung = floor \/ aux = floor)
 HearAsk == NeedFloor => (rung = floor \/ (aux = floor /\ seeded))
 OneDecoder == aux # "off" => aux # rung
 OnlyAfterAsk == aux # "off" => last \in Asks
+TakeRound == offer = "deaf" => rung = floor /\ anchor = "round" /\ aux = "off"
+KeepRung == offer \notin {"none", "deaf"} => rung = "data" /\ anchor \in Asks
+AfterEnd == last = "end" => rung = floor /\ aux = "off"
 =============================================================================
