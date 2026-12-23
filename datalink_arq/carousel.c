@@ -1174,7 +1174,11 @@ static int build_round(car_t *c, int lv, int n, uint32_t poll_id, car_frame_t *f
     while (!c->failed && queued < n * ppf && c->nsb < CAR_WIN && unopened(c) && !(floor && live < c->nsb) &&
            (c->nsb == 0 || (uint8_t)(c->next_blk_id - c->sb[0].id) < CAR_WIN))
     {
+        /* No block opens when there turns out to be nothing to read: the host's
+         * CLEANTXBUFFER can empty the queue between unopened() and the read. */
+        int had = c->nsb;
         open_block(c, block_k_for(c, lv));
+        if (c->nsb == had) break;
         queued += (int)ceil(c->sb[c->nsb - 1].need * (1.0 + margin));
     }
     if (!c->nsb || n < 1) return 0;
