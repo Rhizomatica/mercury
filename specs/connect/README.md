@@ -214,6 +214,23 @@ Results:
   narrower caller's: other rungs and floor).  Violates `NoDoom`.  The model
   had always kept it (`EFallback` left `eBw` alone); the code had drifted.
 
+## AcceptListen
+
+After a keyed ACCEPT, a callee that has not yet heard the caller's
+first session frame has no carousel timers. Until the PENDING hold
+ends, keep listening on the rung in the ACCEPT. Then bind the payload
+decoder to the negotiated floor, where a connected caller with
+unanswered asks retries after silence. The separate MFSK CALL listener
+is for plain CALLs, not for the session's frames. Expiry restores the
+broadcast mode.
+
+`AcceptListen.cfg` checks both floors, a hold that ends before or after
+the ACCEPT retries run out, and either ordering with respect to the
+caller's fallback. `Mut_keeprung.cfg` keeps the initial decoder and
+violates `LateProbe`: a clean floor request after both fallbacks cannot
+connect. This checks mode agreement while the session is retained, not
+the duration of that window, scanner dwell time, or channel delivery.
+
 ## ConnectCarrier
 
 The floor is one carrier here: the callee decodes the caller's floor CALLs
