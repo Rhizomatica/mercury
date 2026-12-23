@@ -1642,6 +1642,7 @@ void test_narrow_listener_answers_short_control_on_datac16(void)
     int mode = answer_mode(ARQ_CONTROL_MODE_FAST);
     arq_test_session_bw_hz = ARQ_BANDWIDTH_FULL_HZ;
     TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_MODE, mode);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_MODE, sess.call_rx_mode);   /* what the connect log names */
 }
 
 void test_repeat_on_control_mode_is_answered_on_the_floor(void)

@@ -34,6 +34,8 @@ Properties:
   the reading below -3.0 dB or the BW500 exception with its retry rule.
 - `NarrowRecovers`: at BW500 sufficient misses also set LOSS above the gate.
 - `NarrowHolds`: at BW500 a reading cannot end LOSS; the hold must expire.
+  (The silence rule, not modelled, may turn LOSS into `snr` sooner; control
+  stays on MFSK either way.)
 - `HardNeedsOfdm`: HARD ends only on an OFDM frame.
 - `MfskTxStays`: MFSK_TX is never left.
 
