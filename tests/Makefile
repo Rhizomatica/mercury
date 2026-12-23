@@ -645,8 +645,9 @@ test_rx_inflight: modem/test_rx_inflight.c $(UNITY_SRC)
 	$(CC) $(CFLAGS) -I../modem -o $@ $(filter %.c,$^) $(LDFLAGS)
 
 # MFSK modem backend (burst TX/RX through the vtable); links libfreedvdata for CRC16
-test_mfsk_modem: modem/test_mfsk_modem.c $(UNITY_SRC) ../modem/modem_mfsk.c $(MFSK_SRC) $(FREEDV_LIB)
-	$(CC) $(CFLAGS) -I../modem -I../modem/freedv -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS) -lm
+test_mfsk_modem: modem/test_mfsk_modem.c $(UNITY_SRC) ../modem/modem_mfsk.c $(MFSK_SRC) \
+                 ../utils/bench_common.c ../common/watterson.c ../common/mercury_prng.c $(FREEDV_LIB)
+	$(CC) $(CFLAGS) -I.. -I../utils -I../modem/freedv -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS) -lm
 
 # PSK modem backend (round trip through the vtable, CRC seed, noise)
 test_psk_modem: modem/test_psk_modem.c $(UNITY_SRC) ../modem/modem_psk.c ../modem/psk/mpsk.c $(FREEDV_LIB)
