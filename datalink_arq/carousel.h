@@ -160,7 +160,7 @@ typedef struct {
 
 /* S: what opened its slots (anc.kind).  ANC_END, with no slot open: M's ack
  * said its application had hung up (M_END), and its DISCONNECT is next. */
-enum { ANC_POLL, ANC_DONE, ANC_ROUND, ANC_REQ, ANC_PATTERN, ANC_BOTH, ANC_END };
+enum { ANC_POLL, ANC_DONE, ANC_ROUND, ANC_REQ, ANC_PATTERN, ANC_BOTH, ANC_END, ANC_BOTH_FLOOR };
 
 typedef struct {
     car_io_t io;

@@ -203,6 +203,9 @@ static void test_carousel_first_request_inline(void)
     static const struct { const char *script, *channel; int comp, keys; } runs[] = {
         { "A30,B30", "cliff:12", 0, 2 },
         { "A30,B30", "asym:4:12", 0, 2 },   /* still below QAM */
+        { "A30,B30", "asym:1:-10", 0, 2 },  /* MFSK reply carries the ACK */
+        { "A30,B30", "asym:1:-10", 1, 2 },
+        { "A30,B30", "cliff:-10", 0, 4 },   /* no inline request on the floor */
         { "A30,B30", "asym:10:30", 0, 4 },  /* unproven return two rungs faster */
         { "A68,B14", "cliff:0",  0, 2 },
         { "A69,B14", "cliff:0",  0, 4 },
@@ -237,6 +240,47 @@ static void test_carousel_first_request_loss(void)
         TEST_ASSERT_TRUE(r.intact && r.done_ms);
         TEST_ASSERT_EQUAL(604, r.a2b);
         TEST_ASSERT_EQUAL(58, r.b2a);
+        TEST_ASSERT_EQUAL_INT(0, r.overruns + r.kd_overlaps + r.collisions + r.bad_frames);
+    }
+}
+
+/* Erasing the combined MFSK answer loses the ACK and the data together.
+ * A later, larger reply still needs the ordinary poll and round path. */
+static void test_carousel_floor_reply_loss(void)
+{
+    static const int lost[] = { 0, 1 };
+    setenv("CAR_SCRIPT", "A30,B30,A16,B512", 1);
+    for (int i = 0; i < 3; i++) {
+        car_sim_result_t r;
+        carousel_sim_force_losses(i == 2 ? lost : &lost[i], i == 2 ? 2 : 1);
+        carousel_sim_run(1, "asym:1:-10", true, LIMIT_MS, &r);
+        carousel_sim_force_losses(NULL, -1);
+        TEST_ASSERT_TRUE(r.intact && r.done_ms);
+        TEST_ASSERT_EQUAL(46, r.a2b);
+        TEST_ASSERT_EQUAL(542, r.b2a);
+        TEST_ASSERT_EQUAL_INT(0, r.overruns + r.kd_overlaps + r.collisions + r.bad_frames);
+    }
+}
+
+/* The first 69 bytes of a floor answer include the block check: the
+ * reply spills into a second round. M keys a pattern for that round,
+ * not a poll. S used to miss even a perfect pattern (201 s to deliver).
+ * Also lose the first pattern: the next one must still work. */
+static void test_carousel_floor_reply_continues_on_pattern(void)
+{
+    const int pattern = 2;  /* request, reply with ACK, M's pattern */
+    setenv("CAR_SCRIPT", "A30,B69", 1);
+    setenv("CAR_COMP", "0", 1);
+    for (int drop = 0; drop <= 1; drop++) {
+        car_sim_result_t r;
+        carousel_sim_force_losses(&pattern, drop);
+        carousel_sim_run(1, "asym:1:-10", true, LIMIT_MS, &r);
+        carousel_sim_force_losses(NULL, -1);
+        TEST_ASSERT_TRUE(r.intact && r.done_ms);
+        TEST_ASSERT_EQUAL(30, r.a2b);
+        TEST_ASSERT_EQUAL(69, r.b2a);
+        TEST_ASSERT_EQUAL_INT(4 + drop, r.keydowns);
+        TEST_ASSERT_EQUAL_INT(0, r.ctl_frames);
         TEST_ASSERT_EQUAL_INT(0, r.overruns + r.kd_overlaps + r.collisions + r.bad_frames);
     }
 }
@@ -1326,6 +1370,8 @@ int main(void)
     RUN_TEST(test_carousel_app_wait_is_said);
     RUN_TEST(test_carousel_first_request_inline);
     RUN_TEST(test_carousel_first_request_loss);
+    RUN_TEST(test_carousel_floor_reply_loss);
+    RUN_TEST(test_carousel_floor_reply_continues_on_pattern);
     RUN_TEST(test_carousel_drop_below_control_mode);
     RUN_TEST(test_carousel_no_reprobe_below_gate);
     RUN_TEST(test_carousel_dark_rounds_drop_the_rung);

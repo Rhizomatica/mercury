@@ -3,7 +3,12 @@
 **OpeningPoll** isolates the first one-frame request after ACCEPT. It
 checks the agreed starting rung, the one-step limit on a QAM reply,
 and recovery via control after a lost request even if the callee retuned
-to the floor. Three quick mutants break these rules independently.
+to the floor. Level 0 is an invited floor reply, not silence. The fourth
+mutant answers a higher poll at the floor without a matching invitation.
+For a longer floor reply, `FloorResume` checks that S can act on an
+in-time continuation pattern after keying the combined answer.
+`Mut_opdeaf` arms no detector and misses it. This models decoder
+agreement, not pattern timing or the length of a legacy two-frame slot.
 The one-step limit is a scheduling policy, not a proof of throughput.
 
 Rung agreement: the caller's rounds go on the rung the callee's payload
