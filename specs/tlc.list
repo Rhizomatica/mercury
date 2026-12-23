@@ -256,6 +256,8 @@ turns     AbortKey                         AbortKey           ok                
 turns     AbortMiss                        AbortKey           ok                     quick
 # the residual the README records (a keydown nothing senses or decodes): not a mutant, expected to violate
 turns     AbortMiss_unseen                 AbortKey           NoOverlap              quick
+turns     AbortRes                         AbortKey           ok                     quick
+turns     AbortRes_repoll                  AbortKey           NoOverlap              quick
 turns     CarouselTurns                    CarouselTurns      ok                     long
 turns     CarouselTurns_div                CarouselTurns      ok                     quick
 turns     CarouselTurns_div_mfsk           CarouselTurns      ok                     quick
@@ -296,4 +298,5 @@ turns     Mut_pskcpoll                     AbortKey           ok                
 turns     Mut_quietany                     CarouselTurns      NoOverlapAnswer        quick
 turns     Mut_reuse                        CarouselTurns      NoOverlap              quick
 turns     Mut_spentany                     CarouselTurns      NoOverlap              quick
+turns     Mut_researly                     AbortKey           NoOverlapAnswer        quick
 turns     Mut_stalesync                    AbortKey           NoOverlap              quick

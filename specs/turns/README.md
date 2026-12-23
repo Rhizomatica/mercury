@@ -377,6 +377,26 @@ only moves the sim's timing does not trip it.  It flags a residual that
 grows; the guarantee is the two asserts.  The callee sweeps (`abort_sweep`) assert
 `both_decoded` 0 as well.
 
+## A reservation nothing live renews (`AbortKey.tla`, #846)
+
+A caught preamble or a NAV header reserves the airtime it announces, and
+each false one renews that: the DISCONNECT was given up unsent (on air,
+KG9NI, 2026-12-20).  `reservation_outlasted` keys past a reservation alone
+once it has outlasted a keydown of the caller's and the guard, counted from
+the blind bound's end.  With `Res` the reservation never ends.  A live
+signal before the reservation is not in the model: `defer_count` counts it
+too, so the wait after one is shorter.  That is accepted: a decoder in sync
+still holds the DISCONNECT, so it can only meet a keydown whose preamble or
+NAV header was heard and which nothing then follows.
+
+- `AbortRes.cfg`: the DISCONNECT never meets the caller's answer to the
+  callee's last keydown, sensed or not (`NoOverlapAnswer`).  No error,
+  1 632 384 distinct states.
+- `Mut_researly.cfg`: keyed at the blind bound itself.  Violates
+  `NoOverlapAnswer`.
+- `AbortRes_repoll.cfg`: the residual, `Mut_lateabort`'s: a later keydown of
+  a caller that keeps polling unheard can meet it.  Violates `NoOverlap`.
+
 ## One whole keydown of silence (`AbortKey.tla`, #662)
 
 The residual risk above is what keyed #662: at 0 dB the callee's decoder
