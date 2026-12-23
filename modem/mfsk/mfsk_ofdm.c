@@ -7,7 +7,9 @@
 
 #include "mfsk_ofdm.h"
 
+#include <assert.h>
 #include <math.h>
+#include <pthread.h>
 
 void ofdm_frame_init(ofdm_frame_t *o, int Nfft, int Nc, double gi, int start_shift)
 {
@@ -17,23 +19,52 @@ void ofdm_frame_init(ofdm_frame_t *o, int Nfft, int Nc, double gi, int start_shi
     o->start_shift = start_shift;
 }
 
-/* Recursive radix-2 FFT (decimation-in-time), in place. Direct port of v1's
- * cl_ofdm::_fft (Wickerhauser). n must be a power of two. */
+/* Every smaller radix-2 stage uses a stride through the same roots.
+ * Share them between the concurrent call listener and payload decoders. */
+enum { FFT_MAX = 1024 };
+static pthread_once_t roots_once = PTHREAD_ONCE_INIT;
+static double complex roots[FFT_MAX / 2];
+
+static void init_roots(void)
+{
+    for (int k = 0; k < FFT_MAX / 2; k++)
+    {
+        double angle = 2 * M_PI * k / FFT_MAX;
+        roots[k] = cos(angle) - I * sin(angle);
+    }
+}
+
+/* Same radix-2 butterflies, bottom up. Bit-reversed input replaces the
+ * recursive even/odd copies (a 1024-complex scratch array per level). */
 static void rfft(double complex *v, int n, int inverse)
 {
-    if (n <= 1) return;
-    double complex tmp[1024];        /* Nfft <= 1024 for our modes */
-    double complex *ve = tmp, *vo = tmp + n / 2;
-    for (int k = 0; k < n / 2; k++) { ve[k] = v[2*k]; vo[k] = v[2*k+1]; }
-    rfft(ve, n / 2, inverse);
-    rfft(vo, n / 2, inverse);
-    double s = inverse ? +1.0 : -1.0;
-    for (int m = 0; m < n / 2; m++)
+    assert(n > 0 && n <= FFT_MAX && (n & (n - 1)) == 0);
+    pthread_once(&roots_once, init_roots);
+    for (int i = 1, j = 0; i < n; i++)
     {
-        double complex w = cos(2*M_PI*m/(double)n) + s * sin(2*M_PI*m/(double)n) * I;
-        double complex z = w * vo[m];
-        v[m]       = ve[m] + z;
-        v[m + n/2] = ve[m] - z;
+        int bit = n / 2;
+        for (; j & bit; bit >>= 1) j ^= bit;
+        j ^= bit;
+        if (i < j)
+        {
+            double complex t = v[i];
+            v[i] = v[j];
+            v[j] = t;
+        }
+    }
+
+    for (int len = 2; len <= n; len *= 2)
+    {
+        int half = len / 2, step = FFT_MAX / len;
+        for (int base = 0; base < n; base += len)
+            for (int m = 0; m < half; m++)
+            {
+                double complex w = roots[m * step];
+                double complex even = v[base + m];
+                double complex odd = (inverse ? conj(w) : w) * v[base + m + half];
+                v[base + m] = even + odd;
+                v[base + m + half] = even - odd;
+            }
     }
 }
 
