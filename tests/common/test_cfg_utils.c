@@ -1443,6 +1443,64 @@ void test_log_daily_roundtrips(void)
     TEST_ASSERT_EQUAL_INT(CFG_LOG_KEEP_DAYS_DEFAULT, r.log_keep_days);
 }
 
+/* #506/#803: a mistyped [compression] mode is refused with an error, and cfg_read
+ * returns false -- once.  It freed the ini dictionary itself, which cfg_read
+ * frees again, so the daemon died on "double free detected" instead of
+ * printing the message.  Run under ASan/UBSan this is the double free; plain,
+ * it is the return value. */
+void test_cfg_read_refuses_a_bad_compression_mode(void)
+{
+    FILE *f = fopen(TMP, "w");
+    TEST_ASSERT_NOT_NULL(f);
+    fputs("[compression]\nmode = on\n", f);
+    fclose(f);
+    mercury_config r;
+    cfg_set_defaults(&r);
+    TEST_ASSERT_FALSE(cfg_read(&r, TMP));
+    f = fopen(TMP, "w");
+    TEST_ASSERT_NOT_NULL(f);
+    fputs("[compression]\nmode = off\n", f);
+    fclose(f);
+    cfg_set_defaults(&r);
+    TEST_ASSERT_EQUAL_STRING("host", r.compression_mode);   /* the host's COMPRESSION decides */
+    TEST_ASSERT_TRUE(cfg_read(&r, TMP));
+    TEST_ASSERT_EQUAL_STRING("off", r.compression_mode);
+    remove(TMP);
+}
+
+/* audio:rt_priority: default 0 (off, #481), round-trips 0 to 99, and an
+ * out-of-range value keeps what was there. */
+void test_rt_priority_roundtrips_and_rejects_out_of_range(void)
+{
+    mercury_config w, r;
+    cfg_set_defaults(&r);
+    TEST_ASSERT_EQUAL_INT(0, CFG_RT_PRIORITY_DEFAULT);
+    TEST_ASSERT_EQUAL_INT(CFG_RT_PRIORITY_DEFAULT, r.rt_priority);
+
+    int values[] = { 0, 1, 20, 99 };
+    for (size_t k = 0; k < sizeof values / sizeof values[0]; k++)
+    {
+        cfg_set_defaults(&w);
+        w.rt_priority = values[k];
+        TEST_ASSERT_TRUE(cfg_write(&w, TMP));
+        cfg_set_defaults(&r);
+        r.rt_priority = 7;
+        TEST_ASSERT_TRUE(cfg_read(&r, TMP));
+        TEST_ASSERT_EQUAL_INT(values[k], r.rt_priority);
+    }
+
+    int bad[] = { -1, 100 };
+    for (size_t k = 0; k < sizeof bad / sizeof bad[0]; k++)
+    {
+        cfg_set_defaults(&w);
+        w.rt_priority = bad[k];
+        TEST_ASSERT_TRUE(cfg_write(&w, TMP));
+        cfg_set_defaults(&r);
+        TEST_ASSERT_TRUE(cfg_read(&r, TMP));
+        TEST_ASSERT_EQUAL_INT(CFG_RT_PRIORITY_DEFAULT, r.rt_priority);
+    }
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -1456,6 +1514,7 @@ int main(void)
     RUN_TEST(test_int_keys_refuse_what_is_not_a_whole_number);
     RUN_TEST(test_cfg_write_reports_a_failed_write);
     RUN_TEST(test_cfg_write_reports_an_unopenable_path);
+    RUN_TEST(test_rt_priority_roundtrips_and_rejects_out_of_range);
     RUN_TEST(test_defaults_match_constants);
     RUN_TEST(test_tls_cert_paths_default_to_the_system_locations);
     RUN_TEST(test_tls_settings_roundtrip);
@@ -1498,6 +1557,7 @@ int main(void)
     RUN_TEST(test_config_written_file_has_no_unknown_keys);
     RUN_TEST(test_gpio_ptt_config_roundtrips);
     RUN_TEST(test_cm108_report_encoding);
+    RUN_TEST(test_cfg_read_refuses_a_bad_compression_mode);
     RUN_TEST(test_cm108_linux_device_path_validation);
     return UNITY_END();
 }

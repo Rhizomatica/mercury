@@ -1,5 +1,5 @@
 /*
- * Unit tests for audio_resolve_reused_alsa_index().
+ * Unit tests for saved audio device resolution.
  *
  * Verifies that when an ALSA plughw:X,Y index is occupied by a different card
  * than the saved friendly name, ONLY a unique (1) match opens automatically;
@@ -14,6 +14,7 @@
 
 #include "unity.h"
 #include "device_resolve.h"
+#include "audioio.h"
 
 void setUp(void) {}
 void tearDown(void) {}
@@ -132,9 +133,36 @@ void test_alsa_empty_saved_name_opens_unchanged(void)
     TEST_ASSERT_EQUAL_STRING("plughw:2,0", out_id);
 }
 
+void test_instance_renumbering_is_windows_only(void)
+{
+    const char names[][AUDIO_DEV_STR_MAX] = { "Other", "Radio (2- RX)" };
+    const char *saved = "Radio (1- RX)";
+    int hit = -1;
+
+    TEST_ASSERT_EQUAL_INT(0, audio_match_windows_instances(AUDIO_SUBSYSTEM_ALSA, saved, names, 2, &hit));
+    TEST_ASSERT_EQUAL_INT(0, audio_match_windows_instances(AUDIO_SUBSYSTEM_PULSE, saved, names, 2, &hit));
+    TEST_ASSERT_EQUAL_INT(0, audio_match_windows_instances(AUDIO_SUBSYSTEM_COREAUDIO, saved, names, 2, &hit));
+    TEST_ASSERT_EQUAL_INT(1, audio_match_windows_instances(AUDIO_SUBSYSTEM_WASAPI, saved, names, 2, &hit));
+    TEST_ASSERT_EQUAL_INT(1, hit);
+    hit = -1;
+    TEST_ASSERT_EQUAL_INT(1, audio_match_windows_instances(AUDIO_SUBSYSTEM_DSOUND, saved, names, 2, &hit));
+    TEST_ASSERT_EQUAL_INT(1, hit);
+}
+
+void test_windows_instance_matches_report_ambiguity(void)
+{
+    const char names[][AUDIO_DEV_STR_MAX] = { "Radio (2- RX)", "Radio (3- RX)" };
+    int hit = -1;
+
+    TEST_ASSERT_EQUAL_INT(2, audio_match_windows_instances(
+        AUDIO_SUBSYSTEM_WASAPI, "Radio (RX)", names, 2, &hit));
+}
+
 int main(void)
 {
     UNITY_BEGIN();
+    RUN_TEST(test_instance_renumbering_is_windows_only);
+    RUN_TEST(test_windows_instance_matches_report_ambiguity);
     RUN_TEST(test_alsa_reused_index_zero_matches_refuses_open);
     RUN_TEST(test_alsa_reused_index_one_match_opens_automatically);
     RUN_TEST(test_alsa_reused_index_two_matches_refuses_open);

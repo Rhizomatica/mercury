@@ -9,6 +9,12 @@
 #include <stddef.h>
 #include "audio_dev_limits.h"
 
+/* Only after zero exact matches. Return the number of Windows endpoints
+ * matching after instance renumbering. Use *hit only for a unique match. */
+int audio_match_windows_instances(int audio_subsys, const char *saved_name,
+                                  const char names[][AUDIO_DEV_STR_MAX], int count,
+                                  int *hit);
+
 typedef enum {
     /* Device is safe to open: either unchanged (matches saved_name or no
      * saved_name was stored) or uniquely re-matched to a new ALSA index. */

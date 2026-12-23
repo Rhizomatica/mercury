@@ -341,6 +341,10 @@ unsigned, so on first launch Gatekeeper warns — right-click the app →
 workflow). For a quick host-architecture-only build use
 `make fyne-ui-macos-dmg` (also emits `./Mercury.dmg`).
 
+The released app and the vendored Hamlib/libusb need macOS 15.  To build for an
+older macOS (e.g. an Intel Mac on Monterey), rebuild those two libraries first:
+see [Building for an older macOS](docs/MACOS-UNIVERSAL.md#5-building-for-an-older-macos).
+
 ### Install via AppImage on Linux
 
 Portable single-file GUI builds (`Mercury-<version>-x86_64.AppImage` for PCs/laptops and `Mercury-<version>-aarch64.AppImage` for 64-bit ARM / Raspberry Pi 3, 4, 5, and Zero 2 W) are built against `glibc 2.31` (Debian 11 Bullseye), so they run on **Raspberry Pi OS 64-bit (Bullseye, Bookworm, and Trixie)**, Debian 11+, Ubuntu 20.04+, Linux Mint 20+, and other modern Linux distributions without compiling or adding repositories:

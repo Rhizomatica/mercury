@@ -247,6 +247,21 @@ at most the length M allowed, which the peer's slots still size for the
 control mode (DATAC16); a shorter control keydown is one of the lengths the
 model already covers.
 
+## ABORT and the TX worker (`TxCut.tla`)
+
+An ABORT advances the cancellation count. The TX worker must not admit
+a carousel keydown that was already queued, even if it is preempted
+between dequeue and the check before PTT. Conversely, a worker waiting
+on the empty queue must not discard the new DISCONNECT. It takes
+priority over any old keydown still in the queue, but may be deferred.
+
+`sh specs/tlc.sh quick TxCut` interleaves one cut and the priority
+enqueue with the worker's wait, dequeue, sample and admission check.
+`Mut_latesample` samples after removing the old keydown and admits it;
+`Mut_earlysample` samples before waiting and drops a fresh DISCONNECT.
+The model ends at admission, not physical PTT or playback. Slot timing
+is a different question, covered below.
+
 ## The callee's out-of-turn DISCONNECT (`AbortKey.tla`)
 
 An ABORTed callee whose slot does not come by the host's key-by time keys
@@ -292,13 +307,10 @@ idle timer.  `NoOverlap`: the DISCONNECT never meets the caller's keydown.
   `ctl_loss_abort_told` (callee at 5 dB, caller at -6.5 dB, 40 % DATAC16
   loss to the caller, 120 ABORT moments from each of seeds 300, 1000 and
   5000): 342 callers told without the term, 314 with it, 341 with the gate.
-- Not modelled: the end of a keydown of the caller's whose decoded frame
-  said more of it follows (`car_peer_keydown_until`), which `channel_clear_at`
-  also waits out, to the opening of the callee's slot after it.  It only
-  ever moves the clear time later, to where the carousel's slot would key
-  anyway, while the caller listens.
-  On air neither of two MFSK floor frames raised sync at the callee
-  (2026-12-17), where this model takes an MFSK rung as synced on.
+- The end of a keydown of the caller's whose decoded frame said more of it
+  follows (`car_peer_keydown_until`, #815), which `channel_clear_at` also
+  waits out, to the opening of the callee's slot after it: modelled with
+  missed bursts, below.
 - Residual risk: a keydown the caller starts on its own timer (an idle
   poll, or data its host wrote) that opens with the short frame can't be
   sensed at all, so no clear time keeps the DISCONNECT off it.  Outside
@@ -311,6 +323,94 @@ idle timer.  `NoOverlap`: the DISCONNECT never meets the caller's keydown.
   so `AbortKey.cfg` and `Mut_pskblind.cfg` cover the caller as they stand;
   the sim found it at -2/-1 dB, 2 of 60 ABORT moments each, before the fix
   (`test_car_caller_abort_keeps_off_a_psk_round`, #628 review).
+
+## Missed bursts (`AbortKey.tla`, #815)
+
+A decoder can miss a keydown on a rung it syncs on, whole: MFSK can report
+sync while a burst is arriving, but detection isn't guaranteed.  On air
+(2026-12-17, PU2UIT-7 -> PU2UIT-4, the floor) neither of two MFSK frames
+of the caller's raised sync at the callee, which decoded the first, and
+the blind bound keyed its ABORT DISCONNECT 5.9 s into the second.  #815
+holds the key to the end of a keydown the callee decoded a frame of, the
+frame having said how much of it follows (its `left`, or the round a poll
+carried), and one guard past it: the opening of the callee's slot after
+it.
+
+The model gains `Miss`: M's answer on a synced rung may then go unsensed
+(`synced` = FALSE).  It also gains `dec`: the callee decodes the round's
+first frame, one tick long, and knows the keydown's end from then on
+(`Known`, a round of more than one tick).  The callee keys at the first
+tick past the bound where the channel is clear: no decoder holds sync,
+and it is past the end of any keydown it decoded a frame of, plus `Tg`.
+A reply-window answer can run past the silence bound, since it starts as
+late as `Tg + W`, so a missed answer is what the bound alone does not
+cover.  `NoOverlapSeen`: never over M's answer when the callee sensed it
+or decoded a frame of it.
+
+    java -cp tla2tools.jar tlc2.TLC -workers 8 \
+        -metadir /tmp/tlc-abortmiss -config AbortMiss.cfg AbortKey.tla
+
+Counts are from TLC 2.19 with 8 workers.  `dec` is a free choice in every
+configuration, which doubles the state counts given above for the others.
+
+- `AbortKey.cfg`, `Miss = FALSE`: the hold only ever keys later, and the
+  DISCONNECT still clears `m2` (it keys at `MEnd + Tg`, and `m2` starts
+  `Exch` past `MEnd`).  No error, 218 816 distinct states.  The mutants
+  above keep their verdicts (`Mut_pskblind` 65 832, `Mut_pskcblind`
+  77 396, `Mut_stalesync` 330 155, `Mut_lateabort` 278 157 distinct
+  states, each violating `NoOverlap`; `Mut_pskcpoll` none).
+- `AbortMiss.cfg`: `Miss = TRUE`, invariant `NoOverlapSeen`.  No error,
+  437 760 distinct states.
+- `Mut_nodecode.cfg`: no hold (#815 before the fix).  Violates
+  `NoOverlapSeen` at depth 10.  M answers on OFDM at the end of its window
+  (3), with the short frame and a three-tick round, to 8.  No decoder
+  holds sync on it, and the callee decodes its first frame at 6.  The
+  blind bound keys the DISCONNECT at 7, inside it.
+- `AbortMiss_unseen.cfg`: `Miss = TRUE`, invariant `NoOverlap`.  Violates
+  it, at depth 10, in the same run with no frame decoded.  That is the
+  residual, recorded rather than fixed: a keydown the callee neither
+  senses nor decodes anything of, nothing of the callee's can see.  The
+  fix for that class is in the modem's sensing (#802 scans a held MFSK
+  burst for another preamble), not in a clear-time rule.  It is the same
+  kind of residual as `Mut_lateabort`'s, inside the reply window.
+
+The sim carries it too.  `sim_set_sense_miss(s, p, seed)` makes each
+keydown that would be sensed go unsensed whole with probability `p`, its
+frames still delivered and decoded as the channel says.  `abort_fate`
+counts `both_decoded`, overlap with a keydown the callee decoded a frame
+of before it keyed, and `both_untold`, overlap before the caller was told.
+Past being told, a keydown of the caller's is its answer to the
+DISCONNECT, over a second copy it no longer needs.
+`test_car_callee_abort_missed_bursts_never_over_a_seen_keydown` runs data
+at -8 dB with 20 % of frames lost, 40 ABORT moments at each of `p` = 0.5
+and 1.0.  It asserts no overlap over a keydown sensed or decoded from;
+without #815's hold, that fails (1 and 3 cases over a keydown decoded
+from).  Overlap over a keydown nothing saw is a tripwire at twice what
+it measures (3 and 5 of 40, against 0 when every keydown is sensed):
+`MISSED_UNSEEN_MAX_HALF` 6 and `MISSED_UNSEEN_MAX_ALL` 10, so a change that
+only moves the sim's timing does not trip it.  It flags a residual that
+grows; the guarantee is the two asserts.  The callee sweeps (`abort_sweep`) assert
+`both_decoded` 0 as well.
+
+## A reservation nothing live renews (`AbortKey.tla`, #846)
+
+A caught preamble or a NAV header reserves the airtime it announces, and
+each false one renews that: the DISCONNECT was given up unsent (on air,
+KG9NI, 2026-12-20).  `reservation_outlasted` keys past a reservation alone
+once it has outlasted a keydown of the caller's and the guard, counted from
+the blind bound's end.  With `Res` the reservation never ends.  A live
+signal before the reservation is not in the model: `defer_count` counts it
+too, so the wait after one is shorter.  That is accepted: a decoder in sync
+still holds the DISCONNECT, so it can only meet a keydown whose preamble or
+NAV header was heard and which nothing then follows.
+
+- `AbortRes.cfg`: the DISCONNECT never meets the caller's answer to the
+  callee's last keydown, sensed or not (`NoOverlapAnswer`).  No error,
+  1 632 384 distinct states.
+- `Mut_researly.cfg`: keyed at the blind bound itself.  Violates
+  `NoOverlapAnswer`.
+- `AbortRes_repoll.cfg`: the residual, `Mut_lateabort`'s: a later keydown of
+  a caller that keeps polling unheard can meet it.  Violates `NoOverlap`.
 
 ## One whole keydown of silence (`AbortKey.tla`, #662)
 

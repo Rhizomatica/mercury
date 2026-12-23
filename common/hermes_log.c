@@ -80,7 +80,9 @@ typedef struct
     uint64_t startup_mono_ms;   /* CLOCK_MONOTONIC ms at hermes_log_init()  */
 
     FILE              *file_fp;           /* NULL if no file sink open       */
-    FILE              *file_fp_to_close;  /* fp deferred until shutdown      */
+    FILE             **retired_fps;       /* old fps deferred until drained  */
+    size_t             retired_fp_count;
+    size_t             retired_fp_cap;
     hermes_log_level_t file_min_level;
     bool               file_jsonl;
     char               file_status[HERMES_LOG_STATUS_MAX]; /* last set_file outcome */
@@ -393,6 +395,44 @@ out:
     closedir(d);
 }
 
+/* Must be called under g_log.lock. */
+static void retire_file_fp_locked(FILE *fp)
+{
+    if (!fp)
+        return;
+    if (!g_log.initialized)
+    {
+        fclose(fp);
+        return;
+    }
+    if (g_log.retired_fp_count == g_log.retired_fp_cap)
+    {
+        size_t next_cap = g_log.retired_fp_cap ? g_log.retired_fp_cap * 2 : 8;
+        FILE **grown = (FILE **)realloc(g_log.retired_fps, next_cap * sizeof(*grown));
+        if (!grown)
+            return; /* cannot fclose here: queued entries may still reference fp */
+        g_log.retired_fps = grown;
+        g_log.retired_fp_cap = next_cap;
+    }
+    g_log.retired_fps[g_log.retired_fp_count++] = fp;
+    pthread_cond_signal(&g_log.cond);
+}
+
+/* Must be called under g_log.lock from the worker thread (or after join). */
+static void close_retired_fps_locked(FILE *keep)
+{
+    size_t kept = 0;
+    for (size_t i = 0; i < g_log.retired_fp_count; i++)
+    {
+        FILE *old = g_log.retired_fps[i];
+        if (old && old != keep)
+            fclose(old);
+        else if (old)
+            g_log.retired_fps[kept++] = old;
+    }
+    g_log.retired_fp_count = kept;
+}
+
 /* Move the file to `old` and start a new one at its path.  Call with
  * g_log.lock held and fp the current sink.  False when the new one could not
  * be opened: the sink is lost, and file logging off.  *err is 0, or why the
@@ -402,14 +442,9 @@ out:
  * or written through a closed one.  Worker thread only. */
 static bool move_file_locked(FILE *fp, const char *old, int *err)
 {
-    /* A sink replaced earlier: everything queued for it has been written (the
-     * queue is in order, and this entry is for the current one).  Closed, so
-     * nothing else holds the file open (Windows will not rename it then). */
-    if (g_log.file_fp_to_close && g_log.file_fp_to_close != fp)
-    {
-        fclose(g_log.file_fp_to_close);
-        g_log.file_fp_to_close = NULL;
-    }
+    /* Any sinks replaced earlier have been drained (the queue is in order, and
+     * this entry is for the current sink). Close them before renaming. */
+    close_retired_fps_locked(fp);
 
     remove(old);
 #ifdef _WIN32
@@ -595,8 +630,12 @@ static void *log_worker(void *arg)
         bool have_entry = false;
 
         pthread_mutex_lock(&g_log.lock);
-        while (g_log.running && g_log.count == 0)
+        while (g_log.running && g_log.count == 0 && g_log.retired_fp_count == 0)
             pthread_cond_wait(&g_log.cond, &g_log.lock);
+
+        /* Retired sinks stay open until the queue drains (or rotation/shutdown). */
+        if (g_log.count == 0 && g_log.retired_fp_count > 0)
+            close_retired_fps_locked(NULL);
 
         if (g_log.count > 0)
         {
@@ -650,9 +689,11 @@ int hermes_log_init(size_t capacity)
     g_log.running         = true;
     g_log.initialized     = true;
     g_log.startup_mono_ms = mono_ms_now();
-    g_log.file_fp         = NULL;
-    g_log.file_fp_to_close = NULL;
-    g_log.file_min_level  = HERMES_LOG_LEVEL_DEBUG;
+    g_log.file_fp          = NULL;
+    g_log.retired_fps      = NULL;
+    g_log.retired_fp_count = 0;
+    g_log.retired_fp_cap   = 0;
+    g_log.file_min_level   = HERMES_LOG_LEVEL_DEBUG;
     g_log.file_jsonl      = false;
     g_log.file_status[0]  = '\0';
     g_log.comp_table_size = 0;
@@ -705,11 +746,10 @@ void hermes_log_shutdown(void)
         fclose(g_log.file_fp);
         g_log.file_fp = NULL;
     }
-    if (g_log.file_fp_to_close)
-    {
-        fclose(g_log.file_fp_to_close);
-        g_log.file_fp_to_close = NULL;
-    }
+    close_retired_fps_locked(NULL);
+    free(g_log.retired_fps);
+    g_log.retired_fps      = NULL;
+    g_log.retired_fp_cap   = 0;
     free(g_log.entries);
     g_log.entries     = NULL;
     g_log.capacity    = 0;
@@ -806,9 +846,9 @@ int hermes_log_set_file(const char *path, hermes_log_level_t min_level, bool jso
 #endif
 
     pthread_mutex_lock(&g_log.lock);
-    /* Defer close of old file until shutdown (worker may still have queued entries). */
+    /* Defer close of old file until drained (worker may still have queued entries). */
     if (g_log.file_fp)
-        g_log.file_fp_to_close = g_log.file_fp;
+        retire_file_fp_locked(g_log.file_fp);
     g_log.file_fp        = fp;
     if (strlen(path) < sizeof(g_log.file_path))   /* else: not rotated */
         snprintf(g_log.file_path, sizeof(g_log.file_path), "%s", path);
@@ -845,8 +885,8 @@ void hermes_log_close_file(void)
     pthread_mutex_lock(&g_log.lock);
     if (g_log.file_fp)
     {
-        /* Defer actual fclose() until shutdown so queued entries can drain. */
-        g_log.file_fp_to_close = g_log.file_fp;
+        /* Defer actual fclose() until queued entries drain. */
+        retire_file_fp_locked(g_log.file_fp);
         g_log.file_fp = NULL;
     }
     g_log.file_path[0] = '\0';
@@ -912,6 +952,17 @@ void hermes_logf(hermes_log_level_t level, const char *component, const char *fm
         pthread_cond_wait(&g_log.cond, &g_log.lock);
 
     if (!g_log.initialized || !g_log.running || !g_log.entries || g_log.capacity == 0)
+    {
+        pthread_mutex_unlock(&g_log.lock);
+        return;
+    }
+
+    /* Re-snapshot sink after wait: the lock was released and the old FILE may be closed. */
+    entry.to_file    = (g_log.file_fp != NULL &&
+                        (int)level >= (int)g_log.file_min_level);
+    entry.file_fp    = entry.to_file ? g_log.file_fp : NULL;
+    entry.file_jsonl = g_log.file_jsonl;
+    if (!entry.to_stderr && !entry.to_file)
     {
         pthread_mutex_unlock(&g_log.lock);
         return;

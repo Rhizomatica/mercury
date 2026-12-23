@@ -29,6 +29,14 @@ HAMLIB_MACOS_DIR = radio_io/hamlib-macos
 HAMLIB_MACOS_LIBS = $(wildcard $(HAMLIB_MACOS_DIR)/lib/libhamlib*.a)
 MACOS_HAMLIB_FRAMEWORKS = -framework IOKit -framework CoreFoundation -framework Security
 
+# The oldest macOS this build has to run on: MACOS_MIN when given (set for the
+# universal targets below), else MACOSX_DEPLOYMENT_TARGET, else the build host.
+# Before each link that uses the vendored hamlib/libusb, check they are not
+# built for a newer macOS (#819: a Monterey build tripped over the 15.0 copies).
+MACOS_TARGET = $(or $(MACOSX_DEPLOYMENT_TARGET),$(shell sw_vers -productVersion 2>/dev/null))
+HAMLIB_MACOS_CHECK = $(if $(and $(filter Darwin,$(UNAME_S)),$(HAMLIB_MACOS_LIBS)),\
+	sh macos/check-hamlib-minos.sh "$(MACOS_TARGET)" $(HAMLIB_MACOS_DIR)/lib/libhamlib.a $(HAMLIB_MACOS_DIR)/lib/libusb-1.0.a)
+
 HAVE_HERMES_SHM = 0
 
 ifeq ($(OS),Windows_NT)
@@ -290,6 +298,10 @@ else
 BINARY = mercury
 endif
 
+# The carousel's payload-compression backend (#506): PPMd7 from the LZMA SDK,
+# vendored, so there is no library and no build flag.
+CAR_COMP_OBJ = datalink_arq/car_comp.o datalink_arq/ppmd7/Ppmd7.o datalink_arq/ppmd7/Ppmd7Enc.o \
+               datalink_arq/ppmd7/Ppmd7Dec.o
 LDFLAGS=$(FFAUDIO_LINKFLAGS) -lm $(HAMLIB_LDFLAGS) $(HIDAPI_LDFLAGS) $(ATOMIC_LDFLAGS) $(WS_TLS_LDFLAGS) $(CRYPTO_LDFLAGS) $(FFTW3F_LDFLAGS) $(LIBGPIOD_LDFLAGS)
 
 # The modules a host program can replace, one implementation per build
@@ -330,12 +342,12 @@ MERCURY_LINK_INPUTS = \
 	main.o common/cfg_utils.o $(HOST_INI_OBJS) \
 	datalink_arq/arq.o datalink_arq/arq_trace.o datalink_arq/arq_tnc.o datalink_arq/arith.o datalink_arq/arq_channels.o \
 	datalink_arq/arq_fsm.o datalink_arq/arq_protocol.o datalink_arq/arq_timing.o datalink_arq/arq_modem.o datalink_arq/arq_crypto.o common/noise_kk.o \
-	datalink_arq/carousel.o datalink_arq/rs_erasure.o \
+	datalink_arq/carousel.o datalink_arq/rs_erasure.o $(CAR_COMP_OBJ) \
 	datalink_broadcast/broadcast.o datalink_broadcast/kiss.o modem/modem.o \
 	modem/modem_freedv.o modem/modem_mfsk.o modem/mfsk/mfsk.o modem/mfsk/mfsk_ofdm.o modem/mfsk/mfsk_sync.o \
 	modem/mfsk/mfsk_ldpc.o modem/mfsk/mfsk_ldpc_1_16.o modem/mfsk/mfsk_ldpc_2_16.o modem/mfsk/mfsk_ldpc_3_16.o \
 	modem/mfsk/mfsk_ldpc_5_16.o modem/mfsk/mfsk_ldpc_8_16.o modem/modem_psk.o modem/modem_ctl.o modem/psk/mpsk.o modem/framer.o modem/channel_busy.o modem/monitor_frame.o modem/rx_notch.o modem/rx_blanker.o modem/rx_diversity.o modem/gw_beacon.o modem/station_id.o modem/freedv/libfreedvdata.a \
-	$(HOST_AUDIO_OBJS) common/os_interop.o $(HOST_SHM_OBJS) common/crc6.o common/hermes_log.o common/virtual_clock.o \
+	$(HOST_AUDIO_OBJS) common/os_interop.o $(HOST_SHM_OBJS) common/crc6.o common/hermes_log.o common/virtual_clock.o common/audio_rt.o \
 	common/chan.o common/queue.o common/mercury_engine.o audioio/audio_fallback.o common/mercury_cli.o common/mercury_modes.o common/message_store.o data_interfaces/tcp_interfaces.o data_interfaces/net.o \
 	gui_interface/ui_communication.o gui_interface/ui_status.o gui_interface/ui_devices.o gui_interface/ui_history.o \
 	gui_interface/websocket/ws_json.o $(HOST_UI_OBJS) \
@@ -379,6 +391,7 @@ install: all
 	install -D -m 644 mercury.ini.example $(DESTDIR)$(docdir)/mercury.ini.example
 
 $(BINARY): $(MERCURY_LINK_INPUTS)
+	$(HAMLIB_MACOS_CHECK)
 	$(CC) $(COMMON_LDFLAGS) -o $(BINARY)  \
 		$(MERCURY_LINK_INPUTS) $(LDFLAGS) $(SAN_LDFLAGS)
 
@@ -495,12 +508,12 @@ MERCURY_CORE_OBJS = \
 	common/cfg_utils.o $(HOST_INI_OBJS) \
 	datalink_arq/arq.o datalink_arq/arq_trace.o datalink_arq/arq_tnc.o datalink_arq/arith.o datalink_arq/arq_channels.o \
 	datalink_arq/arq_fsm.o datalink_arq/arq_protocol.o datalink_arq/arq_timing.o datalink_arq/arq_modem.o datalink_arq/arq_crypto.o common/noise_kk.o \
-	datalink_arq/carousel.o datalink_arq/rs_erasure.o \
+	datalink_arq/carousel.o datalink_arq/rs_erasure.o $(CAR_COMP_OBJ) \
 	datalink_broadcast/broadcast.o datalink_broadcast/kiss.o \
 	modem/modem.o modem/modem_freedv.o modem/modem_mfsk.o modem/mfsk/mfsk.o modem/mfsk/mfsk_ofdm.o modem/mfsk/mfsk_sync.o \
 	modem/mfsk/mfsk_ldpc.o modem/mfsk/mfsk_ldpc_1_16.o modem/mfsk/mfsk_ldpc_2_16.o modem/mfsk/mfsk_ldpc_3_16.o \
 	modem/mfsk/mfsk_ldpc_5_16.o modem/mfsk/mfsk_ldpc_8_16.o modem/modem_psk.o modem/modem_ctl.o modem/psk/mpsk.o modem/framer.o modem/channel_busy.o modem/monitor_frame.o modem/rx_notch.o modem/rx_blanker.o modem/rx_diversity.o modem/gw_beacon.o modem/station_id.o \
-	common/os_interop.o $(HOST_SHM_OBJS) common/crc6.o common/hermes_log.o common/virtual_clock.o \
+	common/os_interop.o $(HOST_SHM_OBJS) common/crc6.o common/hermes_log.o common/virtual_clock.o common/audio_rt.o \
 	common/chan.o common/queue.o common/mercury_engine.o audioio/audio_fallback.o common/mercury_cli.o common/mercury_modes.o common/message_store.o \
 	data_interfaces/tcp_interfaces.o data_interfaces/net.o \
 	gui_interface/ui_communication.o gui_interface/ui_status.o gui_interface/ui_devices.o gui_interface/ui_history.o \
@@ -621,6 +634,7 @@ FYNE_NATIVE_LDFLAGS = $(COMMON_LDFLAGS) $(HIDAPI_LDFLAGS) $(WS_TLS_LDFLAGS) $(CR
 
 fyne-ui: libmercury_core.a
 	@echo "Building Mercury UI (native: Linux or macOS)..."
+	$(HAMLIB_MACOS_CHECK)
 	cd $(FYNE_UI_DIR) && CGO_ENABLED=1 \
 		CGO_CPPFLAGS="$(EXTRA_CPPFLAGS)" \
 		CGO_CFLAGS="$(or $(strip $(EXTRA_CFLAGS)),-g -O2)" \
@@ -663,6 +677,7 @@ fyne-ui-macos: fyne-ui
 		-name $(MACOS_APP_NAME) -appID $(MACOS_APP_ID) -icon mercury-ui.png \
 		-executable $(abspath mercury-ui)
 	$(PLIST_BUDDY) -c "Add :NSMicrophoneUsageDescription string 'Mercury needs access to the radio audio to listen for data signals'" $(FYNE_UI_DIR)/$(MACOS_APP_NAME).app/Contents/Info.plist
+	$(if $(MACOS_MIN_GIVEN),plutil -replace LSMinimumSystemVersion -string $(MACOS_MIN) $(FYNE_UI_DIR)/$(MACOS_APP_NAME).app/Contents/Info.plist)
 	@echo "  -> $(FYNE_UI_DIR)/$(MACOS_APP_NAME).app"
 
 # Wrap the .app in a compressed, drag-to-install .dmg (Applications symlink).
@@ -987,6 +1002,14 @@ fyne-ui-macos-dmg: fyne-ui-macos
 # (radio_io/hamlib-macos) are built for 15.0.  Without a deployment target
 # clang and the linker target the build machine's macOS (a release built on
 # macos-latest needed macOS 26, #622), and fyne writes 10.11 into Info.plist.
+#
+# The host-architecture targets build for the host's macOS unless MACOS_MIN is
+# given, e.g. `make fyne-ui-macos MACOS_MIN=12.0` on a newer Mac for one on
+# Monterey (with hamlib/libusb rebuilt for it: docs/MACOS-UNIVERSAL.md).
+ifneq ($(origin MACOS_MIN),undefined)
+MACOS_MIN_GIVEN := 1
+$(BINARY) fyne-ui fyne-ui-macos fyne-ui-macos-dmg: export MACOSX_DEPLOYMENT_TARGET = $(MACOS_MIN)
+endif
 MACOS_MIN ?= 15.0
 macos-universal fyne-ui-macos-universal: export MACOSX_DEPLOYMENT_TARGET = $(MACOS_MIN)
 
@@ -1016,6 +1039,7 @@ fyne-ui-macos-universal:
 		echo "== building mercury-ui slice: $$A =="; \
 		$(MAKE) clean >/dev/null; \
 		$(MAKE) libmercury_core.a CC="clang -arch $$A" WS_TLS=0 ARQ_CRYPTO=0 FREEDV_FFTW=0 || exit 1; \
+		$(or $(HAMLIB_MACOS_CHECK),:) || exit 1; \
 		( cd $(FYNE_UI_DIR) && CGO_ENABLED=1 GOOS=darwin GOARCH=$$GOA CC="clang -arch $$A" \
 			go build -tags mercury_embedded \
 			-ldflags "-X main.coreBuildID=$$(cksum $(abspath libmercury_core.a) | cut -d' ' -f1)" \
@@ -1460,13 +1484,13 @@ test:
 # the suite took 577-581 s with #451's two cross-bandwidth connect tests, and
 # 1270-1307 s by 1.9.25, when 25 min left a slow runner too little room.
 integration-test:
-	cd tests/integration && go test -count=1 -timeout 40m -v ./...
+	cd tests/integration && go test -count=1 -timeout 60m -v ./...
 
 # The same suite on a new channel seed per test, to find what the fixed
 # channel hides; every seed lands in tests/integration/seed-history.log.
 # INTEGRATION_COUNT=N repeats it.
 integration-test-random:
-	cd tests/integration && MERCURY_TEST_SEED=random go test -count=$(or $(INTEGRATION_COUNT),1) -timeout 40m -v ./...
+	cd tests/integration && MERCURY_TEST_SEED=random go test -count=$(or $(INTEGRATION_COUNT),1) -timeout 60m -v ./...
 
 # The TLA+ models (specs/): TLC on each configuration, its result checked
 # against the one its README gives (specs/tlc.list).  Needs java and

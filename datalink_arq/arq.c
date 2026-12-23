@@ -10,6 +10,7 @@
 #include "arq_fsm.h"
 #include "arq_tnc.h"
 #include "arq_crypto.h"
+#include "car_comp.h"
 #include "arq_protocol.h"
 #include "arq_trace.h"
 #include "arq_timing.h"
@@ -109,6 +110,10 @@ static arq_xs_t g_xs;
  * answer at the caller, the CALL's offer and our answer at the callee.  Kept
  * here, not in the session.  Guarded by g_app_tx_mtx, like g_xs. */
 static struct { uint8_t session_id; bool valid, caller, offer, accept; } g_neg;
+/* The compression negotiation's (#506): the same shape as g_neg, without a key
+ * exchange -- our CALL's offer and the ACCEPT's answer at the caller, the
+ * CALL's offer and our answer at the callee.  Guarded by g_app_tx_mtx. */
+static struct { uint8_t session_id; bool valid, caller, offer, accept; } g_cneg;
 
 /* When PENDING last went to the host for the call we are answering; 0: none
  * outstanding (the host was told CONNECTED, CANCELPENDING or DISCONNECTED
@@ -205,6 +210,15 @@ static _Atomic bool g_initialized;
 static void evq_push(const arq_event_t *ev)
 {
     pthread_mutex_lock(&g_evq_lock);
+    /* DATA_READY carries no bytes: the bridge has already written them
+     * to the TX ring. One pending wake covers adjacent writes. Do not
+     * fold across another event, or into the loop's detached batch. */
+    if (ev->id == ARQ_EV_APP_DATA_READY && g_evq_count &&
+        g_evq[(g_evq_tail + ARQ_EV_QUEUE_CAP - 1) % ARQ_EV_QUEUE_CAP].id == ARQ_EV_APP_DATA_READY)
+    {
+        pthread_mutex_unlock(&g_evq_lock);
+        return;
+    }
     if (g_evq_count < ARQ_EV_QUEUE_CAP)
     {
         g_evq[g_evq_tail] = *ev;
@@ -343,16 +357,25 @@ static void cb_send_keydown(const arq_keydown_t *kd)
     }
 }
 
+/* The host replaced a failed session still ending with a CONNECT: BUFFER no
+ * longer holds above 0 for it, and counts the queue, the new call's bytes
+ * (buffer_shown_locked).  The layer stays ARQ_XS_FAILED for the old session's
+ * frames.  Under g_app_tx_mtx. */
+static bool g_failed_replaced;
+
 /* End a session that must not continue: the handshake failed, a record failed
  * its tag, or required mode could not be met.  Nothing more is sent or
  * delivered; the client gets DISCONNECTED from the normal teardown, having
- * never been told CONNECTED if the handshake had not finished. */
+ * never been told CONNECTED if the handshake had not finished.  The queue goes
+ * now and DISCONNECTED comes only after the teardown on the air, so BUFFER is
+ * held above 0 in between: 0 says the peer has it all. */
 static void crypto_abort(const char *why)
 {
     arq_event_t ev = { .id = ARQ_EV_APP_DISCONNECT };
 
     HLOGW(LOG_COMP, "Ending the session: %s", why);
     pthread_mutex_lock(&g_app_tx_mtx);
+    g_failed_replaced = false;
     arq_xs_end(&g_xs);
     g_xs.state = ARQ_XS_FAILED;
     clear_buffer(g_app_tx_buf);
@@ -366,9 +389,11 @@ static void crypto_abort(const char *why)
 static void crypto_session_start(const char *remote_call, const char *local_call)
 {
     pthread_mutex_lock(&g_app_tx_mtx);
+    g_failed_replaced = false;
     bool initiator  = g_neg.caller;
     bool negotiated = g_neg.valid && g_neg.session_id == g_sess.session_id &&
                       g_neg.offer && g_neg.accept;
+    bool compress   = g_cneg.valid && g_cneg.session_id == g_sess.session_id && g_cneg.accept;
     pthread_mutex_unlock(&g_app_tx_mtx);
     const char *why = NULL;
     bool secure = false;
@@ -393,6 +418,7 @@ static void crypto_session_start(const char *remote_call, const char *local_call
         p.session_id     = g_sess.session_id;
         p.offer_bit      = true;
         p.accept_bit     = true;
+        p.compress       = compress;
 
         if (arq_crypto_peer_key(remote_call, peer_pub) != 0)
             why = "the peer's key is no longer readable";
@@ -449,6 +475,26 @@ static void crypto_session_start(const char *remote_call, const char *local_call
     HLOGI(LOG_COMP, "Connected to %s (not encrypted)", remote_call);
 }
 
+/* Commands put on the bus, and those the command bridge has handled: for
+ * arq_wait_tcp_cmds_handled(), so a reply on the control port can wait until
+ * what its command queued has taken effect (#818). */
+static atomic_uint g_cmd_sent, g_cmd_handled;
+
+/* Put a command on the bus and count it, as one step: a command on the bus
+ * but not yet counted, from another thread, would be counted as handled in
+ * the place of one queued after it, and end the wait before that one took
+ * effect.  Never waits for room, so any thread may call it, under any lock. */
+static int bus_send_cmd(const arq_cmd_msg_t *cmd)
+{
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_lock(&lock);
+    int rc = arq_channel_bus_try_send_cmd(&g_bus, cmd);
+    if (rc == 0)
+        atomic_fetch_add(&g_cmd_sent, 1);
+    pthread_mutex_unlock(&lock);
+    return rc;
+}
+
 /* Received bytes this session dropped: the ring was full with nothing
  * reading it.  Once non-zero, nothing more of the session is delivered (the
  * stream would have a hole in it), and the session is ended with the host's
@@ -480,7 +526,7 @@ static void rx_end_session_for_no_reader(void)
     arq_cmd_msg_t cmd;
     memset(&cmd, 0, sizeof(cmd));
     cmd.type = ARQ_CMD_ABORT;
-    if (arq_channel_bus_try_send_cmd(&g_bus, &cmd) == 0)
+    if (bus_send_cmd(&cmd) == 0)
     {
         g_rx_abort_sent = true;
         HLOGW(LOG_COMP, "Ending the session (ABORT): it can't deliver what it receives");
@@ -652,10 +698,19 @@ static void cb_notify_disconnected(bool to_no_client)
     pthread_mutex_lock(&g_app_tx_mtx);
     clear_buffer(g_app_tx_buf);
     /* Keys go, and so does any partial inbound record: its plaintext prefix
-     * is never delivered. */
+     * is never delivered.  A failed one stays so until DISCONNECTED is out:
+     * BUFFER's count goes by it (buffer_shown_locked). */
+    bool failed = g_xs.state == ARQ_XS_FAILED;
     arq_xs_end(&g_xs);
+    if (failed)
+        g_xs.state = ARQ_XS_FAILED;
     g_neg.valid = false;
+    g_cneg.valid = false;
     pthread_mutex_unlock(&g_app_tx_mtx);
+    /* The car's compression models go with the session (car_set_comp(false)
+     * frees them; a session that never compressed has none). */
+    if (g_sess.car)
+        car_set_comp(g_sess.car, false);
     /* Discard any partial chat line so the next session's first message is not
      * glued onto trailing bytes from this one. */
     msg_store_reset(MSG_PLANE_ARQ, MSG_DIR_RX);
@@ -687,6 +742,13 @@ static void cb_notify_disconnected(bool to_no_client)
             arq_tnc_send_cancelpending();
         arq_tnc_send_disconnected();
         HLOGI(LOG_COMP, "Disconnected");
+    }
+    if (failed)
+    {
+        pthread_mutex_lock(&g_app_tx_mtx);
+        arq_xs_end(&g_xs);
+        g_failed_replaced = false;
+        pthread_mutex_unlock(&g_app_tx_mtx);
     }
     ARQ_TRACE_DUMP("disconnected");
     /* Return to LISTENING after any disconnection (failed call, cancelled call,
@@ -753,11 +815,8 @@ static void deliver_plaintext(const uint8_t *data, size_t len)
 static void cb_deliver_rx_data(const uint8_t *data, size_t len)
 {
     /* Only ever called from the event loop, so one static buffer is enough;
-     * it holds a record's worth more than the input (arq_xs_rx_feed). */
-    static uint8_t plain[INT_BUFFER_SIZE + ARQ_CRYPTO_REC_MAX];
-    char fp[ARQ_CRYPTO_FP_HEXLEN + 1] = { 0 };
-    arq_xs_event_t ev = ARQ_XS_EV_NONE;
-    size_t n;
+     * it holds a record's client bytes (arq_xs_rx_feed). */
+    static uint8_t plain[ARQ_CRYPTO_REC_RAW_MAX];
 
     if (!data || len == 0 || len > INT_BUFFER_SIZE)
         return;
@@ -768,30 +827,45 @@ static void cb_deliver_rx_data(const uint8_t *data, size_t len)
         return;
     }
 
-    pthread_mutex_lock(&g_app_tx_mtx);
-    n = arq_xs_rx_feed(&g_xs, data, len, plain, sizeof(plain), &ev);
-    if (ev == ARQ_XS_EV_SECURE)
-        memcpy(fp, g_xs.fingerprint, sizeof(fp));
-    pthread_mutex_unlock(&g_app_tx_mtx);
-
-    if (ev == ARQ_XS_EV_SECURE)
+    while (len > 0)
     {
-        arq_event_t e = { .id = ARQ_EV_APP_DATA_READY };
+        char fp[ARQ_CRYPTO_FP_HEXLEN + 1] = { 0 };
+        arq_xs_event_t ev = ARQ_XS_EV_NONE;
+        size_t n, used;
+        bool comp;
 
-        g_pending_ms = 0;
-        arq_tnc_send_connected();
-        arq_tnc_send_encryption(true);
-        HLOGI(LOG_COMP, "Session encrypted; peer key fingerprint %s", fp);
-        /* The responder's reply is queued now, and the client may start
-         * sending: either way ARQ has something to transmit. */
-        evq_push(&e);
+        pthread_mutex_lock(&g_app_tx_mtx);
+        n = arq_xs_rx_feed(&g_xs, data, len, &used, plain, sizeof(plain), &ev);
+        comp = g_xs.comp;
+        if (ev == ARQ_XS_EV_SECURE)
+            memcpy(fp, g_xs.fingerprint, sizeof(fp));
+        pthread_mutex_unlock(&g_app_tx_mtx);
+        data += used;
+        len -= used;
+
+        if (ev == ARQ_XS_EV_SECURE)
+        {
+            arq_event_t e = { .id = ARQ_EV_APP_DATA_READY };
+
+            g_pending_ms = 0;
+            arq_tnc_send_connected();
+            arq_tnc_send_encryption(true);
+            HLOGI(LOG_COMP, "Session encrypted%s; peer key fingerprint %s",
+                  comp ? ", its payload compressed" : "", fp);
+            /* The responder's reply is queued now, and the client may start
+             * sending: either way ARQ has something to transmit. */
+            evq_push(&e);
+        }
+
+        if (n > 0)
+            deliver_plaintext(plain, n);
+
+        if (ev == ARQ_XS_EV_FAILED)
+        {
+            crypto_abort("authentication failed");
+            return;
+        }
     }
-
-    if (n > 0)
-        deliver_plaintext(plain, n);
-
-    if (ev == ARQ_XS_EV_FAILED)
-        crypto_abort("authentication failed");
 }
 
 /* The crypto layer's view of the client queue.  g_app_tx_mtx is held. */
@@ -807,15 +881,44 @@ static size_t xs_pull(uint8_t *dst, size_t max, void *ctx)
     return read_buffer(g_app_tx_buf, dst, avail) == 0 ? avail : 0;
 }
 
+/* BUFFER's count, from n bytes: at least 1 from a failed session until its
+ * DISCONNECTED.  The host's queue went at the failure, and what it writes
+ * until then goes too; 0 would say the peer has it all.  Not in cb_tx_backlog,
+ * which the FSM drains by.  Under g_app_tx_mtx. */
+static int buffer_shown_locked(int n)
+{
+    if (g_xs.state != ARQ_XS_FAILED)
+        return n;
+    if (g_failed_replaced)
+        return (int)size_buffer(g_app_tx_buf);
+    return n <= 0 ? 1 : n;
+}
+
+static int tx_backlog_locked(void)
+{
+    size_t plain = size_buffer(g_app_tx_buf);
+    return (arq_crypto_mode() == ARQ_CRYPTO_OFF)
+           ? (int)plain
+           : (int)arq_xs_tx_pending(&g_xs, plain);
+}
+
 static int cb_tx_backlog(void)
 {
     pthread_mutex_lock(&g_app_tx_mtx);
-    size_t plain = size_buffer(g_app_tx_buf);
-    int n = (arq_crypto_mode() == ARQ_CRYPTO_OFF)
-            ? (int)plain
-            : (int)arq_xs_tx_pending(&g_xs, plain);
+    int n = tx_backlog_locked();
     pthread_mutex_unlock(&g_app_tx_mtx);
     return n;
+}
+
+/* The queue as BUFFER counts it: tx_backlog_locked, but with the client's
+ * bytes counted before an encrypted session is up too (arq_xs_buffer_pending).
+ * Under g_app_tx_mtx. */
+static int buffer_backlog_locked(void)
+{
+    size_t plain = size_buffer(g_app_tx_buf);
+    return (arq_crypto_mode() == ARQ_CRYPTO_OFF)
+           ? (int)plain
+           : (int)arq_xs_buffer_pending(&g_xs, plain);
 }
 
 /* A CONNECT held for the station ID (sid_hold_connect): from it on, the
@@ -852,6 +955,72 @@ static int cb_tx_read(uint8_t *buf, size_t len)
     return n;
 }
 
+/* Of the bytes cb_tx_read just gave, the client's: a record that compresses
+ * carries more than its own length.  For BUFFER and the bytes in flight. */
+static int cb_tx_read_app(void)
+{
+    pthread_mutex_lock(&g_app_tx_mtx);
+    int n = (int)g_xs.tx_app;
+    pthread_mutex_unlock(&g_app_tx_mtx);
+    return n;
+}
+
+/* The compression negotiation (#506).  As VARA's, the caller decides, for
+ * both directions: it offers unless its host said COMPRESSION OFF, and the
+ * callee takes the offer whatever its own host said.  [compression] mode =
+ * off keeps a station out of it, offering nothing and taking nothing.  The
+ * session compresses when the CALL offered and the ACCEPT took it: an
+ * encrypted one in its records (arq_crypto.h, COMPRESSION), any other in the
+ * carousel. */
+static atomic_bool s_compression_on;                  /* [compression] mode */
+static atomic_bool s_compression_host = true;         /* COMPRESSION: not OFF */
+
+void arq_compression_configure(bool on) { atomic_store(&s_compression_on, on); }
+bool arq_compression_enabled(void) { return atomic_load(&s_compression_on); }
+void arq_compression_set_host(bool on) { atomic_store(&s_compression_host, on); }
+bool arq_compression_host(void) { return atomic_load(&s_compression_host); }
+
+static bool cb_compression_negotiate(arq_neg_step_t step, const char *remote_call,
+                                     uint8_t session_id, bool peer_bit)
+{
+    (void)remote_call;
+    bool bit = false;
+    if (!atomic_load(&s_compression_on))
+        return false;
+    pthread_mutex_lock(&g_app_tx_mtx);
+    switch (step)
+    {
+    case ARQ_NEG_CALL_OUT:
+        bit = atomic_load(&s_compression_host);
+        g_cneg.valid = true; g_cneg.caller = true; g_cneg.session_id = session_id;
+        g_cneg.offer = bit; g_cneg.accept = false;
+        break;
+    case ARQ_NEG_CALL_TX:
+        bit = g_cneg.valid && g_cneg.caller && g_cneg.session_id == session_id && g_cneg.offer;
+        break;
+    case ARQ_NEG_CALL_IN:
+        g_cneg.valid = true; g_cneg.session_id = session_id; g_cneg.caller = false;
+        g_cneg.offer = peer_bit;
+        g_cneg.accept = peer_bit;      /* the caller decides: take what it offers */
+        break;
+    case ARQ_NEG_ACCEPT_OUT:
+        bit = g_cneg.valid && g_cneg.session_id == session_id && g_cneg.accept;
+        break;
+    case ARQ_NEG_ACCEPT_IN:
+        if (g_cneg.valid && g_cneg.session_id == session_id)
+            g_cneg.accept = g_cneg.offer && peer_bit;
+        break;
+    case ARQ_NEG_SESSION_UP:
+    {
+        bool encrypted = g_neg.valid && g_neg.session_id == session_id && g_neg.offer && g_neg.accept;
+        bit = g_cneg.valid && g_cneg.session_id == session_id && g_cneg.accept && !encrypted;
+        break;
+    }
+    }
+    pthread_mutex_unlock(&g_app_tx_mtx);
+    return bit;
+}
+
 static bool cb_crypto_negotiate(arq_neg_step_t step, const char *remote_call,
                                 uint8_t session_id, bool peer_bit)
 {
@@ -881,6 +1050,9 @@ static bool cb_crypto_negotiate(arq_neg_step_t step, const char *remote_call,
         if (g_neg.valid && g_neg.session_id == session_id)
             g_neg.accept = g_neg.offer && peer_bit;
         break;
+    case ARQ_NEG_CALL_TX:       /* compression's steps: nothing for the key exchange */
+    case ARQ_NEG_SESSION_UP:
+        break;
     }
     pthread_mutex_unlock(&g_app_tx_mtx);
     return bit;
@@ -894,6 +1066,7 @@ static void cb_send_buffer_status(int backlog_bytes)
     {
         pthread_mutex_lock(&g_app_tx_mtx);
         bool handshaking = (g_xs.state == ARQ_XS_HANDSHAKE);
+        backlog_bytes = buffer_shown_locked(backlog_bytes);
         pthread_mutex_unlock(&g_app_tx_mtx);
         if (handshaking)
             return;
@@ -1065,7 +1238,20 @@ static void handle_cmd(const arq_cmd_msg_t *msg)
             pthread_mutex_lock(&g_app_tx_mtx);
             dropped += size_buffer(g_app_tx_buf);
             clear_buffer(g_app_tx_buf);
+            dropped += arq_xs_drop_held(&g_xs);
             pthread_mutex_unlock(&g_app_tx_mtx);
+            /* With compression on the car has read up to ~18 KB of them out of
+             * that buffer into its own, ahead of the blocks (#803 review): they are
+             * the host's unsent bytes too, and the DISCONNECT's drain would wait
+             * for them.  Taken apart from g_app_tx_mtx, never nested in it: the
+             * event loop takes g_sess_lock and then g_app_tx_mtx (cb_tx_read). */
+            pthread_mutex_lock(&g_sess_lock);
+            if (g_sess.car)
+            {
+                dropped += car_drop_unopened(g_sess.car);
+                arq_fsm_tx_dropped_by_host(&g_sess);
+            }
+            pthread_mutex_unlock(&g_sess_lock);
             if (pass == 0)
                 wait_payload_written();
         }
@@ -1163,6 +1349,12 @@ static void handle_cmd(const arq_cmd_msg_t *msg)
         {
             pthread_mutex_lock(&g_app_tx_mtx);
             clear_buffer(g_app_tx_buf);
+            /* A failed session's hold on BUFFER goes with it: the host let its
+             * bytes go, and the DISCONNECTED that would end the hold is not
+             * sent (notify_session_ended).  BUFFER counts the new call's
+             * bytes from here. */
+            if (g_xs.state == ARQ_XS_FAILED)
+                g_failed_replaced = true;
             pthread_mutex_unlock(&g_app_tx_mtx);
             HLOGI(LOG_COMP, "CONNECT during teardown: flushed previous session's TX queue");
         }
@@ -1347,7 +1539,10 @@ static void *arq_cmd_bridge_worker(void *arg)
     arq_cmd_msg_t msg;
     (void)arg;
     while (arq_channel_bus_recv_cmd(&g_bus, &msg) == 0)
+    {
         handle_cmd(&msg);
+        atomic_fetch_add(&g_cmd_handled, 1);
+    }
     return NULL;
 }
 
@@ -1639,8 +1834,7 @@ static void abort_hold(uint64_t now)
     pthread_mutex_lock(&g_conn_lock);
     bool told = g_host_told;
     pthread_mutex_unlock(&g_conn_lock);
-    bool owed = told && g_sess.conn_state == ARQ_CONN_DISCONNECTING &&
-                !(arq_td_sent(&g_sess) && !g_sess.tx_active);
+    bool owed = told && g_sess.conn_state == ARQ_CONN_DISCONNECTING && !arq_td_out(&g_sess);
     if (owed && g_abort_hold_ms && now - g_abort_hold_ms >= ARQ_ABORT_SCAN_HOLD_MS)
     {
         /* Not reached while the FSM's ABORT bounds hold (~30 s). */
@@ -2127,21 +2321,20 @@ static void sid_tick(uint64_t now)
 
 void arq_notify_station_id_sent(bool sent)
 {
-    char call[CALLSIGN_MAX_SIZE];
     pthread_mutex_lock(&g_sess_lock);
     station_id_aired(&g_sid);
-    snprintf(call, sizeof(call), "%s", g_sid_call);
-    pthread_mutex_unlock(&g_sess_lock);
     if (sent)
     {
-        HLOGI(LOG_COMP, "Station ID sent: CALL=%s", call);
+        HLOGI(LOG_COMP, "Station ID sent: CALL=%s", g_sid_call);
         /* To a host that has asked for the ID (CWID ON): a new line, which a
-         * host that never did need not know. */
+         * host that never did need not know.  Under the lock, so it goes
+         * before the CANCELPENDING the event loop sends once the ID is out. */
         if (atomic_load(&g_sid_host_on))
-            arq_tnc_send_idsent(call);
+            arq_tnc_send_idsent(g_sid_call);
     }
     else
         HLOGW(LOG_COMP, "Station ID not sent: the modem did not key it");
+    pthread_mutex_unlock(&g_sess_lock);
     arq_notify_virtual_time();   /* wake the event loop: a CONNECT may wait */
 }
 
@@ -2312,11 +2505,17 @@ bool arq_handle_incoming_connect_frame(uint8_t *data, size_t frame_size, float r
     /* Validate that DST CRC16 matches our own callsign or a secondary.
      * Record WHICH of our callsigns matched (the SSID the caller dialed) so the
      * callee reports it as the local address — a station listening on several
-     * SSIDs must show the dialed one, not just the primary. */
+     * SSIDs must show the dialed one, not just the primary.
+     *
+     * With no callsign of ours yet (a restart, before the host's MYCALL) no
+     * frame is for us.  This was skipped then, so every CALL went on as ours:
+     * LISTEN ON does not wait for MYCALL, and a station listening without a
+     * callsign answered a CALL for any other station -- PENDING to its host
+     * and ACCEPTs keyed over the real callee's (they name the CRC of "", so
+     * the caller ignored them, but they took the channel). */
     const char *dialed_call = my_call;
-    if (my_call[0] != 0)
     {
-        bool match = arq_protocol_connect_dst_matches(data, frame_size, my_call);
+        bool match = my_call[0] && arq_protocol_connect_dst_matches(data, frame_size, my_call);
         for (int i = 0; !match && i < sec_count; i++)
         {
             if (arq_protocol_connect_dst_matches(data, frame_size, sec[i]))
@@ -2340,6 +2539,8 @@ bool arq_handle_incoming_connect_frame(uint8_t *data, size_t frame_size, float r
             else
                 snprintf(dst, sizeof(dst), "?");
             const char *kind = is_accept ? "ACCEPT" : "CALL";
+            if (!my_call[0] && !is_accept)
+                HLOGI(LOG_COMP, "CALL to %s not answered: no callsign of ours yet (MYCALL)", dst);
             if (rc == 0 && is_accept)
                 HLOGD(LOG_COMP, "ACCEPT not for us: from=crc16:0x%04X to=%s",
                       acc.called_crc, dst);
@@ -2418,6 +2619,20 @@ bool arq_handle_incoming_connect_frame(uint8_t *data, size_t frame_size, float r
      * session to disconnect yet, so silence is the refusal.  Checked only
      * once the DST CRC has matched, so it applies only to calls for us. */
     bool crypto = arq_protocol_connect_crypto(data);
+    bool compress = arq_protocol_connect_compress(data);
+    /* An ACCEPT that takes a compression offer we did not make is not ours,
+     * as with the encryption offer below. */
+    if (is_accept && compress)
+    {
+        pthread_mutex_lock(&g_app_tx_mtx);
+        bool offered = g_cneg.valid && g_cneg.caller && g_cneg.session_id == session_id && g_cneg.offer;
+        pthread_mutex_unlock(&g_app_tx_mtx);
+        if (!offered)
+        {
+            HLOGI(LOG_COMP, "ACCEPT taking a compression offer we did not make: ignored");
+            return false;
+        }
+    }
     /* An ACCEPT that takes an offer we did not make is not ours: the session
      * id carries the offer, so no ACCEPT of our id should (specs/connect,
      * Agree, Mut_anyaccept). */
@@ -2465,6 +2680,7 @@ bool arq_handle_incoming_connect_frame(uint8_t *data, size_t frame_size, float r
     else
         snprintf(ev.remote_call, CALLSIGN_MAX_SIZE, "%s", caller);
     ev.crypto     = crypto;
+    ev.compress   = compress;
     /* local = the one of our callsigns the caller dialed (primary or secondary) */
     snprintf(ev.local_call, CALLSIGN_MAX_SIZE, "%s", dialed_call);
     /* The bandwidth the frame advertises: the FSM makes it the session's when
@@ -2598,7 +2814,9 @@ int arq_init(size_t frame_size, int mode)
         .deliver_rx_data     = cb_deliver_rx_data,
         .tx_backlog          = cb_fsm_tx_backlog,
         .tx_read             = cb_tx_read,
+        .tx_read_app         = cb_tx_read_app,
         .crypto_negotiate    = cb_crypto_negotiate,
+        .compression_negotiate = cb_compression_negotiate,
         .send_buffer_status  = cb_send_buffer_status,
         /* Energy-based channel occupancy, so the FSM can avoid keying over a
          * transmission it cannot decode.  modem_channel_busy() returns false
@@ -2607,6 +2825,7 @@ int arq_init(size_t frame_size, int mode)
         .channel_busy        = arq_modem_channel_busy,
         .send_keydown        = cb_send_keydown,
         .send_pattern        = cb_send_pattern,
+        .burst_ms            = arq_protocol_burst_ms,
         .set_crc_seed        = arq_modem_crc_seed,
         .set_floor_mode      = arq_modem_floor_mode,
         .cut_tx              = arq_modem_cut_tx,
@@ -2783,7 +3002,13 @@ int arq_buffer_bytes_nowait(void)
 {
     if (!g_initialized)
         return 0;
-    return arq_get_tx_backlog_bytes() + arq_fsm_tx_inflight_published();
+    /* The queue first: bytes leave it only once the other count is above 0
+     * (arq_fsm.c, buffer_not_zero).  Read the other way round, both could
+     * read 0 with the bytes in between. */
+    pthread_mutex_lock(&g_app_tx_mtx);
+    int queued = buffer_shown_locked(buffer_backlog_locked());
+    pthread_mutex_unlock(&g_app_tx_mtx);
+    return queued + arq_fsm_tx_inflight_published();
 }
 
 bool arq_rx_open_nowait(void)
@@ -3074,7 +3299,21 @@ bool arq_get_runtime_snapshot(arq_runtime_snapshot_t *snapshot)
 int arq_submit_tcp_cmd(const arq_cmd_msg_t *cmd)
 {
     if (!cmd || !g_initialized) return -1;
-    return arq_channel_bus_try_send_cmd(&g_bus, cmd);
+    return bus_send_cmd(cmd);
+}
+
+bool arq_wait_tcp_cmds_handled(int timeout_ms)
+{
+    if (!g_initialized)
+        return false;
+    unsigned target = atomic_load(&g_cmd_sent);
+    for (int i = 0; (int)(atomic_load(&g_cmd_handled) - target) < 0; i++)
+    {
+        if (i >= timeout_ms)
+            return false;
+        hermes_usleep(1000);
+    }
+    return true;
 }
 
 int arq_submit_tcp_payload(const uint8_t *data, size_t len)

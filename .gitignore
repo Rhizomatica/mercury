@@ -61,6 +61,7 @@ utils/broadcast_test
 # Test binaries
 tests/test_*
 tests/carousel_bench
+tests/car_comp_bench
 tests/carousel_bound
 tests/ab_bench
 tests/conn_bench

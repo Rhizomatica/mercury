@@ -119,7 +119,7 @@ rtp_sock.o: rtp_sock.c rtp_sock.h
 rx_extra.o: rx_extra.c rx_extra.h resampler.h rtp_sock.h rtp_wire.h
 	$(CC) $(CFLAGS) -std=gnu11 -c rx_extra.c -o rx_extra.o
 
-device_resolve.o: device_resolve.c device_resolve.h audio_dev_limits.h
+device_resolve.o: device_resolve.c device_resolve.h audio_dev_limits.h audioio.h dev_name.h
 	$(CC) $(CFLAGS) -std=gnu11 -c device_resolve.c -o device_resolve.o
 
 audioio.a: audioio.o resampler.o cap_recover.o play_recover.o audio_fallback.o hl2.o hl2_dsp.o rx_extra.o rtp_sock.o device_resolve.o $(OBJS)

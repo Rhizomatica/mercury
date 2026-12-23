@@ -50,9 +50,9 @@ extern int  arithmetic_decode(uint8_t *input, int max_len, char *output, int max
 /* ======================================================================
  * Mode timing table
  *
- * frame_duration_s, measured on the bench (single-frame burst incl.
- * preamble): DATAC16 3740 ms, DATAC15 4400, DATAC4 5800, DATAC3 3820,
- * DATAC1 4810, DATAC17 7400, QAM16C2 3700.
+ * frame_duration_s budgets a single frame including scheduling margin.
+ * burst_ms counts only the queued samples, from preamble to postamble:
+ * use it to predict the end of a keydown that is already on the air.
  *
  * retry_interval_s: the wait before a CALL, ACCEPT or DISCONNECT sent in
  * this mode is repeated -- the frame, the peer's answer (about 4 s back on
@@ -64,45 +64,45 @@ extern int  arithmetic_decode(uint8_t *input, int max_len, char *output, int max
  * ====================================================================== */
 
 const arq_mode_timing_t arq_mode_table[] = {
-    /*  freedv_mode           frame_dur  retry_interval  payload */
-    {  FREEDV_MODE_DATAC16,   3.74f,     8.0f,           14   },
-    {  FREEDV_MODE_DATAC15,   4.40f,     12.0f,          30   },
-    {  FREEDV_MODE_DATAC4,    5.80f,     14.0f,          54   },
-    {  FREEDV_MODE_DATAC3,    3.82f,     12.0f,          126  },
-    {  FREEDV_MODE_DATAC1,    4.81f,     13.0f,          510  },
-    {  FREEDV_MODE_DATAC17,   5.90f,     15.0f,          1184 },
-    {  FREEDV_MODE_QAM16C2,   3.30f,     12.0f,          1183 },
+    /*  freedv_mode           frame_dur  retry_interval  payload  burst_ms */
+    {  FREEDV_MODE_DATAC16,   3.74f,     8.0f,           14,     3300 },
+    {  FREEDV_MODE_DATAC15,   4.40f,     12.0f,          30,     3960 },
+    {  FREEDV_MODE_DATAC4,    5.80f,     14.0f,          54,     5390 },
+    {  FREEDV_MODE_DATAC3,    3.82f,     12.0f,          126,    3410 },
+    {  FREEDV_MODE_DATAC1,    4.81f,     13.0f,          510,    4400 },
+    {  FREEDV_MODE_DATAC17,   5.90f,     15.0f,          1184,   5440 },
+    {  FREEDV_MODE_QAM16C2,   3.30f,     12.0f,          1183,   2880 },
     /* BW2750's top rungs (44 carriers) and BW500's above DATAC3 (9):
      * the burst and the same ~0.45 s margin as their BW2300 versions. */
-    {  FREEDV_MODE_DATAC17W,  4.95f,     15.0f,          1170 },
-    {  FREEDV_MODE_QAM16C2W,  2.85f,     12.0f,          1169 },
-    {  FREEDV_MODE_DATAN1,    4.60f,     12.0f,          243  },
-    {  FREEDV_MODE_QAM16N1,   2.70f,     12.0f,          179  },
-    {  FREEDV_MODE_QAM16N2,   2.70f,     12.0f,          242  },
+    {  FREEDV_MODE_DATAC17W,  4.95f,     15.0f,          1170,   4480 },
+    {  FREEDV_MODE_QAM16C2W,  2.85f,     12.0f,          1169,   2400 },
+    {  FREEDV_MODE_DATAN1,    4.60f,     12.0f,          243,    4160 },
+    {  FREEDV_MODE_QAM16N1,   2.70f,     12.0f,          179,    2240 },
+    {  FREEDV_MODE_QAM16N2,   2.70f,     12.0f,          242,    2240 },
     /* Rung 7 on BW2300 and BW2750: 64-QAM on QAM16C2's and QAM16C2W's
      * geometries, the burst (1.92 and 1.60 s: a 1.60 / 1.28 s frame and
      * 0.16 s of preamble and postamble each) and the same ~0.45 s margin.
      * test_mode_table holds every OFDM row to the modem's own counts. */
-    {  FREEDV_MODE_QAM64C2,   2.37f,     12.0f,          1192 },
-    {  FREEDV_MODE_QAM64C2W,  2.05f,     12.0f,          1150 },
+    {  FREEDV_MODE_QAM64C2,   2.37f,     12.0f,          1192,   1920 },
+    {  FREEDV_MODE_QAM64C2W,  2.05f,     12.0f,          1150,   1600 },
     /* The MFSK fringe rung: non-coherent 32-MFSK, a ~13.5 s burst of 98
      * payload bytes, below DATAC15 (50 % FER at -11.2 dB AWGN against
      * DATAC15's -10.3, docs/MFSK-PORT.md).  Its row also sets the
      * longest burst, which sizes the modem's RX backlog: shorter, and the
      * backlog cap chopped MFSK bursts in half (mfsk-margin, 7feaadb). */
-    {  MERCURY_MODE_MFSK,     13.50f,    18.0f,          98   },
+    {  MERCURY_MODE_MFSK,     13.50f,    18.0f,          98,    13120 },
     /* The BW500 floor: the same frame on 32 tones 15.6 Hz apart, twice the
      * symbol length, 26.2 s on the air (arq_floor_mode). */
-    {  MERCURY_MODE_MFSK_N32, 27.00f,    32.0f,          98   },
+    {  MERCURY_MODE_MFSK_N32, 27.00f,    32.0f,          98,    26240 },
     /* The 2 kHz rung: the same frame on 62.5 Hz tones, half the symbol
      * length, 6.56 s on the air. */
-    {  MERCURY_MODE_MFSK_W2,   6.95f,    12.0f,          98   },
+    {  MERCURY_MODE_MFSK_W2,   6.95f,    12.0f,          98,     6560 },
     /* The three-carrier PSK rung: a 3.86 s frame of 133 payload bytes,
      * no preamble, and the same ~0.45 s margin. */
-    {  MERCURY_MODE_PSK3,      4.30f,    12.0f,          133  },
-    /* The short control frame: 1.42 s, the control mode's 14 bytes, and the
+    {  MERCURY_MODE_PSK3,      4.30f,    12.0f,          133,    3860 },
+    /* The short control frame: 1.44 s, the control mode's 14 bytes, and the
      * same ~0.45 s margin. */
-    {  ARQ_CONTROL_MODE_FAST,  1.86f,    8.0f,           14   },
+    {  ARQ_CONTROL_MODE_FAST,  1.86f,    8.0f,           14,     1440 },
 };
 
 const int arq_mode_table_count =
@@ -126,6 +126,12 @@ const arq_mode_timing_t *arq_protocol_mode_timing(int freedv_mode)
             return &arq_mode_table[i];
     }
     return NULL;
+}
+
+uint32_t arq_protocol_burst_ms(int mode)
+{
+    const arq_mode_timing_t *tm = arq_protocol_mode_timing(mode);
+    return tm ? (uint32_t)tm->burst_ms : 0;
 }
 
 float arq_protocol_longest_burst_s(void)
@@ -598,6 +604,23 @@ bool arq_protocol_connect_crypto(const uint8_t *buf)
     return (buf[ARQ_CONNECT_SESSION_IDX] & ARQ_CALL_CRYPTO_OFFER) != 0;
 }
 
+bool arq_protocol_connect_compress(const uint8_t *buf)
+{
+    if (!buf)
+        return false;
+    if (buf[ARQ_CONNECT_SESSION_IDX] & ARQ_CONNECT_ACCEPT_FLAG)
+        return (buf[ARQ_ACCEPT_LEVEL_IDX] & ARQ_ACCEPT_COMPRESS_BIT) != 0;
+    /* A CALL: the bit counts only where the callsign does not reach it. */
+    if (!(buf[ARQ_CALL_FLAGS_IDX] & ARQ_CALL_COMPRESS_OFFER))
+        return false;
+    uint8_t enc[ARQ_CONNECT_MAX_ENCODED];
+    char caller[CALLSIGN_MAX_SIZE], unused[CALLSIGN_MAX_SIZE];
+    if (decode_callsign_payload(buf + ARQ_CONNECT_PAYLOAD_IDX, ARQ_CONNECT_MAX_ENCODED, caller, unused) < 0)
+        return false;
+    int n = encode_callsign_payload(caller, "", enc, sizeof(enc));
+    return n > 0 && ARQ_CONNECT_PAYLOAD_IDX + n <= ARQ_CALL_FLAGS_IDX;
+}
+
 static void put_crc16(uint8_t *p, uint16_t crc) { p[0] = (uint8_t)crc; p[1] = (uint8_t)(crc >> 8); }
 static uint16_t get_crc16(const uint8_t *p) { return (uint16_t)(p[0] | p[1] << 8); }
 
@@ -635,7 +658,7 @@ static int connect_bw_hz(const uint8_t *buf)
 int arq_protocol_build_call(uint8_t *buf, size_t buf_len,
                             uint8_t session_id,
                             const char *caller, const char *called,
-                            int bw_hz, bool tx_mfsk)
+                            int bw_hz, bool tx_mfsk, bool compress)
 {
     uint8_t encoded[ARQ_CONNECT_MAX_ENCODED];
     if (!buf || !caller || !called || buf_len < ARQ_CONTROL_FRAME_SIZE)
@@ -650,6 +673,8 @@ int arq_protocol_build_call(uint8_t *buf, size_t buf_len,
     memset(buf, 0, ARQ_CONTROL_FRAME_SIZE);
     buf[ARQ_CONNECT_SESSION_IDX] = (uint8_t)(session_id & ARQ_CONNECT_SESSION_MASK);
     memcpy(buf + ARQ_CONNECT_PAYLOAD_IDX, encoded, (size_t)enc_len);
+    if (compress && ARQ_CONNECT_PAYLOAD_IDX + enc_len <= ARQ_CALL_FLAGS_IDX)
+        buf[ARQ_CALL_FLAGS_IDX] = ARQ_CALL_COMPRESS_OFFER;
     write_frame_header(buf, PACKET_TYPE_ARQ_CALL2, connect_ext(bw_token, tx_mfsk));
     return ARQ_CONTROL_FRAME_SIZE;
 }
@@ -667,7 +692,7 @@ int arq_protocol_build_accept(uint8_t *buf, size_t buf_len,
                               const char *called, const char *caller,
                               int bw_hz, int start_level, bool ctl_deaf,
                               float call_snr_db, uint16_t nonce,
-                              bool tx_mfsk, bool crypto)
+                              bool tx_mfsk, bool crypto, bool compress)
 {
     if (!buf || !called || !caller || buf_len < ARQ_CONTROL_FRAME_SIZE ||
         start_level < 0 || start_level > ARQ_ACCEPT_LEVEL_MASK)
@@ -682,7 +707,8 @@ int arq_protocol_build_accept(uint8_t *buf, size_t buf_len,
     put_crc16(buf + ARQ_ACCEPT_CALLED_CRC_IDX, arq_protocol_callsign_crc16(called));
     put_crc16(buf + ARQ_ACCEPT_NONCE_IDX, nonce);
     buf[ARQ_ACCEPT_LEVEL_IDX] = (uint8_t)(start_level | (ctl_deaf ? ARQ_ACCEPT_CTL_DEAF_BIT : 0) |
-                                          (crypto ? ARQ_ACCEPT_CRYPTO_BIT : 0));
+                                          (crypto ? ARQ_ACCEPT_CRYPTO_BIT : 0) |
+                                          (compress ? ARQ_ACCEPT_COMPRESS_BIT : 0));
     buf[ARQ_ACCEPT_SNR_IDX] = snr_byte(call_snr_db);
     write_frame_header(buf, PACKET_TYPE_ARQ_CALL2, connect_ext(bw_token, tx_mfsk));
     return ARQ_CONTROL_FRAME_SIZE;
@@ -719,13 +745,14 @@ int arq_protocol_parse_accept(const uint8_t *buf, size_t buf_len, arq_accept_t *
     if (!out || !arq_protocol_connect_version_ok(buf, buf_len) ||
         !(buf[ARQ_CONNECT_SESSION_IDX] & ARQ_CONNECT_ACCEPT_FLAG))
         return -1;
-    /* The rung (3 bits), the deaf bit and the encryption answer
-     * (arq_protocol_connect_crypto), the rest of byte 8 and bytes 10-13
-     * zero: a frame that passed its CRC with any of them set is not an
-     * ACCEPT.  The start rung is at most 6
+    /* The rung (3 bits), the deaf bit and the encryption and compression
+     * answers (arq_protocol_connect_crypto, arq_protocol_connect_compress),
+     * the rest of byte 8 and bytes 10-13 zero: a frame that passed its CRC
+     * with any of them set is not an ACCEPT.  The start rung is at most 6
      * (rung 7, 64-QAM, is reached only by probing), so 7 here is no ACCEPT. */
     uint8_t lv = buf[ARQ_ACCEPT_LEVEL_IDX];
-    if (lv & ~(ARQ_ACCEPT_LEVEL_MASK | ARQ_ACCEPT_CTL_DEAF_BIT | ARQ_ACCEPT_CRYPTO_BIT) ||
+    if (lv & ~(ARQ_ACCEPT_LEVEL_MASK | ARQ_ACCEPT_CTL_DEAF_BIT | ARQ_ACCEPT_CRYPTO_BIT |
+               ARQ_ACCEPT_COMPRESS_BIT) ||
         (lv & ARQ_ACCEPT_LEVEL_MASK) == 7)
         return -1;
     for (int i = ARQ_ACCEPT_SNR_IDX + 1; i < ARQ_CONTROL_FRAME_SIZE; i++)

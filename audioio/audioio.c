@@ -51,8 +51,8 @@
 #include "play_recover.h"
 #include "device_resolve.h"
 #include "pcm24.h"
-#include "dev_name.h"
 #include "hl2.h"
+#include "audio_rt.h"
 
 /* Must match the definition in common/mercury_engine.c: _Atomic, not
  * volatile.  This global is written from the termination signal handler and
@@ -1222,6 +1222,10 @@ static void *rtp_transport_thread(void *unused)
           rx_s, RTP_WIRE_DATA_PORT, tx_s, RTP_WIRE_DATA_PORT, tx.ssrc, iface);
     audio_health_set(false, AUDIO_HEALTH_RUNNING, NULL);
 
+    /* One TX packet is due every 20 ms, and the loop blocks in poll() each
+     * pass: safe to run SCHED_FIFO (see audio_rt.h). */
+    audio_rt_enter("audio-rtp");
+
     bool     have_src = false, rx_running = false;
     uint32_t src_ssrc = 0, next_ts = 0;
     uint64_t last_rx_ms = 0, next_free_ms = 0, last_log_ms = 0;
@@ -1806,6 +1810,11 @@ void *radio_playback_thread(void *device_ptr)
     /* Reached only after the device, rate, format and channel checks above:
      * the playback path is fully validated and about to stream. */
     audio_health_set(false, AUDIO_HEALTH_RUNNING, NULL);
+
+    /* From here on this thread only copies, resamples and blocks in
+     * audio->write() or the empty-ring sleep: safe to run SCHED_FIFO, and an
+     * underrun here keys a gap onto the air (see audio_rt.h). */
+    audio_rt_enter("audio-play");
 
     while (!mercury_stop && !audio_shutdown_)
     {
@@ -2399,6 +2408,11 @@ void *radio_capture_thread(void *device_ptr)
     /* Reached only after the device, rate and format checks above: the capture
      * path is fully validated and about to stream. */
     audio_health_set(true, AUDIO_HEALTH_RUNNING, NULL);
+
+    /* Every pass of the loop below either reads a period or sleeps
+     * CAP_POLL_MS (the reopen backoff sleeps too): safe to run SCHED_FIFO,
+     * and an overrun here loses RX samples (see audio_rt.h). */
+    audio_rt_enter("audio-cap");
 
     while (!mercury_stop && !audio_shutdown_)
     {
@@ -3141,19 +3155,9 @@ static bool resolve_device_string(int audio_subsys, int mode, char *buf, size_t 
                     hit = i;
                 hits++;
             }
-        /* No exact match: the codec may have moved to another USB port or
-         * computer, which renumbers its instance ("(6- USB Audio CODEC )"
-         * for a saved "(USB Audio CODEC )": K7EK 2026-12-15, started with
-         * no audio twice).  The same name but for that number finds it,
-         * again only when one device has it (dev_name.h). */
         bool by_instance = false;
         if (hits == 0) {
-            for (int i = 0; i < n; i++)
-                if (dev_name_same_but_instance(saved_name, names[i])) {
-                    if (hits == 0)
-                        hit = i;
-                    hits++;
-                }
+            hits = audio_match_windows_instances(audio_subsys, saved_name, names, n, &hit);
             by_instance = hits > 0;
         }
         if (hits == 1) {
@@ -3403,8 +3407,13 @@ static int audioio_init_local_buffers(void)
         return -1;
     }
 
-    capture_buffer = circular_buf_init(buffer_cap, SIGNAL_BUFFER_SIZE);
-    playback_buffer = circular_buf_init(buffer_play, SIGNAL_BUFFER_SIZE);
+    /* A priority-inheriting lock only when the audio threads will run
+     * SCHED_FIFO (see common/audio_rt.h); off, the rings are as before. */
+    bool rt = audio_rt_wanted();
+    capture_buffer = rt ? circular_buf_init_rt(buffer_cap, SIGNAL_BUFFER_SIZE)
+                        : circular_buf_init(buffer_cap, SIGNAL_BUFFER_SIZE);
+    playback_buffer = rt ? circular_buf_init_rt(buffer_play, SIGNAL_BUFFER_SIZE)
+                         : circular_buf_init(buffer_play, SIGNAL_BUFFER_SIZE);
     if (!capture_buffer || !playback_buffer)
     {
         if (capture_buffer)
@@ -3446,8 +3455,12 @@ int audioio_init_buffers(void)
         // Named cross-process SHM: the transport to an EXTERNAL signal source
         // (the radio daemon, e.g. sbitx_controller, via -x shm).  Only this
         // backend needs the fixed SHM names.
-        capture_buffer  = circular_buf_init_shm(SIGNAL_BUFFER_SIZE, (char *) SIGNAL_INPUT);
-        playback_buffer = circular_buf_init_shm(SIGNAL_BUFFER_SIZE, (char *) SIGNAL_OUTPUT);
+        // A priority-inheriting lock only when the audio threads will run
+        // SCHED_FIFO (see common/audio_rt.h); off, the rings are as before.
+        cbuf_handle_t (*init_shm)(size_t, char *) =
+            audio_rt_wanted() ? circular_buf_init_shm_rt : circular_buf_init_shm;
+        capture_buffer  = init_shm(SIGNAL_BUFFER_SIZE, (char *) SIGNAL_INPUT);
+        playback_buffer = init_shm(SIGNAL_BUFFER_SIZE, (char *) SIGNAL_OUTPUT);
         if (!capture_buffer || !playback_buffer)
         {
             HLOGE("audio-shm", "failed to initialize SHM audio buffers");

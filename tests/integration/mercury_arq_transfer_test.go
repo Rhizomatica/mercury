@@ -80,11 +80,13 @@ func TestMercuryARQCalleeAbortHoldsTheScan(t *testing.T) {
 // unkeys within the tail, not at the round's end, and the ABORT's one
 // DISCONNECT still reaches the callee (#592).  On air (VE4KLM, 2026-11-15
 // 17:07:34, JNOS "mbox reset") a 27 s round played on 20 s past the ABORT.
-// A->B at about -9 dB (SNR3k = -No - 14.82) keeps the caller's data on the
-// MFSK floor; B->A is clean, so B's patterns and polls reach A.
+// A->B at about -12 dB (SNR3k = -No - 14.82) keeps the caller's data on the
+// MFSK floor: at -9 dB some runs start a rung up, and the payload is through
+// before a floor round is keyed (#826).  B->A is clean, so B's patterns and
+// polls reach A.
 func TestMercuryARQAbortCutsTheFloorRound(t *testing.T) {
 	t.Setenv("MERCURY_TEST_ABORT_MIDROUND", "1")
-	t.Setenv("MERCURY_CH_NO_FWD", "-5.82")
+	t.Setenv("MERCURY_CH_NO_FWD", "-2.82")
 	t.Setenv("MERCURY_CH_NO_REV", "-24.82")
 	t.Setenv("MERCURY_TEST_PAYLOAD_B", "1024")
 	TestMercuryARQTransfer(t)
@@ -473,6 +475,14 @@ func TestMercuryARQTransfer(t *testing.T) {
 	}
 	if bw := os.Getenv("MERCURY_TEST_BW_B"); bw != "" {
 		setup = append(setup, setupCmd{connB, rwB, "BW" + bw, ""})
+	}
+	// MERCURY_TEST_HOST_CMD_A / _B=<command>: one more line from that
+	// station's host before the call (COMPRESSION OFF).
+	if c := os.Getenv("MERCURY_TEST_HOST_CMD_A"); c != "" {
+		setup = append(setup, setupCmd{connA, rwA, c, ""})
+	}
+	if c := os.Getenv("MERCURY_TEST_HOST_CMD_B"); c != "" {
+		setup = append(setup, setupCmd{connB, rwB, c, ""})
 	}
 	// MERCURY_TEST_LISTEN_DELAY_S=<s>: B starts listening that long after A's
 	// CONNECT, so A's fast CALLs go unheard and the connect goes on MFSK on a
@@ -1086,6 +1096,27 @@ func TestMercuryARQTransfer(t *testing.T) {
 	engine := params.Engine
 	if engine == "" {
 		engine = "ch"
+	}
+	// MERCURY_TEST_HAS_LOG[_B]=<text>: A's (B's) log must say it once the
+	// transfer is done -- for what the callee logs only when its carousel
+	// starts, which is after the caller's CONNECTED (EXPECT_LOG_B is read
+	// before that).  MERCURY_TEST_NOT_LOG[_B]=<text>: it must NOT say it -- the
+	// check that something did not happen (a session that did not compress).
+	for _, st := range []struct{ name, env string }{{"A", "MERCURY_TEST_HAS_LOG"}, {"B", "MERCURY_TEST_HAS_LOG_B"}} {
+		if want := os.Getenv(st.env); want != "" {
+			b, _ := os.ReadFile(timingLogs[st.name])
+			if !strings.Contains(string(b), want) {
+				failWithLogs("%s's log never said %q by the end of the transfer", st.name, want)
+			}
+		}
+	}
+	for _, st := range []struct{ name, env string }{{"A", "MERCURY_TEST_NOT_LOG"}, {"B", "MERCURY_TEST_NOT_LOG_B"}} {
+		if banned := os.Getenv(st.env); banned != "" {
+			b, _ := os.ReadFile(timingLogs[st.name])
+			if strings.Contains(string(b), banned) {
+				failWithLogs("%s's log said %q, which it must not", st.name, banned)
+			}
+		}
 	}
 	t.Logf("ARQ transfer complete over %s (No=%.1f dB): %d bytes delivered", engine, params.No_dBHz, len(payload))
 }

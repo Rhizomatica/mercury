@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"math/rand"
 	"net"
 	"os"
 	"os/exec"
@@ -213,7 +214,11 @@ func runBufferPulse(t *testing.T, upload bool) {
 			}
 		}
 	}
-	if _, err := dataA.Write(make([]byte, 20000)); err != nil {
+	// Bytes that do not compress: 20000 zeros go in one block, all of it in
+	// before the audio stops, and nothing is left to stall.
+	data := make([]byte, 20000)
+	rand.New(rand.NewSource(1)).Read(data)
+	if _, err := dataA.Write(data); err != nil {
 		t.Fatalf("write upload: %v", err)
 	}
 

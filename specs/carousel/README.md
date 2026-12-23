@@ -315,3 +315,32 @@ alarm), or by a poll with no round and no data.
   the code did until arch-2.0: the round arrived after the silence that set
   it, said the peer had a block, and a DISCONNECT waiting for the drain could
   still go.  Violates `Sound`.  Fixed: `take_pieces` clears `status_seen`.
+
+## BlockForm: a compressing session's blocks
+
+`BlockForm.tla` checks how a block goes, compressed or stored (`open_block`,
+`arq_crypto.c`'s `fill_compressed`, `car_comp_wins`), and that the two ends'
+models stay equal through it:
+
+    java -cp /opt/TLA+Toolbox/tla2tools.jar tlc2.TLC -workers 4 \
+        -metadir /tmp/tlc-blockform -config BlockForm.cfg BlockForm.tla
+
+The coder's cost of each byte is any of 1, 2 or 3 units against 2 stored: the
+model says nothing of real data, only that the rule holds whatever it is.
+
+- `BlockForm.cfg`: the code's rule.  The application gets every byte in order
+  (`InOrder`), a compressed block meets the model it was encoded on
+  (`Decodes`), the models are equal with nothing on the way (`ModelsEqual`),
+  and a block carries at least what its room holds stored, in no more air for
+  the same bytes (`NotBehind`): no error, 1004 distinct states.
+- `Mut_bf_short.cfg`: a block that did not shrink carries only the bytes the
+  coder took, as the code did until #840.  Violates `NotBehind`.
+- `Mut_bf_shrank.cfg`: compressed whenever it is shorter than the bytes it
+  took, though stored the block would hold more.  Violates `NotBehind`.
+- `Mut_bf_drain.cfg`: the sender reads the application again only once it holds
+  nothing, so the last block of a read is short with more waiting (#841
+  review).  Violates `NotBehind`.
+- `Mut_bf_noabsorb.cfg`: the sender's model misses the bytes the coder did not
+  reach.  Violates `ModelsEqual`.
+- `Mut_bf_deafrx.cfg`: the receiver's model misses the stored bytes.  Violates
+  `ModelsEqual`.

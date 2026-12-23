@@ -41,7 +41,7 @@ that index.
 | 17 | QAM16N2 | 242 | 562 | ARQ rung 6 (BW500) |
 | 18 | MFSK2K | 98 | 2000 | ARQ rung 1 (BW2300, BW2750) |
 | 19 | PSK3 | 133 | 1300 | ARQ rung 2 (BW2300, BW2750) |
-| 20 | PSKC | 14 | 1300 | ARQ control to a peer that hears me at 3 dB or more |
+| 20 | PSKC | 14 | 1300 | BW2300/BW2750 ARQ control to a peer that hears me at 3 dB or more |
 | 21 | QAM64C2 | 1192 | 2250 | ARQ rung 7 (BW2300) |
 | 22 | QAM64C2W | 1150 | 2750 | ARQ rung 7 (BW2750) |
 

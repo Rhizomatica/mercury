@@ -119,6 +119,7 @@ typedef struct {
     uint64_t air_ms;               /* on the air, all keydowns */
     uint64_t max_kd_ms;   /* longest keydown, PTT on to off */
     uint64_t heard_at, silent_ms;  /* the peer last heard (frame or pattern); the longest gap */
+    uint64_t app_last_ms, app_gap_ms;   /* the last delivery to the application; the longest gap between two */
     uint64_t poll_at;              /* my last poll above the floor (dark_polls) */
     int      dark_run;             /* ...polls in a row above it, nothing of the peer heard between */
 } station_t;
@@ -198,15 +199,12 @@ static bool asym;                                      /* an asym:A:B channel */
  * dates the end from its decode, sees it on time. */
 static uint64_t txend_late_ms;
 static double snr_dir[2];                              /* its SNR, by sender */
-/* Never exactly 0.0: car_on_frame takes that for "no estimate", which a
- * decoded frame always has -- at 0 dB (cliff:0, fade:0) the sim ran with no
- * SNR at all.  The control mode's offset is the channel's: this asks the
+/* The control mode's offset is the channel's: this asks the
  * channel what such a frame reads. */
 static double frame_snr(const station_t *rx, uint64_t f_start, int mode)
 {
-    double snr = sim_channel_mode_snr_db(ch, f_start, rx->id ^ 1, mode,
-                                         asym ? snr_dir[rx->id ^ 1] : snr_now);
-    return snr == 0.0 ? 0.001 : snr;
+    return sim_channel_mode_snr_db(ch, f_start, rx->id ^ 1, mode,
+                                   asym ? snr_dir[rx->id ^ 1] : snr_now);
 }
 /* CAR_SNR_OFFSET=<dB>: every estimate reads that much off, as a receiver
  * whose estimate reads low (on air estacao2 read 5-7 dB on every mode where
@@ -522,6 +520,8 @@ static void io_deliver(void *ctx, const uint8_t *buf, size_t len)
     if (s->rx_len + len > sizeof(s->rx)) len = sizeof(s->rx) - s->rx_len;
     memcpy(s->rx + s->rx_len, buf, len);
     s->rx_len += len;
+    if (s->app_last_ms && now_ms - s->app_last_ms > s->app_gap_ms) s->app_gap_ms = now_ms - s->app_last_ms;
+    s->app_last_ms = now_ms;
 }
 
 /* ---- run ------------------------------------------------------------------ */
@@ -754,7 +754,7 @@ void carousel_sim_run(uint64_t seed, const char *chan, bool bidir, uint64_t limi
 {
     trace = getenv("CAR_TRACE") != NULL;
     div_on = getenv("CAR_DIV") && sscanf(getenv("CAR_DIV"), "%lld:%lld", &div_delay_ms, &div_err_ms) == 2;
-    asym = false; step_back = NAN; ctl_step = false;
+    asym = false; step_at_s = -1.0; step_back = NAN; ctl_step = false;
     txend_late_ms = getenv("CAR_TXEND_LATE_MS") ? (uint64_t)atoll(getenv("CAR_TXEND_LATE_MS")) : 0;
     cs_decodable = getenv("CAR_CS_DECODABLE") != NULL;
     noise_from = noise_len = 0;
@@ -817,6 +817,7 @@ void carousel_sim_run(uint64_t seed, const char *chan, bool bidir, uint64_t limi
         station_t *s = &S[i];
         s->id = i;
         car_io_t io = { .keydown = io_keydown, .bind_rx = io_bind_rx, .peer_keyed = io_peer_keyed,
+                        .burst_ms = sim_channel_burst_ms,
                         .tx_read = io_tx_read, .tx_pending = io_tx_pending, .deliver = io_deliver,
                         .pattern = getenv("CAR_NOPATTERN") ? NULL : io_pattern,
                         .trace = io_trace, .ctx = s };
@@ -852,6 +853,10 @@ void carousel_sim_run(uint64_t seed, const char *chan, bool bidir, uint64_t limi
         car_seed_ctl_deaf(&s->car, peers ? CAR_DEAF_MFSK_TX : mfsk_connect || hears < line,
                           mine ? CAR_DEAF_MFSK_TX : mfsk_connect || heard < line);
         if (!getenv("CAR_NOHINT")) car_seed_snr(&s->car, (float)hears, (float)heard);   /* as arq_fsm.c's car_start */
+        /* CAR_COMP=1: payload compression on (#506).  The harness has no
+         * config file, so the knob stands in for [compression]: both ends
+         * on, the negotiation said yes. */
+        if (getenv("CAR_COMP")) car_set_comp(&s->car, strcmp(getenv("CAR_COMP"), "0") != 0);
         /* CAR_BW=500 or 2750: that bandwidth's ladder (car_set_bandwidth);
          * CAR_DEEP=1: a wider session connected on the 500 Hz MFSK, its floor */
         if (getenv("CAR_BW") || getenv("CAR_DEEP")) {
@@ -867,6 +872,77 @@ void carousel_sim_run(uint64_t seed, const char *chan, bool bidir, uint64_t limi
     for (int i = 0; i < CAR_SIM_BYTES; i++) {
         S[0].tx[i] = (uint8_t)((i * 13 + 7) & 0xFF);
         S[1].tx[i] = (uint8_t)((i * 29 + 3) & 0xFF);
+    }
+    /* CAR_RANDOM_PAYLOAD=1: payload that does not compress, so the stored
+     * fallback (#506) is the path -- the block goes out as it came, tagged
+     * 0, and the session is the one without compression. */
+    if (getenv("CAR_RANDOM_PAYLOAD")) {
+        uint64_t x = 20261112u;
+        for (int i = 0; i < CAR_SIM_BYTES; i++) {
+            S[0].tx[i] = (uint8_t)(sc_rand(&x) >> 24);
+            S[1].tx[i] = (uint8_t)(sc_rand(&x) >> 24);
+        }
+    }
+    /* CAR_PROSE_PAYLOAD=1: English-like text, words drawn from a common-word
+     * bag (~2.7x at zstd -3) -- not the pattern payload, which compresses
+     * ~100x and fits any block's trial whatever the depth.  This is the bulk
+     * arm (#506): the whole transfer sits in the buffer when the first block
+     * opens, the depth a real transfer runs at. */
+    if (getenv("CAR_PROSE_PAYLOAD") || getenv("CAR_MIXED_PAYLOAD")) {
+        static const char *words[] = {
+            "the", "of", "and", "to", "in", "a", "is", "that", "it", "was",
+            "for", "on", "are", "with", "as", "this", "be", "at", "have",
+            "from", "or", "one", "had", "by", "word", "but", "not", "what",
+            "all", "were", "we", "when", "your", "can", "said", "there",
+            "use", "each", "which", "she", "do", "how", "their", "if",
+            "will", "up", "other", "about", "out", "many", "then", "them",
+            "these", "so", "some", "her", "would", "make", "like", "him",
+            "into", "time", "has", "look", "two", "more", "write", "go",
+            "see", "number", "no", "way", "could", "people", "my", "than",
+            "first", "water", "been", "call", "who", "oil", "its", "now",
+            "find", "long", "down", "day", "did", "get", "come", "made",
+            "may", "part", "over", "new", "sound", "take", "only", "little",
+        };
+        uint64_t x = 20261114u;
+        for (int s = 0; s < 2; s++) {
+            size_t pos = 0;
+            while (pos < CAR_SIM_BYTES) {
+                int n = 4 + (int)(sc_rand(&x) % 8);      /* words in a sentence */
+                for (int w = 0; w < n && pos < CAR_SIM_BYTES; w++) {
+                    const char *wd = words[sc_rand(&x) % (sizeof words / sizeof *words)];
+                    size_t wl = strlen(wd);
+                    if (pos + wl + 2 > CAR_SIM_BYTES) { pos = CAR_SIM_BYTES; break; }
+                    memcpy(S[s].tx + pos, wd, wl);
+                    pos += wl;
+                    S[s].tx[pos++] = w == n - 1 ? '.' : ' ';
+                }
+            }
+        }
+    }
+    /* CAR_MIXED_PAYLOAD=1: that text with incompressible stretches in it
+     * (an attachment in a message), so stored blocks come between compressed
+     * ones -- the case a model that carries across blocks has to keep in
+     * step through: the receiver must feed what was stored through its own
+     * model, or every compressed block after the first stored one decodes
+     * to garbage. */
+    if (getenv("CAR_MIXED_PAYLOAD")) {
+        uint64_t x = 20261120u;
+        for (int s = 0; s < 2; s++)
+            for (int i = 0; i < CAR_SIM_BYTES; i++)
+                if ((i >= 1200 && i < 4200) || (i >= 6000 && i < 7000))
+                    S[s].tx[i] = (uint8_t)(sc_rand(&x) >> 24);
+    }
+    /* CAR_PAYLOAD_FILE=<path>: the first CAR_SIM_BYTES of a real file, in both
+     * directions (a short file is repeated): the ratio and airtime of what
+     * a mailbox or a log holds, not of a synthetic payload (#506). */
+    if (getenv("CAR_PAYLOAD_FILE")) {
+        FILE *pf = fopen(getenv("CAR_PAYLOAD_FILE"), "rb");
+        if (pf) {
+            size_t got = fread(S[0].tx, 1, CAR_SIM_BYTES, pf);
+            fclose(pf);
+            for (size_t i = got; got && i < CAR_SIM_BYTES; i++) S[0].tx[i] = S[0].tx[i - got];
+            memcpy(S[1].tx, S[0].tx, CAR_SIM_BYTES);
+        }
     }
     S[0].tx_len = CAR_SIM_BYTES;
     S[1].tx_len = bidir ? CAR_SIM_BYTES : 0;
@@ -997,7 +1073,8 @@ void carousel_sim_run(uint64_t seed, const char *chan, bool bidir, uint64_t limi
     res->air_ms[0] = S[0].air_ms; res->air_ms[1] = S[1].air_ms;
     res->max_kd_ms[0] = S[0].max_kd_ms; res->max_kd_ms[1] = S[1].max_kd_ms;
     now_ms = confirm_ms ? confirm_ms : done_ms ? done_ms : limit_ms;   /* ...and the silence still running */
-    for (int i = 0; i < 2; i++) { heard(&S[i]); res->silent_ms[i] = S[i].silent_ms; }
+    for (int i = 0; i < 2; i++) { heard(&S[i]); res->silent_ms[i] = S[i].silent_ms; res->app_gap_ms[i] = S[i].app_gap_ms; }
+    for (int i = 0; i < 2; i++) car_set_comp(&S[i].car, false);   /* a compressing session's models (#506) */
     res->msgs = script ? sc_n : 0;
     for (int k = 0; k < res->msgs; k++)
         res->msg_delay_ms[k] = sc[k].delivered ? sc[k].delivered - sc[k].written : UINT64_MAX;

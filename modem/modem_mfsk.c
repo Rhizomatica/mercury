@@ -959,6 +959,16 @@ static double mfsk_median(double *v, int n)
     return n & 1 ? v[n / 2] : 0.5 * (v[n / 2 - 1] + v[n / 2]);
 }
 
+/* A few parity errors can remain when all info bits are right. But a
+ * completely failed decode can pass CRC16 by chance, especially over
+ * several timing hypotheses. Apply both checks to every attempt. */
+static int mfsk_decode_llrs(mfsk_modem_t *h, uint8_t *bytes_out)
+{
+    int out_bits[MFSK_LDPC_MAXK];
+    return mfsk_ldpc_candidate_ws(h->ldpc, h->code, h->llr_di, out_bits, 50) &&
+           mfsk_frame_crc_ok(h, out_bits, bytes_out);
+}
+
 /* Demod and decode the payload as rd reads it, the dial offset refined about
  * acquisition's.  Leaves the LLRs in llr_di and what it did in dm_*; returns
  * whether the frame passed its CRC (bytes_out filled). */
@@ -1041,11 +1051,7 @@ static int mfsk_decode_at(mfsk_modem_t *h, long key, const mfsk_read_t *rd, uint
     h->dm_snr_s = snr_s;
     h->dm_snr_n = snr_n;
 
-    /* The CRC decides, not the LDPC's parity check: an unconverged decode
-     * can still carry the right info bits. */
-    int out_bits[MFSK_LDPC_MAXK];   /* not static: decoders run side by side */
-    (void)mfsk_ldpc_decode_ws(h->ldpc, h->code, h->llr_di, out_bits, 50);
-    return mfsk_frame_crc_ok(h, out_bits, bytes_out);
+    return mfsk_decode_llrs(h, bytes_out);
 }
 
 /* A burst with a gap (MFSK_SLIP_MIN): its payload read from the preamble's
@@ -1210,9 +1216,7 @@ static int mfsk_try_payload(mfsk_modem_t *h, int payoff, int ref, int pre_payoff
              * so a growing magnitude changes its behaviour as copies pile up. */
             float inv = 1.0f / (float)h->harq_copies;
             for (int i = 0; i < h->code->N; i++) h->llr_di[i] = h->llr_acc[i] * inv;
-            int out_bits[MFSK_LDPC_MAXK];
-            (void)mfsk_ldpc_decode_ws(h->ldpc, h->code, h->llr_di, out_bits, 50);
-            pass = mfsk_frame_crc_ok(h, out_bits, bytes_out);
+            pass = mfsk_decode_llrs(h, bytes_out);
         }
         if (pass)
         {
@@ -1467,8 +1471,10 @@ static int mfsk_carrier_sense(mfsk_modem_t *h, int search_len)
     if (h->carrier_scan_abs - CS_OVERLAP_SYMB * h->Nr > from_abs)
         from_abs = h->carrier_scan_abs - CS_OVERLAP_SYMB * h->Nr;
     int best = mfsk_cs_find(h, &from_abs);
-    /* Positions within P symbols of the end cannot be tested yet. */
-    h->carrier_scan_abs = end_abs - (long)(h->P + 2) * h->Nr;
+    /* Positions within P symbols of the end cannot be tested yet.  Only forward: after a
+     * decode carrier_scan_abs sits past the decoded burst's end (mfsk_rx_consume). */
+    if (end_abs - (long)(h->P + 2) * h->Nr > h->carrier_scan_abs)
+        h->carrier_scan_abs = end_abs - (long)(h->P + 2) * h->Nr;
     if (best < 0) return 0;
     h->carrier_abs = from_abs + best;
     h->carrier_judged = false;
@@ -1534,7 +1540,13 @@ static void mfsk_rx_consume(mfsk_modem_t *h, int pay8, int ref)
     double end = st + ((double)h->NPAY + h->P) * h->Nofdm * h->rate - h->Nofdm;
     int drop = end > 0.0 ? (int)end : 0;
     drop = drop / h->dec * h->dec;
-    if (drop >= h->rxlen) { mfsk_rx_window_clear(h); return; }
+    /* A frame can decode before its postamble is all in.  The rest of it then arrives after
+     * the window was cleared, and carrier sense took a match on it for a new burst (MFSK500:
+     * sync up to 24 s after a good frame).  So carrier sense starts behind the burst's end,
+     * less an eighth of a symbol of slack for the next burst's preamble. */
+    long past = h->n_abs / h->dec + (long)((end + h->Nofdm) / h->dec) - h->Nr / 8
+              + CS_OVERLAP_SYMB * h->Nr;
+    if (drop >= h->rxlen) { mfsk_rx_window_clear(h); h->carrier_scan_abs = past; return; }
     mfsk_rx_drop(h, drop);
     mfsk_cs_forget(h);
     h->pre_scan_abs = h->pst_scan_abs = -1;
@@ -1542,6 +1554,7 @@ static void mfsk_rx_consume(mfsk_modem_t *h, int pay8, int ref)
     h->tried_abs  = -1;
     h->reject_abs = -1;
     h->pre_fail_abs = -1;
+    h->carrier_scan_abs = past;
 }
 
 static int mfsk_be_rawdata_rx(void *ctx, uint8_t *bytes_out, const int16_t *demod_in)

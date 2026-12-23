@@ -66,7 +66,7 @@ its own responses always end in CR alone.
 Command names are matched as **whole words**: `ABORTX` is not `ABORT`, and
 `MONITORING` is not `MONITOR`.  Extra words where a command takes none, or a
 word after its last argument, are `WRONG` (`ABORT SESSION`, `DISCONNECT
-NOW`, `MONITOR ON junk`); the no-ops `COMPRESSION`, `IGNOREKISSDCD` and
+NOW`, `MONITOR ON junk`); `COMPRESSION` and the no-ops `IGNOREKISSDCD` and
 `GATEWAY` take whatever follows without checking it.
 
 ---
@@ -85,7 +85,10 @@ MYCALL <callsign> [<secondary1> <secondary2> ...]\r
 
 **Response:** `OK\r` on success, `WRONG\r` on error.  After `OK`, an
 asynchronous `REGISTERED <callsign>\r` notification confirms the callsign is
-recognised (VARA compatibility).
+recognised (VARA compatibility).  Both are sent once the callsigns are in
+effect, so whatever the host asks next (`CWID\r`, for example) is answered for
+them.  If Mercury is too busy to apply them within 1 s, it answers anyway and
+logs a warning.
 
 The first token is the **primary callsign**, used as the
 source address for outgoing `CALL` and `ACCEPT` frames.  Any additional
@@ -190,11 +193,13 @@ returns the negotiated token in `ACCEPT`. If either side is `BW500`, the session
 stays at `500` on both ends. If both sides are wide, the session keeps the lower
 wide token (`2300` or `2750`) and `CONNECTED ... BW` reports that negotiated value.
 
-#### Not answering 500 Hz callers
+#### Not taking 500 Hz sessions
 
-A station that takes only wide sessions can refuse the narrowband sessions
-it is called for: set `answer_bw500 = false` in the `[arq]` section of
-`mercury.ini`.  It is meant for wide stations in the US ACDS segments, where
+A station that takes only wide sessions can refuse narrowband ones: untick
+**Settings > Connections > Accept 500 Hz connections** in the Mercury window,
+or set `answer_bw500 = false` in the `[arq]` section of `mercury.ini`.  The
+box is that setting: it applies from the next CALL, without a restart, and is
+saved to `mercury.ini`.  It is meant for wide stations in the US ACDS segments, where
 automatically controlled wideband stations must operate and narrowband ones
 have other places to go.
 
@@ -204,9 +209,10 @@ have other places to go.
   off)`.  The protocol has no refusal frame, so silence is the answer, as
   when encryption is required and the caller cannot encrypt: the caller
   keeps calling until its call ends (`RETRIES`, `call_max_s`).
-- The CALL's bandwidth decides, not the mode it arrives on.  A `BW2300` or
-  `BW2750` caller also sends CALLs on the 500 Hz MFSK (`call_mfsk500`); they
-  advertise its own bandwidth and are answered.
+- A CALL on the 500 Hz MFSK is not answered either, whatever it advertises:
+  the answer and the session's floor would be on that mode.  A `BW2300` or
+  `BW2750` caller sends some there (`call_mfsk500`); its CALLs on DATAC16 and
+  the 1 kHz MFSK are answered.
 - A scanning host is held while any CALL arrives, before Mercury knows whom
   it is for (`PENDING`), and released 2 s after a CALL it does not answer
   (`CANCELPENDING`), as for a CALL to another station.
@@ -214,9 +220,20 @@ have other places to go.
   still ends at once, and a new CALL of its at 500 Hz is not answered.  A
   session that was up is reported `DISCONNECTED`; a call being answered,
   `CANCELPENDING`.
-- Only calls to this station are affected.  This station's own CONNECT to a
-  `BW500` station still connects at 500 Hz (the callee answers with the
-  lower bandwidth); keep it from calling narrow by keeping its own `BW` wide.
+- This station's own CONNECT at `BW2300` or `BW2750` ends with
+  `DISCONNECTED` if the station it calls answers at 500 Hz, as one whose
+  scanner is in a `BW500` slot does.  The log says `CALL: <call> answered at
+  500 Hz -- giving up, not connecting`.  One DISCONNECT frees the called
+  station and its scanner, and `DISCONNECTED` comes once it is out, about 5 s
+  later.
+- A CONNECT made at `BW500` still connects at 500 Hz: the host asked for it.
+- So does a wide station calling this one while its own host has it at
+  `BW500`: a scanner that sets the bandwidth for each channel should set
+  `BW2300` or `BW2750` on all of them.
+- This station's own CALLs on the 500 Hz MFSK are a separate setting: set
+  `call_mfsk500 = false` too.
+- DATAC16 (CALLs, ACCEPTs, control) and DATAC3 (rung 3) are narrow modes of
+  every session, wide ones included, and are not affected.
 
 The side effect to expect: wide stations calling you hold their CALLs while
 a narrow one calls you (see `RETRIES`, the wait for a station taking
@@ -231,17 +248,38 @@ station.
 
 ### COMPRESSION
 
-No-op for VARA client compatibility.
+Compress the payload of the sessions this station calls, as VARA's command.
 
 ```
-COMPRESSION ON\r
 COMPRESSION OFF\r
+COMPRESSION TEXT\r
+COMPRESSION FILES\r
 ```
 
-**Response:** `OK\r` (always).
+**Response:** `OK\r`.
 
-Mercury does not use compression; this command exists so VARA-compatible
-clients can connect without errors.
+| Command | Calls this station makes |
+|---|---|
+| none sent | compressed |
+| `COMPRESSION OFF` | not compressed |
+| `COMPRESSION TEXT`, `COMPRESSION ON` | compressed |
+| `COMPRESSION FILES` | compressed, the same way: one coder serves both |
+
+- The **calling** station decides, for both directions of the session.  A
+  call this station answers follows its caller, whatever the program here
+  sent.
+- It counts from the next `CONNECT`, and lasts while the program stays
+  connected to the control port: the next one starts at the default.
+- Nothing changes for the program: it writes and reads the same bytes, and
+  `BUFFER` counts the bytes it wrote.  Data that does not shrink is sent as
+  it came, at a cost of one byte a block.  A program that compresses its own
+  data (Winlink's B2F) can send `OFF`, as Pat does.
+- It works with encryption: the data is compressed, then encrypted.
+- A session is never compressed if the other station is Mercury 1.9.28 or
+  older, or if either station has `[compression] mode =
+  off` in its ini.
+- Any other argument (BPQ32 sends `COMPRESSION 1`) is answered `OK` and
+  changes nothing.
 
 ---
 
@@ -1665,6 +1703,24 @@ poll; if the poll says it is not in after all, its bytes go back on `BUFFER`.
 `0` itself is only ever sent once every byte has been acknowledged: while any
 is not, `BUFFER` says at least `1`.
 
+A session can end with bytes unacknowledged: the peer hangs up, or the link is
+lost.  Those bytes are dropped, and `DISCONNECTED` comes while `BUFFER` is still
+above `0`.  The `BUFFER 0` after `DISCONNECTED` says only that the queue is
+empty.  So a `BUFFER 0` before `DISCONNECTED` means delivered, and a last
+`BUFFER` above `0` at `DISCONNECTED` means that many bytes are not known to
+have arrived (some may have: their acknowledgement can be what was lost).  Up
+to 1.9.28 a `BUFFER 0` could come about a second before the `DISCONNECTED` of a
+session the peer ended with bytes unacknowledged (#834).  Bytes the host itself
+discards leave the count at once: `ABORT`, `CLEANTXBUFFER`, and a `CONNECT` that
+replaces a session still ending.
+
+An encrypted session that fails (a record does not authenticate, for one) is
+ended by Mercury, and what the host has queued is dropped at once.  `BUFFER`
+then says at least `1` until `DISCONNECTED`, even if nothing was queued: what
+the host writes meanwhile is dropped too.  A `CONNECT` sent before that
+`DISCONNECTED` replaces the session, as above: `BUFFER` drops at once and
+counts the bytes written for the new call.
+
 While the peer's data is still on its way and neither data nor a `BUFFER`
 above `0` has passed for 50 s, Mercury sends `BUFFER 1` followed at once by
 the true count.  BPQ32 closes a Winlink session after about 130 s with neither,
@@ -1729,6 +1785,10 @@ port only carries payload when a session is CONNECTED.
 Bytes written while no session is up are held in the TX queue (`BUFFER`
 counts them) and go out as the first payload of the next session.  A host
 may write as soon as it sends `CONNECT`; those bytes are kept for that call.
+With `[crypto]` on, `BUFFER` counts them too, while the call is placed and
+during the encryption handshake, in which they wait.  Up to 1.9.28 it left
+them out there: `0` with no session up, and only Mercury's handshake message
+during the handshake.
 Bytes are dropped when:
 
 - the data client disconnects while the station is idle or listening (no

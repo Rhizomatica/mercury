@@ -82,6 +82,8 @@ typedef struct {
     int    (*peer_keyed)(void *ctx);
     /* The application's queue: take up to max bytes; how many are waiting. */
     size_t (*tx_read)(void *ctx, uint8_t *buf, size_t max);
+    /* Optional: of the last tx_read's bytes, the application's; 0: as many. */
+    size_t (*tx_read_app)(void *ctx);
     size_t (*tx_pending)(void *ctx);
     /* Bytes for the application, in order. */
     void   (*deliver)(void *ctx, const uint8_t *buf, size_t len);
@@ -105,6 +107,9 @@ typedef struct {
      * the station's (car_set_max_keydown_ms).  Per end, so the sim can set
      * one. */
     uint32_t max_keydown_ms;
+    /* Time from preamble to postamble. NULL for a simulator that
+     * transmits for the whole frame budget. */
+    uint32_t (*burst_ms)(int mode);
 } car_io_t;
 
 enum { CAR_PATTERN_ACK = 0, CAR_PATTERN_BREAK = 1 };
@@ -160,6 +165,20 @@ enum { ANC_POLL, ANC_DONE, ANC_ROUND, ANC_REQ, ANC_PATTERN, ANC_BOTH, ANC_END };
 typedef struct {
     car_io_t io;
     bool     master;                /* the caller: the session's only timing master */
+    bool     comp;                  /* payload compression negotiated (#506): blocks
+                                     * carry a one-byte tag (0 stored, 1 compressed) and
+                                     * compress before their check; the peer's
+                                     * decompress after theirs */
+    void    *comp_cs;               /* the session's send model (car_comp) */
+    void    *comp_ds;               /* the session's receive model (car_comp) */
+    uint8_t *comp_buf;              /* the application's bytes read but not yet in
+                                     * a block (#506): a compressed block holds
+                                     * more of them than the wire does, and the
+                                     * window counts blocks, so the in-flight
+                                     * bytes must not fall with the compression */
+    size_t  comp_len, comp_pos;     /* ...how many, and how many are cut in */
+    uint8_t *comp_app;              /* the peer's decompressed bytes: as many as
+                                     * a block may carry (CAR_COMP_READ_MAX) */
     bool     idle;                  /* nothing in flight either way */
     int      rx_level;              /* what the payload decoder is bound to */
     int      snr_level;             /* where the SNR measured here starts the peer */
@@ -253,6 +272,7 @@ typedef struct {
                                      * my control to a deaf S goes there (my_ctl_mode) */
     bool     s_asked_new;           /* my poll on the air asks M for another rung */
     int      ok_lv;                 /* the rung of my last round the peer answered (-1: none) */
+    uint64_t datac16_ms;            /* last valid DATAC16 control, not a poll on a data rung (BW500) */
     uint64_t peer_data_ms;          /* when a frame of the peer's data last came (M: the offer; both: the SNR estimate) */
     bool     fell_back;             /* M: my last round went back to it */
 
@@ -355,16 +375,15 @@ uint32_t car_decode_bound_ms(int mode);
  * radio; the connect's TX-MFSK-only bit).  Its peer holds it in ctl_deaf,
  * the station itself in peer_ctl_deaf; nothing the session hears clears it. */
 /* LOSS is deaf by the peer's control going missing while the peer is heard:
- * two asks unanswered (ctl_deaf_on_asks in carousel.c), where the reading
- * sits in the band DATAC16 decodes only part of.  Only M sets it.  It ends
- * after LOSS_HOLD_MS (60 s), back to what the reading says, or sooner on a
- * reading well above that band. */
+ * repeated misses (ctl_deaf_on_asks, ctl_deaf_on_floor_silence). Only M
+ * sets it. It ends after LOSS_HOLD_MS (60 s), back to what the reading
+ * says, or outside BW500 sooner on a reading well above the control mode. */
 enum { CAR_DEAF_SNR = 1, CAR_DEAF_HARD = 2, CAR_DEAF_MFSK_TX = 3, CAR_DEAF_LOSS = 4 };
 /* Seed, from the connect exchange, whether each end hears the other below the
  * control mode (CAR_DEAF_*; see ctl_on_floor in carousel.c).  Frames keep
  * both current, all but MFSK_TX. */
 void car_seed_ctl_deaf(car_t *c, uint8_t mine, uint8_t peers);
-/* The connect's SNRs: mine (0: unknown), the reading of the peer's connect
+/* The connect's SNRs: mine (NAN: unknown), the reading of the peer's connect
  * frame -- the carousel's first, so its first control frame reports one --
  * and the peer's of mine (NAN: unknown; the caller has it from the ACCEPT). */
 void car_seed_snr(car_t *c, float mine, float peers);
@@ -380,7 +399,7 @@ void car_start_receiver(car_t *c, uint64_t now);
 
 /* A frame came in.  control: the control decoder (DATAC16) produced it;
  * otherwise mode is the payload decoder's.  snr_db: the decoder's estimate
- * for it, 0 when unknown.  age_ms: how long ago the frame ended (0 when the
+ * for it, NAN when unknown.  age_ms: how long ago the frame ended (0 when the
  * decode was immediate); one older than its mode's decode bound is data,
  * never a time to answer at. */
 bool car_on_frame(car_t *c, uint64_t now, const uint8_t *bytes, size_t len, int mode, bool control,
@@ -439,6 +458,11 @@ void car_set_steady_climb(bool on); /* rx: climbs on a steady link ([arq] steady
  * (modem_backend_t.rx_fade_db; 0 unknown). */
 void car_note_fade(car_t *c, int mode, bool control, float fade_db);
 void car_set_deaf_mfsk_keep(bool on); /* a deaf receiver keeps an MFSK rung that delivers ([arq] deaf_mfsk_keep, off) */
+/* Payload compression (#506): on, blocks compress before their check and the
+ * peer's decompress after theirs (the negotiation said yes).  Off frees the
+ * models.  The backend is car_comp (PPMd7), always built. */
+size_t car_drop_unopened(car_t *c);     /* CLEANTXBUFFER: the bytes held for compression that no block took; dropped, counted */
+bool car_set_comp(car_t *c, bool on);   /* false: turning it on ran out of memory, and the car has failed (car_failed) */
 /* The longest keydown this station keys, in ms (0: the protocol's 30 s
  * round); rounds it accepts stay at 30 s (arq:max_keydown_s, #445).  A
  * session takes it at car_init unless its car_io_t sets one. */

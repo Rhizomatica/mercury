@@ -90,6 +90,7 @@ void test_connect_report_of_0_db_is_kept(void)
     uint64_t at = 99;
     car_seed_snr(&car, NAN, NAN);                     /* no report */
     TEST_ASSERT_FALSE(car_ui_peer_snr(&car, &db, &at));
+    TEST_ASSERT_FALSE(car.snr_valid);
 
     car_seed_snr(&car, NAN, 0.0f);                    /* 0 dB, no reading of mine */
     TEST_ASSERT_TRUE(car_ui_peer_snr(&car, &db, &at));
@@ -97,10 +98,53 @@ void test_connect_report_of_0_db_is_kept(void)
     TEST_ASSERT_EQUAL_UINT64(0, at);                  /* the connect's */
     TEST_ASSERT_TRUE(isnan(peer_hears_me_db(&car)));  /* raw until the peer reports again */
 
+    car_seed_snr(&car, 0.0f, -3.0f);
+    TEST_ASSERT_TRUE(car.snr_valid);
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, car.snr_ema);
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, car.peer_snr_mine);
+
     car_seed_snr(&car, 5.0f, -3.0f);                  /* with a reading of mine */
     TEST_ASSERT_TRUE(car_ui_peer_snr(&car, &db, &at));
     TEST_ASSERT_EQUAL_FLOAT(-3.0f, db);
     TEST_ASSERT_EQUAL_FLOAT(5.0f, car.peer_snr_mine);
+}
+
+/* What S says it holds in its ack of a round of M's: a banner M has had but
+ * not yet acked by a poll is not counted beside new bytes (KG9NI <- K7EK,
+ * 18 Dec 2026 14:11:58Z: 86 bytes before a 3-byte message made it a medium
+ * backlog, and the poll for it asked for 7 DATAC3 frames). */
+static size_t pending;
+static size_t pending_bytes(void *ctx) { (void)ctx; return pending; }
+static void banner_out(int sent)
+{
+    car.io.tx_pending = pending_bytes;
+    pending = 3;
+    car.nsb = 1;
+    car.sb[0].K = car.sb[0].need = 12;
+    car.sb[0].round_sent = sent;
+    car.anc.on = true;
+    car.anc.kind = ANC_ROUND;                         /* M took its turn */
+}
+
+void test_an_answered_banner_is_not_backlog(void)
+{
+    banner_out(12);
+    TEST_ASSERT_EQUAL_INT(BL_SMALL, my_backlog(&car));
+}
+
+void test_unretired_data_still_counts_otherwise(void)
+{
+    banner_out(11);                                   /* not all of it went */
+    TEST_ASSERT_EQUAL_INT(BL_MEDIUM, my_backlog(&car));
+    banner_out(12);
+    car.anc.kind = ANC_POLL;                          /* M polled: it says what it needs */
+    TEST_ASSERT_EQUAL_INT(BL_MEDIUM, my_backlog(&car));
+    banner_out(12);
+    car.master = true;                                /* S answers M's rounds with polls */
+    TEST_ASSERT_EQUAL_INT(BL_MEDIUM, my_backlog(&car));
+    banner_out(12);
+    pending = 0;                                      /* nothing new: never "none" */
+    TEST_ASSERT_NOT_EQUAL(BL_NONE, my_backlog(&car));
 }
 
 int main(void)
@@ -110,6 +154,8 @@ int main(void)
     RUN_TEST(test_medium_answer_shrinks_the_poll);
     RUN_TEST(test_hint_does_not_grow_the_poll);
     RUN_TEST(test_no_hint_keeps_the_poll);
+    RUN_TEST(test_an_answered_banner_is_not_backlog);
+    RUN_TEST(test_unretired_data_still_counts_otherwise);
     RUN_TEST(test_poll_carries_the_peers_snr_to_the_ui);
     RUN_TEST(test_connect_report_of_0_db_is_kept);
     return UNITY_END();
