@@ -1346,6 +1346,19 @@ void test_mfsk_modem_in_frame_spread(void)
     }
 }
 
+/* The 16-tone rung near its edge on white noise: its guard is 2 ms, and the
+ * preamble alone places the read badly often enough to lose the frame
+ * (mfsk_refine_start): 22 of these 30 decode, 14 without it. */
+void test_mfsk_modem_w4_places_its_read_in_the_guard(void)
+{
+    int got = 0;
+    for (int s = 1; s <= 30; s++)
+        got += !isnan(snr_reading(MERCURY_MODE_MFSK_W4, -6.0, CH_WHITE, 0x5851F42D4C957F2DULL + 7919ULL * (uint64_t)s));
+    char msg[64];
+    snprintf(msg, sizeof msg, "%d of 30 decoded at -6 dB", got);
+    TEST_ASSERT_TRUE_MESSAGE(got >= 18, msg);
+}
+
 /* The reading is the channel's, whatever the receiver passes or adds outside
  * the tones, and the same at every geometry.  On air the 2 kHz MFSK read
  * 6.6-7.3 dB over DATAC16 at K7EK and KG9NI and 12.3 dB under at VE4KLM, in
@@ -1913,5 +1926,6 @@ int main(void)
     RUN_TEST(test_mfsk_pattern_heard_at_the_offset_every_geometry_measured);
     RUN_TEST(test_mfsk_modem_snr_reads_the_channel_at_every_geometry);
     RUN_TEST(test_mfsk_modem_in_frame_spread);
+    RUN_TEST(test_mfsk_modem_w4_places_its_read_in_the_guard);
     return UNITY_END();
 }

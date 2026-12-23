@@ -1149,6 +1149,38 @@ static int mfsk_try_split(mfsk_modem_t *h, long key, int payoff, int ref, int pr
  * -1), it is read once more with a switch between the two (mfsk_try_split). */
 static int mfsk_try_split(mfsk_modem_t *h, long key, int payoff, int ref, int pre_payoff,
                           uint8_t *bytes_out);
+
+/* Where in the guard the payload is read, from the payload itself.
+ *
+ * The anchor comes from correlating P known symbols, and noise or a two-path
+ * fade pulls that peak late or early by a good part of a short guard: the
+ * symbols are then read with their neighbour's head inside the window.  Read
+ * the payload a guard early to half a guard late, in eighths of a guard, and
+ * keep the place whose strongest tones carry the most energy: hundreds of
+ * symbols place the window where the preamble's few could not, as for the
+ * dial offset (mfsk_refine_hb).  One decode follows, so it adds no CRC trial.
+ *
+ * MERCURY_MODE_MFSK_W4 only: its guard is 2 ms.  Through the real modem, the
+ * same 300 bursts read without this and with it: white noise at -6 dB SNR3k
+ * 216 -> 287; CCIR Poor at 0 / -1 / -2 / -3 dB 242 -> 270, 199 -> 234,
+ * 131 -> 166, 69 -> 97.  The other geometries' guards are 2 to 8 times as long, and their
+ * decodes stay as they were. */
+static double mfsk_refine_start(const mfsk_modem_t *h, double st, double rate)
+{
+    int gi = h->Nofdm - h->nfft;
+    int step = gi / 8 > 0 ? gi / 8 : 1;
+    double best_e = -1.0, best = st;
+    for (int d = -gi; d <= gi / 2; d += step)
+    {
+        double x = st + d;
+        if (!mfsk_pay_fits(h, x, rate)) continue;
+        mfsk_read_t rd = mfsk_read_one(h, x, rate);
+        double e = mfsk_pay_energy(h, &rd, h->freq_hb * rate, 2);
+        if (e > best_e) { best_e = e; best = x; }
+    }
+    return best;
+}
+
 static int mfsk_try_payload(mfsk_modem_t *h, int payoff, int ref, int pre_payoff,
                             uint8_t *bytes_out)
 {
@@ -1159,6 +1191,8 @@ static int mfsk_try_payload(mfsk_modem_t *h, int payoff, int ref, int pre_payoff
         double st = mfsk_pay_start(h, payoff, ref, h->rate);
         if (!mfsk_pay_fits(h, st, h->rate))
             return 0;
+        if (h->mode == MERCURY_MODE_MFSK_W4)
+            st = mfsk_refine_start(h, st, h->rate);
         mfsk_read_t rd = mfsk_read_one(h, st, h->rate);
         pass = mfsk_decode_at(h, key, &rd, bytes_out);
     }
