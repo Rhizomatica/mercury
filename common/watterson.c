@@ -286,6 +286,9 @@ int watterson_add_path(watterson_t *w, float delay_ms, float doppler_hz,
         return -1;
     if (!isfinite(doppler_hz) || doppler_hz < 0.0f)
         return -1;
+    if (w->spectrum == WATTERSON_SPECTRUM_LEGACY &&
+        doppler_hz >= 0.5f * (float)w->sample_rate)
+        return -1;
     if (!isfinite(freq_hz))
         return -1;
     if (!isfinite(gain) || gain < 0.0f || gain > 1.0f)
@@ -511,6 +514,8 @@ int watterson_apply_preset(watterson_t *w, const watterson_preset_t *preset)
 void watterson_set_noise(watterson_t *w, float nodb)
 {
     assert(w != NULL);
+    if (!isfinite(nodb))
+        return;
 
     if (nodb < -150.0f)
     {
