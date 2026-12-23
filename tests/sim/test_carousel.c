@@ -528,35 +528,34 @@ static void test_carousel_round_with_its_poll_scored_as_declared(void)
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, r.under_scored, "scored as fewer frames than were sent");
 }
 
-/* CAR_CTL_SNR_OFFSET: the control frames' estimate reads that much off, and
- * only theirs (#501).  The frames are still decoded and delivered -- the knob
- * is the estimate, not the channel -- so the session still completes, and the
- * data frames' readings do not move.  The default (0) is the channel as it
- * reads: the same run, down to the frame count. */
+/* CAR_CTL_SNR_OFFSET moves DATAC16 only (#501), not PSKC or payload.
+ * Stay below the fast control threshold to measure DATAC16, then check
+ * the switch to PSKC separately. */
 static void test_carousel_ctl_snr_offset_moves_only_the_control_reading(void)
 {
     car_sim_result_t plain, zero, off;
     char what[96];
 
-    carousel_sim_run(3, "cliff:10", false, LIMIT_MS, &plain);
+    carousel_sim_run(3, "cliff:2", false, LIMIT_MS, &plain);
     setenv("CAR_CTL_SNR_OFFSET", "0", 1);
-    carousel_sim_run(3, "cliff:10", false, LIMIT_MS, &zero);
+    carousel_sim_run(3, "cliff:2", false, LIMIT_MS, &zero);
     unsetenv("CAR_CTL_SNR_OFFSET");
-    snprintf(what, sizeof(what), "the offset 0 run differs from the plain one (seed 3 cliff:10)");
+    snprintf(what, sizeof(what), "the offset 0 run differs from the plain one (seed 3 cliff:2)");
     TEST_ASSERT_EQUAL_UINT64_MESSAGE(plain.done_ms, zero.done_ms, what);
     TEST_ASSERT_EQUAL_INT_MESSAGE(plain.frames, zero.frames, what);
     TEST_ASSERT_EQUAL_INT_MESSAGE(plain.keydowns, zero.keydowns, what);
     TEST_ASSERT_EQUAL_INT_MESSAGE(plain.ctl_frames, zero.ctl_frames, what);
     TEST_ASSERT_EQUAL_INT_MESSAGE(plain.data_frames, zero.data_frames, what);
 
-    setenv("CAR_CTL_SNR_OFFSET", "-10", 1);
-    carousel_sim_run(3, "cliff:10", false, LIMIT_MS, &off);
+    setenv("CAR_CTL_SNR_OFFSET", "-2", 1);
+    carousel_sim_run(3, "cliff:2", false, LIMIT_MS, &off);
     unsetenv("CAR_CTL_SNR_OFFSET");
 
-    /* The control frames read ten dB lower than they did ... */
+    /* The control frames read exactly zero ... */
     snprintf(what, sizeof(what), "the control frames read %.2f dB, the data frames %.2f dB",
              off.ctl_snr_db, off.data_snr_db);
-    TEST_ASSERT_FLOAT_WITHIN_MESSAGE(0.5f, (float)(plain.ctl_snr_db - 10.0), (float)off.ctl_snr_db, what);
+    TEST_ASSERT_EQUAL_FLOAT(2.0f, (float)plain.ctl_snr_db);
+    TEST_ASSERT_EQUAL_FLOAT_MESSAGE(0.0f, (float)off.ctl_snr_db, what);
     /* ... and the data frames read what they read. */
     TEST_ASSERT_FLOAT_WITHIN_MESSAGE(0.5f, (float)plain.data_snr_db, (float)off.data_snr_db, what);
     /* The frames are still decoded: the session completes, and what arrives is
@@ -565,6 +564,16 @@ static void test_carousel_ctl_snr_offset_moves_only_the_control_reading(void)
     TEST_ASSERT_NOT_EQUAL_MESSAGE(0, off.done_ms, what);
     TEST_ASSERT_GREATER_THAN_INT_MESSAGE(0, off.ctl_frames, what);
     TEST_ASSERT_GREATER_THAN_INT_MESSAGE(0, off.data_frames, what);
+
+    /* A 0 dB connect reading followed by +10 dB data lets the receiver
+     * move its peer estimate up to PSKC. Losing that seed kept control
+     * on DATAC16 at 0 dB instead. */
+    setenv("CAR_CTL_SNR_OFFSET", "-10", 1);
+    carousel_sim_run(3, "cliff:10", false, LIMIT_MS, &off);
+    unsetenv("CAR_CTL_SNR_OFFSET");
+    TEST_ASSERT_TRUE(off.intact && off.done_ms && off.ctl_frames && off.data_frames);
+    TEST_ASSERT_EQUAL_FLOAT(10.0f, (float)off.ctl_snr_db);
+    TEST_ASSERT_EQUAL_FLOAT(10.0f, (float)off.data_snr_db);
 }
 
 /* Below the control mode's cliff the knob takes the frames out, not just the

@@ -1239,12 +1239,13 @@ static abort_fate_t abort_fate(sim_t *s, sim_endpoint_t *ep, sim_endpoint_t *pee
 {
     const arq_session_t *ss = sim_endpoint_session(ep);
     abort_fate_t f = { 0 };
-    bool own = ss->tx_active && ss->teardown != ARQ_TD_SENT;
+    bool own = ss->tx_active && !arq_td_sent(ss);
     bool peer_was = false, peer_sensed = false, peer_decoded = false;
     uint64_t peer_since = 0;
     for (uint64_t t = 0; t < ms; t += 50) {
-        bool sent = ss->teardown == ARQ_TD_SENT &&
-                    (ss->conn_state == ARQ_CONN_DISCONNECTING || f.keyed);
+        /* sim_core omits TX_STARTED with carrier sensing off. Check the
+         * medium itself: QUEUED alone is not evidence that we keyed. */
+        bool sent = arq_td_sent(ss) && !own && sim_keyed(s, ep);
         if (own && !ss->tx_active) { own = false; f.own = t; }
         if (sent && !f.keyed) f.keyed = true;
         bool on = f.keyed && !f.off && sim_keyed(s, ep);
@@ -1443,7 +1444,7 @@ static uint64_t abort_sweep(bool callee, int n, double snr_db, int *untold, int 
         sim_inject(s, me, &disc);
         sim_run_until_idle(s, 30000);        /* BPQ32: 30 s with no DISCONNECTED */
         if ((state(me) != ARQ_CONN_CONNECTED && state(me) != ARQ_CONN_DISCONNECTING) ||
-            sim_endpoint_session(me)->teardown == ARQ_TD_SENT) {
+            arq_td_sent(sim_endpoint_session(me))) {
             sim_destroy(s);                  /* done, or its DISCONNECT already out */
             continue;
         }
@@ -1590,7 +1591,7 @@ void test_car_abort_gives_up_on_a_busy_channel_with_the_caller_gone(void)
         sim_run_until_idle(s, 30000);        /* BPQ32: 30 s with no DISCONNECTED */
         const arq_session_t *ss = sim_endpoint_session(me);
         if ((state(me) != ARQ_CONN_CONNECTED && state(me) != ARQ_CONN_DISCONNECTING) ||
-            ss->teardown == ARQ_TD_SENT) {
+            arq_td_sent(ss)) {
             sim_destroy(s);                  /* gone, or its DISCONNECT already out */
             continue;
         }
@@ -1617,7 +1618,7 @@ void test_car_abort_gives_up_on_a_busy_channel_with_the_caller_gone(void)
             /* Keyed = the held DISCONNECT itself went on the air (abort_fate's
              * sense): the callee's own keydown may still be up at the ABORT,
              * and that is not the DISCONNECT. */
-            if (!keyed_at && ss->teardown == ARQ_TD_SENT && sim_keyed(s, me))
+            if (!keyed_at && arq_td_sent(ss) && sim_keyed(s, me))
                 keyed_at = sim_clock_now() - t0;
             if (state(me) != ARQ_CONN_DISCONNECTING) { left = 1; left_at = sim_clock_now() - t0; }
             else if (!keyed_at && sim_clock_now() - t0 >= 20000) held_20 = 1;
