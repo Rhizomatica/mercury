@@ -60,6 +60,8 @@ bool sim_translate_frame(const uint8_t *frame, size_t frame_size, float rx_snr,
         out_ev->session_id = session_id;
         out_ev->rx_snr     = rx_snr;
         out_ev->tx_mfsk    = tx_mfsk;
+        out_ev->bw_hz      = is_accept ? acc.bw_hz : bw_hz;
+        out_ev->floor_accept = !is_accept && arq_protocol_wants_floor_accept(frame);
         if (is_accept) {
             out_ev->car_level      = acc.start_level;
             out_ev->car_ctl_deaf   = acc.ctl_deaf;

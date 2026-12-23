@@ -156,6 +156,7 @@ typedef struct
     /* RX_CALL / RX_ACCEPT: the peer can only transmit MFSK (its CALL/ACCEPT
      * carried the TX-MFSK-only capability bit). */
     bool     tx_mfsk;
+    bool     floor_accept;             /* RX_CALL: requests MFSK on the return path */
 
     /* Local receive SNR at the time the frame was decoded (dB, 0 = unknown):
      * a CALL's sets the start rung the ACCEPT names. */
@@ -223,6 +224,7 @@ typedef struct
     uint8_t  session_id;               /* random byte chosen by caller         */
     int      call_sends_done;          /* CALLs sent this attempt (escalation) */
     int      call_carrier;             /* the carrier the last CALL went out on */
+    bool     floor_requested;          /* actually sent in the last CALL */
     int      call_rx_mode;             /* the connect's ACCEPT carrier: the one we key it
                                         * on (accept_carrier), or calling, the one it came on */
     char     remote_call[CALLSIGN_MAX_SIZE];

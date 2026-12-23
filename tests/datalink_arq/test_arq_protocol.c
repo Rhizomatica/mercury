@@ -801,6 +801,10 @@ void test_a_callsign_that_fills_the_frame_offers_no_compression(void)
         TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_FRAME_SIZE,
             arq_protocol_build_call(frame, sizeof(frame), 0x2C, in_use[i], "PU2UIT", 2300, false, true));
         TEST_ASSERT_TRUE_MESSAGE(arq_protocol_connect_compress(frame), in_use[i]);
+        TEST_ASSERT_FALSE(arq_protocol_wants_floor_accept(frame));
+        TEST_ASSERT_TRUE(arq_protocol_request_floor_accept(frame));
+        TEST_ASSERT_TRUE(arq_protocol_wants_floor_accept(frame));
+        TEST_ASSERT_TRUE(arq_protocol_connect_compress(frame));
         TEST_ASSERT_EQUAL_INT(0, arq_protocol_parse_call(frame, sizeof(frame), &sid, src, &bw, &tx));
         TEST_ASSERT_EQUAL_STRING(in_use[i], src);
     }
@@ -818,6 +822,8 @@ void test_a_callsign_that_fills_the_frame_offers_no_compression(void)
                 continue;
             full++; odd += plain[ARQ_CALL_FLAGS_IDX] & 1;
             TEST_ASSERT_FALSE_MESSAGE(arq_protocol_connect_compress(plain), call);
+            TEST_ASSERT_FALSE_MESSAGE(arq_protocol_wants_floor_accept(plain), call);
+            TEST_ASSERT_FALSE_MESSAGE(arq_protocol_request_floor_accept(plain), call);
             TEST_ASSERT_GREATER_THAN_INT(0,
                 arq_protocol_build_call(frame, sizeof(frame), 0x2C, call, "PU2UIT", 2300, false, true));
             TEST_ASSERT_EQUAL_HEX8_ARRAY(plain, frame, ARQ_CONTROL_FRAME_SIZE);

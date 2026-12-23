@@ -294,6 +294,11 @@ void arq_protocol_set_call_mfsk500(bool on);
 extern _Atomic int arq_call_scanning;
 void arq_protocol_set_call_scanning(bool on);
 
+/* Paired opt-in for a known weak return path, not a scanning profile. */
+#define ARQ_FLOOR_ACCEPT_DEFAULT 0
+extern _Atomic int arq_floor_accept;
+void arq_protocol_set_floor_accept(bool on);
+
 /* Whether this station takes 500 Hz sessions.  Off, a listening station does
  * not answer a CALL for a new session that advertises 500 Hz (BW500):
  * (fsm_listening) no ACCEPT on the air, no CONNECTED to the host (a scanner held while the
@@ -595,6 +600,7 @@ float arq_protocol_connect_deaf_db(int mode, bool *overridden);
  * ACCEPT, which this end decodes ~4 s after -- about 24 s, where the table's
  * DATAC16-shaped interval would key the next CALL over the answer. */
 float arq_protocol_call_interval_for_mode_s(int mode);
+float arq_protocol_floor_wait_s(int mode);
 
 /* The MFSK floor of a session at this bandwidth (Hz): the 500 Hz geometry
  * (MERCURY_MODE_MFSK_N32, 32 tones 15.6 Hz apart) for BW500, whose stations
@@ -719,6 +725,7 @@ int arq_protocol_build_disconnect(uint8_t *buf, size_t buf_len,
                                                offer (#506) */
 #define ARQ_CALL_CRYPTO_OFFER         0x01  /* in the session id: the caller
                                                offers encryption */
+#define ARQ_CALL_FLOOR_ACCEPT         0x02  /* request a full MFSK reply to a wide CALL */
 #define ARQ_CALL_FLAGS_IDX            13    /* the callsign's last byte, where it
                                                leaves it free (a 0 there) */
 #define ARQ_CALL_COMPRESS_OFFER       0x01  /* in it: the caller offers
@@ -764,6 +771,10 @@ bool arq_protocol_connect_crypto(const uint8_t *buf);
 /** A CALL's compression offer (ARQ_CALL_COMPRESS_OFFER) or an ACCEPT's
  *  answer (ARQ_ACCEPT_COMPRESS_BIT). */
 bool arq_protocol_connect_compress(const uint8_t *buf);
+
+/* Complete CALL2 frames only. Never treat a full-length callsign as flags. */
+bool arq_protocol_request_floor_accept(uint8_t *buf);
+bool arq_protocol_wants_floor_accept(const uint8_t *buf);
 
 /** Is a CALL or ACCEPT addressed to callsign (bytes 2-3, all 16 bits)?
  *  Requires at least ARQ_CONNECT_PAYLOAD_IDX + 2 bytes in @p buf. */

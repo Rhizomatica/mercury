@@ -2658,6 +2658,7 @@ bool arq_handle_incoming_connect_frame(uint8_t *data, size_t frame_size, float r
     ev.rx_snr     = rx_snr;
     ev.mode       = mode;          /* the carrier: an answer goes back on it */
     ev.tx_mfsk    = tx_mfsk;       /* the peer can only transmit MFSK */
+    ev.floor_accept = !is_accept && arq_protocol_wants_floor_accept(data);
     ev.rx_age_ms  = age_ms;        /* a CALL decoded too late is not answered */
     if (is_accept)
     {

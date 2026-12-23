@@ -159,6 +159,7 @@ void tearDown(void)
     arq_protocol_set_call_max_s(ARQ_CALL_MAX_S_DEFAULT);
     arq_protocol_set_call_mfsk500(ARQ_CALL_MFSK500_DEFAULT);
     arq_protocol_set_call_scanning(ARQ_CALL_SCANNING_DEFAULT);
+    arq_protocol_set_floor_accept(ARQ_FLOOR_ACCEPT_DEFAULT);
     unsetenv("MERCURY_CONNECT_DEAF_DB");
     arq_protocol_set_answer_bw500(ARQ_ANSWER_BW500_DEFAULT);
 }
@@ -1630,9 +1631,10 @@ void test_non_control_mode_connect_keeps_datac15s_line(void)
  * 2026-10-21, 0 of 3 DATAC16 ACCEPTs, every MFSK one); the next such repeat
  * on the control mode again, so that a floor ACCEPT the caller keyed over
  * costs one round, not the connect; an MFSK CALL on MFSK. */
-static int answer_mode(int call_mode)
+static int answer_requested(int call_mode, bool request)
 {
     arq_event_t ev = make_event(ARQ_EV_RX_CALL);
+    ev.floor_accept = request;
     ev.session_id = 0x42;
     ev.rx_snr = 5.0f;
     ev.bw_hz = 2300;
@@ -1646,6 +1648,63 @@ static int answer_mode(int call_mode)
     ev = make_event(ARQ_EV_TX_COMPLETE);
     arq_fsm_dispatch(&sess, &ev);
     return fake_send_tx_frame_fake.arg1_val;
+}
+
+static int answer_mode(int call_mode) { return answer_requested(call_mode, false); }
+
+void test_floor_accept_requires_both_ends_and_keeps_alternation(void)
+{
+    for (int on = 0; on <= 1; on++) {
+        arq_protocol_set_floor_accept(on);
+        arq_fsm_init(&sess);
+        arq_event_t ev = make_event(ARQ_EV_APP_LISTEN);
+        arq_fsm_dispatch(&sess, &ev);
+        TEST_ASSERT_EQUAL_INT(on ? MERCURY_MODE_MFSK : ARQ_CONTROL_MODE, answer_requested(ARQ_CONTROL_MODE, true));
+        TEST_ASSERT_EQUAL_INT(on ? ARQ_CONTROL_MODE : MERCURY_MODE_MFSK, answer_mode(ARQ_CONTROL_MODE));
+    }
+}
+
+void test_first_floor_request_reserves_the_reply_even_after_callint_change(void)
+{
+    arq_protocol_set_floor_accept(true);
+    arq_conn.bw = 2300;
+    snprintf(arq_conn.my_call_sign, CALLSIGN_MAX_SIZE, "%s", "A0AAA");
+    fake_send_tx_frame_fake.custom_fake = keep_sent_call;
+    arq_event_t ev = make_event(ARQ_EV_APP_CONNECT);
+    snprintf(ev.remote_call, CALLSIGN_MAX_SIZE, "%s", "REMOTE1");
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_TRUE(arq_protocol_wants_floor_accept(sent_call));
+    TEST_ASSERT_EQUAL_INT(MERCURY_MODE_MFSK, sess.peer_tx_mode);
+    atomic_store(&arq_callint_override_s, 4.0f);
+    ev = make_event(ARQ_EV_TX_COMPLETE);
+    arq_fsm_dispatch(&sess, &ev);
+    atomic_store(&arq_callint_override_s, 0.0f);
+    TEST_ASSERT_TRUE(sess.deadline_ms >= time_now_ms() + 23950);
+    ev = make_event(ARQ_EV_TIMER_RETRY);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(2, sess.call_sends_done);
+    TEST_ASSERT_FALSE(arq_protocol_wants_floor_accept(sent_call));
+    arq_conn.bw = 0;
+}
+
+void test_floor_request_skips_narrow_scanning_and_callint(void)
+{
+    arq_protocol_set_floor_accept(true);
+    for (int i = 0; i < 3; i++) {
+        arq_fsm_init(&sess);
+        arq_conn.bw = i == 0 ? 500 : 2300;
+        arq_protocol_set_call_scanning(i == 1);
+        atomic_store(&arq_callint_override_s, i == 2 ? 5.0f : 0.0f);
+        snprintf(arq_conn.my_call_sign, CALLSIGN_MAX_SIZE, "%s", "A0AAA");
+        fake_send_tx_frame_fake.custom_fake = keep_sent_call;
+        arq_event_t ev = make_event(ARQ_EV_APP_CONNECT);
+        snprintf(ev.remote_call, CALLSIGN_MAX_SIZE, "%s", "REMOTE1");
+        arq_fsm_dispatch(&sess, &ev);
+        atomic_store(&arq_callint_override_s, 0.0f);
+        TEST_ASSERT_EQUAL_INT(1, sess.call_sends_done);
+        TEST_ASSERT_FALSE(arq_protocol_wants_floor_accept(sent_call));
+    }
+    arq_conn.bw = 0;
 }
 
 void test_repeat_on_control_mode_is_answered_on_the_floor(void)
@@ -5206,6 +5265,9 @@ int main(void)
     RUN_TEST(test_control_mode_connect_goes_deaf_at_the_carousels_line);
     RUN_TEST(test_non_control_mode_connect_keeps_datac15s_line);
     RUN_TEST(test_repeat_on_control_mode_is_answered_on_the_floor);
+    RUN_TEST(test_floor_accept_requires_both_ends_and_keeps_alternation);
+    RUN_TEST(test_first_floor_request_reserves_the_reply_even_after_callint_change);
+    RUN_TEST(test_floor_request_skips_narrow_scanning_and_callint);
     RUN_TEST(test_wide_caller_also_calls_on_the_500_hz_mfsk);
     RUN_TEST(test_call_mfsk500_off_alternates_floor_and_control_mode);
     RUN_TEST(test_call_scanning_carriers);

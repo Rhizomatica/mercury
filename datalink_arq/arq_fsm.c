@@ -399,9 +399,11 @@ int arq_call_carrier(const arq_session_t *sess)
 
 /* The carrier an ACCEPT to my last CALL may come back on: the CALL's own, or
  * my floor for a repeat on the control mode, which the callee may answer there
- * (accept_carrier).  The first CALL is no repeat. */
+ * (accept_carrier), or when explicitly invited on the first CALL. */
 static int call_answer_carrier(const arq_session_t *sess)
 {
+    if (sess->floor_requested)
+        return MERCURY_MODE_MFSK;
     if (mercury_mode_is_mfsk(sess->call_carrier) || sess->call_sends_done < 2)
         return sess->call_carrier;
     return arq_floor_mode(arq_get_bw());
@@ -422,6 +424,12 @@ static void fsm_calling(arq_session_t *sess, const arq_event_t *ev);
 
 static float call_interval_s(const arq_session_t *sess)
 {
+    /* A CALLINT change after keydown cannot revoke the invitation. */
+    if (sess->floor_requested) {
+        float wait = arq_protocol_floor_wait_s(MERCURY_MODE_MFSK);
+        float override = atomic_load(&arq_callint_override_s);
+        return override > wait ? override : wait;
+    }
     /* To a callee that scans, soon after a control-mode CALL: an ACCEPT on
      * either carrier is arriving by then and holds the next one
      * (ARQ_CALL_SCAN_INTERVAL_S; call_must_wait).  Not before a floor CALL
@@ -433,6 +441,13 @@ static float call_interval_s(const arq_session_t *sess)
         return ARQ_CALL_SCAN_INTERVAL_S +
                (sess->call_sends_done % 2 == 0 ? ARQ_CALL_SCAN_STEP_S : 0.0f);
     return arq_protocol_call_interval_for_mode_s(call_answer_carrier(sess));
+}
+
+static bool floor_invited(const arq_event_t *ev)
+{
+    return ev->floor_accept && atomic_load(&arq_floor_accept) && ARQ_MODE_IS_CONTROL(ev->mode) &&
+           (ev->bw_hz == ARQ_BANDWIDTH_FULL_HZ || ev->bw_hz == ARQ_BANDWIDTH_TACTICAL_HZ) &&
+           arq_floor_mode(arq_reported_bandwidth_hz()) == MERCURY_MODE_MFSK;
 }
 
 /* The callee's carrier for an ACCEPT to this CALL, of a session it has
@@ -469,6 +484,8 @@ static void log_accept_carrier(const arq_session_t *sess, const arq_event_t *ev)
     if (mercury_mode_is_mfsk(ev->mode))
         HLOGI(LOG_COMP, "CALL from %s on the MFSK floor: the ACCEPT goes there too",
               ev->remote_call);
+    else if (floor_invited(ev))
+        HLOGI(LOG_COMP, "CALL from %s requests an MFSK ACCEPT", ev->remote_call);
     else
         HLOGI(LOG_COMP, "CALL from %s repeated on the control mode: the ACCEPT goes "
               "on the MFSK floor, where a repeating caller listens", ev->remote_call);
@@ -590,6 +607,11 @@ static void send_call_accept(arq_session_t *sess, bool is_accept)
         int mode = is_accept ? (sess->call_rx_mode > 0 ? sess->call_rx_mode : sess->control_mode)
                              : arq_call_carrier(sess);
         if (!is_accept) {
+            sess->floor_requested = !sess->call_sends_done && atomic_load(&arq_floor_accept) &&
+                ARQ_MODE_IS_CONTROL(mode) && !atomic_load(&arq_call_scanning) &&
+                (bw_hz == ARQ_BANDWIDTH_FULL_HZ || bw_hz == ARQ_BANDWIDTH_TACTICAL_HZ) &&
+                atomic_load(&arq_callint_override_s) <= 0.0f &&
+                arq_protocol_request_floor_accept(frame);
             sess->call_carrier = mode;
             sess->call_sends_done++;
             /* An ACCEPT to an MFSK CALL, or to a repeat, comes back on MFSK:
@@ -1761,6 +1783,7 @@ static void fsm_disconnected(arq_session_t *sess, const arq_event_t *ev)
         if (atomic_load(&arq_call_scanning) && sess->tx_retries_left < ARQ_CALL_SCAN_RETRY_SLOTS + 1)
             sess->tx_retries_left = ARQ_CALL_SCAN_RETRY_SLOTS + 1;
         sess->call_sends_done = 0;
+        sess->floor_requested = false;
         sess->call_carrier    = 0;
         sess->payload_mode       = FREEDV_MODE_DATAC15;
         sess->peer_tx_mode       = FREEDV_MODE_DATAC15;
@@ -1869,7 +1892,8 @@ static void fsm_listening(arq_session_t *sess, const arq_event_t *ev)
         snprintf(sess->local_call, CALLSIGN_MAX_SIZE, "%s", ev->local_call);
         sess->session_id      = ev->session_id;
         /* a repeat after our ACCEPTs ran out: answered as in ACCEPTING */
-        sess->call_rx_mode    = same_session ? accept_carrier(sess, ev) : ev->mode;
+        sess->call_rx_mode    = same_session ? accept_carrier(sess, ev)
+                              : floor_invited(ev) ? MERCURY_MODE_MFSK : ev->mode;
         log_accept_carrier(sess, ev);
         if (!same_session)
         {
