@@ -125,6 +125,8 @@ Everything else new is off by default.
   - A callee's `DISCONNECT` waits for the end of a caller's transmission that
     it already knows about, instead of keying over it (#815), and an ABORT's
     held past its time goes out once, not twice (#809).
+  - An `ABORT` also stops a data transmission that was queued but had not
+    started. It could still go out in full, 27 s on the MFSK floor (#912).
   - After an `ABORT`, a scanning host is held until the `DISCONNECT` is off
     the air (#874).
   - A burst of data from the host can no longer push its `DISCONNECT` out of
@@ -188,8 +190,6 @@ larger results per change:
 
 ## Known issues
 
-- An `ABORT` that arrives in the moment before a queued transmission starts
-  may not stop it. 1.9.28 does the same. A fix is in review (#912).
 - The macOS app needs macOS 15. docs/MACOS-UNIVERSAL.md says how to build for
   an older one (#819, #822).
 
