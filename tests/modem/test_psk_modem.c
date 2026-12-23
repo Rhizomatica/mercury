@@ -8,6 +8,7 @@
  */
 #include "unity.h"
 #include "modem_psk.h"
+#include "psk/mpsk.h"
 #include "freedv_api.h"
 
 #include <math.h>
@@ -144,6 +145,37 @@ static void psk_peaks(int mode, double *sample_db, double *true_db)
     be->close(c);
 }
 
+/* Off, a frame is the modulator's own output at the codec2 modes' peak, sample
+ * for sample, as it was before the setting; also after a frame sent with it on. */
+void test_psk_true_peak_off_changes_nothing(void)
+{
+    int modes[2] = { MERCURY_MODE_PSK3, MERCURY_MODE_PSKC };
+    const char *names[2] = { "psk3", "pskc" };
+    for (int i = 0; i < 2; i++) {
+        void *c = be->open(modes[i]);
+        mpsk_t *m = mpsk_open(mpsk_level_index(names[i]));
+        TEST_ASSERT_NOT_NULL(c);
+        TEST_ASSERT_NOT_NULL(m);
+        int bytes = be->bits_per_frame(c) / 8, n = be->n_tx_samples(c);
+        int16_t *tx = calloc((size_t)n, sizeof(int16_t)), *ref = calloc((size_t)n, sizeof(int16_t));
+        for (int k = 0; k < 4; k++) {
+            uint8_t f[256];
+            for (int j = 0; j < bytes; j++) f[j] = (uint8_t)(uni() * 256.0);
+            if (k > 1) {
+                modem_psk_set_true_peak(true);
+                TEST_ASSERT_EQUAL_INT(n, be->rawdata_tx(c, tx, f));
+                modem_psk_set_true_peak(false);
+            }
+            TEST_ASSERT_EQUAL_INT(n, be->rawdata_tx(c, tx, f));
+            TEST_ASSERT_EQUAL_INT(n, mpsk_modulate_raw(m, f, ref, 16384.0));
+            TEST_ASSERT_EQUAL_INT16_ARRAY(ref, tx, n);
+        }
+        free(tx); free(ref);
+        mpsk_close(m);
+        be->close(c);
+    }
+}
+
 /* tx_psk_true_peak off, the default: the 8 kHz samples peak at 16384, but
  * the clipped-and-filtered frame's true peak is well above it (HF bench
  * bridge, 48 kHz: PSK bursts -3.9 dBFS against -6.0 for every other mode). */
@@ -256,6 +288,7 @@ int main(void)
     UNITY_BEGIN();
     RUN_TEST(test_psk_roundtrip);
     RUN_TEST(test_psk_peak);
+    RUN_TEST(test_psk_true_peak_off_changes_nothing);
     RUN_TEST(test_psk_true_peak_off_overshoots);
     RUN_TEST(test_psk_true_peak_on_holds_the_peak);
     RUN_TEST(test_psk_true_peak_only_scales);
