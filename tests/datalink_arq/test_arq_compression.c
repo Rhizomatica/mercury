@@ -378,6 +378,53 @@ void test_buffer_counts_bytes_queued_before_an_encrypted_session(void)
 #endif
 }
 
+/* A refusal over encryption (required mode meets a clear peer, a wrong key)
+ * ends the session as the host's ABORT does: nothing of it may go on the air,
+ * so the carousel is not drained.  A plain DISCONNECT kept a required station
+ * keying the floor for 95 s (AG7JC, 2026-12-22). */
+void test_a_refusal_over_encryption_ends_at_once(void)
+{
+    g_app_tx_buf = circular_buf_init(g_app_tx_storage, APP_TX_BUF_SIZE);
+    TEST_ASSERT_NOT_NULL(g_app_tx_buf);
+    g_initialized = true;
+    arq_xs_begin_clear(&g_xs);
+    pthread_mutex_lock(&g_evq_lock);
+    g_evq_head = g_evq_tail = g_evq_count = 0;
+    pthread_mutex_unlock(&g_evq_lock);
+
+    crypto_abort("test");
+    pthread_mutex_lock(&g_evq_lock);
+    size_t n = g_evq_count;
+    arq_event_t ev = g_evq[g_evq_head];
+    g_evq_head = g_evq_tail = g_evq_count = 0;
+    pthread_mutex_unlock(&g_evq_lock);
+
+    arq_xs_end(&g_xs);
+    g_failed_replaced = false;
+    end_test_session();
+    TEST_ASSERT_EQUAL_size_t(1, n);
+    TEST_ASSERT_EQUAL_INT(ARQ_EV_APP_DISCONNECT, ev.id);
+    TEST_ASSERT_TRUE_MESSAGE(ev.abort, "a refusal over encryption drained the carousel first");
+}
+
+/* A CALL that offers encryption to a station with [crypto] off is noted as it
+ * is answered -- a caller requiring encryption hangs up before the callee's
+ * session is up, and the callee's host has no other way to learn why. */
+void test_an_offer_answered_in_the_clear_is_said(void)
+{
+    arq_crypto_configure(ARQ_CRYPTO_OFF, NULL, NULL);
+    uint8_t sid = (uint8_t)(0x40 | ARQ_CALL_CRYPTO_OFFER);
+    cb_crypto_negotiate(ARQ_NEG_CALL_IN, "TESTA", sid, true);
+    bool offered = g_offer_in.offered && g_offer_in.session_id == sid;
+    cb_crypto_negotiate(ARQ_NEG_CALL_IN, "TESTA", 0x40, false);    /* the next CALL offers nothing */
+    bool next = g_offer_in.offered;
+    cb_crypto_negotiate(ARQ_NEG_CALL_OUT, "TESTA", 0x44, false);   /* our own CALLs never note */
+    bool ours = g_offer_in.offered;
+    TEST_ASSERT_TRUE(offered);
+    TEST_ASSERT_FALSE_MESSAGE(next, "a CALL with no offer kept the last one's note");
+    TEST_ASSERT_FALSE(ours);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -393,5 +440,7 @@ int main(void)
     RUN_TEST(test_buffer_is_not_zero_when_an_encrypted_session_fails);
     RUN_TEST(test_a_redial_ends_a_failed_sessions_hold_on_buffer);
     RUN_TEST(test_buffer_counts_bytes_queued_before_an_encrypted_session);
+    RUN_TEST(test_a_refusal_over_encryption_ends_at_once);
+    RUN_TEST(test_an_offer_answered_in_the_clear_is_said);
     return UNITY_END();
 }

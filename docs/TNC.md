@@ -1351,7 +1351,18 @@ hear what they hear while a call is placed and answered: the caller's a
 every 20 s.  A session that ends before `CONNECTED` (the peer's key did not
 match, or the link was lost) is reported as a call that failed: `DISCONNECTED`
 to the caller's host, `CANCELPENDING` then `DISCONNECTED` to the called
-station's.
+station's.  Such a session ends at once, as `ABORT` ends one: nothing of it
+may go on the air any more, so nothing is drained first, and one DISCONNECT
+tells the peer.  This is also how `required` mode ends a session the peer
+answered in the clear.
+
+A station that answers a CALL offering encryption in the clear (its
+`[crypto]` is off, or it has no key for the caller) logs
+`<call>'s CALL offers encryption; answering in the clear (encryption is off
+here, or there is no key for it)` as it answers.  A caller in `required` mode
+then hangs up at once, often before the called station's host is told
+`CONNECTED`; the line is how that host can learn why, and turn encryption on
+and call back if it holds the caller's key.
 
 ### ENCRYPTED LINK / UNENCRYPTED LINK
 
