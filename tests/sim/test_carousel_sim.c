@@ -106,36 +106,6 @@ void test_car_connect_seeds_both_ends(void)
     sim_destroy(s);
 }
 
-/* The ACCEPT got through, but not a single request before both silence
- * fallbacks. The callee still has a session seed but no carousel yet. */
-void test_car_recovers_lost_opening_on_floor(void)
-{
-    sim_t *s = make_sim(912, 0.0);
-    connect_ab(s);
-    /* Loss is decided at scheduling time. Let B start the ACCEPT. */
-    for (int i = 0; i < 1200 && !sim_keyed(s, sim_b(s)); i++)
-        sim_run_until_idle(s, 100);
-    TEST_ASSERT_TRUE(sim_keyed(s, sim_b(s)));
-    sim_set_per(s, 1.0);
-    for (int i = 0; i < 1200 && state(sim_a(s)) != ARQ_CONN_CONNECTED; i++)
-        sim_run_until_idle(s, 100);
-    TEST_ASSERT_EQUAL_INT(ARQ_CONN_CONNECTED, state(sim_a(s)));
-    TEST_ASSERT_NOT_EQUAL(ARQ_CONN_CONNECTED, state(sim_b(s)));
-    uint8_t msg[30];
-    fill(msg, sizeof(msg), 17);
-    queue(s, sim_a(s), msg, sizeof(msg));
-    sim_run_until_idle(s, 118000);
-    TEST_ASSERT_FALSE(sim_endpoint_session(sim_b(s))->car_active);
-
-    sim_set_per(s, 0.0);
-    sim_run_until_idle(s, 120000);
-    size_t got;
-    TEST_ASSERT_TRUE(intact_prefix(sim_b(s), msg, sizeof(msg), &got));
-    TEST_ASSERT_EQUAL_size_t(sizeof(msg), got);
-    TEST_ASSERT_EQUAL_INT(0, sim_collisions(s));
-    sim_destroy(s);
-}
-
 /* Data queued after the connect: the idle station takes the turn. */
 void test_car_transfer_after_connect(void)
 {
@@ -884,6 +854,45 @@ void test_car_callee_teardown_ends_on_a_quiet_caller(void)
      * from the teardown's start is well past it. */
     TEST_ASSERT_TRUE_MESSAGE(left_at - last_rx <= PEER_QUIET_MS + 20000, msg);
     sim_destroy(s);
+}
+
+/* The ACCEPT got through, but not a single request before both silence
+ * fallbacks. The callee still has a session seed but no carousel yet. */
+static void lost_opening(int bw_hz)
+{
+    int saved = arq_conn.bw;
+    arq_conn.bw = arq_test_session_bw_hz = bw_hz;
+    sim_t *s = make_sim(912, 0.0);
+    connect_ab(s);
+    /* Loss is decided at scheduling time. Let B start the ACCEPT. */
+    for (int i = 0; i < 1200 && !sim_keyed(s, sim_b(s)); i++)
+        sim_run_until_idle(s, 100);
+    TEST_ASSERT_TRUE(sim_keyed(s, sim_b(s)));
+    sim_set_per(s, 1.0);
+    for (int i = 0; i < 1200 && state(sim_a(s)) != ARQ_CONN_CONNECTED; i++)
+        sim_run_until_idle(s, 100);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_CONNECTED, state(sim_a(s)));
+    TEST_ASSERT_NOT_EQUAL(ARQ_CONN_CONNECTED, state(sim_b(s)));
+    uint8_t msg[30];
+    fill(msg, sizeof(msg), 17);
+    queue(s, sim_a(s), msg, sizeof(msg));
+    sim_run_until_idle(s, 118000);
+    TEST_ASSERT_FALSE(sim_endpoint_session(sim_b(s))->car_active);
+
+    sim_set_per(s, 0.0);
+    sim_run_until_idle(s, 120000);
+    size_t got;
+    TEST_ASSERT_TRUE(intact_prefix(sim_b(s), msg, sizeof(msg), &got));
+    TEST_ASSERT_EQUAL_size_t(sizeof(msg), got);
+    TEST_ASSERT_EQUAL_INT(0, sim_collisions(s));
+    sim_destroy(s);
+    arq_conn.bw = saved;
+}
+
+void test_car_recovers_lost_opening_on_floor(void)
+{
+    lost_opening(ARQ_BANDWIDTH_FULL_HZ);
+    lost_opening(ARQ_BANDWIDTH_NARROW_HZ);
 }
 
 /* The callee's ACCEPTs never reach the caller: it falls back to LISTENING
@@ -2408,11 +2417,11 @@ int main(void)
     }
     UNITY_BEGIN();
     RUN_TEST(test_car_connect_seeds_both_ends);
-    RUN_TEST(test_car_recovers_lost_opening_on_floor);
     RUN_TEST(test_car_transfer_after_connect);
     RUN_TEST(test_car_bidirectional);
     RUN_TEST(test_car_lossy);
     RUN_TEST(test_car_peer_loss_disconnects);
+    RUN_TEST(test_car_recovers_lost_opening_on_floor);
     RUN_TEST(test_car_accept_fallback_seed_expires);
     RUN_TEST(test_car_idle_peer_loss_disconnects);
     RUN_TEST(test_car_idle_lossy_link_stays_connected);
