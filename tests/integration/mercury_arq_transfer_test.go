@@ -151,6 +151,49 @@ func TestMercuryARQCallerHangsUpOnCalleesLastBytes(t *testing.T) {
 	TestMercuryARQTransfer(t)
 }
 
+// A DISCONNECT is answered by a tone pattern, not a coded frame. A slow
+// relay needs its configured lead time on that answer too. Measure the
+// actual PTT interval on the callee, not the time to receive a TCP line.
+func TestMercuryARQPatternKeyingDelay(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("MERCURY_TEST_LOGDIR", dir)
+	t.Setenv("MERCURY_TEST_VERBOSE", "1")
+	t.Setenv("MERCURY_TEST_TRANSPORT", "fifo")
+	t.Setenv("MERCURY_TEST_PAYLOAD_B", "30")
+	t.Setenv("MERCURY_TEST_DISCONNECT_BY", "A")
+	t.Setenv("MERCURY_TEST_INI_BODY_B", "[audio]\ntx_delay_ms = 460\n")
+	TestMercuryARQTransfer(t)
+
+	log := readLog(t, filepath.Join(dir, "B.stderr.log"))
+	_, reply, ok := strings.Cut(log, "disconnect reason=rx_disconnect")
+	if !ok || !strings.Contains(reply, "Pattern ACK sent (ACK)") {
+		t.Fatal("callee did not acknowledge the DISCONNECT with a pattern")
+	}
+	stamp := func(event string) time.Duration {
+		t.Helper()
+		for _, line := range strings.Split(reply, "\n") {
+			if strings.Contains(line, event) {
+				_, s, _ := strings.Cut(line, "[+")
+				s, _, _ = strings.Cut(s, "]")
+				d, err := time.ParseDuration(s)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return d
+			}
+		}
+		t.Fatalf("no %s on the DISCONNECT reply", event)
+		return 0
+	}
+	// 460 ms delay + 100 ms head + 640 ms pattern + 200 ms silence +
+	// 100 ms tail. Allow for timestamp rounding; the old path took 1.05 s.
+	if held := stamp("(PTT OFF)") - stamp("(PTT ON)"); held < 1450*time.Millisecond {
+		t.Fatalf("ACK keyed only %v with tx_delay_ms = 460", held)
+	} else {
+		t.Logf("ACK keyed for %v", held)
+	}
+}
+
 func TestMercuryARQTransfer(t *testing.T) {
 	repoRoot := mustRepoRoot(t)
 	bin := locateOrBuildMercury(t, repoRoot)

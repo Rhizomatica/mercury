@@ -1897,9 +1897,12 @@ static bool tx_cut_now(void)
     return true;
 }
 
-static void key_and_play(generic_modem_t *g_modem, int32_t *tx_buffer, size_t total_samples,
-                         float peak_fs)
+static void key_and_play(int mode, size_t frame_size, int32_t *tx_buffer,
+                         size_t total_samples, float peak_fs)
 {
+    /* A pattern has no coded frame. Keep its short ACK or BREAK intact,
+     * as before; only a coded keydown participates in TX cancellation. */
+    bool coded = frame_size != 0;
     /* Publish the post-gain, pre-saturation TX peak for the UI meter.
      * peak_fs was accumulated as |fs| inside tx_sample_with_gain before any
      * clamping, so it reflects the true level: at 0 dBFS the signal is right
@@ -1921,7 +1924,7 @@ static void key_and_play(generic_modem_t *g_modem, int32_t *tx_buffer, size_t to
 
     /* === STEP 2: Key transmitter and send pre-generated audio === */
 
-    if (tx_cut_asked())
+    if (coded && tx_cut_asked())
     {
         /* Cut before it keyed: the carousel still waits for its end. */
         HLOGI("modem-tx", "keydown dropped before keying (ABORT)");
@@ -1929,7 +1932,7 @@ static void key_and_play(generic_modem_t *g_modem, int32_t *tx_buffer, size_t to
         return;
     }
     ptt_on();
-    arq_modem_ptt_on(g_modem->mode, g_modem->payload_bytes_per_modem_frame + 2);
+    arq_modem_ptt_on(mode, frame_size);
 
     if (virtual_clock_enabled())
     {
@@ -1953,7 +1956,7 @@ static void key_and_play(generic_modem_t *g_modem, int32_t *tx_buffer, size_t to
                (size_buffer(playback_buffer) > 0 ||
                 time_now_ms() < t0_ms + burst_ms + tail_ms))
         {
-            if (tx_cut_now())
+            if (coded && tx_cut_now())
             {
                 HLOGI("modem-tx", "keydown cut short (%s)", atomic_load(&g_tx_cut_why));
                 break;
@@ -2003,7 +2006,7 @@ static void key_and_play(generic_modem_t *g_modem, int32_t *tx_buffer, size_t to
          * on a HERMES SHM station the radio daemon holds it there. */
         while (waited_us < playback_duration_us && !mercury_stop)
         {
-            if (tx_cut_now())
+            if (coded && tx_cut_now())
             {
                 HLOGI("modem-tx", "keydown cut short (%s) %llu of %llu ms in",
                       atomic_load(&g_tx_cut_why),
@@ -2104,7 +2107,8 @@ int send_modulated_data(generic_modem_t *g_modem, uint8_t *bytes_in, int frames_
         tx_buffer[total_samples++] = 0;
     pthread_mutex_unlock(ilock);
 
-    key_and_play(g_modem, tx_buffer, total_samples, peak_fs);
+    key_and_play(g_modem->mode, g_modem->payload_bytes_per_modem_frame + 2,
+                 tx_buffer, total_samples, peak_fs);
 
     free(tx_buffer);
     free(mod_out_short);
@@ -2214,7 +2218,8 @@ static int send_modulated_keydown(generic_modem_t *g_modem, const arq_keydown_t 
     }
 
     maybe_switch_modem_mode(g_modem, kd->f[0].mode, RX, true);
-    key_and_play(g_modem, tx_buffer, total, peak_fs);
+    key_and_play(g_modem->mode, g_modem->payload_bytes_per_modem_frame + 2,
+                 tx_buffer, total, peak_fs);
 
     free(tx_buffer);
     free(mod_out_short);
@@ -2267,14 +2272,10 @@ static int read_action_frames(generic_modem_t *modem, const arq_action_t *action
     return 0;
 }
 
-/* Emit a Welch-Costas MFSK pattern ACK.  Sibling of send_modulated_data:
- * reuses the same head-silence / ptt_on / playback / ptt_off path so the
- * TX_STARTED/TX_COMPLETE events fire identically to a coded frame.  The tone
- * burst is generated at the MFSK passband geometry (8 kHz); the mode argument
- * only names which payload mode the ARQ layer keyed at (for logging). */
-static int send_pattern_ack(generic_modem_t *g_modem, int mode, int pattern_kind)
+/* Play the pattern on the same clock and with the same relay delay
+ * as a coded frame, without changing the modem's current codec. */
+static int send_pattern_ack(int pattern_kind)
 {
-    (void)mode;
     if (atomic_load(&g_tune_active))
     {
         HLOGW("modem", "TX suppressed: tuning carrier active (send TUNE OFF)");
@@ -2294,9 +2295,8 @@ static int send_pattern_ack(generic_modem_t *g_modem, int mode, int pattern_kind
         return -1;
     }
 
-    int samples_head = FREEDV_FS_8000 * 100 / 1000;   /* 100 ms head silence  */
-    int inter_burst  = 200;
-    int samples_tail = FREEDV_FS_8000 * inter_burst / 1000;
+    int samples_head = FREEDV_FS_8000 * TX_HEAD_SILENCE_MS / 1000;
+    int samples_tail = FREEDV_FS_8000 * TX_TAIL_SILENCE_MS / 1000;
     size_t total = (size_t)samples_head + (size_t)n_pat + (size_t)samples_tail;
 
     int32_t *tx_buffer = (int32_t *)malloc(total * sizeof(int32_t));
@@ -2316,27 +2316,7 @@ static int send_pattern_ack(generic_modem_t *g_modem, int mode, int pattern_kind
     for (int i = 0; i < samples_tail; i++) tx_buffer[k++] = 0;
     free(pat);
 
-    {
-        float dbfs = -120.0f;
-        if (peak_fs > 0.0f)
-        {
-            float lin = peak_fs / 2147483648.0f;
-            dbfs = 20.0f * log10f(lin);
-            if (dbfs < -120.0f) dbfs = -120.0f;
-        }
-        atomic_store(&g_tx_peak_dbfs, dbfs);
-    }
-
-    ptt_on();
-    arq_modem_ptt_on(MERCURY_MODE_MFSK, 0);
-    usleep(10000);
-    write_buffer(playback_buffer, (uint8_t *)tx_buffer, total * sizeof(int32_t));
-    uint64_t playback_duration_us = ((uint64_t)total * 1000000ULL) / FREEDV_FS_8000;
-    usleep((useconds_t)playback_duration_us);
-    usleep(TAIL_TIME_US);
-    ptt_off();
-    arq_modem_ptt_off();
-
+    key_and_play(MERCURY_MODE_MFSK, 0, tx_buffer, total, peak_fs);
     free(tx_buffer);
     HLOGD("modem-tx", "Pattern ACK sent (%s)",
           pattern_kind == 1 ? "BREAK" : "ACK");
@@ -3708,7 +3688,7 @@ void *tx_thread(void *g_modem)
         {
             /* Pattern ACK: a self-contained MFSK tone burst.  Emit it directly
              * without touching the codec/mode (it is not a coded frame). */
-            if (send_pattern_ack(modem, action.mode, action.pattern_kind) == 0)
+            if (send_pattern_ack(action.pattern_kind) == 0)
                 sent_from_action = true;
             else
             {
