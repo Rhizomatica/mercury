@@ -197,6 +197,13 @@ rungs     PollRung                         PollRung           ok                
 rungs     PollRung_dark                    PollRung           ok                     quick
 rungs     RungAgreement                    RungAgreement      ok                     quick
 rungs     WastedF_Zero                     RungAgreement      WastedF                quick
+rxpair    Mut_equal                        RxPosition         Captured               quick
+rxpair    Mut_lateack                      RxPosition         Captured               quick
+rxpair    Mut_once                         RxPosition         Captured               quick
+rxpair    Mut_pending                      RxPosition         Captured               quick
+rxpair    Mut_torn                         RxPosition         Captured               quick
+rxpair    RxPosition                       RxPosition         ok                     quick
+rxpair    RxPosition_used                  RxPosition         Unused                 quick
 teardown  EndId                            EndId              ok                     quick
 teardown  EndId_callee                     EndId              ok                     quick
 teardown  EndId_lossy                      EndId              IdsApart               quick
