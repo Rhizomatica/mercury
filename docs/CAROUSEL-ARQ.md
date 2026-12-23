@@ -48,7 +48,7 @@ or a keydown of its goes unanswered.
 
 **The short control frame.**  A control frame (POLL, HANDOVER, STATUS) goes
 on the short control frame (`PSKC`, 1.42 s, the same 14 bytes) instead of
-DATAC16 (3.30 s) when the peer says it hears me at
+DATAC16 (3.30 s) at BW2300 or BW2750 when the peer says it hears me at
 `ARQ_SNR_MIN_CTL_FAST_DB` (3 dB) or more (`ctl_mode`, as the floor's choice
 in `ctl_on_floor`).  The control decoder hears both (`modem_ctl.c`), so
 nothing on the air says which comes, and the peer's slots stay sized for
@@ -56,6 +56,14 @@ DATAC16.  The connect stays on DATAC16.  In the Go harness (8 kB, white
 noise and CCIR Moderate at 5/10/15 dB, 3 seeds) sessions took 0.865 of the
 time, 17 of 18 faster; in the sim matrix 0.952, faster from 5 dB up and on
 NVIS, unchanged at the weak end, where control stays on DATAC16.
+
+At BW500, PSKC is too wide.  A strong data signal need not mean that
+DATAC16 gets through.  If the callee is still heard but its answers are
+missing, the caller can ask for MFSK control even at a high SNR.  A recent
+DATAC16 control decode buys it more retries first.  Once set, the 60 s
+loss hold does not end on a strong reading at BW500: the MFSK answer
+itself would otherwise put control straight back on the failing mode.
+See `ctl_deaf` in [CAROUSEL-SPEC.md](CAROUSEL-SPEC.md).
 
 **Only the receiver keeps a round timer.**  It polls again when the round's
 window closes, or when the sender's carrier drops if it heard the carrier.
@@ -223,13 +231,22 @@ One adaptive model per direction lives for the session, and the blocks (and the
 segments within them) go through it in order, which the window already guarantees.  The sender encodes
 as many of the queued bytes as fill the block's room (the model stops at the
 room: no trial and no ratio estimate), so the block carries more of them the
-better they compress.  A model cannot be un-fed, so a block that did not shrink
-is sent stored with the same bytes, and the receiver feeds a stored block
-through its own model (`car_comp_absorb`): the two models stay equal, and a
-stored block between compressed ones is no break.  A payload that did not shrink
-for two blocks is then cut full-size and stored, the model fed without being
-encoded, and encoded again on every 8th block, so an archive or a picture costs
-the tag byte a block and a compressible stretch after it is found again.
+better they compress.
+
+Whether a block compresses is measured, not guessed.  The coder spends
+-log2 p(byte | the bytes before it) bits on each byte, so the encoded length is
+the data's information as the model sees it, and no estimate made beforehand
+beats it.  It costs no extra CPU either: the model has to take the bytes
+whichever way they go.  The block goes compressed or stored, whichever carries
+more of the queued bytes, and the shorter one if they carry the same
+(`car_comp_wins`).  So an archive or a picture costs the tag byte a block, a
+compressible stretch in it is used at once, and there is nothing to tune.  An
+encrypted session's records follow the same rule (`arq_crypto.c`).
+
+A model cannot be un-fed, so the bytes of a stored block go through both models
+all the same (`car_comp_absorb`): the sender's takes those the coder did not
+reach, the receiver's takes them all.  The two stay equal, and a stored block
+between compressed ones is no break (`specs/carousel/BlockForm.tla`).
 
 POLL / HANDOVER / STATUS, in DATAC16 (14 bytes):
 

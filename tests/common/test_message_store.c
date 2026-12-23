@@ -367,12 +367,47 @@ void test_legacy_file_is_numbered_and_kept(void)
     TEST_ASSERT_EQUAL_INT(0, strncmp(buf, want, strlen(want)));
 }
 
+void test_out_of_order_and_negative_seq_are_renumbered(void)
+{
+    FILE *f = fopen(TEST_PATH, "w");
+    TEST_ASSERT_NOT_NULL(f);
+    fputs("{\"seq\":5,\"ts\":1,\"ms\":0,\"plane\":\"arq\",\"dir\":\"rx\",\"peer\":\"A\",\"text\":\"first\"}\n", f);
+    fputs("{\"seq\":3,\"ts\":2,\"ms\":0,\"plane\":\"arq\",\"dir\":\"rx\",\"peer\":\"A\",\"text\":\"second\"}\n", f);
+    fputs("{\"seq\":-1,\"ts\":3,\"ms\":0,\"plane\":\"arq\",\"dir\":\"rx\",\"peer\":\"A\",\"text\":\"third\"}\n", f);
+    fclose(f);
+
+    TEST_ASSERT_EQUAL_INT(0, msg_store_init(TEST_PATH, 10));
+    TEST_ASSERT_EQUAL_UINT64(7, msg_store_last_seq());
+
+    char out[4096];
+    uint64_t last = 0;
+    TEST_ASSERT_GREATER_THAN(0, msg_store_since(5, out, sizeof(out), &last));
+    TEST_ASSERT_EQUAL_UINT64(7, last);
+    TEST_ASSERT_NOT_NULL(strstr(out, "\"seq\":6,"));
+    TEST_ASSERT_NOT_NULL(strstr(out, "\"seq\":7,"));
+    TEST_ASSERT_NULL(strstr(out, "\"seq\":3,"));
+    TEST_ASSERT_NULL(strstr(out, "\"seq\":-1,"));
+    msg_store_shutdown();
+
+    char buf[512] = {0};
+    f = fopen(TEST_PATH, "r");
+    TEST_ASSERT_NOT_NULL(f);
+    TEST_ASSERT_NOT_NULL(fgets(buf, sizeof(buf), f));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "\"seq\":5,"));
+    TEST_ASSERT_NOT_NULL(fgets(buf, sizeof(buf), f));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "\"seq\":6,"));
+    TEST_ASSERT_NOT_NULL(fgets(buf, sizeof(buf), f));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "\"seq\":7,"));
+    fclose(f);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
     RUN_TEST(test_append_and_get_roundtrip);
     RUN_TEST(test_since_follows_seq_across_restart_and_rollover);
     RUN_TEST(test_legacy_file_is_numbered_and_kept);
+    RUN_TEST(test_out_of_order_and_negative_seq_are_renumbered);
     RUN_TEST(test_feed_splits_on_newlines);
     RUN_TEST(test_feed_filters_binary);
     RUN_TEST(test_feed_drops_binary_frame_whose_pieces_look_like_text);

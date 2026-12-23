@@ -105,6 +105,9 @@ CONSTANTS Sids,     \* session ids C may pick
                     \* (2.0, the minor wrapped to 0)
           ERel,     \* E's
           ENarrowOff, \* E's arq:answer_bw500 = false (1 is the 500 Hz token)
+          CNarrowOff, \* C's: a wide CALL answered at 500 Hz ends the call
+          ESlots,   \* E's own bandwidth when a CALL of a new session comes
+                    \* (a scanning host sets it per channel)
           Mutant    \* "none", or one rule broken (to show the model can fail):
                     \*   "renonce":   a repeated CALL gets a fresh nonce
                     \*   "remeasure": a repeated CALL gets a re-measured start rung
@@ -139,6 +142,9 @@ CONSTANTS Sids,     \* session ids C may pick
                     \*                the FSM: a connected or answering E keeps
                     \*                the session C left, and the CALL is lost
                     \*   "narrowanswer": E off answers a 500 Hz CALL anyway
+                    \*   "narrowtake": C off takes a 500 Hz ACCEPT to a wide CALL
+                    \*                (K7EK -> KG9NI, 2026-12-19)
+                    \*   "narrowcarrier": E off answers a CALL on the 500 Hz MFSK
                     \*   "nowindow": 2.0 keeps the old rule, any minor from
                     \*                its lowest up, after the wrap (minor 0,
                     \*                lowest 0): it takes every older minor
@@ -155,21 +161,23 @@ VARIABLES
     cEnc,     \* C connected: the session is encrypted (offer and its ACCEPT's bit)
     eOffer,   \* the offer of the CALL E took for its session
     eTake,    \* E's answer to it, in every ACCEPT of the session
+    cAsk,     \* the bandwidth this CONNECT's CALLs advertise
+    eNarrowTx, \* ghost: E off has answered on the 500 Hz MFSK
     cZoffer,  \* this CONNECT's CALLs offer compression (byte 13)
     cZ,       \* C connected: the session is compressed (offer, ACCEPT's bit)
     eZOffer,  \* the compression offer of the CALL E took for its session
     eZTake    \* E's answer to it, in every ACCEPT of the session
 
 vars == <<cSt, cSid, cCalls, cNonce, cLevel, cSessions, cBw, eSt, eSid, eNonce, eLevel, eBw, sent, eLeft, deaf,
-          cPast, cOffer, cEnc, eOffer, eTake, cZoffer, cZ, eZOffer, eZTake>>
-cryptoVars == <<cOffer, cEnc, eOffer, eTake, cZoffer, cZ, eZOffer, eZTake>>
+          cPast, cOffer, cEnc, eOffer, eTake, cAsk, eNarrowTx, cZoffer, cZ, eZOffer, eZTake>>
+cryptoVars == <<cAsk, eNarrowTx, cOffer, cEnc, eOffer, eTake, cZoffer, cZ, eZOffer, eZTake>>
 cVars == <<cSt, cSid, cCalls, cNonce, cLevel, cSessions, cBw>>
 
 Init ==
     /\ cSt = "idle" /\ cSid = 0 /\ cCalls = 0 /\ cNonce = 0 /\ cLevel = 0 /\ cSessions = 0 /\ cBw = 0
     /\ eSt = "listening" /\ eSid = 0 /\ eNonce = 0 /\ eLevel = 0 /\ eBw = 0
     /\ sent = {} /\ eLeft = FALSE /\ deaf = FALSE
-    /\ cPast = {}
+    /\ cPast = {} /\ cAsk = 0 /\ eNarrowTx = FALSE
     /\ cOffer = FALSE /\ cEnc = FALSE /\ eOffer = FALSE /\ eTake = FALSE
     /\ cZoffer = FALSE /\ cZ = FALSE /\ eZOffer = FALSE /\ eZTake = FALSE
 
@@ -202,7 +210,7 @@ EHolds == eSt \in {"accepting", "fallback"}
 \* The application asks C to connect: a new session.
 AppConnect ==
     /\ cSt = "idle" /\ cSessions < S
-    /\ \E s \in Sids, b \in Bws : cSid' = s /\ cBw' = b
+    /\ \E s \in Sids, b \in Bws : cSid' = s /\ cBw' = b /\ cAsk' = b
     /\ cSt' = "calling" /\ cCalls' = R /\ cSessions' = cSessions + 1
     /\ cNonce' = 0 /\ cLevel' = 0
     \* A required C calls only to offer (arq_crypto_may_call).
@@ -210,7 +218,7 @@ AppConnect ==
     /\ cEnc' = FALSE
     /\ cZoffer' \in BOOLEAN /\ cZ' = FALSE
     /\ UNCHANGED <<eSt, eSid, eNonce, eLevel, eBw, sent>>
-    /\ UNCHANGED <<eLeft, deaf, cPast, eOffer, eTake, eZOffer, eZTake>>
+    /\ UNCHANGED <<eLeft, deaf, cPast, eOffer, eTake, eZOffer, eZTake, eNarrowTx>>
 
 \* E's answer to a CALL of session s: the ACCEPT it would send, and its state.
 \* Fresh: a new nonce and a new measurement.  The same session: the same
@@ -227,7 +235,7 @@ EAnswer(s, zoffer, nonce, level, take, ztake) ==
             /\ eZOffer' = (IF Mutant = "zreanswer" THEN zoffer ELSE eZOffer)
             /\ eZTake' = (IF Mutant = "zreanswer" THEN zoffer /\ ztake ELSE eZTake)
        ELSE /\ eNonce' = nonce /\ eLevel' = level
-            /\ eBw' = cBw            \* the CALL's (min with E's own: folded into Bws)
+            /\ eBw' \in {IF b < cBw THEN b ELSE cBw : b \in ESlots}   \* the lower one
             /\ eOffer' = cOffer /\ eTake' = (cOffer /\ take)
             /\ eZOffer' = zoffer /\ eZTake' = (zoffer /\ ztake)
 
@@ -235,10 +243,12 @@ EAnswer(s, zoffer, nonce, level, take, ztake) ==
 Call ==
     /\ cSt = "calling" /\ cCalls > 0
     /\ cCalls' = cCalls - 1
-    /\ UNCHANGED <<cSt, cSid, cNonce, cLevel, cSessions, cBw, cOffer, cEnc, cZoffer, cZ>>
+    /\ UNCHANGED <<cSt, cSid, cNonce, cLevel, cSessions, cBw, cOffer, cEnc, cZoffer, cZ, cAsk>>
     \* take: E holds C's key and its client has not said ENCRYPT OFF; ztake: E's
     \* [compression] is on
-    /\ \E heard \in BOOLEAN, nonce \in Nonces, level \in Levels, take \in BOOLEAN, ztake \in BOOLEAN :
+    /\ \E heard \in BOOLEAN, nonce \in Nonces, level \in Levels, take \in BOOLEAN, ztake \in BOOLEAN,
+          \* on the 500 Hz MFSK (matters to an E off only)
+          n500 \in (IF ENarrowOff THEN BOOLEAN ELSE {FALSE}) :
         \* E connected hears C calling: C has left E's session (it stops
         \* calling before its first frame, the one that connects E), so E
         \* ends it and answers
@@ -253,11 +263,16 @@ Call ==
             \* E off, a 500 Hz CALL of a session it does not hold: not
             \* answered (refuses_narrow), after fsm_connected / fsm_accepting
             \* end the session C left
-            narrow == ENarrowOff /\ cBw = 1 /\ ~(EHolds /\ eSid = cSid) /\ Mutant # "narrowanswer"
+            off500 == n500 /\ Mutant # "narrowcarrier"
+            narrow == /\ ENarrowOff /\ ~(EHolds /\ eSid = cSid)
+                      /\ (cBw = 1 /\ Mutant # "narrowanswer") \/ off500
+            \* a repeat of the session it holds, on that carrier: no ACCEPT,
+            \* and nothing changes
+            repeat500 == off500 /\ EHolds /\ eSid = cSid
         IN
-        IF ~heard \/ busy \/ refused \/ (narrow /\ Mutant = "narrowinarq")
+        IF ~heard \/ busy \/ refused \/ repeat500 \/ (narrow /\ Mutant = "narrowinarq")
         THEN \* lost, or E is busy with another session: no ACCEPT
-             /\ UNCHANGED <<eSt, eSid, eNonce, eLevel, eBw, sent, eLeft, eOffer, eTake, eZOffer, eZTake>>
+             /\ UNCHANGED <<eSt, eSid, eNonce, eLevel, eBw, sent, eLeft, eOffer, eTake, eZOffer, eZTake, eNarrowTx>>
              /\ cPast' = cPast
              /\ deaf' = (deaf \/ (heard /\ (eLeft \/ (eSt = "accepting" /\ eSid # cSid)) /\ ~refused))
         ELSE IF narrow
@@ -266,13 +281,16 @@ Call ==
              /\ eSt' = (IF eSt \in {"connected", "accepting"} THEN "listening" ELSE eSt)
              /\ sent' = (IF eSt' # eSt THEN {} ELSE sent)
              /\ eLeft' = FALSE /\ deaf' = deaf /\ cPast' = cPast
-             /\ UNCHANGED <<eSid, eNonce, eLevel, eBw, eOffer, eTake, eZOffer, eZTake>>
+             /\ UNCHANGED <<eSid, eNonce, eLevel, eBw, eOffer, eTake, eZOffer, eZTake, eNarrowTx>>
         ELSE /\ EAnswer(cSid, cZoffer, nonce, level, take, ztake)
+             /\ eNarrowTx' = (eNarrowTx \/ n500)
              \* ACCEPTs of E's current session only: an older one's left the air
              /\ sent' = (IF EHolds /\ eSid = cSid THEN sent ELSE {})
                         \cup {[sid |-> cSid, nonce |-> eNonce', level |-> eLevel', bw |-> eBw', crypto |-> eTake', comp |-> eZTake']}
              /\ eLeft' = FALSE /\ deaf' = deaf
              /\ cPast' = cPast
+
+TooNarrow(a) == CNarrowOff /\ cAsk # 1 /\ a.bw = 1 /\ Mutant # "narrowtake"
 
 \* C, still calling, decodes an ACCEPT of its session: any E keyed.
 \* One that takes an offer C did not make is not for this CONNECT: ignored.
@@ -285,6 +303,7 @@ HearAccept ==
         \* an ACCEPT taking a compression offer we did not make: ignored
         /\ (a.comp => cZoffer) \/ Mutant = "zanyaccept"
         /\ Takes(CRel, Minor(ERel))
+        /\ ~TooNarrow(a)
         /\ IF CReq /\ ~a.crypto
            THEN cSt' = "idle" /\ UNCHANGED <<cNonce, cLevel, cBw, cEnc, cZ>>
            ELSE /\ cSt' = "connected" /\ cNonce' = a.nonce /\ cLevel' = a.level /\ cBw' = a.bw
@@ -292,7 +311,19 @@ HearAccept ==
                 \* compressed: offered and taken
                 /\ cZ' = (cZoffer /\ a.comp)
     /\ UNCHANGED <<cSid, cCalls, cSessions, eSt, eSid, eNonce, eLevel, eBw, sent>>
-    /\ UNCHANGED <<eLeft, deaf, cPast, cOffer, eOffer, eTake, cZoffer, eZOffer, eZTake>>
+    /\ UNCHANGED <<eLeft, deaf, cPast, cOffer, eOffer, eTake, cZoffer, eZOffer, eZTake, cAsk, eNarrowTx>>
+
+\* C off, its CALLs wide, decodes a 500 Hz ACCEPT: it ends the call and keys
+\* one DISCONNECT (fsm_calling, #843): StaleAccept if E hears it; if not, E's
+\* ACCEPTs run out.
+HearNarrowAccept ==
+    /\ cSt = "calling"
+    /\ \E a \in sent : a.sid = cSid /\ TooNarrow(a)
+    /\ Takes(CRel, Minor(ERel))
+    /\ cSt' = "idle"
+    /\ cPast' = cPast \cup {cSid}
+    /\ UNCHANGED <<cSid, cCalls, cNonce, cLevel, cSessions, cBw, eSt, eSid, eNonce, eLevel, eBw, sent>>
+    /\ UNCHANGED <<eLeft, deaf>> /\ UNCHANGED cryptoVars
 
 \* C, still calling, decodes an ACCEPT of its session from a minor it does
 \* not take: the station it called answers, and no CALL of C's will ever
@@ -400,14 +431,14 @@ StaleCall ==
              /\ eLeft' = FALSE
         ELSE UNCHANGED <<eSt, eSid, eNonce, eLevel, eBw, sent, eLeft, eOffer, eTake, eZOffer, eZTake>>
     /\ UNCHANGED <<cSt, cSid, cCalls, cNonce, cLevel, cSessions, cBw, deaf, cPast>>
-    /\ UNCHANGED <<cOffer, cEnc, cZoffer, cZ>>
+    /\ UNCHANGED <<cOffer, cEnc, cZoffer, cZ, cAsk, eNarrowTx>>
 
 \* Over: both connected, or both idle with the application done connecting.
 Done == /\ \/ cSt = "connected" /\ eSt = "connected"
            \/ cSt = "idle" /\ cSessions = S /\ ~EHolds
         /\ UNCHANGED vars
 
-Next == AppConnect \/ Call \/ HearAccept \/ HearOldAccept \/ CallGiveUp \/ EFallback \/ EExpire \/ StaleAccept
+Next == AppConnect \/ Call \/ HearAccept \/ HearNarrowAccept \/ HearOldAccept \/ CallGiveUp \/ EFallback \/ EExpire \/ StaleAccept
         \/ ForeignCall \/ FirstFrame \/ PeerLost \/ CLinkLost \/ ELinkLost \/ StaleCall \/ Done
 
 \* Timers run out and the channel is not an adversary for ever: C's first
@@ -448,4 +479,8 @@ ReqGate == /\ (CReq /\ cSt = "connected") => cEnc
 SameLadder == cSt = "connected" => Ladder(CRel) = Ladder(ERel)
 \* E off holds no 500 Hz session, nor answers one
 NarrowOff == ENarrowOff => ~((EHolds \/ eSt = "connected") /\ eBw = 1)
+\* C off runs a 500 Hz session only if its own CALLs asked for one
+CallerWide == CNarrowOff /\ cSt = "connected" /\ cBw = 1 => cAsk = 1
+\* E off keys no ACCEPT on the 500 Hz MFSK
+CarrierOff == ENarrowOff => ~eNarrowTx
 =============================================================================

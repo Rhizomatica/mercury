@@ -107,6 +107,9 @@ typedef struct {
      * the station's (car_set_max_keydown_ms).  Per end, so the sim can set
      * one. */
     uint32_t max_keydown_ms;
+    /* Time from preamble to postamble. NULL for a simulator that
+     * transmits for the whole frame budget. */
+    uint32_t (*burst_ms)(int mode);
 } car_io_t;
 
 enum { CAR_PATTERN_ACK = 0, CAR_PATTERN_BREAK = 1 };
@@ -174,11 +177,6 @@ typedef struct {
                                      * window counts blocks, so the in-flight
                                      * bytes must not fall with the compression */
     size_t  comp_len, comp_pos;     /* ...how many, and how many are cut in */
-    int      comp_run;              /* blocks in a row that went stored (sender): past
-                                     * 2, the next are cut full-size and stored, the
-                                     * model fed without encoding, and every 8th
-                                     * is encoded again to see if the payload turned
-                                     * compressible */
     uint8_t *comp_app;              /* the peer's decompressed bytes: as many as
                                      * a block may carry (CAR_COMP_READ_MAX) */
     bool     idle;                  /* nothing in flight either way */
@@ -274,6 +272,7 @@ typedef struct {
                                      * my control to a deaf S goes there (my_ctl_mode) */
     bool     s_asked_new;           /* my poll on the air asks M for another rung */
     int      ok_lv;                 /* the rung of my last round the peer answered (-1: none) */
+    uint64_t datac16_ms;            /* last valid DATAC16 control, not a poll on a data rung (BW500) */
     uint64_t peer_data_ms;          /* when a frame of the peer's data last came (M: the offer; both: the SNR estimate) */
     bool     fell_back;             /* M: my last round went back to it */
 
@@ -376,16 +375,15 @@ uint32_t car_decode_bound_ms(int mode);
  * radio; the connect's TX-MFSK-only bit).  Its peer holds it in ctl_deaf,
  * the station itself in peer_ctl_deaf; nothing the session hears clears it. */
 /* LOSS is deaf by the peer's control going missing while the peer is heard:
- * two asks unanswered (ctl_deaf_on_asks in carousel.c), where the reading
- * sits in the band DATAC16 decodes only part of.  Only M sets it.  It ends
- * after LOSS_HOLD_MS (60 s), back to what the reading says, or sooner on a
- * reading well above that band. */
+ * repeated misses (ctl_deaf_on_asks, ctl_deaf_on_floor_silence). Only M
+ * sets it. It ends after LOSS_HOLD_MS (60 s), back to what the reading
+ * says, or outside BW500 sooner on a reading well above the control mode. */
 enum { CAR_DEAF_SNR = 1, CAR_DEAF_HARD = 2, CAR_DEAF_MFSK_TX = 3, CAR_DEAF_LOSS = 4 };
 /* Seed, from the connect exchange, whether each end hears the other below the
  * control mode (CAR_DEAF_*; see ctl_on_floor in carousel.c).  Frames keep
  * both current, all but MFSK_TX. */
 void car_seed_ctl_deaf(car_t *c, uint8_t mine, uint8_t peers);
-/* The connect's SNRs: mine (0: unknown), the reading of the peer's connect
+/* The connect's SNRs: mine (NAN: unknown), the reading of the peer's connect
  * frame -- the carousel's first, so its first control frame reports one --
  * and the peer's of mine (NAN: unknown; the caller has it from the ACCEPT). */
 void car_seed_snr(car_t *c, float mine, float peers);
@@ -401,7 +399,7 @@ void car_start_receiver(car_t *c, uint64_t now);
 
 /* A frame came in.  control: the control decoder (DATAC16) produced it;
  * otherwise mode is the payload decoder's.  snr_db: the decoder's estimate
- * for it, 0 when unknown.  age_ms: how long ago the frame ended (0 when the
+ * for it, NAN when unknown.  age_ms: how long ago the frame ended (0 when the
  * decode was immediate); one older than its mode's decode bound is data,
  * never a time to answer at. */
 bool car_on_frame(car_t *c, uint64_t now, const uint8_t *bytes, size_t len, int mode, bool control,

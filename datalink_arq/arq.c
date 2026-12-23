@@ -210,6 +210,15 @@ static _Atomic bool g_initialized;
 static void evq_push(const arq_event_t *ev)
 {
     pthread_mutex_lock(&g_evq_lock);
+    /* DATA_READY carries no bytes: the bridge has already written them
+     * to the TX ring. One pending wake covers adjacent writes. Do not
+     * fold across another event, or into the loop's detached batch. */
+    if (ev->id == ARQ_EV_APP_DATA_READY && g_evq_count &&
+        g_evq[(g_evq_tail + ARQ_EV_QUEUE_CAP - 1) % ARQ_EV_QUEUE_CAP].id == ARQ_EV_APP_DATA_READY)
+    {
+        pthread_mutex_unlock(&g_evq_lock);
+        return;
+    }
     if (g_evq_count < ARQ_EV_QUEUE_CAP)
     {
         g_evq[g_evq_tail] = *ev;
@@ -348,16 +357,25 @@ static void cb_send_keydown(const arq_keydown_t *kd)
     }
 }
 
+/* The host replaced a failed session still ending with a CONNECT: BUFFER no
+ * longer holds above 0 for it, and counts the queue, the new call's bytes
+ * (buffer_shown_locked).  The layer stays ARQ_XS_FAILED for the old session's
+ * frames.  Under g_app_tx_mtx. */
+static bool g_failed_replaced;
+
 /* End a session that must not continue: the handshake failed, a record failed
  * its tag, or required mode could not be met.  Nothing more is sent or
  * delivered; the client gets DISCONNECTED from the normal teardown, having
- * never been told CONNECTED if the handshake had not finished. */
+ * never been told CONNECTED if the handshake had not finished.  The queue goes
+ * now and DISCONNECTED comes only after the teardown on the air, so BUFFER is
+ * held above 0 in between: 0 says the peer has it all. */
 static void crypto_abort(const char *why)
 {
     arq_event_t ev = { .id = ARQ_EV_APP_DISCONNECT };
 
     HLOGW(LOG_COMP, "Ending the session: %s", why);
     pthread_mutex_lock(&g_app_tx_mtx);
+    g_failed_replaced = false;
     arq_xs_end(&g_xs);
     g_xs.state = ARQ_XS_FAILED;
     clear_buffer(g_app_tx_buf);
@@ -371,6 +389,7 @@ static void crypto_abort(const char *why)
 static void crypto_session_start(const char *remote_call, const char *local_call)
 {
     pthread_mutex_lock(&g_app_tx_mtx);
+    g_failed_replaced = false;
     bool initiator  = g_neg.caller;
     bool negotiated = g_neg.valid && g_neg.session_id == g_sess.session_id &&
                       g_neg.offer && g_neg.accept;
@@ -679,8 +698,12 @@ static void cb_notify_disconnected(bool to_no_client)
     pthread_mutex_lock(&g_app_tx_mtx);
     clear_buffer(g_app_tx_buf);
     /* Keys go, and so does any partial inbound record: its plaintext prefix
-     * is never delivered. */
+     * is never delivered.  A failed one stays so until DISCONNECTED is out:
+     * BUFFER's count goes by it (buffer_shown_locked). */
+    bool failed = g_xs.state == ARQ_XS_FAILED;
     arq_xs_end(&g_xs);
+    if (failed)
+        g_xs.state = ARQ_XS_FAILED;
     g_neg.valid = false;
     g_cneg.valid = false;
     pthread_mutex_unlock(&g_app_tx_mtx);
@@ -719,6 +742,13 @@ static void cb_notify_disconnected(bool to_no_client)
             arq_tnc_send_cancelpending();
         arq_tnc_send_disconnected();
         HLOGI(LOG_COMP, "Disconnected");
+    }
+    if (failed)
+    {
+        pthread_mutex_lock(&g_app_tx_mtx);
+        arq_xs_end(&g_xs);
+        g_failed_replaced = false;
+        pthread_mutex_unlock(&g_app_tx_mtx);
     }
     ARQ_TRACE_DUMP("disconnected");
     /* Return to LISTENING after any disconnection (failed call, cancelled call,
@@ -851,15 +881,44 @@ static size_t xs_pull(uint8_t *dst, size_t max, void *ctx)
     return read_buffer(g_app_tx_buf, dst, avail) == 0 ? avail : 0;
 }
 
+/* BUFFER's count, from n bytes: at least 1 from a failed session until its
+ * DISCONNECTED.  The host's queue went at the failure, and what it writes
+ * until then goes too; 0 would say the peer has it all.  Not in cb_tx_backlog,
+ * which the FSM drains by.  Under g_app_tx_mtx. */
+static int buffer_shown_locked(int n)
+{
+    if (g_xs.state != ARQ_XS_FAILED)
+        return n;
+    if (g_failed_replaced)
+        return (int)size_buffer(g_app_tx_buf);
+    return n <= 0 ? 1 : n;
+}
+
+static int tx_backlog_locked(void)
+{
+    size_t plain = size_buffer(g_app_tx_buf);
+    return (arq_crypto_mode() == ARQ_CRYPTO_OFF)
+           ? (int)plain
+           : (int)arq_xs_tx_pending(&g_xs, plain);
+}
+
 static int cb_tx_backlog(void)
 {
     pthread_mutex_lock(&g_app_tx_mtx);
-    size_t plain = size_buffer(g_app_tx_buf);
-    int n = (arq_crypto_mode() == ARQ_CRYPTO_OFF)
-            ? (int)plain
-            : (int)arq_xs_tx_pending(&g_xs, plain);
+    int n = tx_backlog_locked();
     pthread_mutex_unlock(&g_app_tx_mtx);
     return n;
+}
+
+/* The queue as BUFFER counts it: tx_backlog_locked, but with the client's
+ * bytes counted before an encrypted session is up too (arq_xs_buffer_pending).
+ * Under g_app_tx_mtx. */
+static int buffer_backlog_locked(void)
+{
+    size_t plain = size_buffer(g_app_tx_buf);
+    return (arq_crypto_mode() == ARQ_CRYPTO_OFF)
+           ? (int)plain
+           : (int)arq_xs_buffer_pending(&g_xs, plain);
 }
 
 /* A CONNECT held for the station ID (sid_hold_connect): from it on, the
@@ -1007,6 +1066,7 @@ static void cb_send_buffer_status(int backlog_bytes)
     {
         pthread_mutex_lock(&g_app_tx_mtx);
         bool handshaking = (g_xs.state == ARQ_XS_HANDSHAKE);
+        backlog_bytes = buffer_shown_locked(backlog_bytes);
         pthread_mutex_unlock(&g_app_tx_mtx);
         if (handshaking)
             return;
@@ -1187,7 +1247,10 @@ static void handle_cmd(const arq_cmd_msg_t *msg)
              * event loop takes g_sess_lock and then g_app_tx_mtx (cb_tx_read). */
             pthread_mutex_lock(&g_sess_lock);
             if (g_sess.car)
+            {
                 dropped += car_drop_unopened(g_sess.car);
+                arq_fsm_tx_dropped_by_host(&g_sess);
+            }
             pthread_mutex_unlock(&g_sess_lock);
             if (pass == 0)
                 wait_payload_written();
@@ -1286,6 +1349,12 @@ static void handle_cmd(const arq_cmd_msg_t *msg)
         {
             pthread_mutex_lock(&g_app_tx_mtx);
             clear_buffer(g_app_tx_buf);
+            /* A failed session's hold on BUFFER goes with it: the host let its
+             * bytes go, and the DISCONNECTED that would end the hold is not
+             * sent (notify_session_ended).  BUFFER counts the new call's
+             * bytes from here. */
+            if (g_xs.state == ARQ_XS_FAILED)
+                g_failed_replaced = true;
             pthread_mutex_unlock(&g_app_tx_mtx);
             HLOGI(LOG_COMP, "CONNECT during teardown: flushed previous session's TX queue");
         }
@@ -1765,8 +1834,7 @@ static void abort_hold(uint64_t now)
     pthread_mutex_lock(&g_conn_lock);
     bool told = g_host_told;
     pthread_mutex_unlock(&g_conn_lock);
-    bool owed = told && g_sess.conn_state == ARQ_CONN_DISCONNECTING &&
-                !(arq_td_sent(&g_sess) && !g_sess.tx_active);
+    bool owed = told && g_sess.conn_state == ARQ_CONN_DISCONNECTING && !arq_td_out(&g_sess);
     if (owed && g_abort_hold_ms && now - g_abort_hold_ms >= ARQ_ABORT_SCAN_HOLD_MS)
     {
         /* Not reached while the FSM's ABORT bounds hold (~30 s). */
@@ -2757,6 +2825,7 @@ int arq_init(size_t frame_size, int mode)
         .channel_busy        = arq_modem_channel_busy,
         .send_keydown        = cb_send_keydown,
         .send_pattern        = cb_send_pattern,
+        .burst_ms            = arq_protocol_burst_ms,
         .set_crc_seed        = arq_modem_crc_seed,
         .set_floor_mode      = arq_modem_floor_mode,
         .cut_tx              = arq_modem_cut_tx,
@@ -2933,7 +3002,13 @@ int arq_buffer_bytes_nowait(void)
 {
     if (!g_initialized)
         return 0;
-    return arq_get_tx_backlog_bytes() + arq_fsm_tx_inflight_published();
+    /* The queue first: bytes leave it only once the other count is above 0
+     * (arq_fsm.c, buffer_not_zero).  Read the other way round, both could
+     * read 0 with the bytes in between. */
+    pthread_mutex_lock(&g_app_tx_mtx);
+    int queued = buffer_shown_locked(buffer_backlog_locked());
+    pthread_mutex_unlock(&g_app_tx_mtx);
+    return queued + arq_fsm_tx_inflight_published();
 }
 
 bool arq_rx_open_nowait(void)

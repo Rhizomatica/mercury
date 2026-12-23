@@ -297,6 +297,36 @@ static void test_any_chunking_of_the_stream_reassembles(void)
 
 /* ---- failing closed ------------------------------------------------------ */
 
+/* BUFFER counts the client's queued bytes before the session is SECURE too,
+ * as they will go out; the FSM's figure (tx_pending) still leaves them out, so
+ * nothing is sent in the clear during the handshake. */
+static void test_buffer_counts_the_clients_bytes_before_the_session_is_secure(void)
+{
+    end_t *ini = new_end(), *res = new_end();
+    arq_xs_t idle;
+
+    memset(&idle, 0, sizeof(idle));                   /* ARQ_XS_IDLE: no session yet */
+    TEST_ASSERT_EQUAL_UINT(300, arq_xs_buffer_pending(&idle, 300));
+    TEST_ASSERT_EQUAL_UINT(0, arq_xs_tx_pending(&idle, 300));
+
+    start_pair(ini, res);
+    TEST_ASSERT_EQUAL_INT(ARQ_XS_HANDSHAKE, ini->x.state);
+    TEST_ASSERT_EQUAL_UINT(48 + 300 + ARQ_CRYPTO_REC_OVERHEAD, arq_xs_buffer_pending(&ini->x, 300));
+    TEST_ASSERT_EQUAL_UINT(48, arq_xs_buffer_pending(&ini->x, 0));
+    TEST_ASSERT_EQUAL_UINT(48, arq_xs_tx_pending(&ini->x, 300));
+
+    handshake(ini, res);
+    TEST_ASSERT_EQUAL_INT(ARQ_XS_SECURE, ini->x.state);
+    TEST_ASSERT_EQUAL_UINT(arq_xs_tx_pending(&ini->x, 300), arq_xs_buffer_pending(&ini->x, 300));
+    TEST_ASSERT_EQUAL_UINT(300 + ARQ_CRYPTO_REC_OVERHEAD, arq_xs_buffer_pending(&ini->x, 300));
+
+    ini->x.state = ARQ_XS_FAILED;                     /* a failed session's bytes are dropped */
+    TEST_ASSERT_EQUAL_UINT(0, arq_xs_buffer_pending(&ini->x, 300));
+    TEST_ASSERT_EQUAL_UINT(0, arq_xs_buffer_pending(NULL, 300));
+    arq_xs_end(&ini->x); arq_xs_end(&res->x);
+    free(ini); free(res);
+}
+
 static void test_wrong_key_fails_the_handshake(void)
 {
     end_t *ini = new_end(), *res = new_end();
@@ -493,6 +523,32 @@ static void test_compressed_records_carry_the_same_bytes(void)
             TEST_ASSERT_LESS_THAN_UINT(sizeof(text) / 2, t);
             TEST_ASSERT_LESS_THAN_UINT(sizeof(noise) * 118 / 100, z);
         }
+        end_pair(ini, res);
+    }
+}
+
+/* Data that does not shrink costs a compressing session a tag byte a record and
+ * nothing else: every record but the last is full, past the 18432 bytes a
+ * session reads of the client at once too. */
+static void test_noise_costs_a_tag_byte_a_record(void)
+{
+    static const size_t blocks[] = { 60, 183, 276, 700, 2300 };
+    static uint8_t noise[60000];
+    size_t i;
+
+    fill(noise, sizeof(noise), 3);
+    for (i = 0; i < sizeof(blocks) / sizeof(blocks[0]); i++)
+    {
+        end_t *ini = new_end(), *res = new_end();
+        const size_t own = ARQ_CRYPTO_REC_OVERHEAD + 1, full = blocks[i] - own;
+        const size_t records = (sizeof(noise) + full - 1) / full;
+
+        start_pair_comp(ini, res, true, true);
+        handshake(ini, res);
+        q_put(&ini->q, noise, sizeof(noise));
+        TEST_ASSERT_LESS_OR_EQUAL_UINT(sizeof(noise) + records * own, carry(ini, res, blocks[i]));
+        TEST_ASSERT_EQUAL_UINT(sizeof(noise), res->got_len);
+        TEST_ASSERT_EQUAL_MEMORY(noise, res->got, sizeof(noise));
         end_pair(ini, res);
     }
 }
@@ -930,6 +986,7 @@ int main(void)
 {
     UNITY_BEGIN();
     RUN_TEST(test_no_client_byte_leaves_before_the_handshake_completes);
+    RUN_TEST(test_buffer_counts_the_clients_bytes_before_the_session_is_secure);
     RUN_TEST(test_both_sides_agree_and_carry_data_both_ways);
     RUN_TEST(test_any_chunking_of_the_stream_reassembles);
     RUN_TEST(test_wrong_key_fails_the_handshake);
@@ -940,6 +997,7 @@ int main(void)
     RUN_TEST(test_bulk_overhead_per_mode);
     RUN_TEST(test_small_writes_coalesce_into_one_record);
     RUN_TEST(test_compressed_records_carry_the_same_bytes);
+    RUN_TEST(test_noise_costs_a_tag_byte_a_record);
     RUN_TEST(test_a_compressed_record_fits_the_read);
     RUN_TEST(test_compression_on_one_side_fails_the_handshake);
     RUN_TEST(test_held_bytes_are_pending_and_can_be_dropped);

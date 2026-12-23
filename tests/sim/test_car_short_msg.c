@@ -336,6 +336,48 @@ void test_a_bad_compressed_segment_fails_closed(void)
     }
 }
 
+/* An application with more queued than the car reads at once. */
+static size_t g_left;
+static size_t read_noise(void *ctx, uint8_t *buf, size_t max)
+{
+    static uint32_t x = 2463534242u;
+    size_t n = g_left < max ? g_left : max;
+    (void)ctx;
+    for (size_t i = 0; i < n; i++) { x ^= x << 13; x ^= x >> 17; x ^= x << 5; buf[i] = (uint8_t)x; }
+    g_left -= n;
+    return n;
+}
+
+/* While the application has more, a block of what does not compress is full, at
+ * any size: the car's buffer is topped up before each.  Refilled only once
+ * empty, every 9th block of 96 pieces carried 40 bytes (#841 review). */
+void test_a_block_is_full_while_the_application_has_more(void)
+{
+    static const int ks[] = { 8, 21, 96 };
+    for (size_t k = 0; k < sizeof ks / sizeof *ks; k++) {
+        car_io_t io;
+        memset(&io, 0, sizeof io);
+        io.tx_read = read_noise;
+        car_init(&car, &io, 4, 4);
+        TEST_ASSERT_TRUE(car_set_comp(&car, true));
+        const size_t total = 60000, room = (size_t)ks[k] * (size_t)piece_of(&car) - BLOCK_CHECK - 1;
+        size_t sent = 0;
+        g_left = total;
+        while (sent < total) {
+            car.nsb = 0;
+            open_block(&car, ks[k]);
+            TEST_ASSERT_NULL(car_failed(&car));
+            TEST_ASSERT_EQUAL_INT(1, car.nsb);
+            TEST_ASSERT_EQUAL_size_t(total - sent < room ? total - sent : room, (size_t)car.sb[0].app_len);
+            sent += (size_t)car.sb[0].app_len;
+        }
+        car.nsb = 0;
+        open_block(&car, ks[k]);                       /* nothing left: no block */
+        TEST_ASSERT_EQUAL_INT(0, car.nsb);
+        car_set_comp(&car, false);
+    }
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -353,5 +395,6 @@ int main(void)
     RUN_TEST(test_a_clean_drops_the_bytes_held_for_compression);
     RUN_TEST(test_a_compressed_block_streams_by_segment);
     RUN_TEST(test_a_bad_compressed_segment_fails_closed);
+    RUN_TEST(test_a_block_is_full_while_the_application_has_more);
     return UNITY_END();
 }

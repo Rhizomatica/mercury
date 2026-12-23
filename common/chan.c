@@ -421,6 +421,11 @@ int chan_select(chan_t* recv_chans[], int recv_count, void** recv_out,
 {
     // TODO: Add support for blocking selects.
 
+    if (recv_count < 0 || send_count < 0 || (recv_count + send_count) == 0)
+    {
+        return -1;
+    }
+
     select_op_t candidates[recv_count + send_count];
     int count = 0;
     int i;
@@ -487,7 +492,7 @@ static int chan_can_recv(chan_t* chan)
     }
 
     pthread_mutex_lock(&chan->m_mu);
-    int sender = chan->w_waiting > 0;
+    int sender = !chan->closed && chan->w_waiting > 0;
     pthread_mutex_unlock(&chan->m_mu);
     return sender;
 }
@@ -497,16 +502,16 @@ static int chan_can_send(chan_t* chan)
     int send;
     if (chan_is_buffered(chan))
     {
-        // Can send if buffered channel is not full.
+        // Can send if buffered channel is open and not full.
         pthread_mutex_lock(&chan->m_mu);
-        send = chan->queue->size < chan->queue->capacity;
+        send = !chan->closed && chan->queue->size < chan->queue->capacity;
         pthread_mutex_unlock(&chan->m_mu);
     }
     else
     {
-        // Can send if unbuffered channel has receiver.
+        // Can send if unbuffered channel is open and has a receiver.
         pthread_mutex_lock(&chan->m_mu);
-        send = chan->r_waiting > 0;
+        send = !chan->closed && chan->r_waiting > 0;
         pthread_mutex_unlock(&chan->m_mu);
     }
 

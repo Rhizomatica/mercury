@@ -12,7 +12,14 @@
 
 /* Rayleigh fading: a sum of sinusoids per direction (Jakes-style). */
 #define FADE_OSC 8
-#define SIM_STAT_MODES 32
+#define SIM_STAT_MODES 128   /* every mode id: the Mercury modes (MFSK 100-104, PSK 110-111) sit above 32 */
+/* A frame of a mode whose id is not below SIM_STAT_MODES was not counted, and its airtime was
+ * missing from every SIM_STATS table: at 32 the MFSK floors, PSK3, the short control frame and
+ * QAM64C2W (id 32) all were, and the control and data shares read wrong.  So the bound must clear
+ * the highest, and a frame past it is counted on the "other" line (sim_channel_destroy) so that
+ * a later id cannot go missing silently again. */
+_Static_assert(SIM_STAT_MODES > MERCURY_MODE_PSKC && SIM_STAT_MODES > MERCURY_MODE_MFSK_W2,
+               "SIM_STAT_MODES must cover every mode id (sim_channel.c counts frames per mode)");
 
 struct sim_channel {
     uint64_t state;
@@ -35,6 +42,8 @@ struct sim_channel {
     double   ctl_snr_offset;  /* the control mode's SNR reads this much off */
     uint32_t stat_sent[SIM_STAT_MODES], stat_ok[SIM_STAT_MODES];
     uint64_t stat_air_ms[SIM_STAT_MODES];
+    uint32_t stat_other_sent;       /* frames of a mode id outside 0..SIM_STAT_MODES-1 */
+    uint64_t stat_other_air_ms;
 };
 
 /* Per-mode SNR cliff (dB): below this the mode effectively stops decoding.
@@ -104,8 +113,11 @@ void sim_channel_destroy(sim_channel_t *ch)
     if (ch && getenv("SIM_STATS"))
         for (int m = 0; m < SIM_STAT_MODES; m++)
             if (ch->stat_sent[m])
-                printf("  mode %2d: %4u frames %4u ok %6.0f s air\n", m, ch->stat_sent[m],
+                printf("  mode %2d: %4u frames %4u ok %7.1f s air\n", m, ch->stat_sent[m],
                        ch->stat_ok[m], ch->stat_air_ms[m] / 1000.0);
+    if (ch && getenv("SIM_STATS") && ch->stat_other_sent)
+        printf("  other (mode id outside 0..%d): %u frames %7.1f s air\n", SIM_STAT_MODES - 1,
+               ch->stat_other_sent, ch->stat_other_air_ms / 1000.0);
     free(ch);
 }
 
@@ -289,11 +301,22 @@ double sim_channel_next_rand(sim_channel_t *ch)
     return (double)(z >> 11) / (double)(1ULL << 53);
 }
 
+uint32_t sim_channel_burst_ms(int mode)
+{
+    return sim_channel_airtime_ms(mode, 0);
+}
+
 uint32_t sim_channel_airtime_ms(int freedv_mode, size_t frame_size)
 {
     (void)frame_size;
     if (freedv_mode == SIM_MODE_PATTERN)
         return 640;
+    /* By default keep the historical full-budget timing of the fixtures. */
+    const char *wave = getenv("SIM_WAVEFORM");
+    if (wave && atoi(wave)) {
+        uint32_t ms = arq_protocol_burst_ms(freedv_mode);
+        if (ms) return ms;
+    }
     for (int i = 0; i < arq_mode_table_count; i++)
         if (arq_mode_table[i].freedv_mode == freedv_mode)
             return (uint32_t)(arq_mode_table[i].frame_duration_s * 1000.0f + 0.5f);
@@ -373,6 +396,9 @@ bool sim_channel_schedule(sim_channel_t *ch, uint64_t now_ms,
         ch->stat_sent[freedv_mode]++;
         ch->stat_ok[freedv_mode] += !erased;
         ch->stat_air_ms[freedv_mode] += air;
+    } else {
+        ch->stat_other_sent++;
+        ch->stat_other_air_ms += air;
     }
     if (erased)
         return false;

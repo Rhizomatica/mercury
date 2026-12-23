@@ -80,11 +80,13 @@ func TestMercuryARQCalleeAbortHoldsTheScan(t *testing.T) {
 // unkeys within the tail, not at the round's end, and the ABORT's one
 // DISCONNECT still reaches the callee (#592).  On air (VE4KLM, 2026-11-15
 // 17:07:34, JNOS "mbox reset") a 27 s round played on 20 s past the ABORT.
-// A->B at about -9 dB (SNR3k = -No - 14.82) keeps the caller's data on the
-// MFSK floor; B->A is clean, so B's patterns and polls reach A.
+// A->B at about -12 dB (SNR3k = -No - 14.82) keeps the caller's data on the
+// MFSK floor: at -9 dB some runs start a rung up, and the payload is through
+// before a floor round is keyed (#826).  B->A is clean, so B's patterns and
+// polls reach A.
 func TestMercuryARQAbortCutsTheFloorRound(t *testing.T) {
 	t.Setenv("MERCURY_TEST_ABORT_MIDROUND", "1")
-	t.Setenv("MERCURY_CH_NO_FWD", "-5.82")
+	t.Setenv("MERCURY_CH_NO_FWD", "-2.82")
 	t.Setenv("MERCURY_CH_NO_REV", "-24.82")
 	t.Setenv("MERCURY_TEST_PAYLOAD_B", "1024")
 	TestMercuryARQTransfer(t)

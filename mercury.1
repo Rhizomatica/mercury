@@ -419,7 +419,7 @@ arq:call_scanning	false	Call quickly (DATAC16 every 9\-13 s, every 8th CALL on t
 arq:rung7	false	Ask for rung 7 (64\-QAM) when receiving; off, the station never asks for it but still sends it to a peer that does.  Tested on air on FM only
 arq:steady_climb	false	As a receiver, climb sooner on a steady (non\-fading) link: off the slowest MFSK rung from an SNR of \-8.5 dB as read, and from MFSK to PSK3 3 dB under its threshold; receiver only
 arq:deaf_mfsk_keep	false	A receiver that hears the peer's control only on MFSK keeps an MFSK rung above the floor once it delivers; the sender's control then comes on that rung.  Receiver only
-arq:answer_bw500	true	Answer CALLs from BW500 stations; false leaves them unanswered (no ACCEPT, no CONNECTED to the host, a scanner held while the CALL arrives released after it), for wide stations in the US ACDS segments; a wide caller's CALLs on the 500 Hz MFSK are still answered
+arq:answer_bw500	true	Take 500 Hz sessions; false leaves CALLs from BW500 stations, and any CALL on the 500 Hz MFSK, unanswered (no ACCEPT, no CONNECTED to the host, a scanner held while the CALL arrives released after it), and ends our own BW2300 or BW2750 call if the station answers at 500 Hz, for wide stations in the US ACDS segments; a call made at BW500 still connects
 arq:station_id	allow	Station ID (docs/STATION\-ID.md): disabled; allow, on after the host's CWID ON (Pat sends it at every start); always_on.  Sent alone, with no session: before each call and after each session
 arq:max_keydown_s	0	Longest transmission, s (0: the protocol's 30 s; else 5\-30); 16 for vARIM before 1.13, which aborts after about 20 s keyed (1.13 and later allow 35 s)
 audio:tx_gain_db	0.0	Modulator gain, dB; at 0 every mode peaks at about \-2 dBFS (\-4 keeps the pre\-1.9.25 level)
@@ -430,6 +430,7 @@ audio:rx_notch	false	Find steady carriers in the received audio and cancel each 
 audio:rx_blanker	false	Zero impulse noise (static crashes, power-line and switching-supply bursts) and its ring before every decoder, which then hear the audio 25 ms late; the busy detector and the waterfall keep the raw audio; MERCURY_NB=1 in the environment overrides it, and any other value turns it off
 audio:rx_early_stop	false	Abandon LDPC decodes that are going nowhere, DATAC1 only (not DATAC17, DATAC17W, QAM16C2 or QAM16C2W): less CPU on a failed frame; on the bench no DATAC1 frame lost of about 5800 at the edge of the mode
 audio:rx_acq_fold	false	Cheaper burst acquisition search for the OFDM modes (less CPU on an idle receiver): same decisions as the stock search except near ties at floating-point rounding; MERCURY_RX_ACQ_FOLD overrides
+audio:rt_priority	0	Real-time (SCHED_FIFO) priority of the audio threads, Linux and FreeBSD; 0 = off, 20 suggested; MERCURY_RT_PRIORITY overrides
 channel:busy_detect	false	Channel-busy (BUSY ON/OFF) detector
 channel:busy_reseed_on_hop	false	Busy detector takes a new noise floor at each scan hop (LISTEN OFF)
 diversity:enabled	false	Receive diversity: decode an extra receiver's audio alongside the main radio, first copy of a frame wins
@@ -882,6 +883,27 @@ List supported Hamlib radio models:
 mercury \-K
 .fi
 .RE
+.SH ENVIRONMENT
+.TP
+.B MERCURY_RT_PRIORITY
+SCHED_FIFO priority for the threads that move audio to and from the device
+.RB ( alsa ,
+.BR pulse ,
+.BR oss ,
+.BR hl2 ,
+.BR rtp ).
+Overrides
+.B rt_priority
+in the
+.B [audio]
+section of the configuration file, which defaults to 0 (off).
+0 leaves them at normal priority; 20 is the suggested value to turn it on.
+Linux and FreeBSD only.
+Real-time scheduling needs an rtprio limit of at least this value
+(\fI/etc/security/limits.conf\fR, or
+.B LimitRTPRIO=
+for a systemd service) or CAP_SYS_NICE; without one Mercury logs a warning
+and runs at normal priority.
 .SH SIGNALS
 .TP
 .B SIGINT\fR, \fBSIGTERM
