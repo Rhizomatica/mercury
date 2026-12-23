@@ -269,6 +269,7 @@ typedef struct {
                                      * my control to a deaf S goes there (my_ctl_mode) */
     bool     s_asked_new;           /* my poll on the air asks M for another rung */
     int      ok_lv;                 /* the rung of my last round the peer answered (-1: none) */
+    uint64_t datac16_ms;            /* last valid DATAC16 control, not a poll on a data rung (BW500) */
     uint64_t peer_data_ms;          /* when a frame of the peer's data last came (M: the offer; both: the SNR estimate) */
     bool     fell_back;             /* M: my last round went back to it */
 
@@ -371,10 +372,9 @@ uint32_t car_decode_bound_ms(int mode);
  * radio; the connect's TX-MFSK-only bit).  Its peer holds it in ctl_deaf,
  * the station itself in peer_ctl_deaf; nothing the session hears clears it. */
 /* LOSS is deaf by the peer's control going missing while the peer is heard:
- * two asks unanswered (ctl_deaf_on_asks in carousel.c), where the reading
- * sits in the band DATAC16 decodes only part of.  Only M sets it.  It ends
- * after LOSS_HOLD_MS (60 s), back to what the reading says, or sooner on a
- * reading well above that band. */
+ * repeated misses (ctl_deaf_on_asks, ctl_deaf_on_floor_silence). Only M
+ * sets it. It ends after LOSS_HOLD_MS (60 s), back to what the reading
+ * says, or outside BW500 sooner on a reading well above the control mode. */
 enum { CAR_DEAF_SNR = 1, CAR_DEAF_HARD = 2, CAR_DEAF_MFSK_TX = 3, CAR_DEAF_LOSS = 4 };
 /* Seed, from the connect exchange, whether each end hears the other below the
  * control mode (CAR_DEAF_*; see ctl_on_floor in carousel.c).  Frames keep

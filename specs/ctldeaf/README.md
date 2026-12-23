@@ -14,28 +14,42 @@ The smoothed reading is abstracted to four bands against `CTL_DEAF_ON_DB`
 may read any band.  The states are `none`, `snr` (the reading's hysteresis),
 `hard` (connect heard only on MFSK: only an OFDM frame clears it, not an
 MFSK or a PSK one, PSK3 or the short control frame), `mfsktx`
-(for good) and `loss` (#538: two asks unanswered while the callee is heard
-and the reading is below -3.0 dB).  Time passes under weak fairness; nothing
-else is owed.
+(for good) and `loss` (#538, #863). Time passes under weak fairness;
+nothing else is owed.
+
+The ask path assumes a valid reading and a pattern-capable peer.
+`reqs` includes the ask about to be sent. While the callee is heard,
+two suffice below -3.0 dB. At BW500 the short control mode is too wide.
+At -3.0 dB or more the caller can still set LOSS there, but retries
+until the fifth ask if DATAC16 control itself got through recently.
+`recent` expires nondeterministically (in the code, after `S_FALLBACK_MS`).
+Neither a poll on a data rung nor a floor answer counts as DATAC16.
 
 Properties:
 
 - `LossEnds`: LOSS, once set, ends, even if the reading stays in the
   hysteresis band or just above it and every ask goes unanswered.  It may be
   set again; each spell ends.
-- `LossNeedsAsks`: LOSS is set only on two asks unanswered, with the callee
-  heard and the reading below -3.0 dB.
+- `LossNeedsAsks`: LOSS requires the misses, the callee heard, and either
+  the reading below -3.0 dB or the BW500 exception with its retry rule.
+- `NarrowRecovers`: at BW500 sufficient misses also set LOSS above the gate.
+- `NarrowHolds`: at BW500 a reading cannot end LOSS; the hold must expire.
 - `HardNeedsOfdm`: HARD ends only on an OFDM frame.
 - `MfskTxStays`: MFSK_TX is never left.
 
 Not modelled: what the callee does with the report (it only picks the mode
 of its control frames), the reading's arithmetic, the rungs (`specs/rungs`),
-the silence rule (`specs/rungs/FloorSilence.tla`).
+floor-round misses and the silence rule (`specs/rungs/FloorSilence.tla`).
 
-Results (`Hold = 2` ticks; `Hold = 5`: 1110 states, no error):
+Results (`Hold = 2` ticks):
 
-- `CtlDeaf.cfg`, the code: no error, 786 distinct states (524 before the
-  PSK frames).
+- `CtlDeaf.cfg`, both bandwidth cases: no error, 5888 distinct states.
+- `Mut_snrgate.cfg`, the old strong-reading veto at BW500:
+  `NarrowRecovers` violated.
+- `Mut_earlyclear.cfg`, a strong reading cancels LOSS even at BW500:
+  `NarrowHolds` violated.
+- `Mut_norecent.cfg`, no extra retries after a recent DATAC16 decode:
+  `LossNeedsAsks` violated.
 - `Mut_nohold.cfg`, LOSS held until a reading of -3.0 dB or more (#538
   before review): `LossEnds` violated.  The counterexample is the sim's
   BW500 `cliff:-5` stall: LOSS set, the reading stays in the hysteresis band,
