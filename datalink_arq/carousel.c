@@ -2423,6 +2423,22 @@ static uint32_t r_floor_ms(const car_t *c) { return s_round_ms(c, 0, peer_keydow
 
 uint32_t car_peer_keydown_max_ms(const car_t *c) { return c ? r_cap_ms(c) : 0; }
 
+uint64_t car_sensed_slot_key_by(const car_t *c, uint64_t peer_end, uint32_t air_ms)
+{
+    if (!c || c->master || !peer_end) return 0;
+    /* The slot, as m_key_plan / car_log_ctl note it: opens tg past the end
+     * (TG_MS; GUARD_MS on a teardown keydown), d for my decode (D_PAT_MS for
+     * a pattern, the least), and r of at least a control answer, the lead
+     * and tail mine would have included -- on the control mode, or the floor
+     * frame to a control-deaf caller, whichever is shorter. */
+    uint32_t tg = TG_MS < GUARD_MS ? TG_MS : GUARD_MS;
+    uint32_t d  = D_PAT_MS < D_OFDM_MS ? D_PAT_MS : D_OFDM_MS;
+    uint32_t r  = s_ctl_for(c, false) < s_ctl_for(c, true) ? s_ctl_for(c, false) : s_ctl_for(c, true);
+    uint64_t need = (uint64_t)LEAD_MAX_MS + air_ms + TAIL_MS;
+    if (tg + d + r < need) return 0;
+    return peer_end + tg + d + r - need;
+}
+
 /* ---- M: where S may be ---- */
 static uint64_t mslot_lo(const car_t *c, const car_mlog_t *l, int i)
 {

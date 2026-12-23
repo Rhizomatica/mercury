@@ -1604,6 +1604,19 @@ static uint64_t channel_clear_at(const arq_session_t *sess)
 /* ...and how many the caller's waits while it hears the peer on the air. */
 #define ARQ_ABORT_HEARD_MAX (ARQ_CAR_ABORT_WAIT_MS / ARQ_CHANNEL_DEFER_MS)
 
+typedef enum
+{
+    CLEAR_NOT = 0,        /* not provably clear                                   */
+    CLEAR_UNKEYED,        /* I have not keyed this session: nothing invited       */
+    CLEAR_SENSED_SLOT,    /* the answer slot of a caller's keydown I sensed end   */
+    CLEAR_BLIND_BOUND,    /* one whole keydown of the peer's, and a guard, past mine */
+} clear_rule_t;
+
+static uint64_t blind_bound_at(const arq_session_t *sess)
+{
+    return sess->last_tx_end_ms + car_peer_keydown_max_ms(sess->car) + ARQ_CHANNEL_GUARD_MS;
+}
+
 /* When the ABORT's out-of-turn DISCONNECT may key: the channel provably
  * clear -- provable, because nothing retries it; keyed over the caller's
  * keydown it is lost for sure, a half-duplex caller cannot hear it (#662).
@@ -1612,10 +1625,13 @@ static uint64_t channel_clear_at(const arq_session_t *sess)
  *    for one reply guard past its last sync; and the openings nothing
  *    senses held to the end of the round my keydown asked for -- a PSK
  *    round (#628), and the short control frame in front of it (#629);
- *  - the blind bound: one whole keydown of the peer's, and a guard, gone
- *    by since my own ended -- what it invited may key anywhere in the
- *    peer's own cycle (#662's caller keyed 24.5 s after mine, on its idle
- *    timer, and its next round again 6.9 s after that one ended).
+ *  - and either the blind bound: one whole keydown of the peer's, and a
+ *    guard, gone by since my own ended -- what it invited may key anywhere
+ *    in the peer's own cycle (#662's caller keyed 24.5 s after mine, on its
+ *    idle timer, and its next round again 6.9 s after that one ended);
+ *  - or the answer slot of a keydown of the caller's I sensed end since my
+ *    own, with the DISCONNECT ending inside it (car_sensed_slot_key_by):
+ *    the caller keys over none of its first slots, whatever its timer.
  *
  * The rule this replaces cleared once the sync lock went
  * ARQ_CHANNEL_SYNC_HOLD_MS (250 ms) stale, and keyed #662: the lock was
@@ -1627,8 +1643,12 @@ static uint64_t channel_clear_at(const arq_session_t *sess)
  * keyed).  The other keyed in the reply window past a heard round's
  * unsync, when the DISCONNECT fits it: it never fits -- the shortest
  * frame is 2.70 s against a 1.9 s window -- so that release fired 0 of
- * 607 times, and with it gone nothing here reads an unsync. */
-static bool channel_provably_clear(const arq_session_t *sess, uint64_t now)
+ * 607 times.  The sensed slot reads the unsync again, but against the
+ * caller's own slot, not my reply window: at least a teardown keydown's
+ * guard, a pattern's decode allowance and a control answer, which one
+ * DATAC16 copy fits keyed up to 1.5 s past the caller's end. */
+/* air_ms: the DISCONNECT as it would be keyed now, all its copies. */
+static clear_rule_t channel_provably_clear(const arq_session_t *sess, uint64_t now, uint64_t air_ms)
 {
     /* The blind bound: one whole keydown of the peer's past my own, and
      * nothing sensed or scheduled in between -- the peer's reply guard past
@@ -1637,11 +1657,70 @@ static bool channel_provably_clear(const arq_session_t *sess, uint64_t now)
      * 500 ms past the caller's last sync, 5 of 40 -- a single unretried
      * frame into a radio's PTT tail and relay switch.) */
     if (now < channel_clear_at(sess))
-        return false;
+        return CLEAR_NOT;
     if (!sess->last_tx_end_ms)
-        return true;
-    return now >= sess->last_tx_end_ms + car_peer_keydown_max_ms(sess->car) +
-                  ARQ_CHANNEL_GUARD_MS;
+        return CLEAR_UNKEYED;
+    /* ...or sooner, in the answer slot of a keydown of the caller's I sensed
+     * end since my own, and could not decode: the caller is listening there
+     * until its slot is over, whatever its own timer, and the DISCONNECT is
+     * keyed only if it ends inside it (car_sensed_slot_key_by).  Past the
+     * blind bound alone, the key fell wherever that bound did in the
+     * caller's polling: a caller polling on PSK3, which raises no sync, was
+     * keyed over 0.65-19 s in 40 phases as the bound moved 0.7 s either way
+     * with a rung's row (#714 review: 31.9 s, 2.5 s over; 31.25 s, 0.65 s;
+     * 30.5 s, 19.2 s). */
+    if (sess->last_rx_sync_ms > sess->last_tx_end_ms &&
+        now <= car_sensed_slot_key_by(sess->car, sess->last_rx_sync_ms, (uint32_t)air_ms))
+        return CLEAR_SENSED_SLOT;
+    return now >= blind_bound_at(sess) ? CLEAR_BLIND_BOUND : CLEAR_NOT;
+}
+
+/* Which rule let the out-of-turn DISCONNECT key, and what the other would
+ * have done: on air the two can't be told apart from the timing alone. */
+static void log_clear_rule(const arq_session_t *sess, uint64_t now, clear_rule_t rule, uint64_t air_ms)
+{
+    uint64_t blind = sess->last_tx_end_ms ? blind_bound_at(sess) : 0;
+    switch (rule)
+    {
+    case CLEAR_SENSED_SLOT:
+        HLOGI(LOG_COMP, "out of turn by the sensed slot: the caller's keydown ended %llu ms ago, "
+              "the DISCONNECT (%llu ms) ends inside its answer slot; the blind bound alone: %s %llu ms",
+              (unsigned long long)(now - sess->last_rx_sync_ms), (unsigned long long)air_ms,
+              blind > now ? "another" : "ran out",
+              (unsigned long long)(blind > now ? blind - now : now - blind));
+        break;
+    case CLEAR_BLIND_BOUND:
+        HLOGI(LOG_COMP, "out of turn by the blind bound: %llu ms since my keydown ended%s",
+              (unsigned long long)(now - sess->last_tx_end_ms),
+              sess->last_rx_sync_ms > sess->last_tx_end_ms ? "" : ", no keydown of the caller's sensed since");
+        break;
+    case CLEAR_UNKEYED:
+        HLOGI(LOG_COMP, "out of turn: I have not keyed in this session");
+        break;
+    default:
+        break;
+    }
+}
+
+/* Held on a clear channel past a caller's keydown I sensed end, its slot
+ * unused: why, once per keydown -- the sensed slot's reach on air. */
+static void note_sensed_slot_missed(arq_session_t *sess, uint64_t now, uint64_t air_ms)
+{
+    if (sess->last_rx_sync_ms <= sess->last_tx_end_ms ||
+        sess->sensed_slot_noted_ms == sess->last_rx_sync_ms || now < channel_clear_at(sess))
+        return;
+    uint64_t by = car_sensed_slot_key_by(sess->car, sess->last_rx_sync_ms, (uint32_t)air_ms);
+    if (by && now <= by)
+        return;
+    sess->sensed_slot_noted_ms = sess->last_rx_sync_ms;
+    if (!by)
+        HLOGI(LOG_COMP, "sensed slot not used: the caller's keydown ended %llu ms ago, "
+              "but the DISCONNECT (%llu ms) does not fit its answer slot",
+              (unsigned long long)(now - sess->last_rx_sync_ms), (unsigned long long)air_ms);
+    else
+        HLOGI(LOG_COMP, "sensed slot not used: the caller's keydown ended %llu ms ago, "
+              "its answer slot closed %llu ms ago",
+              (unsigned long long)(now - sess->last_rx_sync_ms), (unsigned long long)(now - by));
 }
 
 static bool abort_teardown(arq_session_t *sess, uint64_t now)
@@ -2884,10 +2963,14 @@ static void fsm_disconnecting(arq_session_t *sess, const arq_event_t *ev)
                  * caller can't hear it, and with no retries it would be lost.
                  * Held, the slots go on: the caller's keydown is followed by
                  * my slot, which carries it (car_io_end). */
-                if (!sess->tx_active && !peer_is_transmitting(sess) && channel_provably_clear(sess, now))
+                uint64_t air = unretried_disconnect_air_ms(sess);
+                clear_rule_t rule = CLEAR_NOT;
+                if (!sess->tx_active && !peer_is_transmitting(sess) &&
+                    (rule = channel_provably_clear(sess, now, air)) != CLEAR_NOT)
                 {
                     HLOGI(LOG_COMP, "%s: DISCONNECT keyed out of turn on a clear channel",
                           arq_td_lost(sess) ? (strcmp(lost_why(sess), "link lost") ? "Caller silent" : "Link lost") : "ABORT");
+                    log_clear_rule(sess, now, rule, air);
                     /* Its copies were timed to be off the air a margin
                      * before the host's scan (abort_key_by); held past that
                      * for a clear channel (a deferral step or more), the
@@ -2905,6 +2988,8 @@ static void fsm_disconnecting(arq_session_t *sess, const arq_event_t *ev)
                     abort_fallback(sess, now);
                     return;
                 }
+                if (!sess->tx_active && !peer_is_transmitting(sess))
+                    note_sensed_slot_missed(sess, now, air);
                 /* My own keydown on the air is not the channel kept busy:
                  * the holds count from its end.  A round of 29 s keyed just
                  * before the ABORT used them all up, and the caller was
