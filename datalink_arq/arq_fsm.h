@@ -34,6 +34,9 @@
  * past it already, and is unchanged. */
 #define ARQ_ACCEPT_FALLBACK_HOLD_MS 90000
 
+/* arq_update_link_metrics accepts only -100 < SNR < +100 dB. */
+#define ARQ_SNR_X10_UNKNOWN 1000
+
 /* ======================================================================
  * Level 1 — Connection FSM states
  * ====================================================================== */
@@ -277,7 +280,7 @@ typedef struct
                                         * Peer DISCONNECT, timeouts and LISTEN
                                         * OFF leave CONNECTED at once, so
                                         * nothing is delivered after them. */
-    int      local_snr_x10;           /* local SNR EMA * 10                   */
+    int      local_snr_x10;           /* local SNR EMA * 10, or ARQ_SNR_X10_UNKNOWN */
 
     /* --- Data bookkeeping --- */
     int      tx_inflight_bytes;        /* bytes the carousel holds unconfirmed */

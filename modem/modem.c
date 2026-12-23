@@ -32,6 +32,7 @@
 
 #include "modem.h"
 #include "rx_inflight.h"
+#include "rx_metrics.h"
 #include "ring_buffer_posix.h"
 #include "framer.h"
 #include "arq.h"
@@ -2514,33 +2515,6 @@ static pthread_mutex_t *rx_state_lock(const rx_decoder_state_t *state)
     return state->own_lock ? state->own_lock : modem_inst_lock_for(state->codec.ctx);
 }
 
-typedef struct {
-    int sync;
-    int rx_status;
-    float snr_est;
-    bool snr_valid;
-    bool frame_decoded;
-    bool reported;      /* a decoder said its state: without it, sync 0 is no news */
-} rx_metrics_accum_t;
-
-static void rx_metrics_update(rx_metrics_accum_t *metrics, int sync, float snr, int rx_status, bool frame_decoded)
-{
-    if (!metrics)
-        return;
-
-    metrics->reported = true;
-    if (sync)
-        metrics->sync = 1;
-    metrics->rx_status |= rx_status;
-    if (!metrics->snr_valid || snr > metrics->snr_est)
-    {
-        metrics->snr_est = snr;
-        metrics->snr_valid = true;
-    }
-    if (frame_decoded)
-        metrics->frame_decoded = true;
-}
-
 /* HARQ Chase soft-combining switch (default ON).  Set MERCURY_HARQ=0 to disable.
  *
  * Default returned to ON (2026-06-18) after the combining was made a
@@ -3047,45 +3021,15 @@ typedef struct {
 static void rx_worker_publish_metrics(rx_worker_t *w, const rx_metrics_accum_t *m)
 {
     pthread_mutex_lock(&w->mlock);
-    if (m->sync) w->metrics.sync = 1;
-    w->metrics.rx_status |= m->rx_status;
-    if (m->snr_valid && (!w->metrics.snr_valid || m->snr_est > w->metrics.snr_est))
-    {
-        w->metrics.snr_est = m->snr_est;
-        w->metrics.snr_valid = true;
-    }
-    if (m->frame_decoded) w->metrics.frame_decoded = true;
-    if (m->reported) w->metrics.reported = true;
+    rx_metrics_merge(&w->metrics, m);
     pthread_mutex_unlock(&w->mlock);
 }
 
-/* Drain this plane's metrics into `out` (max() merge), then reset. */
-/* Fold one worker's metrics into an aggregate, as rx_worker_take_metrics does. */
-static void rx_metrics_merge(rx_metrics_accum_t *out, const rx_metrics_accum_t *in)
-{
-    if (in->sync) out->sync = 1;
-    out->rx_status |= in->rx_status;
-    if (in->snr_valid && (!out->snr_valid || in->snr_est > out->snr_est))
-    {
-        out->snr_est = in->snr_est;
-        out->snr_valid = true;
-    }
-    if (in->frame_decoded) out->frame_decoded = true;
-    if (in->reported) out->reported = true;
-}
-
+/* Drain this plane's metrics into out, then reset. */
 static void rx_worker_take_metrics(rx_worker_t *w, rx_metrics_accum_t *out)
 {
     pthread_mutex_lock(&w->mlock);
-    if (w->metrics.sync) out->sync = 1;
-    out->rx_status |= w->metrics.rx_status;
-    if (w->metrics.snr_valid && (!out->snr_valid || w->metrics.snr_est > out->snr_est))
-    {
-        out->snr_est = w->metrics.snr_est;
-        out->snr_valid = true;
-    }
-    if (w->metrics.frame_decoded) out->frame_decoded = true;
-    if (w->metrics.reported) out->reported = true;
+    rx_metrics_merge(out, &w->metrics);
     memset(&w->metrics, 0, sizeof(w->metrics));
     pthread_mutex_unlock(&w->mlock);
 }
@@ -4783,9 +4727,8 @@ void *rx_thread(void *g_modem)
 
         if (arq_policy_ready)
         {
-            float snr_est = metrics.snr_valid ? metrics.snr_est : 0.0f;
             arq_update_link_metrics(metrics.sync,
-                                    snr_est,
+                                    metrics.snr_valid ? metrics.snr_est : NAN,
                                     metrics.rx_status,
                                     metrics.frame_decoded);
         }

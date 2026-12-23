@@ -24,6 +24,7 @@
  */
 
 #include "../../datalink_arq/arq.c"
+#include <math.h>
 
 #include <stdio.h>
 #include <unistd.h>
@@ -631,9 +632,38 @@ void test_late_connect_handshake_sends_pending_again(void)
 #endif
 }
 
+void test_decoded_zero_db_is_a_sample_for_the_next_average(void)
+{
+    g_sess.local_snr_x10 = ARQ_SNR_X10_UNKNOWN;
+    arq_update_link_metrics(0, 5.0f, 0, false);
+    arq_update_link_metrics(0, NAN, 0, true);
+    TEST_ASSERT_EQUAL_INT(ARQ_SNR_X10_UNKNOWN, g_sess.local_snr_x10);
+    arq_update_link_metrics(0, 0.0f, 0, true);
+    arq_update_link_metrics(0, -8.0f, 0, true);
+    TEST_ASSERT_EQUAL_INT(-20, g_sess.local_snr_x10);
+    arq_update_link_metrics(0, 6.0f, 0, true);
+    TEST_ASSERT_EQUAL_INT(0, g_sess.local_snr_x10);
+    arq_update_link_metrics(0, 4.0f, 0, true);
+    TEST_ASSERT_EQUAL_INT(10, g_sess.local_snr_x10);
+}
+
+void test_idle_decoder_does_not_seed_the_next_session(void)
+{
+    g_sess.local_snr_x10 = ARQ_SNR_X10_UNKNOWN;
+    g_sess.conn_state = ARQ_CONN_LISTENING;
+    arq_update_link_metrics(0, -8.0f, 0, true);
+    g_sess.conn_state = ARQ_CONN_DISCONNECTED;
+    arq_update_link_metrics(0, 5.0f, 0, true);
+    g_sess.conn_state = ARQ_CONN_CONNECTED;
+    arq_update_link_metrics(0, 6.0f, 0, true);
+    TEST_ASSERT_EQUAL_INT(60, g_sess.local_snr_x10);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
+    RUN_TEST(test_decoded_zero_db_is_a_sample_for_the_next_average);
+    RUN_TEST(test_idle_decoder_does_not_seed_the_next_session);
     RUN_TEST(test_reactor_drains_while_a_delivery_waits_under_the_session_lock);
     RUN_TEST(test_no_reader_keeps_what_fits_and_drops_the_rest);
     RUN_TEST(test_reader_leaving_frees_a_delivery_waiting_on_a_full_ring);
