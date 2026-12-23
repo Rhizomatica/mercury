@@ -67,6 +67,19 @@ void test_a_floor_control_frame_is_heard(void)
     floor_ctl();
     car_on_frame(&car, 5000, frame, frame_len, lmode(&car, 0), false, 0.0f, 0);
     TEST_ASSERT_EQUAL_UINT64(5000, car.heard_ms);
+    TEST_ASSERT_TRUE(car.snr_valid);
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, car.snr_ema);
+    TEST_ASSERT_EQUAL_UINT64(5000, car.snr_ms);
+}
+
+void test_missing_snr_does_not_replace_an_estimate(void)
+{
+    floor_ctl();
+    car_seed_snr(&car, -3.0f, NAN);
+    car_on_frame(&car, 5000, frame, frame_len, lmode(&car, 0), false, NAN, 0);
+    TEST_ASSERT_EQUAL_UINT64(5000, car.heard_ms);
+    TEST_ASSERT_EQUAL_FLOAT(-3.0f, car.snr_ema);
+    TEST_ASSERT_EQUAL_UINT64(0, car.snr_ms);
 }
 
 void test_a_corrupt_floor_control_frame_is_dropped(void)
@@ -91,6 +104,7 @@ int main(void)
 {
     UNITY_BEGIN();
     RUN_TEST(test_a_floor_control_frame_is_heard);
+    RUN_TEST(test_missing_snr_does_not_replace_an_estimate);
     RUN_TEST(test_a_corrupt_floor_control_frame_is_dropped);
     RUN_TEST(test_a_corrupt_floor_control_frame_opens_no_linger_slot);
     return UNITY_END();

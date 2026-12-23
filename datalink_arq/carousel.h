@@ -107,6 +107,9 @@ typedef struct {
      * the station's (car_set_max_keydown_ms).  Per end, so the sim can set
      * one. */
     uint32_t max_keydown_ms;
+    /* Time from preamble to postamble. NULL for a simulator that
+     * transmits for the whole frame budget. */
+    uint32_t (*burst_ms)(int mode);
 } car_io_t;
 
 enum { CAR_PATTERN_ACK = 0, CAR_PATTERN_BREAK = 1 };
@@ -381,7 +384,7 @@ enum { CAR_DEAF_SNR = 1, CAR_DEAF_HARD = 2, CAR_DEAF_MFSK_TX = 3, CAR_DEAF_LOSS 
  * control mode (CAR_DEAF_*; see ctl_on_floor in carousel.c).  Frames keep
  * both current, all but MFSK_TX. */
 void car_seed_ctl_deaf(car_t *c, uint8_t mine, uint8_t peers);
-/* The connect's SNRs: mine (0: unknown), the reading of the peer's connect
+/* The connect's SNRs: mine (NAN: unknown), the reading of the peer's connect
  * frame -- the carousel's first, so its first control frame reports one --
  * and the peer's of mine (NAN: unknown; the caller has it from the ACCEPT). */
 void car_seed_snr(car_t *c, float mine, float peers);
@@ -397,7 +400,7 @@ void car_start_receiver(car_t *c, uint64_t now);
 
 /* A frame came in.  control: the control decoder (DATAC16) produced it;
  * otherwise mode is the payload decoder's.  snr_db: the decoder's estimate
- * for it, 0 when unknown.  age_ms: how long ago the frame ended (0 when the
+ * for it, NAN when unknown.  age_ms: how long ago the frame ended (0 when the
  * decode was immediate); one older than its mode's decode bound is data,
  * never a time to answer at. */
 bool car_on_frame(car_t *c, uint64_t now, const uint8_t *bytes, size_t len, int mode, bool control,
