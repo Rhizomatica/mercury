@@ -2679,7 +2679,9 @@ static int send_poll_ex(car_t *c, int lv, int n, uint8_t id, bool with_round, bo
             if (!inl) fr[1].gap_ms = CHAIN_GAP_MS;
             c->last_lv = c->tx_level; c->last_nf = nd; c->last_mk = id;
             c->traffic = true;
-            /* the peer may answer my round with a pattern, having none of its own */
+            /* Like send_round: even a one-frame floor invitation may
+             * start a longer reply. M can ask for more by pattern. */
+            c->floor_waiting = c->tx_level == 0 && c->io.pattern;
             c->pat_waiting = c->tx_level > 0 && c->io.pattern;
             m.h_level = c->tx_level; m.h_n = nd; m.h_id = id;
             m.hi = (uint8_t)(c->next_blk_id - 1);

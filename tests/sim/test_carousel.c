@@ -259,6 +259,29 @@ static void test_carousel_floor_reply_loss(void)
     }
 }
 
+/* The first 69 bytes of a floor answer include the block check: the
+ * reply spills into a second round. M keys a pattern for that round,
+ * not a poll. S used to miss even a perfect pattern (201 s to deliver).
+ * Also lose the first pattern: the next one must still work. */
+static void test_carousel_floor_reply_continues_on_pattern(void)
+{
+    const int pattern = 2;  /* request, reply with ACK, M's pattern */
+    setenv("CAR_SCRIPT", "A30,B69", 1);
+    setenv("CAR_COMP", "0", 1);
+    for (int drop = 0; drop <= 1; drop++) {
+        car_sim_result_t r;
+        carousel_sim_force_losses(&pattern, drop);
+        carousel_sim_run(1, "asym:1:-10", true, LIMIT_MS, &r);
+        carousel_sim_force_losses(NULL, -1);
+        TEST_ASSERT_TRUE(r.intact && r.done_ms);
+        TEST_ASSERT_EQUAL(30, r.a2b);
+        TEST_ASSERT_EQUAL(69, r.b2a);
+        TEST_ASSERT_EQUAL_INT(4 + drop, r.keydowns);
+        TEST_ASSERT_EQUAL_INT(0, r.ctl_frames);
+        TEST_ASSERT_EQUAL_INT(0, r.overruns + r.kd_overlaps + r.collisions + r.bad_frames);
+    }
+}
+
 /* A DISCONNECT waits for what is left to be delivered, for as long as a few
  * exchanges take on the rung in use.  A fixed 30 s dropped the final UUCP
  * reply at the floor (on air, car29), where one exchange is 40-50 s. */
@@ -1275,6 +1298,7 @@ int main(void)
     RUN_TEST(test_carousel_first_request_inline);
     RUN_TEST(test_carousel_first_request_loss);
     RUN_TEST(test_carousel_floor_reply_loss);
+    RUN_TEST(test_carousel_floor_reply_continues_on_pattern);
     RUN_TEST(test_carousel_drop_below_control_mode);
     RUN_TEST(test_carousel_no_reprobe_below_gate);
     RUN_TEST(test_carousel_dark_rounds_drop_the_rung);

@@ -253,7 +253,9 @@ What the rules became in `carousel.c`, beyond §2-§4:
   inline; S with none answers M's round as before (a poll or a pattern).  M
   also makes a one-frame offer at level 0 when only the return needs
   MFSK. The opening request still has to fit on the faster accepted rung.
-  S can then carry its ACK in the requested floor frame. A local cap on
+  S can then carry its ACK in the requested floor frame. If that frame
+  does not finish S's reply, S listens for a pattern from M just as
+  after a separate floor round. A local cap on
   S's transmitter alone does not mean M listens there. M still budgets
   both frames for a peer sending a separate poll, including after a loss.
   Otherwise M offers on a clean link (`both_ok`); after the opening, to a peer that
