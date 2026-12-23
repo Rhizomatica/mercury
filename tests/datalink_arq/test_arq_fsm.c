@@ -2077,13 +2077,13 @@ static void send_our_disconnect(void)
     arq_fsm_dispatch(&sess, &ev);
     /* The caller's DISCONNECT waits out a reply slot it opened for the
      * callee (the turn rules): follow the FSM's own deadline to it. */
-    for (int i = 0; i < 8 && sess.teardown != ARQ_TD_SENT && sess.deadline_ms != UINT64_MAX; i++)
+    for (int i = 0; i < 8 && sess.teardown != ARQ_TD_QUEUED && sess.deadline_ms != UINT64_MAX; i++)
     {
         mock_set_uptime_ms(sess.deadline_ms);
         ev = make_event(sess.deadline_event);
         arq_fsm_dispatch(&sess, &ev);
     }
-    TEST_ASSERT_TRUE_MESSAGE(sess.teardown == ARQ_TD_SENT, "our DISCONNECT did not go out");
+    TEST_ASSERT_TRUE_MESSAGE(sess.teardown == ARQ_TD_QUEUED, "our DISCONNECT was not queued");
 }
 
 /* Caller with a live session, then DISCONNECT with nothing queued: the
@@ -2129,7 +2129,7 @@ static void goto_disconnecting_caller(void)
 void test_crossed_disconnect_is_answered(void)
 {
     goto_disconnecting_caller_held();
-    TEST_ASSERT_NOT_EQUAL_INT(ARQ_TD_SENT, sess.teardown);
+    TEST_ASSERT_NOT_EQUAL_INT(ARQ_TD_QUEUED, sess.teardown);
 
     arq_event_t ev = make_event(ARQ_EV_RX_DISCONNECT);
     ev.session_id = sess.session_id;
@@ -2594,20 +2594,20 @@ void test_quiet_peer_disconnect_waits_only_for_the_answer_slot(void)
     /* disconnect_must_wait's own guard after our TX (the reply window, and a
      * short control frame the answer may open with: 4.1 s) and the answer
      * slot may each hold it; nothing past the slot does. */
-    for (int i = 0; i < 4 && sess.teardown != ARQ_TD_SENT && sess.deadline_ms < due; i++)
+    for (int i = 0; i < 4 && sess.teardown != ARQ_TD_QUEUED && sess.deadline_ms < due; i++)
     {
         mock_set_uptime_ms(sess.deadline_ms);
         ev = make_event(sess.deadline_event);
         arq_fsm_dispatch(&sess, &ev);
     }
-    TEST_ASSERT_TRUE_MESSAGE(sess.teardown != ARQ_TD_SENT, "not over the peer's answer");
+    TEST_ASSERT_TRUE_MESSAGE(sess.teardown != ARQ_TD_QUEUED, "not over the peer's answer");
     TEST_ASSERT_EQUAL_UINT64(due, sess.deadline_ms);
 
     /* At its end the DISCONNECT goes. */
     mock_set_uptime_ms(due);
     ev = make_event(sess.deadline_event);
     arq_fsm_dispatch(&sess, &ev);
-    TEST_ASSERT_EQUAL_INT(ARQ_TD_SENT, sess.teardown);
+    TEST_ASSERT_EQUAL_INT(ARQ_TD_QUEUED, sess.teardown);
     TEST_ASSERT_GREATER_THAN(0, fake_send_tx_frame_fake.call_count);
 }
 
@@ -2876,7 +2876,7 @@ void test_watchdog_sends_one_disconnect_then_tells_the_host(void)
             arq_fsm_dispatch(&sess, &ev);
         }
     }
-    TEST_ASSERT_EQUAL_INT(ARQ_TD_LOST_SENT, sess.teardown);   /* out, and still the watchdog's */
+    TEST_ASSERT_EQUAL_INT(ARQ_TD_LOST_QUEUED, sess.teardown);   /* queued, still the watchdog's */
     TEST_ASSERT_EQUAL_UINT_MESSAGE(sent + 2, fake_send_tx_frame_fake.call_count, "two copies");
     TEST_ASSERT_EQUAL_INT_MESSAGE(sess.control_mode, fake_send_tx_frame_fake.arg1_val,
                                   "on the mode the peer's control decoder always hears");
@@ -2905,7 +2905,7 @@ void test_watchdog_sends_one_disconnect_then_tells_the_host(void)
 /* The callee's watchdog: no slot of the caller's is coming, so its one
  * DISCONNECT goes out of turn on a clear channel, on the control mode, and
  * the host hears DISCONNECTED as it goes off the air -- the teardown the
- * watchdog's from start to end (ARQ_TD_LOST, then ARQ_TD_LOST_SENT), never
+ * watchdog's from start to end (ARQ_TD_LOST, then ARQ_TD_LOST_QUEUED), never
  * retried. */
 void test_callee_watchdog_sends_one_disconnect_out_of_turn(void)
 {
@@ -2940,7 +2940,7 @@ void test_callee_watchdog_sends_one_disconnect_out_of_turn(void)
             arq_fsm_dispatch(&sess, &ev);
         }
     }
-    TEST_ASSERT_EQUAL_INT(ARQ_TD_LOST_SENT, sess.teardown);
+    TEST_ASSERT_EQUAL_INT(ARQ_TD_LOST_QUEUED, sess.teardown);
     TEST_ASSERT_TRUE_MESSAGE(fake_send_tx_frame_fake.call_count > sent, "no DISCONNECT keyed");
     TEST_ASSERT_EQUAL_INT_MESSAGE(sess.control_mode, fake_send_tx_frame_fake.arg1_val,
                                   "on the mode the peer's control decoder always hears");
@@ -2995,7 +2995,7 @@ void test_callee_hangup_on_a_quiet_caller_tells_it_once(void)
             arq_fsm_dispatch(&sess, &ev);
         }
     }
-    TEST_ASSERT_EQUAL_INT(ARQ_TD_LOST_SENT, sess.teardown);
+    TEST_ASSERT_EQUAL_INT(ARQ_TD_LOST_QUEUED, sess.teardown);
     TEST_ASSERT_TRUE_MESSAGE(fake_send_tx_frame_fake.call_count > sent, "no DISCONNECT keyed");
     TEST_ASSERT_EQUAL_INT_MESSAGE(sess.control_mode, fake_send_tx_frame_fake.arg1_val,
                                   "on the mode the peer's control decoder always hears");
@@ -3075,7 +3075,7 @@ void test_callee_ends_when_a_hung_up_callers_disconnect_is_lost(void)
             arq_fsm_dispatch(&sess, &ev);
         }
     }
-    TEST_ASSERT_EQUAL_INT(ARQ_TD_LOST_SENT, sess.teardown);
+    TEST_ASSERT_EQUAL_INT(ARQ_TD_LOST_QUEUED, sess.teardown);
     ev = make_event(ARQ_EV_TX_STARTED);
     arq_fsm_dispatch(&sess, &ev);
     ev = make_event(ARQ_EV_TX_COMPLETE);
@@ -3110,7 +3110,7 @@ void test_watchdog_disconnect_mfsk_only(void)
     }
     int mode = fake_send_tx_frame_fake.arg1_val;
     atomic_store(&arq_tx_mfsk_only, 0);
-    TEST_ASSERT_EQUAL_INT(ARQ_TD_LOST_SENT, sess.teardown);   /* out, and still the watchdog's */
+    TEST_ASSERT_EQUAL_INT(ARQ_TD_LOST_QUEUED, sess.teardown);   /* queued, still the watchdog's */
     TEST_ASSERT_EQUAL_INT_MESSAGE(sess.floor_mode, mode, "MFSK only");
 }
 
@@ -3226,9 +3226,11 @@ void test_disconnect_waits_out_a_long_keydown(void)
     mock_set_uptime_ms(start + 27000);
     ev = make_event(ARQ_EV_TX_COMPLETE);
     arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_FALSE_MESSAGE(arq_td_out(&sess), "that was the old keydown");
     uint64_t end = time_now_ms();
     uint64_t sent = run_disconnect_deferrals_until(end + 30000);
     TEST_ASSERT_EQUAL_INT(1, fake_send_tx_frame_fake.call_count);
+    TEST_ASSERT_FALSE_MESSAGE(arq_td_out(&sess), "DISCONNECT only queued");
     TEST_ASSERT_TRUE_MESSAGE(sent >= end + ARQ_ISS_POST_ACK_GUARD_MS,
         "the DISCONNECT keyed inside the reply window of our round");
 }
@@ -3344,6 +3346,34 @@ void test_keydown_tells_peer_caller_disconnect(void)
     TEST_ASSERT_FALSE_MESSAGE(arq_fsm_keydown_tells_peer(&sess), "its DISCONNECT not keyed yet");
     send_our_disconnect();
     TEST_ASSERT_TRUE_MESSAGE(arq_fsm_keydown_tells_peer(&sess), "our DISCONNECT on the air");
+}
+
+void test_disconnect_retry_has_its_own_queue_gap(void)
+{
+    goto_teardown_past_the_drain();
+    send_our_disconnect();
+    TEST_ASSERT_TRUE(sess.tx_retries_left > 0);
+    for (int attempt = 0; attempt < 2; attempt++)
+    {
+        if (attempt)
+        {
+            RESET_FAKE(fake_send_tx_frame);
+            run_disconnect_deferrals_until(time_now_ms() + 60000);
+            TEST_ASSERT_EQUAL_INT(1, fake_send_tx_frame_fake.call_count);
+        }
+        TEST_ASSERT_TRUE(arq_td_sent(&sess));
+        TEST_ASSERT_EQUAL_INT(ARQ_TD_QUEUED, sess.teardown);
+        TEST_ASSERT_FALSE(arq_td_out(&sess));
+        TEST_ASSERT_FALSE(arq_fsm_expect_pattern(&sess, time_now_ms()));
+        arq_event_t ev = make_event(ARQ_EV_TX_STARTED);
+        arq_fsm_dispatch(&sess, &ev);
+        TEST_ASSERT_EQUAL_INT(ARQ_TD_SENT, sess.teardown);
+        TEST_ASSERT_FALSE(arq_td_out(&sess));
+        ev = make_event(ARQ_EV_TX_COMPLETE);
+        arq_fsm_dispatch(&sess, &ev);
+        TEST_ASSERT_TRUE(arq_td_out(&sess));
+        TEST_ASSERT_TRUE(arq_fsm_expect_pattern(&sess, time_now_ms()));
+    }
 }
 
 /* ...the callee's, in a slot of the caller's (car_io_end): */
@@ -5269,6 +5299,7 @@ int main(void)
     RUN_TEST(test_rx_disconnect_with_backlog_ends_at_once);
     RUN_TEST(test_notice_owed_until_the_reply_is_out);
     RUN_TEST(test_keydown_tells_peer_caller_disconnect);
+    RUN_TEST(test_disconnect_retry_has_its_own_queue_gap);
     RUN_TEST(test_keydown_tells_peer_callee_disconnect);
     RUN_TEST(test_keydown_tells_peer_reply);
     RUN_TEST(test_disconnect_drain_timeout_forces_teardown);
