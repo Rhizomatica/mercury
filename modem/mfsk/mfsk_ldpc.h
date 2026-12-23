@@ -54,6 +54,11 @@ mfsk_ldpc_ws_t *mfsk_ldpc_ws_new(void);
 void mfsk_ldpc_ws_free(mfsk_ldpc_ws_t *ws);
 int mfsk_ldpc_decode_ws(mfsk_ldpc_ws_t *ws, const mfsk_ldpc_code_t *c, const float *llr,
                         int *info_out, int max_iter);
+/* For a CRC-protected frame only. Same iterations and info bits as
+ * decode_ws, but returns 1 for at least 90% of checks satisfied on
+ * the final decision. A candidate MUST still pass the frame CRC. */
+int mfsk_ldpc_candidate_ws(mfsk_ldpc_ws_t *ws, const mfsk_ldpc_code_t *c, const float *llr,
+                           int *info_out, int max_iter);
 int mfsk_ldpc_decode(const mfsk_ldpc_code_t *c, const float *llr,
                      int *info_out, int max_iter);
 

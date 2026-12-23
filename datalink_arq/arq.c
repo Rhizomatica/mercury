@@ -210,6 +210,15 @@ static _Atomic bool g_initialized;
 static void evq_push(const arq_event_t *ev)
 {
     pthread_mutex_lock(&g_evq_lock);
+    /* DATA_READY carries no bytes: the bridge has already written them
+     * to the TX ring. One pending wake covers adjacent writes. Do not
+     * fold across another event, or into the loop's detached batch. */
+    if (ev->id == ARQ_EV_APP_DATA_READY && g_evq_count &&
+        g_evq[(g_evq_tail + ARQ_EV_QUEUE_CAP - 1) % ARQ_EV_QUEUE_CAP].id == ARQ_EV_APP_DATA_READY)
+    {
+        pthread_mutex_unlock(&g_evq_lock);
+        return;
+    }
     if (g_evq_count < ARQ_EV_QUEUE_CAP)
     {
         g_evq[g_evq_tail] = *ev;
@@ -1843,8 +1852,7 @@ static void abort_hold(uint64_t now)
     pthread_mutex_lock(&g_conn_lock);
     bool told = g_host_told;
     pthread_mutex_unlock(&g_conn_lock);
-    bool owed = told && g_sess.conn_state == ARQ_CONN_DISCONNECTING &&
-                !(arq_td_sent(&g_sess) && !g_sess.tx_active);
+    bool owed = told && g_sess.conn_state == ARQ_CONN_DISCONNECTING && !arq_td_out(&g_sess);
     if (owed && g_abort_hold_ms && now - g_abort_hold_ms >= ARQ_ABORT_SCAN_HOLD_MS)
     {
         /* Not reached while the FSM's ABORT bounds hold (~30 s). */
@@ -2836,6 +2844,7 @@ int arq_init(size_t frame_size, int mode)
         .channel_busy        = arq_modem_channel_busy,
         .send_keydown        = cb_send_keydown,
         .send_pattern        = cb_send_pattern,
+        .burst_ms            = arq_protocol_burst_ms,
         .set_crc_seed        = arq_modem_crc_seed,
         .set_floor_mode      = arq_modem_floor_mode,
         .cut_tx              = arq_modem_cut_tx,

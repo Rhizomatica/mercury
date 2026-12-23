@@ -9,6 +9,9 @@
 #include "unity.h"
 #include "modem_mfsk.h"
 #include "freedv_api.h"
+#include "bench_common.h"
+#include "watterson.h"
+#include "ht_coeff.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -43,6 +46,65 @@ static int feed_and_decode(int16_t *pb, int total, uint8_t *out)
         if (n > 0) return n;
     }
     return 0;
+}
+
+/* One synthetic burst from a CCIR Good session, seed 1022, -6 dB.
+ * The old receiver returned 70 wrong bytes with a valid seeded CRC16
+ * despite failing 203 of 800 checks. Recreate it without a recording.
+ * Small platform differences may change the bad candidate: dropping
+ * the burst or recovering it exactly are both valid. */
+void test_mfsk_modem_fade_must_not_deliver_a_false_frame(void)
+{
+    enum { LEAD = 1600, TAIL = 16000, AT = 237920 * 8, NS = 104960, SEED = 1022 };
+    static int16_t tx[NS + 8192], samples[LEAD + NS + TAIL];
+    static COMP z[NS];
+    uint8_t frame[100] = {7, 0x32, 0x20, 0x24, 255, 255, 255, 255, 255, 255, 255, 255, 0x41, 0, 0x1d};
+    uint16_t seed = 23740, crc = freedv_gen_crc16(frame, 98) ^ seed;
+    frame[98] = crc >> 8; frame[99] = crc;
+    TEST_ASSERT_EQUAL_INT(800, be->bits_per_frame(ctx));
+    be->configure(ctx, 1, 0);
+    int n = be->preamble_tx(ctx, tx);
+    n += be->rawdata_tx(ctx, tx + n, frame);
+    n += be->postamble_tx(ctx, tx + n);
+    TEST_ASSERT_EQUAL_INT(NS, n);
+
+    /* Advance through the bench's 20 s warmup and to the burst at
+     * 237.920 s. The Hilbert delay is part of the continuous channel. */
+    watterson_t w;
+    TEST_ASSERT_EQUAL_INT(0, watterson_init(&w, 8000));
+    TEST_ASSERT_TRUE(watterson_apply_preset(&w, watterson_preset_find("ccir-good")) >= 0);
+    watterson_set_noise(&w, -200);
+    watterson_seed(&w, SEED * 12345u + 6789u);
+    for (int left = 20 * 8000 + AT; left > 0; left -= 1600) {
+        COMP silence[1600] = {{0}};
+        watterson_process(&w, silence, left > 1600 ? 1600 : left);
+    }
+    memset(z, 0, sizeof(z));
+    for (int i = 0; i < n; ++i)
+        for (int k = 0; k < HT_N && k <= i; ++k) {
+            float x = tx[i - k] * (1.5849 * 0.0498186);
+            z[i].real += x * ht_coeff[k].real;
+            z[i].imag += x * ht_coeff[k].imag;
+        }
+    watterson_process(&w, z, n);
+    watterson_dispose(&w);
+
+    bench_rng noise;
+    bench_rng_seed(&noise, (SEED + 65537ULL) * 123467ULL + AT);
+    double sigma = 32768 * .025 / sqrt(.75) * pow(10, .3);
+    for (int i = 0; i < LEAD + NS + TAIL; ++i) {
+        double s = i < LEAD || i >= LEAD + NS ? 0 : z[i - LEAD].real;
+        double v = s + sigma * bench_rng_gauss(&noise);
+        samples[i] = (int16_t)lrint(fmin(32767, fmax(-32768, v)));
+    }
+    be->set_crc_seed(ctx, seed, 0);
+    be->unsync(ctx);
+    uint8_t out[100];
+    int got = feed_and_decode(samples, LEAD + NS + TAIL, out);
+    if (got) {
+        TEST_ASSERT_EQUAL_INT(100, got);
+        TEST_ASSERT_EQUAL_MEMORY(frame, out, 98);
+    }
 }
 
 void test_mfsk_modem_roundtrip(void)
@@ -1878,6 +1940,7 @@ int main(void)
 {
     UNITY_BEGIN();
     RUN_TEST(test_mfsk_modem_roundtrip);
+    RUN_TEST(test_mfsk_modem_fade_must_not_deliver_a_false_frame);
     RUN_TEST(test_mfsk_modem_every_geometry);
     RUN_TEST(test_mfsk_modem_short_connect_frames);
     RUN_TEST(test_mfsk_modem_reported_bandwidth_matches_emitted_spectrum);

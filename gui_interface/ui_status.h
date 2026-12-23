@@ -90,6 +90,8 @@ typedef struct {
     int    hl2_rx_gain_db;
     int    hl2_tx_drive;
     bool   hl2_pa;
+    /* arq:answer_bw500: 500 Hz sessions are answered (Settings > Connections). */
+    bool   answer_bw500;
 } ui_status_t;
 
 /* Render the snapshot as the status JSON remote clients already expect.
