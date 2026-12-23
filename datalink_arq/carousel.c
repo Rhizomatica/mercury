@@ -4233,6 +4233,9 @@ void car_start_sender(car_t *c, uint64_t now)
 {
     c->master = true;
     c->heard_ms = now;
+    /* The ACCEPT is our first poll. As for a decoded carousel frame,
+     * leave its sender a turnaround guard even without carrier sense. */
+    c->last_carrier_ms = now;
     c->piece = car_piece_for_start(c->peer_snr_level);
     c->tx_level = cap_tx(c, c->peer_snr_level); c->tx_n = 1;
     c->poll_level = c->snr_level; c->poll_n = 1;
