@@ -51,9 +51,21 @@ func (s *silentLink) vanish(t *testing.T) {
 	s.paused = true
 	s.mu.Unlock()
 	for i := 0; i < 16; i++ {
+		// The outstanding Accept can free a slot after a SYN was
+		// dropped. Only trust a timeout on a dial started once that
+		// connection is held and the accept loop is parked.
+		s.mu.Lock()
+		parked := len(s.held) > 0
+		s.mu.Unlock()
 		d, err := net.DialTimeout("tcp", s.addr(), 300*time.Millisecond)
 		if err != nil {
-			return // no answer: the queue is full
+			if e, ok := err.(net.Error); !ok || !e.Timeout() {
+				t.Fatal(err)
+			}
+			if parked {
+				return // no answer: the queue is full
+			}
+			continue
 		}
 		s.mu.Lock()
 		s.conns = append(s.conns, d)
