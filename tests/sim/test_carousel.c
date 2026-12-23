@@ -13,7 +13,10 @@
 #include "unity.h"
 #include "carousel_sim.h"
 #include "carousel.h"
+#include "sim_channel.h"
+#include "arq_protocol.h"
 #include "modem_mfsk.h"
+#include "modem_psk.h"
 #include "freedv_api.h"
 
 #include <stdio.h>
@@ -30,7 +33,7 @@ void tearDown(void)
     unsetenv("CAR_CS_DECODABLE"); unsetenv("CAR_CHAT"); unsetenv("CAR_CHAT_REPLY_MS"); unsetenv("CAR_BW");
     unsetenv("CAR_SCRIPT"); unsetenv("CAR_MFSK_TX"); unsetenv("CAR_KBD");
     unsetenv("CAR_CTL_SNR_OFFSET"); unsetenv("CAR_NOISE"); unsetenv("CAR_MAX_LEVEL");
-    unsetenv("CAR_RUNG7");
+    unsetenv("CAR_RUNG7"); unsetenv("SIM_WAVEFORM");
     unsetenv("CAR_COMP"); unsetenv("CAR_RANDOM_PAYLOAD"); unsetenv("CAR_PROSE_PAYLOAD"); unsetenv("CAR_MIXED_PAYLOAD");
 }
 
@@ -577,35 +580,34 @@ static void test_carousel_round_with_its_poll_scored_as_declared(void)
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, r.under_scored, "scored as fewer frames than were sent");
 }
 
-/* CAR_CTL_SNR_OFFSET: the control frames' estimate reads that much off, and
- * only theirs (#501).  The frames are still decoded and delivered -- the knob
- * is the estimate, not the channel -- so the session still completes, and the
- * data frames' readings do not move.  The default (0) is the channel as it
- * reads: the same run, down to the frame count. */
+/* CAR_CTL_SNR_OFFSET moves DATAC16 only (#501), not PSKC or payload.
+ * Stay below the fast control threshold to measure DATAC16, then check
+ * the switch to PSKC separately. */
 static void test_carousel_ctl_snr_offset_moves_only_the_control_reading(void)
 {
     car_sim_result_t plain, zero, off;
     char what[96];
 
-    carousel_sim_run(3, "cliff:10", false, LIMIT_MS, &plain);
+    carousel_sim_run(3, "cliff:2", false, LIMIT_MS, &plain);
     setenv("CAR_CTL_SNR_OFFSET", "0", 1);
-    carousel_sim_run(3, "cliff:10", false, LIMIT_MS, &zero);
+    carousel_sim_run(3, "cliff:2", false, LIMIT_MS, &zero);
     unsetenv("CAR_CTL_SNR_OFFSET");
-    snprintf(what, sizeof(what), "the offset 0 run differs from the plain one (seed 3 cliff:10)");
+    snprintf(what, sizeof(what), "the offset 0 run differs from the plain one (seed 3 cliff:2)");
     TEST_ASSERT_EQUAL_UINT64_MESSAGE(plain.done_ms, zero.done_ms, what);
     TEST_ASSERT_EQUAL_INT_MESSAGE(plain.frames, zero.frames, what);
     TEST_ASSERT_EQUAL_INT_MESSAGE(plain.keydowns, zero.keydowns, what);
     TEST_ASSERT_EQUAL_INT_MESSAGE(plain.ctl_frames, zero.ctl_frames, what);
     TEST_ASSERT_EQUAL_INT_MESSAGE(plain.data_frames, zero.data_frames, what);
 
-    setenv("CAR_CTL_SNR_OFFSET", "-10", 1);
-    carousel_sim_run(3, "cliff:10", false, LIMIT_MS, &off);
+    setenv("CAR_CTL_SNR_OFFSET", "-2", 1);
+    carousel_sim_run(3, "cliff:2", false, LIMIT_MS, &off);
     unsetenv("CAR_CTL_SNR_OFFSET");
 
-    /* The control frames read ten dB lower than they did ... */
+    /* The control frames read exactly zero ... */
     snprintf(what, sizeof(what), "the control frames read %.2f dB, the data frames %.2f dB",
              off.ctl_snr_db, off.data_snr_db);
-    TEST_ASSERT_FLOAT_WITHIN_MESSAGE(0.5f, (float)(plain.ctl_snr_db - 10.0), (float)off.ctl_snr_db, what);
+    TEST_ASSERT_EQUAL_FLOAT(2.0f, (float)plain.ctl_snr_db);
+    TEST_ASSERT_EQUAL_FLOAT_MESSAGE(0.0f, (float)off.ctl_snr_db, what);
     /* ... and the data frames read what they read. */
     TEST_ASSERT_FLOAT_WITHIN_MESSAGE(0.5f, (float)plain.data_snr_db, (float)off.data_snr_db, what);
     /* The frames are still decoded: the session completes, and what arrives is
@@ -614,6 +616,16 @@ static void test_carousel_ctl_snr_offset_moves_only_the_control_reading(void)
     TEST_ASSERT_NOT_EQUAL_MESSAGE(0, off.done_ms, what);
     TEST_ASSERT_GREATER_THAN_INT_MESSAGE(0, off.ctl_frames, what);
     TEST_ASSERT_GREATER_THAN_INT_MESSAGE(0, off.data_frames, what);
+
+    /* A 0 dB connect reading followed by +10 dB data lets the receiver
+     * move its peer estimate up to PSKC. Losing that seed kept control
+     * on DATAC16 at 0 dB instead. */
+    setenv("CAR_CTL_SNR_OFFSET", "-10", 1);
+    carousel_sim_run(3, "cliff:10", false, LIMIT_MS, &off);
+    unsetenv("CAR_CTL_SNR_OFFSET");
+    TEST_ASSERT_TRUE(off.intact && off.done_ms && off.ctl_frames && off.data_frames);
+    TEST_ASSERT_EQUAL_FLOAT(10.0f, (float)off.ctl_snr_db);
+    TEST_ASSERT_EQUAL_FLOAT(10.0f, (float)off.data_snr_db);
 }
 
 /* Below the control mode's cliff the knob takes the frames out, not just the
@@ -1187,6 +1199,40 @@ static void test_carousel_comp_engages_at_bulk_depth(void)
     TEST_ASSERT_LESS_THAN_UINT64_MESSAGE(plain.done_ms / 2, comp.done_ms, what);
 }
 
+/* The two ends on the air for what the modem really queues (SIM_WAVEFORM),
+ * not for the frame budgets every other test here runs on: those hide a
+ * callee that times its answer by the budget.  Hearing only the start of a
+ * PSK3 round, it added a margin per frame still to come and answered up to
+ * 2.2 s late, outside the slot the caller keeps for it (#865).  Seeds, not
+ * one: which of them lose the end of a long round moves with the ladder. */
+static void test_carousel_answers_in_slot_on_real_burst_lengths(void)
+{
+    static const char *CHAN[] = { "fade:-1", "fade:1", "fade:0:2" };
+    setenv("SIM_WAVEFORM", "1", 1);
+    setenv("CAR_SCRIPT", "A8192,B200", 1);
+    uint32_t psk3 = sim_channel_airtime_ms(MERCURY_MODE_PSK3, 0);
+    int overruns = 0, overlaps = 0, unfinished = 0;
+    char first[48] = "none";
+    for (int k = 0; k < 3; k++)
+        for (uint64_t seed = 1; seed <= 40; seed++) {
+            car_sim_result_t r;
+            carousel_sim_run(seed, CHAN[k], true, LIMIT_MS, &r);
+            if ((r.overruns || r.kd_overlaps || !r.intact || !r.done_ms) && !strcmp(first, "none"))
+                snprintf(first, sizeof(first), "%s seed %d", CHAN[k], (int)seed);
+            overruns += r.overruns;
+            overlaps += r.kd_overlaps;
+            unfinished += !r.intact || !r.done_ms;
+        }
+    unsetenv("CAR_SCRIPT");
+    unsetenv("SIM_WAVEFORM");
+    char what[96];
+    snprintf(what, sizeof(what), "first bad run: %s", first);
+    TEST_ASSERT_EQUAL_UINT32_MESSAGE(arq_protocol_burst_ms(MERCURY_MODE_PSK3), psk3, "the sim ran on the budgets");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, overruns, what);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, overlaps, what);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, unfinished, what);
+}
+
 /* Short control survives, but neither the first OFDM round nor its
  * alternate does. A REQ should start the probe fallback even when no
  * payload has reached the callee yet. Check both opening directions. */
@@ -1277,6 +1323,7 @@ int main(void)
     RUN_TEST(test_carousel_comp_mixed_stored_and_compressed);
     RUN_TEST(test_carousel_bw500_control_loss_does_not_stall);
     RUN_TEST(test_carousel_noise_does_not_hold_the_caller);
+    RUN_TEST(test_carousel_answers_in_slot_on_real_burst_lengths);
     RUN_TEST(test_doppler_lost_first_round);
     RUN_TEST(test_lost_return_polls_after_data);
     return UNITY_END();

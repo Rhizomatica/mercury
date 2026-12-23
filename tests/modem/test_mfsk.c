@@ -253,6 +253,37 @@ void test_ldpc_encode_decode(void)
     }
 }
 
+void test_ldpc_candidate_checks_the_last_iteration_only(void)
+{
+    /* A short chain 0--10--11 with bit 1 held positive, and eight
+     * independent pairs. With all LLRs +1 except bit 0, the first
+     * iteration leaves bit 0 wrong. On the second, bit 11 helps it. */
+    static const int rows[] = {
+        0, 10, -1, 10, 11, 1, 2, 12, -1, 3, 13, -1, 4, 14, -1,
+        5, 15, -1, 6, 16, -1, 7, 17, -1, 8, 18, -1, 9, 19, -1
+    };
+    const mfsk_ldpc_code_t c = {20, 10, 10, 3, rows, NULL, "test"};
+    mfsk_ldpc_ws_t *ws = mfsk_ldpc_ws_new();
+    TEST_ASSERT_NOT_NULL(ws);
+    float llr[20];
+    int out[10];
+    for (int i = 0; i < 20; i++) llr[i] = 1.0f;
+    llr[0] = -1.0f;
+    TEST_ASSERT_FALSE(mfsk_ldpc_decode_ws(ws, &c, llr, out, 1));
+    TEST_ASSERT_TRUE(mfsk_ldpc_candidate_ws(ws, &c, llr, out, 1)); /* 9/10 */
+    TEST_ASSERT_EQUAL_INT(1, out[0]);
+    TEST_ASSERT_TRUE(mfsk_ldpc_candidate_ws(ws, &c, llr, out, 2));
+    TEST_ASSERT_EQUAL_INT(0, out[0]);
+    TEST_ASSERT_TRUE(mfsk_ldpc_decode_ws(ws, &c, llr, out, 2));
+
+    llr[12] = -1.0f;  /* another failed check, with correct info bit 2 */
+    TEST_ASSERT_FALSE(mfsk_ldpc_candidate_ws(ws, &c, llr, out, 1)); /* 8/10 */
+    TEST_ASSERT_TRUE(mfsk_ldpc_candidate_ws(ws, &c, llr, out, 2));  /* 9/10 */
+    for (int i = 0; i < 10; i++) TEST_ASSERT_EQUAL_INT(0, out[i]);
+    TEST_ASSERT_FALSE(mfsk_ldpc_decode_ws(ws, &c, llr, out, 2));
+    mfsk_ldpc_ws_free(ws);
+}
+
 /* Two decoders at once, as the modem runs them (the call listener beside the
  * payload decoder, a monitor beside either): each with its own workspace,
  * every valid codeword decodes.  With the workspace shared, 792 of 800
@@ -444,6 +475,7 @@ int main(void)
     RUN_TEST(test_preamble_acquisition);
     RUN_TEST(test_weak_preamble_acquisition);
     RUN_TEST(test_ldpc_encode_decode);
+    RUN_TEST(test_ldpc_candidate_checks_the_last_iteration_only);
     RUN_TEST(test_ldpc_concurrent_decoders);
     RUN_TEST(test_interleaver);
     RUN_TEST(test_postamble);
