@@ -107,7 +107,7 @@ void test_car_connect_seeds_both_ends(void)
 }
 
 /* A decoded ACCEPT can arrive without carrier sense. Check the first
- * poll, data already queued and a write just after CONNECTED. */
+ * poll, data already queued and a write partway through the guard. */
 void test_car_first_keydown_guards_unsensed_accept(void)
 {
     for (int write = 0; write <= 2; write++) {
@@ -121,14 +121,21 @@ void test_car_first_keydown_guards_unsensed_accept(void)
             sim_run_until_idle(s, 20);
         TEST_ASSERT_EQUAL_INT(ARQ_CONN_CONNECTED, state(a));
         uint64_t accepted = sim_endpoint_session(a)->state_enter_ms;
-        if (write == 2) queue(s, a, msg, sizeof(msg));
+        if (write == 2) {
+            sim_run_until_idle(s, ARQ_CHANNEL_GUARD_MS / 2);
+            TEST_ASSERT_FALSE(sim_keyed(s, a));
+            queue(s, a, msg, sizeof(msg));
+        }
         for (int i = 0; i < 100 && !sim_keyed(s, a); i++)
             sim_run_until_idle(s, 20);
         TEST_ASSERT_TRUE(sim_keyed(s, a));
         uint64_t gap = sim_clock_now() - accepted;
         TEST_ASSERT_GREATER_OR_EQUAL_UINT64(ARQ_CHANNEL_GUARD_MS, gap);
         TEST_ASSERT_LESS_OR_EQUAL_UINT64(ARQ_CHANNEL_GUARD_MS + 150, gap);
-        sim_run_until_idle(s, 60000);
+        /* Any queued data should go before B's first answer. */
+        for (int i = 0; i < 1500 && !sim_keyed(s, sim_b(s)); i++)
+            sim_run_until_idle(s, 20);
+        TEST_ASSERT_TRUE(sim_keyed(s, sim_b(s)));
         TEST_ASSERT_EQUAL_INT(ARQ_CONN_CONNECTED, state(sim_b(s)));
         TEST_ASSERT_EQUAL_INT(0, sim_collisions(s));
         if (write) {

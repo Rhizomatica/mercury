@@ -4242,7 +4242,9 @@ void car_start_sender(car_t *c, uint64_t now)
     c->phase = PH_IDLE;
     c->phase_start = now;
     c->m_state = MS_WAIT;
-    arm(c, CAR_T_M, now);
+    /* Decide what to send when we may key, not before the application
+     * has had a chance to write during the turnaround. */
+    arm(c, CAR_T_M, now + GUARD_MS);
 }
 
 /* The callee: it keys only in slots, so it starts by listening -- for the
