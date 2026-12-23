@@ -106,6 +106,36 @@ void test_car_connect_seeds_both_ends(void)
     sim_destroy(s);
 }
 
+/* The ACCEPT got through, but not a single request before both silence
+ * fallbacks. The callee still has a session seed but no carousel yet. */
+void test_car_recovers_lost_opening_on_floor(void)
+{
+    sim_t *s = make_sim(912, 0.0);
+    connect_ab(s);
+    /* Loss is decided at scheduling time. Let B start the ACCEPT. */
+    for (int i = 0; i < 1200 && !sim_keyed(s, sim_b(s)); i++)
+        sim_run_until_idle(s, 100);
+    TEST_ASSERT_TRUE(sim_keyed(s, sim_b(s)));
+    sim_set_per(s, 1.0);
+    for (int i = 0; i < 1200 && state(sim_a(s)) != ARQ_CONN_CONNECTED; i++)
+        sim_run_until_idle(s, 100);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_CONNECTED, state(sim_a(s)));
+    TEST_ASSERT_NOT_EQUAL(ARQ_CONN_CONNECTED, state(sim_b(s)));
+    uint8_t msg[30];
+    fill(msg, sizeof(msg), 17);
+    queue(s, sim_a(s), msg, sizeof(msg));
+    sim_run_until_idle(s, 118000);
+    TEST_ASSERT_FALSE(sim_endpoint_session(sim_b(s))->car_active);
+
+    sim_set_per(s, 0.0);
+    sim_run_until_idle(s, 120000);
+    size_t got;
+    TEST_ASSERT_TRUE(intact_prefix(sim_b(s), msg, sizeof(msg), &got));
+    TEST_ASSERT_EQUAL_size_t(sizeof(msg), got);
+    TEST_ASSERT_EQUAL_INT(0, sim_collisions(s));
+    sim_destroy(s);
+}
+
 /* Data queued after the connect: the idle station takes the turn. */
 void test_car_transfer_after_connect(void)
 {
@@ -2378,6 +2408,7 @@ int main(void)
     }
     UNITY_BEGIN();
     RUN_TEST(test_car_connect_seeds_both_ends);
+    RUN_TEST(test_car_recovers_lost_opening_on_floor);
     RUN_TEST(test_car_transfer_after_connect);
     RUN_TEST(test_car_bidirectional);
     RUN_TEST(test_car_lossy);
