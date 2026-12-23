@@ -29,7 +29,9 @@ typedef struct {
     mpsk_t *m;
     int mode;
     float snr;         /* the last frame's S/N, the burst's in 3 kHz */
-    /* tx_psk_true_peak: the interpolation's plans and buffers */
+    /* tx_psk_true_peak: the interpolation's plans and buffers, made for the
+     * first frame sent with it on.  They are megabytes, and the receivers
+     * and a station with it off never need them. */
     int tp_n;                       /* the FFT length, >= one frame         */
     kiss_fftr_cfg tp_fw, tp_bw;     /* tp_n forward, TP_UP*tp_n back        */
     float *tp_t;                    /* TP_UP*tp_n samples                   */
@@ -63,6 +65,16 @@ static void tp_free(psk_modem_t *h)
 {
     kiss_fftr_free(h->tp_fw); kiss_fftr_free(h->tp_bw);
     free(h->tp_t); free(h->tp_X);
+    h->tp_fw = h->tp_bw = NULL; h->tp_t = NULL; h->tp_X = NULL;
+}
+
+/* Out of memory, the frame goes out as with the setting off. */
+static bool tp_ready(psk_modem_t *h)
+{
+    if (h->tp_X) return true;
+    if (tp_alloc(h) == 0) return true;
+    tp_free(h);
+    return false;
 }
 
 /* The frame's peak between its samples, on its own scale. */
@@ -109,7 +121,6 @@ static void *psk_be_open(int mode)
     h->mode = mode;
     h->m = mpsk_open(mpsk_level_index(mode == MERCURY_MODE_PSKC ? "pskc" : "psk3"));
     if (!h->m) { free(h); return NULL; }
-    if (tp_alloc(h) != 0) { tp_free(h); mpsk_close(h->m); free(h); return NULL; }
     mpsk_rx_reset(h->m);
     return h;
 }
@@ -150,7 +161,7 @@ static int psk_be_rawdata_tx(void *ctx, int16_t *out, const uint8_t *frame)
 {
     psk_modem_t *h = ctx;
     int n = mpsk_modulate_raw(h->m, frame, out, PSK_TX_PEAK);
-    if (n > 0 && atomic_load(&g_true_peak)) {
+    if (n > 0 && atomic_load(&g_true_peak) && tp_ready(h)) {
         double pk = tp_measure(h, out, n);
         if (pk > PSK_TX_PEAK) {
             double g = PSK_TX_PEAK / pk;
