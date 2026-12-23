@@ -132,6 +132,42 @@ void test_ofdm_framing_roundtrip(void)
         TEST_ASSERT_TRUE(cabs(out[i] - bins[i]) < 1e-9);
 }
 
+/* The same samples at stride two use the direct correlation. Compare it
+ * with the overlapping quarter-symbol search, including a rotated tone,
+ * an erased first symbol and a template with no repeated quarters. */
+void test_coarse_timing_matches_strided_search(void)
+{
+    enum { N = 320, P = 4, L = 13 * N };
+    static double complex rx[L], twice[2 * L];
+    double complex tmpl[P * N];
+    double energy[P];
+    mfsk_t cfg;
+    ofdm_frame_t o;
+    mfsk_init(&cfg, 32, NC, 1);
+    ofdm_frame_init(&o, 256, NC, 0.25, 0);
+    for (int trial = 0; trial < 5; trial++)
+    {
+        TEST_ASSERT_EQUAL_INT(P, mfsk_sync_build_template(&cfg, &o, tmpl, energy));
+        int at = 6 * N + (trial % 4) * (N / 4);
+        for (int i = 0; i < P * N; i++)
+            tmpl[i] *= cexp(I * M_PI * (trial - 2) * i / 256);
+        if (trial == 3) tmpl[N / 2] *= -1;
+        for (int i = 0; i < L; i++)
+            rx[i] = 0.02 * cexp(I * 0.017 * i * i);
+        if (trial != 4) memcpy(rx + at, tmpl, sizeof tmpl);
+        if (trial == 2) memset(rx + at, 0, N * sizeof *rx);
+        for (int i = 0; i < L; i++) twice[2 * i] = rx[i];
+
+        double ref, metric;
+        int direct = mfsk_sync_search(twice, 2 * L, 2, tmpl, energy, P, N, 1, &ref);
+        int got = mfsk_sync_search(rx, L, 1, tmpl, energy, P, N, 1, &metric);
+        if (trial == 4) TEST_ASSERT_EQUAL_INT(-1, direct);
+        else TEST_ASSERT_TRUE(direct >= 0);
+        TEST_ASSERT_EQUAL_INT(direct, got < 0 ? -1 : 2 * got);
+        TEST_ASSERT_TRUE(fabs(metric - ref) < 1e-12);
+    }
+}
+
 void test_preamble_acquisition(void)
 {
     /* Plant the preamble template in a noise buffer at a known offset; the
@@ -473,6 +509,7 @@ int main(void)
     RUN_TEST(test_higher_M_more_robust_awgn);
     RUN_TEST(test_ofdm_framing_roundtrip);
     RUN_TEST(test_preamble_acquisition);
+    RUN_TEST(test_coarse_timing_matches_strided_search);
     RUN_TEST(test_weak_preamble_acquisition);
     RUN_TEST(test_ldpc_encode_decode);
     RUN_TEST(test_ldpc_candidate_checks_the_last_iteration_only);
