@@ -26,10 +26,6 @@ static int setenv(const char *name, const char *value, int overwrite)
 static int unsetenv(const char *name) { return _putenv_s(name, ""); }
 #endif
 
-#ifdef __linux__
-#include <sys/resource.h>   /* the allocation-failure test, below: Linux only */
-#include <unistd.h>
-#endif
 #include "unity.h"
 #include "fff.h"
 
@@ -42,6 +38,18 @@ DEFINE_FFF_GLOBALS;
 #include "modem_mfsk.h"        /* MERCURY_MODE_MFSK */
 #include "carousel.h"          /* car_drain_budget_ms */
 #include "framer.h"            /* PACKET_TYPE_ARQ_CONTROL */
+
+/* Fail just the selected PPMd model allocation, not the FSM, the other
+ * model, or the test runner. Other translation units keep their malloc. */
+static int fail_model_at;
+static void *model_malloc(size_t n)
+{
+    if (fail_model_at > 0 && --fail_model_at == 0) return NULL;
+    return malloc(n);
+}
+#define malloc model_malloc
+#include "../../datalink_arq/car_comp.c"
+#undef malloc
 
 /* Provided by arq_test_stubs.c */
 extern void mock_set_uptime_ms(uint64_t ms);
@@ -154,6 +162,7 @@ void setUp(void)
 /* Tests that set these put them back here: a failed assertion leaves at once. */
 void tearDown(void)
 {
+    fail_model_at = 0;
     if (sess.car) car_set_comp(sess.car, false);   /* a fake negotiation can turn it on (#506) */
     atomic_store(&arq_call_retry_slots, ARQ_CALL_RETRY_SLOTS_DEFAULT);
     arq_protocol_set_call_max_s(ARQ_CALL_MAX_S_DEFAULT);
@@ -330,16 +339,9 @@ static void accept_until_fallback(void);
  * having taken the offer, must end the session at connect -- before it keys a
  * first round of plain blocks at a peer that reads them as compressed (the
  * peer drops the first byte of a block that starts with 0x00: silent
- * corruption).  The allocation is made to fail by capping the address space
- * a little above what the process uses; not under a sanitizer, which reserves
- * its own and would not live under the cap. */
-void test_caller_without_memory_for_the_models_closes_at_connect(void)
+ * corruption). Exercise both partial-allocation cleanup paths. */
+static void check_model_failure(int which)
 {
-#if !defined(__linux__)
-    TEST_IGNORE_MESSAGE("needs /proc/self/statm and RLIMIT_AS: Linux only");
-#elif defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
-    TEST_IGNORE_MESSAGE("an address-space cap does not hold under a sanitizer");
-#else
     RESET_FAKE(fake_compression_negotiate);
     fake_compression_negotiate_fake.return_val = true;
     test_callbacks.compression_negotiate = fake_compression_negotiate;
@@ -351,28 +353,20 @@ void test_caller_without_memory_for_the_models_closes_at_connect(void)
     strncpy(ev.remote_call, "DST1", CALLSIGN_MAX_SIZE);
     arq_fsm_dispatch(&sess, &ev);
 
-    unsigned long pages = 0;
-    FILE *f = fopen("/proc/self/statm", "r");
-    TEST_ASSERT_NOT_NULL(f);
-    TEST_ASSERT_EQUAL_INT(1, fscanf(f, "%lu", &pages));
-    fclose(f);
-    struct rlimit old, cap;
-    TEST_ASSERT_EQUAL_INT(0, getrlimit(RLIMIT_AS, &old));
-    cap = old;
-    cap.rlim_cur = (rlim_t)pages * (rlim_t)sysconf(_SC_PAGESIZE) + (1u << 20);
-    TEST_ASSERT_EQUAL_INT(0, setrlimit(RLIMIT_AS, &cap));
-
     ev = make_event(ARQ_EV_RX_ACCEPT);
     ev.session_id = sess.session_id;
     ev.compress = true;
     strncpy(ev.remote_call, "DST1", CALLSIGN_MAX_SIZE);
+    fail_model_at = which;
     arq_fsm_dispatch(&sess, &ev);
 
-    setrlimit(RLIMIT_AS, &old);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, fail_model_at, "the selected allocation was not reached");
     TEST_ASSERT_NOT_NULL_MESSAGE(car_failed(sess.car), "the car did not fail on a missing model");
     TEST_ASSERT_EQUAL_INT_MESSAGE(ARQ_CONN_DISCONNECTING, sess.conn_state, "the session was not ended at connect");
-#endif
 }
+
+void test_caller_without_tx_model_closes_at_connect(void) { check_model_failure(1); }
+void test_caller_without_rx_model_closes_at_connect(void) { check_model_failure(2); }
 
 /* The callee takes the CALL's compression bit to the negotiation once per
  * session, as it does the encryption bit: a repeat of the CALL is not asked
@@ -5217,7 +5211,8 @@ int main(void)
     RUN_TEST(test_connect_session_id_offers_nothing);
     RUN_TEST(test_connect_offer_is_the_session_ids_low_bit);
     RUN_TEST(test_connect_carries_the_compression_offer_in_the_call);
-    RUN_TEST(test_caller_without_memory_for_the_models_closes_at_connect);
+    RUN_TEST(test_caller_without_tx_model_closes_at_connect);
+    RUN_TEST(test_caller_without_rx_model_closes_at_connect);
     RUN_TEST(test_compression_offer_of_a_call_is_asked_once);
     RUN_TEST(test_accept_takes_the_compression_answer_and_the_session_asks_once_up);
     RUN_TEST(test_call_retry_deadline_anchored_to_ptt_off);
