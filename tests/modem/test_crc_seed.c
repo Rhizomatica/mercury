@@ -18,6 +18,7 @@
 
 #include "unity.h"
 #include "freedv_api.h"
+#include "freedv_api_internal.h"
 
 void setUp(void) {}
 void tearDown(void) {}
@@ -84,9 +85,35 @@ static void test_seeded_receiver_drops_plain_unless_admitted(void)
     TEST_ASSERT_EQUAL_INT(2, roundtrip(FREEDV_MODE_DATAC16, 0xBEEF, 0xBEEF, 1));
 }
 
+/* A failed DATAC1 decode on a 7 ms echo passed CRC after 100 iterations
+ * with only 2112/4096 checks satisfied. Exercise the decision directly:
+ * the exact noise realization is not portable across FP implementations. */
+static void test_data_requires_parity_as_well_as_crc(void)
+{
+    struct freedv *rx = freedv_open(FREEDV_MODE_DATAC1);
+    TEST_ASSERT_NOT_NULL(rx);
+    uint8_t packed[512] = { 1, 2, 3 };
+    uint8_t bits[4096];
+    TEST_ASSERT_EQUAL_INT(sizeof bits, freedv_get_bits_per_modem_frame(rx));
+    uint16_t crc = freedv_gen_crc16(packed, sizeof packed - 2);
+    for (int seeded = 0; seeded <= 1; seeded++) {
+        uint16_t seed = seeded ? 0xBEEF : 0;
+        freedv_set_crc_seed(rx, seed, 0);
+        packed[510] = (uint8_t)((crc ^ seed) >> 8);
+        packed[511] = (uint8_t)(crc ^ seed);
+        freedv_unpack(bits, packed, sizeof bits);
+        TEST_ASSERT_EQUAL_INT(1 + seeded, freedv_ofdm_data_class(rx, bits, sizeof bits, 4094));
+        TEST_ASSERT_EQUAL_INT(0, freedv_ofdm_data_class(rx, bits, sizeof bits, 2112));
+        bits[0] ^= 1;
+        TEST_ASSERT_EQUAL_INT(0, freedv_ofdm_data_class(rx, bits, sizeof bits, 4096));
+    }
+    freedv_close(rx);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
+    RUN_TEST(test_data_requires_parity_as_well_as_crc);
     RUN_TEST(test_plain_frames_as_before);
     RUN_TEST(test_seeded_frame_needs_the_seed);
     RUN_TEST(test_seeded_receiver_drops_plain_unless_admitted);
