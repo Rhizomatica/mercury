@@ -354,10 +354,51 @@ void test_car_late_answer_goes_in_place_of_the_ack(void)
         TEST_ASSERT_EQUAL_MEMORY(answer, rx, sizeof(answer));
         TEST_ASSERT_LESS_THAN_UINT64_MESSAGE(18000, took, "the answer waited behind an ack of its own");
 
-        /* the callee took the round for the ack: nothing of its is left over */
+        /* the ack the round displaced still comes: nothing of the callee's is left over */
         sim_run_until_idle(s, 30000);
         TEST_ASSERT_EQUAL_size_t(0, car_tx_inflight(sim_endpoint_session(sim_b(s))->car));
         TEST_ASSERT_EQUAL_size_t(sizeof(banner), sim_endpoint_delivered(sim_a(s), rx, sizeof(rx)));
+        TEST_ASSERT_EQUAL_INT(0, sim_collisions(s));
+        sim_destroy(s);
+    }
+}
+
+/* ...and its application hangs up 2 s after that answer, as BPQ32 does on its
+ * FQ.  The round went in the ack's place and acknowledges nothing, so the ack
+ * is still owed, and the DISCONNECT waits for it: it goes as soon as the round
+ * is answered, not with the next idle poll (46 s from the hang-up, not 29). */
+void test_car_late_answer_then_hangup_ends_soon(void)
+{
+    for (uint64_t seed = 1; seed <= 8; seed++) {
+        sim_t *s = idle_session(seed, -4.0);
+        uint8_t banner[35] = "B2A-thirty-five-bytes-of-banner---";
+        uint8_t answer[27] = "A2B-twenty-seven-bytes----";
+        static uint8_t rx[64];
+        queue(s, sim_b(s), banner, sizeof(banner));
+        for (int i = 0; i < 12000 && sim_endpoint_delivered(sim_a(s), rx, sizeof(rx)) < sizeof(banner); i++)
+            sim_run_until_idle(s, 50);
+        TEST_ASSERT_EQUAL_size_t(sizeof(banner), sim_endpoint_delivered(sim_a(s), rx, sizeof(rx)));
+
+        sim_run_until_idle(s, 300);       /* past the choice, before the key */
+        queue(s, sim_a(s), answer, sizeof(answer));
+        sim_run_until_idle(s, 2000);
+        arq_event_t disc = { .id = ARQ_EV_APP_DISCONNECT };
+        sim_inject(s, sim_a(s), &disc);
+        uint64_t t0 = sim_clock_now();
+        const car_t *car = sim_endpoint_session(sim_b(s))->car;
+        size_t inflight = car_tx_inflight(car);
+        while (sim_clock_now() - t0 < 120000 &&
+               (state(sim_a(s)) == ARQ_CONN_CONNECTED || state(sim_a(s)) == ARQ_CONN_DISCONNECTING ||
+                state(sim_b(s)) == ARQ_CONN_CONNECTED || state(sim_b(s)) == ARQ_CONN_DISCONNECTING)) {
+            if (state(sim_b(s)) == ARQ_CONN_CONNECTED) inflight = car_tx_inflight(car);
+            sim_run_until_idle(s, 100);
+        }
+        uint64_t took = sim_clock_now() - t0;
+
+        TEST_ASSERT_EQUAL_size_t(sizeof(answer), sim_endpoint_delivered(sim_b(s), rx, sizeof(rx)));
+        TEST_ASSERT_EQUAL_MEMORY(answer, rx, sizeof(answer));
+        TEST_ASSERT_EQUAL_size_t_MESSAGE(0, inflight, "the callee was hung up on with its last bytes unconfirmed");
+        TEST_ASSERT_LESS_THAN_UINT64_MESSAGE(32000, took, "the DISCONNECT waited for an idle poll");
         TEST_ASSERT_EQUAL_INT(0, sim_collisions(s));
         sim_destroy(s);
     }
@@ -2429,6 +2470,7 @@ int main(void)
     RUN_TEST(test_car_winlink_tail_ends_cleanly);
     RUN_TEST(test_car_callee_hangup_acks_last_bytes);
     RUN_TEST(test_car_late_answer_goes_in_place_of_the_ack);
+    RUN_TEST(test_car_late_answer_then_hangup_ends_soon);
     RUN_TEST(test_car_caller_hangup_acks_last_bytes);
     RUN_TEST(test_car_caller_hangup_at_floor_survives_second_disconnect);
     RUN_TEST(test_car_caller_hangup_mid_stream_ends_soon);
