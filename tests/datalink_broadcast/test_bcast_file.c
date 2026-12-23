@@ -27,7 +27,11 @@
 void setUp(void) {}
 void tearDown(void) {}
 
-static const char *TMP = "/tmp/.mercury_bcast_test.bin";
+/* A directory of this run's own (main), so concurrent suites share no file.
+ * The name inside it is fixed: the bundle carries it, and tests check it. */
+static char tmp_dir[] = "/tmp/.mercury_bcast_XXXXXX";
+static char TMP[sizeof(tmp_dir) + sizeof("/.mercury_bcast_test.bin")];
+static char TMP_OUT[sizeof(tmp_dir) + sizeof("/.mercury_bcast_out.bin")];
 
 static void write_file(const char *path, size_t n, unsigned seed)
 {
@@ -99,7 +103,7 @@ static void transfer_case(size_t nbytes, int mode, int loss_pct, unsigned seed)
 
     nanorq *dec = NULL;
     struct ioctx *rio = NULL;
-    const char *outf = "/tmp/.mercury_bcast_out.bin";
+    const char *outf = TMP_OUT;
     int sent = 0, done = 0;
 
     for (int i = 0; i < 400000 && !done; i++)
@@ -452,9 +456,9 @@ void test_bundle_round_trips_name_and_contents(void)
 void test_bundle_sends_only_the_basename(void)
 {
     char err[160] = {0};
-    write_file("/tmp/.mercury_bcast_test.bin", 32, 22);
+    write_file(TMP, 32, 22);
     size_t len = 0;
-    uint8_t *b = bcast_bundle_build("/tmp/.mercury_bcast_test.bin", &len, err, sizeof(err));
+    uint8_t *b = bcast_bundle_build(TMP, &len, err, sizeof(err));
     TEST_ASSERT_NOT_NULL_MESSAGE(b, err);
     char name[BCAST_BUNDLE_NAME_MAX + 1] = {0};
     TEST_ASSERT_EQUAL_INT(0, bcast_bundle_parse(b, len, name, sizeof(name), NULL, NULL));
@@ -534,7 +538,7 @@ void test_periodic_loss_does_not_starve_a_block(void)
     int fs = bcast_file_tx_frame_size(tx);
     uint8_t *frame = malloc((size_t)fs);
     nanorq *dec = NULL; struct ioctx *rio = NULL;
-    const char *outf = "/tmp/.mercury_bcast_periodic.bin";
+    const char *outf = TMP_OUT;
     int sent = 0, done = 0;
 
     /* Drop on a strict period -- the pattern that starved a block before. */
@@ -1049,6 +1053,12 @@ void test_required_receiver_drops_another_keys_file(void)  { required_drops(KEY_
 
 int main(void)
 {
+    if (!mkdtemp(tmp_dir)) {
+        perror("mkdtemp");
+        return 1;
+    }
+    snprintf(TMP, sizeof(TMP), "%s/.mercury_bcast_test.bin", tmp_dir);
+    snprintf(TMP_OUT, sizeof(TMP_OUT), "%s/.mercury_bcast_out.bin", tmp_dir);
     UNITY_BEGIN();
     RUN_TEST(test_rx_saves_a_payload_that_is_not_a_bundle);
     RUN_TEST(test_required_without_a_key_sends_nothing);
@@ -1077,5 +1087,8 @@ int main(void)
     RUN_TEST(test_modes_too_small_for_broadcast_are_refused);
     RUN_TEST(test_symbol_size_is_fixed_across_modes);
     RUN_TEST(test_symbol_is_mode_independent_but_rx_takes_one_mode);
-    return UNITY_END();
+    int failures = UNITY_END();
+    remove(TMP); remove(TMP_OUT);          /* a failed test leaves them */
+    rmdir(tmp_dir);
+    return failures;
 }
