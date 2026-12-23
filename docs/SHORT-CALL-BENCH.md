@@ -65,3 +65,32 @@ at when the reply becomes available relative to the first ACK, the cost
 of a missed ACK, and the subsequent poll. Neither a single pair nor the
 different sampled RF levels support a ranking across channels, a change
 to defaults or attribution to one patch.
+
+## Follow-up: single-frame return
+
+[Draft #891](https://github.com/Rhizomatica/mercury/pull/891) invites one
+MFSK frame in the opening request. The responder can include its ACK
+with the reply. A/B/A below uses the same direction and both experimental
+switches on throughout. A is the previous integration with the new rule
+(SHA-256 prefix `aea5dbb0a424`), B the previous integration unchanged.
+The earlier 94.232 s run missed a response; use this fresh B for comparison.
+
+| Run | Setup | Exchange | Close | Total | Caller / responder (W) |
+|---|---:|---:|---:|---:|---:|
+| A: single-frame return | 27.839 | 18.323 | 10.615 | 56.777 | 0.4 / 8.0 |
+| B: previous integration | 27.838 | 37.348 | 10.513 | 75.699 | 0.4 / 8.2 |
+| A: single-frame return | 27.740 | 19.140 | 10.614 | 57.494 | 0.4 / 8.2 |
+| Data2G, listener held open | 21.052 | 41.310 | 20.341 | 82.703 | 1.0 / 8.6 |
+
+All four transfers verified both payloads. The three Mercury calls
+closed with `peer_ack`. On A the caller decoded one MFSK frame during
+the exchange (-10.13 and -10.83 dB respectively); on B it decoded two
+(-9.86 and -8.48 dB) with a poll between them. The exchange took about
+half the time, while setup and close were almost unchanged. This is
+one short exchange on one asymmetric path, not a bulk throughput gain.
+
+The Data2G harness now keeps the listener running until both control
+ports report DISCONNECTED, then waits another 12 seconds. The caller
+still reported `DISCONNECTED CLIENT unconfirmed`. Early shutdown of
+the listener process therefore does not explain the repeat. This does
+not establish why teardown was unconfirmed.
