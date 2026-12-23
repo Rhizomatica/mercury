@@ -73,7 +73,7 @@ TEST_BINS = test_ring_buffer test_arq_protocol test_car_comp test_arq_compressio
             test_arq_conn test_cfg_utils test_arq_tnc test_channel_busy \
             test_freedv_harq test_sock_wire test_rtp_wire test_rx_extra test_hl2_wire test_hl2_dsp test_virtual_clock test_watterson \
             test_mercury_prng test_bcast_file test_car_short_msg test_car_deaf_ack test_car_floor_mark \
-            test_ofdm_acq test_ofdm_acq_fold test_acq_fold_switch test_rx_notch test_rx_blanker test_rx_filters_ladder test_ldpc_early_stop test_ldpc_flat test_ldpc_one_decoder test_qam64 test_tx_bpf test_crc_seed test_ui_status test_ui_devices test_ui_ptt_persist test_tx_pacing test_radio_port test_net_probe \
+            test_ofdm_acq test_ofdm_acq_fold test_acq_fold_switch test_rx_notch test_rx_blanker test_rx_filters_ladder test_ldpc_early_stop test_ldpc_flat test_ldpc_one_decoder test_qam64 test_tx_bpf test_crc_seed test_ui_status test_ui_devices test_ui_ptt_persist test_sock_listen test_tx_pacing test_radio_port test_net_probe \
             test_radio_io_frequency test_mfsk test_rs_erasure test_carousel test_carousel_sim test_car_explore test_car_poll_size test_car_drop_rung test_car_pattern_late test_car_probe_up test_car_rung7 test_car_deaf_mfsk_keep \
             test_mfsk_harq test_mfsk_modem test_psk_modem test_ctl_modem test_rx_inflight test_pattern_ack_detection \
             test_message_store test_chan test_ui_history test_ws_protocol \
@@ -109,7 +109,7 @@ WIN_TEST_BINS = test_ring_buffer test_arq_protocol test_arq_timing test_arq_fsm 
                 test_resampler test_freedv_harq test_sock_wire test_rtp_wire test_hl2_wire test_hl2_dsp \
                 test_virtual_clock test_watterson test_mercury_prng test_car_short_msg test_car_deaf_ack test_car_floor_mark \
                 test_carousel_sim test_car_poll_size test_car_drop_rung test_car_probe_up test_mfsk test_mfsk_harq test_rs_erasure \
-                test_rx_inflight test_tx_pacing test_radio_port test_radio_io_frequency test_ui_status \
+                test_rx_inflight test_sock_listen test_tx_pacing test_radio_port test_radio_io_frequency test_ui_status \
                 test_ui_devices test_ui_ptt_persist test_ui_history test_ws_protocol test_message_store test_chan \
                 test_monitor_frame test_gw_beacon test_station_id test_api_host
 
@@ -427,6 +427,10 @@ test_arq_tnc: datalink_arq/test_arq_tnc.c $(UNITY_SRC) ../datalink_arq/arq_tnc.c
 # Channel-busy classifier test (pure state machine, virtual clock)
 test_channel_busy: modem/test_channel_busy.c $(UNITY_SRC) ../modem/channel_busy.c
 	$(CC) $(CFLAGS) -I../modem -I../modem/mfsk -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS) -lm
+
+# A listener's port is its own, on Windows too
+test_sock_listen: common/test_sock_listen.c $(UNITY_SRC)
+	$(CC) $(CFLAGS) -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS)
 
 # -x sock wire codec: byte-exact pin of the lockstep frame layout
 test_sock_wire: audioio/test_sock_wire.c $(UNITY_SRC)
