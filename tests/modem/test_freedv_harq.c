@@ -1,13 +1,10 @@
-/* Deterministic unit tests for the HARQ combined-decode acceptance gate.
+/* Deterministic unit tests for the OFDM data acceptance gate.
  *
  * Copyright (C) 2026 Rhizomatica
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
- * freedv_comp_short_rx_ofdm() re-decodes the Chase-combined LLRs and must NOT
- * accept the result on CRC16 alone: a non-converged combine still emits a
- * codeword that passes CRC16 ~2^-16 of the time, which forges an in-window
- * DATA frame once burst_frames>1.  The gate (ldpc_harq_combine_parity_ok)
- * requires >=90% of the mother-code parity checks in addition to CRC.
+ * The first decode and the Chase combine both need parity as well as a CRC.
+ * A non-converged decode can still pass CRC16 by chance.
  *
  * These tests drive Mercury's OWN LDPC decoder (run_ldpc_decoder) on the
  * DATAC15 code (H_256_768_22) with a fixed-seed AWGN model and assert:
@@ -103,10 +100,10 @@ static int decode_awgn_frame(double sig, int *correct)
 void test_gate_threshold_boundary(void)
 {
     int t = (NPAR * 9) / 10;                 /* 460 for the DATAC15 code */
-    TEST_ASSERT_FALSE(ldpc_harq_combine_parity_ok(t - 1, NPAR));
-    TEST_ASSERT_TRUE(ldpc_harq_combine_parity_ok(t, NPAR));
-    TEST_ASSERT_TRUE(ldpc_harq_combine_parity_ok(NPAR, NPAR));   /* converged */
-    TEST_ASSERT_FALSE(ldpc_harq_combine_parity_ok(NPAR / 2, NPAR)); /* ~garbage */
+    TEST_ASSERT_FALSE(ldpc_data_parity_ok(t - 1, NPAR));
+    TEST_ASSERT_TRUE(ldpc_data_parity_ok(t, NPAR));
+    TEST_ASSERT_TRUE(ldpc_data_parity_ok(NPAR, NPAR));   /* converged */
+    TEST_ASSERT_FALSE(ldpc_data_parity_ok(NPAR / 2, NPAR)); /* ~garbage */
 }
 
 /* No-harm: a genuine correct decode always clears the gate (clean goodput
@@ -121,8 +118,8 @@ void test_correct_decode_clears_gate(void)
         if (correct) {
             decoded++;
             TEST_ASSERT_TRUE_MESSAGE(
-                ldpc_harq_combine_parity_ok(pcc, NPAR),
-                "a correct decode must clear the HARQ parity gate");
+                ldpc_data_parity_ok(pcc, NPAR),
+                "a correct decode must clear the data parity gate");
         }
     }
     TEST_ASSERT_GREATER_THAN_INT(0, decoded); /* sanity: some did decode */
@@ -142,7 +139,7 @@ void test_nonconverged_decode_never_clears_gate(void)
         int pcc = 0;
         run_ldpc_decoder(&ldpc, out, llr, &pcc);
         TEST_ASSERT_FALSE_MESSAGE(
-            ldpc_harq_combine_parity_ok(pcc, NPAR),
+            ldpc_data_parity_ok(pcc, NPAR),
             "a non-converged (garbage) decode must be rejected by the gate");
     }
 }

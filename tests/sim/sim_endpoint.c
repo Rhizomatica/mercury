@@ -218,6 +218,7 @@ const arq_fsm_callbacks_t *sim_endpoint_callbacks(void)
         .send_buffer_status   = cb_send_buffer_status,
         .send_keydown         = cb_send_keydown,
         .send_pattern         = cb_send_pattern,
+        .burst_ms             = sim_channel_burst_ms,
         .set_crc_seed         = cb_set_crc_seed,
     };
     return &cbs;

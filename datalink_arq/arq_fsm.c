@@ -615,6 +615,10 @@ static void send_call_accept(arq_session_t *sess, bool is_accept)
          * sends both on MFSK (arq_call_carrier, accept_keys). */
         int mode = is_accept ? (sess->call_rx_mode > 0 ? sess->call_rx_mode : sess->control_mode)
                              : arq_call_carrier(sess);
+        /* PSKC spans 1300 Hz. Both control carriers are heard in
+         * parallel, so a narrow station can still answer on DATAC16. */
+        if (is_accept && mode == ARQ_CONTROL_MODE_FAST && bw_hz == ARQ_BANDWIDTH_NARROW_HZ)
+            mode = sess->call_rx_mode = ARQ_CONTROL_MODE;   /* the connect log names the ACCEPT's carrier */
         if (!is_accept) {
             if (!sess->call_sends_done && atomic_load(&arq_floor_accept) &&
                 ARQ_MODE_IS_CONTROL(mode) && !atomic_load(&arq_call_scanning) &&
@@ -682,6 +686,10 @@ static void send_disconnect_frames(arq_session_t *sess, int copies)
 {
     uint8_t frame[INT_BUFFER_SIZE];
     uint8_t snr_raw = 0;
+    /* The event loop can run again before the TX worker keys. Keep the
+     * scanner held across that gap, including on a later retry. */
+    if (sess->conn_state == ARQ_CONN_DISCONNECTING)
+        sess->teardown = arq_td_lost(sess) ? ARQ_TD_LOST_QUEUED : ARQ_TD_QUEUED;
     if (sess->local_snr_x10 != 0)
         snr_raw = arq_protocol_encode_snr((float)sess->local_snr_x10 / 10.0f);
     int n = arq_protocol_build_disconnect(frame, sizeof(frame), sess->session_id, snr_raw);
@@ -783,7 +791,8 @@ int arq_fsm_channel_keyed(const arq_session_t *sess) { return peer_is_transmitti
  * one too. */
 bool arq_fsm_keydown_tells_peer(const arq_session_t *sess)
 {
-    return (sess->conn_state == ARQ_CONN_DISCONNECTING && sess->teardown == ARQ_TD_SENT) ||
+    return (sess->conn_state == ARQ_CONN_DISCONNECTING &&
+            (sess->teardown == ARQ_TD_QUEUED || sess->teardown == ARQ_TD_SENT)) ||
            sess->teardown == ARQ_TD_NOTIFYING ||
            (sess->teardown == ARQ_TD_LINGER && sess->tx_retries_left < ARQ_LINGER_REPLIES);
 }
@@ -902,7 +911,7 @@ bool arq_fsm_expect_pattern(const arq_session_t *sess, uint64_t now)
 {
     (void)now;
     /* My DISCONNECT is out: the answer is an ACK pattern (send_disconnect_reply). */
-    if (sess->conn_state == ARQ_CONN_DISCONNECTING && arq_td_sent(sess) && !sess->tx_active)
+    if (sess->conn_state == ARQ_CONN_DISCONNECTING && arq_td_out(sess))
         return true;
     /* ...or, lingering, it has gone again: a caller that heard it answers so. */
     if (linger_answered(sess) && !sess->tx_active)
@@ -1152,7 +1161,6 @@ static void car_io_end(void *ctx)
         send_disconnect_frames(sess, unretried_disconnect_copies(sess));
     else
         send_disconnect_frame(sess);
-    sess->teardown = arq_td_lost(sess) ? ARQ_TD_LOST_SENT : ARQ_TD_SENT;
     /* ABORT's: it ends at its TX_COMPLETE, not at the key-by time left in
      * teardown_deadline_ms (abort_teardown); this is the fallback. */
     if (sess->tx_retries_left == 0)
@@ -1200,6 +1208,7 @@ static void car_start(arq_session_t *sess, bool is_caller, uint64_t now)
         .tx_read = car_io_tx_read, .tx_read_app = car_io_tx_read_app, .tx_pending = car_io_tx_pending, .deliver = car_io_deliver,
         .tx_confirmed = car_io_tx_confirmed, .ctx = sess,
         .pattern = g_cbs.send_pattern ? car_io_pattern : NULL,
+        .burst_ms = g_cbs.burst_ms,
         .trace = car_io_trace,
         .end = car_io_end,
         .block_key = sess->crc_seed,
@@ -1672,7 +1681,7 @@ static bool abort_teardown(arq_session_t *sess, uint64_t now)
     if (sess->conn_state != ARQ_CONN_DISCONNECTING)
         return false;
     sess->tx_retries_left = 0;
-    if (callee_ending(sess) && arq_td_sent(sess) && !sess->tx_active)
+    if (callee_ending(sess) && arq_td_out(sess))
     {
         HLOGI(LOG_COMP, "ABORT: our DISCONNECT is out -- ending now, the peer's answer not awaited");
         notify_session_ended(sess);
@@ -2926,7 +2935,6 @@ static void fsm_disconnecting(arq_session_t *sess, const arq_event_t *ev)
                         now >= sess->abort_key_by_ms + ARQ_CHANNEL_DEFER_MS)
                         copies = 1;
                     send_disconnect_frames(sess, copies);
-                    sess->teardown = arq_td_lost(sess) ? ARQ_TD_LOST_SENT : ARQ_TD_SENT;
                     abort_fallback(sess, now);
                     return;
                 }
@@ -3067,7 +3075,6 @@ static void fsm_disconnecting(arq_session_t *sess, const arq_event_t *ev)
         }
         else
             send_disconnect_frame(sess);
-        sess->teardown = arq_td_lost(sess) ? ARQ_TD_LOST_SENT : ARQ_TD_SENT;
         sess->deadline_event = ARQ_EV_TIMER_RETRY;
         HLOGD(LOG_COMP, "Disconnect tx (initial, after guard)");
         break;
@@ -3127,7 +3134,6 @@ static void fsm_disconnecting(arq_session_t *sess, const arq_event_t *ev)
                 break;
             sess->tx_retries_left--;
             send_disconnect_frame(sess);
-            sess->teardown = arq_td_lost(sess) ? ARQ_TD_LOST_SENT : ARQ_TD_SENT;
             tm = arq_protocol_mode_timing(session_ctl_mode(sess));
             sess->deadline_ms = retry_deadline_from_s(sess, tm ? tm->retry_interval_s : 7.0f);
             HLOGD(LOG_COMP, "Disconnect tx retry=%d", sess->tx_retries_left);
@@ -3542,6 +3548,14 @@ void arq_fsm_dispatch(arq_session_t *sess, const arq_event_t *ev)
 
     /* Whether we are keyed, and when we last stopped: the DISCONNECT has to
      * wait for both (see disconnect_must_wait). */
+    if (ev->id == ARQ_EV_TX_STARTED || ev->id == ARQ_EV_TX_COMPLETE)
+    {
+        /* A completion alone is sufficient if TX_STARTED was missed. */
+        if (sess->teardown == ARQ_TD_QUEUED)
+            sess->teardown = ARQ_TD_SENT;
+        else if (sess->teardown == ARQ_TD_LOST_QUEUED)
+            sess->teardown = ARQ_TD_LOST_SENT;
+    }
     if (ev->id == ARQ_EV_TX_STARTED)
         sess->tx_active = true;
     else if (ev->id == ARQ_EV_TX_COMPLETE)

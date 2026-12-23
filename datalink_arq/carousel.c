@@ -547,6 +547,9 @@ static bool peer_ctl_on_floor(const car_t *c) { return c->io.pattern && c->ctl_d
 #define CTL_FAST_MARGIN_DB 3.0f      /* car_unsensed_round_ms */
 static int ctl_mode(const car_t *c)
 {
+    /* PSKC spans 1300 Hz. Check the negotiated ladder, not the floor:
+     * a wide session can also have the 500 Hz MFSK as its fallback. */
+    if (c->ladder == LADDER_500) return ARQ_CONTROL_MODE;
     float db = peer_hears_me_db(c);
     if (isnan(db) && c->peer_snr_ms) db = c->peer_snr_db;
     return db >= ARQ_SNR_MIN_CTL_FAST_DB ? ARQ_CONTROL_MODE_FAST : ARQ_CONTROL_MODE;
@@ -583,6 +586,21 @@ static bool inline_poll(const car_t *c)
 {
     return c->tx_level > 0 && inline_ok(c, c->tx_level) && c->ok_lv == c->tx_level;
 }
+/* S learns the end of M's keydown from the frames still to come.
+ * The modem queues them in one buffer: no scheduling margin between
+ * them. Five margins after the first PSK3 frame put S 2.2 s late,
+ * outside M's slot if the rest were lost. Keep M's budgets intact. */
+static uint64_t rx_burst_ms(const car_t *c, int lv)
+{
+    uint32_t ms = !c->master && c->io.burst_ms ? c->io.burst_ms(lmode(c, lv)) : 0;
+    return ms ? ms : level_air(c, lv);
+}
+
+static uint64_t after_frame_ms(const car_t *c, int lv, int left)
+{
+    return (uint64_t)left * (burst_gap_ms(c, lv) + rx_burst_ms(c, lv));
+}
+
 static uint64_t round_air(const car_t *c, int lv, int n)
 {
     return (uint64_t)n * level_air(c, lv) + (uint64_t)(n > 0 ? n - 1 : 0) * burst_gap_ms(c, lv);
@@ -3496,7 +3514,7 @@ static bool fall_back_unconfirmed(car_t *c)
  * such runs still did not finish and one way took 4-5 % longer at BW500;
  * held 30, 60 or 120 s, all 120 finished within 0.5 % of no LOSS, and the
  * ABORT test told the same 25.
- * A reading of CTL_LOSS_OFF_DB or more clears it sooner: the band DATAC16
+ * Outside BW500 a reading of CTL_LOSS_OFF_DB or more clears it sooner: the band DATAC16
  * decodes part of is behind me.  Not HARD, which only a frame of the peer's
  * on an OFDM mode clears: S sends me none while I only send, and its control
  * stayed on MFSK to the end of the run after the channel rose to 10 dB (sim,
@@ -3513,16 +3531,23 @@ static bool fall_back_unconfirmed(car_t *c)
  * (54 s) since K7EK was last heard, and its last MFSK round had been heard. */
 #define CTL_LOSS_OFF_DB (CTL_DEAF_OFF_DB + SNR_GATE_DB)
 #define LOSS_HOLD_MS    60000
+#define RECENT_CTL_REQS 5
 static void ctl_deaf_on_asks(car_t *c, uint64_t now)
 {
     if (c->reqs < 2 || c->ctl_deaf || !c->io.pattern || now >= c->heard_ms + SILENT_MS)
         return;
-    /* Only where my reading could be the cause: at CTL_LOSS_OFF_DB or more
-     * the next reading clears it at once, and the losses are something else
-     * -- multipath, a fade -- which MFSK control only slows (sim, nvis one
-     * way: 1417 -> 1493 s, one more of 10 runs unfinished at 30 min). */
-    if (!c->snr_valid || c->snr_ema >= CTL_LOSS_OFF_DB)
-        return;
+    if (!c->snr_valid) return;
+    if (c->snr_ema >= CTL_LOSS_OFF_DB) {
+        /* At BW500 there is no PSKC. Even a strong data rung can coexist
+         * with a notch on DATAC16. If DATAC16 itself got through lately,
+         * give it four retries before paying for a 27 s MFSK answer:
+         * reqs includes the ask about to go out. Without that grace, random
+         * loss (awgn:0.25, 60 seeds, one way) took 327 s instead of 285.
+         * On the wider ladders keep the SNR gate (NVIS, #538). */
+        if (c->ladder != LADDER_500) return;
+        if (c->datac16_ms && now < c->datac16_ms + S_FALLBACK_MS && c->reqs < RECENT_CTL_REQS)
+            return;
+    }
     c->ctl_deaf = CAR_DEAF_LOSS;
     arm(c, CAR_T_F, now + LOSS_HOLD_MS);
     car_trace(c, "%d asks unanswered, the peer heard %d s ago: its control does not reach me "
@@ -3552,7 +3577,7 @@ static void ctl_deaf_on_asks(car_t *c, uint64_t now)
  * Without the SNR test of ctl_deaf_on_asks: here my reading of S is at
  * CTL_LOSS_OFF_DB (the K7EK -> VE4KLM path of 2026-11-15 in the sim: -3 dB,
  * most of S's DATAC16 lost) and the test would never let it set, while the
- * first reading clears it as before.
+ * first high reading clears it outside BW500.
  *
  * Sim (#604), done_tail 1..50, A753, from S having everything to my knowing
  * it, ctlloss:-9:-3:0.85: 166.6 -> 90.6 s median, 252.2 -> 138.3 s worst, my
@@ -4061,7 +4086,7 @@ static void s_on_data(car_t *c, uint64_t now, const msg_t *m, int lv)
     rx_frame(c, m, lv, true);
     c->s_prev_lv = lv;
     s_anchor(c, ANC_ROUND, (uint8_t)m->poll_id,
-             now + (uint64_t)m->left * (level_air(c, lv) + burst_gap_ms(c, lv)) + TAIL_MS, d_of_mode(lmode(c, lv)), 0, 0);
+             now + after_frame_ms(c, lv, m->left) + TAIL_MS, d_of_mode(lmode(c, lv)), 0, 0);
 }
 
 static void s_on_ctl(car_t *c, uint64_t now, const msg_t *m, int mode)
@@ -4088,8 +4113,11 @@ static void s_on_ctl(car_t *c, uint64_t now, const msg_t *m, int mode)
             c->peer_hi_known = true; c->peer_unopened = m->unopened;
             uint32_t dr = d_of_mode(lmode(c, m->h_level));
             if (m->inline_end) s_anchor(c, ANC_BOTH, (uint8_t)m->poll_id, m->inline_end, dr, 0, 0);
-            else s_anchor(c, ANC_BOTH, (uint8_t)m->poll_id, eh + CHAIN_GAP_MS + round_air(c, m->h_level, m->h_n),
-                          d > dr ? d : dr, 0, 0);
+            else {
+                uint64_t first = eh + CHAIN_GAP_MS + rx_burst_ms(c, m->h_level);
+                s_anchor(c, ANC_BOTH, (uint8_t)m->poll_id, first + after_frame_ms(c, m->h_level, m->h_n - 1),
+                         d > dr ? d : dr, 0, 0);
+            }
         } else if (m->n) {
             c->tx_level = cap_tx(c, m->level); c->tx_n = m->n;
             car_trace(c, "tx polled lv=%d n=%d loss=%.2f", m->level, m->n, c->tx_loss);
@@ -4398,11 +4426,11 @@ bool car_on_frame(car_t *c, uint64_t now, const uint8_t *bytes, size_t len, int 
             ema = c->snr_ema;
         }
         if (c->ctl_deaf == CAR_DEAF_LOSS) {
-            /* Lost control, not the reading, put me here: only a reading
-             * clear of the band DATAC16 decodes part of takes me out.  The
-             * reading as it would have moved the estimate, control readings
-             * included, as for the test below (#545). */
-            if (ema >= CTL_LOSS_OFF_DB) {
+            /* At BW500 keep the bounded hold: a strong MFSK answer or
+             * data frame does not say DATAC16 works again (#863). Else
+             * count the reading as it would have moved the estimate,
+             * control readings included, as for the test below (#545). */
+            if (c->ladder != LADDER_500 && ema >= CTL_LOSS_OFF_DB) {
                 c->ctl_deaf = 0;
                 car_trace(c, "I hear the peer well above the control mode (%.1f dB): control on it again",
                           ema);
@@ -4432,6 +4460,7 @@ bool car_on_frame(car_t *c, uint64_t now, const uint8_t *bytes, size_t len, int 
     if (marked) ctl = decode_ctl(c, bytes + 1, len - 1, &m);   /* control, on the floor */
     if (control || marked) {
         if (!ctl) return false;
+        if (control && mode == ARQ_CONTROL_MODE) c->datac16_ms = now;
         peer_heard(c, now);
         note_peer_ctl_deaf(c, m.ctl_deaf);
         c->peer_short = m.short_rung; c->peer_backlog = m.backlog;
@@ -4448,7 +4477,7 @@ bool car_on_frame(car_t *c, uint64_t now, const uint8_t *bytes, size_t len, int 
     bool ending = false;
     if (m.has_ctl && lv == c->rx_level && decode_ctl(c, m.ctl, CAR_POLL_BYTES, &k) && k.type == M_POLL && k.h_n) {
         /* the poll first: it says what the round it rides in is */
-        k.inline_end = now + (uint64_t)m.left * (level_air(c, lv) + burst_gap_ms(c, lv)) + TAIL_MS;
+        k.inline_end = now + after_frame_ms(c, lv, m.left) + TAIL_MS;
         c->peer_short = k.short_rung; c->peer_backlog = k.backlog;
         if (c->master) m_on_ctl(c, now, &k);
         else           s_on_ctl(c, now, &k, mode);

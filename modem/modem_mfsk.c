@@ -959,6 +959,16 @@ static double mfsk_median(double *v, int n)
     return n & 1 ? v[n / 2] : 0.5 * (v[n / 2 - 1] + v[n / 2]);
 }
 
+/* A few parity errors can remain when all info bits are right. But a
+ * completely failed decode can pass CRC16 by chance, especially over
+ * several timing hypotheses. Apply both checks to every attempt. */
+static int mfsk_decode_llrs(mfsk_modem_t *h, uint8_t *bytes_out)
+{
+    int out_bits[MFSK_LDPC_MAXK];
+    return mfsk_ldpc_candidate_ws(h->ldpc, h->code, h->llr_di, out_bits, 50) &&
+           mfsk_frame_crc_ok(h, out_bits, bytes_out);
+}
+
 /* Demod and decode the payload as rd reads it, the dial offset refined about
  * acquisition's.  Leaves the LLRs in llr_di and what it did in dm_*; returns
  * whether the frame passed its CRC (bytes_out filled). */
@@ -1041,11 +1051,7 @@ static int mfsk_decode_at(mfsk_modem_t *h, long key, const mfsk_read_t *rd, uint
     h->dm_snr_s = snr_s;
     h->dm_snr_n = snr_n;
 
-    /* The CRC decides, not the LDPC's parity check: an unconverged decode
-     * can still carry the right info bits. */
-    int out_bits[MFSK_LDPC_MAXK];   /* not static: decoders run side by side */
-    (void)mfsk_ldpc_decode_ws(h->ldpc, h->code, h->llr_di, out_bits, 50);
-    return mfsk_frame_crc_ok(h, out_bits, bytes_out);
+    return mfsk_decode_llrs(h, bytes_out);
 }
 
 /* A burst with a gap (MFSK_SLIP_MIN): its payload read from the preamble's
@@ -1210,9 +1216,7 @@ static int mfsk_try_payload(mfsk_modem_t *h, int payoff, int ref, int pre_payoff
              * so a growing magnitude changes its behaviour as copies pile up. */
             float inv = 1.0f / (float)h->harq_copies;
             for (int i = 0; i < h->code->N; i++) h->llr_di[i] = h->llr_acc[i] * inv;
-            int out_bits[MFSK_LDPC_MAXK];
-            (void)mfsk_ldpc_decode_ws(h->ldpc, h->code, h->llr_di, out_bits, 50);
-            pass = mfsk_frame_crc_ok(h, out_bits, bytes_out);
+            pass = mfsk_decode_llrs(h, bytes_out);
         }
         if (pass)
         {

@@ -63,7 +63,8 @@ typedef enum
                           * (ARQ_ACCEPT_FALLBACK_HOLD_MS)                   */
     ARQ_TD_DRAINING,     /* CONNECTED: the application's DISCONNECT waits
                           * for delivery, until teardown_deadline_ms       */
-    ARQ_TD_SENT,         /* DISCONNECTING: our DISCONNECT is on the air    */
+    ARQ_TD_QUEUED,       /* DISCONNECTING: still waiting for the modem    */
+    ARQ_TD_SENT,         /* DISCONNECTING: started, out once !tx_active   */
     ARQ_TD_REPLYING,     /* DISCONNECTED: the reply to the peer's
                           * DISCONNECT is due when the reply guard expires */
     ARQ_TD_NOTIFYING,    /* DISCONNECTED: the reply is out; the host hears
@@ -72,8 +73,8 @@ typedef enum
     ARQ_TD_LOST,         /* DISCONNECTING: the lost-peer watchdog fired, or
                           * the host hung up a callee whose caller is quiet;
                           * its one DISCONNECT, on the control mode, is due */
-    ARQ_TD_LOST_SENT,    /* DISCONNECTING: ...and is on the air: ARQ_TD_SENT
-                          * for every rule that asks whether it is out     */
+    ARQ_TD_LOST_QUEUED,  /* the same two phases for the watchdog          */
+    ARQ_TD_LOST_SENT,
     ARQ_TD_LINGER,       /* LISTENING, a callee whose DISCONNECT went
                           * unanswered (end_unanswered): the session's seed
                           * is kept ARQ_LINGER_MS from state_enter_ms, and
@@ -352,16 +353,24 @@ typedef struct
     arq_event_id_t deadline_event;   /* event to fire when deadline fires     */
 } arq_session_t;
 
-/* Our DISCONNECT is on the air, the watchdog's or any other. */
+/* Our DISCONNECT has been queued, the watchdog's or any other. */
 static inline bool arq_td_sent(const arq_session_t *sess)
 {
-    return sess->teardown == ARQ_TD_SENT || sess->teardown == ARQ_TD_LOST_SENT;
+    return sess->teardown == ARQ_TD_QUEUED || sess->teardown == ARQ_TD_LOST_QUEUED ||
+           sess->teardown == ARQ_TD_SENT || sess->teardown == ARQ_TD_LOST_SENT;
+}
+/* The modem has finished it, not just taken the request. */
+static inline bool arq_td_out(const arq_session_t *sess)
+{
+    return !sess->tx_active &&
+           (sess->teardown == ARQ_TD_SENT || sess->teardown == ARQ_TD_LOST_SENT);
 }
 /* The lost-peer watchdog ended the session: one DISCONNECT, to a peer that
  * may still hear us (car_end_lost). */
 static inline bool arq_td_lost(const arq_session_t *sess)
 {
-    return sess->teardown == ARQ_TD_LOST || sess->teardown == ARQ_TD_LOST_SENT;
+    return sess->teardown == ARQ_TD_LOST || sess->teardown == ARQ_TD_LOST_QUEUED ||
+           sess->teardown == ARQ_TD_LOST_SENT;
 }
 
 /* ======================================================================
@@ -440,6 +449,7 @@ typedef struct
     void (*send_keydown)(const arq_keydown_t *kd);
     /** Key a pattern (arq_pattern_kind_t) on the air.  Optional. */
     void (*send_pattern)(int pattern_kind);
+    uint32_t (*burst_ms)(int mode);   /* one transmitted burst, without margins */
     void (*set_crc_seed)(uint16_t seed);
     /** The session's MFSK floor (arq_floor_mode), set with its seed: the
      *  geometry patterns are keyed and detected at.  Optional. */

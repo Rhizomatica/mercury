@@ -76,6 +76,7 @@ double         sim_channel_mode_snr_db(const sim_channel_t *ch, uint64_t t0_ms,
                                        int dir, int freedv_mode, double fallback_db);
 
 uint32_t       sim_channel_airtime_ms(int freedv_mode, size_t frame_size);
+uint32_t       sim_channel_burst_ms(int mode);
 bool           sim_channel_schedule(sim_channel_t *ch, uint64_t now_ms,
                                      int dir, int freedv_mode, size_t frame_size,
                                      uint64_t *deliver_at_ms);
