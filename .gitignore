@@ -68,6 +68,8 @@ tests/conn_bench
 tests/idle_drop
 tests/floor_idle
 tests/done_tail
+# Its store, left behind if test_message_store crashes
+mercury_msgstore_test_*
 
 # Bench/scratch artifacts (never commit)
 tap-*.f64
