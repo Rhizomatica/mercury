@@ -224,7 +224,6 @@ typedef struct
     uint8_t  session_id;               /* random byte chosen by caller         */
     int      call_sends_done;          /* CALLs sent this attempt (escalation) */
     int      call_carrier;             /* the carrier the last CALL went out on */
-    bool     floor_requested;          /* actually sent in the last CALL */
     int      call_rx_mode;             /* the connect's ACCEPT carrier: the one we key it
                                         * on (accept_carrier), or calling, the one it came on */
     char     remote_call[CALLSIGN_MAX_SIZE];

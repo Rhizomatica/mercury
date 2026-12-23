@@ -397,12 +397,21 @@ int arq_call_carrier(const arq_session_t *sess)
     return n % 3 == 0 ? floor : MERCURY_MODE_MFSK_N32;
 }
 
+/* A CONNECT starts with DATAC15 bound. Only a transmitted invitation
+ * binds MFSK after the first control CALL. Use that actual binding,
+ * not a configuration option that could have changed since keydown. */
+static bool waiting_for_floor_accept(const arq_session_t *sess)
+{
+    return sess->call_sends_done == 1 && ARQ_MODE_IS_CONTROL(sess->call_carrier) &&
+           sess->peer_tx_mode == MERCURY_MODE_MFSK;
+}
+
 /* The carrier an ACCEPT to my last CALL may come back on: the CALL's own, or
  * my floor for a repeat on the control mode, which the callee may answer there
  * (accept_carrier), or when explicitly invited on the first CALL. */
 static int call_answer_carrier(const arq_session_t *sess)
 {
-    if (sess->floor_requested)
+    if (waiting_for_floor_accept(sess))
         return MERCURY_MODE_MFSK;
     if (mercury_mode_is_mfsk(sess->call_carrier) || sess->call_sends_done < 2)
         return sess->call_carrier;
@@ -425,7 +434,7 @@ static void fsm_calling(arq_session_t *sess, const arq_event_t *ev);
 static float call_interval_s(const arq_session_t *sess)
 {
     /* A CALLINT change after keydown cannot revoke the invitation. */
-    if (sess->floor_requested) {
+    if (waiting_for_floor_accept(sess)) {
         float wait = arq_protocol_floor_wait_s(MERCURY_MODE_MFSK);
         float override = atomic_load(&arq_callint_override_s);
         return override > wait ? override : wait;
@@ -607,11 +616,12 @@ static void send_call_accept(arq_session_t *sess, bool is_accept)
         int mode = is_accept ? (sess->call_rx_mode > 0 ? sess->call_rx_mode : sess->control_mode)
                              : arq_call_carrier(sess);
         if (!is_accept) {
-            sess->floor_requested = !sess->call_sends_done && atomic_load(&arq_floor_accept) &&
+            if (!sess->call_sends_done && atomic_load(&arq_floor_accept) &&
                 ARQ_MODE_IS_CONTROL(mode) && !atomic_load(&arq_call_scanning) &&
                 (bw_hz == ARQ_BANDWIDTH_FULL_HZ || bw_hz == ARQ_BANDWIDTH_TACTICAL_HZ) &&
                 atomic_load(&arq_callint_override_s) <= 0.0f &&
-                arq_protocol_request_floor_accept(frame);
+                arq_protocol_request_floor_accept(frame))
+                sess->peer_tx_mode = MERCURY_MODE_MFSK;
             sess->call_carrier = mode;
             sess->call_sends_done++;
             /* An ACCEPT to an MFSK CALL, or to a repeat, comes back on MFSK:
@@ -1783,7 +1793,6 @@ static void fsm_disconnected(arq_session_t *sess, const arq_event_t *ev)
         if (atomic_load(&arq_call_scanning) && sess->tx_retries_left < ARQ_CALL_SCAN_RETRY_SLOTS + 1)
             sess->tx_retries_left = ARQ_CALL_SCAN_RETRY_SLOTS + 1;
         sess->call_sends_done = 0;
-        sess->floor_requested = false;
         sess->call_carrier    = 0;
         sess->payload_mode       = FREEDV_MODE_DATAC15;
         sess->peer_tx_mode       = FREEDV_MODE_DATAC15;
