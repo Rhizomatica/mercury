@@ -210,6 +210,15 @@ static _Atomic bool g_initialized;
 static void evq_push(const arq_event_t *ev)
 {
     pthread_mutex_lock(&g_evq_lock);
+    /* DATA_READY carries no bytes: the bridge has already written them
+     * to the TX ring. One pending wake covers adjacent writes. Do not
+     * fold across another event, or into the loop's detached batch. */
+    if (ev->id == ARQ_EV_APP_DATA_READY && g_evq_count &&
+        g_evq[(g_evq_tail + ARQ_EV_QUEUE_CAP - 1) % ARQ_EV_QUEUE_CAP].id == ARQ_EV_APP_DATA_READY)
+    {
+        pthread_mutex_unlock(&g_evq_lock);
+        return;
+    }
     if (g_evq_count < ARQ_EV_QUEUE_CAP)
     {
         g_evq[g_evq_tail] = *ev;
