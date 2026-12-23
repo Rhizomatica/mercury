@@ -589,6 +589,10 @@ static void send_call_accept(arq_session_t *sess, bool is_accept)
          * sends both on MFSK (arq_call_carrier, accept_keys). */
         int mode = is_accept ? (sess->call_rx_mode > 0 ? sess->call_rx_mode : sess->control_mode)
                              : arq_call_carrier(sess);
+        /* PSKC spans 1300 Hz. Both control carriers are heard in
+         * parallel, so a narrow station can still answer on DATAC16. */
+        if (is_accept && mode == ARQ_CONTROL_MODE_FAST && bw_hz == ARQ_BANDWIDTH_NARROW_HZ)
+            mode = sess->call_rx_mode = ARQ_CONTROL_MODE;   /* the connect log names the ACCEPT's carrier */
         if (!is_accept) {
             sess->call_carrier = mode;
             sess->call_sends_done++;

@@ -1642,6 +1642,18 @@ static int answer_mode(int call_mode)
     return fake_send_tx_frame_fake.arg1_val;
 }
 
+void test_narrow_listener_answers_short_control_on_datac16(void)
+{
+    extern int arq_test_session_bw_hz;
+    arq_event_t ev = make_event(ARQ_EV_APP_LISTEN);
+    arq_fsm_dispatch(&sess, &ev);
+    arq_test_session_bw_hz = ARQ_BANDWIDTH_NARROW_HZ;
+    int mode = answer_mode(ARQ_CONTROL_MODE_FAST);
+    arq_test_session_bw_hz = ARQ_BANDWIDTH_FULL_HZ;
+    TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_MODE, mode);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_MODE, sess.call_rx_mode);   /* what the connect log names */
+}
+
 void test_repeat_on_control_mode_is_answered_on_the_floor(void)
 {
     arq_event_t ev = make_event(ARQ_EV_APP_LISTEN);
@@ -5230,6 +5242,7 @@ int main(void)
     RUN_TEST(test_accept_reports_a_call_at_zero_db);
     RUN_TEST(test_control_mode_connect_goes_deaf_at_the_carousels_line);
     RUN_TEST(test_non_control_mode_connect_keeps_datac15s_line);
+    RUN_TEST(test_narrow_listener_answers_short_control_on_datac16);
     RUN_TEST(test_repeat_on_control_mode_is_answered_on_the_floor);
     RUN_TEST(test_wide_caller_also_calls_on_the_500_hz_mfsk);
     RUN_TEST(test_call_mfsk500_off_alternates_floor_and_control_mode);
