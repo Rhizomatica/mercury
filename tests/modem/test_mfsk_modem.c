@@ -107,6 +107,46 @@ void test_mfsk_modem_fade_must_not_deliver_a_false_frame(void)
     }
 }
 
+/* At -11 dB SNR3k this burst has a decodable payload, but neither end
+ * clears the carrier threshold. It must not be reported busy on the
+ * strength of a timing candidate alone. */
+void test_mfsk_modem_recovers_a_weak_frame_without_carrier(void)
+{
+    enum { LEAD = 1600, NS = 104960, TAIL = 16000 };
+    static int16_t samples[LEAD + NS + TAIL];
+    uint8_t frame[100], out[100];
+    bench_rng rng;
+    bench_rng_seed(&rng, 11479611838ULL);
+    bench_fill_payload(frame, sizeof frame, &rng);
+    TEST_ASSERT_EQUAL_INT(800, be->bits_per_frame(ctx));
+    int16_t *tx = samples + LEAD;
+    int n = be->preamble_tx(ctx, tx);
+    n += be->rawdata_tx(ctx, tx + n, frame);
+    n += be->postamble_tx(ctx, tx + n);
+    TEST_ASSERT_EQUAL_INT(NS, n);
+
+    double power = 0.0;
+    for (int i = 0; i < n; i++)
+        power += (double)tx[i] * tx[i];
+    double gain = 800.0 / sqrt(power / n);
+    double sigma = 800.0 / sqrt(0.75) * pow(10.0, 11.0 / 20);
+    for (int i = 0; i < LEAD + NS + TAIL; i++) {
+        double s = i < LEAD || i >= LEAD + NS ? 0 : samples[i] * gain;
+        double v = s + sigma * bench_rng_gauss(&rng);
+        samples[i] = (int16_t)lrint(fmin(32767, fmax(-32768, v)));
+    }
+
+    int nin = be->nin(ctx), got = 0;
+    for (int i = 0; !got && i + nin <= LEAD + NS + TAIL; i += nin) {
+        got = be->rawdata_rx(ctx, out, samples + i);
+        int sync;
+        be->get_stats(ctx, &sync, NULL);
+        TEST_ASSERT_FALSE(sync);
+    }
+    TEST_ASSERT_EQUAL_INT(sizeof frame, got);
+    TEST_ASSERT_EQUAL_MEMORY(frame, out, sizeof frame);
+}
+
 void test_mfsk_modem_roundtrip(void)
 {
     int bytes = be->bits_per_frame(ctx) / 8;      /* 100 */
@@ -143,13 +183,16 @@ void test_mfsk_modem_roundtrip(void)
     free(frame); free(pre); free(dat); free(post); free(pb); free(out);
 }
 
+static void shift_hz(int16_t *x, int n, double df, double fs);
+
 /* Head-clip recovery: a burst whose PREAMBLE was lost (the fragile head of a
  * half-duplex burst — far end still keyed / AGC settling / T-R turnaround) must
  * still decode by anchoring on the POSTAMBLE at the tail.  Without the postamble
  * fallback this returns 0 (the sole preamble anchor is gone), which stalled the
  * -x sock transfer at the MFSK floor: the ISS's first data burst was clipped by
  * the connect turnaround and lost to a full ACK-timeout retransmit. */
-void test_mfsk_modem_preamble_clipped_recovers_via_postamble(void)
+enum head_loss { CLIPPED_HEAD, FALSE_TAIL, WRONG_DIAL };
+static void check_postamble_recovery(double df, enum head_loss fault)
 {
     int bytes = be->bits_per_frame(ctx) / 8;
     int nin   = be->nin(ctx);                     /* Nofdm */
@@ -159,27 +202,58 @@ void test_mfsk_modem_preamble_clipped_recovers_via_postamble(void)
     uint16_t crc = freedv_gen_crc16(frame, bytes - 2);
     frame[bytes - 2] = crc >> 8; frame[bytes - 1] = crc & 0xff;
 
-    int cap = be->n_tx_samples(ctx) * 2 + 40000;
-    int16_t *dat = calloc(cap, 2), *post = calloc(cap, 2);
-    int nd = be->rawdata_tx(ctx, dat, frame);     /* data symbols  */
-    int ns = be->postamble_tx(ctx, post);         /* postamble only — NO preamble */
+    int lead = fault == FALSE_TAIL ? be->n_tx_samples(ctx) : 2 * nin;
+    int cap = lead + be->n_tx_samples(ctx) + 40000;
+    int16_t *pb = calloc(cap, sizeof(*pb));
+    TEST_ASSERT_NOT_NULL(pb);
+    if (fault == WRONG_DIAL) {
+        int np = be->preamble_tx(ctx, pb + lead);
+        shift_hz(pb + lead, np, 62.5, 8000.0);
+        lead += np;
+    }
+    int nd = be->rawdata_tx(ctx, pb + lead, frame);
+    int ns = be->postamble_tx(ctx, pb + lead + nd);
+    int total = lead + nd + ns + 6 * nin;
 
-    /* [lead gap | data | postamble | trail gap] — preamble deliberately omitted.
-     * Kept within the RX window (rxcap ~ one burst + slack) so data+postamble
-     * are both resident when the search fires. */
-    int lead = 2 * nin, trail = 6 * nin;
-    int total = lead + nd + ns + trail;
-    int16_t *pb = calloc(total, 2);
-    int p = lead;
-    memcpy(pb + p, dat,  (size_t)nd * 2); p += nd;
-    memcpy(pb + p, post, (size_t)ns * 2); p += ns;
+    /* A spurious postamble inside the data. Its own payload fails;
+     * find the real one without waiting for the false one to slide out. */
+    if (fault == FALSE_TAIL)
+        memcpy(pb + lead + nd / 3, pb + lead + nd, (size_t)ns * sizeof(*pb));
+    if (df != 0.0) shift_hz(pb, total, df, 8000.0);
 
     uint8_t *out = calloc(bytes, 1);
     int n = feed_and_decode(pb, total, out);
     TEST_ASSERT_EQUAL_INT(bytes, n);              /* recovered despite the clipped head */
     TEST_ASSERT_EQUAL_MEMORY(frame, out, bytes);
+    float reported;
+    TEST_ASSERT_TRUE(be->get_freq_offset(ctx, &reported));
+    TEST_ASSERT_FLOAT_WITHIN(4.0f, (float)df, reported);
 
-    free(frame); free(dat); free(post); free(pb); free(out);
+    free(frame); free(pb); free(out);
+}
+
+void test_mfsk_modem_preamble_clipped_recovers_via_postamble(void)
+{
+    /* No previous decode to learn the frequency from. */
+    const double offsets[] = { 0.0, -50.0, 50.0 };
+    for (unsigned i = 0; i < sizeof offsets / sizeof offsets[0]; i++) {
+        be->close(ctx);
+        ctx = be->open(MERCURY_MODE_MFSK);
+        TEST_ASSERT_NOT_NULL(ctx);
+        check_postamble_recovery(offsets[i], CLIPPED_HEAD);
+    }
+}
+
+void test_mfsk_modem_looks_past_a_rejected_postamble(void)
+{
+    check_postamble_recovery(0.0, FALSE_TAIL);
+}
+
+void test_mfsk_modem_postamble_corrects_the_dial_at_the_same_time(void)
+{
+    /* Both ends put the payload at the same sample, but the preamble
+     * alone is two bins off. Do not reuse the failed demodulation. */
+    check_postamble_recovery(0.0, WRONG_DIAL);
 }
 
 /* Feed like the LIVE RX funnel does, not like a tidy test: 880-sample chunks
@@ -1874,12 +1948,15 @@ int main(void)
 {
     UNITY_BEGIN();
     RUN_TEST(test_mfsk_modem_roundtrip);
+    RUN_TEST(test_mfsk_modem_recovers_a_weak_frame_without_carrier);
     RUN_TEST(test_mfsk_modem_fade_must_not_deliver_a_false_frame);
     RUN_TEST(test_mfsk_modem_every_geometry);
     RUN_TEST(test_mfsk_modem_reported_bandwidth_matches_emitted_spectrum);
     RUN_TEST(test_mfsk_modem_out_of_band_emission);
     RUN_TEST(test_mfsk_modem_decodes_next_burst_after_joining_midway);
     RUN_TEST(test_mfsk_modem_preamble_clipped_recovers_via_postamble);
+    RUN_TEST(test_mfsk_modem_looks_past_a_rejected_postamble);
+    RUN_TEST(test_mfsk_modem_postamble_corrects_the_dial_at_the_same_time);
     RUN_TEST(test_mfsk_modem_decodes_with_short_preroll);
     RUN_TEST(test_mfsk_modem_decodes_after_long_preroll);
     RUN_TEST(test_mfsk_modem_decodes_burst_in_continuous_audio);

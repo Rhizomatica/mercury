@@ -39,6 +39,11 @@
 #define MFSK_SYNC_ACCEPT 0.08
 #endif
 
+/* Refined timing only, when the receiver can verify a whole frame. */
+#ifndef MFSK_SYNC_FRAME_ACCEPT
+#define MFSK_SYNC_FRAME_ACCEPT 0.06
+#endif
+
 /* Per-symbol floor, applied as an AND across the preamble: one symbol below it
  * discards the whole candidate.  It must stay well under the accept threshold,
  * because at the fringe individual symbols scatter around the mean and a floor
@@ -148,10 +153,10 @@ static bool first_symbol_miss(first_symbol_t *s, const double complex *t,
     return d > 1e-29 && creal(z) * creal(z) + cimag(z) * cimag(z) < (min_score - 1e-8) * d;
 }
 
-int mfsk_sync_search(const double complex *rx, int rx_len, int interp,
-                     const double complex *tmpl, const double *sym_energy,
-                     int template_nsymb, int Nofdm, int search_start_symb,
-                     double *out_metric)
+int mfsk_sync_frame(const double complex *rx, int rx_len, int interp,
+                    const double complex *tmpl, const double *sym_energy,
+                    int template_nsymb, int Nofdm, int search_start_symb,
+                    bool try_weak, double *out_metric)
 {
     int sym_period = Nofdm * interp;
     int buffer_nsymb = rx_len / sym_period;
@@ -267,7 +272,21 @@ int mfsk_sync_search(const double complex *rx, int rx_len, int interp,
     }
 
     if (out_metric) *out_metric = best_fine_metric;
-    return (best_fine_metric < accept_thresh) ? -1 : best_fine;
+    /* A complete payload gives us LDPC and CRC checks. Allow one more
+     * timing hypothesis there, above the measured noise peaks. Do not
+     * lower the per-symbol floor or stop either search on a weak peak:
+     * doing so can displace a better candidate in fading. */
+    const double threshold = try_weak ? fmin(accept_thresh, MFSK_SYNC_FRAME_ACCEPT) : accept_thresh;
+    return (best_fine_metric < threshold) ? -1 : best_fine;
+}
+
+int mfsk_sync_search(const double complex *rx, int rx_len, int interp,
+                     const double complex *tmpl, const double *sym_energy,
+                     int template_nsymb, int Nofdm, int search_start_symb,
+                     double *out_metric)
+{
+    return mfsk_sync_frame(rx, rx_len, interp, tmpl, sym_energy, template_nsymb,
+                           Nofdm, search_start_symb, false, out_metric);
 }
 
 /* Pattern detection — port of v1 cl_ofdm::detect_ack_pattern (Phase 1).

@@ -132,6 +132,39 @@ void test_ofdm_framing_roundtrip(void)
         TEST_ASSERT_TRUE(cabs(out[i] - bins[i]) < 1e-9);
 }
 
+void test_weak_peak_is_not_a_carrier(void)
+{
+    mfsk_t cfg;
+    ofdm_frame_t o;
+    mfsk_init(&cfg, 32, NC, 1);
+    ofdm_frame_init(&o, 256, NC, 0.25, 0);
+    enum { N = 320, P = 4 };
+    double complex tmpl[P * N], rx[P * N];
+    double energy[P], score;
+    TEST_ASSERT_EQUAL_INT(P, mfsk_sync_build_template(&cfg, &o, tmpl, energy));
+    for (int weak = 0; weak <= 1; weak++)
+    {
+        /* One orthogonal tone per symbol gives a known normalized
+         * correlation: 1 / (1 + a*a), about 0.066 or 0.047. */
+        double a = weak ? 4.5 : 3.75;
+        for (int i = 0; i < P * N; i++)
+            rx[i] = tmpl[i] * (1.0 + a * cexp(I * 2 * M_PI * i / N));
+        TEST_ASSERT_EQUAL_INT(-1, mfsk_sync_search(rx, P * N, 1, tmpl, energy, P, N, 0, &score));
+        TEST_ASSERT_TRUE(fabs(score - 1.0 / (1.0 + a * a)) < 1e-10);
+        TEST_ASSERT_EQUAL_INT(weak ? -1 : 0,
+            mfsk_sync_frame(rx, P * N, 1, tmpl, energy, P, N, 0, true, &score));
+    }
+    /* A good average must not bypass the coarse per-symbol floor:
+     * 1/41 on the first symbol, 1/10 on each of the others. */
+    for (int i = 0; i < P * N; i++)
+    {
+        double a = i < N ? sqrt(40.0) : 3.0;
+        rx[i] = tmpl[i] * (1.0 + a * cexp(I * 2 * M_PI * i / N));
+    }
+    TEST_ASSERT_EQUAL_INT(-1,
+        mfsk_sync_frame(rx, P * N, 1, tmpl, energy, P, N, 0, true, &score));
+}
+
 /* The same samples at stride two use the direct correlation. Compare it
  * with the overlapping quarter-symbol search, including a rotated tone,
  * an erased first symbol and a template with no repeated quarters. */
@@ -510,6 +543,7 @@ int main(void)
     RUN_TEST(test_ofdm_framing_roundtrip);
     RUN_TEST(test_preamble_acquisition);
     RUN_TEST(test_coarse_timing_matches_strided_search);
+    RUN_TEST(test_weak_peak_is_not_a_carrier);
     RUN_TEST(test_weak_preamble_acquisition);
     RUN_TEST(test_ldpc_encode_decode);
     RUN_TEST(test_ldpc_candidate_checks_the_last_iteration_only);

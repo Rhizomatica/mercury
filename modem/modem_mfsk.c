@@ -213,7 +213,7 @@ typedef struct {
     int             harq_copies;    /* copies currently summed into llr_acc     */
     uint64_t        harq_first_ms;  /* when the current accumulation started    */
     int            *info;           /* K info bits */
-    double complex *preT, *pstT;
+    double complex *preT, *pstT;   /* preT becomes scratch after preT_hyp is built */
     /* Preamble templates pre-rotated by each frequency hypothesis. A dial
      * error shifts every tone; beyond half a subcarrier (15.6 Hz here) the
      * nominal FFT bins see nothing and the mode goes stone deaf. Measured on
@@ -228,6 +228,7 @@ typedef struct {
      * index, -1 for none), sample ratio and dial offset in half subcarriers.
      * Its LLRs are in llr_di and its SNR sums in dm_snr_s/_n. */
     long            dm_key;
+    int             dm_freq_hb;    /* acquisition hypothesis before refining dm_hb */
     double          dm_rate, dm_hb, dm_snr_s, dm_snr_n, dm_fade;
     long            pst_tried_abs;  /* furthest postamble whose payload was tried */
     long            pre_fail_abs;   /* where the payload of the last preamble whose
@@ -1059,6 +1060,7 @@ static int mfsk_decode_hb(mfsk_modem_t *h, long key, const mfsk_read_t *rd,
         if (j < h->code->N) h->llr_di[j] = h->llr[t];   /* undo the scatter */
     }
     h->dm_key = key;
+    h->dm_freq_hb = h->freq_hb;
     h->dm_rate = rate;
     h->dm_hb = hb;
     h->dm_snr_s = snr_s;
@@ -1201,7 +1203,8 @@ static int mfsk_try_payload(mfsk_modem_t *h, int payoff, int ref, int pre_payoff
 {
     long key = h->n_abs + (long)payoff;
     int pass = 0;
-    if (h->dm_key != key)
+    /* A postamble can agree on timing and correct a bad dial estimate. */
+    if (h->dm_key != key || h->dm_freq_hb != h->freq_hb)
     {
         double st = mfsk_pay_start(h, payoff, ref, h->rate);
         if (!mfsk_pay_fits(h, st, h->rate))
@@ -1616,6 +1619,43 @@ static void mfsk_rx_consume(mfsk_modem_t *h, int pay8, int ref)
     h->carrier_scan_abs = past;
 }
 
+/* The burst may have lost its entire preamble. In that case the dial
+ * correction is unknown too; finding a postamble at nominal frequency
+ * alone only recovers a station tuned to within a fraction of a bin. */
+static int mfsk_tail_search(mfsk_modem_t *h, int start, bool try_weak, int *best_hb)
+{
+    double best = -1.0;
+    int pos = -1;
+    *best_hb = h->freq_hb;
+    if (!try_weak)
+        return mfsk_sync_search(h->bf, h->bf_len, 1, h->pstT, h->pstE,
+                                h->pstN, h->Nr, start, &best);
+
+    /* A postamble earlier than this has no payload in the window, even
+     * with the fastest clock. Leave a symbol for fine timing. */
+    int earliest = (int)(h->NPAY * (1.0 - MFSK_RATE_MAX)) - 1;
+    if (start < earliest) start = earliest;
+    if (start > h->bf_len / h->Nr - h->pstN) return -1;
+    for (int hy = 0; hy < h->nhyp; hy++)
+    {
+        int hb = h->hyp_lo + hy;
+        double ph = M_PI * hb / h->nfft_r;
+        double complex w = cos(ph) + I * sin(ph), p = 1.0;
+        for (int i = 0; i < h->pstN * h->Nr; i++, p *= w)
+            h->preT[i] = h->pstT[i] * p;
+        double metric = 0.0;
+        int o = mfsk_sync_frame(h->bf, h->bf_len, 1, h->preT, h->pstE,
+                                h->pstN, h->Nr, start, true, &metric);
+        if (o >= 0 && metric > best)
+        {
+            pos = o;
+            best = metric;
+            *best_hb = hb;
+        }
+    }
+    return pos;
+}
+
 static int mfsk_be_rawdata_rx(void *ctx, uint8_t *bytes_out, const int16_t *demod_in)
 {
     mfsk_modem_t *h = ctx;
@@ -1670,6 +1710,10 @@ static int mfsk_be_rawdata_rx(void *ctx, uint8_t *bytes_out, const int16_t *demo
     double metric = 0.0;
     int off = -1;
     int search_len = h->bf_len - h->NPAY * h->Nr;
+    /* Only these two searches have a full payload to verify. Keep the
+     * carrier detector, dial lock and Chase combining on the normal gate:
+     * a weak peak alone must not hold off TX or contaminate a later copy. */
+    const bool try_weak = h->mode == MERCURY_MODE_MFSK && !h->harq_on;
 
     if (h->anchor_abs >= 0)
     {
@@ -1753,9 +1797,8 @@ static int mfsk_be_rawdata_rx(void *ctx, uint8_t *bytes_out, const int16_t *demo
             for (int hy = 0; hy < h->nhyp; hy++)
             {
                 double m = 0.0;
-                int o = mfsk_sync_search(h->bf, search_len, 1, h->preT_hyp[hy],
-                                         h->preE, h->preN, h->Nr,
-                                         start_symb, &m);
+                int o = mfsk_sync_frame(h->bf, search_len, 1, h->preT_hyp[hy],
+                                        h->preE, h->preN, h->Nr, start_symb, try_weak, &m);
                 if (o >= 0 && m > best_metric)
                 {
                     best_metric = m;
@@ -1850,29 +1893,31 @@ static int mfsk_be_rawdata_rx(void *ctx, uint8_t *bytes_out, const int16_t *demo
     int payload_was_resident = payload_resident;
     if (nbytes <= 0 && (off < 0 || payload_was_resident))
     {
-        double pmetric = 0.0;
+        int pst_hb;
         int pstart = 0;
         if (h->pst_scan_abs >= 0)
         {
             long rel = h->pst_scan_abs - h->b_abs - (long)SCAN_OVERLAP_SYMB * h->Nr;
             pstart = rel > 0 ? (int)(rel / h->Nr) : 0;
         }
-        int poff = mfsk_sync_search(h->bf, h->bf_len, 1, h->pstT, h->pstE,
-                                    h->pstN, h->Nr, pstart, &pmetric);
-        /* The search refines its candidate and can land back on a postamble
-         * it was told to start past, as the preamble's can (above), and a
-         * payload is tried once: re-reading a failed one every 4 symbols,
-         * sample-clock search and all, would be most of the decoder's CPU. */
-        if (poff >= 0 && h->b_abs + (long)poff <= h->pst_tried_abs)
+        /* As for a rejected preamble, skip two whole symbol boundaries:
+         * fine timing reaches one symbol back. Otherwise a rejected peak
+         * can win every search until it leaves the window. */
+        if (h->pst_tried_abs >= h->b_abs)
         {
-            h->pst_scan_abs = h->b_abs + (long)poff + (long)(SCAN_OVERLAP_SYMB + 1) * h->Nr;
+            int next = (int)((h->pst_tried_abs - h->b_abs) / h->Nr) + 2;
+            if (next > pstart) pstart = next;
         }
-        else if (poff >= 0)
+        int poff = mfsk_tail_search(h, pstart, try_weak, &pst_hb);
+        if (poff >= 0)
         {
             int ppayoff8 = (poff - h->NPAY * h->Nr) * h->dec;
             long pre = h->pre_fail_abs - h->n_abs;   /* that burst's preamble, if it failed */
             mfsk_full_rate(h, (pre >= 0 && pre < ppayoff8 ? (int)pre : ppayoff8) - reach8);
+            int previous_hb = h->freq_hb;
+            h->freq_hb = pst_hb;
             int pn = mfsk_try_payload(h, ppayoff8, -h->NPAY, pre >= 0 ? (int)pre : -1, bytes_out);
+            if (!pn) h->freq_hb = previous_hb;
             h->pst_tried_abs = h->b_abs + (long)poff;
             if (pn > 0)
             {
@@ -1881,8 +1926,6 @@ static int mfsk_be_rawdata_rx(void *ctx, uint8_t *bytes_out, const int16_t *demo
                 dec_pay8 = ppayoff8;
                 dec_ref = -h->NPAY;
             }
-            else   /* its payload failed, or is not in view: it will not change */
-                h->pst_scan_abs = h->b_abs + (long)poff + (long)(SCAN_OVERLAP_SYMB + 1) * h->Nr;
         }
         else
             h->pst_scan_abs = h->b_abs + (long)(h->bf_len / h->Nr - h->P) * h->Nr;
