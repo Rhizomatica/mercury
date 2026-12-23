@@ -15,32 +15,47 @@ The smoothed reading is abstracted to five bands against `CTL_DEAF_ON_DB`
 may read any band.  The states are `none`, `snr` (the reading's hysteresis),
 `hard` (connect heard only on MFSK: only an OFDM frame clears it, not an
 MFSK or a PSK one, PSK3 or the short control frame), `mfsktx`
-(for good) and `loss` (#538: two asks unanswered while the callee is heard
-and the reading is below -3.0 dB; also a return probe on ask 3 after
-receiving data in the session, at -3.0 to below +3.0 dB). A reading at
-or above -3.0 dB ends either kind of loss. Time passes under weak fairness;
+(for good) and `loss` (#538, #863). Time passes under weak fairness;
 nothing else is owed.
+
+The ask path assumes a valid reading and a pattern-capable peer.
+`reqs` includes the ask about to be sent. While the callee is heard,
+two suffice below -3.0 dB. At BW500 the short control mode is too wide.
+At -3.0 dB or more the caller can still set LOSS there, but retries
+until the fifth ask if DATAC16 control itself got through recently.
+`recent` expires nondeterministically (in the code, after `S_FALLBACK_MS`).
+Neither a poll on a data rung nor a floor answer counts as DATAC16.
+Outside BW500, a return probe may set LOSS at -3 to below +3 dB
+on ask 3 after data. The readiness input abstracts the previous
+keydown, the peer report and the peer's floor streaming state.
 
 Properties:
 
 - `LossEnds`: LOSS, once set, ends, even if the reading stays in the
   hysteresis band or just above it and every ask goes unanswered.  It may be
   set again; each spell ends.
-- `LossNeedsAsks`: LOSS requires at least two asks with the callee heard.
-  At or above -3.0 dB only the third ask after data can set it, and
-  never at or above the short control threshold.
+- `LossNeedsAsks`: LOSS requires the misses, the callee heard, and either
+  a reading below -3.0 dB, the wide return probe, or BW500's retry rule.
+- `NarrowRecovers`: at BW500 sufficient misses also set LOSS above the gate.
+- `NarrowHolds`: at BW500 a reading cannot end LOSS; the hold must expire.
+  (The silence rule, not modelled, may turn LOSS into `snr` sooner; control
+  stays on MFSK either way.)
 - `HardNeedsOfdm`: HARD ends only on an OFDM frame.
 - `MfskTxStays`: MFSK_TX is never left.
 
 Not modelled: what the callee does with the report (it only picks the mode
 of its control frames), the reading's arithmetic, the rungs (`specs/rungs`),
-the silence rule (`specs/rungs/FloorSilence.tla`) or the separate trigger
-on silent floor rounds. The model explores both outcomes of the return
-probe's other guards (last keydown, peer's deaf bit and floor streaming).
+floor-round misses and the silence rule (`specs/rungs/FloorSilence.tla`).
 
-Results (`Hold = 2` ticks; `Hold = 5`: 3962 states, no error):
+Results (`Hold = 2` ticks):
 
-- `CtlDeaf.cfg`, the code: no error, 2810 distinct states.
+- `CtlDeaf.cfg`, both bandwidth cases: no error, 13232 distinct states.
+- `Mut_snrgate.cfg`, the old strong-reading veto at BW500:
+  `NarrowRecovers` violated.
+- `Mut_earlyclear.cfg`, a strong reading cancels LOSS even at BW500:
+  `NarrowHolds` violated.
+- `Mut_norecent.cfg`, no extra retries after a recent DATAC16 decode:
+  `LossNeedsAsks` violated.
 - `Mut_early.cfg`, a return probe one ask early: `LossNeedsAsks` violated.
 - `Mut_nohold.cfg`, LOSS held until a reading of -3.0 dB or more (#538
   before review): `LossEnds` violated.  The counterexample is the sim's
