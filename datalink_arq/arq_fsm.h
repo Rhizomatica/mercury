@@ -179,6 +179,9 @@ typedef struct
     /* APP_DISCONNECT from the host's ABORT: drop what is still in flight and
      * go at once, rather than drain it first as DISCONNECT does (#218). */
     bool     abort;
+    /* With abort, from Mercury itself (arq.c, crypto_abort): the caller's one
+     * DISCONNECT goes in two copies (unretried_disconnect_copies). */
+    bool     tell_twice;
 
     /* Call setup */
     char     remote_call[CALLSIGN_MAX_SIZE];
@@ -311,6 +314,7 @@ typedef struct
                                         * DISCONNECT tears down regardless
                                         * (CONNECTED), the callee ending stops
                                         * waiting for an answer (DISCONNECTING) */
+    bool     disc_twice;               /* the ABORT's event said tell_twice */
     uint64_t abort_key_by_ms;          /* the callee's ABORT: the key-by time
                                         * abort_key_by set, which its
                                         * DISCONNECT's copies were timed to.

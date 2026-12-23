@@ -384,8 +384,9 @@ static void crypto_abort(const char *why)
      * carousel first: on air (AG7JC, 2026-12-22) a station in required mode
      * that met a clear peer went on keying the floor for 95 s, until its
      * host's call timeout, and its peer sat 148 s in a drain after a wrong
-     * key.  ev.abort drops the carousel and sends one DISCONNECT. */
-    arq_event_t ev = { .id = ARQ_EV_APP_DISCONNECT, .abort = true };
+     * key.  ev.abort drops the carousel and sends one DISCONNECT, the
+     * caller's in two copies off the floor (ev.tell_twice). */
+    arq_event_t ev = { .id = ARQ_EV_APP_DISCONNECT, .abort = true, .tell_twice = true };
 
     HLOGW(LOG_COMP, "Ending the session: %s", why);
     pthread_mutex_lock(&g_app_tx_mtx);

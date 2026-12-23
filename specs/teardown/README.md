@@ -224,10 +224,10 @@ mid-teardown: `notify_session_ended`).  What else the hosts may do:
   with its own.  `Race.cfg` shows the race is reached.
 - Mercury itself, for an encrypted session that must not go on (`[crypto]`,
   arq.c `crypto_abort`: the peer's key did not match, a record failed its
-  tag, required mode was not met).  It queues the host's own DISCONNECT
-  event, so here it is `MAppDisc` or `SAppDisc`, which either end may take
-  at any time it is connected: the teardown and its one DISCONNECTED are
-  the ones checked above.  What differs is outside the FSM and this model:
+  tag, required mode was not met).  It queues the ABORT's event,
+  so on the air it is `MAbort` or `SAbort` (the caller's one DISCONNECT in
+  two copies off the floor), but the host is told only as the session ends,
+  not at once: that pairing is not modelled.  What differs is outside the FSM and this model:
   the host of a session still in its encryption handshake has not been
   told CONNECTED, and the called station's, told PENDING, hears
   CANCELPENDING before that DISCONNECTED (arq.c `cb_notify_disconnected`;

@@ -687,16 +687,24 @@ static void send_disconnect_frame(arq_session_t *sess)
  * the peer's answer to it would key over the second (sim: 650 ms both
  * keyed), losing a caller the answer it waits for.  On the floor it is
  * already about 10 dB deeper, and a second MFSK frame would hold the channel
- * 13.5 s more (26 s at 500 Hz). */
+ * 13.5 s more (26 s at 500 Hz).
+ *
+ * Two as well from a caller that ends over encryption (disc_twice), off the
+ * floor: no linger tells a callee that missed it, which holds its host on
+ * PENDING, or sits in the session to its watchdog.  Not retried instead: a
+ * callee still in ACCEPTING does not answer a DISCONNECT, so every retry
+ * would go out, 40 s of keying on the floor and 81 s at 500 Hz (#893
+ * review). */
 static int unretried_disconnect_copies(const arq_session_t *sess)
 {
     /* The link has just failed: how well the peer hears us is not known. */
     if (arq_td_lost(sess))
         return 2;
-    if (session_ctl_mode(sess) != sess->control_mode || !sess->car ||
-        !car_peer_hears_ctl_marginal(sess->car))
+    if (session_ctl_mode(sess) != sess->control_mode || !sess->car)
         return 1;
-    return 2;
+    if (sess->disc_twice && car_is_master(sess->car))
+        return 2;
+    return car_peer_hears_ctl_marginal(sess->car) ? 2 : 1;
 }
 
 /* The air time of a DISCONNECT that is never retried, all its copies. */
@@ -1381,6 +1389,7 @@ static void car_begin_disconnect(arq_session_t *sess, uint64_t now, bool lost)
               car_is_master(sess->car) ? "caller" : "callee");
     sess->teardown_deadline_ms = 0;
     sess->abort_key_by_ms = 0;
+    sess->disc_twice = false;
     bool quiet = car_peer_quiet(sess, now);
     sess->tx_retries_left = quiet ? 0 : ARQ_DISCONNECT_RETRY_SLOTS;
     if (car_is_master(sess->car))
@@ -2996,8 +3005,12 @@ static void fsm_disconnecting(arq_session_t *sess, const arq_event_t *ev)
             HLOGI(LOG_COMP, "Deferred CONNECT to %s cancelled", sess->pending_connect_call);
             sess->pending_connect_call[0] = '\0';
         }
-        if (ev->abort && abort_teardown(sess, now))
-            return;
+        if (ev->abort)
+        {
+            sess->disc_twice = ev->tell_twice;
+            if (abort_teardown(sess, now))
+                return;
+        }
         break;
 
     case ARQ_EV_APP_STOP_LISTEN:
@@ -3240,7 +3253,10 @@ static bool fsm_connected_carousel(arq_session_t *sess, const arq_event_t *ev)
             HLOGI(LOG_COMP, "DISCONNECT: nothing left to deliver, ending now");
         car_begin_disconnect(sess, now, false);
         if (ev->abort)
+        {
+            sess->disc_twice = ev->tell_twice;
             abort_teardown(sess, now);
+        }
         return true;
     }
     case ARQ_EV_RX_ACCEPT:

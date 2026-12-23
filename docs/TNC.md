@@ -1351,9 +1351,9 @@ hear what they hear while a call is placed and answered: the caller's a
 every 20 s.  A session that ends before `CONNECTED` (the peer's key did not
 match, or the link was lost) is reported as a call that failed: `DISCONNECTED`
 to the caller's host, `CANCELPENDING` then `DISCONNECTED` to the called
-station's.  Such a session ends at once, as `ABORT` ends one: nothing of it
-may go on the air any more, so nothing is drained first, and one DISCONNECT
-tells the peer.  This is also how `required` mode ends a session the peer
+station's.  Such a session ends at once: nothing of it may go on the air any
+more, so, as with `ABORT`, nothing is drained first.  One DISCONNECT tells
+the peer; the caller's goes in two copies, except on the MFSK floor.  This is also how `required` mode ends a session the peer
 answered in the clear.
 
 A station that answers a CALL offering encryption in the clear (its
