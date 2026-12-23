@@ -817,7 +817,7 @@ static void count_floor_bytes(void *ctx, const uint8_t *buf, size_t len)
     *count += len;
 }
 
-static void check_floor_data(int bw, int floor, int other)
+static void check_floor_data(int bw, int floor, int other, bool lose_tail)
 {
     size_t delivered = 0;
     car_t *c = calloc(1, sizeof(*c));
@@ -856,12 +856,41 @@ static void check_floor_data(int bw, int floor, int other)
     TEST_ASSERT_EQUAL_UINT(0, delivered);
     TEST_ASSERT_EQUAL_INT(ANC_REQ, c->anc.kind);
 
-    car_on_frame(c, 100000, data, sizeof(data), floor, false, 1.0f, 0);
-    TEST_ASSERT_EQUAL_INT(0, c->rx_level);
+    /* Two frames, with the first decoded 770 ms after it ends. The
+     * listener already has the next preamble; a new decoder would not. */
+    bool two = floor == MERCURY_MODE_MFSK; /* the 27 s narrow frame fits only once */
+    data[0] = two ? 0x10 : 0;
+    car_on_frame(c, 100770, data, sizeof(data), floor, false, 1.0f, 770);
+    TEST_ASSERT_EQUAL_INT(3, c->rx_level);
     TEST_ASSERT_NULL(c->failed);
     TEST_ASSERT_EQUAL_UINT(20, delivered);
     TEST_ASSERT_EQUAL_INT(ANC_ROUND, c->anc.kind);
-    TEST_ASSERT_TRUE(c->deadline[CAR_T_S] > 100000);
+    TEST_ASSERT_TRUE(car_listen_for_floor(c));
+    TEST_ASSERT_EQUAL_INT(1, c->round_seen);
+    TEST_ASSERT_EQUAL_INT(!two, c->rx_tail);
+    uint64_t slot = c->deadline[CAR_T_S];
+    TEST_ASSERT_TRUE(slot > 100000);
+    data[0] = 0;
+    if (two) {
+        data[1] = 0x10;                 /* not this keydown */
+        car_on_frame(c, 101000, data, sizeof(data), floor, false, 1.0f, 0);
+        data[1] = 0;
+        car_on_frame(c, 101000, data, sizeof(data), car_level_mode(3), false, 1.0f, 0);
+        TEST_ASSERT_EQUAL_INT(1, c->round_seen);
+        if (!lose_tail) {
+            car_on_frame(c, c->anc.eh, data, sizeof(data), floor, false, 1.0f, 0);
+            TEST_ASSERT_EQUAL_INT(2, c->round_seen);
+            TEST_ASSERT_TRUE(c->rx_tail);
+        }
+    }
+    TEST_ASSERT_EQUAL_INT(3, c->rx_level);
+    TEST_ASSERT_TRUE(car_listen_for_floor(c));
+    TEST_ASSERT_EQUAL_UINT64(slot, c->deadline[CAR_T_S]);
+    c->end_req = CAR_END_SLOT;
+    car_on_time(c, slot - 1);
+    TEST_ASSERT_EQUAL_INT(3, c->rx_level);
+    car_on_time(c, slot);
+    TEST_ASSERT_EQUAL_INT(0, c->rx_level);
     TEST_ASSERT_FALSE(car_listen_for_floor(c));
     car_on_frame(c, 140000, data, sizeof(data), floor, false, 1.0f, 0);
     TEST_ASSERT_EQUAL_UINT(20, delivered);
@@ -870,9 +899,10 @@ static void check_floor_data(int bw, int floor, int other)
 
 static void test_carousel_floor_listener_recovers_deaf_data(void)
 {
-    check_floor_data(2300, MERCURY_MODE_MFSK, MERCURY_MODE_MFSK_N32);
-    check_floor_data(2300, MERCURY_MODE_MFSK_N32, MERCURY_MODE_MFSK);
-    check_floor_data(500, MERCURY_MODE_MFSK_N32, MERCURY_MODE_MFSK);
+    check_floor_data(2300, MERCURY_MODE_MFSK, MERCURY_MODE_MFSK_N32, false);
+    check_floor_data(2300, MERCURY_MODE_MFSK, MERCURY_MODE_MFSK_N32, true);
+    check_floor_data(2300, MERCURY_MODE_MFSK_N32, MERCURY_MODE_MFSK, false);
+    check_floor_data(500, MERCURY_MODE_MFSK_N32, MERCURY_MODE_MFSK, false);
 }
 
 static void test_carousel_final_ack_listens_for_floor_disconnect(void)

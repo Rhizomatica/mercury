@@ -226,8 +226,10 @@ What the rules became in `carousel.c`, beyond §2-§4:
   without a round, S also listens on the session's floor for a seeded
   repeat or a plain DISCONNECT, unless its payload decoder is already
   there. S keeps the data rung it advertised until it hears M resume
-  a round on the floor with the control-deaf bit set. It then binds to
-  the floor for the rest of that round. M's final ack opens no slot:
+  a round on the floor with the control-deaf bit set. The extra listener
+  keeps the whole round: moving to a fresh decoder between frames can
+  miss the next preamble. S binds the payload decoder to the floor at
+  the reply slot, even if the last frame was lost. M's final ack opens no slot:
   the payload decoder listens at the floor for the DISCONNECT, even
   after the extra listener has stopped. See
   [ReturnFloor](../specs/teardown/ReturnFloor.tla).

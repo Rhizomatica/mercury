@@ -597,16 +597,21 @@ model checks both a plain DISCONNECT and a seeded ask, not just the mode.
 It assumes the listener could be opened and the carrier is decodable.
 It does not check worker scheduling, CRC probabilities or slot timing.
 
-If M instead resumes a control-deaf round, S moves its payload decoder
-to the negotiated floor on the first timely data frame. A reply slot
-is not M's round. M's final ack opens no new slot and leaves that
-decoder on the floor for a DISCONNECT, with the extra listener off.
+If M instead resumes a control-deaf round, S keeps the listener that
+heard its first timely frame through the rest of the round. The next
+preamble can already be in that listener's buffer. Only when the reply
+slot opens does S move its payload decoder to the negotiated floor,
+even if the tail was lost. A reply slot is not M's round. M's final
+ack opens no new slot and leaves the payload decoder on the floor
+for a DISCONNECT, with the extra listener off.
 
-Run `sh specs/tlc.sh quick ReturnFloor` (780 distinct states). Mutants:
+Run `sh specs/tlc.sh quick ReturnFloor` (816 distinct states). Mutants:
 `old` leaves the extra decoder off; `own` uses S's bandwidth even when
 the session is narrower; `plain` cannot hear the seeded ask; `double`
 runs two decoders on the same mode; `zero` treats an uninitialized
-anchor as a poll. `drop` discards a resumed round; `late`, `reply` and
+anchor as a poll. `drop` discards a resumed round; `early` switches on
+the first frame; `hold` never switches if the last frame is lost;
+`late`, `reply` and
 `other` switch on a late decode, a reply slot or a wrong-mode frame;
 `end` leaves neither decoder on the floor after the last ack. Each
 violates its named invariant in `tlc.list`.

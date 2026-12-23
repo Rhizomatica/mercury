@@ -4,7 +4,7 @@
 (* arriving. They restart S's fallback timer but an erased answer does    *)
 (* not restart M's. At M's fallback can S hear both a seeded ask and a    *)
 (* plain DISCONNECT on the negotiated floor, and take a resumed round?    *)
-(* Model decoder availability and a decoded data frame's handover,        *)
+(* Model decoder availability through a resumed round and its handover,   *)
 (* not reception in noise, symbol timing, or the choice of a TX slot.     *)
 (***************************************************************************)
 EXTENDS Naturals
@@ -14,6 +14,7 @@ VARIABLES local, floor, silenceM, silenceS, last, rung, anchor, aux, seeded, off
 vars == <<local, floor, silenceM, silenceS, last, rung, anchor, aux, seeded, offer>>
 Modes == {"wide", "narrow"}
 Asks == {"req", "poll", "done"}
+InRound == {"deaf", "tail", "lost"}
 Init ==
     /\ local \in Modes
     /\ floor \in IF local = "wide" THEN Modes ELSE {"narrow"}
@@ -45,7 +46,7 @@ Tick ==
 
 \* car_listen_for_floor -> arq_get_runtime_snapshot -> modem's feed.
 Dispatch ==
-    LET need == /\ anchor' \in Asks
+    LET need == /\ anchor' \in Asks \/ (anchor' = "round" /\ offer' \in InRound)
                 /\ last' # "start" \/ Mutant = "zero"
                 /\ Mutant # "old"
         mode == IF Mutant = "own" THEN local' ELSE floor'
@@ -53,19 +54,33 @@ Dispatch ==
         /\ seeded' = (aux' # "off" /\ Mutant # "plain")
 
 \* M resumes its own data rather than asking again. The frame passed the
-\* session and format checks. Only a timely control-deaf M round moves S's
-\* payload decoder; a reply slot belongs to the opposite direction.
+\* session and format checks. Only a timely control-deaf M round starts
+\* the handoff; a reply slot belongs to the opposite direction.
 Resume ==
     /\ rung = "data" /\ aux = floor /\ seeded
     /\ offer' \in {"deaf", "late", "busy", "normal", "reply", "empty", "inline", "other"}
     /\ LET take == (offer' = "deaf" /\ Mutant # "drop") \/ offer' = Mutant
-       IN  /\ rung' = IF take THEN floor ELSE rung
+       IN  /\ rung' = IF take /\ Mutant = "early" THEN floor ELSE rung
            /\ last' = IF take THEN "round" ELSE last
            /\ anchor' = last'
            /\ silenceS' = IF take THEN 0 ELSE silenceS
     /\ UNCHANGED <<local, floor, silenceM>>
 
-Next == (Resume \/ ((Receive \/ Tick) /\ offer' = "none")) /\ Dispatch
+\* The listener has the next preamble already. A fresh decoder may not.
+\* The round ends before a silence timeout. Whether the tail decoded or
+\* not, the first frame's prediction suffices to open the reply slot.
+Tail ==
+    /\ offer' \in {"tail", "lost"}
+    /\ UNCHANGED <<local, floor, silenceM, silenceS, last, rung, anchor>>
+Slot ==
+    /\ offer' = "slot"
+    /\ rung' = IF Mutant = "hold" /\ offer = "lost" THEN rung ELSE floor
+    /\ UNCHANGED <<local, floor, silenceM, silenceS, last, anchor>>
+
+Next == /\ CASE offer = "deaf" -> Tail \/ Slot
+             [] offer \in {"tail", "lost"} -> Slot
+             [] OTHER -> Resume \/ ((Receive \/ Tick) /\ offer' = "none")
+        /\ Dispatch
 
 \* At the caller's fallback the decoder that hears a plain DISCONNECT
 \* must also be able to check the session CRC on an ask.
@@ -73,8 +88,10 @@ NeedFloor == last \in Asks /\ silenceM = 3
 HearDisconnect == NeedFloor => (rung = floor \/ aux = floor)
 HearAsk == NeedFloor => (rung = floor \/ (aux = floor /\ seeded))
 OneDecoder == aux # "off" => aux # rung
-OnlyAfterAsk == aux # "off" => last \in Asks
-TakeRound == offer = "deaf" => rung = floor /\ anchor = "round" /\ aux = "off"
-KeepRung == offer \notin {"none", "deaf"} => rung = "data" /\ anchor \in Asks
+OnlyAfterAsk == aux # "off" => last \in Asks \/ (last = "round" /\ offer \in InRound)
+TakeRound == offer = "deaf" => anchor = "round"
+HoldRound == offer \in InRound => rung = "data" /\ aux = floor /\ seeded
+AfterSlot == offer = "slot" => rung = floor /\ aux = "off"
+KeepRung == offer \notin (InRound \cup {"none", "slot"}) => rung = "data" /\ anchor \in Asks
 AfterEnd == last = "end" => rung = floor /\ aux = "off"
 =============================================================================

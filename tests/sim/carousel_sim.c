@@ -472,7 +472,10 @@ static bool hears_payload(const station_t *s, int mode, uint64_t start)
 {
     if (mode == s->rx_mode) return !cs_decodable || s->bound_at <= start;
     int floor = s->car.ladder ? s->car.ladder[0] : car_level_mode(0);
-    return mode == floor && car_listen_for_floor(&s->car) && s->car.anc.eh <= start;
+    /* Once the listener picks up a round, eh predicts that round's
+     * end, not when the listener started. It stays on for the tail. */
+    return mode == floor && car_listen_for_floor(&s->car) &&
+           (s->car.anc.kind == ANC_ROUND || s->car.anc.eh <= start);
 }
 
 static int io_peer_keyed(void *ctx)
@@ -500,7 +503,9 @@ static int io_peer_keyed(void *ctx)
             if (!p->kd[i].sync) continue;
             if (m == SIM_MODE_PATTERN) {
                 if (mercury_mode_is_mfsk(l->rx_mode) && bound) from = p->kd[i].start;
-            } else if (ARQ_MODE_IS_CONTROL(m) || hears_payload(l, m, p->kd[i].start)) {
+            } else if (ARQ_MODE_IS_CONTROL(m) || (m == l->rx_mode && bound)) {
+                /* The extra listener delivers frames but, as in modem.c,
+                 * its sync does not count towards carrier sense. */
                 /* The MFSK preamble search takes longer to be sure: under a
                  * second at -7 dB (test_mfsk_modem), more near its floor. */
                 from = p->kd[i].start + (mercury_mode_is_mfsk(m) ? MFSK_CS_EXTRA_MS : 0);

@@ -252,6 +252,8 @@ teardown  Mut_rf_plain                     ReturnFloor        HearAsk           
 teardown  Mut_rf_zero                      ReturnFloor        OnlyAfterAsk           quick
 teardown  Mut_rf_double                    ReturnFloor        OneDecoder             quick
 teardown  Mut_rf_drop                      ReturnFloor        TakeRound              quick
+teardown  Mut_rf_early                     ReturnFloor        HoldRound              quick
+teardown  Mut_rf_hold                      ReturnFloor        AfterSlot              quick
 teardown  Mut_rf_late                      ReturnFloor        KeepRung               quick
 teardown  Mut_rf_reply                     ReturnFloor        KeepRung               quick
 teardown  Mut_rf_other                     ReturnFloor        KeepRung               quick
