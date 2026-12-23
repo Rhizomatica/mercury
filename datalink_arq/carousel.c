@@ -3547,13 +3547,19 @@ static void ctl_deaf_on_asks(car_t *c, uint64_t now)
             if (c->datac16_ms && now < c->datac16_ms + S_FALLBACK_MS && c->reqs < RECENT_CTL_REQS)
                 return;
         } else {
-            /* After data, try the return path once on the third ask below
-             * the PSKC threshold. A turn change can leave reqs nonzero after
-             * a data round. Also leave room for S's floor continuation. */
-            bool try_return = c->reqs == 3 && c->m_kind == KD_REQ && c->peer_data_ms &&
-                              (c->rx_data_lv > 0 || peer_direction_done(c)) &&
-                              !c->peer_ctl_deaf && c->snr_ema < ARQ_SNR_MIN_CTL_FAST_DB;
-            if (!try_return) return;
+            /* Try just the return on the third ask below the PSKC threshold.
+             * A turn change can leave reqs nonzero after a data round. */
+            if (c->reqs != 3 || c->m_kind != KD_REQ || c->peer_ctl_deaf ||
+                c->snr_ema >= ARQ_SNR_MIN_CTL_FAST_DB) return;
+            /* ACCEPT may be the last thing we heard: S keeps hearing our
+             * asks and resets its silence timer, while we miss every answer.
+             * Probe only for a complete one-frame opening, not mid-upload. */
+            bool opening = !c->m_heard_ever && !c->snr_ms && !c->peer_data_ms &&
+                           c->last_lv > 0 && c->last_nf == 1 && c->nsb == 1 &&
+                           c->sb[0].sent >= c->sb[0].K && !unopened(c);
+            /* After data, leave room for S's floor continuation. */
+            bool after_data = c->peer_data_ms && (c->rx_data_lv > 0 || peer_direction_done(c));
+            if (!opening && !after_data) return;
         }
     }
     c->ctl_deaf = CAR_DEAF_LOSS;
