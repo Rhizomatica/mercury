@@ -111,9 +111,10 @@ typedef struct
 typedef struct
 {
     int   freedv_mode;          /* FREEDV_MODE_* constant                        */
-    float frame_duration_s;     /* measured TX duration                          */
+    float frame_duration_s;     /* TX budget including scheduling margin         */
     float retry_interval_s;     /* wait before repeating a CALL/ACCEPT/DISCONNECT */
     int   payload_bytes;        /* frame payload                                 */
+    int   burst_ms;             /* preamble + one frame + postamble, no margin   */
 } arq_mode_timing_t;
 
 /* The one FreeDV mode used for the ARQ control frames (CALL/ACCEPT/
@@ -259,16 +260,52 @@ void arq_protocol_set_call_max_s(int seconds);
 extern _Atomic int arq_call_mfsk500;
 void arq_protocol_set_call_mfsk500(bool on);
 
-/* Whether a listening station answers a CALL for a new session that
- * advertises 500 Hz (BW500).  Off, such a CALL is not answered (fsm_listening):
- * no ACCEPT on the air, no CONNECTED to the host (a scanner held while the
+/* Calling a gateway that scans (#807): a caller that expects one repeats the
+ * control-mode CALL quickly, so that one starts while the gateway is on the
+ * channel (its lock holds the scanner, arq.c arrival_hold).  Off (the
+ * default), the wait after every repeat is the floor's 24 s, and the two
+ * 27 s CALLs on the 500 Hz MFSK cannot be caught: 5 CALLs in 150 s, of which
+ * 3 can stop a scanner.  On:
+ *   - the CALL after one on the control mode is due ARQ_CALL_SCAN_INTERVAL_S
+ *     after that ends (and the retry stagger), or ARQ_CALL_SCAN_STEP_S
+ *     later in turn, so that the CALLs do not keep step with the scan: 8.7 s
+ *     apart, they caught a 2 x 4.5 s one from 56 % of its phases, 100 % so
+ *     (timing model).  The callee's ACCEPT is on
+ *     the air by then -- its decode bound (1 s) and guard (0.7 s) after our
+ *     CALL -- and a decoder of ours on it holds the CALL (call_must_wait),
+ *     on either carrier.  A floor ACCEPT our decoders are not on is keyed
+ *     over, which the 24 s was for;
+ *   - so every ARQ_CALL_SCAN_FLOOR_EVERY-th CALL is on the bandwidth's floor
+ *     (arq_call_carrier), with the full wait before it and after it: the
+ *     callee is not keying when it comes, and its ACCEPT is not keyed over.
+ *     A path that needs the floor connects there.  Without the wait before
+ *     it, 24 of 40 calls with a weak return path and no decoder on the
+ *     ACCEPT failed (conn_bench, asym:-4:-9).  A caller wider than 500 Hz
+ *     keys none on the 500 Hz MFSK;
+ *   - the call may make at least ARQ_CALL_SCAN_RETRY_SLOTS repeats, whatever
+ *     smaller RETRIES says, unless it ends earlier (arq_call_max_s too: an
+ *     MFSK-only caller, on the floor every time, gets 8 CALLs at 2300 Hz and
+ *     5 at 500 Hz in the default 300 s).
+ * CALLINT overrides the interval, as it does without this. */
+#define ARQ_CALL_SCANNING_DEFAULT  0
+#define ARQ_CALL_SCAN_INTERVAL_S   5.0f
+#define ARQ_CALL_SCAN_STEP_S       2.0f
+#define ARQ_CALL_SCAN_FLOOR_EVERY  8
+#define ARQ_CALL_SCAN_RETRY_SLOTS  15
+extern _Atomic int arq_call_scanning;
+void arq_protocol_set_call_scanning(bool on);
+
+/* Whether this station takes 500 Hz sessions.  Off, a listening station does
+ * not answer a CALL for a new session that advertises 500 Hz (BW500):
+ * (fsm_listening) no ACCEPT on the air, no CONNECTED to the host (a scanner held while the
  * CALL arrived is released, arrival_hold), as when encryption is required and
  * the caller cannot meet it.  For a station that takes only wide sessions:
  * one in the US ACDS segments, where wide stations must operate and narrow
- * ones may go elsewhere.  The CALL's own bandwidth decides, not the carrier it
- * came on: a wider caller's CALLs on the 500 Hz MFSK (arq_call_carrier)
- * advertise its own bandwidth and are answered (refuses_narrow).  Our own CALLs, and the
- * session a narrow callee's ACCEPT makes, are not affected. */
+ * ones may go elsewhere.  Nor does it answer a CALL on the 500 Hz MFSK
+ * (arq_call_carrier) from a wider caller, whose other CALLs it answers
+ * (refuses_narrow, refuses_narrow_carrier).  And a call of ours made wide ends
+ * if the callee's ACCEPT says 500 Hz (fsm_calling); one made at BW500
+ * connects.  Our own CALLs on the 500 Hz MFSK are arq_call_mfsk500's. */
 #define ARQ_ANSWER_BW500_DEFAULT 1
 extern _Atomic int arq_answer_bw500;
 void arq_protocol_set_answer_bw500(bool on);
@@ -528,6 +565,8 @@ float arq_protocol_decode_snr(uint8_t snr_raw);
  * @return Pointer to timing entry, or NULL if mode is unknown.
  */
 const arq_mode_timing_t *arq_protocol_mode_timing(int freedv_mode);
+/* Samples queued for one burst, in ms. No inter-burst gap or scheduling margin. */
+uint32_t arq_protocol_burst_ms(int mode);
 
 /**
  * @brief Longest single-burst airtime across the whole mode table, in seconds.
@@ -619,7 +658,8 @@ int arq_protocol_build_disconnect(uint8_t *buf, size_t buf_len,
  *           4-5: CRC16 of the called callsign   6-7: the callee's nonce
  *           8: the caller's start rung (3 bits), the callee hears the caller
  *              below the control mode (bit 3), the answer to the encryption
- *              offer (bit 4), 3 bits zero
+ *              offer (bit 4), the answer to the compression offer (bit 5),
+ *              2 bits zero
  *           9: the SNR the callee read the CALL at, dB + 128 (0: unknown)
  *           10-13: zero
  *
@@ -627,7 +667,18 @@ int arq_protocol_build_disconnect(uint8_t *buf, size_t buf_len,
  * the caller decides the offer once per CONNECT, as it picks the session id,
  * and the offer is part of that id, which the ACCEPT and every frame of the
  * session carry; an ACCEPT of the id answers that id's offer.  A station
- * with [crypto] off sends both 0 and ignores them. */
+ * with [crypto] off sends both 0 and ignores them.
+ *
+ * The compression offer and answer (car_comp.h; the host's COMPRESSION
+ * command, [compression]): the offer is byte 13's low bit of the CALL
+ * (ARQ_CALL_COMPRESS_OFFER), decided once per CONNECT, and the answer is
+ * ACCEPT byte 8 bit 5, set only when the CALL offered.  Byte 13 is the last
+ * of the ten the caller's callsign may take.  The callsign's code ends
+ * itself, so a 1.9.28 station reads the callsign and never the bit, and
+ * answers without bit 5.  A callsign that fills the ten bytes leaves no room:
+ * that CALL offers nothing.  Not in the session id: a DISCONNECT names its
+ * session by the id alone (plain CRC), so an id that says "offers" is an id
+ * strangers share (specs/teardown, Foreign.cfg). */
 /* This station's minor.  The two bits ran out at 3 (1.9.27): 2.0 wraps to 0.
  * A station takes the minors from ARQ_CONNECT_MINOR_MIN up to its own,
  * counted round the wrap (arq_protocol_connect_compatible): with both 0,
@@ -667,30 +718,38 @@ int arq_protocol_build_disconnect(uint8_t *buf, size_t buf_len,
                                                the control mode */
 #define ARQ_ACCEPT_CRYPTO_BIT         0x10  /* the callee takes the encryption
                                                offer */
+#define ARQ_ACCEPT_COMPRESS_BIT       0x20  /* the callee takes the compression
+                                               offer (#506) */
 #define ARQ_CALL_CRYPTO_OFFER         0x01  /* in the session id: the caller
                                                offers encryption */
+#define ARQ_CALL_FLAGS_IDX            13    /* the callsign's last byte, where it
+                                               leaves it free (a 0 there) */
+#define ARQ_CALL_COMPRESS_OFFER       0x01  /* in it: the caller offers
+                                               compression (#506) */
 #define ARQ_ACCEPT_SNR_IDX            9
 
 /** Build a CALL.  tx_mfsk: this station can only transmit MFSK.  The
  *  encryption offer is session_id's low bit (ARQ_CALL_CRYPTO_OFFER).
+ *  compress: offer compression (left out if the callsign fills the frame).
  *  @return ARQ_CONTROL_FRAME_SIZE (14), or -1. */
 int arq_protocol_build_call(uint8_t *buf, size_t buf_len,
                             uint8_t session_id,
                             const char *caller, const char *called,
-                            int bw_hz, bool tx_mfsk);
+                            int bw_hz, bool tx_mfsk, bool compress);
 
 /** Build an ACCEPT.  called: the callsign the CALL was addressed to (the
  *  callee's primary or a secondary); start_level 0..6; ctl_deaf: the callee
  *  hears the caller below the control mode; call_snr_db: what it read the
  *  CALL at (NAN: unknown); tx_mfsk: this station can only transmit MFSK.
- *  crypto: take the encrypted session the CALL offered.
+ *  crypto: take the encrypted session the CALL offered.  compress: take the
+ *  compression the CALL offered (set only when the CALL offered it).
  *  @return ARQ_CONTROL_FRAME_SIZE (14), or -1. */
 int arq_protocol_build_accept(uint8_t *buf, size_t buf_len,
                               uint8_t session_id,
                               const char *called, const char *caller,
                               int bw_hz, int start_level, bool ctl_deaf,
                               float call_snr_db, uint16_t nonce,
-                              bool tx_mfsk, bool crypto);
+                              bool tx_mfsk, bool crypto, bool compress);
 
 /** Is buf a CALL or ACCEPT of this protocol (2.0, any minor revision)? */
 bool arq_protocol_connect_version_ok(const uint8_t *buf, size_t buf_len);
@@ -704,6 +763,10 @@ bool arq_protocol_connect_compatible(const uint8_t *buf);
 /** A CALL's encryption offer (its session id's low bit) or an ACCEPT's
  *  answer (ARQ_ACCEPT_CRYPTO_BIT). */
 bool arq_protocol_connect_crypto(const uint8_t *buf);
+
+/** A CALL's compression offer (ARQ_CALL_COMPRESS_OFFER) or an ACCEPT's
+ *  answer (ARQ_ACCEPT_COMPRESS_BIT). */
+bool arq_protocol_connect_compress(const uint8_t *buf);
 
 /** Is a CALL or ACCEPT addressed to callsign (bytes 2-3, all 16 bits)?
  *  Requires at least ARQ_CONNECT_PAYLOAD_IDX + 2 bytes in @p buf. */
@@ -728,7 +791,8 @@ typedef struct {
     bool     tx_mfsk;        /* the callee can only transmit MFSK */
 } arq_accept_t;
 
-/** Parse an ACCEPT (its encryption answer: arq_protocol_connect_crypto).
+/** Parse an ACCEPT (its encryption and compression answers:
+ *  arq_protocol_connect_crypto, arq_protocol_connect_compress).
  *  @return 0, or -1 (wrong version, bad bandwidth token, a reserved bit set,
  *  a start rung off the ladder). */
 int arq_protocol_parse_accept(const uint8_t *buf, size_t buf_len, arq_accept_t *out);

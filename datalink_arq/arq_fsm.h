@@ -63,7 +63,8 @@ typedef enum
                           * (ARQ_ACCEPT_FALLBACK_HOLD_MS)                   */
     ARQ_TD_DRAINING,     /* CONNECTED: the application's DISCONNECT waits
                           * for delivery, until teardown_deadline_ms       */
-    ARQ_TD_SENT,         /* DISCONNECTING: our DISCONNECT is on the air    */
+    ARQ_TD_QUEUED,       /* DISCONNECTING: still waiting for the modem    */
+    ARQ_TD_SENT,         /* DISCONNECTING: started, out once !tx_active   */
     ARQ_TD_REPLYING,     /* DISCONNECTED: the reply to the peer's
                           * DISCONNECT is due when the reply guard expires */
     ARQ_TD_NOTIFYING,    /* DISCONNECTED: the reply is out; the host hears
@@ -72,8 +73,8 @@ typedef enum
     ARQ_TD_LOST,         /* DISCONNECTING: the lost-peer watchdog fired, or
                           * the host hung up a callee whose caller is quiet;
                           * its one DISCONNECT, on the control mode, is due */
-    ARQ_TD_LOST_SENT,    /* DISCONNECTING: ...and is on the air: ARQ_TD_SENT
-                          * for every rule that asks whether it is out     */
+    ARQ_TD_LOST_QUEUED,  /* the same two phases for the watchdog          */
+    ARQ_TD_LOST_SENT,
     ARQ_TD_LINGER,       /* LISTENING, a callee whose DISCONNECT went
                           * unanswered (end_unanswered): the session's seed
                           * is kept ARQ_LINGER_MS from state_enter_ms, and
@@ -187,17 +188,24 @@ typedef struct
      * address so a station listening on multiple SSIDs shows the dialed one. */
     char     local_call[CALLSIGN_MAX_SIZE];
 
-    /* RX_CALL / RX_ACCEPT: the frame's encryption bit (arq_crypto.h). */
+    /* RX_CALL / RX_ACCEPT: the frame's encryption bit (arq_crypto.h) and
+     * its compression bit (car_comp.h, #506). */
     bool     crypto;
+    bool     compress;
 } arq_event_t;
 
-/* The steps of a connect's encryption negotiation (crypto_negotiate). */
+/* The steps of a connect's encryption and compression negotiations
+ * (crypto_negotiate, compression_negotiate). */
 typedef enum {
-    ARQ_NEG_CALL_OUT,     /* a CONNECT picks its session id (low bit
-                             clear): offer?  The offer is its low bit.     */
+    ARQ_NEG_CALL_OUT,     /* a CONNECT picks its session id (offer bits
+                             clear): offer?  The offer is its bit.         */
     ARQ_NEG_CALL_IN,      /* we take a CALL: what it offered               */
     ARQ_NEG_ACCEPT_OUT,   /* our ACCEPT is built: take the offer?          */
     ARQ_NEG_ACCEPT_IN,    /* the ACCEPT of our CALL: what it took          */
+    ARQ_NEG_CALL_TX,      /* a CALL is built: did its CONNECT offer?
+                             (compression only, #506)                     */
+    ARQ_NEG_SESSION_UP,   /* the carousel is up: does the session compress?
+                             (compression only, #506)                     */
 } arq_neg_step_t;
 
 /* ======================================================================
@@ -330,11 +338,9 @@ typedef struct
                                        * mode (CAR_DEAF_*: MFSK_TX, it transmits only MFSK) */
     bool     car_peer_ctl_deaf;       /* connect: ...and it, me (the CALL came on MFSK) */
     float    car_call_snr;            /* connect: the SNR the callee read the CALL at
-                                       * (the callee: its own, 0 unknown; the caller:
-                                       * from the ACCEPT, NAN unknown -- a report
-                                       * is whole dB, so 0 is one) */
+                                       * (local or from the ACCEPT; NAN unknown) */
     float    car_my_snr;              /* connect: the SNR I read the peer's connect
-                                       * frame at (the CALL, the ACCEPT), 0 unknown */
+                                       * frame at (the CALL, the ACCEPT), NAN unknown */
     bool     ctl_floor_at_stop;       /* the carousel's peer_ctl_deaf when it stopped,
                                        * for the DISCONNECT exchange after it */
     int      floor_mode;              /* the session's MFSK floor (arq_floor_mode
@@ -346,16 +352,24 @@ typedef struct
     arq_event_id_t deadline_event;   /* event to fire when deadline fires     */
 } arq_session_t;
 
-/* Our DISCONNECT is on the air, the watchdog's or any other. */
+/* Our DISCONNECT has been queued, the watchdog's or any other. */
 static inline bool arq_td_sent(const arq_session_t *sess)
 {
-    return sess->teardown == ARQ_TD_SENT || sess->teardown == ARQ_TD_LOST_SENT;
+    return sess->teardown == ARQ_TD_QUEUED || sess->teardown == ARQ_TD_LOST_QUEUED ||
+           sess->teardown == ARQ_TD_SENT || sess->teardown == ARQ_TD_LOST_SENT;
+}
+/* The modem has finished it, not just taken the request. */
+static inline bool arq_td_out(const arq_session_t *sess)
+{
+    return !sess->tx_active &&
+           (sess->teardown == ARQ_TD_SENT || sess->teardown == ARQ_TD_LOST_SENT);
 }
 /* The lost-peer watchdog ended the session: one DISCONNECT, to a peer that
  * may still hear us (car_end_lost). */
 static inline bool arq_td_lost(const arq_session_t *sess)
 {
-    return sess->teardown == ARQ_TD_LOST || sess->teardown == ARQ_TD_LOST_SENT;
+    return sess->teardown == ARQ_TD_LOST || sess->teardown == ARQ_TD_LOST_QUEUED ||
+           sess->teardown == ARQ_TD_LOST_SENT;
 }
 
 /* ======================================================================
@@ -415,6 +429,10 @@ typedef struct
     /** Read up to len bytes from the TX buffer; returns bytes actually read. */
     int  (*tx_read)(uint8_t *buf, size_t len);
 
+    /** Optional: of what the last tx_read returned, the application's bytes
+     *  (an encrypted record is longer, a compressed one shorter). */
+    int  (*tx_read_app)(void);
+
     /** Send BUFFER status (bytes remaining) to TCP interface. */
     void (*send_buffer_status)(int backlog_bytes);
 
@@ -430,6 +448,7 @@ typedef struct
     void (*send_keydown)(const arq_keydown_t *kd);
     /** Key a pattern (arq_pattern_kind_t) on the air.  Optional. */
     void (*send_pattern)(int pattern_kind);
+    uint32_t (*burst_ms)(int mode);   /* one transmitted burst, without margins */
     void (*set_crc_seed)(uint16_t seed);
     /** The session's MFSK floor (arq_floor_mode), set with its seed: the
      *  geometry patterns are keyed and detected at.  Optional. */
@@ -442,6 +461,14 @@ typedef struct
      *  encrypts. */
     bool (*crypto_negotiate)(arq_neg_step_t step, const char *remote_call,
                              uint8_t session_id, bool peer_bit);
+    /** The compression negotiation (#506), the same steps: the offer as a
+     *  CONNECT picks its id (CALL_OUT, before the id's other offer bits are
+     *  set), the id once it is final (CALL_ID), what a taken CALL offered
+     *  (CALL_IN), the answer on our ACCEPT (ACCEPT_OUT), what the ACCEPT of
+     *  our CALL took (ACCEPT_IN), and whether the car compresses
+     *  (SESSION_UP).  Optional: NULL never offers. */
+    bool (*compression_negotiate)(arq_neg_step_t step, const char *remote_call,
+                                  uint8_t session_id, bool peer_bit);
     /** Stop what the modem is keying: a session that ends with no peer left
      *  to hear it does not play its keydown out.  Optional. */
     void (*cut_tx)(const char *why);
@@ -521,7 +548,8 @@ int arq_fsm_timeout_ms(const arq_session_t *sess, uint64_t now);
 /** The carrier the next CALL goes out on: the control mode for the first
  *  ARQ_CALL_FAST_SLOTS, then MFSK and the control mode alternately -- or,
  *  wider than 500 Hz with arq:call_mfsk500 on (the default), the floor and
- *  then the 500 Hz MFSK twice. */
+ *  then the 500 Hz MFSK twice.  With arq:call_scanning, the control mode but
+ *  for every ARQ_CALL_SCAN_FLOOR_EVERY-th, on the floor. */
 int arq_call_carrier(const arq_session_t *sess);
 /** Whether a pattern can arrive now (the modem's detector runs only then). */
 bool arq_fsm_expect_pattern(const arq_session_t *sess, uint64_t now);
@@ -568,6 +596,9 @@ const char *arq_event_name(arq_event_id_t ev);
  * as last set with tx_inflight_bytes, readable without the session lock
  * (BUFFER from the TCP reactor). */
 int arq_fsm_tx_inflight_published(void);
+/* The host had bytes the carousel held dropped (CLEANTXBUFFER): BUFFER's count
+ * without them, now and not at the next event.  Holding the session lock. */
+void arq_fsm_tx_dropped_by_host(arq_session_t *sess);
 /* In a session the host has not ended, the peer's data is still on its way
  * (car_peer_data_open); readable without the session lock. */
 bool arq_fsm_rx_open_published(void);

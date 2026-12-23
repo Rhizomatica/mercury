@@ -39,6 +39,8 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 #include "carousel.h"
+#include "car_comp.h"
+#include "defines_modem.h"
 #include "arq.h"                   /* ARQ_BANDWIDTH_* */
 #include "arq_protocol.h"
 #include "freedv_api.h"
@@ -50,6 +52,7 @@ _Static_assert(ARQ_CONTROL_MODE_FAST == MERCURY_MODE_PSKC, "the short control fr
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
 
 /* ---- parameters ---------------------------------------------------------- *
  * Data pieces per block (CAR_MAX_K): K + repair <= 256, so K is kept well
@@ -108,6 +111,63 @@ void car_set_nav_ms(uint32_t ms) { g_nav_ms = ms; }
  * older peer leaves zero: it is never asked to do anything new. */
 static bool g_short_rung = true;
 void car_set_short_rung(bool on) { g_short_rung = on; }
+
+/* Payload compression (#506).  On: a block's payload compresses through
+ * the session's stream before its check, and a block whose compression did
+ * not pay for itself is stored as it came -- the segment header's bit says
+ * which, and the stored path leaves the session stream untouched, so both
+ * ends stay in sync.  The peer's decompressor runs one stream per
+ * direction, fed in block order, which the window already guarantees.
+ * Off frees the streams. */
+/* How much of the application's bytes one block may carry when they are
+ * compressed (#506).  A compressed block holds more of them than the wire
+ * does -- the window counts blocks, so without this the in-flight bytes
+ * would fall with the compression and the session would get slower. */
+#define CAR_COMP_READ_MAX (8 * CAR_MAX_K * CAR_PIECE)
+
+/* A compressed block is a tag byte (1) and a run of segments, each [length u16 LE]
+ * and then that many bytes, car_comp_encode's output (a raw count and the coder's
+ * bytes).  CAR_SEG_ROOM is what one segment's coded bytes may fill, its raw count
+ * included: 192 is the knee of the cost (3.4-3.7 % more wire bytes than a flush
+ * per block on text and an executable, 8 % at 96).  CAR_SEG_MIN is the least room
+ * worth a segment: its count, a few coder bytes and the flush. */
+#ifndef CAR_SEG_ROOM
+#define CAR_SEG_ROOM 192
+#endif
+#define CAR_SEG_HDR  2
+#define CAR_SEG_MIN  12
+
+bool car_set_comp(car_t *c, bool on)
+{
+    if (!c) return true;
+    if (on == c->comp) return true;
+    car_comp_free(c->comp_cs);
+    c->comp_cs = on ? car_comp_open() : NULL;
+    car_comp_free(c->comp_ds);
+    c->comp_ds = on ? car_comp_open() : NULL;
+    free(c->comp_buf);
+    c->comp_buf = NULL; c->comp_len = c->comp_pos = 0;
+    free(c->comp_app);
+    c->comp_app = NULL;
+    if (on) {
+        c->comp_buf = malloc(CAR_COMP_READ_MAX);
+        c->comp_app = malloc(CAR_COMP_READ_MAX);
+        if (!c->comp_buf || !c->comp_app || !c->comp_cs || !c->comp_ds) {
+            /* Allocation failed.  The peer took the offer and will compress,
+             * so running plain here would hand the host garbage with no error:
+             * the session must fail (car_failed), not fall back quietly. */
+            free(c->comp_buf); c->comp_buf = NULL;
+            free(c->comp_app); c->comp_app = NULL;
+            car_comp_free(c->comp_cs); c->comp_cs = NULL;
+            car_comp_free(c->comp_ds); c->comp_ds = NULL;
+            c->comp = false;
+            c->failed = "could not allocate the compression models";
+            return false;
+        }
+    }
+    c->comp = on;
+    return true;
+}
 enum { BL_NONE, BL_SMALL, BL_MEDIUM, BL_LARGE };
 #define BL_SMALL_BYTES  90    /* one DATAC3 frame's pieces, with the check and a margin */
 #define BL_MEDIUM_BYTES 460   /* ...one DATAC1 frame's */
@@ -289,9 +349,30 @@ bool car_is_drained(const car_t *c)
     return !has_data(c) && (peer_direction_done(c) || peer_direction_unread(c));
 }
 
+/* The bytes the car took from the application and not yet delivered: the open
+ * blocks', and, with compression on, those read into comp_buf and not yet cut
+ * into a block (they are the host's still, as far as BUFFER and the "bytes
+ * dropped" warnings go: #803 review). */
+static size_t comp_unopened(const car_t *c)
+{
+    return (c->comp && c->comp_len > c->comp_pos) ? c->comp_len - c->comp_pos : 0;
+}
+
+/* The host cleaned its transmit buffer (CLEANTXBUFFER): drop what the car had read
+ * from the application into comp_buf and no block has taken.  Those bytes have not
+ * reached the model (car_comp_encode and car_comp_absorb consume only what a block
+ * carries, and comp_pos advances by exactly that), so dropping them keeps the two
+ * models equal.  Returns how many (#803 review). */
+size_t car_drop_unopened(car_t *c)
+{
+    size_t n = comp_unopened(c);
+    c->comp_pos = c->comp_len = 0;
+    return n;
+}
+
 size_t car_tx_inflight(const car_t *c)
 {
-    size_t n = 0;
+    size_t n = comp_unopened(c);
     for (int b = 0; b < c->nsb; b++) n += (size_t)c->sb[b].app_len;
     return n;
 }
@@ -305,7 +386,7 @@ size_t car_tx_inflight(const car_t *c)
  * otherwise un-stops it (apply_need) and puts it back in this count. */
 size_t car_tx_inflight_unstopped(const car_t *c)
 {
-    size_t n = 0;
+    size_t n = comp_unopened(c);
     for (int b = 0; b < c->nsb; b++)
         if (!c->sb[b].stopped) n += (size_t)c->sb[b].app_len;
     return n;
@@ -466,6 +547,9 @@ static bool peer_ctl_on_floor(const car_t *c) { return c->io.pattern && c->ctl_d
 #define CTL_FAST_MARGIN_DB 3.0f      /* car_unsensed_round_ms */
 static int ctl_mode(const car_t *c)
 {
+    /* PSKC spans 1300 Hz. Check the negotiated ladder, not the floor:
+     * a wide session can also have the 500 Hz MFSK as its fallback. */
+    if (c->ladder == LADDER_500) return ARQ_CONTROL_MODE;
     float db = peer_hears_me_db(c);
     if (isnan(db) && c->peer_snr_ms) db = c->peer_snr_db;
     return db >= ARQ_SNR_MIN_CTL_FAST_DB ? ARQ_CONTROL_MODE_FAST : ARQ_CONTROL_MODE;
@@ -502,6 +586,21 @@ static bool inline_poll(const car_t *c)
 {
     return c->tx_level > 0 && inline_ok(c, c->tx_level) && c->ok_lv == c->tx_level;
 }
+/* S learns the end of M's keydown from the frames still to come.
+ * The modem queues them in one buffer: no scheduling margin between
+ * them. Five margins after the first PSK3 frame put S 2.2 s late,
+ * outside M's slot if the rest were lost. Keep M's budgets intact. */
+static uint64_t rx_burst_ms(const car_t *c, int lv)
+{
+    uint32_t ms = !c->master && c->io.burst_ms ? c->io.burst_ms(lmode(c, lv)) : 0;
+    return ms ? ms : level_air(c, lv);
+}
+
+static uint64_t after_frame_ms(const car_t *c, int lv, int left)
+{
+    return (uint64_t)left * (burst_gap_ms(c, lv) + rx_burst_ms(c, lv));
+}
+
 static uint64_t round_air(const car_t *c, int lv, int n)
 {
     return (uint64_t)n * level_air(c, lv) + (uint64_t)(n > 0 ? n - 1 : 0) * burst_gap_ms(c, lv);
@@ -870,13 +969,30 @@ static void bind_rx(car_t *c, int lv)
  * rungs it had to be re-encoded and its progress was lost, which left runs
  * unfinished.  Instead a round carries up to CAR_WIN blocks, each of small
  * pieces that fit every mode, and the poll reports what each still needs. */
+/* The application's bytes not yet in a block: still with the application, and,
+ * with compression on, those the car has already read into its own buffer
+ * (#506) -- the backlog hint and the frames a keydown asks for must see them,
+ * or a transfer reads as empty the moment its first block is opened. */
+static size_t app_pending(const car_t *c)
+{
+    size_t b = c->io.tx_pending ? c->io.tx_pending(c->io.ctx) : 0;
+    if (c->comp && c->comp_len > c->comp_pos) b += c->comp_len - c->comp_pos;
+    return b;
+}
+
 static bool has_data(const car_t *c)
 {
-    return c->nsb > 0 || (c->io.tx_pending && c->io.tx_pending(c->io.ctx) > 0);
+    if (c->nsb > 0) return true;
+    if (c->comp && c->comp_len > c->comp_pos) return true;   /* #506: in the car's buffer */
+    return c->io.tx_pending && c->io.tx_pending(c->io.ctx) > 0;
 }
 
 static bool unopened(const car_t *c)
 {
+    /* The application's bytes waiting in the car's buffer (#506) count as
+     * unopened: they are read out of the application already, so the
+     * application has nothing pending, but a block is still owed. */
+    if (c->comp && c->comp_len > c->comp_pos) return true;
     return c->io.tx_pending && c->io.tx_pending(c->io.ctx) > 0;
 }
 
@@ -902,12 +1018,87 @@ static void open_block(car_t *c, int max_k)
 {
     int P = piece_of(c);
     uint8_t buf[CAR_MAX_K * CAR_PIECE];
-    size_t len = c->io.tx_read(c->io.ctx, buf, (size_t)max_k * P - BLOCK_CHECK);
-    if (!len) return;
+    size_t len, plen = 0;
+    const uint8_t *pay = NULL;
+    size_t app_len = 0;              /* the application's bytes this block carries */
+
+    if (c->comp) {
+        /* The application's bytes wait in the car's buffer until they fill a
+         * block: a compressed block holds many of them, and the window
+         * counts blocks -- read one block's worth and the in-flight bytes
+         * would fall with the compression. */
+        /* Topped up before every block: refilled only once empty, the last
+         * block of each read went out with the few bytes left of it while more
+         * waited behind (#841 review). */
+        size_t avail = c->comp_len - c->comp_pos;
+        if (c->comp_pos) memmove(c->comp_buf, c->comp_buf + c->comp_pos, avail);
+        c->comp_pos = 0;
+        if (avail < CAR_COMP_READ_MAX)
+            avail += c->io.tx_read(c->io.ctx, c->comp_buf + avail, CAR_COMP_READ_MAX - avail);
+        c->comp_len = avail;
+        if (!avail) return;
+        const uint8_t *app = c->comp_buf;
+        /* The block's room past its tag byte.  The model encodes as many of
+         * the queued bytes as fill it -- whatever the ratio, with no trial
+         * and no estimate: a window sized to the stored bytes left a text
+         * block 40 % full, and one sized to a guessed ratio can overshoot,
+         * and an overshoot cannot be undone (the model has consumed the
+         * bytes).  The block then goes compressed or stored, whichever
+         * carries more of them (car_comp_wins): what the coder made of the
+         * bytes is the measure of whether they compress. */
+        size_t room = (size_t)max_k * P - BLOCK_CHECK - 1;
+        uint8_t enc[CAR_MAX_K * CAR_PIECE];
+        size_t used = 0, clen = 0;     /* clen: the segments' bytes, lengths included */
+        /* The coded bytes go out as a run of SEGMENTS, each its own flush of the
+         * range coder, [length u16][raw count u16, coder bytes]: the receiver
+         * decodes and delivers a segment as soon as its bytes have arrived in
+         * order, as it streams a stored block, instead of waiting for the whole
+         * block -- on a weak link a block is ~60 s of airtime and a repair round
+         * after it, and the application sat silent past NNCP's 120 s (#803
+         * review).  The model carries across segments, so both ends' models stay
+         * equal; only the coder restarts, which costs ~3.5 % of the wire bytes at
+         * CAR_SEG_ROOM. */
+        while (used < avail) {
+            size_t left = room - clen;
+            if (left < CAR_SEG_HDR + CAR_SEG_MIN) break;
+            size_t cap = left - CAR_SEG_HDR < CAR_SEG_ROOM ? left - CAR_SEG_HDR : CAR_SEG_ROOM, u = 0;
+            size_t cl = car_comp_encode(c->comp_cs, app + used, avail - used, enc + clen + CAR_SEG_HDR, cap, &u);
+            if (cl == (size_t)-1) {  /* the encoder overran: cannot happen, and cannot be undone */
+                if (!c->failed) c->failed = "the compression encoder overran its block";
+                c->comp_pos = c->comp_len;   /* nothing more to open: no spin */
+                return;
+            }
+            if (!u) break;
+            enc[clen] = (uint8_t)cl; enc[clen + 1] = (uint8_t)(cl >> 8);
+            clen += CAR_SEG_HDR + cl;
+            used += u;
+        }
+        size_t raw = avail < room ? avail : room;   /* what the block holds stored */
+        if (car_comp_wins(used, clen, raw)) {
+            buf[0] = 1;
+            memcpy(buf + 1, enc, clen);
+            plen = clen + 1;
+        } else {                     /* stored, and full: the model takes the rest too */
+            car_comp_absorb(c->comp_cs, app + used, raw - used);
+            used = raw;
+            buf[0] = 0;
+            memcpy(buf + 1, app, used);
+            plen = used + 1;
+        }
+        pay = buf;
+        app_len = used;
+        c->comp_pos += used;
+    } else {
+        len = c->io.tx_read(c->io.ctx, buf, (size_t)max_k * P - BLOCK_CHECK);
+        if (!len) return;
+        size_t app = c->io.tx_read_app ? c->io.tx_read_app(c->io.ctx) : 0;
+        pay = buf; plen = len; app_len = app ? app : len;
+    }
+
     car_sblock_t *s = &c->sb[c->nsb++];
     s->id = c->next_blk_id++;
-    s->app_len = (int)len;
-    s->len = (int)len + BLOCK_CHECK;
+    s->app_len = (int)app_len;
+    s->len = (int)plen + BLOCK_CHECK;
     s->K = (s->len + P - 1) / P;
     s->next = 0;
     s->need = s->K;
@@ -915,10 +1106,11 @@ static void open_block(car_t *c, int max_k)
     s->sent = 0;
     s->stopped = false;
     memset(s->data, 0, sizeof(s->data));
-    for (size_t o = 0; o < len; o++) s->data[o / P][o % P] = buf[o];   /* rows of P */
-    uint32_t chk = block_check(c, s->id, s->K, (const uint8_t (*)[CAR_PIECE])s->data, (int)len);
-    for (int i = 0; i < BLOCK_CHECK; i++, len++)
-        s->data[len / P][len % P] = (uint8_t)(chk >> (8 * i));
+    for (size_t o = 0; o < plen; o++) s->data[o / P][o % P] = pay[o];   /* rows of P */
+    size_t wlen = plen;
+    uint32_t chk = block_check(c, s->id, s->K, (const uint8_t (*)[CAR_PIECE])s->data, (int)wlen);
+    for (int i = 0; i < BLOCK_CHECK; i++, wlen++)
+        s->data[wlen / P][wlen % P] = (uint8_t)(chk >> (8 * i));
 }
 
 static void piece_bytes(const car_sblock_t *s, int idx, uint8_t *out, int P)
@@ -976,7 +1168,10 @@ static int build_round(car_t *c, int lv, int n, uint32_t poll_id, car_frame_t *f
     int live = 0;                             /* the oldest block no BREAK stopped */
     while (live < c->nsb && c->sb[live].stopped) live++;
     for (int b = 0; b < c->nsb; b++) queued += (int)ceil(c->sb[b].need * (1.0 + margin));
-    while (queued < n * ppf && c->nsb < CAR_WIN && unopened(c) && !(floor && live < c->nsb) &&
+    /* A failed car opens no block: one that could not allocate its compression
+     * models would key plain blocks at a peer that reads them as compressed
+     * (#803 review). */
+    while (!c->failed && queued < n * ppf && c->nsb < CAR_WIN && unopened(c) && !(floor && live < c->nsb) &&
            (c->nsb == 0 || (uint8_t)(c->next_blk_id - c->sb[0].id) < CAR_WIN))
     {
         open_block(c, block_k_for(c, lv));
@@ -1874,6 +2069,67 @@ static void deliver_in_order(car_t *c)
         car_rblock_t *r = &c->rb[c->rbase % CAR_WIN];
         if (!r->known) break;
         int len = r->len - BLOCK_CHECK, upto;   /* the check is not the application's */
+        /* A compressed block (#506) is tagged with a 1 in its first byte: it
+         * waits for the whole block, then goes through the session's
+         * decompressor.  A stored block is tagged 0 and delivers its bytes
+         * past the tag, the way it always did.  A session that negotiated
+         * nothing has no tags at all. */
+        int tag = c->comp ? r->piece[0][0] : -1;
+        if (tag > 1) {
+            /* Not a tag this build writes: the peer is not running the same
+             * block layout, or the models disagree.  Delivered as stored, the
+             * tag byte would reach the application with the rest. */
+            car_trace(c, "rx block %d has an unknown tag %d", r->id, tag);
+            if (!c->failed) c->failed = "a block has an unknown compression tag";
+            break;
+        }
+        if (tag == 1) {
+            /* The segments (CAR_SEG_ROOM): decode and deliver each as soon as all
+             * its bytes have arrived in order, as a stored block streams.  Like
+             * stored bytes they reach the application ahead of the block's check;
+             * a failed check or decode ends the session.  r->delivered is the
+             * offset of the next segment's length (0: just past the tag). */
+            if (!c->comp_app) break;            /* no buffer: nothing to deliver into */
+            int have;
+            if (r->done) {
+                have = len;
+            } else {
+                int j = 0;
+                while (j < r->K && r->got[j]) j++;
+                have = j * P < len ? j * P : len;
+            }
+            int pos = r->delivered ? r->delivered : 1;
+            bool bad = false;
+            while (pos + CAR_SEG_HDR <= have) {
+                int slen = r->piece[pos / P][pos % P] | r->piece[(pos + 1) / P][(pos + 1) % P] << 8;
+                if (slen < 1 || pos + CAR_SEG_HDR + slen > len) { bad = true; break; }
+                if (pos + CAR_SEG_HDR + slen > have) break;      /* its bytes have not all come */
+                int n = 0;
+                for (int off = pos + CAR_SEG_HDR; off < pos + CAR_SEG_HDR + slen; off++, n++)
+                    buf[n] = r->piece[off / P][off % P];
+                size_t app_len = car_comp_decode(c->comp_ds, buf, (size_t)n, c->comp_app, CAR_COMP_READ_MAX);
+                if (app_len == (size_t)-1) { bad = true; break; }
+                /* In chunks the host's buffer takes (INT_BUFFER_SIZE): a segment's
+                 * worth can be more than the host's buffer. */
+                for (size_t off = 0; off < app_len; off += INT_BUFFER_SIZE) {
+                    size_t chunk = app_len - off < INT_BUFFER_SIZE ? app_len - off : INT_BUFFER_SIZE;
+                    if (c->io.deliver) c->io.deliver(c->io.ctx, c->comp_app + off, chunk);
+                }
+                c->rx_run += app_len;
+                c->deliver_seq++;
+                pos += CAR_SEG_HDR + slen;
+            }
+            r->delivered = pos;
+            if (bad || (r->done && pos != len)) {
+                car_trace(c, "rx block %d: a bad compressed segment at %d", r->id, pos);
+                if (!c->failed) c->failed = "a block did not decompress";
+                break;
+            }
+            if (!r->done) break;
+            memset(r, 0, sizeof(*r));
+            c->rbase++;
+            continue;
+        }
         if (r->done) {
             upto = len;
         } else {
@@ -1881,11 +2137,13 @@ static void deliver_in_order(car_t *c)
             while (j < r->K && r->got[j]) j++;
             upto = j * P < len ? j * P : len;
         }
-        if (upto > r->delivered) {
+        int skip = tag == 0 && r->delivered == 0 ? 1 : 0;   /* the tag is not the application's */
+        if (upto > r->delivered + skip) {
             int n = 0;
-            for (int off = r->delivered; off < upto; off++, n++)
+            for (int off = r->delivered + skip; off < upto; off++, n++)
                 buf[n] = r->piece[off / P][off % P];
             if (c->io.deliver) c->io.deliver(c->io.ctx, buf, (size_t)n);
+            if (tag == 0) car_comp_absorb(c->comp_ds, buf, (size_t)n);   /* the model sees what was stored */
             c->rx_run += (size_t)n;
             r->delivered = upto;
             c->deliver_seq++;
@@ -1932,11 +2190,22 @@ static bool peer_ended(const car_t *c, bool ending)
 }
 
 /* What I hold, as the hint says it: the application's bytes not yet in a
- * block and what the receiver still needs of the open ones. */
+ * block and what the receiver still needs of the open ones, less what it has
+ * most likely had already (below). */
 static uint8_t my_backlog(const car_t *c)
 {
-    size_t b = c->io.tx_pending ? c->io.tx_pending(c->io.ctx) : 0;
-    for (int i = 0; i < c->nsb; i++) b += (size_t)c->sb[i].need * (size_t)piece_of(c);
+    size_t b = app_pending(c);
+    /* S answering a round of M's that carried no poll: M took its turn, so it
+     * has most likely had the whole of my last round, and only a poll would
+     * have retired it.  Counted still, it made a 3-byte message a medium
+     * backlog: on air (KG9NI <- K7EK, 18 Dec 2026 14:11:58Z) the 86-byte
+     * banner before it did, the caller asked for 7 DATAC3 frames, the one
+     * sent was lost, and it waited 30 s for the other six.  Only beside bytes
+     * not yet in a block: with none the hint would say I hold nothing, while
+     * blocks M may still miss are not retired (specs/rungs/HintSize.tla). */
+    bool in = b && !c->master && c->anc.on && c->anc.kind == ANC_ROUND;
+    for (int i = 0; i < c->nsb; i++)
+        if (!in || c->sb[i].round_sent < c->sb[i].need) b += (size_t)c->sb[i].need * (size_t)piece_of(c);
     return !b ? BL_NONE : b <= BL_SMALL_BYTES ? BL_SMALL : b <= BL_MEDIUM_BYTES ? BL_MEDIUM : BL_LARGE;
 }
 static void stamp_hint(const car_t *c, msg_t *m)
@@ -2477,7 +2746,7 @@ static int round_n(const car_t *c)
     double margin = c->tx_loss * 1.3 + 0.05;
     int pieces = 0;
     for (int b = 0; b < c->nsb; b++) pieces += (int)ceil(c->sb[b].need * (1.0 + margin));
-    size_t pend = c->io.tx_pending ? c->io.tx_pending(c->io.ctx) : 0;
+    size_t pend = app_pending(c);
     if (pend) pieces += (int)ceil((double)(pend + BLOCK_CHECK) / piece_of(c) * (1.0 + margin)) + 1;
     int ppf = pieces_per_frame(c, c->tx_level);
     return pieces > n * ppf && pieces <= (n + 1) * ppf ? n + 1 : n;
@@ -3056,6 +3325,17 @@ static void m_try(car_t *c, uint64_t now)
             int sl = short_rung(c, lv, m_peer_expect(c), &n);
             if (sl != lv) car_trace(c, "tx: the poll sized for the answer -- lv=%d n=%d, not lv=%d", sl, n, lv);
             m_plan(c, KD_BOTH, sl, n);
+        } else if (!c->hung_up) {
+            /* Not both ways (both_ok: the floor, a lossy link): my round
+             * alone, as m_decide_recv sends it when the data comes before the
+             * choice.  It acknowledges nothing (only a poll retires S's
+             * blocks): the ack is still owed, and goes after it.  The ack
+             * went first and the data waited out S's slot after it: 9 to 72 s
+             * in 69 cases in K7EK's logs, 2026-11-19 to 12-21. */
+            car_trace(c, "tx: data came -- my round goes in place of the ack");
+            if (c->tx_level < 0) { c->tx_level = c->peer_snr_level; c->tx_n = 1; }
+            m_enter(c, PH_SEND, now);
+            m_plan(c, KD_ROUND, 0, 0);
         }
     }
     if (c->plan == KD_DONE && now < c->plan_not_before) {     /* waiting for my application */
@@ -3159,6 +3439,16 @@ static void m_decide_idle(car_t *c, uint64_t now)
         m_start_recv(c, now);
         return;
     }
+    /* My application has hung up and S's last data is not acknowledged yet:
+     * my round went in the ack's place (m_try, m_decide_recv).  The ack goes
+     * now, saying so (M_END); left to the idle poll, the DISCONNECT waited
+     * for that poll and its answer (car_owes_ack): 46 s from the hang-up at
+     * -4 dB in the sim, 29 s with this. */
+    if (c->hung_up && car_owes_ack(c)) {
+        m_enter(c, PH_IDLE, now);
+        m_plan(c, KD_DONE, 0, 0);
+        return;
+    }
     /* Nothing either way: S cannot key without me, so ask it now and then. */
     c->idle = true;
     if (c->traffic) { c->traffic = false; c->idle_backoff_ms = 0; }
@@ -3245,7 +3535,7 @@ static bool fall_back_unconfirmed(car_t *c)
  * such runs still did not finish and one way took 4-5 % longer at BW500;
  * held 30, 60 or 120 s, all 120 finished within 0.5 % of no LOSS, and the
  * ABORT test told the same 25.
- * A reading of CTL_LOSS_OFF_DB or more clears it sooner: the band DATAC16
+ * Outside BW500 a reading of CTL_LOSS_OFF_DB or more clears it sooner: the band DATAC16
  * decodes part of is behind me.  Not HARD, which only a frame of the peer's
  * on an OFDM mode clears: S sends me none while I only send, and its control
  * stayed on MFSK to the end of the run after the channel rose to 10 dB (sim,
@@ -3262,16 +3552,23 @@ static bool fall_back_unconfirmed(car_t *c)
  * (54 s) since K7EK was last heard, and its last MFSK round had been heard. */
 #define CTL_LOSS_OFF_DB (CTL_DEAF_OFF_DB + SNR_GATE_DB)
 #define LOSS_HOLD_MS    60000
+#define RECENT_CTL_REQS 5
 static void ctl_deaf_on_asks(car_t *c, uint64_t now)
 {
     if (c->reqs < 2 || c->ctl_deaf || !c->io.pattern || now >= c->heard_ms + SILENT_MS)
         return;
-    /* Only where my reading could be the cause: at CTL_LOSS_OFF_DB or more
-     * the next reading clears it at once, and the losses are something else
-     * -- multipath, a fade -- which MFSK control only slows (sim, nvis one
-     * way: 1417 -> 1493 s, one more of 10 runs unfinished at 30 min). */
-    if (!c->snr_valid || c->snr_ema >= CTL_LOSS_OFF_DB)
-        return;
+    if (!c->snr_valid) return;
+    if (c->snr_ema >= CTL_LOSS_OFF_DB) {
+        /* At BW500 there is no PSKC. Even a strong data rung can coexist
+         * with a notch on DATAC16. If DATAC16 itself got through lately,
+         * give it four retries before paying for a 27 s MFSK answer:
+         * reqs includes the ask about to go out. Without that grace, random
+         * loss (awgn:0.25, 60 seeds, one way) took 327 s instead of 285.
+         * On the wider ladders keep the SNR gate (NVIS, #538). */
+        if (c->ladder != LADDER_500) return;
+        if (c->datac16_ms && now < c->datac16_ms + S_FALLBACK_MS && c->reqs < RECENT_CTL_REQS)
+            return;
+    }
     c->ctl_deaf = CAR_DEAF_LOSS;
     arm(c, CAR_T_F, now + LOSS_HOLD_MS);
     car_trace(c, "%d asks unanswered, the peer heard %d s ago: its control does not reach me "
@@ -3301,7 +3598,7 @@ static void ctl_deaf_on_asks(car_t *c, uint64_t now)
  * Without the SNR test of ctl_deaf_on_asks: here my reading of S is at
  * CTL_LOSS_OFF_DB (the K7EK -> VE4KLM path of 2026-11-15 in the sim: -3 dB,
  * most of S's DATAC16 lost) and the test would never let it set, while the
- * first reading clears it as before.
+ * first high reading clears it outside BW500.
  *
  * Sim (#604), done_tail 1..50, A753, from S having everything to my knowing
  * it, ctlloss:-9:-3:0.85: 166.6 -> 90.6 s median, 252.2 -> 138.3 s worst, my
@@ -3810,7 +4107,7 @@ static void s_on_data(car_t *c, uint64_t now, const msg_t *m, int lv)
     rx_frame(c, m, lv, true);
     c->s_prev_lv = lv;
     s_anchor(c, ANC_ROUND, (uint8_t)m->poll_id,
-             now + (uint64_t)m->left * (level_air(c, lv) + burst_gap_ms(c, lv)) + TAIL_MS, d_of_mode(lmode(c, lv)), 0, 0);
+             now + after_frame_ms(c, lv, m->left) + TAIL_MS, d_of_mode(lmode(c, lv)), 0, 0);
 }
 
 static void s_on_ctl(car_t *c, uint64_t now, const msg_t *m, int mode)
@@ -3837,8 +4134,11 @@ static void s_on_ctl(car_t *c, uint64_t now, const msg_t *m, int mode)
             c->peer_hi_known = true; c->peer_unopened = m->unopened;
             uint32_t dr = d_of_mode(lmode(c, m->h_level));
             if (m->inline_end) s_anchor(c, ANC_BOTH, (uint8_t)m->poll_id, m->inline_end, dr, 0, 0);
-            else s_anchor(c, ANC_BOTH, (uint8_t)m->poll_id, eh + CHAIN_GAP_MS + round_air(c, m->h_level, m->h_n),
-                          d > dr ? d : dr, 0, 0);
+            else {
+                uint64_t first = eh + CHAIN_GAP_MS + rx_burst_ms(c, m->h_level);
+                s_anchor(c, ANC_BOTH, (uint8_t)m->poll_id, first + after_frame_ms(c, m->h_level, m->h_n - 1),
+                         d > dr ? d : dr, 0, 0);
+            }
         } else if (m->n) {
             c->tx_level = cap_tx(c, m->level); c->tx_n = m->n;
             car_trace(c, "tx polled lv=%d n=%d loss=%.2f", m->level, m->n, c->tx_loss);
@@ -3897,6 +4197,7 @@ int car_start_level(float snr_db)
 
 void car_init(car_t *c, const car_io_t *io, int rx_level, int tx_level)
 {
+    car_set_comp(c, false);              /* a reused car's streams go first */
     memset(c, 0, sizeof(*c));
     c->io = *io;
     c->loss_est = c->tx_loss = 0.1;
@@ -4056,12 +4357,12 @@ void car_seed_snr(car_t *c, float mine, float peers)
      * peer's next report), and 0 dB is a report: whole dB, the ACCEPT's
      * code.  NAN is none. */
     if (!isnan(peers)) {
-        bool have_mine = mine != 0.0f && !isnan(mine);
+        bool have_mine = isfinite(mine);
         c->peer_snr_db = peers;
         c->peer_snr_ms = 1;            /* the connect's: older than any reading to come */
         c->peer_snr_mine = have_mine ? mine : NAN;
     }
-    if (mine == 0.0f || isnan(mine)) return;
+    if (!isfinite(mine)) return;
     /* Deaf at connect though my reading says the control mode works: the
      * connect got through on MFSK only (arq_fsm.c), and the reading is not to
      * be trusted for it (CAR_DEAF_HARD). */
@@ -4081,7 +4382,7 @@ bool car_on_frame(car_t *c, uint64_t now, const uint8_t *bytes, size_t len, int 
     c->rx_late = age_ms > d_of_mode(control ? ARQ_CONTROL_MODE : mode);
     if (c->rx_late) car_trace(c, "rx frame decoded %u ms late: data only", age_ms);
     now = when;
-    if (snr_db != 0.0f) {
+    if (isfinite(snr_db)) {
         float ema = c->snr_valid ? 0.7f * c->snr_ema + 0.3f * snr_db : snr_db;
         /* A control-mode frame's reading, with a data frame of the peer's
          * heard within CTL_READING_DATA_MS, does not move the rung estimate:
@@ -4146,11 +4447,11 @@ bool car_on_frame(car_t *c, uint64_t now, const uint8_t *bytes, size_t len, int 
             ema = c->snr_ema;
         }
         if (c->ctl_deaf == CAR_DEAF_LOSS) {
-            /* Lost control, not the reading, put me here: only a reading
-             * clear of the band DATAC16 decodes part of takes me out.  The
-             * reading as it would have moved the estimate, control readings
-             * included, as for the test below (#545). */
-            if (ema >= CTL_LOSS_OFF_DB) {
+            /* At BW500 keep the bounded hold: a strong MFSK answer or
+             * data frame does not say DATAC16 works again (#863). Else
+             * count the reading as it would have moved the estimate,
+             * control readings included, as for the test below (#545). */
+            if (c->ladder != LADDER_500 && ema >= CTL_LOSS_OFF_DB) {
                 c->ctl_deaf = 0;
                 car_trace(c, "I hear the peer well above the control mode (%.1f dB): control on it again",
                           ema);
@@ -4180,6 +4481,7 @@ bool car_on_frame(car_t *c, uint64_t now, const uint8_t *bytes, size_t len, int 
     if (marked) ctl = decode_ctl(c, bytes + 1, len - 1, &m);   /* control, on the floor */
     if (control || marked) {
         if (!ctl) return false;
+        if (control && mode == ARQ_CONTROL_MODE) c->datac16_ms = now;
         peer_heard(c, now);
         note_peer_ctl_deaf(c, m.ctl_deaf);
         c->peer_short = m.short_rung; c->peer_backlog = m.backlog;
@@ -4196,7 +4498,7 @@ bool car_on_frame(car_t *c, uint64_t now, const uint8_t *bytes, size_t len, int 
     bool ending = false;
     if (m.has_ctl && lv == c->rx_level && decode_ctl(c, m.ctl, CAR_POLL_BYTES, &k) && k.type == M_POLL && k.h_n) {
         /* the poll first: it says what the round it rides in is */
-        k.inline_end = now + (uint64_t)m.left * (level_air(c, lv) + burst_gap_ms(c, lv)) + TAIL_MS;
+        k.inline_end = now + after_frame_ms(c, lv, m.left) + TAIL_MS;
         c->peer_short = k.short_rung; c->peer_backlog = k.backlog;
         if (c->master) m_on_ctl(c, now, &k);
         else           s_on_ctl(c, now, &k, mode);
@@ -4427,6 +4729,17 @@ uint64_t car_answer_due_ms(const car_t *c, uint64_t keyed_by)
         if (hi > due) due = hi;
     }
     return due;
+}
+
+uint64_t car_peer_keydown_until(const car_t *c)
+{
+    /* A frame of M's round, decoded with more of the keydown still to come
+     * (its left; a poll carrying its round, the round's size), anchors the
+     * keydown's end, and my first slot after it (s_on_data, s_on_ctl).  Not
+     * yet into that slot, M is on the air until then. */
+    if (!c || c->master || !c->anc.on || c->anc.i != 0) return 0;
+    if (c->anc.kind != ANC_ROUND && c->anc.kind != ANC_BOTH) return 0;
+    return c->anc.eh;
 }
 
 uint32_t car_unsensed_round_ms(const car_t *c)

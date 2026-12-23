@@ -118,6 +118,7 @@ typedef struct
                           * behind a single preamble                          */
     arq_keydown_t *keydown; /* ARQ_ACTION_TX_KEYDOWN only                     */
     int pattern_kind;       /* arq_pattern_kind_t, ARQ_ACTION_TX_PATTERN only */
+    unsigned cut_gen;       /* cancellation count at enqueue, set by the queue */
 } arq_action_t;
 
 /** @brief Snapshot of current ARQ runtime state for telemetry/decision making. */
@@ -449,6 +450,18 @@ bool arq_get_runtime_snapshot(arq_runtime_snapshot_t *snapshot);
 int arq_submit_tcp_cmd(const arq_cmd_msg_t *cmd);
 
 /**
+ * @brief Wait until the ARQ command thread has handled every command put on
+ *        the bus before this call.
+ *
+ * For a control-port reply that must not run ahead of its command's effect:
+ * MYCALL's OK and REGISTERED, after which a host may ask for anything that
+ * reads the callsign (#818).
+ * @param timeout_ms Longest wait, in milliseconds.
+ * @return true when they were all handled; false on timeout or before init.
+ */
+bool arq_wait_tcp_cmds_handled(int timeout_ms);
+
+/**
  * @brief Submit payload bytes from TCP bridge to ARQ.
  * @param data Payload bytes.
  * @param len Payload length in bytes.
@@ -499,5 +512,17 @@ void call_remote();
  * @brief Trigger callee-side accept flow in compatibility path.
  */
 void callee_accept_connection();
+
+/* ---- Payload compression (#506) ----
+ * Configured before arq_init (the engine, next to the crypto backend's
+ * configuration): on (the default) means the host's COMPRESSION command
+ * decides whether this station's CALLs offer it, and that it takes a peer's
+ * offer.  Off, a station sends both bits 0 and ignores them. */
+void arq_compression_configure(bool on);
+bool arq_compression_enabled(void);
+/* The host's COMPRESSION command, from the next CONNECT on: offer it on our
+ * CALLs (TEXT, FILES, ON, and before any command) or not (OFF). */
+void arq_compression_set_host(bool on);
+bool arq_compression_host(void);
 
 #endif

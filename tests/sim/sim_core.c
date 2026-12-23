@@ -99,6 +99,14 @@ struct sim {
      * (modem_psk.c), so a keydown of PSK frames only gives none, and one
      * that opens with the short control frame none until its round. */
     uint64_t         tx_sense_from[2];
+    /* ...and a keydown that would be sensed may not be, from its first frame
+     * to its last: MFSK can report sync while a burst is arriving, but
+     * detection isn't guaranteed (on air, 2026-12-17: neither of two MFSK
+     * floor frames raised sync at the callee, the first decoded).  The
+     * frames are still delivered and decoded as the channel says; only the
+     * sync is gone.  sim_set_sense_miss; 0: every such keydown sensed. */
+    double           sense_miss;
+    uint64_t         sense_miss_rng;
 
     arq_timing_ctx_t timing;  /* shared timing context (metrics only, not correctness) */
 };
@@ -106,6 +114,18 @@ struct sim {
 /* ======================================================================
  * Internal helpers
  * ====================================================================== */
+
+/* sim_set_sense_miss: is this keydown's sync missed whole?  Its own
+ * generator (xorshift64), so it moves nothing else's draws. */
+static bool sense_missed(sim_t *s)
+{
+    if (s->sense_miss <= 0.0)
+        return false;
+    uint64_t x = s->sense_miss_rng;
+    x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+    s->sense_miss_rng = x;
+    return (double)(x >> 11) / 9007199254740992.0 < s->sense_miss;
+}
 
 /* Add a pending event. Asserts on queue overflow (shouldn't happen for
  * a session, but catches bugs early). */
@@ -212,7 +232,7 @@ static void drain_outframes_from(sim_t *s, sim_endpoint_t *sender,
         }
         if (!cont) {
             s->tx_start_ms[dir] = now_ms; /* the whole keydown is on the air */
-            s->tx_sense_from[dir] = mercury_mode_is_psk(of.mode) ? UINT64_MAX : now_ms;
+            s->tx_sense_from[dir] = mercury_mode_is_psk(of.mode) || sense_missed(s) ? UINT64_MAX : now_ms;
         }
         s->tx_end_ms[dir]   = over_end;
 
@@ -292,7 +312,7 @@ static void drain_keydown_from(sim_t *s, sim_endpoint_t *sender,
     }
     s->tx_start_ms[dir] = now_ms;
     s->tx_end_ms[dir]   = over_end;
-    s->tx_sense_from[dir] = sense_from;
+    s->tx_sense_from[dir] = sense_from != UINT64_MAX && sense_missed(s) ? UINT64_MAX : sense_from;
     if (collided)
         return;
 
@@ -498,6 +518,14 @@ void sim_set_snr(sim_t *s, double snr_db)
     sim_channel_set_snr(s->ch, snr_db);
     s->rx_snr_db = (float)snr_db;
     s->rx_snr_dir_db[0] = s->rx_snr_dir_db[1] = NAN;
+}
+
+/* Each keydown that would be sensed goes unsensed whole with probability p,
+ * on its own draws from seed (sense_missed). */
+void sim_set_sense_miss(sim_t *s, double p, uint64_t seed)
+{
+    s->sense_miss = p;
+    s->sense_miss_rng = seed ? seed : 0x9E3779B97F4A7C15ull;
 }
 
 /* A carrier the endpoint's decoder senses from from_ms and that never ends:

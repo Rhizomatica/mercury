@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand"
 	"net"
 	"os"
 	"os/exec"
@@ -251,11 +252,214 @@ func tempLogFiles(t *testing.T) (*os.File, *os.File) {
 	return stdout, stderr
 }
 
+// The ports the harness hands to Mercury come from below the kernel's ephemeral
+// range.  A port is checked free, released, and only then bound by the Mercury
+// process, and an outgoing connection takes its source port from the ephemeral
+// range in that gap: the harness's own dial loops (waitForTCP retries a
+// connection to the other station while it starts) do, and so do the stations'.
+// A port in use as a connection's source port cannot be bound by a server, with
+// SO_REUSEADDR or without, so Mercury exited with "bind ... Address already in
+// use" (the random-seed integration job on #803: station B's control port, 0.03 s
+// after it started).  Ports outside the ephemeral range cannot be taken that way.
+// UDP ports (freeUDPPort, the diversity input) come from the same window: a UDP
+// socket bound to port 0 takes one from the ephemeral range as well.
+const (
+	harnessPortLow  = 20000 // the lowest port the harness hands out
+	harnessPortSpan = 100   // a pair's broadcast port is base+100
+	harnessPortMin  = 1000  // the narrowest window worth drawing from
+	ephemeralFile   = "/proc/sys/net/ipv4/ip_local_port_range"
+)
+
+// ephemeralPortRange is the kernel's range for an outgoing connection's source
+// port: the system's where it says (Linux), else Linux's default.  macOS and the
+// BSDs start theirs higher (49152), so the default errs on the safe side there.
+func ephemeralPortRange() (lo, hi int) {
+	lo, hi = 32768, 60999
+	if b, err := os.ReadFile(ephemeralFile); err == nil {
+		var l, h int
+		if n, _ := fmt.Sscanf(strings.TrimSpace(string(b)), "%d %d", &l, &h); n == 2 && l > 0 && h >= l {
+			lo, hi = l, h
+		}
+	}
+	return lo, hi
+}
+
+// harnessPortWindow is the range every handed-out port lies in: below the
+// ephemeral range.  ok is false when that leaves too little room for a pair's
+// base and its base+100 (the caller then falls back to the kernel's pick).
+func harnessPortWindow() (lo, hi int, ok bool) {
+	ephLo, _ := ephemeralPortRange()
+	lo, hi = harnessPortLow, ephLo-1
+	return lo, hi, hi-harnessPortSpan-lo >= harnessPortMin
+}
+
+var portRand = rand.New(rand.NewSource(time.Now().UnixNano() ^ int64(os.Getpid())<<20))
+
+// hasIPv6 says whether this host can listen on IPv6 at all; where it cannot, a
+// port is checked on IPv4 only.
+var (
+	ipv6Once sync.Once
+	ipv6OK   bool
+)
+
+func hasIPv6() bool {
+	ipv6Once.Do(func() {
+		if ln, err := net.Listen("tcp6", "[::1]:0"); err == nil {
+			_ = ln.Close()
+			ipv6OK = true
+		}
+	})
+	return ipv6OK
+}
+
+// portFree says whether port p is free for proto ("tcp" or "udp") on every
+// address something might bind it on: 0.0.0.0, which is what Mercury binds,
+// and [::] where the host has IPv6, so a port held by an IPv6-only listener (a
+// rigctld, say) is not handed out either.  Go sets IPV6_V6ONLY on a "tcp6" or
+// "udp6" socket, so the two checks do not collide with each other.
+func portFree(proto string, p int) bool {
+	nets := []string{proto + "4"}
+	if hasIPv6() {
+		nets = append(nets, proto+"6")
+	}
+	var closers []io.Closer
+	defer func() {
+		for _, c := range closers {
+			_ = c.Close()
+		}
+	}()
+	for _, n := range nets {
+		host := "0.0.0.0"
+		if strings.HasSuffix(n, "6") {
+			host = "::"
+		}
+		addr := net.JoinHostPort(host, fmt.Sprint(p))
+		var c io.Closer
+		var err error
+		if proto == "udp" {
+			c, err = net.ListenPacket(n, addr)
+		} else {
+			c, err = net.Listen(n, addr)
+		}
+		if err != nil {
+			return false
+		}
+		closers = append(closers, c)
+	}
+	return true
+}
+
+// Ports are also claimed across processes: two `go test` runs on one machine
+// (two worktrees, say) each keep their own usedPorts and could hand out the same
+// port.  A claim is a write lock on byte p of one lock file per user, held until
+// the process exits, when the kernel drops it: nothing is left behind to clean
+// up.  fcntl locks belong to the process, so a second claim from this process
+// succeeds; usedPorts keeps those apart.
+var (
+	portLockOnce sync.Once
+	portLock     *os.File // never closed: closing any descriptor of it drops every claim
+)
+
+func portLockFile() *os.File {
+	portLockOnce.Do(func() {
+		path := filepath.Join(os.TempDir(), fmt.Sprintf("mercury-harness-ports-%d.lock", os.Getuid()))
+		// On failure nil: no coordination across processes, every claim holds.
+		portLock, _ = os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
+	})
+	return portLock
+}
+
+// claimPort takes port p for this process, or reports false when another
+// process holds it.
+func claimPort(p int) bool {
+	f := portLockFile()
+	if f == nil {
+		return true
+	}
+	lk := syscall.Flock_t{Type: syscall.F_WRLCK, Whence: io.SeekStart, Start: int64(p), Len: 1}
+	err := syscall.FcntlFlock(f.Fd(), syscall.F_SETLK, &lk)
+	if err == nil {
+		return true
+	}
+	// Held by another process; any other failure means locks do not work
+	// here, and the claim holds without them.
+	return !errors.Is(err, syscall.EAGAIN) && !errors.Is(err, syscall.EACCES)
+}
+
+// windowPorts returns a base below the ephemeral range such that none of its
+// ports (base, and base+extra for each of extras) is in use for proto, handed
+// out already, or claimed by another process; it reports false when the window
+// is not available or no base fits.  The caller holds portAllocMu.
+func windowPorts(proto string, extras ...int) (int, bool) {
+	lo, hi, ok := harnessPortWindow()
+	if !ok {
+		return 0, false
+	}
+	top := hi
+	for _, e := range extras {
+		if hi-e < top {
+			top = hi - e
+		}
+	}
+	span := top - lo + 1
+	start := portRand.Intn(span)
+next:
+	for i := 0; i < span; i++ {
+		base := lo + (start+i)%span
+		ports := []int{base}
+		for _, e := range extras {
+			ports = append(ports, base+e)
+		}
+		for _, p := range ports {
+			if _, used := usedPorts[p]; used {
+				continue next
+			}
+		}
+		for _, p := range ports {
+			if !portFree(proto, p) {
+				continue next
+			}
+		}
+		// Claimed last: a claim is not given back, so only ports that will
+		// be handed out are claimed.  One that another process holds after
+		// its siblings were claimed leaves those claimed and unused, which
+		// costs nothing but a few ports of the window.
+		for _, p := range ports {
+			if !claimPort(p) {
+				continue next
+			}
+		}
+		for _, p := range ports {
+			usedPorts[p] = struct{}{}
+		}
+		return base, true
+	}
+	return 0, false
+}
+
+// The fallback is the race the window exists to avoid, so a run that takes it
+// says so, once.
+var portFallbackOnce sync.Once
+
+func logPortFallback(t *testing.T) {
+	t.Helper()
+	portFallbackOnce.Do(func() {
+		lo, hi := ephemeralPortRange()
+		t.Logf("harness ports: no free room below the ephemeral range %d-%d, so ports "+
+			"come from the kernel's pick, which an outgoing connection can take "+
+			"before Mercury binds it", lo, hi)
+	})
+}
+
 func freePort(t *testing.T) int {
 	t.Helper()
 	portAllocMu.Lock()
 	defer portAllocMu.Unlock()
 
+	if port, ok := windowPorts("tcp"); ok {
+		return port
+	}
+	logPortFallback(t)
 	for i := 0; i < 50; i++ {
 		ln, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
@@ -273,11 +477,42 @@ func freePort(t *testing.T) int {
 	return 0
 }
 
+// freeUDPPort finds a UDP port nobody holds right now.
+func freeUDPPort(t *testing.T) int {
+	t.Helper()
+	portAllocMu.Lock()
+	defer portAllocMu.Unlock()
+
+	if port, ok := windowPorts("udp"); ok {
+		return port
+	}
+	logPortFallback(t)
+	for i := 0; i < 50; i++ {
+		c, err := net.ListenPacket("udp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("udp port: %v", err)
+		}
+		port := c.LocalAddr().(*net.UDPAddr).Port
+		_ = c.Close()
+		if _, used := usedPorts[port]; used {
+			continue
+		}
+		usedPorts[port] = struct{}{}
+		return port
+	}
+	t.Fatal("could not allocate a unique UDP port")
+	return 0
+}
+
 func freePortPair(t *testing.T) int {
 	t.Helper()
 	portAllocMu.Lock()
 	defer portAllocMu.Unlock()
 
+	if base, ok := windowPorts("tcp", 1, harnessPortSpan); ok {
+		return base
+	}
+	logPortFallback(t)
 	for i := 0; i < 50; i++ {
 		baseLn, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {

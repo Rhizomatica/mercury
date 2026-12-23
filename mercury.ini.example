@@ -62,7 +62,8 @@ output_device =
 capture_channel = left
 
 ; Sound system / IO API: auto, alsa, pulse, dsound, wasapi, oss, coreaudio, aaudio, hl2, shm, null, fifo
-; (default: auto — alsa on Linux, dsound on Windows)
+; (default: auto — tries alsa, pulse, then oss when built with OSSv4 on Linux;
+;  wasapi then dsound on Windows)
 ; hl2 is a Hermes-Lite 2 on the network, as radio and sound card: input_device
 ; is "auto" (the first that answers a broadcast) or its address; see [hl2]
 ; below and docs/HERMES-LITE-2.md.
@@ -261,6 +262,19 @@ rx_early_stop = false
 ; value off).
 rx_acq_fold = false
 
+; Real-time priority (SCHED_FIFO) for the threads that move audio to and
+; from the device (default: 0, off).  It may help on busy single-board
+; computers such as a Raspberry Pi, where other work can otherwise keep these
+; threads waiting long enough to lose audio.  0 leaves them at normal
+; priority; 20 is the suggested value to turn it on.
+; Linux and FreeBSD only.  Needs an rtprio limit of at least this value
+; (/etc/security/limits.conf, or LimitRTPRIO= for a systemd service) or
+; CAP_SYS_NICE; without one Mercury logs a warning once and carries on at
+; normal priority.  The MERCURY_RT_PRIORITY environment variable, if set,
+; overrides this.
+; Range: 0 .. 99 (values outside are ignored).
+rt_priority = 0
+
 [arq]
 
 ; Older files may still set no_progress_timeout_s, data_retry_slots,
@@ -327,16 +341,31 @@ call_max_s = 300
 ; changes: its floor is the 500 Hz MFSK.
 call_mfsk500 = true
 
-; Answer CALLs from 500 Hz (BW500) stations (default: true).  Set false to
-; refuse narrowband sessions you are called for: for wide stations in the US
-; ACDS segments, where wideband stations must operate and narrowband ones can
-; go elsewhere.  A
-; BW500 caller then gets no ACCEPT and your host no CONNECTED for it (a
-; scanner held while the CALL arrives is released after it); the caller keeps
-; calling until its call ends.  The CALL's bandwidth decides, not
-; its mode: a wide caller's CALLs on the 500 Hz MFSK are answered.  Your own
-; CONNECTs are unaffected (keep your BW wide to stay off 500 Hz yourself).
-; docs/TNC.md, "Not answering 500 Hz callers".
+; For a station that mostly calls gateways that scan (default: false).  A
+; gateway hears a CALL only if it starts while the gateway is on that
+; frequency, and the normal CALLs are 12 to 65 s apart.  Set true to call on
+; DATAC16 every 9 to 13 s, with every 8th CALL on the MFSK floor for weak
+; paths, and none on the 500 Hz MFSK from a wider station whatever
+; call_mfsk500 says.  A call to a weak station can take longer to connect, so
+; leave it false if you mostly call stations that stay on one frequency.  See
+; "Calling a scanning gateway" in docs/TNC.md.
+call_scanning = false
+
+; Take 500 Hz sessions (default: true).  Set false for a station that must
+; stay wide, as in the US ACDS segments, where wideband stations must operate
+; and narrowband ones can go elsewhere.  Then:
+; - a BW500 caller gets no ACCEPT and your host no CONNECTED for it (a scanner
+;   held while the CALL arrives is released after it); the caller keeps
+;   calling until its call ends.
+; - a CALL on the 500 Hz MFSK is not answered either, whoever sends it.  A
+;   wide caller's other CALLs are.
+; - a CONNECT of yours at BW2300 or BW2750 ends (DISCONNECTED) if the station
+;   answers at 500 Hz.  One made at BW500 still connects at 500 Hz, and so
+;   does a call you answer while your own host has set BW500 (a scanner may,
+;   per channel).
+; Your own CALLs on the 500 Hz MFSK are call_mfsk500's: set that false too.
+; The GUI's Settings > Connections > "Accept 500 Hz connections" is this setting.
+; docs/TNC.md, "Not taking 500 Hz sessions".
 answer_bw500 = true
 
 ; Ask for rung 7, 64-QAM (default: false).  It is the fastest rung, for a
@@ -585,6 +614,22 @@ channels = 1
 ; measured, frames only the extra receiver decodes give their data but are
 ; not answered.
 delay_ms = 300
+
+[compression]
+; Payload compression (PPMd7), as VARA's: the calling station decides, for
+; both directions of the session.
+;
+;   host   (default) the COMPRESSION command of the program connected to
+;          Mercury decides for the calls it makes: OFF, or TEXT / FILES (ON).
+;          Before any command it is on, as VARA's.  A call we answer follows
+;          the station that called.
+;   off    never compress, whatever the program or the peer asks.
+;
+; The payload arrives the same either way.  A block that does not shrink goes
+; as it came, so data already compressed (Winlink, images) costs one byte a
+; block.  An encrypted session is compressed too, before it is encrypted.  One
+; with a Mercury 1.9.28 or older never is.  A compressing session uses 8 MB of memory.
+mode = host
 
 [crypto]
 ; Encryption of ARQ sessions (Noise_KK_25519_ChaChaPoly_SHA256).

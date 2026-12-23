@@ -230,6 +230,7 @@ int mercury_init(int argc, char **argv, const char *default_config, const char *
     }
 
     const char *log = cli.log_file_path ? cli.log_file_path : log_path;
+    mercury_engine_set_keep_on_radio_fail(true);
     rc = mercury_engine_init(&cli.cfg, cli.cfg_path, log, cli.log_file_jsonl,
                              cli.startup_mode, cli.test_mode);
     if (rc == 0)
@@ -263,6 +264,11 @@ int mercury_config_loaded(void)
 int mercury_config_created(void)
 {
     return g_config_created ? 1 : 0;
+}
+
+int mercury_radio_ok(void)
+{
+    return mercury_engine_radio_init_failed() ? 0 : 1;
 }
 
 const char *mercury_log_status(void)

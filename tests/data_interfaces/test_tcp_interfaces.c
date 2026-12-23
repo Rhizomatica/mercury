@@ -111,6 +111,10 @@ int  arq_get_trx(void)    { return arq_conn.TRX; }
 static int  mock_cwid_host = -1;      /* -1: never said */
 static bool mock_station_id_on;
 void arq_station_id_host(bool cwid_on) { mock_cwid_host = cwid_on; }
+
+/* The host's COMPRESSION, as arq.c gets it. */
+static bool mock_compression_host;
+void arq_compression_set_host(bool on) { mock_compression_host = on; }
 bool arq_station_id_query(void) { return mock_station_id_on; }
 
 void arq_conn_get_calls(char *my_call, char *src_addr, char *dst_addr, size_t bufsz)
@@ -443,8 +447,26 @@ arq_info arq_conn = {0};
 
 /* ---- setUp / tearDown ---- */
 
+/* arq_wait_tcp_cmds_handled(): what had happened when MYCALL waited. */
+static int  wait_calls;
+static int  wait_seen_cmds;       /* commands submitted before the wait */
+static int  wait_seen_writes;     /* tcp_write() calls before the wait */
+static int  wait_seen_queued;     /* queued lines before the wait */
+static bool wait_return = true;
+bool arq_wait_tcp_cmds_handled(int timeout_ms)
+{
+    (void)timeout_ms;
+    wait_calls++;
+    wait_seen_cmds   = captured_cmd_count;
+    wait_seen_writes = tcp_write_call_count;
+    wait_seen_queued = queued_line_count;
+    return wait_return;
+}
+
 void setUp(void)
 {
+    wait_calls = wait_seen_cmds = wait_seen_writes = wait_seen_queued = 0;
+    wait_return = true;
     for (int i = 0; i < 8; i++)
         mock_net_status[i] = NET_CONNECTED;
     atomic_store(&host_holds_tnc, false);
@@ -592,6 +614,48 @@ void test_cmd_mycall_registered_follows_ok(void)
     TEST_ASSERT_GREATER_THAN_INT(0, queued_after_tcp_writes);
 }
 
+/* #818: OK and REGISTERED tell the host its callsigns are set, and it may
+ * ask CWID at once, which reads the callsign in the ARQ layer.  So MYCALL
+ * waits for the ARQ command thread after queueing every callsign (the primary
+ * and both secondaries) and before it writes anything. */
+void test_cmd_mycall_waits_for_arq_before_ok(void)
+{
+    char cmd[] = "MYCALL TEST1 SEC1 SEC2";
+    execute_control_command(cmd);
+
+    TEST_ASSERT_EQUAL_INT(1, wait_calls);
+    TEST_ASSERT_EQUAL_INT(3, wait_seen_cmds);
+    TEST_ASSERT_EQUAL_INT(0, wait_seen_writes);
+    TEST_ASSERT_EQUAL_INT(0, wait_seen_queued);
+    assert_ok_response();
+    TEST_ASSERT_EQUAL_STRING("REGISTERED TEST1\r", queued_lines[0]);
+}
+
+/* A command thread that does not answer in time only delays the reply: OK
+ * and REGISTERED still go out, as before #818. */
+void test_cmd_mycall_answers_when_arq_wait_times_out(void)
+{
+    wait_return = false;
+    char cmd[] = "MYCALL TEST1";
+    execute_control_command(cmd);
+
+    TEST_ASSERT_EQUAL_INT(1, wait_calls);
+    assert_ok_response();
+    TEST_ASSERT_EQUAL_INT(1, queued_line_count);
+    TEST_ASSERT_EQUAL_STRING("REGISTERED TEST1\r", queued_lines[0]);
+}
+
+/* A refused MYCALL queued nothing to wait for. */
+void test_cmd_refused_mycall_does_not_wait(void)
+{
+    arq_submit_return = -1;
+    char cmd[] = "MYCALL TEST1";
+    execute_control_command(cmd);
+
+    assert_wrong_response();
+    TEST_ASSERT_EQUAL_INT(0, wait_calls);
+}
+
 /* "REGISTERED <Call>" is per call sign in VARA, and MYCALL can carry
  * secondaries that Mercury will answer for, so each accepted one is
  * acknowledged -- in the order given, primary first.  With [crypto] off no
@@ -678,12 +742,26 @@ void test_cmd_public_on(void)
     TEST_ASSERT_TRUE(captured_cmd.flag);
 }
 
+/* VARA's COMPRESSION: OFF and TEXT / FILES (ON) set it, and any other argument
+ * (BPQ32 sends "COMPRESSION 1") is answered OK and changes nothing. */
 void test_cmd_compression(void)
 {
-    char cmd[] = "COMPRESSION TEXT";
-    execute_control_command(cmd);
-
-    assert_ok_response();
+    static const struct { const char *line; int set; } c[] = {
+        { "COMPRESSION OFF", 0 }, { "COMPRESSION TEXT", 1 }, { "COMPRESSION FILES", 1 },
+        { "COMPRESSION ON", 1 }, { "COMPRESSION 1", -1 }, { "COMPRESSION", -1 },
+        { "COMPRESSION OFF NOW", -1 },
+    };
+    for (size_t i = 0; i < sizeof(c) / sizeof(c[0]); i++)
+        for (int was = 0; was <= 1; was++)
+        {
+            char cmd[64];
+            snprintf(cmd, sizeof(cmd), "%s", c[i].line);
+            mock_compression_host = was;
+            tcp_write_call_count = 0;
+            execute_control_command(cmd);
+            assert_ok_response();
+            TEST_ASSERT_EQUAL_MESSAGE(c[i].set < 0 ? was : c[i].set, mock_compression_host, c[i].line);
+        }
     TEST_ASSERT_EQUAL(0, captured_cmd_count);
 }
 
@@ -3480,6 +3558,9 @@ int main(void)
     RUN_TEST(test_cmd_mycall);
     RUN_TEST(test_cmd_buffer_query_always_answers);
     RUN_TEST(test_cmd_mycall_registered_follows_ok);
+    RUN_TEST(test_cmd_mycall_waits_for_arq_before_ok);
+    RUN_TEST(test_cmd_mycall_answers_when_arq_wait_times_out);
+    RUN_TEST(test_cmd_refused_mycall_does_not_wait);
     RUN_TEST(test_cmd_mycall_registers_every_callsign);
     RUN_TEST(test_cmd_mycall_does_not_register_dropped_secondaries);
     RUN_TEST(test_cmd_listen_on);

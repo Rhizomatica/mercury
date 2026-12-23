@@ -89,4 +89,11 @@ int mercury_engine_modem_bandwidth_hz(void);
 /* ------------------------------------------------------------------ */
 bool mercury_engine_is_initialized(void);
 
+/* Allow the embedded desktop GUI to stay up when radio_io_init() fails at
+ * startup (e.g. radio powered off) so the operator can adjust Radio Config.
+ * Defaults to false so headless / systemd-supervised instances still exit
+ * non-zero and get restarted. */
+void mercury_engine_set_keep_on_radio_fail(bool keep);
+bool mercury_engine_radio_init_failed(void);
+
 #endif

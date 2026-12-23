@@ -41,13 +41,29 @@ What it models:
   required caller (`CReq`) calls only to offer and hangs up on an ACCEPT
   that did not take it; a required callee (`EReq`) answers only a CALL it
   takes.
+- Compression (`car_comp.h`, `compression_negotiate`, #506): the same shape.
+  The offer is a bit of the CALL of its own (byte 13), so two CONNECTs of one
+  id may differ in it (`cZoffer`: the client's `COMPRESSION` command), and the
+  answer is the ACCEPT's byte 8 bit 5, set only when the CALL offered.  The
+  callee compares ids alone: a CALL of the id it is answering gets the first
+  answer, whatever it offers, and the caller ignores an ACCEPT that took an
+  offer it did not make.  A session compresses if both ends took it,
+  encrypted or not (an encrypted one in its records, before they are sealed).
+  `ConnectHandshake_oneid.cfg` gives every CONNECT the same id, offering or
+  not: the two ends always agree (`AgreeZ`).
 - `arq:answer_bw500 = false` (`ENarrowOff`; bandwidth 1 is the 500 Hz
   token): the callee does not answer a 500 Hz CALL of a session it does not
   hold (`refuses_narrow`).  Unlike the required callee's refusal, which
   leaves its state as it was, this one comes after `fsm_connected` or
   `fsm_accepting` has ended the session the caller left: a connected or
   answering callee goes back to listening, and an ACCEPT fallback for
-  another session stays.
+  another session stays.  Nor does it answer a CALL on the 500 Hz MFSK
+  (`CarrierOff`; mutant `Mut_narrowcarrier`).  A wide caller with the
+  setting off ends its call on a 500 Hz ACCEPT, from a callee whose own
+  bandwidth was 500 Hz (`ESlots`), and runs no 500 Hz session it did not
+  ask for (`CallerWide`; mutant `Mut_narrowtake`):
+  `ConnectHandshake_cnarrow.cfg`, and both ends off,
+  `ConnectHandshake_bothnarrow.cfg`.
 
 Not modelled: the carrier (DATAC16 or MFSK: a frame is lost or not;
 ConnectCarrier below has it), the session once up (its turns, rungs and
@@ -79,6 +95,10 @@ Properties:
 - `Agree`: a connected callee and its caller both took the session to be
   encrypted, or both clear.  Otherwise one end waits for a handshake the
   other never sends, and the session fails closed.
+- `AgreeZ`: a connected callee and its caller both took the session to be
+  compressed, or both clear (the callee reads the same offer and answer the
+  caller does, and both leave an encrypted session clear), and a caller is
+  never both encrypted and compressed.
 - `ReqGate`: a required end that is connected is encrypted.
 - `NarrowOff`: a callee with `ENarrowOff` never holds or runs a 500 Hz
   session.
@@ -139,6 +159,14 @@ Results:
   answered a repeat anew).  Violates `Agree`: the callee's answer changes
   between two CALLs of the session (its key, or its client's ENCRYPT), and
   the caller decodes an ACCEPT of the old answer still in the air.
+- `Mut_zreanswer.cfg`: a repeated CALL gets a fresh answer to its compression
+  offer (the caller's `COMPRESSION` changed between two CONNECTs of one id, or the
+  callee's `[compression]`).  Violates
+  `AgreeZ`: the caller decodes an ACCEPT of the old answer still in the air.
+- `Mut_zanyaccept.cfg`: the caller takes an ACCEPT that took a compression
+  offer its CONNECT did not make.  Violates `AgreeZ`: the callee answers an
+  earlier CONNECT of the same id, which did offer, and compresses; the caller
+  goes plain.
 - `Mut_anyaccept.cfg`: the caller takes an ACCEPT that took an offer its
   CONNECT did not make (one of an earlier CONNECT of the same id).  No
   error since the offer is the id's low bit: an ACCEPT of the id answered
@@ -323,6 +351,31 @@ Results:
   `Connects` failed on a tie with the caller giving up, in the old code too:
   the reason for 0.25 s.  The floor call interval is safe from 21 s up (the
   code's is 24 s).
+- `ScanN`, `arq:call_scanning` (#807), a caller for a callee that scans: every
+  CALL on fast but each 8th, on the floor; 5 and 7 s in turn between them
+  (`IvScan`), the floor's interval before and after a floor CALL.  Off (0)
+  in every other config, whose counts it does not change.  `R` = 16, the
+  code's least; a horizon that takes in the first floor CALL.
+  - `ConnectCarrier_scan.cfg` (every path "any", decoders always on an
+    ACCEPT): `NoOverlap` holds.  `_scan_early`: `Early` holds.
+  - `Mut_scansense.cfg` (not a mutant of the code: `Sense` "any"): violates
+    `NoOverlap`.  This is the price: a floor ACCEPT the decoders miss is
+    keyed over, as before `call_interval_s` (#536).
+  - `ConnectCarrier_scan_floor.cfg` (the floor delivering, `Sense` "any"):
+    `Connects` holds all the same, on the floor CALL.
+  - `Mut_scanrush.cfg` (the CALL before a floor CALL waits `IvScan` too):
+    violates `Connects`, the floor CALL meeting a floor ACCEPT.  In the
+    connect sim (SIM_HD=1, asym:-4:-9) 16 of 40 connected; with the wait, 40.
+  - An MFSK-only caller (`MfskTx` "C") with `ScanN`: every CALL on the floor
+    (`ScanCarriers`), with `Deep` too, where without `ScanN` it rotates to
+    deep.  `ConnectCarrier_scan_cmfsk.cfg` (`Deep`, every path and `Sense`
+    "any"): `NoOverlap` and `FloorOnly` hold, 1159331 states; `_scan_cemfsk`
+    (both ends), 1159331; `_scan_cmfsk_floor` (the floor delivering):
+    `Connects`, 363489.  `Mut_scandeep.cfg` (that rotation kept, as this
+    model had it at first, unlike the code): violates `ScanCarriers`.
+  - An MFSK-only callee: `_scan_emfsk` (`Sense` "always"), `NoOverlap` and
+    `FloorOnly`, 580349; `_scan_emfsk_floor` (`Sense` "any"), `Connects`,
+    291549.
 - `Deep`, a caller wider than 500 Hz (the deep floor): a third carrier,
   `"deep"` (the 500 Hz MFSK, `LD` 108 = 27 s, call interval `IvDeep` 150 =
   37.5 s, the floor's decode allowance), joins the rotation after the fast

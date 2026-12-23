@@ -50,6 +50,9 @@ PROJECT_INC = -I../common -I../modem -I../modem/mfsk -I../datalink_arq -I../data
               $(INIPARSER_CFLAGS)
 
 CFLAGS = $(filter-out -MMD -MP,$(COMMON_CFLAGS)) $(UNITY_CFLAGS) $(UNITY_INC) $(PROJECT_INC)
+# The carousel's payload-compression backend (#506): the vendored PPMd7.
+CAR_COMP_SRC = ../datalink_arq/car_comp.c ../datalink_arq/ppmd7/Ppmd7.c ../datalink_arq/ppmd7/Ppmd7Enc.c \
+               ../datalink_arq/ppmd7/Ppmd7Dec.c
 UNAME_S := $(shell uname -s)
 ifeq ($(UNAME_S),Darwin)
 LDFLAGS = -lpthread -lm $(SAN_LDFLAGS) $(CRYPTO_LDFLAGS) $(FFTW3F_LDFLAGS)
@@ -65,16 +68,16 @@ ARQ_CRYPTO_SRC = ../datalink_arq/arq_crypto.c ../common/noise_kk.c
 ARQ_STUBS = datalink_arq/arq_test_stubs.c
 
 # Test executables
-TEST_BINS = test_ring_buffer test_arq_protocol test_mode_table test_arq_timing test_arq_fsm test_arq_reactor_lock \
-            test_tcp_interfaces test_resampler test_pcm24 test_cap_recover test_play_recover test_arq_sim \
-            test_arq_conn test_cfg_utils test_arq_tnc test_channel_busy \
+TEST_BINS = test_ring_buffer test_arq_protocol test_car_comp test_arq_compression test_mode_table test_arq_timing test_arq_fsm test_arq_reactor_lock \
+            test_tcp_interfaces test_resampler test_pcm24 test_cap_recover test_play_recover test_device_resolve test_audio_fallback test_arq_sim \
+            test_arq_conn test_arq_modem test_cfg_utils test_arq_tnc test_channel_busy \
             test_freedv_harq test_sock_wire test_rtp_wire test_rx_extra test_hl2_wire test_hl2_dsp test_virtual_clock test_watterson \
             test_mercury_prng test_bcast_file test_car_short_msg test_car_deaf_ack test_car_floor_mark \
             test_ofdm_acq test_ofdm_acq_fold test_acq_fold_switch test_rx_notch test_rx_blanker test_rx_filters_ladder test_ldpc_early_stop test_ldpc_flat test_ldpc_one_decoder test_qam64 test_tx_bpf test_crc_seed test_ui_status test_ui_devices test_ui_ptt_persist test_tx_pacing test_radio_port test_net_probe \
             test_radio_io_frequency test_mfsk test_rs_erasure test_carousel test_carousel_sim test_car_explore test_car_poll_size test_car_drop_rung test_car_pattern_late test_car_probe_up test_car_rung7 test_car_deaf_mfsk_keep \
             test_mfsk_harq test_mfsk_modem test_psk_modem test_ctl_modem test_rx_inflight test_pattern_ack_detection \
-            test_message_store test_ui_history test_ws_protocol \
-            test_monitor_frame test_rx_diversity test_gw_beacon test_station_id test_hermes_log test_host test_api_host test_bcast_carousel test_bcast_rx_host
+            test_message_store test_chan test_ui_history test_ws_protocol \
+            test_monitor_frame test_rx_diversity test_gw_beacon test_station_id test_hermes_log test_audio_rt test_host test_api_host test_bcast_carousel test_bcast_rx_host
 ifneq ($(strip $(CRYPTO_CFLAGS)),)
 TEST_BINS += test_noise_kk test_arq_crypto test_bcast_aead
 endif
@@ -101,13 +104,13 @@ endif
 # names its output test_foo.exe, so these never overwrite the native binaries.
 WIN_CC ?= x86_64-w64-mingw32-gcc
 WINE ?= wine
-WIN_TEST_BINS = test_ring_buffer test_arq_protocol test_arq_timing test_arq_fsm test_arq_sim test_arq_conn \
-                test_arq_tnc test_cfg_utils test_channel_busy test_cap_recover test_play_recover test_pcm24 test_dev_name \
+WIN_TEST_BINS = test_ring_buffer test_arq_protocol test_arq_timing test_arq_fsm test_arq_sim test_arq_conn test_arq_modem \
+                test_arq_tnc test_cfg_utils test_channel_busy test_cap_recover test_play_recover test_device_resolve test_pcm24 test_dev_name test_audio_fallback \
                 test_resampler test_freedv_harq test_sock_wire test_rtp_wire test_hl2_wire test_hl2_dsp \
                 test_virtual_clock test_watterson test_mercury_prng test_car_short_msg test_car_deaf_ack test_car_floor_mark \
                 test_carousel_sim test_car_poll_size test_car_drop_rung test_car_probe_up test_mfsk test_mfsk_harq test_rs_erasure \
                 test_rx_inflight test_tx_pacing test_radio_port test_radio_io_frequency test_ui_status \
-                test_ui_devices test_ui_ptt_persist test_ui_history test_ws_protocol test_message_store \
+                test_ui_devices test_ui_ptt_persist test_ui_history test_ws_protocol test_message_store test_chan \
                 test_monitor_frame test_gw_beacon test_station_id test_api_host
 
 .PHONY: all test test-windows clean
@@ -166,6 +169,9 @@ test_play_recover: audioio/test_play_recover.c $(UNITY_SRC) ../audioio/play_reco
                    ../common/ring_buffer_posix.c ../common/os_interop.c ../common/shm_posix.c
 	$(CC) $(CFLAGS) -I../audioio -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS)
 
+test_device_resolve: audioio/test_device_resolve.c $(UNITY_SRC) ../audioio/device_resolve.c
+	$(CC) $(CFLAGS) -I../audioio -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS)
+
 test_pcm24: audioio/test_pcm24.c $(UNITY_SRC)
 	$(CC) $(CFLAGS) -I../audioio -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS) -lm
 
@@ -173,16 +179,13 @@ test_pcm24: audioio/test_pcm24.c $(UNITY_SRC)
 test_dev_name: audioio/test_dev_name.c $(UNITY_SRC)
 	$(CC) $(CFLAGS) -I../audioio -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS)
 
+test_audio_fallback: audioio/test_audio_fallback.c $(UNITY_SRC) ../audioio/audio_fallback.c
+	$(CC) $(CFLAGS) -I../audioio -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS)
+
 # ARQ protocol tests (frame encode/decode, utilities)
 test_arq_protocol: datalink_arq/test_arq_protocol.c $(UNITY_SRC) $(ARQ_STUBS) \
                    ../common/virtual_clock.c ../datalink_arq/arq_protocol.c ../datalink_arq/arith.c
 	$(CC) $(CFLAGS) -I../modem/freedv -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS)
-
-# arq_mode_table against the modem's own sample counts and the broadcast path
-test_mode_table: datalink_arq/test_mode_table.c $(UNITY_SRC) ../common/virtual_clock.c \
-                 ../datalink_arq/arq_protocol.c ../datalink_arq/arith.c ../modem/framer.c \
-                 ../modem/freedv/libfreedvdata.a
-	$(CC) $(CFLAGS) -I../modem/freedv -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS) -lm
 
 # Monitor-mode frame reporter: a real CALL/CQ/broadcast frame in, the MONITOR
 # line out.  Shares the protocol/framer stubs with the ARQ tests above.
@@ -207,12 +210,22 @@ test_arq_timing: datalink_arq/test_arq_timing.c $(UNITY_SRC) $(ARQ_STUBS) \
                  ../datalink_arq/arith.c
 	$(CC) $(CFLAGS) -I../modem/freedv -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS)
 
-# ARQ FSM tests (state transitions, callback invocations)
+# The payload-compression backend (PPMd7, #506)
+test_car_comp: datalink_arq/test_car_comp.c $(UNITY_SRC) $(CAR_COMP_SRC) ../datalink_arq/car_comp.h
+	$(CC) $(CFLAGS) -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS)
+
+# What the payload compression costs a CPU (not part of `make test`): run it on
+# the machine that matters (a Pi 4):  ./car_comp_bench [file ...]
+car_comp_bench: datalink_arq/car_comp_bench.c $(CAR_COMP_SRC) ../datalink_arq/car_comp.h
+	$(CC) $(CFLAGS) -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS)
+
+# The FSM test includes car_comp.c to inject model allocation failures.
+# Keep it as a prerequisite, but don't compile it a second time.
 test_arq_fsm: datalink_arq/test_arq_fsm.c $(UNITY_SRC) $(ARQ_STUBS) \
-              ../datalink_arq/arq_fsm.c ../datalink_arq/carousel.c ../datalink_arq/rs_erasure.c ../common/virtual_clock.c \
+              ../datalink_arq/arq_fsm.c ../datalink_arq/carousel.c ../datalink_arq/rs_erasure.c $(CAR_COMP_SRC) ../common/virtual_clock.c \
               ../datalink_arq/arq_protocol.c ../datalink_arq/arq_timing.c \
-              ../datalink_arq/arith.c
-	$(CC) $(CFLAGS) -I../modem/freedv -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS)
+              ../datalink_arq/arith.c ../datalink_arq/car_comp.h
+	$(CC) $(CFLAGS) -I../modem/freedv -o $@ $(filter-out %/car_comp.c,$(filter %.c %.a %.o,$^)) $(LDFLAGS)
 
 # TCP TNC interface tests (command parsing, status emitters, broadcast framing)
 # Uses #include "tcp_interfaces.c" — framer.c provides write_frame_header
@@ -228,11 +241,11 @@ test_arq_fsm: datalink_arq/test_arq_fsm.c $(UNITY_SRC) $(ARQ_STUBS) \
 test_tcp_interfaces: data_interfaces/test_tcp_interfaces.c $(UNITY_SRC) ../modem/framer.c \
                      ../datalink_arq/arq_tnc.c ../data_interfaces/tcp_interfaces.c \
                      ../common/ring_buffer_posix.c ../common/shm_posix.c ../common/os_interop.c \
-                     ../common/mercury_modes.c $(ARQ_CRYPTO_SRC)
+                     ../common/mercury_modes.c $(ARQ_CRYPTO_SRC) $(CAR_COMP_SRC)
 	$(CC) $(CFLAGS) -I../modem/freedv -o $@ \
 	    data_interfaces/test_tcp_interfaces.c $(UNITY_SRC) ../modem/framer.c \
 	    ../datalink_arq/arq_tnc.c ../common/shm_posix.c ../common/os_interop.c \
-	    ../common/mercury_modes.c $(ARQ_CRYPTO_SRC) $(LDFLAGS)
+	    ../common/mercury_modes.c $(ARQ_CRYPTO_SRC) $(CAR_COMP_SRC) $(LDFLAGS)
 
 # Noise_KK_25519_ChaChaPoly_SHA256 against the published test vector.
 test_noise_kk: common/test_noise_kk.c common/noise_kk_vectors.h $(UNITY_SRC) \
@@ -245,7 +258,7 @@ test_bcast_aead: datalink_broadcast/test_bcast_aead.c $(UNITY_SRC) \
 	$(CC) $(CFLAGS) -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS)
 
 # ARQ session encryption: handshake sequencing, records, negotiation, overhead.
-test_arq_crypto: datalink_arq/test_arq_crypto.c $(UNITY_SRC) $(ARQ_CRYPTO_SRC) \
+test_arq_crypto: datalink_arq/test_arq_crypto.c $(UNITY_SRC) $(ARQ_CRYPTO_SRC) $(CAR_COMP_SRC) \
                  ../common/hermes_log.c ../datalink_arq/arq_crypto.h
 	$(CC) $(CFLAGS) -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS)
 
@@ -255,7 +268,7 @@ test_rs_erasure: sim/test_rs_erasure.c ../datalink_arq/rs_erasure.c ../datalink_
 
 # The carousel data plane on the sim's channel (not run by `make test`; a
 # bench, like ab_bench):  ./carousel_bench <seed> <channel> [bidir]
-CAROUSEL_SIM_SRC = sim/carousel_sim.c ../datalink_arq/carousel.c ../datalink_arq/rs_erasure.c \
+CAROUSEL_SIM_SRC = sim/carousel_sim.c ../datalink_arq/carousel.c ../datalink_arq/rs_erasure.c $(CAR_COMP_SRC) \
                    sim/sim_channel.c $(ARQ_STUBS) \
                    ../datalink_arq/arq_protocol.c ../datalink_arq/arith.c ../common/virtual_clock.c
 # The rung a short message is asked on, on carousel.c's own static functions
@@ -323,14 +336,14 @@ test_car_rung7: sim/test_car_rung7.c ../datalink_arq/carousel.c $(filter-out sim
 SIM_SRC = sim/sim_clock.c sim/sim_channel.c sim/sim_endpoint.c \
           sim/sim_translate.c sim/sim_core.c sim/sim_props.c
 test_arq_sim: sim/test_arq_sim.c $(UNITY_SRC) $(ARQ_STUBS) $(SIM_SRC) \
-              ../datalink_arq/arq_fsm.c ../datalink_arq/carousel.c ../datalink_arq/rs_erasure.c ../common/virtual_clock.c \
+              ../datalink_arq/arq_fsm.c ../datalink_arq/carousel.c ../datalink_arq/rs_erasure.c $(CAR_COMP_SRC) ../common/virtual_clock.c \
               ../datalink_arq/arq_protocol.c \
               ../datalink_arq/arq_timing.c ../datalink_arq/arith.c
 	$(CC) $(CFLAGS) -Isim -I../modem/freedv -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS)
 
 # The carousel data plane through the real FSM on the two-FSM sim
 test_carousel_sim: sim/test_carousel_sim.c $(UNITY_SRC) $(ARQ_STUBS) $(SIM_SRC) \
-              ../datalink_arq/arq_fsm.c ../datalink_arq/carousel.c ../datalink_arq/rs_erasure.c ../common/virtual_clock.c \
+              ../datalink_arq/arq_fsm.c ../datalink_arq/carousel.c ../datalink_arq/rs_erasure.c $(CAR_COMP_SRC) ../common/virtual_clock.c \
               ../datalink_arq/arq_protocol.c \
               ../datalink_arq/arq_timing.c ../datalink_arq/arith.c
 	$(CC) $(CFLAGS) -Isim -I../modem/freedv -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS)
@@ -338,7 +351,7 @@ test_carousel_sim: sim/test_carousel_sim.c $(UNITY_SRC) $(ARQ_STUBS) $(SIM_SRC) 
 # Deterministic A/B bench (not part of `make test`):
 #   SIM_CS=400 ./ab_bench <seed> <channel> [bidir]
 ab_bench: sim/ab_bench.c $(ARQ_STUBS) $(SIM_SRC) \
-          ../datalink_arq/arq_fsm.c ../datalink_arq/carousel.c ../datalink_arq/rs_erasure.c ../common/virtual_clock.c \
+          ../datalink_arq/arq_fsm.c ../datalink_arq/carousel.c ../datalink_arq/rs_erasure.c $(CAR_COMP_SRC) ../common/virtual_clock.c \
           ../datalink_arq/arq_protocol.c \
           ../datalink_arq/arq_timing.c ../datalink_arq/arith.c
 	$(CC) $(CFLAGS) -Isim -I../modem/freedv -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS)
@@ -346,7 +359,7 @@ ab_bench: sim/ab_bench.c $(ARQ_STUBS) $(SIM_SRC) \
 # Connect/disconnect times over the two-FSM sim (not part of `make test`):
 #   ./conn_bench <seed> <channel> [callee]
 conn_bench: sim/conn_bench.c $(ARQ_STUBS) $(SIM_SRC) \
-          ../datalink_arq/arq_fsm.c ../datalink_arq/carousel.c ../datalink_arq/rs_erasure.c ../common/virtual_clock.c \
+          ../datalink_arq/arq_fsm.c ../datalink_arq/carousel.c ../datalink_arq/rs_erasure.c $(CAR_COMP_SRC) ../common/virtual_clock.c \
           ../datalink_arq/arq_protocol.c \
           ../datalink_arq/arq_timing.c ../datalink_arq/arith.c
 	$(CC) $(CFLAGS) -Isim -I../modem/freedv -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS)
@@ -355,7 +368,7 @@ conn_bench: sim/conn_bench.c $(ARQ_STUBS) $(SIM_SRC) \
 # while frames are lost (a bench, not run by `make test`):
 #   ./idle_drop <snr_db> <per> <seeds> <idle_s> [fade_hz]
 idle_drop: sim/idle_drop.c $(ARQ_STUBS) $(SIM_SRC) \
-          ../datalink_arq/arq_fsm.c ../datalink_arq/carousel.c ../datalink_arq/rs_erasure.c ../common/virtual_clock.c \
+          ../datalink_arq/arq_fsm.c ../datalink_arq/carousel.c ../datalink_arq/rs_erasure.c $(CAR_COMP_SRC) ../common/virtual_clock.c \
           ../datalink_arq/arq_protocol.c \
           ../datalink_arq/arq_timing.c ../datalink_arq/arith.c
 	$(CC) $(CFLAGS) -Isim -I../modem/freedv -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS)
@@ -363,6 +376,9 @@ idle_drop: sim/idle_drop.c $(ARQ_STUBS) $(SIM_SRC) \
 # arq_conn accessor correctness tests (single-threaded; locking verified by TSan)
 test_arq_conn: datalink_arq/test_arq_conn.c $(UNITY_SRC) \
                datalink_arq/arq_conn_accessors.c
+	$(CC) $(CFLAGS) -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS)
+
+test_arq_modem: datalink_arq/test_arq_modem.c $(UNITY_SRC) ../datalink_arq/arq_modem.c
 	$(CC) $(CFLAGS) -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS)
 
 test_cfg_utils: common/test_cfg_utils.c $(UNITY_SRC) \
@@ -373,16 +389,32 @@ test_cfg_utils: common/test_cfg_utils.c $(UNITY_SRC) \
 	    -DCFG_UTILS_H_PATH='"$(abspath ../common/cfg_utils.h)"' \
 	    -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS)
 
+# #481: real-time audio scheduling, off by default and a no-op when off
+test_audio_rt: common/test_audio_rt.c $(UNITY_SRC) ../common/audio_rt.c ../common/hermes_log.c
+	$(CC) $(CFLAGS) -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS)
+
 # A -L path that cannot be opened must say so, not fail silently.
 # The test supplies the clock, to take the log past 0000Z.
 test_hermes_log: common/test_hermes_log.c $(UNITY_SRC) ../common/hermes_log.c
-	$(CC) $(CFLAGS) -Dclock_gettime=test_clock_gettime -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS)
+	$(CC) $(CFLAGS) -Dclock_gettime=test_clock_gettime -Dfclose=test_fclose -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS)
 
 # ARQ→TNC seam test (standalone TU, no threads/bus)
 # #579 regression: the TCP reactor never waits on g_sess_lock while the event
 # loop holds it, blocked on a full RX ring.  Includes arq.c for its statics.
 test_arq_reactor_lock: datalink_arq/test_arq_reactor_lock.c $(UNITY_SRC) ../datalink_arq/arq.c \
-                       ../datalink_arq/arq_fsm.c ../datalink_arq/carousel.c ../datalink_arq/rs_erasure.c \
+                       ../datalink_arq/arq_fsm.c ../datalink_arq/carousel.c ../datalink_arq/rs_erasure.c $(CAR_COMP_SRC) \
+                       ../datalink_arq/arq_protocol.c ../datalink_arq/arq_timing.c ../datalink_arq/arith.c \
+                       ../datalink_arq/arq_channels.c ../datalink_arq/arq_trace.c ../datalink_arq/arq_tnc.c \
+                       ../common/ring_buffer_posix.c ../common/os_interop.c ../common/shm_posix.c \
+                       ../common/virtual_clock.c ../common/hermes_log.c ../common/message_store.c \
+                       ../common/chan.c ../common/queue.c ../modem/framer.c ../modem/station_id.c \
+                       ../modem/freedv/libfreedvdata.a \
+                       $(ARQ_CRYPTO_SRC)
+	$(CC) $(CFLAGS) -I../modem/freedv -I.. -o $@ $(filter-out ../datalink_arq/arq.c,$(filter %.c %.a %.o,$^)) $(LDFLAGS)
+
+# The compression negotiation in the session glue (arq.c included for its statics, #506)
+test_arq_compression: datalink_arq/test_arq_compression.c $(UNITY_SRC) ../datalink_arq/arq.c \
+                       ../datalink_arq/arq_fsm.c ../datalink_arq/carousel.c ../datalink_arq/rs_erasure.c $(CAR_COMP_SRC) \
                        ../datalink_arq/arq_protocol.c ../datalink_arq/arq_timing.c ../datalink_arq/arith.c \
                        ../datalink_arq/arq_channels.c ../datalink_arq/arq_trace.c ../datalink_arq/arq_tnc.c \
                        ../common/ring_buffer_posix.c ../common/os_interop.c ../common/shm_posix.c \
@@ -601,6 +633,12 @@ MFSK_SRC = ../modem/mfsk/mfsk.c ../modem/mfsk/mfsk_ofdm.c ../modem/mfsk/mfsk_syn
            ../modem/mfsk/mfsk_ldpc_1_16.c ../modem/mfsk/mfsk_ldpc_2_16.c ../modem/mfsk/mfsk_ldpc_3_16.c \
            ../modem/mfsk/mfsk_ldpc_5_16.c ../modem/mfsk/mfsk_ldpc_8_16.c
 
+# arq_mode_table against the modem's own sample counts and the broadcast path
+test_mode_table: datalink_arq/test_mode_table.c $(UNITY_SRC) ../common/virtual_clock.c \
+                 ../datalink_arq/arq_protocol.c ../datalink_arq/arith.c ../modem/framer.c \
+                 ../modem/modem_mfsk.c $(MFSK_SRC) ../modem/modem_psk.c ../modem/psk/mpsk.c $(FREEDV_LIB)
+	$(CC) $(CFLAGS) -I../modem -I../modem/psk -I../modem/freedv -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS) -lm
+
 # Chase combining across separated MFSK bursts: does summing LLRs from copies
 # that individually fail actually decode?
 test_mfsk_harq: modem/test_mfsk_harq.c ../modem/mfsk/mfsk_ldpc.c ../modem/mfsk/mfsk_ldpc_8_16.c
@@ -611,8 +649,9 @@ test_rx_inflight: modem/test_rx_inflight.c $(UNITY_SRC)
 	$(CC) $(CFLAGS) -I../modem -o $@ $(filter %.c,$^) $(LDFLAGS)
 
 # MFSK modem backend (burst TX/RX through the vtable); links libfreedvdata for CRC16
-test_mfsk_modem: modem/test_mfsk_modem.c $(UNITY_SRC) ../modem/modem_mfsk.c $(MFSK_SRC) $(FREEDV_LIB)
-	$(CC) $(CFLAGS) -I../modem -I../modem/freedv -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS) -lm
+test_mfsk_modem: modem/test_mfsk_modem.c $(UNITY_SRC) ../modem/modem_mfsk.c $(MFSK_SRC) \
+                 ../utils/bench_common.c ../common/watterson.c ../common/mercury_prng.c $(FREEDV_LIB)
+	$(CC) $(CFLAGS) -I.. -I../utils -I../modem/freedv -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS) -lm
 
 # PSK modem backend (round trip through the vtable, CRC seed, noise)
 test_psk_modem: modem/test_psk_modem.c $(UNITY_SRC) ../modem/modem_psk.c ../modem/psk/mpsk.c $(FREEDV_LIB)
@@ -650,6 +689,9 @@ test_ui_ptt_persist: gui_interface/test_ui_ptt_persist.c $(UNITY_SRC) \
 	$(CC) $(CFLAGS) -U HAVE_HAMLIB -U HAVE_HERMES_SHM -I../gui_interface -I../datalink_arq -I../modem -I../modem/freedv \
 	    -I../common -I../common/iniparser -I../data_interfaces -I../audioio -I../radio_io -o $@ \
 	    $(filter %.c %.a %.o,$^) $(LDFLAGS) -lm
+
+test_chan: common/test_chan.c $(UNITY_SRC) ../common/chan.c ../common/queue.c ../common/chan.h ../common/queue.h
+	$(CC) $(CFLAGS) -I../common -o $@ $(filter %.c,$^) $(LDFLAGS)
 
 clean:
 	rm -f $(TEST_BINS) *.exe *.d

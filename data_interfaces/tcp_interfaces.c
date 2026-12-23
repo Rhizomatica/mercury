@@ -569,6 +569,9 @@ static bool single_int_word(const char *word, long *out)
  * against the previous callsign.  False until a MYCALL says otherwise, so a
  * callsign set only in the ini is not checked, as before. */
 static atomic_bool mycall_cannot_call = false;
+
+/* How long MYCALL's OK waits for the ARQ layer to take the callsigns. */
+#define MYCALL_APPLY_WAIT_MS 1000
 static bool callsign_encodable(const char *call, size_t max_len)
 {
     size_t n = strlen(call);
@@ -793,6 +796,17 @@ static void execute_control_command(char *buffer)
                          CALLSIGN_MAX_SIZE, "%s", tok);
         }
 
+        /* The callsigns reach the ARQ layer through its command queue, but a
+         * host takes OK and REGISTERED to mean they are set: Pat and the
+         * tests ask CWID right after, and its answer needs the callsign.
+         * Answered first, that CWID read the previous one, empty at startup,
+         * and said OFF (#818).  Bounded: a command thread held up by
+         * something else delays the reply by at most this much, and then it
+         * goes out as before. */
+        if (!arq_wait_tcp_cmds_handled(MYCALL_APPLY_WAIT_MS))
+            HLOGW("tcp-ctl", "MYCALL %s: answered before the ARQ layer applied it "
+                  "(no reply from its command thread in %d ms)",
+                  primary_call, MYCALL_APPLY_WAIT_MS);
         tcp_write(CTL_TCP_PORT, (uint8_t *)"OK\r", 3);
 
         /* REGISTERED is emitted here, on this thread, rather than from the ARQ
@@ -1052,10 +1066,22 @@ static void execute_control_command(char *buffer)
         return;
     }
 
-    if (command_args(buffer, "COMPRESSION"))
+    const char *comp = command_args(buffer, "COMPRESSION");
+    if (comp)
     {
-        /* No-op, with any argument: hosts send it at start ("COMPRESSION 1"
-         * from BPQ32).  "COMPRESSIONX" is not the command. */
+        /* VARA's: OFF, or TEXT (ON is the same) or FILES, one coder here for
+         * both.  From the next CONNECT, for both directions of the session;
+         * a call we answer follows its caller's.  Any other argument is OK
+         * and changes nothing: hosts send it at start ("COMPRESSION 1" from
+         * BPQ32).  "COMPRESSIONX" is not the command. */
+        char arg[8] = "", extra[2] = "";
+        if (sscanf(comp, " %7s %1s", arg, extra) == 1)
+        {
+            if (!strcmp(arg, "OFF"))
+                arq_compression_set_host(false);
+            else if (!strcmp(arg, "ON") || !strcmp(arg, "TEXT") || !strcmp(arg, "FILES"))
+                arq_compression_set_host(true);
+        }
         tcp_write(CTL_TCP_PORT, (uint8_t *)"OK\r", 3);
         return;
     }
@@ -1917,6 +1943,7 @@ static void close_ctl_client(int *ctl_client_fd, int *data_client_fd, bool notif
     /* ENCRYPT OFF is the leaving client's: the next one, or the host program,
      * starts with encryption as the station's [crypto] says (#410 review). */
     (void)arq_crypto_set_client_off(false);
+    arq_compression_set_host(true);
     /* CWID ON is the leaving client's too: the next one gets no ID, and no
      * IDSENT or IDHEARD, until it asks ([arq] station_id = always_on is
      * the station's, kept apart in the ARQ, #754 review). */
@@ -1957,6 +1984,7 @@ static bool host_release_tnc(void)
     if (!atomic_exchange(&host_holds_tnc, false))
         return false;
     (void)arq_crypto_set_client_off(false);   /* as close_ctl_client */
+    arq_compression_set_host(true);
     arq_station_id_host(false);
     modem_set_monitor_enabled(false);
     arq_cmd_msg_t cmd;
@@ -2201,6 +2229,7 @@ void *arq_reactor_thread(void *port)
                      * queued to the command thread could run after its
                      * ENCRYPT OFF, and undo it (#410 review). */
                     (void)arq_crypto_set_client_off(false);
+                    arq_compression_set_host(true);
                     arq_station_id_host(false);
                     atomic_store(&ctl_client_local, fd_is_loopback(fd));
                     ctl_client = fd;

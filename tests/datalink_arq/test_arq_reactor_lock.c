@@ -143,6 +143,9 @@ static uint8_t rx_storage[DATA_RX_BUFFER_SIZE];
 
 void setUp(void)
 {
+    g_evq_head = g_evq_tail = g_evq_count = 0;
+    atomic_store(&g_payload_sent, 0);
+    atomic_store(&g_payload_written, 0);
     data_rx_buffer_arq = circular_buf_init(rx_storage, DATA_RX_BUFFER_SIZE);
     g_app_tx_buf = circular_buf_init(g_app_tx_storage, APP_TX_BUF_SIZE);
     g_initialized = true;
@@ -150,6 +153,8 @@ void setUp(void)
     g_rx_dropped = 0;
     g_rx_abort_sent = false;
     TEST_ASSERT_EQUAL_INT(0, arq_channel_bus_init(&g_bus));
+    atomic_store(&g_cmd_sent, 0);             /* a test may leave commands unhandled */
+    atomic_store(&g_cmd_handled, 0);
     atomic_store(&reader_attached, true);
     received = calloc(1, TOTAL);
 }
@@ -165,6 +170,60 @@ void tearDown(void)
     arq_channel_bus_dispose(&g_bus);
     circular_buf_free(data_rx_buffer_arq);
     circular_buf_free(g_app_tx_buf);
+}
+
+static void expect_event(arq_event_id_t id)
+{
+    arq_event_t ev;
+    pthread_mutex_lock(&g_evq_lock);
+    bool got = evq_pop_locked(&ev);
+    pthread_mutex_unlock(&g_evq_lock);
+    TEST_ASSERT_TRUE(got);
+    TEST_ASSERT_EQUAL_INT(id, ev.id);
+}
+
+/* A host burst while the event loop is still in a dispatch. Closing the
+ * buffered channel lets the real bridge drain it synchronously. */
+void test_payload_burst_leaves_room_for_disconnect(void)
+{
+    enum { CHUNK = 128 };
+    uint8_t bytes[8192];     /* 64 writes, one per event queue slot */
+    for (size_t i = 0; i < sizeof(bytes); ++i)
+        bytes[i] = (uint8_t)(i / CHUNK + i);
+    for (size_t i = 0; i < sizeof(bytes); i += CHUNK)
+        TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_payload(bytes + i, CHUNK));
+    TEST_ASSERT_EQUAL_INT(0, chan_close(g_bus.tcp_payload));
+    arq_payload_bridge_worker(NULL);
+    arq_cmd_msg_t cmd = { .type = ARQ_CMD_DISCONNECT };
+    handle_cmd(&cmd);
+
+    TEST_ASSERT_EQUAL_size_t(sizeof(bytes), size_buffer(g_app_tx_buf));
+    TEST_ASSERT_EQUAL_INT(0, read_buffer(g_app_tx_buf, received, sizeof(bytes)));
+    TEST_ASSERT_EQUAL_MEMORY(bytes, received, sizeof(bytes));
+    expect_event(ARQ_EV_APP_DATA_READY);
+    expect_event(ARQ_EV_APP_DISCONNECT);
+    TEST_ASSERT_EQUAL_size_t(0, g_evq_count);
+}
+
+void test_ready_notifications_do_not_cross_other_events_or_a_drain(void)
+{
+    g_evq_head = g_evq_tail = ARQ_EV_QUEUE_CAP - 1;
+    arq_event_t ready = { .id = ARQ_EV_APP_DATA_READY };
+    arq_event_t done = { .id = ARQ_EV_TX_COMPLETE };
+    evq_push(&ready);
+    evq_push(&ready);          /* tail wrapped to zero */
+    evq_push(&done);
+    evq_push(&done);
+    evq_push(&ready);
+    evq_push(&ready);
+    expect_event(ready.id);
+    expect_event(done.id);
+    expect_event(done.id);
+    expect_event(ready.id);
+    TEST_ASSERT_EQUAL_size_t(0, g_evq_count);
+    evq_push(&ready);
+    expect_event(ready.id);
+    TEST_ASSERT_EQUAL_size_t(0, g_evq_count);
 }
 
 void test_reactor_drains_while_a_delivery_waits_under_the_session_lock(void)
@@ -386,6 +445,121 @@ void test_an_abort_the_full_bus_refused_goes_on_the_event_loops_next_pass(void)
     TEST_ASSERT_EQUAL_INT(ARQ_CMD_ABORT, types[0]);
 }
 
+/* ---- #818: MYCALL's OK waits for the command thread ----
+ * arq_wait_tcp_cmds_handled() with the real command thread: once it says yes,
+ * what was queued before it is in effect. */
+static int submit_call(arq_cmd_type_t type, const char *call)
+{
+    arq_cmd_msg_t cmd;
+    memset(&cmd, 0, sizeof(cmd));
+    cmd.type = type;
+    snprintf(cmd.arg0, sizeof(cmd.arg0), "%s", call);
+    return arq_submit_tcp_cmd(&cmd);
+}
+
+void test_wait_returns_once_the_queued_callsigns_are_set(void)
+{
+    pthread_t bridge;
+    pthread_create(&bridge, NULL, arq_cmd_bridge_worker, NULL);
+
+    int refused = 0, timeouts = 0, early = 0;
+    for (int i = 0; i < 500; i++)
+    {
+        char first[CALLSIGN_MAX_SIZE], second[CALLSIGN_MAX_SIZE];
+        snprintf(first, sizeof(first), "T%d", i);
+        snprintf(second, sizeof(second), "T%d-1", i);
+        refused += submit_call(ARQ_CMD_SET_CALLSIGN, first) != 0;
+        refused += submit_call(ARQ_CMD_ADD_SECONDARY_CALLSIGN, second) != 0;
+        timeouts += !arq_wait_tcp_cmds_handled(5000);
+        pthread_mutex_lock(&g_conn_lock);
+        early += strcmp(arq_conn.my_call_sign, first) != 0 ||
+                 arq_conn.secondary_call_count != 1 ||
+                 strcmp(arq_conn.secondary_calls[0], second) != 0;
+        pthread_mutex_unlock(&g_conn_lock);
+    }
+
+    arq_channel_bus_close(&g_bus);            /* ends the command thread */
+    pthread_join(bridge, NULL);
+    TEST_ASSERT_EQUAL_INT(0, refused);
+    TEST_ASSERT_EQUAL_INT(0, timeouts);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, early, "the wait ended before the callsigns were set");
+}
+
+/* A command thread that is held up: the wait ends at its limit, and says so. */
+void test_wait_gives_up_at_its_limit(void)
+{
+    TEST_ASSERT_TRUE(arq_wait_tcp_cmds_handled(0));            /* nothing queued */
+    TEST_ASSERT_EQUAL_INT(0, submit_call(ARQ_CMD_SET_CALLSIGN, "TESTA"));   /* and no thread to take it */
+    TEST_ASSERT_FALSE(arq_wait_tcp_cmds_handled(50));
+}
+
+static int pending_sent, cancel_sent;
+static void count_pending(void) { pending_sent++; }
+static void count_cancel(void)  { cancel_sent++; }
+static const arq_tnc_callbacks_t count_tnc = {
+    .send_pending = count_pending,
+    .send_cancelpending = count_cancel,
+};
+
+/* The event loop checks the scanner hold after each pass. The pass that
+ * queues the DISCONNECT ends before the TX worker reports TX_STARTED. */
+static void queue_abort_disconnect(void)
+{
+    arq_set_tnc_callbacks(&count_tnc);
+    pending_sent = cancel_sent = 0;
+    arq_fsm_init(&g_sess);
+    g_sess.conn_state = ARQ_CONN_DISCONNECTING;
+    g_sess.crc_seed = 42;
+    g_host_told = true;
+    abort_hold(1000);
+    TEST_ASSERT_EQUAL_INT(1, pending_sent);
+
+    arq_event_t ev = { .id = ARQ_EV_TIMER_ACK };
+    arq_fsm_dispatch(&g_sess, &ev);
+    TEST_ASSERT_TRUE(arq_td_sent(&g_sess));
+    TEST_ASSERT_FALSE(g_sess.tx_active);
+    abort_hold(1700);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, cancel_sent, "released before TX_STARTED");
+}
+
+static void clear_abort_hold(void)
+{
+    g_host_told = false;
+    abort_hold(1000 + ARQ_ABORT_SCAN_HOLD_MS + 20);
+    arq_fsm_release(&g_sess);
+    arq_set_tnc_callbacks(NULL);
+}
+
+void test_abort_hold_is_bounded_even_if_the_tx_worker_stalls(void)
+{
+    queue_abort_disconnect();
+    abort_hold(1000 + ARQ_ABORT_SCAN_HOLD_MS - 1);
+    TEST_ASSERT_EQUAL_INT(0, cancel_sent);
+    abort_hold(1000 + ARQ_ABORT_SCAN_HOLD_MS);
+    abort_hold(1000 + ARQ_ABORT_SCAN_HOLD_MS + 10);
+    TEST_ASSERT_EQUAL_INT(1, cancel_sent);
+    TEST_ASSERT_EQUAL_INT(2, pending_sent);
+    clear_abort_hold();
+}
+
+void test_abort_holds_a_scanner_until_the_disconnect_finishes(void)
+{
+    queue_abort_disconnect();
+    arq_event_t ev = { .id = ARQ_EV_TX_STARTED };
+    arq_fsm_dispatch(&g_sess, &ev);
+    abort_hold(1750);
+    TEST_ASSERT_EQUAL_INT(0, cancel_sent);
+    abort_hold(1000 + ARQ_PENDING_HOLD_MS);
+    TEST_ASSERT_EQUAL_INT(2, pending_sent);
+    TEST_ASSERT_EQUAL_INT(0, cancel_sent);
+    ev.id = ARQ_EV_TX_COMPLETE;
+    arq_fsm_dispatch(&g_sess, &ev);
+    abort_hold(28500);
+    abort_hold(28510);
+    TEST_ASSERT_EQUAL_INT(1, cancel_sent);
+    clear_abort_hold();
+}
+
 /* ---- #410 review: a late connect's handshake holds the scanning host ----
  * The ACCEPT fallback's hold ended (CANCELPENDING, g_pending_ms 0), and the
  * caller connected later, inside the fallback: as the responder, the
@@ -394,10 +568,6 @@ void test_an_abort_the_full_bus_refused_goes_on_the_event_loops_next_pass(void)
 #if defined(ARQ_HAVE_CRYPTO)
 #include <sodium.h>
 #include <sys/stat.h>
-
-static int pending_sent;
-static void count_pending(void) { pending_sent++; }
-static const arq_tnc_callbacks_t count_tnc = { .send_pending = count_pending };
 
 static void write_key(const char *path, const uint8_t *k)
 {
@@ -470,6 +640,12 @@ int main(void)
     RUN_TEST(test_a_drop_ends_the_session_with_one_abort);
     RUN_TEST(test_nothing_is_delivered_after_a_drop_even_to_a_returning_reader);
     RUN_TEST(test_an_abort_the_full_bus_refused_goes_on_the_event_loops_next_pass);
+    RUN_TEST(test_wait_returns_once_the_queued_callsigns_are_set);
+    RUN_TEST(test_wait_gives_up_at_its_limit);
+    RUN_TEST(test_payload_burst_leaves_room_for_disconnect);
+    RUN_TEST(test_ready_notifications_do_not_cross_other_events_or_a_drain);
     RUN_TEST(test_late_connect_handshake_sends_pending_again);
+    RUN_TEST(test_abort_holds_a_scanner_until_the_disconnect_finishes);
+    RUN_TEST(test_abort_hold_is_bounded_even_if_the_tx_worker_stalls);
     return UNITY_END();
 }

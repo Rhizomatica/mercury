@@ -83,6 +83,10 @@
 #define CFG_KEY_RX_BLANKER          "audio:rx_blanker"
 #define CFG_KEY_RX_EARLY_STOP       "audio:rx_early_stop"
 #define CFG_KEY_RX_ACQ_FOLD         "audio:rx_acq_fold"
+#define CFG_KEY_RT_PRIORITY         "audio:rt_priority"
+
+/* Keep in step with AUDIO_RT_DEFAULT_PRIORITY (common/audio_rt.h).  0: off. */
+#define CFG_RT_PRIORITY_DEFAULT     0
 #define CFG_KEY_TNC_KEEPALIVE_S     "tnc:keepalive_s"
 #define CFG_KEY_TNC_BUFFER_REPORT_MS "tnc:buffer_report_ms"
 #define CFG_KEY_TNC_ABSORB_IDLE_DISCONNECT_S "tnc:absorb_idle_disconnect_s"
@@ -90,6 +94,7 @@
 #define CFG_KEY_ARQ_SILENCE_FALLBACK_S        "arq:silence_fallback_s"
 #define CFG_KEY_ARQ_CALL_MAX_S                "arq:call_max_s"
 #define CFG_KEY_ARQ_CALL_MFSK500              "arq:call_mfsk500"
+#define CFG_KEY_ARQ_CALL_SCANNING             "arq:call_scanning"
 #define CFG_KEY_ARQ_ANSWER_BW500              "arq:answer_bw500"
 #define CFG_KEY_ARQ_RUNG7                     "arq:rung7"
 #define CFG_KEY_ARQ_STEADY_CLIMB              "arq:steady_climb"
@@ -158,6 +163,7 @@ static inline bool cfg_busy_release_ok(long threshold_db, long hysteresis_db)
  * amateur rules forbid encryption in many places.  The paths are the ones the
  * HERMES installer writes; they are config keys, not constants, so a station
  * can run as a normal user or on a system where /etc/mercury does not exist. */
+#define CFG_KEY_COMPRESSION_MODE              "compression:mode"
 #define CFG_KEY_CRYPTO_MODE                   "crypto:mode"
 #define CFG_KEY_CRYPTO_KEY_FILE               "crypto:key_file"
 #define CFG_KEY_CRYPTO_PEERS_DIR              "crypto:peers_dir"
@@ -174,6 +180,7 @@ typedef struct {
     bool     tls_enabled;           /* false = ws, true = wss */
     char     tls_cert[512];         /* PEM certificate chain, wss only */
     char     tls_key[512];          /* PEM private key, wss only */
+    char     compression_mode[16];  /* "host" | "off" (#506) */
     char     crypto_mode[16];       /* "off" | "optional" | "required" */
     char     crypto_key_file[512];
     char     crypto_peers_dir[512];
@@ -219,6 +226,9 @@ typedef struct {
                                          * on the 500 Hz MFSK (27 s frames).
                                          * Default true; false suits calling
                                          * scanning gateways.                */
+    bool     call_scanning;             /* ARQ: repeat CALLs quickly, for
+                                         * gateways that scan (#807).
+                                         * Default false.                    */
     bool     answer_bw500;              /* ARQ: answer CALLs that advertise
                                          * 500 Hz.  Default true; false for
                                          * stations in the US ACDS segments. */
@@ -273,6 +283,12 @@ typedef struct {
                                     * where two candidates tie to within
                                     * floating-point rounding.  false
                                     * (default): the stock search. */
+    int      rt_priority;           /* SCHED_FIFO priority for the threads
+                                    * that move audio to and from the device
+                                    * (Linux and FreeBSD).  0 = off (the
+                                    * default), 1..99; 20 is suggested.  The
+                                    * MERCURY_RT_PRIORITY environment variable
+                                    * overrides it.  See common/audio_rt.h. */
     int      tnc_keepalive_s;       /* IAMALIVE interval on the TNC control
                                     * port. Default 60, clamped 5..600.   */
     int      tnc_buffer_report_ms;  /* BUFFER report interval on the TNC

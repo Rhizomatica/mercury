@@ -292,7 +292,16 @@ static void ring_push(const char *line, size_t len, uint64_t seq)
 static uint64_t line_seq(const char *line)
 {
     const char *p = strstr(line, "\"seq\":");
-    return p ? strtoull(p + 6, NULL, 10) : 0;
+    if (!p)
+        return 0;
+    p += 6;
+    if (*p < '0' || *p > '9')
+        return 0;
+    errno = 0;
+    unsigned long long val = strtoull(p, NULL, 10);
+    if (errno == ERANGE)
+        return 0;
+    return (uint64_t)val;
 }
 
 /* Flush a stdio stream's buffered data through to the storage device.  POSIX
@@ -752,11 +761,24 @@ int msg_store_init(const char *path, int max_lines)
             if (seq <= g_store.last_seq)
             {
                 char numbered[MSG_MAX_LINE];
+                const char *seq_pos = strstr(line, "\"seq\":");
+                int m = -1;
                 seq = g_store.last_seq + 1;
-                int m = line[0] == '{' && !strstr(line, "\"seq\":")
-                        ? snprintf(numbered, sizeof(numbered), "{\"seq\":%llu,%s",
-                                   (unsigned long long)seq, line + 1)
-                        : -1;
+                if (line[0] == '{' && !seq_pos)
+                {
+                    m = snprintf(numbered, sizeof(numbered), "{\"seq\":%llu,%s",
+                                 (unsigned long long)seq, line + 1);
+                }
+                else if (seq_pos)
+                {
+                    const char *val_start = seq_pos + 6;
+                    const char *val_end = val_start;
+                    while (*val_end && *val_end != ',' && *val_end != '}')
+                        val_end++;
+                    m = snprintf(numbered, sizeof(numbered), "%.*s%llu%s",
+                                 (int)(val_start - line), line,
+                                 (unsigned long long)seq, val_end);
+                }
                 if (m > 0 && (size_t)m < sizeof(numbered))
                 {
                     ring_push(numbered, (size_t)m, seq);

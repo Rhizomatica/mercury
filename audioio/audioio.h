@@ -58,6 +58,16 @@ int audioio_init_buffers(void);
  * exact match only).  Set before audioio_init_internal; "" for none. */
 void audioio_set_saved_device_names(const char *capture_name, const char *playback_name);
 
+/* Current resolved capture and playback device ids (from audioio_init_internal
+ * or audioio_restart).  May be empty ("") when using the subsystem default. */
+void audioio_get_resolved_devices(char *capture_out, size_t capture_len,
+                                  char *playback_out, size_t playback_len);
+
+/* True when startup resolution refused to open the configured capture (mode=1)
+ * or playback (mode=0) device because its ALSA index is now occupied by a
+ * different card and saved_name had zero or multiple matches. */
+bool audioio_device_unresolved(int mode);
+
 /* [audio] pulse_keepalive: on PulseAudio, keep the playback stream fed with
  * silence between transmissions (#591).  Read when the playback thread
  * starts, so set it before audioio_init_internal (or an audioio_restart). */
@@ -139,6 +149,21 @@ bool audioio_rings_external(int audio_system);
  * written.  A build with only one entry (e.g. CoreAudio on macOS) has no
  * runtime choice; a UI should hide its subsystem picker then. */
 int audioio_available_subsystems(int *subsystems, int max);
+
+/* Fill subsystems[0..max-1] with the compiled-in local audio backends in
+ * automatic startup-probe order (excluding network/virtual backends such as
+ * hl2/shm/null/fifo/sock/rtp).  Returns the number written. */
+int audioio_auto_subsystems(int *subsystems, int max);
+
+/* Stop any audio threads left running after a failed startup probe, tear down
+ * any partially initialized backend state, and record both paths FAILED with
+ * `reason` so the UI surfaces one combined error while staying open. */
+void audioio_abort_failed(const char *reason);
+
+/* Mark whether audioio is currently running a startup auto-probe.  While true,
+ * ALSA opens use SND_PCM_NONBLOCK (restoring blocking mode once opened) so a
+ * busy exclusive PCM fails immediately instead of blocking pthread_join(). */
+void audioio_set_probing(bool probing);
 
 /* The Hermes-Lite 2's radio settings (-x hl2): frequency (0 = unset, never
  * transmits), RX gain -12..+48 dB, TX drive 0..255, the 5 W PA.  Live: a

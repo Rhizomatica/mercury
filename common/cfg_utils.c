@@ -45,6 +45,7 @@ void cfg_set_defaults(mercury_config *cfg)
     cfg->tls_enabled        = false;                 /* ws     */
     snprintf(cfg->tls_cert, sizeof(cfg->tls_cert), "%s", CFG_SSL_CERT);
     snprintf(cfg->tls_key,  sizeof(cfg->tls_key),  "%s", CFG_SSL_KEY);
+    snprintf(cfg->compression_mode, sizeof(cfg->compression_mode), "host");
     snprintf(cfg->crypto_mode, sizeof(cfg->crypto_mode), "off");
     snprintf(cfg->crypto_key_file, sizeof(cfg->crypto_key_file), "%s",
              CFG_CRYPTO_DEFAULT_KEY_FILE);
@@ -93,10 +94,12 @@ void cfg_set_defaults(mercury_config *cfg)
     cfg->rx_blanker            = false;
     cfg->rx_early_stop         = false;
     cfg->rx_acq_fold           = false;
+    cfg->rt_priority           = CFG_RT_PRIORITY_DEFAULT;
     cfg->retry_stagger_ms            = ARQ_RETRY_STAGGER_MS_DEFAULT;
     cfg->silence_fallback_s          = ARQ_SILENCE_FALLBACK_S_DEFAULT;
     cfg->call_max_s                  = ARQ_CALL_MAX_S_DEFAULT;
     cfg->call_mfsk500                = ARQ_CALL_MFSK500_DEFAULT;
+    cfg->call_scanning               = ARQ_CALL_SCANNING_DEFAULT;
     cfg->answer_bw500                = ARQ_ANSWER_BW500_DEFAULT;
     cfg->rung7                       = false;
     cfg->steady_climb                = false;
@@ -590,6 +593,8 @@ static bool cfg_read_dict(mercury_config *cfg, dictionary *ini, const char *ini_
 
     cfg->call_mfsk500 = (bool) iniparser_getboolean(ini, CFG_KEY_ARQ_CALL_MFSK500,
                                                     cfg->call_mfsk500 ? 1 : 0);
+    cfg->call_scanning = (bool) iniparser_getboolean(ini, CFG_KEY_ARQ_CALL_SCANNING,
+                                                     cfg->call_scanning ? 1 : 0);
 
     cfg->answer_bw500 = (bool) iniparser_getboolean(ini, CFG_KEY_ARQ_ANSWER_BW500,
                                                     cfg->answer_bw500 ? 1 : 0);
@@ -663,6 +668,9 @@ static bool cfg_read_dict(mercury_config *cfg, dictionary *ini, const char *ini_
                                                      cfg->rx_early_stop ? 1 : 0);
     cfg->rx_acq_fold = (bool) iniparser_getboolean(ini, CFG_KEY_RX_ACQ_FOLD,
                                                    cfg->rx_acq_fold ? 1 : 0);
+
+    if (cfg_get_int(ini, CFG_KEY_RT_PRIORITY, &i, ini_path) &&
+        i >= 0 && i <= 99) cfg->rt_priority = i;
 
     cfg->store_enabled = (bool) iniparser_getboolean(ini, CFG_KEY_STORE_ENABLED,
                                                      cfg->store_enabled ? 1 : 0);
@@ -754,6 +762,17 @@ static bool cfg_read_dict(mercury_config *cfg, dictionary *ini, const char *ini_
             fprintf(stderr, "cfg_read: [diversity] rtp_ssrc '%s' ignored (0..4294967295)\n", s);
     }
 
+    /* Payload compression (#506).  An unknown mode is refused, like crypto's:
+     * a typo of "off" must not leave it on. */
+    s = iniparser_getstring(ini, CFG_KEY_COMPRESSION_MODE, NULL);
+    if (s) {
+        if (strcmp(s, "off") && strcmp(s, "host")) {
+            fprintf(stderr, "cfg_read: invalid [compression] mode '%s' "
+                    "(use host or off)\n", s);
+            return false;     /* the caller owns ini, as with [crypto] below */
+        }
+        snprintf(cfg->compression_mode, sizeof(cfg->compression_mode), "%s", s);
+    }
     /* An unknown crypto mode is refused, never read as "off": a typo such as
      * "requierd" from an operator who meant to encrypt must not quietly give
      * them cleartext. */
@@ -908,6 +927,7 @@ bool cfg_write(const mercury_config *cfg, const char *ini_path)
     fprintf(f, "silence_fallback_s = %d\n", cfg->silence_fallback_s);
     fprintf(f, "call_max_s = %d\n", cfg->call_max_s);
     fprintf(f, "call_mfsk500 = %s\n", cfg->call_mfsk500 ? "true" : "false");
+    fprintf(f, "call_scanning = %s\n", cfg->call_scanning ? "true" : "false");
     fprintf(f, "answer_bw500 = %s\n", cfg->answer_bw500 ? "true" : "false");
     fprintf(f, "rung7 = %s\n", cfg->rung7 ? "true" : "false");
     fprintf(f, "steady_climb = %s\n", cfg->steady_climb ? "true" : "false");
@@ -932,6 +952,7 @@ bool cfg_write(const mercury_config *cfg, const char *ini_path)
     fprintf(f, "rx_blanker = %s\n", cfg->rx_blanker ? "true" : "false");
     fprintf(f, "rx_early_stop = %s\n", cfg->rx_early_stop ? "true" : "false");
     fprintf(f, "rx_acq_fold = %s\n", cfg->rx_acq_fold ? "true" : "false");
+    fprintf(f, "rt_priority = %d\n", cfg->rt_priority);
 
     fprintf(f, "\n[tnc]\n");
     fprintf(f, "keepalive_s = %d\n", cfg->tnc_keepalive_s);
@@ -972,6 +993,9 @@ bool cfg_write(const mercury_config *cfg, const char *ini_path)
     fprintf(f, "rtp_iface = \"%s\"\n", escaped);
     fprintf(f, "rtp_port = %d\n", cfg->div_rtp_port);
     fprintf(f, "rtp_ssrc = %u\n", (unsigned) cfg->div_rtp_ssrc);
+
+    fprintf(f, "\n[compression]\n");
+    fprintf(f, "mode = %s\n", cfg->compression_mode);
 
     fprintf(f, "\n[crypto]\n");
     fprintf(f, "mode = %s\n", cfg->crypto_mode);
@@ -1105,6 +1129,7 @@ bool cfg_write_template(const char *ini_path)
     X(RX_BLANKER,          rx_blanker,              CFG_BOOL,    CFG_AS_BOOL) \
     X(RX_EARLY_STOP,       rx_early_stop,           CFG_BOOL,    CFG_AS_BOOL) \
     X(RX_ACQ_FOLD,         rx_acq_fold,             CFG_BOOL,    CFG_AS_BOOL) \
+    X(RT_PRIORITY,         rt_priority,             CFG_INT,     CFG_AS_INT) \
     X(TNC_KEEPALIVE_S,     tnc_keepalive_s,         CFG_INT,     CFG_AS_INT) \
     X(TNC_BUFFER_REPORT_MS, tnc_buffer_report_ms,   CFG_INT,     CFG_AS_INT) \
     X(TNC_ABSORB_IDLE_DISCONNECT_S, tnc_absorb_idle_disconnect_s, CFG_INT, CFG_AS_INT) \
@@ -1112,6 +1137,7 @@ bool cfg_write_template(const char *ini_path)
     X(ARQ_SILENCE_FALLBACK_S, silence_fallback_s,   CFG_INT,     CFG_AS_INT) \
     X(ARQ_CALL_MAX_S,      call_max_s,              CFG_INT,     CFG_AS_INT) \
     X(ARQ_CALL_MFSK500,    call_mfsk500,            CFG_BOOL,    CFG_AS_BOOL) \
+    X(ARQ_CALL_SCANNING,   call_scanning,           CFG_BOOL,    CFG_AS_BOOL) \
     X(ARQ_ANSWER_BW500,    answer_bw500,            CFG_BOOL,    CFG_AS_BOOL) \
     X(ARQ_RUNG7,           rung7,                   CFG_BOOL,    CFG_AS_BOOL) \
     X(ARQ_STEADY_CLIMB,    steady_climb,            CFG_BOOL,    CFG_AS_BOOL) \
@@ -1137,6 +1163,7 @@ bool cfg_write_template(const char *ini_path)
     X(HL2_RX_GAIN_DB,      hl2_rx_gain_db,          CFG_INT,     CFG_AS_INT) \
     X(HL2_TX_DRIVE,        hl2_tx_drive,            CFG_INT,     CFG_AS_INT) \
     X(HL2_PA,              hl2_pa,                  CFG_BOOL,    CFG_AS_BOOL) \
+    X(COMPRESSION_MODE,    compression_mode,        CFG_STR,     CFG_AS_WRITTEN) \
     X(CRYPTO_MODE,         crypto_mode,             CFG_STR,     CFG_AS_WRITTEN) \
     X(CRYPTO_KEY_FILE,     crypto_key_file,         CFG_STR,     CFG_AS_WRITTEN) \
     X(CRYPTO_PEERS_DIR,    crypto_peers_dir,        CFG_STR,     CFG_AS_WRITTEN) \

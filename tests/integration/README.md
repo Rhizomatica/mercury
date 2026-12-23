@@ -91,6 +91,7 @@ conditions (all optional; default is codec2 `ch` on an effectively clean link):
 | `MERCURY_CH_FADING_FWD` / `_REV` | per-direction fading profile (`none` disables one direction) |
 | `MERCURY_TEST_PAYLOAD_KB` | transfer size in KB (default ~102 bytes = 3 DATAC15 frames) |
 | `MERCURY_TEST_RUNG7` | `1`: both stations of `TestMercuryARQTransfer` ask for rung 7, 64-QAM (`[arq] rung7`, off by default) |
+| `MERCURY_TEST_HOST_CMD_A` / `_B` | `TestMercuryARQTransfer`, and `_A` in `TestMercuryARQEncrypted`: one more command from that station's host before the call (`COMPRESSION OFF`) |
 | `MERCURY_TEST_INI_BODY` / `_A` / `_B` | `TestMercuryARQTransfer`: an ini body for both stations, or one (the per-station one wins), layered over B's diversity ini and under `MERCURY_TEST_RUNG7` (a later key wins). The bench's own ports, `-m` and bandwidth win over it. A key the startup config dump calls unknown or removed fails the run |
 | `MERCURY_TEST_EXPECT_LOG` / `_B` | `TestMercuryARQTransfer`: text station A's (or B's) log must contain, e.g. the config dump's `audio:rx_early_stop = true` to show a body's value took effect |
 | `MERCURY_TEST_CRYPTO` | `TestMercuryARQEncrypted`: `off`, `optional` or `required` (the default); anything else fails. `off` runs with no `[crypto]` section, so it also runs on a build without libsodium. Each run logs a `CRYPTO-TIMING` line (connect and transfer) to pair the arms |

@@ -13,8 +13,18 @@ name: UT
 on:
   pull_request:
     branches: [mercuryv2]
+    # Documentation only: nothing here is built or tested.
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'Doxyfile'
   push:
     branches: [mercuryv2]
+    # Documentation only: nothing here is built or tested.
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'Doxyfile'
   workflow_dispatch:
     inputs:
       branch:
@@ -22,6 +32,12 @@ on:
         required: false
         type: string
         default: 'mercuryv2'
+
+# A new push to a pull request cancels the run of the previous one.  Any other
+# run gets a group of its own and is never cancelled.
+concurrency:
+  group: ut-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   unit-tests:

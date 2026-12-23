@@ -410,6 +410,11 @@ Results:
   (178 290 before the caller's owed ack, 56 041 before the host's notice, 41 421 before the
   silence after an M_END, 21 317 before the caller's drain, 10 645 before the callee's owed ack, 4 957 before the
   last word, 2 069 before M_END).
+- `SessionTeardown_oneid.cfg`: `SessionTeardown.cfg` with every session on the
+  very same id (`SIDS = {1}`) -- a repeated id at its worst.  No
+  error, 333 090 distinct states: a DISCONNECT
+  of one session cannot end the next, and none is revived.  (`SIDS = {1, 2}`
+  there already repeated an id; this is the whole pool.)
 - `SessionTeardown_lossy.cfg`: the same with any frame lost.  No error,
   15 654 605 distinct states (14 024 981 before the callee's quiet exit,
   #745; 11 077 245 before the watchdog told the peer,
@@ -457,7 +462,10 @@ Results:
   callee still replying.
 - `Mut_abortsilent.cfg`: lossless, the callee's ABORT ends it without
   keying its DISCONNECT.  It violates `Clean`: the caller is left to its
-  watchdog (#218).
+  watchdog (#218). The runner uses `-lncheck final` for this mutant:
+  a periodic liveness check can find `Mutual` first on a slower run.
+  Checking liveness at the end lets the safety counterexample appear
+  consistently without weakening any property of the normal model.
 - An ABORT while our DISCONNECT is on the air (#665): the model's keydowns are
   atomic, so its ABORT has always let that keydown finish ("M sends one
   DISCONNECT ... also when one is already out"), and the code, which cut it
