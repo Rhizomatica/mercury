@@ -4584,6 +4584,7 @@ static const char *app_wait_why(const car_t *c)
 {
     if (!c->master)              return "the peer's next keydown: I key only in its slots";
     if (c->tx_busy)              return "my keydown on the air, then the peer's answer slot";
+    if (!c->m_keyed && c->m_state == MS_WAIT) return "the ACCEPT turnaround guard";
     if (c->m_state == MS_WAIT)   return "the peer's answer slot";
     return "a time clear of the peer's slots";
 }

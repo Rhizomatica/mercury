@@ -264,7 +264,13 @@ Properties: `NoOverlap` (no two keydowns at once; with decoders always
 catching an ACCEPT, and since `call_interval_s` with `Sense` "any" too); `Early` (the fast forward path and the floor delivering, the fast
 return dead: connected on the second CALL's answer, no third CALL);
 `Connects` (the floor delivering, decoders catching ACCEPTs or not:
-connected by the horizon).
+connected by the horizon).  `FirstGuard` checks the transition on which
+the caller decodes the ACCEPT: its first round must start at least `TG`
+later, even if the ACCEPT was not sensed.  This is stronger than not
+overlapping the ACCEPT.  `ConnectCarrier_sense.cfg` checks three
+quarter-second ticks for the code's 700 ms guard.  The model does not
+choose data versus a poll; `test_car_first_keydown_guards_unsensed_accept`
+checks both, including a write halfway through the guard.
 
 Results:
 
