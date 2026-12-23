@@ -48,6 +48,63 @@
 #define MFSK_SYNC_SYM_FLOOR (MFSK_SYNC_ACCEPT / 3.0)
 #endif
 
+/* Fine timing tries every sample within a symbol of a coarse peak.
+ * For a single tone each adjacent dot product only needs the samples
+ * leaving and entering the window. Screen out clear misses in small
+ * blocks. Always score possible winners directly, in the original order. */
+enum { FINE_LOOKS = 256 };
+
+static inline double norm2(double complex z)
+{
+    return creal(z) * creal(z) + cimag(z) * cimag(z);
+}
+
+static double fine_screen(const double complex *rx, const double complex *tmpl,
+                          const double *energy, int symbols, int n, int looks, double *score)
+{
+    if (n < 2 || n > 640 || looks < 8) return 0;
+    memset(score, 0, (size_t)looks * sizeof(*score));
+    for (int k = 0; k < symbols; k++, tmpl += n, rx += n)
+    {
+        if (cabs(tmpl[0]) < 1e-12 || cabs(tmpl[1]) < 1e-12) return 0;
+        double complex rot = tmpl[1] / tmpl[0];
+        rot /= cabs(rot);
+        double complex t = tmpl[0], dot = 0;
+        double e = 0, err = 0;
+        for (int j = 0; j < n; j++)
+        {
+            err += norm2(t - tmpl[j]);
+            dot += t * conj(rx[j]);
+            e += norm2(rx[j]);
+            t *= rot;
+        }
+        /* Reject non-tones, including a template with several streams. */
+        if (!(err <= energy[k] * 1e-20)) return 0;
+        double seen = e;
+        for (int j = 0; j < looks; j++)
+        {
+            if (j)
+            {
+                double complex x = rx[j - 1], y = rx[j - 1 + n];
+                /* t is the tone at n. Shift the surviving terms back one. */
+                dot = (dot - tmpl[0] * conj(x) + t * conj(y)) * conj(rot);
+                seen += norm2(y);
+                e += norm2(y) - norm2(x);
+            }
+            /* A quiet window after a loud one can lose precision; an
+             * erased symbol changes the divisor. Score either directly. */
+            if (e < seen * 1e-3 || e * energy[k] < 1e-26) score[j] = -1;
+            else if (score[j] >= 0) score[j] += norm2(dot) / (energy[k] * e);
+        }
+    }
+    double top = 0;
+    for (int j = 0; j < looks; j++)
+        if (score[j] > top) top = score[j];
+    /* Leave room for template error (relative norm <= 1e-10), sliding
+     * roundoff and near ties. A nonpositive cutoff disables the screen. */
+    return top - 1e-6 * symbols;
+}
+
 static int build_tmpl(const mfsk_t *m, const ofdm_frame_t *o, int postamble,
                       double complex *tmpl_out, double *sym_energy_out)
 {
@@ -175,9 +232,22 @@ int mfsk_sync_search(const double complex *rx, int rx_len, int interp,
     for (int c = 0; c < n_cand; c++)
     {
         int coarse = cand[c].pos;
+        double score[FINE_LOOKS], cutoff = 0;
+        int first = 0, last = -1;
         for (int d = coarse - search_half; d <= coarse + search_half; d += interp)
         {
             if (d < 0) continue;
+            if (interp == 1 && d > last)
+            {
+                first = d;
+                last = rx_len - template_nsymb * Nofdm;
+                if (last < d) break;
+                if (last > coarse + search_half) last = coarse + search_half;
+                if (last >= d + FINE_LOOKS) last = d + FINE_LOOKS - 1;
+                cutoff = fine_screen(rx + d, tmpl, sym_energy, template_nsymb,
+                                     Nofdm, last - first + 1, score);
+            }
+            if (cutoff > 0 && score[d - first] >= 0 && score[d - first] < cutoff) continue;
             double total = 0.0; int valid = 0, oob = 0;
             for (int k = 0; k < template_nsymb && !oob; k++)
             {
