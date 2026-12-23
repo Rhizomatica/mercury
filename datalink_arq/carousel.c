@@ -573,6 +573,11 @@ static bool inline_ok(const car_t *c, int lv)
 {
     return lv > 0 && mode_payload(lmode(c, lv)) - FRAME_HDR - INLINE_CTL >= SEG_HDR + CAR_PIECE;
 }
+static bool both_anchor(int kind)
+{
+    return kind == ANC_BOTH || kind == ANC_BOTH_FLOOR;
+}
+
 /* My next poll with a round rides in the round: on a rung that holds it,
  * where the peer listens (the opening, or an answered round).  The one
  * test both for the keydown's length and for what goes out: a keydown keyed
@@ -584,8 +589,8 @@ static bool inline_poll(const car_t *c)
     /* A one-frame floor answer was explicitly invited in M's opening
      * round. M bound its payload decoder to the floor before keying.
      * Do not infer this from a locally capped tx_level alone. */
-    if (!c->master && !c->s_tx_end && c->anc.on && c->anc.kind == ANC_BOTH &&
-        c->anc.floor_reply && c->tx_level == 0 && c->tx_n == 1 && g_short_rung)
+    if (!c->master && !c->s_tx_end && c->anc.on && c->anc.kind == ANC_BOTH_FLOOR &&
+        c->tx_level == 0 && c->tx_n == 1 && g_short_rung)
         return true;
     if (!inline_ok(c, c->tx_level)) return false;
     if (c->ok_lv == c->tx_level) return true;
@@ -595,7 +600,7 @@ static bool inline_poll(const car_t *c)
     if (!g_short_rung) return false;
     if (c->master)
         return !c->m_keyed && c->peer_level_known && c->tx_level == c->peer_snr_level;
-    return !c->s_tx_end && c->anc.on && c->anc.kind == ANC_BOTH;
+    return !c->s_tx_end && c->anc.on && both_anchor(c->anc.kind);
 }
 static uint64_t round_air(const car_t *c, int lv, int n)
 {
@@ -2894,7 +2899,7 @@ static int m_round_fit(const car_t *c, int lv, uint64_t now)
  * (h_n, kept in round_frames: s_on_data), and M knows what it sent. */
 static bool rx_round_declared(const car_t *c)
 {
-    return !c->master && c->anc.on && c->anc.kind == ANC_BOTH;
+    return !c->master && c->anc.on && both_anchor(c->anc.kind);
 }
 
 static int round_fit(const car_t *c, uint64_t now)
@@ -3908,7 +3913,6 @@ static void s_anchor(car_t *c, int kind, uint8_t mk, uint64_t eh, uint32_t d, in
     c->anc.on = true; c->anc.kind = kind; c->anc.mk = mk; c->anc.eh = eh;
     c->anc.p = k ? slot_period(c, d, rp) : 0; c->anc.k = (uint8_t)k; c->anc.i = 0;
     c->anc.sent_round = false;
-    c->anc.floor_reply = false;
     c->anc.d = d; c->anc.waited = false;
     c->idle = false;
     arm(c, CAR_T_S, eh + TG_MS);
@@ -4085,7 +4089,7 @@ static void s_slot(car_t *c, uint64_t now)
      * may be answering it.  My start may be up to the anchor's lateness
      * allowance after the slot opens (M's slot holds it), and my answer is
      * no longer for starting later: wait up to half of it. */
-    if (c->anc.i == 0 && !c->anc.waited && (c->anc.kind == ANC_BOTH || c->anc.kind == ANC_ROUND) &&
+    if (c->anc.i == 0 && !c->anc.waited && (both_anchor(c->anc.kind) || c->anc.kind == ANC_ROUND) &&
         !c->tx_busy && !has_data(c) && c->deliver_seq != c->seq_at_ask && peer_direction_done(c)) {
         uint32_t wait = c->anc.d / 2 < APP_GRACE_MS ? c->anc.d / 2 : APP_GRACE_MS;
         c->anc.waited = true;
@@ -4110,6 +4114,7 @@ static void s_slot(car_t *c, uint64_t now)
             if (c->anc.i == 0) s_answer(c, now, c->anc.kind == ANC_REQ);
             break;
         case ANC_BOTH:
+        case ANC_BOTH_FLOOR:
             if (c->anc.i == 0) s_answer_both(c, now);
             break;
         default:                             /* ANC_DONE */
@@ -4127,7 +4132,7 @@ static void s_on_data(car_t *c, uint64_t now, const msg_t *m, int lv)
     if (lv != c->rx_level) return;           /* the payload decoder is on another mode */
     s_heard_m(c, now);
     peer_data_heard(c, now);
-    bool both = c->anc.on && c->anc.kind == ANC_BOTH && c->anc.mk == m->poll_id;
+    bool both = c->anc.on && both_anchor(c->anc.kind) && c->anc.mk == m->poll_id;
     if (both) {
         /* ...the size its poll said (h_n) stays: seen + left misses the
          * frames lost before the last one heard, and the poll's is exact */
@@ -4172,9 +4177,8 @@ static void s_on_ctl(car_t *c, uint64_t now, const msg_t *m, int mode)
             c->peer_hi_known = true; c->peer_unopened = m->unopened;
             uint32_t dr = d_of_mode(lmode(c, m->h_level));
             if (m->inline_end) {
-                s_anchor(c, ANC_BOTH, (uint8_t)m->poll_id, m->inline_end, dr, 0, 0);
-                if (!c->rx_late)
-                    c->anc.floor_reply = m->level == 0 && m->n == 1 && m->h_level > 0 && m->h_n == 1;
+                bool floor_reply = m->level == 0 && m->n == 1 && m->h_level > 0 && m->h_n == 1;
+                s_anchor(c, floor_reply ? ANC_BOTH_FLOOR : ANC_BOTH, (uint8_t)m->poll_id, m->inline_end, dr, 0, 0);
             } else s_anchor(c, ANC_BOTH, (uint8_t)m->poll_id, eh + CHAIN_GAP_MS + round_air(c, m->h_level, m->h_n),
                           d > dr ? d : dr, 0, 0);
         } else if (m->n) {
@@ -4775,7 +4779,7 @@ uint64_t car_peer_keydown_until(const car_t *c)
      * keydown's end, and my first slot after it (s_on_data, s_on_ctl).  Not
      * yet into that slot, M is on the air until then. */
     if (!c || c->master || !c->anc.on || c->anc.i != 0) return 0;
-    if (c->anc.kind != ANC_ROUND && c->anc.kind != ANC_BOTH) return 0;
+    if (c->anc.kind != ANC_ROUND && !both_anchor(c->anc.kind)) return 0;
     return c->anc.eh;
 }
 
