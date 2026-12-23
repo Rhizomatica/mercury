@@ -38,6 +38,11 @@ connect   CallHold                         CallHold           ok                
 connect   CallHold_bounded                 CallHold           ok                     quick
 connect   CallHold_frames                  CallHold           ok                     quick
 connect   ConnectCarrier                   ConnectCarrier     ok                     quick -deadlock
+connect   Invite_loss                      ConnectCarrier     ok                     quick -deadlock
+connect   Invite_legacy                    ConnectCarrier     ok                     quick -deadlock
+connect   Invite_first                     ConnectCarrier     ok                     quick -deadlock
+connect   Mut_invite_wait                  ConnectCarrier     NoOverlap              quick -deadlock
+connect   Mut_invite_listen                ConnectCarrier     FirstOnly              quick -deadlock
 connect   ConnectCarrier_cemfsk            ConnectCarrier     ok                     quick -deadlock
 connect   ConnectCarrier_cemfsk_early      ConnectCarrier     ok                     quick -deadlock
 connect   ConnectCarrier_cemfsk_floor      ConnectCarrier     ok                     quick -deadlock
