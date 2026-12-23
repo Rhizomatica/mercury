@@ -1852,15 +1852,9 @@ static void append_burst_audio(const modem_codec_t *codec, const uint8_t *bytes_
 
 /* Key the transmitter, play `total_samples` of pre-built audio, unkey.  ARQ's
  * TX_STARTED reports the modem's current mode, so set that first. */
-/* ABORT, and a session ended because the peer has gone, cut what the TX worker
- * took before it (arq_modem_cut_tx).  Each cut
- * moves g_tx_cut_gen on; the worker notes the count as it takes each action
- * off the queue (g_tx_taken_gen, its thread only), and what it took before a
- * cut is cut -- on the air, or not keyed at all if the cut came while it was
- * still being built (#592 review: a keydown taken, not yet keyed, played its
- * whole 27 s).  The ABORT's own DISCONNECT is queued after the cut, so it is
- * taken at the new count and plays out whole. */
-static _Atomic unsigned g_tx_cut_gen = 0;
+/* A carousel keydown belongs to the generation in which it was queued.
+ * Sampling only after dequeue misses an ABORT while the worker is asleep
+ * or preempted: the old keydown can then play its whole 27 s. */
 /* Why the last cut was asked for: a string literal, for the log. */
 static _Atomic(const char *) g_tx_cut_why = "session over";
 static unsigned         g_tx_taken_gen = 0;
@@ -1873,24 +1867,24 @@ static void modem_cut_tx(const char *why)
 {
     if (why)
         atomic_store(&g_tx_cut_why, why);
-    atomic_fetch_add(&g_tx_cut_gen, 1);
 }
 
 /* The TX worker, as it takes an action (or none) off the queue. */
-static void tx_note_taken(void)
+static void tx_note_taken(const arq_action_t *action)
 {
     if (!atomic_load(&g_tx_worker_known))
     {
         g_tx_worker = pthread_self();
         atomic_store(&g_tx_worker_known, true);
     }
-    g_tx_taken_gen = atomic_load(&g_tx_cut_gen);
+    g_tx_taken_gen = action && action->type == ARQ_ACTION_TX_KEYDOWN
+                   ? action->cut_gen : arq_modem_cut_generation();
 }
 
 static bool tx_cut_asked(void)
 {
     return atomic_load(&g_tx_worker_known) && pthread_equal(pthread_self(), g_tx_worker) &&
-           atomic_load(&g_tx_cut_gen) != g_tx_taken_gen;
+           arq_modem_cut_generation() != g_tx_taken_gen;
 }
 
 /* The cut, if one was asked for: the audio not yet played is dropped, so the
@@ -3704,7 +3698,7 @@ void *tx_thread(void *g_modem)
         }
         /* After the wait, not before it: a DISCONNECT queued behind an ABORT
          * that came during the wait is taken at the ABORT's count. */
-        tx_note_taken();
+        tx_note_taken(have_action ? &action : NULL);
 
         if (have_action && action.type == ARQ_ACTION_TX_PATTERN)
         {

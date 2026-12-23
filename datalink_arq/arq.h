@@ -118,6 +118,7 @@ typedef struct
                           * behind a single preamble                          */
     arq_keydown_t *keydown; /* ARQ_ACTION_TX_KEYDOWN only                     */
     int pattern_kind;       /* arq_pattern_kind_t, ARQ_ACTION_TX_PATTERN only */
+    unsigned cut_gen;       /* cancellation count at enqueue, set by the queue */
 } arq_action_t;
 
 /** @brief Snapshot of current ARQ runtime state for telemetry/decision making. */
