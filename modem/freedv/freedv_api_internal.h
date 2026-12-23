@@ -254,6 +254,7 @@ void freedv_comptx_700c(struct freedv *f, COMP mod_out[]);
 int freedv_comprx_700c(struct freedv *f, COMP demod_in_8kHz[]);
 
 void freedv_comptx_ofdm(struct freedv *f, COMP mod_out[]);
+int freedv_ofdm_data_class(struct freedv *f, uint8_t bits[], int nbits, int checks);
 int freedv_comp_short_rx_ofdm(struct freedv *f, void *demod_in_8kHz,
                               int demod_in_is_short, float gain);
 

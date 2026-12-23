@@ -76,7 +76,7 @@ TEST_BINS = test_ring_buffer test_arq_protocol test_car_comp test_arq_compressio
             test_ofdm_acq test_ofdm_acq_fold test_acq_fold_switch test_rx_notch test_rx_blanker test_rx_filters_ladder test_ldpc_early_stop test_ldpc_flat test_ldpc_one_decoder test_qam64 test_tx_bpf test_crc_seed test_ui_status test_ui_devices test_ui_ptt_persist test_tx_pacing test_radio_port test_net_probe \
             test_radio_io_frequency test_mfsk test_rs_erasure test_carousel test_carousel_sim test_car_explore test_car_poll_size test_car_drop_rung test_car_pattern_late test_car_probe_up test_car_rung7 test_car_deaf_mfsk_keep \
             test_mfsk_harq test_mfsk_modem test_psk_modem test_ctl_modem test_rx_inflight test_pattern_ack_detection \
-            test_message_store test_ui_history test_ws_protocol \
+            test_message_store test_chan test_ui_history test_ws_protocol \
             test_monitor_frame test_rx_diversity test_gw_beacon test_station_id test_hermes_log test_audio_rt test_host test_api_host test_bcast_carousel test_bcast_rx_host
 ifneq ($(strip $(CRYPTO_CFLAGS)),)
 TEST_BINS += test_noise_kk test_arq_crypto test_bcast_aead
@@ -110,7 +110,7 @@ WIN_TEST_BINS = test_ring_buffer test_arq_protocol test_arq_timing test_arq_fsm 
                 test_virtual_clock test_watterson test_mercury_prng test_car_short_msg test_car_deaf_ack test_car_floor_mark \
                 test_carousel_sim test_car_poll_size test_car_drop_rung test_car_probe_up test_mfsk test_mfsk_harq test_rs_erasure \
                 test_rx_inflight test_tx_pacing test_radio_port test_radio_io_frequency test_ui_status \
-                test_ui_devices test_ui_ptt_persist test_ui_history test_ws_protocol test_message_store \
+                test_ui_devices test_ui_ptt_persist test_ui_history test_ws_protocol test_message_store test_chan \
                 test_monitor_frame test_gw_beacon test_station_id test_api_host
 
 .PHONY: all test test-windows clean
@@ -187,12 +187,6 @@ test_arq_protocol: datalink_arq/test_arq_protocol.c $(UNITY_SRC) $(ARQ_STUBS) \
                    ../common/virtual_clock.c ../datalink_arq/arq_protocol.c ../datalink_arq/arith.c
 	$(CC) $(CFLAGS) -I../modem/freedv -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS)
 
-# arq_mode_table against the modem's own sample counts and the broadcast path
-test_mode_table: datalink_arq/test_mode_table.c $(UNITY_SRC) ../common/virtual_clock.c \
-                 ../datalink_arq/arq_protocol.c ../datalink_arq/arith.c ../modem/framer.c \
-                 ../modem/freedv/libfreedvdata.a
-	$(CC) $(CFLAGS) -I../modem/freedv -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS) -lm
-
 # Monitor-mode frame reporter: a real CALL/CQ/broadcast frame in, the MONITOR
 # line out.  Shares the protocol/framer stubs with the ARQ tests above.
 test_monitor_frame: modem/test_monitor_frame.c $(UNITY_SRC) $(ARQ_STUBS) \
@@ -225,12 +219,13 @@ test_car_comp: datalink_arq/test_car_comp.c $(UNITY_SRC) $(CAR_COMP_SRC) ../data
 car_comp_bench: datalink_arq/car_comp_bench.c $(CAR_COMP_SRC) ../datalink_arq/car_comp.h
 	$(CC) $(CFLAGS) -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS)
 
-# ARQ FSM tests (state transitions, callback invocations)
+# The FSM test includes car_comp.c to inject model allocation failures.
+# Keep it as a prerequisite, but don't compile it a second time.
 test_arq_fsm: datalink_arq/test_arq_fsm.c $(UNITY_SRC) $(ARQ_STUBS) \
               ../datalink_arq/arq_fsm.c ../datalink_arq/carousel.c ../datalink_arq/rs_erasure.c $(CAR_COMP_SRC) ../common/virtual_clock.c \
               ../datalink_arq/arq_protocol.c ../datalink_arq/arq_timing.c \
-              ../datalink_arq/arith.c
-	$(CC) $(CFLAGS) -I../modem/freedv -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS)
+              ../datalink_arq/arith.c ../datalink_arq/car_comp.h
+	$(CC) $(CFLAGS) -I../modem/freedv -o $@ $(filter-out %/car_comp.c,$(filter %.c %.a %.o,$^)) $(LDFLAGS)
 
 # TCP TNC interface tests (command parsing, status emitters, broadcast framing)
 # Uses #include "tcp_interfaces.c" — framer.c provides write_frame_header
@@ -391,12 +386,12 @@ test_cfg_utils: common/test_cfg_utils.c $(UNITY_SRC) \
 	    -DCFG_UTILS_H_PATH='"$(abspath ../common/cfg_utils.h)"' \
 	    -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS)
 
-# A -L path that cannot be opened must say so, not fail silently.
-# The test supplies the clock, to take the log past 0000Z.
 # #481: real-time audio scheduling, off by default and a no-op when off
 test_audio_rt: common/test_audio_rt.c $(UNITY_SRC) ../common/audio_rt.c ../common/hermes_log.c
 	$(CC) $(CFLAGS) -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS)
 
+# A -L path that cannot be opened must say so, not fail silently.
+# The test supplies the clock, to take the log past 0000Z.
 test_hermes_log: common/test_hermes_log.c $(UNITY_SRC) ../common/hermes_log.c
 	$(CC) $(CFLAGS) -Dclock_gettime=test_clock_gettime -Dfclose=test_fclose -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS)
 
@@ -635,6 +630,12 @@ MFSK_SRC = ../modem/mfsk/mfsk.c ../modem/mfsk/mfsk_ofdm.c ../modem/mfsk/mfsk_syn
            ../modem/mfsk/mfsk_ldpc_1_16.c ../modem/mfsk/mfsk_ldpc_2_16.c ../modem/mfsk/mfsk_ldpc_3_16.c \
            ../modem/mfsk/mfsk_ldpc_5_16.c ../modem/mfsk/mfsk_ldpc_8_16.c
 
+# arq_mode_table against the modem's own sample counts and the broadcast path
+test_mode_table: datalink_arq/test_mode_table.c $(UNITY_SRC) ../common/virtual_clock.c \
+                 ../datalink_arq/arq_protocol.c ../datalink_arq/arith.c ../modem/framer.c \
+                 ../modem/modem_mfsk.c $(MFSK_SRC) ../modem/modem_psk.c ../modem/psk/mpsk.c $(FREEDV_LIB)
+	$(CC) $(CFLAGS) -I../modem -I../modem/psk -I../modem/freedv -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS) -lm
+
 # Chase combining across separated MFSK bursts: does summing LLRs from copies
 # that individually fail actually decode?
 test_mfsk_harq: modem/test_mfsk_harq.c ../modem/mfsk/mfsk_ldpc.c ../modem/mfsk/mfsk_ldpc_8_16.c
@@ -645,8 +646,9 @@ test_rx_inflight: modem/test_rx_inflight.c $(UNITY_SRC)
 	$(CC) $(CFLAGS) -I../modem -o $@ $(filter %.c,$^) $(LDFLAGS)
 
 # MFSK modem backend (burst TX/RX through the vtable); links libfreedvdata for CRC16
-test_mfsk_modem: modem/test_mfsk_modem.c $(UNITY_SRC) ../modem/modem_mfsk.c $(MFSK_SRC) $(FREEDV_LIB)
-	$(CC) $(CFLAGS) -I../modem -I../modem/freedv -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS) -lm
+test_mfsk_modem: modem/test_mfsk_modem.c $(UNITY_SRC) ../modem/modem_mfsk.c $(MFSK_SRC) \
+                 ../utils/bench_common.c ../common/watterson.c ../common/mercury_prng.c $(FREEDV_LIB)
+	$(CC) $(CFLAGS) -I.. -I../utils -I../modem/freedv -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS) -lm
 
 # PSK modem backend (round trip through the vtable, CRC seed, noise)
 test_psk_modem: modem/test_psk_modem.c $(UNITY_SRC) ../modem/modem_psk.c ../modem/psk/mpsk.c $(FREEDV_LIB)
@@ -684,6 +686,9 @@ test_ui_ptt_persist: gui_interface/test_ui_ptt_persist.c $(UNITY_SRC) \
 	$(CC) $(CFLAGS) -U HAVE_HAMLIB -U HAVE_HERMES_SHM -I../gui_interface -I../datalink_arq -I../modem -I../modem/freedv \
 	    -I../common -I../common/iniparser -I../data_interfaces -I../audioio -I../radio_io -o $@ \
 	    $(filter %.c %.a %.o,$^) $(LDFLAGS) -lm
+
+test_chan: common/test_chan.c $(UNITY_SRC) ../common/chan.c ../common/queue.c ../common/chan.h ../common/queue.h
+	$(CC) $(CFLAGS) -I../common -o $@ $(filter %.c,$^) $(LDFLAGS)
 
 clean:
 	rm -f $(TEST_BINS) *.exe *.d

@@ -7,7 +7,7 @@
  * peak-to-average ratio goes out weaker for the same setting, so its row sits
  * further right; MFSK, one tone at a time, is the axis itself.
  *
- *   rung_sweep <mode> <trials> <lo> <hi> <step> [channel] [seed]
+ *   rung_sweep <mode> <trials> <lo> <hi> <step> [channel] [seed] [channel_seed]
  *
  * <mode> is a shipped mode (datac1, datac3, datac17, qam16c2, qam64c2, ...)
  * or a candidate, built in codec2's custom slot with no change to the modem:
@@ -23,15 +23,18 @@
  * narrow modes' (amp_scale 300E3, clip_gain1 2.2) on any base; so it is
  * clipped harder or softer than a shipped mode of its width would be.
  *
- * Per point: bursts delivered with their CRC, bursts acquired, the average
- * S/N the bursts had (the usual SNR3k), the S/N the modem reported for them
- * (what the rung ladder reads: a knob that distorts the frames, as the clip
+ * Per point: bursts delivered with their CRC and original payload, bursts
+ * acquired, the average S/N the bursts had (the usual SNR3k), the S/N the
+ * modem reported for them (what the rung ladder reads: a knob that
+ * distorts the frames, as the clip
  * does, shows here as a reading that falls away from the burst's S/N), and
  * the goodput: payload bits over the burst's airtime, times the share
  * delivered.  A candidate's reading is the raw estimate: the per-mode maps
  * (freedv_700.c) key on the mode, and the custom slot has none.
  *
  * Channels: awgn, or a chanutil preset (ccir-poor is MODES.md's MPP).
+ * channel_seed selects the preset's realization independently of the payload
+ * seed. It defaults to 1234 as before, and does not affect the AWGN path.
  *
  * RS_DIAG=1 adds, per point, how the receiver found the bursts: preamble
  * detections, postamble detections, and unique-word failures.  A burst never
@@ -198,7 +201,7 @@ static int make_burst(struct freedv *tx, short *burst, unsigned char *payload,
 int main(int argc, char **argv) {
   if (argc < 6) {
     fprintf(stderr,
-            "usage: %s <mode | x[17|q|64]:carriers,np,code[,uwbits[,ns[,guard ms]]]> <trials> <lo> <hi> <step> [channel] [seed]\n"
+            "usage: %s <mode | x[17|q|64]:carriers,np,code[,uwbits[,ns[,guard ms]]]> <trials> <lo> <hi> <step> [channel] [seed] [channel_seed]\n"
             "  the axis is the S/N in 3 kHz of a steady carrier at the transmitter's peak\n"
             "  channel: awgn (default) or a chanutil preset (ccir-poor = MPP)\n",
             argv[0]);
@@ -209,6 +212,7 @@ int main(int argc, char **argv) {
   double lo = atof(argv[3]), hi = atof(argv[4]), step = atof(argv[5]);
   const char *channame = argc > 6 ? argv[6] : "awgn";
   unsigned long long seed = argc > 7 ? strtoull(argv[7], NULL, 10) : 1357911131517ULL;
+  unsigned channel_seed = argc > 8 ? (unsigned)strtoul(argv[8], NULL, 10) : 1234u;
   if (trials <= 0 || step <= 0.0) return 1;
 
   int chan = CHAN_AWGN;
@@ -282,11 +286,12 @@ int main(int argc, char **argv) {
   printf("  carrier S/N   burst S/N   %s   delivered   acquired   goodput\n",
          modename[0] == 'x' ? "  raw est. " : "modem reads");
 
+  int mismatches = 0;
   for (double s = lo; s <= hi + 0.001; s += step) {
     bench_rng_seed(&rngA, seed + 1);
     bench_rng_seed(&rngB, seed + 2);
     chanutil_t *ch = NULL;
-    if (chan != CHAN_AWGN && !(ch = chanutil_open(chan, (float)(a_tone - s), 1234u))) return 1;
+    if (chan != CHAN_AWGN && !(ch = chanutil_open(chan, (float)(a_tone - s), channel_seed))) return 1;
 
     int delivered = 0, acquired = 0, nest = 0;
     int pre0 = rx->ofdm->pre, post0 = rx->ofdm->post, uwf0 = rx->ofdm->uw_fails;
@@ -314,12 +319,23 @@ int main(int argc, char **argv) {
       }
       bench_seq_init(&tailseq, &rngB, nburst + 8192);
       int saw, got;
+      float reading = 0.0f;
+      int measured = 0;
       clock_t c0 = clock();
-      bench_run_burst(rx, noisy, n, nburst, sigma, out, seq_noise, &tailseq, &saw, &got, &est, &nest);
+      bench_run_burst(rx, noisy, n, nburst, sigma, out, seq_noise, &tailseq, &saw, &got, &reading, &measured);
       rx_cpu += clock() - c0;
       bench_seq_free(&tailseq);
       acquired += saw ? 1 : 0;
-      delivered += got ? 1 : 0;
+      if (!got) continue;
+      if (memcmp(out, payload, (size_t)(nbytes - 2))) {
+        fprintf(stderr, "%s: payload mismatch at %+g dB, trial %d (seed %llu, channel %s seed %u)\n",
+                modename, s, t + 1, seed, channame, channel_seed);
+        mismatches++;
+        continue;
+      }
+      delivered++;
+      est += reading;
+      nest += measured;
     }
     if (ch) chanutil_close(ch);
     char reads[16] = "    -";
@@ -339,5 +355,5 @@ int main(int argc, char **argv) {
   free(noisy);
   free(payload);
   free(out);
-  return 0;
+  return mismatches != 0;
 }
