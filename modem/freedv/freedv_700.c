@@ -601,6 +601,14 @@ static float freedv_snr_calib(int mode, float snr_raw) {
   }
 }
 
+/* Neither the first decode nor a Chase combine can rely on CRC16 alone:
+ * an unconverged DATAC1 frame passed it with 2112/4096 checks satisfied
+ * on a 7 ms echo. A genuine decode can still miss a few parity bits. */
+int freedv_ofdm_data_class(struct freedv *f, uint8_t bits[], int nbits, int checks) {
+  if (!ldpc_data_parity_ok(checks, f->ldpc->NumberParityBits)) return 0;
+  return freedv_crc16_class(f, bits, nbits);
+}
+
 /*
   OFDM demod function that can support complex (float) or real (short)
   samples.  The real short samples are useful for low memory platforms such as
@@ -720,7 +728,8 @@ int freedv_comp_short_rx_ofdm(struct freedv *f, void *demod_in_8kHz,
       memcpy(f->rx_payload_bits, decoded_codeword, Ndatabitsperpacket);
 
       if (strlen(ofdm->data_mode)) {
-        int crc_class = freedv_crc16_class(f, f->rx_payload_bits, Ndatabitsperpacket);
+        int crc_class = freedv_ofdm_data_class(f, f->rx_payload_bits,
+                                               Ndatabitsperpacket, parityCheckCount);
         int crc_ok = crc_class != 0;
         /* HARQ Chase combining FALLBACK: only when the single-shot decode
          * failed, add the retained running sum of prior (same-frame) LLRs and
@@ -745,43 +754,24 @@ int freedv_comp_short_rx_ofdm(struct freedv *f, void *demod_in_8kHz,
             llr_comb[i] = (llr_raw[i] + f->harq_llr[i]) * norm;
           ldpc_decode_frame(ldpc, &parityCheckCount, &iter, decoded_codeword,
                             llr_comb);
-          /* Integrity gate on the COMBINED decode — do NOT accept on CRC16
-           * alone.  A Chase combine that has NOT converged still emits a
-           * codeword, and that codeword still has a ~2^-16 chance of passing
-           * CRC16 by itself.  On the single-shot path that stray pass is just a
-           * rare undetected bit-error; on the combine path it is reached on
-           * PURPOSE at the fade cliff (roughly half the combines fail to
-           * converge there by design), and once burst_frames>1 lets the RX
-           * admit more than one DATA frame per session such a forgery parses
-           * in-window and is delivered as new data rather than retransmitted.
-           * A converged LDPC decode satisfies essentially all of its
-           * mother-code parity checks; a non-converged one sits near the ~50%
-           * binomial floor.  So require the parity-check count to clear a wide
-           * margin (90% of NumberParityBits) IN ADDITION to CRC16 before
-           * adopting a combined result.  Deliberately NOT a strict all-checks
-           * gate: at the marginal combining point residual errors can live in
-           * parity bits, so a genuine decode need not reach 100% (measured e.g.
-           * 4094/4096 on the OpenARQ reference) — 90% cleanly separates the
-           * converged and garbage populations.  Single-shot decodes above are
-           * untouched, so clean-channel goodput is unchanged. */
-          if (ldpc_harq_combine_parity_ok(parityCheckCount,
-                                          ldpc->NumberParityBits)) {
-            memcpy(f->rx_payload_bits, decoded_codeword, Ndatabitsperpacket);
-            crc_class = freedv_crc16_class(f, f->rx_payload_bits, Ndatabitsperpacket);
-            crc_ok = crc_class != 0;
-          }
+          crc_class = freedv_ofdm_data_class(f, decoded_codeword,
+                                             Ndatabitsperpacket, parityCheckCount);
+          crc_ok = crc_class != 0;
+          if (crc_ok) memcpy(f->rx_payload_bits, decoded_codeword, Ndatabitsperpacket);
         }
         if (!crc_ok && f->verbose) {
           int bytes_per_frame = (Ndatabitsperpacket + 7) / 8;
           uint8_t rx_bytes[bytes_per_frame];
-          freedv_pack(rx_bytes, f->rx_payload_bits, Ndatabitsperpacket);
+          /* Report the attempt that produced parityCheckCount, even when
+           * the combine failed and did not replace rx_payload_bits. */
+          freedv_pack(rx_bytes, decoded_codeword, Ndatabitsperpacket);
           uint16_t rx_crc16 =
               ((uint16_t)rx_bytes[bytes_per_frame - 2] << 8) |
               rx_bytes[bytes_per_frame - 1];
           uint16_t calc_crc16 =
               freedv_gen_crc16(rx_bytes, bytes_per_frame - 2);
           fprintf(stderr,
-                  "OFDM data CRC fail: mode=%s bytes=%d rx_crc=%04x calc_crc=%04x "
+                  "OFDM data check failed: mode=%s bytes=%d rx_crc=%04x calc_crc=%04x "
                   "pcc=%d/%d iter=%d euw=%d foff=%4.1f\n",
                   ofdm->mode, bytes_per_frame, rx_crc16, calc_crc16,
                   parityCheckCount, ldpc->NumberParityBits, iter, ofdm->uw_errors,
