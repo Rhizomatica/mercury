@@ -145,20 +145,25 @@ func TestBroadcastSurvivesStrayARQData(t *testing.T) {
 		fail("A control port: %v", err)
 	}
 	defer ctlA.Close()
-	if _, err := waitForTCP(ctx, "127.0.0.1", bPort, controlPortTimeout, procB); err != nil {
+	ctlB, err := waitForTCP(ctx, "127.0.0.1", bPort, controlPortTimeout, procB)
+	if err != nil {
 		fail("B control port: %v", err)
 	}
-	dataA, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", aPort+1), 5*time.Second)
+	defer ctlB.Close()
+
+	// The control port can accept connections before the other listeners
+	// are ready. In particular, broadcast starts on a separate thread.
+	dataA, err := waitForTCP(ctx, "127.0.0.1", aPort+1, 5*time.Second, procA)
 	if err != nil {
 		fail("A data port: %v", err)
 	}
 	defer dataA.Close()
-	bcastA, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", aPort+100), 5*time.Second)
+	bcastA, err := waitForTCP(ctx, "127.0.0.1", aPort+100, 5*time.Second, procA)
 	if err != nil {
 		fail("A broadcast port: %v", err)
 	}
 	defer bcastA.Close()
-	bcastB, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", bPort+100), 5*time.Second)
+	bcastB, err := waitForTCP(ctx, "127.0.0.1", bPort+100, 5*time.Second, procB)
 	if err != nil {
 		fail("B broadcast port: %v", err)
 	}

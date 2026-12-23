@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"fmt"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -93,12 +92,13 @@ func TestBeaconHeardAtAnyListenMode(t *testing.T) {
 		fail("LISTEN ON -> %q", got)
 	}
 
-	bcastA, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", aPort+100), 5*time.Second)
+	// Each broadcast listener starts after its control port can answer.
+	bcastA, err := waitForTCP(ctx, "127.0.0.1", aPort+100, 5*time.Second, procA)
 	if err != nil {
 		fail("A broadcast port: %v", err)
 	}
 	defer bcastA.Close()
-	bcastB, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", bPort+100), 5*time.Second)
+	bcastB, err := waitForTCP(ctx, "127.0.0.1", bPort+100, 5*time.Second, procB)
 	if err != nil {
 		fail("B broadcast port: %v", err)
 	}
