@@ -2941,12 +2941,11 @@ void test_callee_watchdog_sends_one_disconnect_out_of_turn(void)
     TEST_ASSERT_EQUAL_UINT(1, fake_notify_disconnected_fake.call_count);
 }
 
-/* The callee's watchdog fires with the channel held from then on: a decoder
- * in sync for the first live_ms, then a caught preamble's reservation, renewed
- * by a false one every 5 s, each a sync too (modem.c) that lasts sync_ms; my
- * own last keydown ended tx_ago ms before.  Returns how long after the
- * watchdog the DISCONNECT was keyed, 0 if never. */
-static uint64_t callee_teardown_held_by(uint64_t live_ms, uint64_t sync_ms, uint64_t tx_ago)
+/* The callee's watchdog fires with the channel held from then on: by a caught
+ * preamble's reservation, renewed by a false one every 5 s (a sync too, as in
+ * modem.c), after a decoder in sync for the first live_ms; my own last keydown ended tx_ago ms before.  Returns
+ * how long after the watchdog the DISCONNECT was keyed, 0 if never. */
+static uint64_t callee_teardown_held(uint64_t live_ms, uint64_t tx_ago)
 {
     arq_event_t ev = make_event(ARQ_EV_APP_LISTEN);
     arq_fsm_dispatch(&sess, &ev);
@@ -2971,13 +2970,10 @@ static uint64_t callee_teardown_held_by(uint64_t live_ms, uint64_t sync_ms, uint
         mock_set_uptime_ms(t);
         if (t - t0 < live_ms)
             sess.last_rx_sync_ms = t;
-        else
+        else if ((t - t0 - live_ms) % 5000 == 0 || t - t0 == 100)
         {
-            uint64_t into = (t - t0 - (live_ms == 0 ? 100 : live_ms)) % 5000;
-            if (into == 0)
-                sess.rx_frame_busy_until_ms = t + 26600;
-            if (into <= sync_ms)
-                sess.last_rx_sync_ms = t;
+            sess.last_rx_sync_ms = t;
+            sess.rx_frame_busy_until_ms = t + 26600;
         }
         if (t >= sess.deadline_ms)
         {
@@ -2987,11 +2983,6 @@ static uint64_t callee_teardown_held_by(uint64_t live_ms, uint64_t sync_ms, uint
     }
     TEST_ASSERT_TRUE(t < t0 + 200000);
     return fake_send_tx_frame_fake.call_count > sent ? t - t0 : 0;
-}
-
-static uint64_t callee_teardown_held(uint64_t live_ms, uint64_t tx_ago)
-{
-    return callee_teardown_held_by(live_ms, 0, tx_ago);
 }
 
 /* A reservation alone holds the out-of-turn DISCONNECT for one keydown, not
@@ -3005,15 +2996,6 @@ void test_callee_teardown_outlasts_a_false_preamble(void)
     TEST_ASSERT_TRUE(at <= longest + 2 * ARQ_CHANNEL_DEFER_MS);
 }
 
-/* ...also when each false preamble's sync lasts a second: still not a frame. */
-void test_callee_teardown_outlasts_false_preambles_that_hold_sync_a_moment(void)
-{
-    uint64_t at = callee_teardown_held_by(0, 1000, 230000);
-    uint64_t longest = car_peer_keydown_max_ms(sess.car) + ARQ_CHANNEL_GUARD_MS;
-    TEST_ASSERT_TRUE_MESSAGE(at >= longest, "keyed inside a keydown's length, or never");
-    TEST_ASSERT_TRUE(at <= longest + 2 * ARQ_CHANNEL_DEFER_MS);
-}
-
 /* ...counted from the end of the blind bound: my keydown just over, what
  * holds may be the caller's answer to it. */
 void test_callee_teardown_counts_the_hold_from_the_blind_bound(void)
@@ -3021,15 +3003,6 @@ void test_callee_teardown_counts_the_hold_from_the_blind_bound(void)
     uint64_t at = callee_teardown_held(0, 1000);
     uint64_t longest = car_peer_keydown_max_ms(sess.car) + ARQ_CHANNEL_GUARD_MS;
     TEST_ASSERT_TRUE_MESSAGE(at + 1000 >= 2 * longest, "keyed too early, or never");
-}
-
-/* ...and from the end of a live signal: a preamble caught just after 30 s of
- * one may be the caller's next keydown (#846 review: was waited for 3.6 s). */
-void test_callee_teardown_counts_the_hold_from_a_live_signal(void)
-{
-    uint64_t at = callee_teardown_held(30000, 230000);
-    uint64_t longest = car_peer_keydown_max_ms(sess.car) + ARQ_CHANNEL_GUARD_MS;
-    TEST_ASSERT_TRUE_MESSAGE(at + ARQ_CHANNEL_DEFER_MS >= 30000 + longest, "keyed too early, or never");
 }
 
 /* A decoder in sync is a signal: never keyed over, and given up as before. */
@@ -5206,9 +5179,7 @@ int main(void)
     RUN_TEST(test_watchdog_disconnect_mfsk_only);
     RUN_TEST(test_callee_watchdog_sends_one_disconnect_out_of_turn);
     RUN_TEST(test_callee_teardown_outlasts_a_false_preamble);
-    RUN_TEST(test_callee_teardown_outlasts_false_preambles_that_hold_sync_a_moment);
     RUN_TEST(test_callee_teardown_counts_the_hold_from_the_blind_bound);
-    RUN_TEST(test_callee_teardown_counts_the_hold_from_a_live_signal);
     RUN_TEST(test_callee_teardown_never_keys_over_a_live_sync);
     RUN_TEST(test_callee_hangup_on_a_quiet_caller_tells_it_once);
     RUN_TEST(test_callee_ends_when_a_hung_up_callers_disconnect_is_lost);

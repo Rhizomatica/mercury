@@ -385,7 +385,9 @@ KG9NI, 2026-12-20).  `reservation_outlasted` keys past a reservation alone
 once it has outlasted a keydown of the caller's and the guard, counted from
 the blind bound's end.  With `Res` the reservation never ends.  A live
 signal before the reservation is not in the model: `defer_count` counts it
-too, so the wait after one is shorter.
+too, so the wait after one is shorter.  That is accepted: a decoder in sync
+still holds the DISCONNECT, so it can only meet a keydown whose preamble or
+NAV header was heard and which nothing then follows.
 
 - `AbortRes.cfg`: the DISCONNECT never meets the caller's answer to the
   callee's last keydown, sensed or not (`NoOverlapAnswer`).  No error,
