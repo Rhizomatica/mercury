@@ -3626,8 +3626,12 @@ void *tx_thread(void *g_modem)
         int beacon_mode = beacon_next_mode();
         bool beacon_ready = beacon_mode >= 0 && !arq_tx_queued &&
                             !arq_session_active() && !bcast_carousel_sending();
+        /* Application backlog includes bytes in flight, not work this
+         * thread can send. Wait on the action queue so the FSM can wake
+         * us with its next keydown instead of polling after 100 ms. */
         bool local_tx_queued =
-            arq_tx_queued ||
+            (pending_arq_data > 0) ||
+            (pending_arq_control > 0) ||
             (pending_broadcast > 0) ||
             beacon_ready;
         if (arq_policy_ready && arq_snapshot.trx != TX && arq_tx_queued)
