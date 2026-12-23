@@ -3199,6 +3199,8 @@ static bool fsm_connected_carousel(arq_session_t *sess, const arq_event_t *ev)
          * DISCONNECT off a keydown on the air (disconnect_must_wait). */
         if (ev->abort)
             HLOGI(LOG_COMP, "ABORT: dropping what the carousel has not delivered");
+        else if (ev->no_drain)
+            HLOGI(LOG_COMP, "DISCONNECT: the session failed, nothing of it to deliver: ending now");
         else if (repeat)
             HLOGI(LOG_COMP, "DISCONNECT again while draining: ending now, %zu bytes undelivered",
                   car_tx_inflight(sess->car) + (size_t)session_tx_backlog(sess));
@@ -3236,7 +3238,7 @@ static bool fsm_connected_carousel(arq_session_t *sess, const arq_event_t *ev)
             car_wish_end(sess->car);      /* the callee's polls say so: M_END; the caller's last ack too */
             break;
         }
-        if (!ev->abort && !repeat)
+        if (!ev->abort && !ev->no_drain && !repeat)
             HLOGI(LOG_COMP, "DISCONNECT: nothing left to deliver, ending now");
         car_begin_disconnect(sess, now, false);
         if (ev->abort)

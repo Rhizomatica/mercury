@@ -404,7 +404,8 @@ void test_a_refusal_over_encryption_ends_at_once(void)
     end_test_session();
     TEST_ASSERT_EQUAL_size_t(1, n);
     TEST_ASSERT_EQUAL_INT(ARQ_EV_APP_DISCONNECT, ev.id);
-    TEST_ASSERT_TRUE_MESSAGE(ev.abort, "a refusal over encryption drained the carousel first");
+    TEST_ASSERT_TRUE_MESSAGE(ev.no_drain, "a refusal over encryption drained the carousel first");
+    TEST_ASSERT_FALSE_MESSAGE(ev.abort, "a refusal over encryption sent its DISCONNECT once, unretried");
 }
 
 /* A CALL that offers encryption to a station with [crypto] off is noted as it

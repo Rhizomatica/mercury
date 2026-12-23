@@ -180,6 +180,15 @@ typedef struct
      * go at once, rather than drain it first as DISCONNECT does (#218). */
     bool     abort;
 
+    /* APP_DISCONNECT for a session that failed (crypto_abort): nothing of it
+     * is left to deliver, so no drain -- but unlike ABORT the DISCONNECT keeps
+     * its retries, as car_fail_closed's does.  The host has not been told
+     * DISCONNECTED and has not taken the radio back, so ABORT's reason for a
+     * single frame does not apply, and a lost one leaves the peer holding the
+     * session (a callee in ACCEPTING to its 90 s hold, a CONNECTED peer to its
+     * 240 s watchdog). */
+    bool     no_drain;
+
     /* Call setup */
     char     remote_call[CALLSIGN_MAX_SIZE];
     /* For an incoming CALL: which of OUR callsigns (primary or a secondary)
