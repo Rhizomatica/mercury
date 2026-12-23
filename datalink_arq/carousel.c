@@ -302,8 +302,9 @@ static const int LADDER_2750_DEEP[CAR_NLEVELS] = {
  * level up and the 64-QAM rung goes, so the levels stay 3 bits on the wire.
  * On the HF bench at MPP 0 dB a session was decided by PSK3 surviving one
  * fade: a 2-frame PSK3 round whole, 61-86 s for 1 KiB; one frame lost,
- * 117-147 s.  Through the real modem under CCIR Poor MFSK_W4 carried
- * 28.6 / 22.5 B/s at 0 / -2 dB SNR3k where MFSK2K carried 15.2 / 14.7. */
+ * 117-147 s.  Through the real modem under CCIR Poor (300 bursts a point)
+ * MFSK_W4 carried 27.1 / 23.5 / 16.7 B/s at 0 / -1 / -2 dB SNR3k, MFSK2K 14.9 /
+ * 14.8 / 14.6 and PSK3 26.9 / 19.5 / 10.9. */
 static const int LADDER_FSK[CAR_NLEVELS] = {
     MERCURY_MODE_MFSK,
     MERCURY_MODE_MFSK_W2, MERCURY_MODE_MFSK_W4, MERCURY_MODE_PSK3,
@@ -1791,11 +1792,17 @@ void car_note_fade(car_t *c, int mode, bool control, float fade_db)
  * FADE_STEADY_DB; unknown, none): how much more than its threshold a rung's
  * first try wants.  The thresholds are white-noise ones or nearly.
  *
- * MFSK_W4 wants a reading of -2.5 dB.  Under CCIR Poor it carried 28.6 / 22.5
- * / 3.1 B/s at 0 / -2 / -4 dB SNR3k against MFSK2K's 15.2 / 14.7 / 14.7: even
- * at -2.8.  On air (IONOS MPP -3 dB 4243) it was tried from readings of -3.0
- * to -3.9: probes lost 4 of 5, rounds 2/5 and 0/5 (138 B / 824 B / 133 s;
- * 107-148 s on MFSK2K).
+ * MFSK_W4 wants a reading of -2.5 dB.  Under CCIR Poor (300 bursts a point) it
+ * carried 27.1 / 23.5 / 16.7 / 9.7 B/s at 0 / -1 / -2 / -3 dB SNR3k against
+ * MFSK2K's 14.9 / 14.8 / 14.6 / 14.4: even near -2.3, where MFSK2K reads
+ * about -3.8 (1.5 dB under the channel).  At a reading of -2.5 it decodes 78 % and
+ * carries 1.6 times MFSK2K; nearer the crossover it loses up to half its
+ * frames for little.  On air (IONOS MPP -3 dB 4243) it was tried from readings
+ * of -3.0 to -3.9: probes lost 4 of 5, rounds 2/5 and 0/5 (138 B / 824 B /
+ * 133 s; 107-148 s on MFSK2K).  Lines of -4 to -0.5 in the sim, readings and
+ * decodes as measured there (CAR_SNR_OFFSET=-1.5 SIM_W4_CLIFF=-4; 1 KiB,
+ * fade:-4:1 to fade:1:1, 80 seeds each): 146 s a session at -4, 145 at -3.5,
+ * 141 at -2.5, 142 at -1.5, 148 at -0.5.
  *
  * The PSK and OFDM rungs want 3.5 dB more.  On air (MPP 0 dB 4243, 3 runs)
  * MFSK_W4 decoded 6/6, 5/5 and 6/6 frames at -0.2 to -1.4 dB, and with no
@@ -1805,7 +1812,7 @@ void car_note_fade(car_t *c, int mode, bool control, float fade_db)
  *
  * Off the FSK ladder there is none: the rung under PSK3 is MFSK2K there, at
  * half MFSK_W4's rate, and waiting on it costs more than the lost rounds. */
-#define FADE_MARGIN_W4_DB   4.5f
+#define FADE_MARGIN_W4_DB   2.0f
 #define FADE_MARGIN_OFDM_DB 3.5f
 static float fade_margin(const car_t *c, int to)
 {
@@ -1815,11 +1822,11 @@ static float fade_margin(const car_t *c, int to)
 }
 
 /* A silence after my poll for MFSK_W4 on a fading link, with no more room
- * over its fading threshold than the gate, is more likely its frame lost than
- * my poll.  On air (IONOS MPP -3 dB 4243) the receiver read -3.0 dB, 4.0 over
- * the white-noise threshold and so "not marginal" (level_marginal); the
- * sender heard each poll, sent the frame and lost it, and the receiver, taking
- * its poll for the lost one, asked for the rung four more times, ~16 s each. */
+ * over its fading threshold than the gate, is taken for its frame lost, not my
+ * poll: level_marginal's rule, counted from the fading threshold.  On air
+ * (IONOS MPP -3 dB 4243, read at -3.0 dB) the sender heard each poll, sent the
+ * frame and lost it, and the receiver, taking its poll for the lost one, asked
+ * for the rung four more times, ~16 s each. */
 static bool fade_unsure(const car_t *c, int lv)
 {
     return lmode(c, lv) == MERCURY_MODE_MFSK_W4 && c->snr_valid && fade_margin(c, lv) > 0.0f &&
@@ -1836,12 +1843,8 @@ static bool fade_unsure(const car_t *c, int lv)
  * 119.2 -> 85.9 s, PSK3 107 frames of 107. */
 static float climb_allowance(const car_t *c, int from, int to)
 {
-    /* None to the FSK ladder's 16-tone rung, whose threshold is a
-     * white-noise one: with the half gate the sim's cliff:-8 probed it from
-     * MFSK2K in every seed (-8 dB, its cliff -7).  Nor, on a fading link, from
-     * the MFSK rungs and PSK3 to the ones above (fade_margin): their first
-     * try waits for the whole margin. */
-    if (lmode(c, to) == MERCURY_MODE_MFSK_W4) return 0.0f;
+    /* None on a fading link from the FSK ladder's MFSK rungs and PSK3 to the
+     * ones above (fade_margin): their first try waits for the whole margin. */
     if (fade_margin(c, to) > 0.0f && (mercury_mode_is_mfsk(lmode(c, from)) || lmode(c, from) == MERCURY_MODE_PSK3))
         return 0.0f;
     if (mercury_mode_is_mfsk(lmode(c, from)) && lmode(c, to) == MERCURY_MODE_PSK3 && fade_says_steady(c))

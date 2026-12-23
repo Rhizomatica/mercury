@@ -364,7 +364,7 @@ void test_fsk_ladder_tries_the_16_tone_rung_at_minus_6_on_a_steady_frame(void)
 }
 void test_fsk_ladder_not_the_16_tone_rung_under_its_threshold(void)
 {
-    TEST_ASSERT_EQUAL_INT(1, fsk_climb(-7.5f, 0.3f, 1));
+    TEST_ASSERT_EQUAL_INT(1, fsk_climb(-6.5f, 0.3f, 1));
 }
 /* On a steady frame, where PSK3 may be tried (-4.5 dB), straight to it. */
 void test_fsk_ladder_passes_the_16_tone_rung_on_a_steady_frame(void)
@@ -393,7 +393,7 @@ void test_the_standard_ladder_has_no_fade_margin(void)
 void test_fsk_ladder_scores_a_silent_16_tone_probe_in_a_fade(void)
 {
     car_set_ladder(&car, 2300, MERCURY_MODE_MFSK, true);
-    car.snr_ema = car.snr_last = -3.0f;
+    car.snr_ema = car.snr_last = -1.0f;
     car_note_fade(&car, lmode(&car, 1), false, 1.8f);
     TEST_ASSERT_FALSE(level_marginal(&car, 2));
     TEST_ASSERT_TRUE(fade_unsure(&car, 2));

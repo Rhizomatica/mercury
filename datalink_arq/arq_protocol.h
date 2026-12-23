@@ -457,11 +457,11 @@ void arq_protocol_rivals_clear(void);
  * the ~1.5 dB the OFDM rungs keep; -5 under CCIR Moderate/Poor. */
 #define ARQ_SNR_MIN_MFSK_W2_DB       -6.5f
 /* The FSK ladder's 16-tone rung (MERCURY_MODE_MFSK_W4), by MFSK2K's rule and
- * on its scale (the same estimator): 90 % at -5 dB SNR3k on white noise
- * (utils/mfsk_channel_sweep.sh, 30 bursts a point: 29/30 at -4, 27/30 at -5,
- * 22 and 28/30 in two runs at -6, 0/30 at -7), plus 1.5 dB, less the 3.5 dB
- * between the two scales.  Fading: FADE_MARGIN_W4_DB (carousel.c). */
-#define ARQ_SNR_MIN_MFSK_W4_DB       -7.0f
+ * read by the same estimator: over 90 % at -6 dB SNR3k on white noise
+ * (300 bursts a point: 99 % at -5, 96 % at -6, under 1 % at -7), plus
+ * 1.5 dB.  The reading ran 1.1 dB under the channel there, on the safe side.
+ * Fading: FADE_MARGIN_W4_DB (carousel.c). */
+#define ARQ_SNR_MIN_MFSK_W4_DB       -4.5f
 /* The PSK rung (BW2300/BW2750 rung 2), by the rule below: 90 % reads at
  * -4.5 dB on white noise (utils/psk_sweep, 80 frames a point; the reading
  * is the burst's S/N), plus 1.5 dB.  Faded it needs ~5 dB more (CCIR

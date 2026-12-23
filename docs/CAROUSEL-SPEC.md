@@ -90,7 +90,7 @@ higher, and no 64-QAM, so level 7 is 16-QAM and `[arq] rung7` does not gate it
 is unchanged.  A frame's level is looked up on the session's own ladder
 (`frame_level`); the start rung is the mode the plain table picks, at its level
 there, at most 6 (`fsk_start`: MFSK_W4 is not a start).  `level_min_db` of
-MFSK_W4 is `ARQ_SNR_MIN_MFSK_W4_DB` (-7.0).
+MFSK_W4 is `ARQ_SNR_MIN_MFSK_W4_DB` (-4.5).
 
 ### 1.4 Global constants (C:51-124 unless noted)
 
@@ -1081,14 +1081,28 @@ guard) change only when a frame goes, which those models leave untimed.
 Between MFSK2K (15.2 B/s raw) and PSK3 there was no rung, and near 0 dB on a
 fading link the session was decided by PSK3 surviving one fade.  `[arq]
 fsk_ladder` (off by default; both ends need it) puts a 16-tone MFSK rung
-there.  Through the real modem (`utils/mfsk_channel_sweep.sh`, 30 bursts a
-point) it carried 28.6 / 22.5 B/s at 0 / -2 dB SNR3k under CCIR Poor where
-MFSK2K carried 15.2 / 14.7; on white noise 90 % at -5 dB (MFSK2K -8).
+there.  Through the real modem, frames decoded of 300 and B/s (payload over
+airtime times delivery), at the same peak:
+
+| SNR3k, dB | MFSK2K | MFSK_W4 | PSK3 |
+|---|---|---|---|
+| CCIR Poor +3 | 300, 14.9 | 297, 29.8 | 299, 34.3 |
+| CCIR Poor 0 | 300, 14.9 | 270, 27.1 | 234, 26.9 |
+| CCIR Poor -1 | 297, 14.8 | 234, 23.5 | 170, 19.5 |
+| CCIR Poor -2 | 294, 14.6 | 166, 16.7 | 95, 10.9 |
+| CCIR Poor -3 | 289, 14.4 | 97, 9.7 | 39, 4.5 |
+| white noise -5 | 300, 14.9 | 297, 29.8 | |
+| white noise -6 | 300, 14.9 | 287, 28.8 | |
+| white noise -7 | 299, 14.9 | 2, 0.2 | |
+
+So it beats MFSK2K down to about -2.3 dB on that fading channel and to -6 dB
+on a steady one.  Its 2 ms guard needs the read placed by the payload's own
+tone energy (`mfsk_refine_start`, this mode only).
 
 | Change | Where | Risks |
 |---|---|---|
 | Mode 108 (`MERCURY_MODE_MFSK_W4`): 16 tones at 125 Hz on MFSK2K's band (FFT 64 at 8 kHz, 2 ms guard), `mfsk_ldpc_10_16`, 125 bytes in 4.08 s; a fourth carrier table; the symbol crossfade held inside the guard. | `modem_mfsk.[ch]`, `modem.c` (pool 21), `arq_protocol.c` (4.47 s, 123 B) | `test_mfsk_modem_every_geometry` (offsets 0, +/-62.5, +/-94 Hz; bandwidth, centre, peak), `..._snr_reads_the_channel_at_every_geometry` |
 | The negotiation: the caller offers in every CALL (byte 13 bit 2); a callee with its own setting on takes it (ACCEPT byte 8 bit 6), to a CALL that offered only, once for the session as its nonce, and names the start rung on the FSK ladder; the caller ignores an ACCEPT that takes an offer it does not make.  An older callee does not read the bit and an older caller never sends it, so a mixed pair runs the plain ladder. | `arq_protocol_connect_fsk`, `arq_protocol_mark_fsk`, `arq_fsm.c` (`fsk_ladder`), `arq.c`; TLA+ `specs/connect/ConnectHandshake.tla` (`CFsk`, `EFsk`, `SameLadder`; `ConnectHandshake_fskc`, `_fske`; mutant `Mut_fskanyway`) | a callsign whose code reaches byte 13 cannot offer (any in use: 8 bytes at most) |
-| What the climbs are taught there, on a fading link (in-frame spread over `FADE_STEADY_DB`, 0.6 dB): MFSK_W4 wants 4.5 dB over its white-noise threshold (a reading of -2.5: under CCIR Poor it beats MFSK2K only above about -2.8 dB SNR3k), PSK3 and the OFDM rungs 3.5 dB over theirs, on one-rung climbs and direct jumps alike; no climb allowance to MFSK_W4.  A silence after a poll for MFSK_W4 inside that margin scores the rung lost, not the poll.  It is stepped down to, untried, only after the best rung lost a frame; on a steady link it is passed for PSK3 when PSK3 may be tried. | `fade_margin`, `fade_unsure`, `car_rung_gate_db`, `choose_level`; `tests/sim/test_car_probe_up.c` | the thresholds are of the CCIR Poor channel; the plain ladder keeps its own rules |
-| A receiver that hears the peer's control only on MFSK keeps an MFSK rung that delivers (`deaf_mfsk_keeps`, there without `[arq] deaf_mfsk_keep`); and where the ladder's choice is a rung it may not ask for (PSK3 and up, after its probe) it asks for the highest MFSK rung below that has delivered and that its reading clears, not the floor.  Only deaf by the connect's mode (`CAR_DEAF_HARD`).  Sim (`carousel_bench`, 1 KiB, 40 seeds, after an MFSK connect; mean s, plain / FSK ladder): fade:-4:1 286 / 203, fade:-2:1 285 / 162, fade:0:1 167 / 124, fade:2:1 224 / 173, cliff:-6 279 / 178, cliff:-2 269 / 182, nvis 254 / 223.  After a control-mode connect: fade:-3:1 177 / 142, fade:-2:1 177 / 95, fade:-1:1 173 / 86, fade:0:1 143 / 94, cliff:-6 158 / 130; equal from fade:2:1 and cliff:0 up. | `deaf_rung`, `deaf_mfsk_keeps`; `tests/sim/test_car_probe_up.c` | the sim's MFSK_W4 is a cliff at -7 dB on white noise; with it at -5 dB (`SIM_W4_CLIFF`) cliff:-6 loses its gain (158 -> 178 s) |
+| What the climbs are taught there, on a fading link (in-frame spread over `FADE_STEADY_DB`, 0.6 dB): MFSK_W4 wants 2 dB over its white-noise threshold (a reading of -2.5, about -1 dB SNR3k under CCIR Poor, where it decodes 78 %), PSK3 and the OFDM rungs 3.5 dB over theirs, on one-rung climbs and direct jumps alike.  A silence after a poll for MFSK_W4 inside that margin scores the rung lost, not the poll.  It is stepped down to, untried, only after the best rung lost a frame; on a steady link it is passed for PSK3 when PSK3 may be tried. | `fade_margin`, `fade_unsure`, `car_rung_gate_db`, `choose_level`; `tests/sim/test_car_probe_up.c` | the thresholds are of the CCIR Poor channel; the plain ladder keeps its own rules |
+| A receiver that hears the peer's control only on MFSK keeps an MFSK rung that delivers (`deaf_mfsk_keeps`, there without `[arq] deaf_mfsk_keep`); and where the ladder's choice is a rung it may not ask for (PSK3 and up, after its probe) it asks for the highest MFSK rung below that has delivered and that its reading clears, not the floor.  Only deaf by the connect's mode (`CAR_DEAF_HARD`).  Sim (`carousel_bench`, 1 KiB, 80 seeds, MFSK_W4's cliff at -4 dB on the fading channels, as CCIR Poor measures, and -6 on the steady ones; mean s, plain / FSK ladder), after an MFSK connect: fade:-4:1 282 / 191, fade:-2:1 283 / 212, fade:0:1 274 / 177, fade:2:1 204 / 167, cliff:-6 276 / 181, cliff:-2 271 / 204.  After a control-mode connect: fade:-4:1 198 / 172, fade:-3:1 172 / 159, fade:-2:1 176 / 158, fade:-1:1 169 / 129, fade:0:1 146 / 108, fade:1:1 128 / 131, fade:2:1 122 / 123, cliff:-6 153 / 124, cliff:-4 172 / 144; equal from cliff:-3 up. | `deaf_rung`, `deaf_mfsk_keeps`; `tests/sim/test_car_probe_up.c` | the sim's readings are the channel's; the modem reads 1.1 dB under it on white noise, and with that (`CAR_SNR_OFFSET=-1.1`) cliff:-6 and cliff:-5 are as the plain ladder: MFSK_W4 is first tried near -5 dB |
 
