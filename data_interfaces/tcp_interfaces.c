@@ -3000,7 +3000,21 @@ cleanup:
 }
 
 
-// Function to handle TCP server logic
+/* The independent broadcast thread can fail even after the engine has
+ * reported startup. Include the endpoint and capture Winsock's error
+ * before logging or closing the socket. */
+static void broadcast_listener_error(int port, const char *operation)
+{
+    int err = sock_errno();
+#if defined(_WIN32)
+    HLOGE("tcp-bcast", "Broadcast unavailable: %s 0.0.0.0:%d failed (Winsock error %d)",
+          operation, port, err);
+#else
+    HLOGE("tcp-bcast", "Broadcast unavailable: %s 0.0.0.0:%d failed: %s (%d)",
+          operation, port, strerror(err), err);
+#endif
+}
+
 void *tcp_server_thread(void *port_ptr)
 {
     int tcp_port = *((int *)port_ptr);
@@ -3013,13 +3027,13 @@ void *tcp_server_thread(void *port_ptr)
     tcp_socket = socket(AF_INET, SOCK_STREAM, 0);
     if (tcp_socket < 0)
     {
-        HLOGE("tcp-bcast", "Failed to create TCP socket: %s", strerror(errno));
+        broadcast_listener_error(tcp_port, "socket");
         return NULL;
     }
 
     if (setsockopt(tcp_socket, SOL_SOCKET, SO_REUSEADDR, (const char *)&opt, sizeof(opt)) < 0)
     {
-        HLOGE("tcp-bcast", "Failed to set SO_REUSEADDR: %s", strerror(errno));
+        broadcast_listener_error(tcp_port, "SO_REUSEADDR");
         SOCK_CLOSE(tcp_socket);
         return NULL;
     }
@@ -3031,21 +3045,27 @@ void *tcp_server_thread(void *port_ptr)
 
     if (bind(tcp_socket, (struct sockaddr *)&local_addr, sizeof(local_addr)) < 0)
     {
-        HLOGE("tcp-bcast", "Failed to bind TCP socket: %s", strerror(errno));
+        broadcast_listener_error(tcp_port, "bind");
         SOCK_CLOSE(tcp_socket);
         return NULL;
     }
 
     /* The server owns all descriptors; bounded waits avoid cross-thread close
      * races and work with both POSIX and Winsock nonblocking sockets. */
-    if (set_nonblocking(tcp_socket) < 0 || listen(tcp_socket, 1) < 0)
+    if (set_nonblocking(tcp_socket) < 0)
     {
-        HLOGE("tcp-bcast", "Failed to listen on TCP socket: %s", strerror(errno));
+        broadcast_listener_error(tcp_port, "set_nonblocking");
+        SOCK_CLOSE(tcp_socket);
+        return NULL;
+    }
+    if (listen(tcp_socket, 1) < 0)
+    {
+        broadcast_listener_error(tcp_port, "listen");
         SOCK_CLOSE(tcp_socket);
         return NULL;
     }
 
-    HLOGI("tcp-bcast", "Waiting for a client to connect...");
+    HLOGI("tcp-bcast", "Listening on TCP port %d", tcp_port);
 
     while (!mercury_stop)
     {
