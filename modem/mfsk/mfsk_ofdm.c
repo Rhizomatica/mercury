@@ -22,11 +22,15 @@ void ofdm_frame_init(ofdm_frame_t *o, int Nfft, int Nc, double gi, int start_shi
 /* Every smaller radix-2 stage uses a stride through the same roots.
  * Share them between the concurrent call listener and payload decoders. */
 enum { FFT_MAX = 1024 };
-static pthread_once_t roots_once = PTHREAD_ONCE_INIT;
+static pthread_once_t fft_once = PTHREAD_ONCE_INIT;
 static double complex roots[FFT_MAX / 2];
+static unsigned short reversed[FFT_MAX];
 
-static void init_roots(void)
+static void init_fft(void)
 {
+    /* Reverse ten bits. Smaller transforms look up i * (FFT_MAX/n). */
+    for (int k = 1; k < FFT_MAX; k++)
+        reversed[k] = (reversed[k / 2] >> 1) + (k & 1) * (FFT_MAX / 2);
     for (int k = 0; k < FFT_MAX / 2; k++)
     {
         double angle = 2 * M_PI * k / FFT_MAX;
@@ -36,24 +40,40 @@ static void init_roots(void)
 
 /* Same radix-2 butterflies, bottom up. Bit-reversed input replaces the
  * recursive even/odd copies (a 1024-complex scratch array per level). */
-static void rfft(double complex *v, int n, int inverse)
+static void rfft(const double complex *in, double complex *v, int n, int inverse)
 {
     assert(n > 0 && n <= FFT_MAX && (n & (n - 1)) == 0);
-    pthread_once(&roots_once, init_roots);
-    for (int i = 1, j = 0; i < n; i++)
+    if (n == 1) { v[0] = in[0]; return; }
+    pthread_once(&fft_once, init_fft);
+    int stride = FFT_MAX / n, len = 2;
+    if (in == v)
     {
-        int bit = n / 2;
-        for (; j & bit; bit >>= 1) j ^= bit;
-        j ^= bit;
-        if (i < j)
+        for (int i = 1; i < n; i++)
         {
-            double complex t = v[i];
-            v[i] = v[j];
-            v[j] = t;
+            int j = reversed[i * stride];
+            if (i < j)
+            {
+                double complex t = v[i];
+                v[i] = v[j];
+                v[j] = t;
+            }
         }
     }
+    else
+    {
+        /* Adjacent outputs take inputs half a transform apart. Combine
+         * bit reversal and the first (unity root) stage as we copy. */
+        for (int i = 0; i < n; i += 2)
+        {
+            int j = reversed[i * stride];
+            double complex a = in[j], b = in[j + n / 2];
+            v[i] = a + b;
+            v[i + 1] = a - b;
+        }
+        len = 4;
+    }
 
-    for (int len = 2; len <= n; len *= 2)
+    for (; len <= n; len *= 2)
     {
         int half = len / 2, step = FFT_MAX / len;
         for (int base = 0; base < n; base += len)
@@ -70,15 +90,14 @@ static void rfft(double complex *v, int n, int inverse)
 
 void ofdm_fft(const ofdm_frame_t *o, const double complex *in, double complex *out)
 {
-    for (int i = 0; i < o->Nfft; i++) out[i] = in[i];
-    rfft(out, o->Nfft, 0);
-    for (int i = 0; i < o->Nfft; i++) out[i] /= (double)o->Nfft;   /* normalized */
+    rfft(in, out, o->Nfft, 0);
+    const double scale = 1.0 / o->Nfft;   /* exact: power of two */
+    for (int i = 0; i < o->Nfft; i++) out[i] *= scale;
 }
 
 void ofdm_ifft(const ofdm_frame_t *o, const double complex *in, double complex *out)
 {
-    for (int i = 0; i < o->Nfft; i++) out[i] = in[i];
-    rfft(out, o->Nfft, 1);                                          /* unnormalized */
+    rfft(in, out, o->Nfft, 1);                                         /* unnormalized */
 }
 
 void ofdm_zero_padder(const ofdm_frame_t *o, const double complex *in, double complex *out)
