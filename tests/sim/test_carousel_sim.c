@@ -327,6 +327,83 @@ void test_car_callee_hangup_acks_last_bytes(void)
     }
 }
 
+/* The caller's application answers just after the caller chose to ack the
+ * callee's last bytes, before the ack is keyed (K7EK-KG9NI, 2026-12-21
+ * 23:49:22Z), on the MFSK floor, where the ack carries no round: the round
+ * goes in the ack's place.  The ack went alone, and the answer waited out the
+ * callee's slot after it: 25 s to deliver, not 14. */
+void test_car_late_answer_goes_in_place_of_the_ack(void)
+{
+    for (uint64_t seed = 1; seed <= 8; seed++) {
+        sim_t *s = idle_session(seed, -4.0);
+        uint8_t banner[35] = "B2A-thirty-five-bytes-of-banner---";
+        uint8_t answer[27] = "A2B-twenty-seven-bytes----";
+        static uint8_t rx[64];
+        queue(s, sim_b(s), banner, sizeof(banner));
+        for (int i = 0; i < 12000 && sim_endpoint_delivered(sim_a(s), rx, sizeof(rx)) < sizeof(banner); i++)
+            sim_run_until_idle(s, 50);
+        TEST_ASSERT_EQUAL_size_t(sizeof(banner), sim_endpoint_delivered(sim_a(s), rx, sizeof(rx)));
+
+        sim_run_until_idle(s, 300);       /* past the choice, before the key */
+        queue(s, sim_a(s), answer, sizeof(answer));
+        uint64_t t0 = sim_clock_now();
+        while (sim_clock_now() - t0 < 60000 && sim_endpoint_delivered(sim_b(s), rx, sizeof(rx)) < sizeof(answer))
+            sim_run_until_idle(s, 100);
+        uint64_t took = sim_clock_now() - t0;
+        TEST_ASSERT_EQUAL_size_t(sizeof(answer), sim_endpoint_delivered(sim_b(s), rx, sizeof(rx)));
+        TEST_ASSERT_EQUAL_MEMORY(answer, rx, sizeof(answer));
+        TEST_ASSERT_LESS_THAN_UINT64_MESSAGE(18000, took, "the answer waited behind an ack of its own");
+
+        /* the ack the round displaced still comes: nothing of the callee's is left over */
+        sim_run_until_idle(s, 30000);
+        TEST_ASSERT_EQUAL_size_t(0, car_tx_inflight(sim_endpoint_session(sim_b(s))->car));
+        TEST_ASSERT_EQUAL_size_t(sizeof(banner), sim_endpoint_delivered(sim_a(s), rx, sizeof(rx)));
+        TEST_ASSERT_EQUAL_INT(0, sim_collisions(s));
+        sim_destroy(s);
+    }
+}
+
+/* ...and its application hangs up 2 s after that answer, as BPQ32 does on its
+ * FQ.  The round went in the ack's place and acknowledges nothing, so the ack
+ * is still owed, and the DISCONNECT waits for it: it goes as soon as the round
+ * is answered, not with the next idle poll (46 s from the hang-up, not 29). */
+void test_car_late_answer_then_hangup_ends_soon(void)
+{
+    for (uint64_t seed = 1; seed <= 8; seed++) {
+        sim_t *s = idle_session(seed, -4.0);
+        uint8_t banner[35] = "B2A-thirty-five-bytes-of-banner---";
+        uint8_t answer[27] = "A2B-twenty-seven-bytes----";
+        static uint8_t rx[64];
+        queue(s, sim_b(s), banner, sizeof(banner));
+        for (int i = 0; i < 12000 && sim_endpoint_delivered(sim_a(s), rx, sizeof(rx)) < sizeof(banner); i++)
+            sim_run_until_idle(s, 50);
+        TEST_ASSERT_EQUAL_size_t(sizeof(banner), sim_endpoint_delivered(sim_a(s), rx, sizeof(rx)));
+
+        sim_run_until_idle(s, 300);       /* past the choice, before the key */
+        queue(s, sim_a(s), answer, sizeof(answer));
+        sim_run_until_idle(s, 2000);
+        arq_event_t disc = { .id = ARQ_EV_APP_DISCONNECT };
+        sim_inject(s, sim_a(s), &disc);
+        uint64_t t0 = sim_clock_now();
+        const car_t *car = sim_endpoint_session(sim_b(s))->car;
+        size_t inflight = car_tx_inflight(car);
+        while (sim_clock_now() - t0 < 120000 &&
+               (state(sim_a(s)) == ARQ_CONN_CONNECTED || state(sim_a(s)) == ARQ_CONN_DISCONNECTING ||
+                state(sim_b(s)) == ARQ_CONN_CONNECTED || state(sim_b(s)) == ARQ_CONN_DISCONNECTING)) {
+            if (state(sim_b(s)) == ARQ_CONN_CONNECTED) inflight = car_tx_inflight(car);
+            sim_run_until_idle(s, 100);
+        }
+        uint64_t took = sim_clock_now() - t0;
+
+        TEST_ASSERT_EQUAL_size_t(sizeof(answer), sim_endpoint_delivered(sim_b(s), rx, sizeof(rx)));
+        TEST_ASSERT_EQUAL_MEMORY(answer, rx, sizeof(answer));
+        TEST_ASSERT_EQUAL_size_t_MESSAGE(0, inflight, "the callee was hung up on with its last bytes unconfirmed");
+        TEST_ASSERT_LESS_THAN_UINT64_MESSAGE(32000, took, "the DISCONNECT waited for an idle poll");
+        TEST_ASSERT_EQUAL_INT(0, sim_collisions(s));
+        sim_destroy(s);
+    }
+}
+
 /* The mirror case (#585): the callee's last bytes reach the caller, whose
  * application hangs up on them at once, with nothing of its own left.  The
  * ack the caller owed waits APP_GRACE_MS for an answer to carry, and its
@@ -1239,12 +1316,13 @@ static abort_fate_t abort_fate(sim_t *s, sim_endpoint_t *ep, sim_endpoint_t *pee
 {
     const arq_session_t *ss = sim_endpoint_session(ep);
     abort_fate_t f = { 0 };
-    bool own = ss->tx_active && ss->teardown != ARQ_TD_SENT;
+    bool own = ss->tx_active && !arq_td_sent(ss);
     bool peer_was = false, peer_sensed = false, peer_decoded = false;
     uint64_t peer_since = 0;
     for (uint64_t t = 0; t < ms; t += 50) {
-        bool sent = ss->teardown == ARQ_TD_SENT &&
-                    (ss->conn_state == ARQ_CONN_DISCONNECTING || f.keyed);
+        /* sim_core omits TX_STARTED with carrier sensing off. Check the
+         * medium itself: QUEUED alone is not evidence that we keyed. */
+        bool sent = arq_td_sent(ss) && !own && sim_keyed(s, ep);
         if (own && !ss->tx_active) { own = false; f.own = t; }
         if (sent && !f.keyed) f.keyed = true;
         bool on = f.keyed && !f.off && sim_keyed(s, ep);
@@ -1443,7 +1521,7 @@ static uint64_t abort_sweep(bool callee, int n, double snr_db, int *untold, int 
         sim_inject(s, me, &disc);
         sim_run_until_idle(s, 30000);        /* BPQ32: 30 s with no DISCONNECTED */
         if ((state(me) != ARQ_CONN_CONNECTED && state(me) != ARQ_CONN_DISCONNECTING) ||
-            sim_endpoint_session(me)->teardown == ARQ_TD_SENT) {
+            arq_td_sent(sim_endpoint_session(me))) {
             sim_destroy(s);                  /* done, or its DISCONNECT already out */
             continue;
         }
@@ -1590,7 +1668,7 @@ void test_car_abort_gives_up_on_a_busy_channel_with_the_caller_gone(void)
         sim_run_until_idle(s, 30000);        /* BPQ32: 30 s with no DISCONNECTED */
         const arq_session_t *ss = sim_endpoint_session(me);
         if ((state(me) != ARQ_CONN_CONNECTED && state(me) != ARQ_CONN_DISCONNECTING) ||
-            ss->teardown == ARQ_TD_SENT) {
+            arq_td_sent(ss)) {
             sim_destroy(s);                  /* gone, or its DISCONNECT already out */
             continue;
         }
@@ -1617,7 +1695,7 @@ void test_car_abort_gives_up_on_a_busy_channel_with_the_caller_gone(void)
             /* Keyed = the held DISCONNECT itself went on the air (abort_fate's
              * sense): the callee's own keydown may still be up at the ABORT,
              * and that is not the DISCONNECT. */
-            if (!keyed_at && ss->teardown == ARQ_TD_SENT && sim_keyed(s, me))
+            if (!keyed_at && arq_td_sent(ss) && sim_keyed(s, me))
                 keyed_at = sim_clock_now() - t0;
             if (state(me) != ARQ_CONN_DISCONNECTING) { left = 1; left_at = sim_clock_now() - t0; }
             else if (!keyed_at && sim_clock_now() - t0 >= 20000) held_20 = 1;
@@ -1943,17 +2021,20 @@ void test_car_bandwidth_caps_the_rungs(void)
 
     sim_t *s = bw_transfer(ARQ_BANDWIDTH_FULL_HZ, blob, sizeof(blob));
     TEST_ASSERT_TRUE_MESSAGE(wideband_frames(s) > 0, "BW2300 never climbed past DATAC3");
+    TEST_ASSERT_TRUE_MESSAGE(sim_mode_frames(s, MERCURY_MODE_PSKC) > 0, "BW2300 never used short control");
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, wide_frames(s) + narrow_frames(s), "BW2300 keyed another ladder's mode");
     sim_destroy(s);
 
     s = bw_transfer(ARQ_BANDWIDTH_TACTICAL_HZ, blob, sizeof(blob));
     TEST_ASSERT_TRUE_MESSAGE(wide_frames(s) > 0, "BW2750 never reached its 44-carrier rungs");
+    TEST_ASSERT_TRUE_MESSAGE(sim_mode_frames(s, MERCURY_MODE_PSKC) > 0, "BW2750 never used short control");
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, sim_mode_frames(s, FREEDV_MODE_DATAC17) + sim_mode_frames(s, FREEDV_MODE_QAM16C2) +
                                       narrow_frames(s), "BW2750 keyed another ladder's mode");
     sim_destroy(s);
 
     s = bw_transfer(ARQ_BANDWIDTH_NARROW_HZ, blob, sizeof(blob));
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, wideband_frames(s) + wide_frames(s), "BW500 keyed a wideband mode");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, sim_mode_frames(s, MERCURY_MODE_PSKC), "BW500 keyed short control");
     TEST_ASSERT_TRUE_MESSAGE(narrow_frames(s) > 0, "BW500 never climbed past DATAC3 onto its 9-carrier rungs");
     sim_destroy(s);
 }
@@ -2392,6 +2473,8 @@ int main(void)
     RUN_TEST(test_car_disconnect_after_reply_is_prompt);
     RUN_TEST(test_car_winlink_tail_ends_cleanly);
     RUN_TEST(test_car_callee_hangup_acks_last_bytes);
+    RUN_TEST(test_car_late_answer_goes_in_place_of_the_ack);
+    RUN_TEST(test_car_late_answer_then_hangup_ends_soon);
     RUN_TEST(test_car_caller_hangup_acks_last_bytes);
     RUN_TEST(test_car_caller_hangup_at_floor_survives_second_disconnect);
     RUN_TEST(test_car_caller_hangup_mid_stream_ends_soon);

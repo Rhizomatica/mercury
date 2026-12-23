@@ -60,6 +60,9 @@ type appState struct {
 	pttInvert        string
 	cm108GPIO        string
 	telemetry        telemetryState
+	// telemetryFresh: a status came from the engine now linked; until
+	// then telemetry is the previous link's, or empty.
+	telemetryFresh   bool
 	history          []HistoryMessage
 	spectrumValues   []float32
 	spectrumRate     int
@@ -172,6 +175,10 @@ type telemetryState struct {
 	HL2RxGainDB int
 	HL2TxDrive  int
 	HL2PA       bool
+	// arq:answer_bw500, Settings > Connections; AnswerBW500Known is false
+	// for an engine too old to report it.
+	AnswerBW500      bool
+	AnswerBW500Known bool
 }
 
 type uiBindings struct {
@@ -275,7 +282,53 @@ func parseStatusMessage(payload []byte) (telemetryState, error) {
 		status.HL2TxDrive = int(toFloat64(hl2["tx_drive"]))
 		status.HL2PA = toBool(hl2["pa"])
 	}
+	if v, ok := raw["answer_bw500"]; ok {
+		status.AnswerBW500 = toBool(v)
+		status.AnswerBW500Known = true
+	}
 	return status, nil
+}
+
+// answerBW500Note explains Settings > Connections' box.
+const answerBW500Note = "Unchecked, CALLs from 500 Hz stations are not answered, and a call of yours " +
+	"at 2300 or 2750 Hz that is answered at 500 Hz ends. 2300 and 2750 Hz connections work as before. " +
+	"A connection your host makes at BW500 still connects at 500 Hz. " +
+	"Takes effect at once, and is saved in mercury.ini ([arq] answer_bw500)."
+
+// answerBW500DialogState says whether Settings > Connections' box can be
+// used, and if not, the note to show in place of answerBW500Note.  fresh: a
+// status came from the engine now linked.  Until one has, an engine too old
+// to report the setting cannot be told from one that has not reported yet.
+func answerBW500DialogState(connected, fresh, known bool) (note string, usable bool) {
+	switch {
+	case !connected:
+		return "Not connected to an engine. Connect first, or wait for the local engine to start.", false
+	case !fresh:
+		return "Waiting for the engine to report its settings. Close this and open it again in a moment.", false
+	case !known:
+		return "This engine does not report the setting: it is older than this window. " +
+			"Set answer_bw500 in the [arq] section of its mercury.ini.", false
+	}
+	return answerBW500Note, true
+}
+
+// errNotConnected: a command had no engine to go to.
+var errNotConnected = errors.New("not connected")
+
+// answerBW500Unsaved: the engine takes "on" and "off" at once, so it refuses
+// one only when it cannot write its mercury.ini.
+const answerBW500Unsaved = "The 500 Hz setting is in use now, but could not be saved in mercury.ini: " +
+	"it will be lost when Mercury restarts."
+
+// answerBW500Failure is what to say when set_answer_bw500 fails, and whether
+// the new setting is in use all the same.  local: the engine is in this
+// process and answers at once; to a remote one, only the sending can fail
+// here (its answer: commandReplyMessage).
+func answerBW500Failure(local bool, err error) (msg string, inUse bool) {
+	if local && !errors.Is(err, errNotConnected) {
+		return answerBW500Unsaved, true
+	}
+	return fmt.Sprintf("The 500 Hz setting was not changed: %v", err), false
 }
 
 // freqOffsetStaleMs is how old an offset may be before it is shown dimmed: by
@@ -1008,6 +1061,7 @@ func main() {
 		// segfault the app -- the race detector flags every field of it.
 		state.mu.Lock()
 		state.telemetry = status
+		state.telemetryFresh = true
 		haveSpectrum := len(state.spectrumValues) > 0
 		state.mu.Unlock()
 		refreshTelemetry()
@@ -1060,6 +1114,7 @@ func main() {
 		state.link = nil
 		state.wsCancel = nil
 		state.wsConnected = false
+		state.telemetryFresh = false
 		state.mu.Unlock()
 		if link != nil {
 			link.Close()
@@ -1122,6 +1177,7 @@ func main() {
 			state.mu.Lock()
 			state.link = link
 			state.wsConnected = true
+			state.telemetryFresh = false
 			ctx := state.wsContext
 			state.mu.Unlock()
 
@@ -1131,6 +1187,7 @@ func main() {
 				state.mu.Lock()
 				state.link = nil
 				state.wsConnected = false
+				state.telemetryFresh = false
 				state.mu.Unlock()
 				runOnUI(func() {
 					connectionButtonState = "connect"
@@ -1247,7 +1304,7 @@ func main() {
 		connected := state.wsConnected
 		state.mu.RUnlock()
 		if link == nil || !connected {
-			return fmt.Errorf("not connected")
+			return errNotConnected
 		}
 		return link.Send(Command{Name: command, Value: value, Value2: value2, Value3: value3,
 			Value4: value4, Value5: value5, Value6: value6, Value7: value7})
@@ -1834,6 +1891,56 @@ func main() {
 		dialog.ShowCustom("Waterfall", "Close", padded, myWindow)
 	}
 
+	// Settings > Connections: whether 500 Hz sessions are answered
+	// (arq:answer_bw500), one box as in VARA HF's setup.  Live from the next
+	// CALL, and saved to mercury.ini by the engine.
+	showConnectionsDialog := func() {
+		state.mu.RLock()
+		tel := state.telemetry
+		connected := state.link != nil && state.wsConnected
+		fresh := state.telemetryFresh
+		_, local := state.link.(*engineLink)
+		state.mu.RUnlock()
+
+		accept := widget.NewCheck("Accept 500 Hz connections", nil)
+		accept.Checked = tel.AnswerBW500 || !tel.AnswerBW500Known
+		note := widget.NewLabel(answerBW500Note)
+		note.Wrapping = fyne.TextWrapWord
+		if text, ok := answerBW500DialogState(connected, fresh, tel.AnswerBW500Known); !ok {
+			accept.Disable()
+			note.SetText(text)
+		}
+		accept.OnChanged = func(on bool) {
+			val := "on"
+			if !on {
+				val = "off"
+			}
+			if err := sendWSCommand("set_answer_bw500", val, "", "", "", "", "", ""); err != nil {
+				msg, inUse := answerBW500Failure(local, err)
+				appendLog(msg + "\n")
+				dialog.ShowError(errors.New(msg), myWindow)
+				if !inUse {
+					// Back to what the engine still does; not SetChecked,
+					// which would send it.
+					accept.Checked = !on
+					accept.Refresh()
+				}
+				return
+			}
+			if on {
+				appendLog("500 Hz connections accepted.\n")
+			} else {
+				appendLog("500 Hz connections refused.\n")
+			}
+		}
+
+		content := container.NewVBox(accept, widget.NewSeparator(), note)
+		bg := canvas.NewRectangle(color.Transparent)
+		bg.SetMinSize(fyne.NewSize(440, 0))
+		padded := container.NewStack(bg, container.NewPadded(content))
+		dialog.ShowCustom("Connections", "Close", padded, myWindow)
+	}
+
 	// The TNC ports (issue #722): the host-protocol TCP ports that clients
 	// (Pat, BPQ32, ...) reach the modem on.  Saved to mercury.ini and used
 	// from the next start, so two modems on one PC can each have their own.
@@ -1945,7 +2052,8 @@ func main() {
 	radioConfigItem := fyne.NewMenuItem("Radio Config", showRadioDialog)
 	waterfallItem := fyne.NewMenuItem("Waterfall", showWaterfallDialog)
 	tcpPortsItem := fyne.NewMenuItem("TCP Ports", showTCPPortsDialog)
-	configMenu := fyne.NewMenu("Settings", soundcardsItem, radioConfigItem, waterfallItem, tcpPortsItem)
+	connectionsItem := fyne.NewMenuItem("Connections", showConnectionsDialog)
+	configMenu := fyne.NewMenu("Settings", soundcardsItem, radioConfigItem, waterfallItem, tcpPortsItem, connectionsItem)
 
 	openExternalURL := func(raw string) {
 		u, err := url.Parse(raw)
@@ -2044,6 +2152,7 @@ func main() {
 				state.link = nil
 				state.wsCancel = nil
 				state.wsConnected = false
+				state.telemetryFresh = false
 				state.mu.Unlock()
 				if link != nil {
 					link.Close()
