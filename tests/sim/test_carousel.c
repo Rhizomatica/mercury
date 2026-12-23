@@ -579,6 +579,26 @@ static void test_carousel_ctl_snr_offset_moves_only_the_control_reading(void)
     TEST_ASSERT_EQUAL_FLOAT(10.0f, (float)off.data_snr_db);
 }
 
+/* A short transfer can finish before its scheduled channel change.
+ * The next run must stay at its own SNR, even past that deadline. */
+static void test_carousel_channel_step_does_not_cross_runs(void)
+{
+    const char *channels[] = { "step:12:8:200", "stepa:12:8:200:2", "ctlloss:12:10:0.9:200" };
+    for (size_t i = 0; i < sizeof(channels) / sizeof(*channels); i++) {
+        car_sim_result_t first, next;
+        carousel_sim_force_losses(NULL, 0);
+        setenv("CAR_SCRIPT", "A40", 1);
+        carousel_sim_run(1, channels[i], false, LIMIT_MS, &first);
+        setenv("CAR_SCRIPT", "A40,B2000+2000", 1);
+        carousel_sim_run(1, "cliff:-8", false, LIMIT_MS, &next);
+        carousel_sim_force_losses(NULL, -1);
+        unsetenv("CAR_SCRIPT");
+        TEST_ASSERT_TRUE_MESSAGE(first.intact && first.done_ms && first.done_ms < 200000, channels[i]);
+        TEST_ASSERT_TRUE_MESSAGE(next.intact && next.done_ms > 200000, channels[i]);
+        TEST_ASSERT_FLOAT_WITHIN_MESSAGE(0.01f, -8.0f, (float)next.data_snr_db, channels[i]);
+    }
+}
+
 /* Below the control mode's cliff the knob takes the frames out, not just the
  * reading: at cliff:0 with the control mode reading -10 dB it sits below its
  * -7 dB cliff, the polls mostly stop coming, and the session falls to the
@@ -1243,6 +1263,7 @@ int main(void)
     RUN_TEST(test_carousel_m_scores_a_short_round_as_sent);
     RUN_TEST(test_carousel_round_with_its_poll_scored_as_declared);
     RUN_TEST(test_carousel_ctl_snr_offset_moves_only_the_control_reading);
+    RUN_TEST(test_carousel_channel_step_does_not_cross_runs);
     RUN_TEST(test_carousel_ctl_snr_offset_below_the_cliff_falls_to_the_floor);
     RUN_TEST(test_carousel_low_control_readings_do_not_hold_the_ladder);
     RUN_TEST(test_carousel_estimate_step_is_not_a_channel_step);
