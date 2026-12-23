@@ -630,6 +630,33 @@ int arq_xs_begin_secure(arq_xs_t *x, const arq_xs_params_t *p,
     return arq_xs_begin_secure_with_keys(x, p, s_station_priv, peer_pub);
 }
 
+/* Plaintext as it will go out: one record's overhead per ARQ_CRYPTO_REC_MAX,
+ * as tx_read seals at most that much a record (#410 review). */
+static size_t sealed_size(size_t plaintext)
+{
+    if (plaintext == 0)
+        return 0;
+    return plaintext + ARQ_CRYPTO_REC_OVERHEAD *
+           ((plaintext + ARQ_CRYPTO_REC_MAX - 1) / ARQ_CRYPTO_REC_MAX);
+}
+
+size_t arq_xs_buffer_pending(const arq_xs_t *x, size_t plaintext_waiting)
+{
+    if (x == NULL)
+        return 0;
+    switch (x->state)
+    {
+    case ARQ_XS_IDLE:
+        /* No session yet: they go in the clear or sealed, as it turns out;
+         * counted as they are. */
+        return plaintext_waiting;
+    case ARQ_XS_HANDSHAKE:
+        return (x->hs_out_len - x->hs_out_off) + sealed_size(plaintext_waiting);
+    default:
+        return arq_xs_tx_pending(x, plaintext_waiting);
+    }
+}
+
 size_t arq_xs_tx_pending(const arq_xs_t *x, size_t plaintext_waiting)
 {
     size_t n;
@@ -647,12 +674,7 @@ size_t arq_xs_tx_pending(const arq_xs_t *x, size_t plaintext_waiting)
     case ARQ_XS_SECURE:
         n = (x->hs_out_len - x->hs_out_off) + (x->sealed_len - x->sealed_off);
         plaintext_waiting += x->held_len - x->held_off;
-        /* One record's overhead per ARQ_CRYPTO_REC_MAX of plaintext: tx_read
-         * seals at most that much a record (#410 review). */
-        if (plaintext_waiting > 0)
-            n += plaintext_waiting + ARQ_CRYPTO_REC_OVERHEAD *
-                 ((plaintext_waiting + ARQ_CRYPTO_REC_MAX - 1) / ARQ_CRYPTO_REC_MAX);
-        return n;
+        return n + sealed_size(plaintext_waiting);
     default:
         return 0;
     }

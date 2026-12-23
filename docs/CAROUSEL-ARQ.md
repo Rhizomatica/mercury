@@ -48,7 +48,7 @@ or a keydown of its goes unanswered.
 
 **The short control frame.**  A control frame (POLL, HANDOVER, STATUS) goes
 on the short control frame (`PSKC`, 1.42 s, the same 14 bytes) instead of
-DATAC16 (3.30 s) when the peer says it hears me at
+DATAC16 (3.30 s) at BW2300 or BW2750 when the peer says it hears me at
 `ARQ_SNR_MIN_CTL_FAST_DB` (3 dB) or more (`ctl_mode`, as the floor's choice
 in `ctl_on_floor`).  The control decoder hears both (`modem_ctl.c`), so
 nothing on the air says which comes, and the peer's slots stay sized for
@@ -63,6 +63,14 @@ within 30 s, all at least 6 dB, with control off the floor.  It keeps
 the plain CRC, the reply window and the usual guards.  If the short
 frame goes unanswered the retry uses the ordinary control mode.  The
 callee, a lost session and a one-shot disconnect keep their old modes.
+
+At BW500, PSKC is too wide.  A strong data signal need not mean that
+DATAC16 gets through.  If the callee is still heard but its answers are
+missing, the caller can ask for MFSK control even at a high SNR.  A recent
+DATAC16 control decode buys it more retries first.  Once set, the 60 s
+loss hold does not end on a strong reading at BW500: the MFSK answer
+itself would otherwise put control straight back on the failing mode.
+See `ctl_deaf` in [CAROUSEL-SPEC.md](CAROUSEL-SPEC.md).
 
 **Only the receiver keeps a round timer.**  It polls again when the round's
 window closes, or when the sender's carrier drops if it heard the carrier.

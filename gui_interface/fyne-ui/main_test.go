@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/binary"
+	"errors"
 	"image"
 	"math"
 	"reflect"
@@ -132,6 +133,62 @@ func TestParseStatusMessageHL2Settings(t *testing.T) {
 	status, err = parseStatusMessage([]byte(`{"type":"status","hl2":null}`))
 	if err != nil || status.HL2Valid {
 		t.Fatalf("hl2 null: valid=%v err=%v", status.HL2Valid, err)
+	}
+}
+
+// Settings > Connections reads arq:answer_bw500 from the status; an engine
+// that does not send it leaves the box disabled.
+func TestParseStatusMessageAnswerBW500(t *testing.T) {
+	status, err := parseStatusMessage([]byte(`{"type":"status","answer_bw500":false}`))
+	if err != nil || status.AnswerBW500 || !status.AnswerBW500Known {
+		t.Fatalf("answer_bw500 false: got %+v, %v", status, err)
+	}
+	status, err = parseStatusMessage([]byte(`{"type":"status","answer_bw500":true}`))
+	if err != nil || !status.AnswerBW500 || !status.AnswerBW500Known {
+		t.Fatalf("answer_bw500 true: got %+v, %v", status, err)
+	}
+	status, err = parseStatusMessage([]byte(`{"type":"status"}`))
+	if err != nil || status.AnswerBW500Known {
+		t.Fatalf("older engine: got %+v, %v", status, err)
+	}
+}
+
+// A setting the engine could not save is in use all the same; one that never
+// reached it is not, and the box goes back.
+func TestAnswerBW500FailureSaysWhetherItIsInUse(t *testing.T) {
+	if msg, inUse := answerBW500Failure(true, errors.New("rc=-1")); !inUse || msg != answerBW500Unsaved {
+		t.Fatalf("local engine, not saved: got %q, %v", msg, inUse)
+	}
+	if _, inUse := answerBW500Failure(true, errNotConnected); inUse {
+		t.Fatal("local engine, gone: the setting reported in use")
+	}
+	if msg, inUse := answerBW500Failure(false, errors.New("not connected")); inUse || !strings.Contains(msg, "not changed") {
+		t.Fatalf("remote engine, not sent: got %q, %v", msg, inUse)
+	}
+	if text, popup := commandReplyMessage(CommandReplyEvent{Command: "set_answer_bw500", Code: -1}); !popup || text != answerBW500Unsaved {
+		t.Fatalf("remote engine, not saved: got %q, %v", text, popup)
+	}
+}
+
+// Right after connecting, before the first status, the box waits: the
+// engine is not called old for having said nothing yet.
+func TestAnswerBW500DialogWaitsForTheFirstStatus(t *testing.T) {
+	cases := []struct {
+		connected, fresh, known bool
+		usable                  bool
+		says                    string
+	}{
+		{false, false, false, false, "Not connected"},
+		{true, false, false, false, "Waiting for the engine"},
+		{true, false, true, false, "Waiting for the engine"},
+		{true, true, false, false, "older than this window"},
+		{true, true, true, true, "Unchecked, CALLs from 500 Hz stations"},
+	}
+	for _, c := range cases {
+		note, usable := answerBW500DialogState(c.connected, c.fresh, c.known)
+		if usable != c.usable || !strings.Contains(note, c.says) {
+			t.Errorf("connected=%v fresh=%v known=%v: got %q, %v", c.connected, c.fresh, c.known, note, usable)
+		}
 	}
 }
 

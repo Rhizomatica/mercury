@@ -370,6 +370,7 @@ short_call = false
 ;   does a call you answer while your own host has set BW500 (a scanner may,
 ;   per channel).
 ; Your own CALLs on the 500 Hz MFSK are call_mfsk500's: set that false too.
+; The GUI's Settings > Connections > "Accept 500 Hz connections" is this setting.
 ; docs/TNC.md, "Not taking 500 Hz sessions".
 answer_bw500 = true
 

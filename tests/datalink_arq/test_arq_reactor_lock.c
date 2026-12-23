@@ -143,6 +143,9 @@ static uint8_t rx_storage[DATA_RX_BUFFER_SIZE];
 
 void setUp(void)
 {
+    g_evq_head = g_evq_tail = g_evq_count = 0;
+    atomic_store(&g_payload_sent, 0);
+    atomic_store(&g_payload_written, 0);
     data_rx_buffer_arq = circular_buf_init(rx_storage, DATA_RX_BUFFER_SIZE);
     g_app_tx_buf = circular_buf_init(g_app_tx_storage, APP_TX_BUF_SIZE);
     g_initialized = true;
@@ -167,6 +170,60 @@ void tearDown(void)
     arq_channel_bus_dispose(&g_bus);
     circular_buf_free(data_rx_buffer_arq);
     circular_buf_free(g_app_tx_buf);
+}
+
+static void expect_event(arq_event_id_t id)
+{
+    arq_event_t ev;
+    pthread_mutex_lock(&g_evq_lock);
+    bool got = evq_pop_locked(&ev);
+    pthread_mutex_unlock(&g_evq_lock);
+    TEST_ASSERT_TRUE(got);
+    TEST_ASSERT_EQUAL_INT(id, ev.id);
+}
+
+/* A host burst while the event loop is still in a dispatch. Closing the
+ * buffered channel lets the real bridge drain it synchronously. */
+void test_payload_burst_leaves_room_for_disconnect(void)
+{
+    enum { CHUNK = 128 };
+    uint8_t bytes[8192];     /* 64 writes, one per event queue slot */
+    for (size_t i = 0; i < sizeof(bytes); ++i)
+        bytes[i] = (uint8_t)(i / CHUNK + i);
+    for (size_t i = 0; i < sizeof(bytes); i += CHUNK)
+        TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_payload(bytes + i, CHUNK));
+    TEST_ASSERT_EQUAL_INT(0, chan_close(g_bus.tcp_payload));
+    arq_payload_bridge_worker(NULL);
+    arq_cmd_msg_t cmd = { .type = ARQ_CMD_DISCONNECT };
+    handle_cmd(&cmd);
+
+    TEST_ASSERT_EQUAL_size_t(sizeof(bytes), size_buffer(g_app_tx_buf));
+    TEST_ASSERT_EQUAL_INT(0, read_buffer(g_app_tx_buf, received, sizeof(bytes)));
+    TEST_ASSERT_EQUAL_MEMORY(bytes, received, sizeof(bytes));
+    expect_event(ARQ_EV_APP_DATA_READY);
+    expect_event(ARQ_EV_APP_DISCONNECT);
+    TEST_ASSERT_EQUAL_size_t(0, g_evq_count);
+}
+
+void test_ready_notifications_do_not_cross_other_events_or_a_drain(void)
+{
+    g_evq_head = g_evq_tail = ARQ_EV_QUEUE_CAP - 1;
+    arq_event_t ready = { .id = ARQ_EV_APP_DATA_READY };
+    arq_event_t done = { .id = ARQ_EV_TX_COMPLETE };
+    evq_push(&ready);
+    evq_push(&ready);          /* tail wrapped to zero */
+    evq_push(&done);
+    evq_push(&done);
+    evq_push(&ready);
+    evq_push(&ready);
+    expect_event(ready.id);
+    expect_event(done.id);
+    expect_event(done.id);
+    expect_event(ready.id);
+    TEST_ASSERT_EQUAL_size_t(0, g_evq_count);
+    evq_push(&ready);
+    expect_event(ready.id);
+    TEST_ASSERT_EQUAL_size_t(0, g_evq_count);
 }
 
 void test_reactor_drains_while_a_delivery_waits_under_the_session_lock(void)
@@ -436,6 +493,73 @@ void test_wait_gives_up_at_its_limit(void)
     TEST_ASSERT_FALSE(arq_wait_tcp_cmds_handled(50));
 }
 
+static int pending_sent, cancel_sent;
+static void count_pending(void) { pending_sent++; }
+static void count_cancel(void)  { cancel_sent++; }
+static const arq_tnc_callbacks_t count_tnc = {
+    .send_pending = count_pending,
+    .send_cancelpending = count_cancel,
+};
+
+/* The event loop checks the scanner hold after each pass. The pass that
+ * queues the DISCONNECT ends before the TX worker reports TX_STARTED. */
+static void queue_abort_disconnect(void)
+{
+    arq_set_tnc_callbacks(&count_tnc);
+    pending_sent = cancel_sent = 0;
+    arq_fsm_init(&g_sess);
+    g_sess.conn_state = ARQ_CONN_DISCONNECTING;
+    g_sess.crc_seed = 42;
+    g_host_told = true;
+    abort_hold(1000);
+    TEST_ASSERT_EQUAL_INT(1, pending_sent);
+
+    arq_event_t ev = { .id = ARQ_EV_TIMER_ACK };
+    arq_fsm_dispatch(&g_sess, &ev);
+    TEST_ASSERT_TRUE(arq_td_sent(&g_sess));
+    TEST_ASSERT_FALSE(g_sess.tx_active);
+    abort_hold(1700);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, cancel_sent, "released before TX_STARTED");
+}
+
+static void clear_abort_hold(void)
+{
+    g_host_told = false;
+    abort_hold(1000 + ARQ_ABORT_SCAN_HOLD_MS + 20);
+    arq_fsm_release(&g_sess);
+    arq_set_tnc_callbacks(NULL);
+}
+
+void test_abort_hold_is_bounded_even_if_the_tx_worker_stalls(void)
+{
+    queue_abort_disconnect();
+    abort_hold(1000 + ARQ_ABORT_SCAN_HOLD_MS - 1);
+    TEST_ASSERT_EQUAL_INT(0, cancel_sent);
+    abort_hold(1000 + ARQ_ABORT_SCAN_HOLD_MS);
+    abort_hold(1000 + ARQ_ABORT_SCAN_HOLD_MS + 10);
+    TEST_ASSERT_EQUAL_INT(1, cancel_sent);
+    TEST_ASSERT_EQUAL_INT(2, pending_sent);
+    clear_abort_hold();
+}
+
+void test_abort_holds_a_scanner_until_the_disconnect_finishes(void)
+{
+    queue_abort_disconnect();
+    arq_event_t ev = { .id = ARQ_EV_TX_STARTED };
+    arq_fsm_dispatch(&g_sess, &ev);
+    abort_hold(1750);
+    TEST_ASSERT_EQUAL_INT(0, cancel_sent);
+    abort_hold(1000 + ARQ_PENDING_HOLD_MS);
+    TEST_ASSERT_EQUAL_INT(2, pending_sent);
+    TEST_ASSERT_EQUAL_INT(0, cancel_sent);
+    ev.id = ARQ_EV_TX_COMPLETE;
+    arq_fsm_dispatch(&g_sess, &ev);
+    abort_hold(28500);
+    abort_hold(28510);
+    TEST_ASSERT_EQUAL_INT(1, cancel_sent);
+    clear_abort_hold();
+}
+
 /* ---- #410 review: a late connect's handshake holds the scanning host ----
  * The ACCEPT fallback's hold ended (CANCELPENDING, g_pending_ms 0), and the
  * caller connected later, inside the fallback: as the responder, the
@@ -444,10 +568,6 @@ void test_wait_gives_up_at_its_limit(void)
 #if defined(ARQ_HAVE_CRYPTO)
 #include <sodium.h>
 #include <sys/stat.h>
-
-static int pending_sent;
-static void count_pending(void) { pending_sent++; }
-static const arq_tnc_callbacks_t count_tnc = { .send_pending = count_pending };
 
 static void write_key(const char *path, const uint8_t *k)
 {
@@ -522,6 +642,10 @@ int main(void)
     RUN_TEST(test_an_abort_the_full_bus_refused_goes_on_the_event_loops_next_pass);
     RUN_TEST(test_wait_returns_once_the_queued_callsigns_are_set);
     RUN_TEST(test_wait_gives_up_at_its_limit);
+    RUN_TEST(test_payload_burst_leaves_room_for_disconnect);
+    RUN_TEST(test_ready_notifications_do_not_cross_other_events_or_a_drain);
     RUN_TEST(test_late_connect_handshake_sends_pending_again);
+    RUN_TEST(test_abort_holds_a_scanner_until_the_disconnect_finishes);
+    RUN_TEST(test_abort_hold_is_bounded_even_if_the_tx_worker_stalls);
     return UNITY_END();
 }

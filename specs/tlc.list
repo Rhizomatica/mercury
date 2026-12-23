@@ -134,14 +134,19 @@ connect   Mut_staletake                    ConnectHandshake   NoDeadAnswer      
 connect   Mut_zanyaccept                   ConnectHandshake   AgreeZ                 quick
 connect   Mut_zreanswer                    ConnectHandshake   AgreeZ                 quick
 ctldeaf   CtlDeaf                          CtlDeaf            ok                     quick
+ctldeaf   Mut_earlyclear                   CtlDeaf            NarrowHolds            quick
 ctldeaf   Mut_fellback                     CtlDeaf            LossNeedsAsks          quick
 ctldeaf   Mut_nohold                       CtlDeaf            LossEnds               quick
+ctldeaf   Mut_norecent                     CtlDeaf            LossNeedsAsks          quick
 ctldeaf   Mut_pskclears                    CtlDeaf            HardNeedsOfdm          quick
+ctldeaf   Mut_snrgate                      CtlDeaf            NarrowRecovers         quick
 notices   BufferZero                       BufferZero         ok                     quick
 notices   CalleeNotices                    CalleeNotices      ok                     quick
 notices   Mut_bufbare                      BufferZero         NoFalseZero            quick
+notices   Mut_buffailed                    BufferZero         NoFalseZero            quick
 notices   Mut_bufifqueued                  BufferZero         NoFalseZero            quick
 notices   Mut_buforder                     BufferZero         NoFalseZero            quick
+notices   Mut_bufunheld                    BufferZero         NoFalseZero            quick
 notices   Mut_bufzeroed                    BufferZero         NoFalseZero            quick
 notices   Mut_early                        CalleeNotices      LateHeld               quick
 notices   Mut_noguard                      CalleeNotices      Settled                quick
@@ -210,7 +215,8 @@ teardown  ForeignPattern                   SessionTeardown    ok                
 teardown  IdIdle                           IdIdle             ok                     quick
 teardown  IdIdle_overlap                   IdIdle             NoOverlap              quick
 teardown  Mut_abortnow                     SessionTeardown    Clean                  quick
-teardown  Mut_abortsilent                  SessionTeardown    Clean                  quick
+# An early liveness pass can report Mutual before this mutant reaches Clean.
+teardown  Mut_abortsilent                  SessionTeardown    Clean                  quick -lncheck final
 teardown  Mut_aborttwice                   SessionTeardown    ToldOnce               quick
 teardown  Mut_ackless                      SessionTeardown    Confirmed              quick
 teardown  Mut_activeonly                   SessionTeardown    ToldOnce               quick
