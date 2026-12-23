@@ -4308,12 +4308,12 @@ void car_seed_snr(car_t *c, float mine, float peers)
      * peer's next report), and 0 dB is a report: whole dB, the ACCEPT's
      * code.  NAN is none. */
     if (!isnan(peers)) {
-        bool have_mine = mine != 0.0f && !isnan(mine);
+        bool have_mine = isfinite(mine);
         c->peer_snr_db = peers;
         c->peer_snr_ms = 1;            /* the connect's: older than any reading to come */
         c->peer_snr_mine = have_mine ? mine : NAN;
     }
-    if (mine == 0.0f || isnan(mine)) return;
+    if (!isfinite(mine)) return;
     /* Deaf at connect though my reading says the control mode works: the
      * connect got through on MFSK only (arq_fsm.c), and the reading is not to
      * be trusted for it (CAR_DEAF_HARD). */
@@ -4333,7 +4333,7 @@ bool car_on_frame(car_t *c, uint64_t now, const uint8_t *bytes, size_t len, int 
     c->rx_late = age_ms > d_of_mode(control ? ARQ_CONTROL_MODE : mode);
     if (c->rx_late) car_trace(c, "rx frame decoded %u ms late: data only", age_ms);
     now = when;
-    if (snr_db != 0.0f) {
+    if (isfinite(snr_db)) {
         float ema = c->snr_valid ? 0.7f * c->snr_ema + 0.3f * snr_db : snr_db;
         /* A control-mode frame's reading, with a data frame of the peer's
          * heard within CTL_READING_DATA_MS, does not move the rung estimate:

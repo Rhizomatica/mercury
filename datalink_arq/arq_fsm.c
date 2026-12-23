@@ -340,6 +340,14 @@ static void buffer_not_zero(void)
         atomic_store(&g_tx_inflight_pub, 1);
 }
 
+void arq_fsm_tx_dropped_by_host(arq_session_t *sess)
+{
+    /* As at the end of a dispatch: past CONNECTED the count stays where it is
+     * until the host has its DISCONNECTED. */
+    if (sess->car_active && sess->conn_state == ARQ_CONN_CONNECTED)
+        set_tx_inflight(sess, sess->car);
+}
+
 static int session_tx_read(arq_session_t *sess, uint8_t *buf, size_t len)
 {
     if (!g_cbs.tx_read)
@@ -562,7 +570,7 @@ static void send_call_accept(arq_session_t *sess, bool is_accept)
         n = arq_protocol_build_accept(frame, sizeof(frame), sess->session_id,
                                       called, sess->remote_call, bw_hz,
                                       accept_level(sess), sess->car_ctl_deaf,
-                                      sess->car_call_snr != 0.0f ? sess->car_call_snr : NAN,
+                                      sess->car_call_snr,
                                       sess->car_nonce, ARQ_TX_MFSK_ONLY, crypto, compress);
         /* The ACCEPT is the carousel's first poll: from here the caller's
          * frames carry the session seed, and its first round comes on the rung
