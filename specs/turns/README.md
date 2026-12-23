@@ -255,6 +255,12 @@ between dequeue and the check before PTT. Conversely, a worker waiting
 on the empty queue must not discard the new DISCONNECT. It takes
 priority over any old keydown still in the queue, but may be deferred.
 
+The cut and the ABORT event are separate. In `handle_cmd` in
+`datalink_arq/arq.c`, `arq_modem_cut_tx` runs before `evq_push` queues
+the disconnect event. A keydown queued after the cut but before the
+event takes effect carries the new count and can still play. The model
+starts with the old keydown already queued and does not cover that gap.
+
 `sh specs/tlc.sh quick TxCut` interleaves one cut and the priority
 enqueue with the worker's wait, dequeue, sample and admission check.
 `Mut_latesample` samples after removing the old keydown and admits it;
