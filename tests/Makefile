@@ -391,12 +391,12 @@ test_cfg_utils: common/test_cfg_utils.c $(UNITY_SRC) \
 	    -DCFG_UTILS_H_PATH='"$(abspath ../common/cfg_utils.h)"' \
 	    -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS)
 
-# A -L path that cannot be opened must say so, not fail silently.
-# The test supplies the clock, to take the log past 0000Z.
 # #481: real-time audio scheduling, off by default and a no-op when off
 test_audio_rt: common/test_audio_rt.c $(UNITY_SRC) ../common/audio_rt.c ../common/hermes_log.c
 	$(CC) $(CFLAGS) -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS)
 
+# A -L path that cannot be opened must say so, not fail silently.
+# The test supplies the clock, to take the log past 0000Z.
 test_hermes_log: common/test_hermes_log.c $(UNITY_SRC) ../common/hermes_log.c
 	$(CC) $(CFLAGS) -Dclock_gettime=test_clock_gettime -Dfclose=test_fclose -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS)
 
