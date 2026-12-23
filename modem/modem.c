@@ -2077,8 +2077,17 @@ int send_modulated_data(generic_modem_t *g_modem, uint8_t *bytes_in, int frames_
     }
     int samples_head = FREEDV_FS_8000 * TX_HEAD_SILENCE_MS / 1000;
 
-    size_t max_samples = (size_t)samples_head + burst_audio_max_samples(&codec, frames_per_burst) +
-                         (size_t)samples_silence;
+    /* A receiver that misses the first DISCONNECT must be able to
+     * acquire the second by its own preamble. Give it time to
+     * reset after the first postamble, in the same PTT interval. */
+    bool pair = frames_per_burst == 2 && mode == ARQ_CONTROL_MODE &&
+                frame_header_packet_type(bytes_in[0]) == PACKET_TYPE_ARQ_CONTROL &&
+                bytes_in[ARQ_HDR_SUBTYPE_IDX] == ARQ_SUBTYPE_DISCONNECT &&
+                (bytes_in[ARQ_HDR_FLAGS_IDX] & ARQ_DISCONNECT_MORE);
+    int gap = FREEDV_FS_8000 * ARQ_DISCONNECT_GAP_MS / 1000;
+    size_t audio = pair ? 2 * burst_audio_max_samples(&codec, 1) + gap
+                        : burst_audio_max_samples(&codec, frames_per_burst);
+    size_t max_samples = (size_t)samples_head + audio + (size_t)samples_silence;
     int32_t *tx_buffer = (int32_t *)malloc(max_samples * sizeof(int32_t));
     int16_t *mod_out_short = (int16_t *)malloc(burst_scratch_samples(&codec) * sizeof(int16_t));
     if (!tx_buffer || !mod_out_short)
@@ -2107,6 +2116,15 @@ int send_modulated_data(generic_modem_t *g_modem, uint8_t *bytes_in, int frames_
 
     for (int i = 0; i < samples_head; i++)
         tx_buffer[total_samples++] = 0;
+    if (pair)
+    {
+        append_burst_audio(&codec, bytes_in, 1, 0, tx_buffer, &total_samples,
+                           mod_out_short, tx_gain, &peak_fs);
+        for (int i = 0; i < gap; i++)
+            tx_buffer[total_samples++] = 0;
+        bytes_in += ARQ_CONTROL_FRAME_SIZE;
+        frames_per_burst = 1;
+    }
     append_burst_audio(&codec, bytes_in, frames_per_burst, 0, tx_buffer, &total_samples,
                        mod_out_short, tx_gain, &peak_fs);
     for (int i = 0; i < samples_silence; i++)

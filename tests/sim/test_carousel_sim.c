@@ -1073,6 +1073,31 @@ void test_car_callee_abort_held_past_key_by_sends_one_copy(void)
 }
 
 
+/* On a marginal path the caller's ABORT sends two DATAC16 copies
+ * in a single keydown. Deliver both so B hears the first while A
+ * is still keyed. B must send exactly one ACK, after the second. */
+void test_car_disconnect_ack_after_second_copy(void)
+{
+    sim_t *s = make_sim(9, 0.0);
+    sim_set_rx_snr(s, -5.0f);
+    connect_ab(s);
+    sim_run_until_idle(s, 60000);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_CONNECTED, state(sim_a(s)));
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_CONNECTED, state(sim_b(s)));
+    /* A receiver may miss the second copy's preamble. */
+    sim_set_carrier_sense(s, false, 0);
+    int start = sim_non_mfsk_frames(s, sim_a(s));
+    int ack = sim_mode_frames(s, SIM_MODE_PATTERN);
+    arq_event_t stop = { .id = ARQ_EV_APP_DISCONNECT, .abort = true };
+    sim_inject(s, sim_a(s), &stop);
+    sim_run_until_idle(s, 60000);
+    TEST_ASSERT_EQUAL_INT(2, sim_non_mfsk_frames(s, sim_a(s)) - start);
+    TEST_ASSERT_EQUAL_INT(1, sim_mode_frames(s, SIM_MODE_PATTERN) - ack);
+    TEST_ASSERT_EQUAL_INT(0, sim_collisions(s));
+    TEST_ASSERT_FALSE(arq_fsm_notice_owed(sim_endpoint_session(sim_b(s))));
+    sim_destroy(s);
+}
+
 /* The callee ABORTs on a live link: one DISCONNECT, in its next slot, and
  * both ends leave the session. */
 void test_car_callee_abort_one_disconnect(void)
@@ -2418,6 +2443,7 @@ int main(void)
     RUN_TEST(test_car_callee_abort_waits_out_a_keydown_it_decoded_a_frame_of);
     RUN_TEST(test_car_callee_abort_missed_bursts_never_over_a_seen_keydown);
     RUN_TEST(test_car_callee_abort_one_disconnect);
+    RUN_TEST(test_car_disconnect_ack_after_second_copy);
     RUN_TEST(test_car_ctl_loss_callee_abort_tells_the_caller);
     RUN_TEST(test_car_ctl_loss_caller_abort_tells_the_callee);
     RUN_TEST(test_car_lost_disconnect_retried_before_the_hosts_abort);

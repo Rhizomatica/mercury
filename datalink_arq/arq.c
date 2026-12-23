@@ -2759,8 +2759,10 @@ void arq_handle_incoming_frame(uint8_t *data, size_t frame_size, float rx_snr)
     if (hdr.packet_type != PACKET_TYPE_ARQ_CONTROL || hdr.subtype != ARQ_SUBTYPE_DISCONNECT)
         return;
     arq_event_t ev = {0};
-    ev.id         = ARQ_EV_RX_DISCONNECT;
-    ev.session_id = hdr.session_id;
+    ev.id              = ARQ_EV_RX_DISCONNECT;
+    ev.session_id      = hdr.session_id;
+    ev.payload_len     = frame_size;
+    ev.disconnect_more = (hdr.flags & ARQ_DISCONNECT_MORE) != 0;
 
     evq_push(&ev);
 }

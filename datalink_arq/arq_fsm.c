@@ -649,7 +649,7 @@ static int session_ctl_mode(const arq_session_t *sess)
 
 /* The session's DISCONNECT: the one control frame a session sends outside
  * the carousel (plain CRC, so a peer that has dropped the seed still hears
- * it).  copies: that many back to back, in one keydown. */
+ * it).  copies: that many in one keydown, the last one unmarked. */
 static void send_disconnect_on(arq_session_t *sess, int mode, int copies)
 {
     uint8_t frame[INT_BUFFER_SIZE];
@@ -664,7 +664,10 @@ static void send_disconnect_on(arq_session_t *sess, int mode, int copies)
     if (n <= 0)
         return;
     for (int i = copies - 1; i >= 0; i--)
+    {
+        frame[ARQ_HDR_FLAGS_IDX] = i ? ARQ_DISCONNECT_MORE : 0;
         send_frame(PACKET_TYPE_ARQ_CONTROL, mode, (size_t)n, frame, i);
+    }
 }
 
 static void send_disconnect_frames(arq_session_t *sess, int copies)
@@ -680,7 +683,7 @@ static void send_disconnect_frame(arq_session_t *sess)
 /* How many copies a DISCONNECT that is never retried goes in: ABORT's, and
  * the one a quiet peer gets (tx_retries_left 0 at its first send).
  *
- * Two, back to back in its one keydown, on the control mode to a peer that
+ * Two in one keydown, on the control mode to a peer that
  * hears it only marginally (car_peer_hears_ctl_marginal: below -3 dB as it
  * last reported).  On air (2026-11-15) an ABORT's one DISCONNECT on DATAC16
  * was lost twice, and the peer sat out its 240 s watchdog each time: K7EK's
@@ -693,7 +696,7 @@ static void send_disconnect_frame(arq_session_t *sess)
  * floor frame only when that is the floor.
  *
  * One otherwise.  To a peer that hears us well the first copy arrives, and
- * the peer's answer to it would key over the second (sim: 650 ms both
+ * an older peer's answer to it would key over the second (sim: 650 ms both
  * keyed), losing a caller the answer it waits for.  On the floor it is
  * already about 10 dB deeper, and a second MFSK frame would hold the channel
  * 13.5 s more (26 s at 500 Hz). */
@@ -1719,6 +1722,23 @@ static bool car_drained(const arq_session_t *sess)
     return car_is_drained(sess->car) && session_tx_backlog(sess) == 0;
 }
 
+/* Only the first copy of a two-frame DISCONNECT asks us to wait.
+ * Decoder sync may not return before the guard, or at all. Give
+ * the next copy one full frame even if we never hear it. As on
+ * transmit, the pair is either on the control mode or the floor. */
+static void schedule_disconnect_reply(arq_session_t *sess, const arq_event_t *ev)
+{
+    uint64_t due = time_now_ms() + ARQ_CHANNEL_GUARD_MS;
+    if (ev->disconnect_more)
+    {
+        int mode = ev->payload_len == ARQ_CONTROL_FRAME_SIZE ? sess->control_mode : sess->floor_mode;
+        const arq_mode_timing_t *tm = arq_protocol_mode_timing(mode);
+        if (tm && ev->payload_len == (size_t)tm->payload_bytes)
+            due += (uint64_t)(tm->frame_duration_s * 1000.0f);
+    }
+    sess_enter_td(sess, ARQ_CONN_DISCONNECTED, ARQ_TD_REPLYING, due, ARQ_EV_TIMER_ACK);
+}
+
 static void fsm_disconnected(arq_session_t *sess, const arq_event_t *ev)
 {
     switch (ev->id)
@@ -1747,7 +1767,21 @@ static void fsm_disconnected(arq_session_t *sess, const arq_event_t *ev)
         sess_enter(sess, ARQ_CONN_LISTENING, UINT64_MAX, ARQ_EV_TIMER_RETRY);
         break;
 
+    case ARQ_EV_APP_DISCONNECT:
+    case ARQ_EV_APP_STOP_LISTEN:
+        if (answering_peer_end(sess))
+            sess->pending_connect_call[0] = '\0';
+        break;
+
     case ARQ_EV_APP_CONNECT:
+        /* Don't let a redial key the ACK over the announced copy. */
+        if ((sess->teardown == ARQ_TD_REPLYING &&
+             sess->deadline_ms > sess->state_enter_ms + ARQ_CHANNEL_GUARD_MS) ||
+            (answering_peer_end(sess) && call_queued(sess)))
+        {
+            snprintf(sess->pending_connect_call, CALLSIGN_MAX_SIZE, "%s", ev->remote_call);
+            break;
+        }
         send_disconnect_reply(sess);    /* owed first; the CALL queues behind it */
         snprintf(sess->remote_call, CALLSIGN_MAX_SIZE, "%s", ev->remote_call);
         /* Our call goes out from the primary: drop the callsign the last
@@ -3062,13 +3096,12 @@ static void fsm_disconnecting(arq_session_t *sess, const arq_event_t *ev)
          * on the air -- the peer has nothing from us: finalizing silently left
          * it retrying for 21 s, deaf to the CALL that came next (on air, car24,
          * gateway <- IC-7100: the redial failed).  Answer it as CONNECTED
-         * does, one reply guard later. */
+         * does, after the last copy and a reply guard. */
         if (!arq_td_sent(sess))
         {
             HLOGI(LOG_COMP, "Disconnect crossed the peer's before ours went out: replying");
             if (g_timing) arq_timing_record_disconnect(g_timing, "peer_ack");
-            sess_enter_td(sess, ARQ_CONN_DISCONNECTED, ARQ_TD_REPLYING,
-                          time_now_ms() + ARQ_CHANNEL_GUARD_MS, ARQ_EV_TIMER_ACK);
+            schedule_disconnect_reply(sess, ev);
             break;
         }
         disconnect_answered(sess);
@@ -3413,7 +3446,7 @@ static void fsm_connected(arq_session_t *sess, const arq_event_t *ev)
         return;
 
     case ARQ_EV_RX_DISCONNECT:
-        /* Reply one reply guard later, like every other answer.  A frame
+        /* Reply one guard after the last copy.  A frame
          * decodes before its tail has played out -- on air (bench run 14) the
          * DISCONNECT decoded 186 ms before the peer's TX_COMPLETE -- and a
          * reply keyed at once (40 ms) clipped it. */
@@ -3436,8 +3469,7 @@ static void fsm_connected(arq_session_t *sess, const arq_event_t *ev)
         /* It supersedes a DISCONNECT of ours held to drain.  The host hears
          * DISCONNECTED once the reply is out (ARQ_TD_NOTIFYING), so
          * data_rx_buffer_arq has drained to the TCP socket first. */
-        sess_enter_td(sess, ARQ_CONN_DISCONNECTED, ARQ_TD_REPLYING,
-                      time_now_ms() + ARQ_CHANNEL_GUARD_MS, ARQ_EV_TIMER_ACK);
+        schedule_disconnect_reply(sess, ev);
         return;
 
     default:

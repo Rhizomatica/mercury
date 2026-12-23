@@ -176,6 +176,10 @@ typedef struct
     /* RX_PATTERN: the BREAK kind, else the session ACK. */
     bool     pattern_break;
 
+    /* RX_DISCONNECT: one more copy follows in this keydown.
+     * payload_len is the full frame size, including padding. */
+    bool     disconnect_more;
+
     /* APP_DISCONNECT from the host's ABORT: drop what is still in flight and
      * go at once, rather than drain it first as DISCONNECT does (#218). */
     bool     abort;

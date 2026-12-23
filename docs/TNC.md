@@ -1687,6 +1687,12 @@ station called needs nothing.
 Sent when the session ends, either by local DISCONNECT, remote DISCONNECT,
 or timeout.
 
+On a remote DISCONNECT the notice normally follows transmission of our
+reply. When the first copy announces another one, we allow one more frame
+before replying, even if the second copy is lost. This can add 3.74 s on
+DATAC16, or up to 27 s on the 500 Hz MFSK floor. Hearing both copies does
+not restart the timer. A single or final unmarked copy adds no such wait.
+
 ### BUFFER
 
 Sent periodically during data transfer.  The value reflects the number of
