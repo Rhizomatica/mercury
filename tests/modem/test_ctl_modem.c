@@ -34,14 +34,14 @@ static void frame(uint8_t *f, int bytes, int k)
 }
 
 /* Append codec's burst for f, then silence, to pb at *n. */
-static void burst(const modem_backend_t *b, void *c, const uint8_t *f, int16_t *pb, int *n)
+static void burst(const modem_backend_t *b, void *c, const uint8_t *f, int16_t *pb, int *n, int gap)
 {
     int16_t *tmp = malloc(sizeof(int16_t) * 2 * (size_t)b->n_tx_samples(c) + 65536);
     int k = b->preamble_tx(c, tmp);
     k += b->rawdata_tx(c, tmp + k, f);
     k += b->postamble_tx(c, tmp + k);
     memcpy(pb + *n, tmp, sizeof(int16_t) * (size_t)k);
-    *n += k + 8000;
+    *n += k + gap;
     free(tmp);
 }
 
@@ -54,8 +54,8 @@ void test_ctl_hears_both(void)
     frame(b, bytes, 2);
     int cap = 8000 * 20, n = 4000;
     int16_t *pb = calloc((size_t)cap, sizeof(int16_t));
-    burst(be, ctx, a, pb, &n);           /* the control mode, from the wrapper itself */
-    burst(pk, psk, b, pb, &n);           /* the short control frame */
+    burst(be, ctx, a, pb, &n, 8000);     /* the control mode, from the wrapper itself */
+    burst(pk, psk, b, pb, &n, 8000);     /* the short control frame */
     for (int i = 0; i < cap; i++) {
         double v = pb[i] * 0.5 + 200.0 * gauss();
         pb[i] = (int16_t)lrint(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
@@ -91,7 +91,7 @@ void test_ctl_flush_drops_a_cut_short_frame(void)
     frame(b, bytes, 3);
     int cap = 8000 * 12, n = 4000;
     int16_t *pb = calloc((size_t)cap, sizeof(int16_t));
-    burst(pk, psk, b, pb, &n);
+    burst(pk, psk, b, pb, &n, 8000);
     int len = n - 8000 - 4000;
     for (int pct = 50; pct <= 90; pct += 10) {
         int cut = 4000 + len * pct / 100, seen = 0, flushed = 0;
@@ -135,12 +135,8 @@ static void psk3_then_control(int gap_ms, int notify_ms)
     int cap = 8000 * 12, n = 8083;
     int16_t *pb = calloc((size_t)cap, sizeof(int16_t));
     TEST_ASSERT_NOT_NULL(pb);
-    burst(pk, p, a, pb, &n);
-    n -= 8000;  /* remove the padding from burst() */
-    if (gap_ms >= 0) {
-        n += 8 * gap_ms;
-        burst(be, ctx, b, pb, &n);
-    }
+    burst(pk, p, a, pb, &n, gap_ms > 0 ? 8 * gap_ms : 0);
+    if (gap_ms >= 0) burst(be, ctx, b, pb, &n, 0);
     uint64_t before = s_rng;
     s_rng = 312958;
     for (int i = 0; i < cap; i++)
