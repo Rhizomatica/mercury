@@ -176,9 +176,11 @@ never copies", `modem.c`; CAROUSEL-ARQ.md says the same).
 What is true: the combining hook is in the vendored OFDM path and measured
 (HARQ-FINDINGS: ~3 dB per doubling in AWGN, more under fading, where copies
 fade independently; roughly half the frames rescued at the cliff where
-single-shot delivers none).  HARQ-FINDINGS calls it off by default; `modem.c`
-returned the default to **on** on 2026-06-18 (`MERCURY_HARQ=0` turns it off),
-so it combines wherever copies exist, which in a carousel session they do not.
+single-shot delivers none).  The hook in the library is off by default, but
+Mercury turns it on for the data modes (HARQ-FINDINGS, "ARQ integration --
+LANDED"; `modem.c` has `MERCURY_HARQ=0` as the kill switch), so it combines
+wherever copies exist, which in a carousel session they do not: a carousel
+session never sends the same frame twice.
 What B would take is a design decision, not glue: send an identical frame
 again where the soft gain is worth more than the erasure code's repair piece,
 or a different kind of combining.  Neither is costed here, and the

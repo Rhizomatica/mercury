@@ -258,9 +258,9 @@ then read control and data low.  The table's own rows (`237481e7`, which has
 neither PSK3 nor PSKC) are not affected by that.  Raw rows:
 `efficiency_airtime_v1.9.28.csv` (the tag) and `efficiency_airtime_0e0ada31.csv`,
 with two columns more than the old file (`floor_air`, the floor frames alone,
-and `pattern_air`).  Reproducing them needs #812, and `airtime_sweep.sh` as it
-stands there appends to `efficiency_airtime.csv`, whose header has twelve
-columns: point its `OUT` at a new file.
+and `pattern_air`).  Reproducing them needs #812 (merged 2026-12-21); its
+`airtime_sweep.sh` writes to `efficiency_airtime_sweep.csv` (`OUT=...` changes
+it) with the fourteen-column header.
 
 The parser's classes: control is DATAC16 (23) and PSKC (111); the floor is the
 MFSK floors (100, 102, 103); every other listed mode is data, PSK3 (110) and the
@@ -347,9 +347,11 @@ What it says, and what it cannot:
   Dense: silence rose on `awgn:0.02`, `cliff:8`, `cliff:3` and `fade:8:0.5`, and
   fell on `fade:3:0.5` (19 -> 18) and `nvis` (25 -> 22).  The sparse script's own
   9 s gaps (36 s) are part of the silence, so it is not all the protocol's.
-- **Pattern air is counted as silence.** The patterns are in no total: 5.1 s a
-  session on average in the largest cell (`fade:3:0.5` bulk; the largest single
-  session is 7.0 s, seed 2), about 1 % of it, on the channels that use them.
+- **Pattern air is counted as silence.** The patterns are in no total.  At
+  `0e0ada31`: 5.1 s a session on average in the largest cell (`fade:3:0.5`
+  bulk; the largest single session is 7.0 s, seed 2).  At the `v1.9.28` tag the
+  largest cell is `nvis` bulk, 6.4 s, and the largest session 11.5 s.  About
+  1 % of a session, on the channels that use them.
 - **Which change moved what is only split in two.**  Between `237481e7` and the
   tag came the rung changes (#599, #602, #621), PSK3 (#628), PSKC (#629) and
   more; between the tag and `0e0ada31` came the climb and fall-back work of
