@@ -583,6 +583,21 @@ static bool inline_poll(const car_t *c)
 {
     return c->tx_level > 0 && inline_ok(c, c->tx_level) && c->ok_lv == c->tx_level;
 }
+/* S learns the end of M's keydown from the frames still to come.
+ * The modem queues them in one buffer: no scheduling margin between
+ * them. Five margins after the first PSK3 frame put S 2.2 s late,
+ * outside M's slot if the rest were lost. Keep M's budgets intact. */
+static uint64_t rx_burst_ms(const car_t *c, int lv)
+{
+    uint32_t ms = !c->master && c->io.burst_ms ? c->io.burst_ms(lmode(c, lv)) : 0;
+    return ms ? ms : level_air(c, lv);
+}
+
+static uint64_t after_frame_ms(const car_t *c, int lv, int left)
+{
+    return (uint64_t)left * (burst_gap_ms(c, lv) + rx_burst_ms(c, lv));
+}
+
 static uint64_t round_air(const car_t *c, int lv, int n)
 {
     return (uint64_t)n * level_air(c, lv) + (uint64_t)(n > 0 ? n - 1 : 0) * burst_gap_ms(c, lv);
@@ -4061,7 +4076,7 @@ static void s_on_data(car_t *c, uint64_t now, const msg_t *m, int lv)
     rx_frame(c, m, lv, true);
     c->s_prev_lv = lv;
     s_anchor(c, ANC_ROUND, (uint8_t)m->poll_id,
-             now + (uint64_t)m->left * (level_air(c, lv) + burst_gap_ms(c, lv)) + TAIL_MS, d_of_mode(lmode(c, lv)), 0, 0);
+             now + after_frame_ms(c, lv, m->left) + TAIL_MS, d_of_mode(lmode(c, lv)), 0, 0);
 }
 
 static void s_on_ctl(car_t *c, uint64_t now, const msg_t *m, int mode)
@@ -4088,8 +4103,11 @@ static void s_on_ctl(car_t *c, uint64_t now, const msg_t *m, int mode)
             c->peer_hi_known = true; c->peer_unopened = m->unopened;
             uint32_t dr = d_of_mode(lmode(c, m->h_level));
             if (m->inline_end) s_anchor(c, ANC_BOTH, (uint8_t)m->poll_id, m->inline_end, dr, 0, 0);
-            else s_anchor(c, ANC_BOTH, (uint8_t)m->poll_id, eh + CHAIN_GAP_MS + round_air(c, m->h_level, m->h_n),
-                          d > dr ? d : dr, 0, 0);
+            else {
+                uint64_t first = eh + CHAIN_GAP_MS + rx_burst_ms(c, m->h_level);
+                s_anchor(c, ANC_BOTH, (uint8_t)m->poll_id, first + after_frame_ms(c, m->h_level, m->h_n - 1),
+                         d > dr ? d : dr, 0, 0);
+            }
         } else if (m->n) {
             c->tx_level = cap_tx(c, m->level); c->tx_n = m->n;
             car_trace(c, "tx polled lv=%d n=%d loss=%.2f", m->level, m->n, c->tx_loss);
@@ -4448,7 +4466,7 @@ bool car_on_frame(car_t *c, uint64_t now, const uint8_t *bytes, size_t len, int 
     bool ending = false;
     if (m.has_ctl && lv == c->rx_level && decode_ctl(c, m.ctl, CAR_POLL_BYTES, &k) && k.type == M_POLL && k.h_n) {
         /* the poll first: it says what the round it rides in is */
-        k.inline_end = now + (uint64_t)m.left * (level_air(c, lv) + burst_gap_ms(c, lv)) + TAIL_MS;
+        k.inline_end = now + after_frame_ms(c, lv, m.left) + TAIL_MS;
         c->peer_short = k.short_rung; c->peer_backlog = k.backlog;
         if (c->master) m_on_ctl(c, now, &k);
         else           s_on_ctl(c, now, &k, mode);

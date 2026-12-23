@@ -1172,6 +1172,7 @@ static void car_start(arq_session_t *sess, bool is_caller, uint64_t now)
         .tx_read = car_io_tx_read, .tx_read_app = car_io_tx_read_app, .tx_pending = car_io_tx_pending, .deliver = car_io_deliver,
         .tx_confirmed = car_io_tx_confirmed, .ctx = sess,
         .pattern = g_cbs.send_pattern ? car_io_pattern : NULL,
+        .burst_ms = g_cbs.burst_ms,
         .trace = car_io_trace,
         .end = car_io_end,
         .block_key = sess->crc_seed,
