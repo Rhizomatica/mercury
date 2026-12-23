@@ -3183,11 +3183,17 @@ static void *rx_worker_thread(void *arg)
     rx_worker_t *w = (rx_worker_t *)arg;
     int16_t *buf = NULL;
     int cap = 0;
+    uint32_t listen_gen = 0;
+    void *listen_ctx = NULL;
 
     while (atomic_load(&w->running) && !mercury_stop)
     {
         if (atomic_load(&w->flush_req))
         {
+            /* Take the request before clearing the ring. A second flush
+             * during the clear must not be erased by a late acknowledgement:
+             * queued samples could then straddle two capture epochs. */
+            atomic_store(&w->flush_req, false);
             /* A PSK decoder always drops its frame here: it reports no sync
              * for anything else to drop it by, and the audio after the flush
              * (our own keydown's end) would complete it as a fresh one. */
@@ -3205,7 +3211,7 @@ static void *rx_worker_thread(void *arg)
             }
             clear_buffer(w->ring);
             w->state.demod_count = 0;   /* owned by this thread */
-            atomic_store(&w->flush_req, false);
+            continue;                  /* recheck before taking new input */
         }
 
         int mode = atomic_load(&w->mode);
@@ -3235,6 +3241,23 @@ static void *rx_worker_thread(void *arg)
         {
             usleep(100000);
             continue;
+        }
+
+        /* The MFSK listeners have private codecs outside the pool. Accept
+         * seeded asks as well as plain CALLs and DISCONNECTs, as on the
+         * diversity worker. A bandwidth switch binds another instance. */
+        if (!w->div && !w->monitor && modem_codec_valid(&own) && own.be->set_crc_seed)
+        {
+            uint32_t gen = atomic_load(&g_crc_seed_gen);
+            if (listen_gen != gen || listen_ctx != own.ctx)
+            {
+                pthread_mutex_t *rl = rx_state_lock(&w->state);
+                pthread_mutex_lock(rl);
+                own.be->set_crc_seed(own.ctx, (uint16_t)atomic_load(&g_crc_seed_value), 1);
+                pthread_mutex_unlock(rl);
+                listen_gen = gen;
+                listen_ctx = own.ctx;
+            }
         }
 
         /* Drop a sync the payload decoder picked up off a control burst.
@@ -4099,14 +4122,13 @@ void *rx_thread(void *g_modem)
     pthread_create(&w_ctrl.tid, NULL, rx_worker_thread, &w_ctrl);
     pthread_create(&w_pay.tid,  NULL, rx_worker_thread, &w_pay);
 
-    /* Third and fourth workers: MFSK, fed only while LISTENING with the
-     * payload plane on another mode.  A caller escalates to the MFSK floor
+    /* Third and fourth workers: MFSK, fed when the payload plane is on
+     * another mode. A caller escalates to the MFSK floor
      * after its fast DATAC16 CALLs (ARQ_CALL_FAST_SLOTS); without these a
      * station that was only listening could not decode those CALLs at all --
      * its payload decoder sits on the listen (-m) mode and its control decoder
-     * on DATAC16.  They cost two more decoders while listening; during a
-     * session they are not fed, but each still takes ~0.6 % of a Pi 4 core
-     * (as the one listener did alone).
+     * on DATAC16. During a session only the first listener may run,
+     * after an ask or poll (car_listen_for_floor).
      *
      * One decodes the floor of the station's own bandwidth (the 500 Hz one at
      * BW500), the other the other floor: a caller escalates to the floor of
@@ -4155,7 +4177,9 @@ void *rx_thread(void *g_modem)
     int16_t *div_buf = NULL;
     uint64_t div_guard_until = 0;     /* its audio is ignored until then (our TX) */
     uint64_t div_report_at = 0;
-    bool div_stream_up = false, div_listen_fed = false, div_listen_alt_fed = false;
+    bool div_stream_up = false, div_listen_alt_fed = false;
+    enum listener_use { LISTENER_OFF, LISTENER_CALL, LISTENER_SESSION };
+    enum listener_use div_listen_fed = LISTENER_OFF;
     if (g_div_enabled)
     {
         rxdiv_reset(g_div_delay_ms);
@@ -4183,7 +4207,8 @@ void *rx_thread(void *g_modem)
         if (!div_count)
             HLOGE("modem-rx", "receive diversity could not start; receiving on the main radio only");
     }
-    bool listen_fed = false, listen_alt_fed = false;
+    enum listener_use listen_fed = LISTENER_OFF;
+    bool listen_alt_fed = false;
     uint32_t listen_spells_seen = 0;
     uint32_t listen_releases_seen = 0;
     bool listen_spells_known = false;
@@ -4341,14 +4366,21 @@ void *rx_thread(void *g_modem)
         atomic_store(&w_listen.policy_ready, arq_policy_ready);
         atomic_store(&w_listen_alt.policy_ready, arq_policy_ready);
 
-        /* The MFSK call listener only runs while a CALL can arrive on MFSK and
-         * nothing else would decode it.  Leaving that state drops what it
-         * holds, so a later listening spell starts from fresh audio. */
+        /* After an ask or poll, the primary MFSK listener also covers
+         * the caller's fallback. Flush across roles even on the same
+         * frequency and mode: a new CALL must start with fresh audio. */
         int listen_mode = arq_policy_ready && arq_snapshot.listen_floor_mode
                         ? arq_snapshot.listen_floor_mode : MERCURY_MODE_MFSK;
-        bool feed_listen = modem_codec_valid(&w_listen.own_codec) &&
-                           arq_policy_ready && arq_snapshot.listening_for_calls &&
-                           payload_mode != listen_mode;
+        enum listener_use feed_listen = LISTENER_OFF;
+        const modem_codec_t *listener = listen_mode == MERCURY_MODE_MFSK_N32
+                                      ? &w_listen.own_narrow : &w_listen.own_codec;
+        if (arq_policy_ready && modem_codec_valid(listener) && payload_mode != listen_mode)
+        {
+            if (arq_snapshot.listening_for_calls)
+                feed_listen = LISTENER_CALL;
+            else if (arq_snapshot.in_carousel && arq_snapshot.listen_floor_mode)
+                feed_listen = LISTENER_SESSION;
+        }
         if (listen_mode != atomic_load(&w_listen.mode))
         {
             /* the station's bandwidth changed: what is buffered was for the
@@ -4356,8 +4388,11 @@ void *rx_thread(void *g_modem)
             atomic_store(&w_listen.mode, listen_mode);
             atomic_store(&w_listen.flush_req, true);
         }
-        if (listen_fed && !feed_listen)
+        if (listen_fed && listen_fed != feed_listen)
+        {
+            atomic_store(&w_listen.unsync_req, true);
             atomic_store(&w_listen.flush_req, true);
+        }
         listen_fed = feed_listen;
         /* A spell of listening ended since the last chunk, even if the next
          * one has already begun: a scanning host's LISTEN OFF and LISTEN ON
@@ -4605,8 +4640,8 @@ void *rx_thread(void *g_modem)
             atomic_store(&div_workers[DIV_LISTEN_ALT].mode, alt_mode);
             for (int t = 0; t < DIV_PLANES; t++)
                 atomic_store(&div_workers[t].policy_ready, arq_policy_ready);
-            if (div_listen_fed && !feed_listen)
-                atomic_store(&div_workers[DIV_LISTEN].flush_req, true);
+            if (div_listen_fed && div_listen_fed != feed_listen)
+                div_workers_flush(&div_workers[DIV_LISTEN], 1, true);
             if (div_listen_alt_fed && !feed_listen_alt)
                 atomic_store(&div_workers[DIV_LISTEN_ALT].flush_req, true);
             div_listen_fed = feed_listen;
@@ -4763,6 +4798,10 @@ void *rx_thread(void *g_modem)
             rx_metrics_accum_t m_listen = {0}, m_listen_alt = {0};
             rx_worker_take_metrics(&w_listen, &m_listen);
             rx_worker_take_metrics(&w_listen_alt, &m_listen_alt);
+            /* An in-session lock is not an arriving CALL. Do not leave
+             * a scanner held for it on return to listening. */
+            if (arq_policy_ready && arq_snapshot.in_carousel)
+                m_listen = (rx_metrics_accum_t){ .reported = true };
             uint64_t now = monotonic_ms();
             rx_inflight_note(RX_INFLIGHT_CTRL, atomic_load(&w_ctrl.mode), &m_ctrl, now);
             rx_inflight_note(RX_INFLIGHT_LISTEN, atomic_load(&w_listen.mode), &m_listen, now);

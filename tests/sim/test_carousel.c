@@ -756,6 +756,38 @@ static void test_carousel_floor_lost_done_moves_to_mfsk(void)
     TEST_ASSERT_TRUE_MESSAGE(ok, what);
 }
 
+static void floor_pattern(void *ctx, int kind) { (void)ctx; (void)kind; }
+
+static void test_carousel_floor_listener_tracks_last_anchor(void)
+{
+    car_t *c = calloc(1, sizeof(*c));
+    car_io_t io = { .pattern = floor_pattern };
+    car_init(c, &io, 3, -1);
+    car_start_receiver(c, 1000);
+    TEST_ASSERT_FALSE(car_listen_for_floor(c));   /* not a poll yet */
+    c->anc.eh = 2000;
+    c->anc.kind = ANC_REQ;
+    TEST_ASSERT_TRUE(car_listen_for_floor(c));
+    c->anc.kind = ANC_ROUND;
+    TEST_ASSERT_FALSE(car_listen_for_floor(c));
+    c->anc.kind = ANC_DONE;
+    TEST_ASSERT_TRUE(car_listen_for_floor(c));
+    c->anc.kind = ANC_BOTH;
+    TEST_ASSERT_FALSE(car_listen_for_floor(c));
+    c->anc.kind = ANC_PATTERN;
+    TEST_ASSERT_FALSE(car_listen_for_floor(c));
+    c->anc.kind = ANC_END;
+    TEST_ASSERT_FALSE(car_listen_for_floor(c));
+    c->anc.kind = ANC_POLL;
+    TEST_ASSERT_TRUE(car_listen_for_floor(c));
+    c->master = true;
+    TEST_ASSERT_FALSE(car_listen_for_floor(c));
+    c->master = false;
+    c->io.pattern = NULL;
+    TEST_ASSERT_FALSE(car_listen_for_floor(c));
+    free(c);
+}
+
 static void test_carousel_drain_budget_fits_the_floor(void)
 {
     car_t *c = calloc(1, sizeof(*c));
@@ -1224,6 +1256,7 @@ int main(void)
     RUN_TEST(test_carousel_fading_no_blind_repoll);
     RUN_TEST(test_carousel_floor_handover_not_keyed_over);
     RUN_TEST(test_carousel_sender_holds_for_peer_turn);
+    RUN_TEST(test_carousel_floor_listener_tracks_last_anchor);
     RUN_TEST(test_carousel_drain_budget_fits_the_floor);
     RUN_TEST(test_carousel_piece_size_agrees);
     RUN_TEST(test_carousel_bandwidth_max_level);

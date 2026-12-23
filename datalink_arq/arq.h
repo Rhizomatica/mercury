@@ -145,8 +145,9 @@ typedef struct
      * a scan hop otherwise decodes on the next channel and is answered there
      * (K7EK, 2026-11-07: decoded 1.4 and 1.9 s after the hop). */
     uint32_t listen_releases;
-    /* The MFSK floor of my own bandwidth (arq_floor_mode), which callers at
-     * it escalate to: the one the MFSK call listener decodes. */
+    /* The MFSK listener's mode. At idle, the floor of my own bandwidth.
+     * In the carousel, the negotiated floor when also listening there
+     * after a request, zero otherwise. */
     int listen_floor_mode;
     int trx;
     int tx_backlog_bytes;

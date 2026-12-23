@@ -4303,6 +4303,16 @@ static void note_peer_ctl_deaf(car_t *c, bool deaf)
 
 bool car_peer_ctl_deaf(const car_t *c) { return c && ctl_on_floor(c); }
 
+/* M's asks and idle polls keep resetting S's silence timer even if every
+ * answer is lost. After such a control keydown, listen also at the floor
+ * for a repeat or a DISCONNECT, without leaving the rung we advertised.
+ * The anchor's end distinguishes a real poll from a zeroed ANC_POLL. */
+bool car_listen_for_floor(const car_t *c)
+{
+    return c && !c->master && c->io.pattern && c->anc.eh &&
+           (c->anc.kind == ANC_REQ || c->anc.kind == ANC_POLL || c->anc.kind == ANC_DONE);
+}
+
 /* The peer hears my control mode, but not by much: how it last said it hears
  * me, moved by my own readings since where I have them (peer_hears_me_db),
  * is below CTL_LOSS_OFF_DB (-3 dB), the band where on air DATAC16 got

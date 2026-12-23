@@ -10,6 +10,7 @@
 #include "sim_translate.h"
 #include "sim_channel.h"
 #include "arq_fsm.h"
+#include "carousel.h"
 #include "arq_timing.h"
 #include "freedv_api.h"
 #include "modem_mfsk.h"   /* mercury_mode_is_mfsk */
@@ -366,6 +367,13 @@ static void sense(sim_t *s, sim_endpoint_t *ep, uint64_t now_ms)
         ss->last_rx_sync_ms = now_ms;
 }
 
+/* Plain DISCONNECTs and seeded bursts both need a decoder. */
+static bool session_decoder(const arq_session_t *rs, int mode)
+{
+    return ARQ_MODE_IS_CONTROL(mode) || mode == rs->peer_tx_mode ||
+           (rs->car_active && mode == rs->floor_mode && car_listen_for_floor(rs->car));
+}
+
 /* Fire one pending event. */
 static void fire_pending(sim_t *s, sim_pending_t *p)
 {
@@ -386,10 +394,7 @@ static void fire_pending(sim_t *s, sim_pending_t *p)
         return;
     }
 
-    /* A carousel frame, as Mercury's receiver hears it: the control decoder
-     * takes every DATAC16 frame, the one payload decoder only the mode it is
-     * bound to (the session's peer_tx_mode), and a frame counts only with the
-     * seed the station's decoders accept. */
+    /* A carousel frame needs a decoder and the right session seed. */
     if (p->car && p->mode == SIM_MODE_PATTERN)
     {
         /* A pattern carries no seed, and the modem's detector reads the
@@ -413,7 +418,7 @@ static void fire_pending(sim_t *s, sim_pending_t *p)
         bool control = ARQ_MODE_IS_CONTROL(p->mode);
         if (p->seed != sim_endpoint_crc_seed(p->target) || p->seed == 0)
             return;
-        if (!control && p->mode != rs->peer_tx_mode)
+        if (!session_decoder(rs, p->mode))
             return;
         static arq_event_t cev;
         memset(&cev, 0, sizeof(cev));
@@ -433,11 +438,14 @@ static void fire_pending(sim_t *s, sim_pending_t *p)
                                    sim_endpoint_call(p->target), &ev);
     if (ok)
     {
+        arq_session_t *rs = sim_endpoint_session(p->target);
+        if (ev.id == ARQ_EV_RX_DISCONNECT && rs->car_active && !session_decoder(rs, p->mode))
+            return;
         /* The mode it came on, as the modem reports it: an ACCEPT answers on
          * the CALL's carrier (call_rx_mode), so with none the callee answered
          * an MFSK CALL on DATAC16 and no session connected below it. */
         ev.mode = p->mode;
-        arq_fsm_dispatch(sim_endpoint_session(p->target), &ev);
+        arq_fsm_dispatch(rs, &ev);
     }
 }
 

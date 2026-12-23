@@ -221,6 +221,12 @@ What the rules became in `carousel.c`, beyond §2-§4:
   With continuation slots after each idle ask, those of a few lost asks
   stacked, and a try took 9-35 s (sim, a fifth of frames lost: 30 of 100
   idle sessions ended in 30 min; with none, 5).
+- **One-way loss**: S may still hear every ask, resetting its fallback
+  timer, while M hears no answers and falls back. After a REQ or a poll
+  without a round, S also listens on the session's floor for a seeded
+  repeat or a plain DISCONNECT, unless its payload decoder is already
+  there. It keeps listening on the data rung it advertised. See
+  [ReturnFloor](../specs/teardown/ReturnFloor.tla).
 - **Both ways in one exchange** above the floor on a clean link: M's poll
   carries M's round after it, S answers with its poll and its round.  At
   the floor, or lossy, M takes turns of at least two rounds.

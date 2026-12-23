@@ -245,6 +245,12 @@ teardown  Mut_toldearly                    SessionTeardown    ToldAtEnd         
 teardown  Mut_unkeyed                      SessionTeardown    NoForeign              quick
 teardown  Mut_unkeyedend                   SessionTeardown    NoUnasked              quick
 teardown  Race                             SessionTeardown    NoRace                 quick
+teardown  ReturnFloor                      ReturnFloor        ok                     quick
+teardown  Mut_rf_old                       ReturnFloor        HearDisconnect         quick
+teardown  Mut_rf_own                       ReturnFloor        HearDisconnect         quick
+teardown  Mut_rf_plain                     ReturnFloor        HearAsk                quick
+teardown  Mut_rf_zero                      ReturnFloor        OnlyAfterAsk           quick
+teardown  Mut_rf_double                    ReturnFloor        OneDecoder             quick
 teardown  SessionTeardown                  SessionTeardown    ok                     long
 teardown  SessionTeardown_abort            SessionTeardown    ok                     long
 teardown  SessionTeardown_abort_lossy      SessionTeardown    ok                     huge
