@@ -1254,6 +1254,28 @@ static void test_lost_return_polls_after_data(void)
     }
 }
 
+/* The first short write gets through but none of S's DATAC16 answers
+ * do. Without the probe the two silence timers switch independently;
+ * the caller learns of the reply only after four minutes. */
+static void test_lost_return_polls_at_open(void)
+{
+    const char *channels[] = { "ctlloss:0:0:1", "ctlloss:1:1:1" };
+    for (size_t i = 0; i < sizeof(channels) / sizeof(*channels); i++) {
+        car_sim_result_t r;
+        setenv("SIM_WAVEFORM", "1", 1);
+        setenv("CAR_SCRIPT", "A30+350,B30", 1);
+        setenv("CAR_CONFIRM", "1", 1);
+        carousel_sim_run(80, channels[i], true, 120000, &r);
+        unsetenv("CAR_CONFIRM");
+        unsetenv("CAR_SCRIPT");
+        unsetenv("SIM_WAVEFORM");
+        TEST_ASSERT_TRUE_MESSAGE(r.intact && r.done_ms && r.confirm_ms && !r.stalled, channels[i]);
+        TEST_ASSERT_EQUAL_INT(30, r.a2b);
+        TEST_ASSERT_EQUAL_INT(30, r.b2a);
+        TEST_ASSERT_EQUAL_INT(0, r.collisions + r.kd_overlaps + r.overruns);
+    }
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -1303,5 +1325,6 @@ int main(void)
     RUN_TEST(test_carousel_answers_in_slot_on_real_burst_lengths);
     RUN_TEST(test_doppler_lost_first_round);
     RUN_TEST(test_lost_return_polls_after_data);
+    RUN_TEST(test_lost_return_polls_at_open);
     return UNITY_END();
 }
