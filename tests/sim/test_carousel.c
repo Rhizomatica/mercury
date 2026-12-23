@@ -977,6 +977,33 @@ static void test_carousel_max_keydown(void)
     kd_check("cliff:-5", 8, true, "CAR_KEYDOWN_A", 1, false);
 }
 
+/* DATAC16 lost in the return direction only. At BW500 the short control
+ * frame is too wide, so a good reading of the peer's data must not prevent
+ * the caller from asking for MFSK control (#863). The second case also
+ * stalls if the first strong reading cancels the hold. */
+void test_carousel_bw500_loses_control_at_good_snr(void)
+{
+    static const struct { uint64_t seed; const char *chan; bool bidir; uint64_t limit; } cases[] = {
+        { 1,  "ctlloss:10:8:1.0", true,  1800000 },
+        { 35, "ctlloss:0:0:1",    true,  3600000 },
+        /* Random loss, DATAC16 heard recently: 248 s, 472 s without the extra retries. */
+        { 3,  "awgn:0.25",        false, 360000 },
+    };
+    setenv("CAR_BW", "500", 1);
+    setenv("CAR_COMP", "0", 1);
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        car_sim_result_t r;
+        const char *chan = cases[i].chan;
+        carousel_sim_run(cases[i].seed, chan, cases[i].bidir, cases[i].limit, &r);
+        TEST_ASSERT_TRUE_MESSAGE(r.intact, chan);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(0, r.collisions, chan);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(0, r.overruns, chan);
+        TEST_ASSERT_EQUAL_MESSAGE(CAR_SIM_BYTES, r.a2b, chan);
+        TEST_ASSERT_EQUAL_MESSAGE(cases[i].bidir ? CAR_SIM_BYTES : 0, r.b2a, chan);
+        TEST_ASSERT_NOT_EQUAL_MESSAGE(0, r.done_ms, chan);
+    }
+}
+
 /* A control loss (CAR_DEAF_LOSS) on a link where control is not being lost:
  * BW500, -5 dB both ways, where DATAC16 decodes every frame.  Counting an
  * unanswered round as a lost answer set it 13-45 times a run, and held to the
@@ -1321,6 +1348,7 @@ int main(void)
     RUN_TEST(test_carousel_comp_keeps_up_with_plain_on_the_floor);
     RUN_TEST(test_carousel_comp_engages_at_bulk_depth);
     RUN_TEST(test_carousel_comp_mixed_stored_and_compressed);
+    RUN_TEST(test_carousel_bw500_loses_control_at_good_snr);
     RUN_TEST(test_carousel_bw500_control_loss_does_not_stall);
     RUN_TEST(test_carousel_noise_does_not_hold_the_caller);
     RUN_TEST(test_carousel_answers_in_slot_on_real_burst_lengths);

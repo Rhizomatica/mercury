@@ -547,6 +547,9 @@ static bool peer_ctl_on_floor(const car_t *c) { return c->io.pattern && c->ctl_d
 #define CTL_FAST_MARGIN_DB 3.0f      /* car_unsensed_round_ms */
 static int ctl_mode(const car_t *c)
 {
+    /* PSKC spans 1300 Hz. Check the negotiated ladder, not the floor:
+     * a wide session can also have the 500 Hz MFSK as its fallback. */
+    if (c->ladder == LADDER_500) return ARQ_CONTROL_MODE;
     float db = peer_hears_me_db(c);
     if (isnan(db) && c->peer_snr_ms) db = c->peer_snr_db;
     return db >= ARQ_SNR_MIN_CTL_FAST_DB ? ARQ_CONTROL_MODE_FAST : ARQ_CONTROL_MODE;
@@ -3537,7 +3540,7 @@ static bool fall_back_unconfirmed(car_t *c)
  * such runs still did not finish and one way took 4-5 % longer at BW500;
  * held 30, 60 or 120 s, all 120 finished within 0.5 % of no LOSS, and the
  * ABORT test told the same 25.
- * A reading of CTL_LOSS_OFF_DB or more clears it sooner: the band DATAC16
+ * Outside BW500 a reading of CTL_LOSS_OFF_DB or more clears it sooner: the band DATAC16
  * decodes part of is behind me.  Not HARD, which only a frame of the peer's
  * on an OFDM mode clears: S sends me none while I only send, and its control
  * stayed on MFSK to the end of the run after the channel rose to 10 dB (sim,
@@ -3554,24 +3557,31 @@ static bool fall_back_unconfirmed(car_t *c)
  * (54 s) since K7EK was last heard, and its last MFSK round had been heard. */
 #define CTL_LOSS_OFF_DB (CTL_DEAF_OFF_DB + SNR_GATE_DB)
 #define LOSS_HOLD_MS    60000
+#define RECENT_CTL_REQS 5
 static void ctl_deaf_on_asks(car_t *c, uint64_t now)
 {
     if (c->reqs < 2 || c->ctl_deaf || !c->io.pattern || now >= c->heard_ms + SILENT_MS)
         return;
     if (!c->snr_valid) return;
-    /* A good reading of S's data need not mean its DATAC16 polls get
-     * through. On the third ask try MFSK replies until the next good
-     * reading or the usual expiry. Not after hearing only control
-     * (step:0:-10:60), or above the short control mode's threshold:
-     * the extra wait slows fading links. Check the last keydown too:
-     * a turn change can leave reqs nonzero after a data round.
-     * While S streams on the floor, it can still be sending in its
-     * continuation slots (BW500, doppler:0). */
-    bool try_return = c->reqs == 3 && c->m_kind == KD_REQ && c->peer_data_ms &&
-                      (c->rx_data_lv > 0 || peer_direction_done(c)) &&
-                      !c->peer_ctl_deaf && c->snr_ema < ARQ_SNR_MIN_CTL_FAST_DB;
-    if (c->snr_ema >= CTL_LOSS_OFF_DB && !try_return)
-        return;
+    if (c->snr_ema >= CTL_LOSS_OFF_DB) {
+        if (c->ladder == LADDER_500) {
+            /* There is no PSKC at BW500. Even a strong data rung can coexist
+             * with a notch on DATAC16. If DATAC16 itself got through lately,
+             * give it four retries before paying for a 27 s MFSK answer:
+             * reqs includes the ask about to go out. Without that grace, random
+             * loss (awgn:0.25, 60 seeds, one way) took 327 s instead of 285. */
+            if (c->datac16_ms && now < c->datac16_ms + S_FALLBACK_MS && c->reqs < RECENT_CTL_REQS)
+                return;
+        } else {
+            /* After data, try the return path once on the third ask below
+             * the PSKC threshold. A turn change can leave reqs nonzero after
+             * a data round. Also leave room for S's floor continuation. */
+            bool try_return = c->reqs == 3 && c->m_kind == KD_REQ && c->peer_data_ms &&
+                              (c->rx_data_lv > 0 || peer_direction_done(c)) &&
+                              !c->peer_ctl_deaf && c->snr_ema < ARQ_SNR_MIN_CTL_FAST_DB;
+            if (!try_return) return;
+        }
+    }
     c->ctl_deaf = CAR_DEAF_LOSS;
     arm(c, CAR_T_F, now + LOSS_HOLD_MS);
     car_trace(c, "%d asks unanswered, the peer heard %d s ago: its control does not reach me "
@@ -3601,7 +3611,7 @@ static void ctl_deaf_on_asks(car_t *c, uint64_t now)
  * Without the SNR test of ctl_deaf_on_asks: here my reading of S is at
  * CTL_LOSS_OFF_DB (the K7EK -> VE4KLM path of 2026-11-15 in the sim: -3 dB,
  * most of S's DATAC16 lost) and the test would never let it set, while the
- * first reading clears it as before.
+ * first high reading clears it outside BW500.
  *
  * Sim (#604), done_tail 1..50, A753, from S having everything to my knowing
  * it, ctlloss:-9:-3:0.85: 166.6 -> 90.6 s median, 252.2 -> 138.3 s worst, my
@@ -4489,11 +4499,11 @@ bool car_on_frame(car_t *c, uint64_t now, const uint8_t *bytes, size_t len, int 
             ema = c->snr_ema;
         }
         if (c->ctl_deaf == CAR_DEAF_LOSS) {
-            /* Lost control, not the reading, put me here: only a reading
-             * clear of the band DATAC16 decodes part of takes me out.  The
-             * reading as it would have moved the estimate, control readings
-             * included, as for the test below (#545). */
-            if (ema >= CTL_LOSS_OFF_DB) {
+            /* At BW500 keep the bounded hold: a strong MFSK answer or
+             * data frame does not say DATAC16 works again (#863). Else
+             * count the reading as it would have moved the estimate,
+             * control readings included, as for the test below (#545). */
+            if (c->ladder != LADDER_500 && ema >= CTL_LOSS_OFF_DB) {
                 c->ctl_deaf = 0;
                 car_trace(c, "I hear the peer well above the control mode (%.1f dB): control on it again",
                           ema);
@@ -4523,6 +4533,7 @@ bool car_on_frame(car_t *c, uint64_t now, const uint8_t *bytes, size_t len, int 
     if (marked) ctl = decode_ctl(c, bytes + 1, len - 1, &m);   /* control, on the floor */
     if (control || marked) {
         if (!ctl) return false;
+        if (control && mode == ARQ_CONTROL_MODE) c->datac16_ms = now;
         peer_heard(c, now);
         note_peer_ctl_deaf(c, m.ctl_deaf);
         c->peer_short = m.short_rung; c->peer_backlog = m.backlog;
