@@ -247,6 +247,21 @@ at most the length M allowed, which the peer's slots still size for the
 control mode (DATAC16); a shorter control keydown is one of the lengths the
 model already covers.
 
+## ABORT and the TX worker (`TxCut.tla`)
+
+An ABORT advances the cancellation count. The TX worker must not admit
+a carousel keydown that was already queued, even if it is preempted
+between dequeue and the check before PTT. Conversely, a worker waiting
+on the empty queue must not discard the new DISCONNECT. It takes
+priority over any old keydown still in the queue, but may be deferred.
+
+`sh specs/tlc.sh quick TxCut` interleaves one cut and the priority
+enqueue with the worker's wait, dequeue, sample and admission check.
+`Mut_latesample` samples after removing the old keydown and admits it;
+`Mut_earlysample` samples before waiting and drops a fresh DISCONNECT.
+The model ends at admission, not physical PTT or playback. Slot timing
+is a different question, covered below.
+
 ## The callee's out-of-turn DISCONNECT (`AbortKey.tla`)
 
 An ABORTed callee whose slot does not come by the host's key-by time keys

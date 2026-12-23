@@ -253,6 +253,9 @@ teardown  SessionTeardown_linger_lossy     SessionTeardown    ok                
 teardown  SessionTeardown_lossy            SessionTeardown    ok                     long
 teardown  SessionTeardown_oneid            SessionTeardown    ok                     quick
 turns     AbortKey                         AbortKey           ok                     quick
+turns     TxCut                            TxCut              ok                     quick
+turns     Mut_latesample                   TxCut              NoStale                quick
+turns     Mut_earlysample                  TxCut              NoFreshDrop            quick
 turns     AbortMiss                        AbortKey           ok                     quick
 # the residual the README records (a keydown nothing senses or decodes): not a mutant, expected to violate
 turns     AbortMiss_unseen                 AbortKey           NoOverlap              quick

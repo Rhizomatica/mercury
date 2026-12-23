@@ -10,6 +10,7 @@
 #include "arq_protocol.h"
 
 #include <pthread.h>
+#include <stdatomic.h>
 #include <string.h>
 #include <time.h>
 #include <errno.h>
@@ -31,6 +32,7 @@ static size_t          g_cap;
 static pthread_mutex_t g_qmtx = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t  g_qcond = PTHREAD_COND_INITIALIZER;
 static bool            g_shutdown = false;
+static _Atomic unsigned g_cut_gen;
 
 int arq_modem_queue_init(size_t capacity)
 {
@@ -73,6 +75,7 @@ int arq_modem_enqueue(const arq_action_t *action)
         return -1;
     }
     g_queue[g_tail] = *action;
+    g_queue[g_tail].cut_gen = arq_modem_cut_generation();
     g_tail = (g_tail + 1) % g_cap;
     g_count++;
     pthread_cond_signal(&g_qcond);
@@ -204,6 +207,12 @@ void arq_modem_cut_tx(const char *why)
 {
     if (g_cut_tx_fn)
         g_cut_tx_fn(why);
+    atomic_fetch_add(&g_cut_gen, 1);
+}
+
+unsigned arq_modem_cut_generation(void)
+{
+    return atomic_load(&g_cut_gen);
 }
 
 void arq_modem_ptt_on(int mode, size_t frame_size)
