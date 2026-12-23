@@ -13,7 +13,10 @@
 #include "unity.h"
 #include "carousel_sim.h"
 #include "carousel.h"
+#include "sim_channel.h"
+#include "arq_protocol.h"
 #include "modem_mfsk.h"
+#include "modem_psk.h"
 #include "freedv_api.h"
 
 #include <stdio.h>
@@ -30,7 +33,7 @@ void tearDown(void)
     unsetenv("CAR_CS_DECODABLE"); unsetenv("CAR_CHAT"); unsetenv("CAR_CHAT_REPLY_MS"); unsetenv("CAR_BW");
     unsetenv("CAR_SCRIPT"); unsetenv("CAR_MFSK_TX"); unsetenv("CAR_KBD");
     unsetenv("CAR_CTL_SNR_OFFSET"); unsetenv("CAR_NOISE"); unsetenv("CAR_MAX_LEVEL");
-    unsetenv("CAR_RUNG7");
+    unsetenv("CAR_RUNG7"); unsetenv("SIM_WAVEFORM");
     unsetenv("CAR_COMP"); unsetenv("CAR_RANDOM_PAYLOAD"); unsetenv("CAR_PROSE_PAYLOAD"); unsetenv("CAR_MIXED_PAYLOAD");
 }
 
@@ -1147,6 +1150,40 @@ static void test_carousel_comp_engages_at_bulk_depth(void)
     TEST_ASSERT_LESS_THAN_UINT64_MESSAGE(plain.done_ms / 2, comp.done_ms, what);
 }
 
+/* The two ends on the air for what the modem really queues (SIM_WAVEFORM),
+ * not for the frame budgets every other test here runs on: those hide a
+ * callee that times its answer by the budget.  Hearing only the start of a
+ * PSK3 round, it added a margin per frame still to come and answered up to
+ * 2.2 s late, outside the slot the caller keeps for it (#865).  Seeds, not
+ * one: which of them lose the end of a long round moves with the ladder. */
+static void test_carousel_answers_in_slot_on_real_burst_lengths(void)
+{
+    static const char *CHAN[] = { "fade:-1", "fade:1", "fade:0:2" };
+    setenv("SIM_WAVEFORM", "1", 1);
+    setenv("CAR_SCRIPT", "A8192,B200", 1);
+    uint32_t psk3 = sim_channel_airtime_ms(MERCURY_MODE_PSK3, 0);
+    int overruns = 0, overlaps = 0, unfinished = 0;
+    char first[48] = "none";
+    for (int k = 0; k < 3; k++)
+        for (uint64_t seed = 1; seed <= 40; seed++) {
+            car_sim_result_t r;
+            carousel_sim_run(seed, CHAN[k], true, LIMIT_MS, &r);
+            if ((r.overruns || r.kd_overlaps || !r.intact || !r.done_ms) && !strcmp(first, "none"))
+                snprintf(first, sizeof(first), "%s seed %d", CHAN[k], (int)seed);
+            overruns += r.overruns;
+            overlaps += r.kd_overlaps;
+            unfinished += !r.intact || !r.done_ms;
+        }
+    unsetenv("CAR_SCRIPT");
+    unsetenv("SIM_WAVEFORM");
+    char what[96];
+    snprintf(what, sizeof(what), "first bad run: %s", first);
+    TEST_ASSERT_EQUAL_UINT32_MESSAGE(arq_protocol_burst_ms(MERCURY_MODE_PSK3), psk3, "the sim ran on the budgets");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, overruns, what);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, overlaps, what);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, unfinished, what);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -1192,5 +1229,6 @@ int main(void)
     RUN_TEST(test_carousel_comp_mixed_stored_and_compressed);
     RUN_TEST(test_carousel_bw500_control_loss_does_not_stall);
     RUN_TEST(test_carousel_noise_does_not_hold_the_caller);
+    RUN_TEST(test_carousel_answers_in_slot_on_real_burst_lengths);
     return UNITY_END();
 }
