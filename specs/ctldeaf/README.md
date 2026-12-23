@@ -57,7 +57,7 @@ floor-round misses and the silence rule (`specs/rungs/FloorSilence.tla`).
 
 Results (`Hold = 2` ticks):
 
-- `CtlDeaf.cfg`, both bandwidth cases: no error, 13232 distinct states.
+- `CtlDeaf.cfg`, both bandwidth cases: no error, 19248 distinct states.
 - `Mut_snrgate.cfg`, the old strong-reading veto at BW500:
   `NarrowRecovers` violated.
 - `Mut_earlyclear.cfg`, a strong reading cancels LOSS even at BW500:
