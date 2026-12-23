@@ -1995,6 +1995,73 @@ void test_short_connect_frames_answer_on_themselves_and_set_the_floor(void)
     arq_conn.bw = 0;
 }
 
+/* The 1 kHz short frame decodes where the 1 kHz floor does not: a CALL read at
+ * ARQ_SC_DEEP_FLOOR_DB or below puts the session on the 500 Hz floor, at both
+ * ends, by the whole-dB reading the ACCEPT carries.  Not at a callee that must
+ * stay wide (arq:answer_bw500 off): its ACCEPT reports a reading above that. */
+void test_short_connect_read_weak_takes_the_deep_floor(void)
+{
+    const struct { float snr; bool narrow_ok; int floor; } row[] = {
+        { -9.0f,  true,  MERCURY_MODE_MFSK },
+        { -10.4f, true,  MERCURY_MODE_MFSK },
+        { -10.6f, true,  MERCURY_MODE_MFSK_N32 },
+        { -13.0f, true,  MERCURY_MODE_MFSK_N32 },
+        { NAN,    true,  MERCURY_MODE_MFSK },
+        { -13.0f, false, MERCURY_MODE_MFSK },
+    };
+    for (size_t i = 0; i < sizeof(row) / sizeof(row[0]); i++) {
+        setUp();
+        arq_conn.bw = ARQ_BANDWIDTH_FULL_HZ;
+        arq_protocol_set_short_connect(true);
+        arq_protocol_set_answer_bw500(row[i].narrow_ok);
+        arq_event_t ev = make_event(ARQ_EV_APP_LISTEN);
+        arq_fsm_dispatch(&sess, &ev);
+        ev = make_event(ARQ_EV_RX_CALL);
+        ev.session_id = 0x42;
+        ev.mode = MERCURY_MODE_MFSK_SC;
+        ev.bw_hz = ARQ_BANDWIDTH_FULL_HZ;
+        ev.rx_snr = row[i].snr;
+        strncpy(ev.remote_call, "REMOTE1", CALLSIGN_MAX_SIZE);
+        arq_fsm_dispatch(&sess, &ev);
+        mock_set_uptime_ms(1000);
+        TEST_ASSERT_EQUAL_INT(1, accepts_after_guard());
+        TEST_ASSERT_EQUAL_INT(MERCURY_MODE_MFSK_SC, sess.call_rx_mode);   /* the ACCEPT's own carrier */
+        TEST_ASSERT_EQUAL_INT_MESSAGE(row[i].floor, sess.floor_mode, "callee");
+        TEST_ASSERT_EQUAL_INT(row[i].floor, sess.peer_tx_mode);
+        /* and it waits out that floor's first frame */
+        ev = make_event(ARQ_EV_TX_COMPLETE);
+        arq_fsm_dispatch(&sess, &ev);
+        uint64_t longer = row[i].floor == MERCURY_MODE_MFSK ? 0 :
+            (uint64_t)((arq_protocol_mode_timing(MERCURY_MODE_MFSK_N32)->frame_duration_s -
+                        arq_protocol_mode_timing(MERCURY_MODE_MFSK)->frame_duration_s) * 1000.0f + 0.5f);
+        TEST_ASSERT_EQUAL_UINT64(time_now_ms() + ARQ_ACCEPT_RX_WINDOW_FLOOR_MS + longer, sess.deadline_ms);
+
+        /* the caller, from the reading as the ACCEPT carries it */
+        float reported = isnan(sess.car_call_snr) ? NAN : (float)lrintf(sess.car_call_snr);
+        setUp();
+        arq_conn.bw = ARQ_BANDWIDTH_FULL_HZ;
+        snprintf(arq_conn.my_call_sign, CALLSIGN_MAX_SIZE, "%s", "A0AAA");
+        arq_protocol_set_short_connect(true);
+        ev = make_event(ARQ_EV_APP_CONNECT);
+        strncpy(ev.remote_call, "DST1", CALLSIGN_MAX_SIZE);
+        arq_fsm_dispatch(&sess, &ev);
+        sess.call_carrier = MERCURY_MODE_MFSK_SC;
+        ev = make_event(ARQ_EV_RX_ACCEPT);
+        ev.session_id = sess.session_id;
+        ev.rx_snr = -9.0f;
+        ev.car_call_snr = reported;
+        ev.bw_hz = ARQ_BANDWIDTH_FULL_HZ;
+        ev.mode = MERCURY_MODE_MFSK_SC;
+        strncpy(ev.remote_call, "DST1", CALLSIGN_MAX_SIZE);
+        arq_fsm_dispatch(&sess, &ev);
+        TEST_ASSERT_EQUAL_INT(ARQ_CONN_CONNECTED, sess.conn_state);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(row[i].floor, sess.floor_mode, "caller");
+        TEST_ASSERT_EQUAL_INT(row[i].floor, car_session_level_mode(sess.car, 0));
+    }
+    arq_protocol_set_answer_bw500(ARQ_ANSWER_BW500_DEFAULT);
+    arq_conn.bw = 0;
+}
+
 /* arq:short_connect: answer a CALL on the 500 Hz short frame; the ACCEPT ends
  * at t = 1 s. */
 static void answer_on(int mode)
@@ -5536,6 +5603,7 @@ int main(void)
     RUN_TEST(test_wide_caller_also_calls_on_the_500_hz_mfsk);
     RUN_TEST(test_short_connect_calls_on_the_short_frames_first);
     RUN_TEST(test_short_connect_frames_answer_on_themselves_and_set_the_floor);
+    RUN_TEST(test_short_connect_read_weak_takes_the_deep_floor);
     RUN_TEST(test_short_accept_tells_the_host_connected_once);
     RUN_TEST(test_other_accepts_wait_for_the_callers_first_frame);
     RUN_TEST(test_short_accept_repeat_says_nothing_new);
