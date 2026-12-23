@@ -358,13 +358,21 @@ void test_fsk_ladder_tries_the_16_tone_rung_at_minus_2_in_a_fade(void)
 {
     TEST_ASSERT_EQUAL_INT(2, fsk_climb(-2.0f, 1.8f, 1));
 }
-void test_fsk_ladder_tries_the_16_tone_rung_at_minus_6_on_a_steady_frame(void)
+/* At WGN -3 dB on air it read -5.3 to -5.6 there and decoded 47 of 48. */
+void test_fsk_ladder_tries_the_16_tone_rung_at_minus_7_on_a_steady_frame(void)
 {
-    TEST_ASSERT_EQUAL_INT(2, fsk_climb(-6.0f, 0.3f, 1));
+    TEST_ASSERT_EQUAL_INT(2, fsk_climb(-7.0f, 0.3f, 1));
 }
 void test_fsk_ladder_not_the_16_tone_rung_under_its_threshold(void)
 {
-    TEST_ASSERT_EQUAL_INT(1, fsk_climb(-6.5f, 0.3f, 1));
+    TEST_ASSERT_EQUAL_INT(1, fsk_climb(-7.5f, 0.3f, 1));
+}
+/* Its edge is sharp, so its gate is half the others'. */
+void test_fsk_ladder_leaves_the_16_tone_rung_under_its_gate(void)
+{
+    TEST_ASSERT_TRUE(fsk_climb(-7.5f, 0.3f, 2) < 2);
+    TEST_ASSERT_FLOAT_WITHIN(0.01f, -7.3f, car_rung_gate_db(&car, 2));
+    TEST_ASSERT_FLOAT_WITHIN(0.01f, -9.5f, car_rung_gate_db(&car, 1));
 }
 /* On a steady frame, where PSK3 may be tried (-4.5 dB), straight to it. */
 void test_fsk_ladder_passes_the_16_tone_rung_on_a_steady_frame(void)
@@ -477,7 +485,8 @@ int main(void)
     RUN_TEST(test_fsk_ladder_starts_on_the_same_mode);
     RUN_TEST(test_fsk_ladder_stays_on_mfsk2k_at_minus_3_in_a_fade);
     RUN_TEST(test_fsk_ladder_tries_the_16_tone_rung_at_minus_2_in_a_fade);
-    RUN_TEST(test_fsk_ladder_tries_the_16_tone_rung_at_minus_6_on_a_steady_frame);
+    RUN_TEST(test_fsk_ladder_tries_the_16_tone_rung_at_minus_7_on_a_steady_frame);
+    RUN_TEST(test_fsk_ladder_leaves_the_16_tone_rung_under_its_gate);
     RUN_TEST(test_fsk_ladder_not_the_16_tone_rung_under_its_threshold);
     RUN_TEST(test_fsk_ladder_passes_the_16_tone_rung_on_a_steady_frame);
     RUN_TEST(test_fsk_ladder_stays_on_the_16_tone_rung_at_0_in_a_fade);

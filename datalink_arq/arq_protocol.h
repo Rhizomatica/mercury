@@ -456,12 +456,14 @@ void arq_protocol_rivals_clear(void);
  * (MFSK reads the burst's SNR3k, constant-envelope: the carrier axis), plus
  * the ~1.5 dB the OFDM rungs keep; -5 under CCIR Moderate/Poor. */
 #define ARQ_SNR_MIN_MFSK_W2_DB       -6.5f
-/* The FSK ladder's 16-tone rung (MERCURY_MODE_MFSK_W4), by MFSK2K's rule and
- * read by the same estimator: over 90 % at -6 dB SNR3k on white noise
- * (300 bursts a point: 99 % at -5, 96 % at -6, under 1 % at -7), plus
- * 1.5 dB.  The reading ran 1.1 dB under the channel there, on the safe side.
- * Fading: FADE_MARGIN_W4_DB (carousel.c). */
-#define ARQ_SNR_MIN_MFSK_W4_DB       -4.5f
+/* The FSK ladder's 16-tone rung (MERCURY_MODE_MFSK_W4), by DATAC3's rule
+ * below: what the modem reads where 90 % of its frames decode on white noise,
+ * plus 1.5 dB.  That is -6.2 dB SNR3k (300 bursts a point: 99 % at -5, 96 % at
+ * -6, 40 % at -6.5, under 1 % at -7), read 1.1 dB lower; on air (IONOS WGN
+ * -6 to +3 dB, 500 MFSK frames) the reading ran 1.2 dB under the burst's S/N
+ * too.  At WGN -3 dB it read -5.3 to -5.6 at the first try and decoded 47
+ * frames of 48.  Fading: FADE_MARGIN_W4_DB (carousel.c). */
+#define ARQ_SNR_MIN_MFSK_W4_DB       -5.8f
 /* The PSK rung (BW2300/BW2750 rung 2), by the rule below: 90 % reads at
  * -4.5 dB on white noise (utils/psk_sweep, 80 frames a point; the reading
  * is the burst's S/N), plus 1.5 dB.  Faded it needs ~5 dB more (CCIR

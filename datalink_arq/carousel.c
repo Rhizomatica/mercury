@@ -1536,14 +1536,23 @@ static bool level_marginal(const car_t *c, int lv)
     return c->snr_valid && c->snr_ema < level_min_db(c, lv) + SNR_GATE_DB;
 }
 
+/* The reading under which a rung is not asked for: the gate under its
+ * threshold, and half of it for the FSK ladder's 16-tone rung, whose edge is
+ * sharp: 96 % of its frames decoded at -6 dB SNR3k on white noise, 40 % at
+ * -6.5 and under 1 % at -7, a reading of -8.1.  In the sim (2 KiB, 80 seeds,
+ * readings 1.2 dB low) a link that fell from -5 to -7 dB took 397 s with the
+ * whole gate and 316 with half; nothing got slower. */
+float car_rung_gate_db(const car_t *c, int lv)
+{
+    return level_min_db(c, lv) - (lmode(c, lv) == MERCURY_MODE_MFSK_W4 ? SNR_GATE_DB / 2 : SNR_GATE_DB);
+}
+
 static bool level_gated(const car_t *c, int lv)
 {
-    float line = level_min_db(c, lv) - SNR_GATE_DB;
+    float line = car_rung_gate_db(c, lv);
     return c->snr_valid && c->snr_ema < line &&
            !(c->rung[lv].sent >= 3.0 && level_delivery(c, lv) >= 0.7);
 }
-
-float car_rung_gate_db(const car_t *c, int lv) { return level_min_db(c, lv) - SNR_GATE_DB; }
 
 static bool level_allowed(const car_t *c, int lv)
 {
@@ -1812,7 +1821,7 @@ void car_note_fade(car_t *c, int mode, bool control, float fade_db)
  *
  * Off the FSK ladder there is none: the rung under PSK3 is MFSK2K there, at
  * half MFSK_W4's rate, and waiting on it costs more than the lost rounds. */
-#define FADE_MARGIN_W4_DB   2.0f
+#define FADE_MARGIN_W4_DB   3.3f
 #define FADE_MARGIN_OFDM_DB 3.5f
 static float fade_margin(const car_t *c, int to)
 {
