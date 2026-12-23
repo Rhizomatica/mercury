@@ -531,6 +531,8 @@ uint64_t car_drain_budget_ms(const car_t *c);
  * over, for an answer not heard yet -- it may be on the air until then.  0
  * when no such answer is due (only to a later keydown, or none). */
 uint64_t car_answer_due_ms(const car_t *c, uint64_t keyed_by);
+/* The caller's last keydown was an M_END ack, which opens no slot. */
+bool     car_sent_end_ack(const car_t *c);
 /* Either end: how long after my last keydown the peer's next one may be
  * on the air unsensed -- a PSK frame's decoder finds it only once it has
  * ended and reports no sync (modem_psk.c).  The round my keydown asked for

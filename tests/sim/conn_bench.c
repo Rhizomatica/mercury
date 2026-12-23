@@ -18,6 +18,7 @@
  *   banner=    ...to B's banner delivered to A: what a user waits for
  *   disc=      the hang-up to both ends idle (-1: not in 10 min)
  *   disc_x=    ...to the end that hung up idle
+ *   intact=    the complete script reached both applications byte for byte
  *   unconf=    bytes the other end still held unconfirmed as it left the
  *              session: what its "Peer ended the session: N bytes of ours
  *              unconfirmed" warning says (#585)
@@ -123,7 +124,7 @@ int main(int argc, char **argv)
     double c_a = ta ? (ta - t0) / 1000.0 : -1, c_b = tb ? (tb - t0) / 1000.0 : -1,
            c_bn = tbn ? (tbn - t0) / 1000.0 : -1;
     if (!(ta && tb && tbn)) {
-        printf("seed=%llu chan=%s connect=%.1f connect_b=%.1f banner=%.1f disc=-1 disc_x=-1 coll=%d\n",
+        printf("seed=%llu chan=%s connect=%.1f connect_b=%.1f banner=%.1f disc=-1 disc_x=-1 coll=%d intact=0\n",
                (unsigned long long)seed, ch, c_a, c_b, c_bn, sim_collisions(s));
         sim_destroy(s); return 0;
     }
@@ -149,6 +150,12 @@ int main(int argc, char **argv)
             if (sim_run_until_idle(s, 100) == 0) break;
     }
 
+    /* A timed-out transfer can still disconnect cleanly. */
+    bool intact = sim_endpoint_delivered(sim_a(s), rx, sizeof(rx)) == sizeof(banner) + sizeof(reply) &&
+                  !memcmp(rx, banner, sizeof(banner)) && !memcmp(rx + sizeof(banner), reply, sizeof(reply)) &&
+                  sim_endpoint_delivered(sim_b(s), rx, sizeof(rx)) == sizeof(blob) + (callee_ends ? sizeof(bye) : 0) &&
+                  !memcmp(rx, blob, sizeof(blob)) && (!callee_ends || !memcmp(rx + sizeof(blob), bye, sizeof(bye)));
+
     sim_endpoint_t *x = callee_ends ? sim_b(s) : sim_a(s);
     arq_event_t disc = { .id = ARQ_EV_APP_DISCONNECT };
     uint64_t t2 = sim_clock_now();
@@ -157,9 +164,12 @@ int main(int argc, char **argv)
     sim_endpoint_t *y = callee_ends ? sim_a(s) : sim_b(s);
     size_t unconf = 0;
     while (sim_clock_now() - t2 < LIMIT_MS && !tboth) {
-        if (st(y) == ARQ_CONN_CONNECTED && sim_endpoint_session(y)->car)
-            unconf = car_tx_inflight(sim_endpoint_session(y)->car);
+        /* The callee's M_END acknowledges the last word and takes the
+         * caller out of CONNECTED in the same step. Count that ack too. */
+        bool connected = st(y) == ARQ_CONN_CONNECTED;
         bool moved = sim_run_until_idle(s, 100) != 0;
+        if (connected && sim_endpoint_session(y)->car)
+            unconf = car_tx_inflight(sim_endpoint_session(y)->car);
         if (!tx && idle(x)) tx = sim_clock_now();
         if (idle(sim_a(s)) && idle(sim_b(s))) tboth = sim_clock_now();
         if (!moved) break;
@@ -167,6 +177,7 @@ int main(int argc, char **argv)
     printf("seed=%llu chan=%s connect=%.1f connect_b=%.1f banner=%.1f disc=%.1f disc_x=%.1f unconf=%zu coll=%d",
            (unsigned long long)seed, ch, c_a, c_b, c_bn,
            tboth ? (tboth - t2) / 1000.0 : -1.0, tx ? (tx - t2) / 1000.0 : -1.0, unconf, sim_collisions(s));
+    printf(" intact=%d", intact);
     if (mt) printf(" nonmfsk=%d/%d rx=%zu/%zu", sim_non_mfsk_frames(s, sim_a(s)), sim_non_mfsk_frames(s, sim_b(s)),
                    sim_endpoint_delivered(sim_a(s), rx, sizeof(rx)), sim_endpoint_delivered(sim_b(s), rx, sizeof(rx)));
     printf("\n");

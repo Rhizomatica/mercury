@@ -1559,9 +1559,13 @@ static bool abort_must_key(const arq_session_t *sess, uint64_t now)
 static uint64_t channel_clear_at(const arq_session_t *sess)
 {
     uint64_t guard  = (uint64_t)ARQ_CHANNEL_GUARD_MS;
-    uint64_t window = (uint64_t)(ARQ_ISS_POST_ACK_GUARD_MS > ARQ_CHANNEL_GUARD_MS
-                                     ? ARQ_ISS_POST_ACK_GUARD_MS : ARQ_CHANNEL_GUARD_MS) +
-                      ARQ_REPLY_WINDOW_MARGIN_MS;
+    uint64_t window = ARQ_ISS_POST_ACK_GUARD_MS > ARQ_CHANNEL_GUARD_MS ? ARQ_ISS_POST_ACK_GUARD_MS
+                                                                      : ARQ_CHANNEL_GUARD_MS;
+    /* A caller's M_END invites no reply. Keep the turnaround guard,
+     * but not the margin for detecting a reply starting in the slot.
+     * A DISCONNECT itself invites an ack: retries keep the full window. */
+    if (sess->teardown != ARQ_TD_NONE || !sess->car_session || !car_sent_end_ack(sess->car))
+        window += ARQ_REPLY_WINDOW_MARGIN_MS;
     uint64_t clear_at = 0;
     if (sess->last_tx_end_ms)
         clear_at = sess->last_tx_end_ms + window;

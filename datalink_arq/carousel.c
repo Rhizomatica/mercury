@@ -2379,7 +2379,7 @@ static int poll_k(const car_t *c, int lv, int n) { return n > 1 && lv == 0 && c-
 #define IDLE_POLL_MIN_MS 3000
 #define IDLE_POLL_MAX_MS 60000        /* doubling up to this */
 
-enum { KD_NONE, KD_POLL, KD_ROUND, KD_PATTERN_ACK, KD_PATTERN_BREAK, KD_REQ, KD_DONE, KD_BOTH };
+enum { KD_NONE, KD_POLL, KD_ROUND, KD_PATTERN_ACK, KD_PATTERN_BREAK, KD_REQ, KD_DONE, KD_BOTH, KD_END };
 enum { PH_IDLE, PH_SEND, PH_RECV };
 enum { MS_WAIT, MS_PLAN, MS_IDLE };
 
@@ -3242,7 +3242,9 @@ static void m_key_plan(car_t *c)
          * test_car_caller_hangup_at_floor_survives_second_disconnect).  An
          * S before this reads an ordinary ack, and answers only with data
          * its application wrote after it: then the DISCONNECT's retry. */
-        m_note(c, KD_DONE, ctl, my_ctl_d(c), 0, 0);
+        /* Record the bit at keying. A host hang-up while an ordinary DONE
+         * is on the air cannot take back the slot it already offered. */
+        m_note(c, c->hung_up ? KD_END : KD_DONE, ctl, my_ctl_d(c), 0, 0);
         send_poll_ex(c, 0, 0, id, false, c->hung_up);
         break;
     case KD_PATTERN_ACK:
@@ -3685,7 +3687,7 @@ static void m_decide_recv(car_t *c, uint64_t now)
         }
         c->idle = false; c->idle_backoff_ms = 0;
     }
-    if (c->m_kind == KD_DONE) { m_decide_idle(c, now); return; }
+    if (c->m_kind == KD_DONE || c->m_kind == KD_END) { m_decide_idle(c, now); return; }
     if (c->offered) {
         c->offered = false;
         /* My round offered S its turn and nothing came back: my round went
@@ -4532,7 +4534,7 @@ void car_on_tx_done(car_t *c, uint64_t now)
     }
     m_log_add(c, now);
     /* My last ack after my application hung up opens no slot (M_END, #585) */
-    if (c->m_kind == KD_DONE && c->hung_up) c->mlog[c->nmlog - 1].done = 0xFF;
+    if (c->m_kind == KD_END) c->mlog[c->nmlog - 1].done = 0xFF;
     c->m_state = MS_WAIT;
     /* Decide when S's response slot is over, or once its answer is heard. */
     arm(c, CAR_T_M, mslot_hi(c, &c->mlog[c->nmlog - 1], 0) + TURN_G_MS);
@@ -4721,9 +4723,18 @@ uint64_t car_peer_keydown_until(const car_t *c)
     return c->anc.eh;
 }
 
+bool car_sent_end_ack(const car_t *c)
+{
+    return c && c->master && c->m_kind == KD_END;
+}
+
 uint32_t car_unsensed_round_ms(const car_t *c)
 {
     if (!c) return 0;
+    /* No slot after the caller's M_END ack (#585): neither the PSK
+     * round of an earlier poll nor a short control reply can come.
+     * channel_clear_at still observes the reply and sync guards. */
+    if (car_sent_end_ack(c)) return 0;
     uint32_t ms = 0;
     if (c->poll_n > 0 && mercury_mode_is_psk(lmode(c, c->poll_level)))
         ms = s_round_ms(c, c->poll_level, c->poll_n);
