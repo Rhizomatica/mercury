@@ -11,8 +11,9 @@ Use two isolated bench radios and record the direction, drive, levels and
 exact builds. Use a monotonic clock on the caller for all four timestamps.
 Do not subtract timestamps from different hosts.
 
-1. With both control ports ready, set BW2300 and request COMPRESSION OFF.
-   Set the responder to LISTEN ON. Start timing just before sending CONNECT.
+1. With both control ports ready, give each station its own callsign with
+   MYCALL, set BW2300 and request COMPRESSION OFF. Set the responder to
+   LISTEN ON. Start timing just before sending CONNECT.
 2. Record CONNECTED, then open the data streams. Write a 30-byte request.
    Read exactly 30 bytes at the responder, compare them, then write a
    different 30-byte response. Use deterministic data, for example
