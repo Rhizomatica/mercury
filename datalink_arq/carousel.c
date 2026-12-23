@@ -3325,6 +3325,17 @@ static void m_try(car_t *c, uint64_t now)
             int sl = short_rung(c, lv, m_peer_expect(c), &n);
             if (sl != lv) car_trace(c, "tx: the poll sized for the answer -- lv=%d n=%d, not lv=%d", sl, n, lv);
             m_plan(c, KD_BOTH, sl, n);
+        } else if (!c->hung_up) {
+            /* Not both ways (both_ok: the floor, a lossy link): my round
+             * alone, as m_decide_recv sends it when the data comes before the
+             * choice.  It acknowledges nothing (only a poll retires S's
+             * blocks): the ack is still owed, and goes after it.  The ack
+             * went first and the data waited out S's slot after it: 9 to 72 s
+             * in 69 cases in K7EK's logs, 2026-11-19 to 12-21. */
+            car_trace(c, "tx: data came -- my round goes in place of the ack");
+            if (c->tx_level < 0) { c->tx_level = c->peer_snr_level; c->tx_n = 1; }
+            m_enter(c, PH_SEND, now);
+            m_plan(c, KD_ROUND, 0, 0);
         }
     }
     if (c->plan == KD_DONE && now < c->plan_not_before) {     /* waiting for my application */
@@ -3426,6 +3437,16 @@ static void m_decide_idle(car_t *c, uint64_t now)
     if (c->peer_has_data && !c->hung_up) {
         c->idle = false; c->idle_backoff_ms = 0;
         m_start_recv(c, now);
+        return;
+    }
+    /* My application has hung up and S's last data is not acknowledged yet:
+     * my round went in the ack's place (m_try, m_decide_recv).  The ack goes
+     * now, saying so (M_END); left to the idle poll, the DISCONNECT waited
+     * for that poll and its answer (car_owes_ack): 46 s from the hang-up at
+     * -4 dB in the sim, 29 s with this. */
+    if (c->hung_up && car_owes_ack(c)) {
+        m_enter(c, PH_IDLE, now);
+        m_plan(c, KD_DONE, 0, 0);
         return;
     }
     /* Nothing either way: S cannot key without me, so ask it now and then. */
