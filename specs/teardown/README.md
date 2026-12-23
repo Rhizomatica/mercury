@@ -474,7 +474,10 @@ Results:
   callee still replying.
 - `Mut_abortsilent.cfg`: lossless, the callee's ABORT ends it without
   keying its DISCONNECT.  It violates `Clean`: the caller is left to its
-  watchdog (#218).
+  watchdog (#218). The runner uses `-lncheck final` for this mutant:
+  a periodic liveness check can find `Mutual` first on a slower run.
+  Checking liveness at the end lets the safety counterexample appear
+  consistently without weakening any property of the normal model.
 - An ABORT while our DISCONNECT is on the air (#665): the model's keydowns are
   atomic, so its ABORT has always let that keydown finish ("M sends one
   DISCONNECT ... also when one is already out"), and the code, which cut it

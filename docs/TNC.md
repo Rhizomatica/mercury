@@ -195,8 +195,11 @@ wide token (`2300` or `2750`) and `CONNECTED ... BW` reports that negotiated val
 
 #### Not taking 500 Hz sessions
 
-A station that takes only wide sessions can refuse narrowband ones: set `answer_bw500 = false` in the `[arq]` section of
-`mercury.ini`.  It is meant for wide stations in the US ACDS segments, where
+A station that takes only wide sessions can refuse narrowband ones: untick
+**Settings > Connections > Accept 500 Hz connections** in the Mercury window,
+or set `answer_bw500 = false` in the `[arq]` section of `mercury.ini`.  The
+box is that setting: it applies from the next CALL, without a restart, and is
+saved to `mercury.ini`.  It is meant for wide stations in the US ACDS segments, where
 automatically controlled wideband stations must operate and narrowband ones
 have other places to go.
 
@@ -1717,6 +1720,13 @@ session the peer ended with bytes unacknowledged (#834).  Bytes the host itself
 discards leave the count at once: `ABORT`, `CLEANTXBUFFER`, and a `CONNECT` that
 replaces a session still ending.
 
+An encrypted session that fails (a record does not authenticate, for one) is
+ended by Mercury, and what the host has queued is dropped at once.  `BUFFER`
+then says at least `1` until `DISCONNECTED`, even if nothing was queued: what
+the host writes meanwhile is dropped too.  A `CONNECT` sent before that
+`DISCONNECTED` replaces the session, as above: `BUFFER` drops at once and
+counts the bytes written for the new call.
+
 While the peer's data is still on its way and neither data nor a `BUFFER`
 above `0` has passed for 50 s, Mercury sends `BUFFER 1` followed at once by
 the true count.  BPQ32 closes a Winlink session after about 130 s with neither,
@@ -1781,6 +1791,10 @@ port only carries payload when a session is CONNECTED.
 Bytes written while no session is up are held in the TX queue (`BUFFER`
 counts them) and go out as the first payload of the next session.  A host
 may write as soon as it sends `CONNECT`; those bytes are kept for that call.
+With `[crypto]` on, `BUFFER` counts them too, while the call is placed and
+during the encryption handshake, in which they wait.  Up to 1.9.28 it left
+them out there: `0` with no session up, and only Mercury's handshake message
+during the handshake.
 Bytes are dropped when:
 
 - the data client disconnects while the station is idle or listening (no

@@ -297,6 +297,36 @@ static void test_any_chunking_of_the_stream_reassembles(void)
 
 /* ---- failing closed ------------------------------------------------------ */
 
+/* BUFFER counts the client's queued bytes before the session is SECURE too,
+ * as they will go out; the FSM's figure (tx_pending) still leaves them out, so
+ * nothing is sent in the clear during the handshake. */
+static void test_buffer_counts_the_clients_bytes_before_the_session_is_secure(void)
+{
+    end_t *ini = new_end(), *res = new_end();
+    arq_xs_t idle;
+
+    memset(&idle, 0, sizeof(idle));                   /* ARQ_XS_IDLE: no session yet */
+    TEST_ASSERT_EQUAL_UINT(300, arq_xs_buffer_pending(&idle, 300));
+    TEST_ASSERT_EQUAL_UINT(0, arq_xs_tx_pending(&idle, 300));
+
+    start_pair(ini, res);
+    TEST_ASSERT_EQUAL_INT(ARQ_XS_HANDSHAKE, ini->x.state);
+    TEST_ASSERT_EQUAL_UINT(48 + 300 + ARQ_CRYPTO_REC_OVERHEAD, arq_xs_buffer_pending(&ini->x, 300));
+    TEST_ASSERT_EQUAL_UINT(48, arq_xs_buffer_pending(&ini->x, 0));
+    TEST_ASSERT_EQUAL_UINT(48, arq_xs_tx_pending(&ini->x, 300));
+
+    handshake(ini, res);
+    TEST_ASSERT_EQUAL_INT(ARQ_XS_SECURE, ini->x.state);
+    TEST_ASSERT_EQUAL_UINT(arq_xs_tx_pending(&ini->x, 300), arq_xs_buffer_pending(&ini->x, 300));
+    TEST_ASSERT_EQUAL_UINT(300 + ARQ_CRYPTO_REC_OVERHEAD, arq_xs_buffer_pending(&ini->x, 300));
+
+    ini->x.state = ARQ_XS_FAILED;                     /* a failed session's bytes are dropped */
+    TEST_ASSERT_EQUAL_UINT(0, arq_xs_buffer_pending(&ini->x, 300));
+    TEST_ASSERT_EQUAL_UINT(0, arq_xs_buffer_pending(NULL, 300));
+    arq_xs_end(&ini->x); arq_xs_end(&res->x);
+    free(ini); free(res);
+}
+
 static void test_wrong_key_fails_the_handshake(void)
 {
     end_t *ini = new_end(), *res = new_end();
@@ -956,6 +986,7 @@ int main(void)
 {
     UNITY_BEGIN();
     RUN_TEST(test_no_client_byte_leaves_before_the_handshake_completes);
+    RUN_TEST(test_buffer_counts_the_clients_bytes_before_the_session_is_secure);
     RUN_TEST(test_both_sides_agree_and_carry_data_both_ways);
     RUN_TEST(test_any_chunking_of_the_stream_reassembles);
     RUN_TEST(test_wrong_key_fails_the_handshake);

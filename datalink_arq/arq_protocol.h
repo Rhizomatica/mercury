@@ -112,9 +112,10 @@ typedef struct
 typedef struct
 {
     int   freedv_mode;          /* FREEDV_MODE_* constant                        */
-    float frame_duration_s;     /* measured TX duration                          */
+    float frame_duration_s;     /* TX budget including scheduling margin         */
     float retry_interval_s;     /* wait before repeating a CALL/ACCEPT/DISCONNECT */
     int   payload_bytes;        /* frame payload                                 */
+    int   burst_ms;             /* preamble + one frame + postamble, no margin   */
 } arq_mode_timing_t;
 
 /* The one FreeDV mode used for the ARQ control frames (CALL/ACCEPT/
@@ -567,6 +568,8 @@ float arq_protocol_decode_snr(uint8_t snr_raw);
  * @return Pointer to timing entry, or NULL if mode is unknown.
  */
 const arq_mode_timing_t *arq_protocol_mode_timing(int freedv_mode);
+/* Samples queued for one burst, in ms. No inter-burst gap or scheduling margin. */
+uint32_t arq_protocol_burst_ms(int mode);
 
 /**
  * @brief Longest single-burst airtime across the whole mode table, in seconds.
