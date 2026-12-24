@@ -1232,6 +1232,16 @@ static int build_round(car_t *c, int lv, int n, uint32_t poll_id, car_frame_t *f
             pos += SEG_HDR;
             for (int i = 0; i < count; i++, pos += P)
                 piece_bytes(s, s->resend + i, x->bytes + pos, P);
+            /* The requested gap can reach data we have not sent yet.
+             * Count that suffix once, or later rounds send it again as
+             * new and a pattern ACK can strand the head block. */
+            int end = s->resend + count;
+            if (s->sent == s->next && s->resend <= s->next && s->next < end) {
+                int fresh = end - s->next;
+                s->next = s->sent = end;
+                s->round_sent += fresh;
+                want[r] -= fresh;
+            }
             s->resend = -1;
             nseg++;
             break;
