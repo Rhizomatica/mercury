@@ -584,6 +584,42 @@ void test_car_callee_hangup_mid_stream_ends_soon(void)
         }
 }
 
+/* An application hangs up with its own data still to go and the peer's on its
+ * way: what arrives from then on nobody reads, so the peer is never told it
+ * was delivered.  It was, down to BUFFER 0 (specs/teardown/HangupAck.tla). */
+void test_car_hangup_acknowledges_nothing_unread(void)
+{
+    const double snr[] = { -10.0, -5.0, 10.0 };
+    for (int k = 0; k < 6; k++) {
+        sim_t *s = idle_session(1, snr[k / 2]);
+        sim_endpoint_t *gone = k & 1 ? sim_a(s) : sim_b(s), *peer = k & 1 ? sim_b(s) : sim_a(s);
+        static uint8_t mine[600], theirs[300], rx[1024];
+        fill(mine, sizeof(mine), 5); fill(theirs, sizeof(theirs), 13);
+        queue(s, gone, mine, sizeof(mine));
+        queue(s, peer, theirs, sizeof(theirs));
+        arq_event_t disc = { .id = ARQ_EV_APP_DISCONNECT };
+        sim_inject(s, gone, &disc);
+        TEST_ASSERT_EQUAL_size_t(0, sim_endpoint_delivered(gone, rx, sizeof(rx)));
+        bool ended = false;
+        for (int i = 0; i < 6000 && !ended; i++) {
+            sim_run_until_idle(s, 100);
+            ended = state(peer) != ARQ_CONN_CONNECTED;
+            if (ended) break;
+            sim_endpoint_set_active(peer);
+            size_t held = (size_t)sim_endpoint_callbacks()->tx_backlog() +
+                          car_tx_inflight(sim_endpoint_session(peer)->car);
+            TEST_ASSERT_EQUAL_size_t_MESSAGE(sizeof(theirs), held, "bytes nobody read were acknowledged");
+        }
+        TEST_ASSERT_TRUE_MESSAGE(ended, "the session did not end");
+        TEST_ASSERT_EQUAL_size_t(0, sim_endpoint_delivered(gone, rx, sizeof(rx)));
+        size_t got = 0;
+        TEST_ASSERT_TRUE(intact_prefix(peer, mine, sizeof(mine), &got));
+        TEST_ASSERT_EQUAL_size_t_MESSAGE(sizeof(mine), got, "the last data of the end that hung up");
+        TEST_ASSERT_EQUAL_INT(0, sim_collisions(s));
+        sim_destroy(s);
+    }
+}
+
 /* The caller's ack says M_END and the path dies before its DISCONNECT: the
  * callee ends on the quiet caller at 120 s, not at the 240 s watchdog
  * (K7EK -> KG9NI, 7 Dec 2026 09:04Z). */
@@ -2479,6 +2515,7 @@ int main(void)
     RUN_TEST(test_car_caller_hangup_at_floor_survives_second_disconnect);
     RUN_TEST(test_car_caller_hangup_mid_stream_ends_soon);
     RUN_TEST(test_car_caller_hangup_both_ways_delivers_its_own);
+    RUN_TEST(test_car_hangup_acknowledges_nothing_unread);
     RUN_TEST(test_car_callee_hangup_mid_stream_ends_soon);
     RUN_TEST(test_car_callee_ends_when_the_callers_disconnect_is_lost);
     RUN_TEST(test_car_deaf_ack_then_reply_at_the_floor);

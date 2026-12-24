@@ -218,6 +218,13 @@ teardown  Mut_anypattern                   SessionTeardown    ok                
 teardown  Mut_crossedsilent                SessionTeardown    Clean                  quick
 teardown  Mut_endheld                      SessionTeardown    NoLostWord             quick
 teardown  Mut_endsilence                   SessionTeardown    NoCut                  quick
+teardown  HangupAck                        HangupAck          ok                     quick
+teardown  Mut_huptake                      HangupAck          BufferZero             quick
+teardown  Mut_huptakelate                  HangupAck          NoLateAck              quick
+teardown  Mut_hupheld                      HangupAck          NoLateAck              quick
+teardown  Mut_hupmute                      HangupAck          OldAcked               quick
+teardown  Mut_hupmutestop                  HangupAck          StopSafe               quick
+teardown  Mut_hupwait                      HangupAck          Ends                   quick
 teardown  Mut_holdlate                     SessionTeardown    HoldOwnSession         quick
 teardown  Mut_idcallnow                    IdIdle             NoCarry                quick
 teardown  Mut_idcap                        IdIdle             NeverOver              quick
