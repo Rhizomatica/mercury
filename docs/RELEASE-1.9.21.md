@@ -41,7 +41,7 @@ the new `mfsk_tx_only` option needs 1.9.21 at the other end too.
   unchanged.
 - **README: installing on Android and iOS, step by step** (#430), and the
   AltStore source for the notarized iOS build (#429, #433; see
-  [ios/ALTSTORE.md](../ios/ALTSTORE.md)).
+  [ios/ALTSTORE.md](https://github.com/Rhizomatica/mercury/blob/mercuryv2/ios/ALTSTORE.md)).
 
 ## Fixes
 

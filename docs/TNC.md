@@ -1916,4 +1916,4 @@ Client                          Mercury
 
 - [The carousel data plane](CAROUSEL-ARQ.md) — the ARQ data link and its wire formats.
 - [ARQ Protocol & Architecture](ARQ.md) — the connection FSM; mostly the history of the 1.9.x data plane.
-- [Mercury README](../README.md) — Build instructions, CLI usage, project links.
+- [Mercury README](https://github.com/Rhizomatica/mercury#readme) — Build instructions, CLI usage, project links.

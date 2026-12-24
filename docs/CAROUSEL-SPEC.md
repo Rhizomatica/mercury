@@ -5,7 +5,7 @@ reference is to that commit.  Section 11 lists what has changed since (the
 integrity work, branch carousel-integrity), and the rules it touched are
 updated where they stand, marked **[since 2c07bf4]**.  The code is normative; this is the reference for
 reviewing it, modelling it and re-implementing it.  What has been verified
-against it is in [specs/carousel/README.md](../specs/carousel/README.md) (a TLA+
+against it is in [specs/carousel/README.md](https://github.com/Rhizomatica/mercury/blob/mercuryv2/specs/carousel/README.md) (a TLA+
 model of the block layer) and `tests/sim/car_explore.c` (the real carousel.c
 under every loss and sensing-failure pattern up to a bound).  Section 8 lists
 the risks found while writing it; section 9, where the older
