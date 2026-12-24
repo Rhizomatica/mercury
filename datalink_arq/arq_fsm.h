@@ -75,6 +75,8 @@ typedef enum
                           * its one DISCONNECT, on the control mode, is due */
     ARQ_TD_LOST_QUEUED,  /* the same two phases for the watchdog          */
     ARQ_TD_LOST_SENT,
+    ARQ_TD_TELL_TWICE,   /* DISCONNECTING: a caller ending over encryption; its
+                          * one DISCONNECT, in two copies, is due           */
     ARQ_TD_LINGER,       /* LISTENING, a callee whose DISCONNECT went
                           * unanswered (end_unanswered): the session's seed
                           * is kept ARQ_LINGER_MS from state_enter_ms, and
@@ -314,7 +316,6 @@ typedef struct
                                         * DISCONNECT tears down regardless
                                         * (CONNECTED), the callee ending stops
                                         * waiting for an answer (DISCONNECTING) */
-    bool     disc_twice;               /* the ABORT's event said tell_twice */
     uint64_t abort_key_by_ms;          /* the callee's ABORT: the key-by time
                                         * abort_key_by set, which its
                                         * DISCONNECT's copies were timed to.

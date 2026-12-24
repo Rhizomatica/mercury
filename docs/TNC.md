@@ -1353,8 +1353,8 @@ match, or the link was lost) is reported as a call that failed: `DISCONNECTED`
 to the caller's host, `CANCELPENDING` then `DISCONNECTED` to the called
 station's.  Such a session ends at once: nothing of it may go on the air any
 more, so, as with `ABORT`, nothing is drained first.  One DISCONNECT tells
-the peer; the caller's goes in two copies, except on the MFSK floor.  This is also how `required` mode ends a session the peer
-answered in the clear.
+the peer; the caller's goes in two copies, except on the MFSK floor.  This
+is also how `required` mode ends a session the peer answered in the clear.
 
 A station that answers a CALL offering encryption in the clear (its
 `[crypto]` is off, or it has no key for the caller) logs

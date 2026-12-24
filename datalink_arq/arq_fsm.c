@@ -689,7 +689,7 @@ static void send_disconnect_frame(arq_session_t *sess)
  * already about 10 dB deeper, and a second MFSK frame would hold the channel
  * 13.5 s more (26 s at 500 Hz).
  *
- * Two as well from a caller that ends over encryption (disc_twice), off the
+ * Two as well from a caller ending over encryption (ARQ_TD_TELL_TWICE), off the
  * floor: no linger tells a callee that missed it, which holds its host on
  * PENDING, or sits in the session to its watchdog.  Not retried instead: a
  * callee still in ACCEPTING does not answer a DISCONNECT, so every retry
@@ -702,7 +702,7 @@ static int unretried_disconnect_copies(const arq_session_t *sess)
         return 2;
     if (session_ctl_mode(sess) != sess->control_mode || !sess->car)
         return 1;
-    if (sess->disc_twice && car_is_master(sess->car))
+    if (sess->teardown == ARQ_TD_TELL_TWICE)
         return 2;
     return car_peer_hears_ctl_marginal(sess->car) ? 2 : 1;
 }
@@ -1389,7 +1389,6 @@ static void car_begin_disconnect(arq_session_t *sess, uint64_t now, bool lost)
               car_is_master(sess->car) ? "caller" : "callee");
     sess->teardown_deadline_ms = 0;
     sess->abort_key_by_ms = 0;
-    sess->disc_twice = false;
     bool quiet = car_peer_quiet(sess, now);
     sess->tx_retries_left = quiet ? 0 : ARQ_DISCONNECT_RETRY_SLOTS;
     if (car_is_master(sess->car))
@@ -1680,6 +1679,14 @@ static bool abort_teardown(arq_session_t *sess, uint64_t now)
     HLOGI(LOG_COMP, "ABORT: one DISCONNECT, no retries: in my next slot, or out of turn in %llu ms "
           "on a clear channel", (unsigned long long)(sess->teardown_deadline_ms - now));
     return false;
+}
+
+/* The caller's DISCONNECT, not queued yet, goes in two copies, or not. */
+static void tell_twice(arq_session_t *sess, bool twice)
+{
+    if (sess->conn_state == ARQ_CONN_DISCONNECTING && sess->car && car_is_master(sess->car) &&
+        (sess->teardown == ARQ_TD_NONE || sess->teardown == ARQ_TD_TELL_TWICE))
+        sess->teardown = twice ? ARQ_TD_TELL_TWICE : ARQ_TD_NONE;
 }
 
 /* The caller's DISCONNECT: when it would run into a slot of the callee's,
@@ -3007,7 +3014,7 @@ static void fsm_disconnecting(arq_session_t *sess, const arq_event_t *ev)
         }
         if (ev->abort)
         {
-            sess->disc_twice = ev->tell_twice;
+            tell_twice(sess, ev->tell_twice);
             if (abort_teardown(sess, now))
                 return;
         }
@@ -3254,7 +3261,7 @@ static bool fsm_connected_carousel(arq_session_t *sess, const arq_event_t *ev)
         car_begin_disconnect(sess, now, false);
         if (ev->abort)
         {
-            sess->disc_twice = ev->tell_twice;
+            tell_twice(sess, ev->tell_twice);
             abort_teardown(sess, now);
         }
         return true;
