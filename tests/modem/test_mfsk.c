@@ -262,6 +262,39 @@ void test_fine_timing_preserves_the_first_maximum(void)
     mfsk_deinit(&cfg);
 }
 
+/* Two inputs the sliding score gets wrong, which must be scored directly:
+ * a template with two tones per symbol, and a window left quiet by lost
+ * packets (RTP and HL2 fill them with zeros).  The zeros cover the second
+ * symbol and more, off the symbol boundary: what is left after subtracting
+ * the loud samples is rounding error, at a look other than the best one. */
+void test_fine_timing_scores_two_streams_and_dropouts_directly(void)
+{
+    enum { N = 320, P = 4, L = 8 * N, START = 2 * N + 11 };
+    static double complex rx[L], twice[2 * L], tmpl[P * N];
+    double energy[P];
+    const char *cases[] = { "two streams", "dropout" };
+    for (int trial = 0; trial < 2; trial++)
+    {
+        mfsk_t cfg;
+        ofdm_frame_t o;
+        if (trial == 0) mfsk_init(&cfg, 16, NC, 2);
+        else            mfsk_init(&cfg, 32, NC, 1);
+        ofdm_frame_init(&o, 256, NC, 0.25, 0);
+        TEST_ASSERT_EQUAL_INT(P, mfsk_sync_build_template(&cfg, &o, tmpl, energy));
+        for (int i = 0; i < L; i++) rx[i] = 0.002 * cexp(I * 0.013 * i * i);
+        for (int i = 0; i < P * N; i++) rx[START + i] += tmpl[i];
+        if (trial == 1) memset(rx + START + N - 60, 0, (N + 20) * sizeof *rx);
+        for (int i = 0; i < L; i++) twice[2 * i] = rx[i];
+        double ref, metric;
+        int direct = mfsk_sync_search(twice, 2 * L, 2, tmpl, energy, P, N, 0, &ref);
+        int got = mfsk_sync_search(rx, L, 1, tmpl, energy, P, N, 0, &metric);
+        TEST_ASSERT_TRUE_MESSAGE(direct >= 0, cases[trial]);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(direct, 2 * got, cases[trial]);
+        TEST_ASSERT_TRUE_MESSAGE(fabs(metric - ref) < 1e-12, cases[trial]);
+        mfsk_deinit(&cfg);
+    }
+}
+
 void test_ldpc_encode_decode(void)
 {
     /* For every rate in the ladder: encoder produces valid codewords (H*c=0)
@@ -520,6 +553,7 @@ int main(void)
     RUN_TEST(test_preamble_acquisition);
     RUN_TEST(test_weak_preamble_acquisition);
     RUN_TEST(test_fine_timing_preserves_the_first_maximum);
+    RUN_TEST(test_fine_timing_scores_two_streams_and_dropouts_directly);
     RUN_TEST(test_ldpc_encode_decode);
     RUN_TEST(test_ldpc_candidate_checks_the_last_iteration_only);
     RUN_TEST(test_ldpc_concurrent_decoders);
