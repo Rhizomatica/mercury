@@ -132,6 +132,33 @@ void test_ofdm_framing_roundtrip(void)
         TEST_ASSERT_TRUE(cabs(out[i] - bins[i]) < 1e-9);
 }
 
+/* A round trip alone would miss opposite sign or scaling errors shared
+ * by the transforms. Check two impulses against their DFT, in place. */
+void test_ofdm_transform_bins(void)
+{
+    double complex x[1024];
+    for (int n = 64; n <= 1024; n *= 2)
+    {
+        ofdm_frame_t o;
+        ofdm_frame_init(&o, n, NC, 0.25, 0);
+        for (int inverse = 0; inverse <= 1; inverse++)
+        {
+            memset(x, 0, sizeof(x));
+            x[1] = 1.0;
+            x[n - 3] = 0.5 * I;
+            if (inverse) ofdm_ifft(&o, x, x);
+            else         ofdm_fft(&o, x, x);
+            for (int k = 0; k < n; k++)
+            {
+                double a = (inverse ? 2 : -2) * M_PI * k / n;
+                double complex want = cexp(I * a) + 0.5 * I * cexp(-3 * I * a);
+                if (!inverse) want /= n;
+                TEST_ASSERT_TRUE(cabs(x[k] - want) < 1e-12);
+            }
+        }
+    }
+}
+
 void test_preamble_acquisition(void)
 {
     /* Plant the preamble template in a noise buffer at a known offset; the
@@ -472,6 +499,7 @@ int main(void)
     RUN_TEST(test_bits_per_symbol);
     RUN_TEST(test_higher_M_more_robust_awgn);
     RUN_TEST(test_ofdm_framing_roundtrip);
+    RUN_TEST(test_ofdm_transform_bins);
     RUN_TEST(test_preamble_acquisition);
     RUN_TEST(test_weak_preamble_acquisition);
     RUN_TEST(test_ldpc_encode_decode);

@@ -17,7 +17,7 @@
 
 typedef struct
 {
-    int Nfft;         /* FFT size (power of 2)              */
+    int Nfft;         /* FFT size (power of 2, <= 1024)     */
     int Nc;           /* active subcarriers                 */
     int Ngi;          /* guard interval (cyclic prefix) len */
     int start_shift;  /* subcarrier map start shift         */
