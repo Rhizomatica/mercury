@@ -133,19 +133,24 @@ void test_ofdm_framing_roundtrip(void)
 }
 
 /* A round trip alone would miss opposite sign or scaling errors shared
- * by the transforms. Check two impulses against their DFT, in place. */
+ * by the transforms. Check both buffer layouts against the DFT. */
 void test_ofdm_transform_bins(void)
 {
-    double complex x[1024];
-    for (int n = 64; n <= 1024; n *= 2)
+    double complex x[1024], in[1024], out[1024];
+    for (int n = 1; n <= 1024; n *= 2)
     {
         ofdm_frame_t o;
-        ofdm_frame_init(&o, n, NC, 0.25, 0);
+        ofdm_frame_init(&o, n, 0, 0, 0);
         for (int inverse = 0; inverse <= 1; inverse++)
         {
             memset(x, 0, sizeof(x));
-            x[1] = 1.0;
-            x[n - 3] = 0.5 * I;
+            /* Impulses at +1 and -3, wrapping on the smallest sizes. */
+            x[1 % n] = 1.0;
+            x[n - (n >= 4 ? 3 : 1)] += 0.5 * I;
+            memcpy(in, x, sizeof(x));
+            if (inverse) ofdm_ifft(&o, in, out);
+            else         ofdm_fft(&o, in, out);
+            TEST_ASSERT_EQUAL_MEMORY(x, in, sizeof(x));
             if (inverse) ofdm_ifft(&o, x, x);
             else         ofdm_fft(&o, x, x);
             for (int k = 0; k < n; k++)
@@ -154,6 +159,7 @@ void test_ofdm_transform_bins(void)
                 double complex want = cexp(I * a) + 0.5 * I * cexp(-3 * I * a);
                 if (!inverse) want /= n;
                 TEST_ASSERT_TRUE(cabs(x[k] - want) < 1e-12);
+                TEST_ASSERT_TRUE(cabs(out[k] - want) < 1e-12);
             }
         }
     }
