@@ -602,8 +602,8 @@ func TestMercuryARQRequiredRefusesAClearPeer(t *testing.T) {
 	if !logContains(l.logsB, "TESTA's CALL offers encryption; answering in the clear", 10*time.Second) {
 		l.failWithLogs("B did not say the CALL offered encryption")
 	}
-	// The refusal ends without draining the carousel.
-	if !logContains(l.logsA, "DISCONNECT: the session failed, nothing of it to deliver", 10*time.Second) {
+	// The refusal ends as an ABORT does, not after draining the carousel.
+	if !logContains(l.logsA, "ABORT: dropping what the carousel has not delivered", 10*time.Second) {
 		l.failWithLogs("A drained the carousel before hanging up (%s)", time.Since(start))
 	}
 }

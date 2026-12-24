@@ -2123,50 +2123,6 @@ static void goto_disconnecting_caller(void)
     RESET_FAKE(fake_send_tx_frame);
 }
 
-/* A failed session's DISCONNECT (crypto_abort: no_drain) skips the drain as
- * ABORT does, but keeps its retries: ABORT's one frame is for a host about to
- * retune, and a lost one left the peer holding the session -- a callee in
- * ACCEPTING to its 90 s hold, a CONNECTED peer to its 240 s watchdog (review
- * of #893). */
-static void connect_caller_for_end(void)
-{
-    snprintf(arq_conn.my_call_sign, CALLSIGN_MAX_SIZE, "%s", "AAA");
-    arq_conn.bw = ARQ_BANDWIDTH_FULL_HZ;
-    fake_tx_backlog_fake.return_val = 0;
-    arq_event_t ev = make_event(ARQ_EV_APP_LISTEN);
-    arq_fsm_dispatch(&sess, &ev);
-    ev = make_event(ARQ_EV_APP_CONNECT);
-    strncpy(ev.remote_call, "DST1", CALLSIGN_MAX_SIZE);
-    arq_fsm_dispatch(&sess, &ev);
-    ev = make_event(ARQ_EV_RX_ACCEPT);
-    ev.session_id = sess.session_id;
-    strncpy(ev.remote_call, "DST1", CALLSIGN_MAX_SIZE);
-    arq_fsm_dispatch(&sess, &ev);
-    TEST_ASSERT_EQUAL_INT(ARQ_CONN_CONNECTED, sess.conn_state);
-}
-
-void test_failed_session_end_skips_drain_keeps_retries(void)
-{
-    connect_caller_for_end();
-    arq_event_t ev = make_event(ARQ_EV_APP_DISCONNECT);
-    ev.no_drain = true;
-    arq_fsm_dispatch(&sess, &ev);
-    TEST_ASSERT_EQUAL_INT_MESSAGE(ARQ_CONN_DISCONNECTING, sess.conn_state, "it drained first");
-    TEST_ASSERT_NOT_EQUAL_INT(ARQ_TD_DRAINING, sess.teardown);
-    TEST_ASSERT_EQUAL_INT_MESSAGE(ARQ_DISCONNECT_RETRY_SLOTS, sess.tx_retries_left,
-                                  "its DISCONNECT goes once, unretried");
-}
-
-void test_abort_still_sends_one_disconnect(void)
-{
-    connect_caller_for_end();
-    arq_event_t ev = make_event(ARQ_EV_APP_DISCONNECT);
-    ev.abort = true;
-    arq_fsm_dispatch(&sess, &ev);
-    TEST_ASSERT_EQUAL_INT(ARQ_CONN_DISCONNECTING, sess.conn_state);
-    TEST_ASSERT_EQUAL_INT(0, sess.tx_retries_left);
-}
-
 /* Both ends hung up, and the peer's DISCONNECT came while ours was still held
  * back: the peer has nothing from us.  Finalizing silently (on air, car24)
  * left it retrying for 21 s and deaf to our redial.  It is answered. */
@@ -5294,8 +5250,6 @@ int main(void)
     RUN_TEST(test_listen_mode_restored_after_session_ends);
     RUN_TEST(test_disconnect_from_connected);
     RUN_TEST(test_connect_during_teardown_is_deferred_not_dropped);
-    RUN_TEST(test_failed_session_end_skips_drain_keeps_retries);
-    RUN_TEST(test_abort_still_sends_one_disconnect);
     RUN_TEST(test_crossed_disconnect_is_answered);
     RUN_TEST(test_disconnect_after_ours_is_the_answer);
     RUN_TEST(test_peer_calling_again_ends_teardown);

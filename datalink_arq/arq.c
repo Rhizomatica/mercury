@@ -378,18 +378,14 @@ static bool g_failed_replaced;
  * held above 0 in between: 0 says the peer has it all. */
 static void crypto_abort(const char *why)
 {
-    /* Nothing of this session may go on the air any more (its bytes are
-     * dropped below; anything else would go clear), so there is nothing to
-     * deliver.  A plain DISCONNECT drained the carousel first: on air (AG7JC,
-     * 2026-12-22) a station in required mode that met a clear peer went on
-     * keying the floor for 95 s, until its host's call timeout, and its peer
-     * sat 148 s in a drain after a wrong key.  ev.no_drain skips the drain
-     * but keeps the DISCONNECT's retries: ABORT's single frame is for a host
-     * about to retune, and this host has not been told yet.  One lost frame
-     * left the peer holding the session -- a callee in ACCEPTING, which does
-     * not answer a DISCONNECT, to its 90 s hold; a CONNECTED peer to its
-     * 240 s watchdog (review of #893). */
-    arq_event_t ev = { .id = ARQ_EV_APP_DISCONNECT, .no_drain = true };
+    /* As the host's ABORT ends it: nothing of this session may go on the air
+     * any more (its bytes are dropped below; anything else would go clear),
+     * so there is nothing to deliver.  A plain DISCONNECT drained the
+     * carousel first: on air (AG7JC, 2026-12-22) a station in required mode
+     * that met a clear peer went on keying the floor for 95 s, until its
+     * host's call timeout, and its peer sat 148 s in a drain after a wrong
+     * key.  ev.abort drops the carousel and sends one DISCONNECT. */
+    arq_event_t ev = { .id = ARQ_EV_APP_DISCONNECT, .abort = true };
 
     HLOGW(LOG_COMP, "Ending the session: %s", why);
     pthread_mutex_lock(&g_app_tx_mtx);
