@@ -408,22 +408,44 @@ void test_a_refusal_over_encryption_ends_at_once(void)
     TEST_ASSERT_TRUE_MESSAGE(ev.tell_twice, "a refusal over encryption is told to the peer in one copy");
 }
 
-/* A CALL that offers encryption to a station with [crypto] off is noted as it
- * is answered -- a caller requiring encryption hangs up before the callee's
- * session is up, and the callee's host has no other way to learn why. */
+/* A CALL that offers encryption to a station with [crypto] off is said in the
+ * log as it is answered -- a caller requiring encryption hangs up before the
+ * callee's session is up, and the callee's host has no other way to learn why.
+ * Only that CALL: not the next one, which offers nothing, nor our own. */
+static int lines_saying(const char *path, const char *what)
+{
+    FILE *fp = fopen(path, "r");
+    if (!fp)
+        return -1;
+    char line[512];
+    int n = 0;
+    while (fgets(line, sizeof line, fp))
+        if (strstr(line, what))
+            n++;
+    fclose(fp);
+    return n;
+}
+
 void test_an_offer_answered_in_the_clear_is_said(void)
 {
+    char log[] = "/tmp/mercury_offer_XXXXXX";
+    int fd = mkstemp(log);
+    TEST_ASSERT_TRUE(fd >= 0);
+    close(fd);
+    TEST_ASSERT_EQUAL_INT(0, hermes_log_init(64));
+    TEST_ASSERT_EQUAL_INT(0, hermes_log_set_file(log, HERMES_LOG_LEVEL_DEBUG, false));
+    hermes_log_set_level(HERMES_LOG_LEVEL_ERROR);    /* the line goes to the file, not the run */
+
     arq_crypto_configure(ARQ_CRYPTO_OFF, NULL, NULL);
-    uint8_t sid = (uint8_t)(0x40 | ARQ_CALL_CRYPTO_OFFER);
-    cb_crypto_negotiate(ARQ_NEG_CALL_IN, "TESTA", sid, true);
-    bool offered = g_offer_in.offered && g_offer_in.session_id == sid;
-    cb_crypto_negotiate(ARQ_NEG_CALL_IN, "TESTA", 0x40, false);    /* the next CALL offers nothing */
-    bool next = g_offer_in.offered;
-    cb_crypto_negotiate(ARQ_NEG_CALL_OUT, "TESTA", 0x44, false);   /* our own CALLs never note */
-    bool ours = g_offer_in.offered;
-    TEST_ASSERT_TRUE(offered);
-    TEST_ASSERT_FALSE_MESSAGE(next, "a CALL with no offer kept the last one's note");
-    TEST_ASSERT_FALSE(ours);
+    cb_crypto_negotiate(ARQ_NEG_CALL_IN, "TESTA", (uint8_t)(0x40 | ARQ_CALL_CRYPTO_OFFER), true);
+    cb_crypto_negotiate(ARQ_NEG_CALL_IN, "TESTB", 0x40, false);    /* the next CALL offers nothing */
+    cb_crypto_negotiate(ARQ_NEG_CALL_OUT, "TESTC", 0x44, false);   /* our own CALLs never note */
+    hermes_log_shutdown();                                         /* written out */
+
+    TEST_ASSERT_EQUAL_INT(1, lines_saying(log, "TESTA's CALL offers encryption; answering in the clear"));
+    TEST_ASSERT_EQUAL_INT_MESSAGE(1, lines_saying(log, "answering in the clear"),
+                                  "a CALL that offered nothing, or our own, was said too");
+    unlink(log);
 }
 
 int main(void)

@@ -110,19 +110,13 @@ static arq_xs_t g_xs;
  * answer at the caller, the CALL's offer and our answer at the callee.  Kept
  * here, not in the session.  Guarded by g_app_tx_mtx, like g_xs. */
 static struct { uint8_t session_id; bool valid, caller, offer, accept; } g_neg;
-/* The last CALL answered offered encryption that this station does not take
- * ([crypto] off, or no key for the caller): said in the log as it is
- * answered, before any connect -- a caller requiring encryption hangs up at
- * once, often before the callee's session is up, and nothing else tells the
- * callee's host why.  It can then turn encryption on and call back. */
-static struct { uint8_t session_id; bool offered; } g_offer_in;
-
-static void note_offer_answered_clear(const char *remote_call, uint8_t session_id)
+/* A CALL that offers encryption this station does not take ([crypto] off, or
+ * no key for the caller) is said in the log as it is answered, before any
+ * connect -- a caller requiring encryption hangs up at once, often before the
+ * callee's session is up, and nothing else tells the callee's host why.  It can
+ * then turn encryption on and call back. */
+static void note_offer_answered_clear(const char *remote_call)
 {
-    pthread_mutex_lock(&g_app_tx_mtx);
-    g_offer_in.session_id = session_id;
-    g_offer_in.offered = true;
-    pthread_mutex_unlock(&g_app_tx_mtx);
     HLOGI(LOG_COMP, "%s's CALL offers encryption; answering in the clear "
           "(encryption is off here, or there is no key for it)", remote_call);
 }
@@ -1042,16 +1036,10 @@ static bool cb_crypto_negotiate(arq_neg_step_t step, const char *remote_call,
     bool bit = false;
     bool clear_offer = false;
 
-    if (step == ARQ_NEG_CALL_IN)
-    {
-        pthread_mutex_lock(&g_app_tx_mtx);
-        g_offer_in.offered = false;
-        pthread_mutex_unlock(&g_app_tx_mtx);
-    }
     if (arq_crypto_mode() == ARQ_CRYPTO_OFF)
     {
         if (step == ARQ_NEG_CALL_IN && peer_bit)
-            note_offer_answered_clear(remote_call, session_id);
+            note_offer_answered_clear(remote_call);
         return false;
     }
     pthread_mutex_lock(&g_app_tx_mtx);
@@ -1083,7 +1071,7 @@ static bool cb_crypto_negotiate(arq_neg_step_t step, const char *remote_call,
     }
     pthread_mutex_unlock(&g_app_tx_mtx);
     if (clear_offer)
-        note_offer_answered_clear(remote_call, session_id);
+        note_offer_answered_clear(remote_call);
     return bit;
 }
 
