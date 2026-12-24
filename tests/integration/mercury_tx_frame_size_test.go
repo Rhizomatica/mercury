@@ -187,3 +187,34 @@ func TestMercuryBroadcastQueuedDuringACallKeepsItsMode(t *testing.T) {
 		}
 	}
 }
+
+// A station that transmits only MFSK sends its CQ and its station ID on MFSK,
+// and its call follows the ID.  Both are 14-byte frames: queued so for MFSK's
+// 98, the modem refused them and keyed them on DATAC16, which such a radio
+// cannot send, and the CONNECT held for the ID waited 90 s for its end.
+func TestMercuryMFSKOnlySendsItsCQAndStationIDOnMFSK(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	p := startTxPair(ctx, t, "[arq]\nmfsk_tx_only = true\nstation_id = allow\n")
+	p.send(p.connB, "CWID ON")   // to be told IDHEARD
+	p.send(p.connB, "LISTEN ON") // only a listening station decodes the floor
+
+	p.send(p.connA, "CQFRAME TESTA 2300")
+	p.await(p.linesB, "CQFRAME TESTA 2300", 30*time.Second)
+	p.await(p.linesA, "PTT OFF", 10*time.Second)
+
+	p.send(p.connA, "CWID ON")
+	p.send(p.connA, "CONNECT TESTA TESTB")
+	// 5 s of quiet channel, then 13.5 s of ID.
+	p.await(p.linesA, "IDSENT TESTA", 40*time.Second)
+	p.await(p.linesB, "IDHEARD TESTA", 10*time.Second)
+	p.await(p.linesA, "PTT ON", 10*time.Second) // the CALL
+
+	log := p.logA()
+	if !strings.Contains(log, "Switched modem mode to 100 (MFSK)") {
+		p.fail("A's log does not show its modem mode")
+	}
+	if strings.Contains(log, "(DATAC16), payload=14") {
+		p.fail("a station that transmits only MFSK went to DATAC16 to transmit")
+	}
+}
