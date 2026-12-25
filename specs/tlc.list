@@ -12,6 +12,10 @@
 carousel  Adversary_Floor                  CarouselBlocks     ok                     long
 carousel  BlockForm                        BlockForm          ok                     quick
 carousel  DirDone                          DirDone            ok                     quick
+carousel  GapCursor                        GapCursor          ok                     quick
+carousel  Mut_gc_old                       GapCursor          TracksPrefix           quick
+carousel  Mut_gc_repeat                    GapCursor          FreshOnly              quick
+carousel  Mut_gc_wrap                      GapCursor          WrapSafe               quick
 carousel  Honest_Above                     CarouselBlocks     ok                     long
 carousel  Honest_Above_W3                  CarouselBlocks     ok                     long
 carousel  Honest_Floor                     CarouselBlocks     ok                     quick
