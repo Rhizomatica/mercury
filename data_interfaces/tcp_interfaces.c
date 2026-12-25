@@ -380,14 +380,13 @@ static int set_nonblocking(int fd)
 static int open_listener_socket(int port, int port_type, const char *tag)
 {
     int fd;
-    int opt = 1;
     struct sockaddr_in local_addr;
 
     fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0)
         return -1;
 
-    if (setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, (const char *)&opt, sizeof(opt)) < 0)
+    if (sock_reuse_listen_addr(fd) < 0)
     {
         SOCK_CLOSE(fd);
         return -1;
@@ -3019,7 +3018,6 @@ void *tcp_server_thread(void *port_ptr)
 {
     int tcp_port = *((int *)port_ptr);
     int tcp_socket, client_socket;
-    int opt = 1;
     struct sockaddr_in local_addr, client_addr;
     socklen_t client_addr_len = sizeof(client_addr);
 
@@ -3031,7 +3029,7 @@ void *tcp_server_thread(void *port_ptr)
         return NULL;
     }
 
-    if (setsockopt(tcp_socket, SOL_SOCKET, SO_REUSEADDR, (const char *)&opt, sizeof(opt)) < 0)
+    if (sock_reuse_listen_addr(tcp_socket) < 0)
     {
         broadcast_listener_error(tcp_port, "SO_REUSEADDR");
         SOCK_CLOSE(tcp_socket);
@@ -3107,6 +3105,7 @@ void *tcp_server_thread(void *port_ptr)
          * queued clients ever matter, refuse a second client here as the
          * control and data ports do. */
 #if defined(SO_NOSIGPIPE)
+        int opt = 1;
         setsockopt(client_socket, SOL_SOCKET, SO_NOSIGPIPE, (const char *)&opt, sizeof(opt));
 #endif
         HLOGI("tcp-bcast", "Client connected.");
