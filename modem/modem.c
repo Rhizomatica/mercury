@@ -3741,6 +3741,15 @@ void *tx_thread(void *g_modem)
             }
         }
 
+        /* The action may have changed the mode, and the sizes above are the old
+         * one's: what follows would key a frame cut to the wrong size, or read
+         * past the end of data.  Start over with the sizes of the mode now on. */
+        if (have_action)
+        {
+            beacon_wait_since = 0;
+            continue;
+        }
+
         cbuf_handle_t arq_tx_buffer = (payload_bytes_per_modem_frame == 14) ? data_tx_buffer_arq_control : data_tx_buffer_arq;
         if (!sent_from_action && size_buffer(arq_tx_buffer) >= required)
         {
