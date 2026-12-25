@@ -2229,8 +2229,7 @@ static int send_modulated_keydown(generic_modem_t *g_modem, const arq_keydown_t 
 /* Switch to an action's mode, check its frame size, and read its frames out
  * of the ARQ TX ring into *buf (grown as needed).  0 on success. */
 static int read_action_frames(generic_modem_t *modem, const arq_action_t *action,
-                              bool arq_policy_ready, uint8_t **buf, size_t *cap,
-                              int *frames_out)
+                              uint8_t **buf, size_t *cap, int *frames_out)
 {
     cbuf_handle_t ring = NULL;
     if (action->type == ARQ_ACTION_TX_CONTROL)
@@ -2240,7 +2239,11 @@ static int read_action_frames(generic_modem_t *modem, const arq_action_t *action
     else
         return -1;
 
-    if (action->mode >= 0 && arq_policy_ready)
+    /* Whatever tx_thread's snapshot said: it is taken before the wait for an
+     * action, and an action comes only from a running ARQ.  At startup the
+     * snapshot said "not ready", the mode stayed, and an MFSK CALL went out as
+     * seven raw DATAC16 frames. */
+    if (action->mode >= 0)
         maybe_switch_modem_mode(modem, action->mode, RX, true);
 
     pthread_mutex_lock(&modem_pool_lock);
@@ -3703,7 +3706,7 @@ void *tx_thread(void *g_modem)
             int a_frames = 0;
             if (action.type == ARQ_ACTION_MODE_SWITCH)
             {
-                if (action.mode >= 0 && arq_policy_ready)
+                if (action.mode >= 0)
                     maybe_switch_modem_mode(modem, action.mode, RX, true);
                 sent_from_action = true;
             }
@@ -3720,8 +3723,8 @@ void *tx_thread(void *g_modem)
                 free(action.keydown);
                 sent_from_action = true;
             }
-            else if (read_action_frames(modem, &action, arq_policy_ready,
-                                        &data, &data_size, &a_frames) == 0)
+            else if (read_action_frames(modem, &action, &data, &data_size,
+                                        &a_frames) == 0)
             {
                 /* The ARQ's own station ID (#754): it waits for the end of its
                  * keydown, to place a call held behind it. */
