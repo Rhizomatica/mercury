@@ -1741,6 +1741,37 @@ static bool car_drained(const arq_session_t *sess)
            (session_tx_backlog(sess) == 0 || car_peer_ending(sess->car));
 }
 
+/* The callee's one ACK pattern in answer to the caller's DISCONNECT can be
+ * lost: the caller sends its DISCONNECT again (ARQ_DISCONNECT_RETRY_SLOTS),
+ * and unanswered it ends on its timeout, every byte delivered.  So a callee
+ * back in LISTENING answers a repeat with the same pattern, keyed by the
+ * session's seed: only that caller takes it, and an idle station answers no
+ * pattern (answered with a DISCONNECT frame instead, two stations whose last
+ * sessions had the same id would answer each other for ever:
+ * specs/teardown/RepeatEnd.tla).
+ *
+ * LISTENING's TIMER_RETRY with no ACCEPT fallback and no teardown is the
+ * wait for a repeat: anything the station does next (a CALL, a CONNECT, a
+ * LISTEN OFF) replaces it. */
+static void await_repeat(arq_session_t *sess)
+{
+    sess->deadline_ms    = time_now_ms() + ARQ_LINGER_MS;
+    sess->deadline_event = ARQ_EV_TIMER_RETRY;
+}
+
+static bool awaiting_repeat(const arq_session_t *sess)
+{
+    return sess->deadline_ms != UINT64_MAX && sess->deadline_event == ARQ_EV_TIMER_RETRY &&
+           sess->teardown == ARQ_TD_NONE && !sess->accept_fallback;
+}
+
+/* A repeat heard: the seed is back, from the guard until the pattern is off
+ * the air. */
+static bool answering_repeat(const arq_session_t *sess)
+{
+    return sess->crc_seed && sess->teardown == ARQ_TD_NONE && !sess->accept_fallback;
+}
+
 static void fsm_disconnected(arq_session_t *sess, const arq_event_t *ev)
 {
     switch (ev->id)
@@ -1755,8 +1786,11 @@ static void fsm_disconnected(arq_session_t *sess, const arq_event_t *ev)
         if (sess->teardown == ARQ_TD_NOTIFYING)
         {
             notify_session_ended(sess);
+            bool repeats = sess->crc_seed && !car_is_master(sess->car);
             /* Call fully torn down — restore the pre-call idle status. */
             enter_idle_after_call(sess);
+            if (repeats && sess->conn_state == ARQ_CONN_LISTENING)
+                await_repeat(sess);
         }
         break;
 
@@ -1998,6 +2032,12 @@ static void fsm_listening(arq_session_t *sess, const arq_event_t *ev)
         /* The reply guard after a stale ACCEPT (RX_ACCEPT above) is over, or
          * the slot a lingering caller's keydown left us has opened
          * (linger_heard). */
+        if (answering_repeat(sess))
+        {
+            await_repeat(sess);
+            g_cbs.send_pattern(CAR_PATTERN_ACK);
+            break;
+        }
         sess->deadline_ms    = UINT64_MAX;
         sess->deadline_event = ARQ_EV_TIMER_RETRY;
         send_disconnect_frame(sess);
@@ -2024,6 +2064,12 @@ static void fsm_listening(arq_session_t *sess, const arq_event_t *ev)
                 end_linger(sess, "nothing more from it");
             if (sess->teardown != ARQ_TD_LINGER)
                 sess->deadline_ms = UINT64_MAX;
+        }
+        /* Our answer to a repeat is off the air: plain frames only again. */
+        else if (answering_repeat(sess) && sess->deadline_event == ARQ_EV_TIMER_RETRY)
+        {
+            car_set_seed(sess, 0);
+            await_repeat(sess);
         }
         break;
 
@@ -2069,6 +2115,15 @@ static void fsm_listening(arq_session_t *sess, const arq_event_t *ev)
             sess->deadline_ms = time_now_ms() + (ARQ_CAR_PEER_LOST_MS - ARQ_ACCEPT_FALLBACK_HOLD_MS);
             break;
         }
+        if (!sess->accept_fallback)
+        {
+            /* The wait for a repeat is over; the seed is there only if the
+             * TX_COMPLETE of our answer never came. */
+            sess->deadline_ms = UINT64_MAX;
+            if (sess->crc_seed)
+                car_set_seed(sess, 0);
+            break;
+        }
         /* The ACCEPT-exhaustion fallback ran out: the caller never came. */
         end_accept_fallback(sess);
         break;
@@ -2099,6 +2154,21 @@ static void fsm_listening(arq_session_t *sess, const arq_event_t *ev)
             HLOGI(LOG_COMP, "DISCONNECT from the caller we answered: no longer waiting for it");
             release_fallback_hold(sess);
             end_accept_fallback(sess);
+            sess->deadline_ms = UINT64_MAX;
+        }
+        /* The caller did not hear our answer (await_repeat). */
+        else if (awaiting_repeat(sess) && ev->session_id == sess->session_id &&
+                 !sess->crc_seed && !sess->tx_active && g_cbs.send_pattern)
+        {
+            HLOGI(LOG_COMP, "%s's DISCONNECT again: it did not hear our answer, sent again",
+                  sess->remote_call);
+            /* Not car_set_seed: the session's bandwidth is cleared by now,
+             * and the pattern goes at the geometry the session had. */
+            sess->crc_seed = car_seed(sess, false);
+            if (g_cbs.set_crc_seed)
+                g_cbs.set_crc_seed(sess->crc_seed);
+            sess->deadline_ms    = time_now_ms() + ARQ_CHANNEL_GUARD_MS;
+            sess->deadline_event = ARQ_EV_TIMER_ACK;
         }
         break;
 
@@ -2111,6 +2181,7 @@ static void fsm_listening(arq_session_t *sess, const arq_event_t *ev)
             HLOGI(LOG_COMP, "The host hung up: no longer waiting for %s", sess->remote_call);
             release_fallback_hold(sess);
             end_accept_fallback(sess);
+            sess->deadline_ms = UINT64_MAX;
         }
         break;
 

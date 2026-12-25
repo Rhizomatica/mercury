@@ -3571,6 +3571,14 @@ static void slot_opens(void)
     arq_fsm_dispatch(&sess, &ev);
 }
 
+static void slot_opens_as(arq_event_id_t id)
+{
+    TEST_ASSERT_EQUAL_INT(id, sess.deadline_event);
+    mock_set_uptime_ms(sess.deadline_ms);
+    arq_event_t ev = make_event(id);
+    arq_fsm_dispatch(&sess, &ev);
+}
+
 static void keydown_ends(void)
 {
     arq_event_t ev = make_event(ARQ_EV_TX_STARTED);
@@ -3829,6 +3837,113 @@ void test_no_linger_after_the_watchdog(void)
     TEST_ASSERT_EQUAL_INT(ARQ_CONN_LISTENING, sess.conn_state);
     TEST_ASSERT_EQUAL_INT(ARQ_TD_NONE, sess.teardown);
     TEST_ASSERT_EQUAL(0, sess.crc_seed);
+}
+
+void test_no_linger_after_an_answered_disconnect(void);
+
+/* The caller's DISCONNECT heard again, back in LISTENING: it did not hear our
+ * ACK pattern, and unanswered it ended on its timeout.  Answered with the same
+ * pattern on the session's seed, the host told nothing more. */
+static uint16_t pattern_seeds[16];
+static int patterns;
+static void seeded_pattern(int kind) { (void)kind; pattern_seeds[patterns++ % 16] = sess.crc_seed; }
+
+static void hear_disconnect(arq_session_t *s, uint8_t id)
+{
+    arq_event_t ev = make_event(ARQ_EV_RX_DISCONNECT);
+    ev.session_id = id;
+    arq_fsm_dispatch(s, &ev);
+}
+
+/* A callee's session ended on the caller's DISCONNECT, answered once. */
+static uint16_t callee_answered_the_end(void)
+{
+    static arq_fsm_callbacks_t cbs;
+    cbs = test_callbacks;
+    cbs.send_pattern = seeded_pattern;
+    arq_fsm_set_callbacks(&cbs);
+    patterns = 0;
+    goto_connected_callee();
+    uint16_t seed = sess.crc_seed;
+    hear_disconnect(&sess, sess.session_id);
+    slot_opens();
+    keydown_ends();
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_LISTENING, sess.conn_state);
+    TEST_ASSERT_EQUAL(0, sess.crc_seed);
+    TEST_ASSERT_EQUAL_INT(1, patterns);
+    TEST_ASSERT_TRUE_MESSAGE(arq_fsm_finished(&sess), "the wait for a repeat holds up nothing");
+    RESET_FAKE(fake_notify_disconnected);
+    RESET_FAKE(fake_send_tx_frame);
+    return seed;
+}
+
+void test_a_repeated_disconnect_is_answered_again(void)
+{
+    uint16_t seed = callee_answered_the_end();
+    for (int i = 2; i <= 3; i++)
+    {
+        hear_disconnect(&sess, sess.session_id);
+        TEST_ASSERT_EQUAL_UINT64(time_now_ms() + ARQ_CHANNEL_GUARD_MS, sess.deadline_ms);
+        TEST_ASSERT_FALSE_MESSAGE(arq_fsm_finished(&sess), "the station ID waits for the answer");
+        slot_opens();
+        TEST_ASSERT_EQUAL_INT(i, patterns);
+        TEST_ASSERT_EQUAL_HEX16_MESSAGE(seed, pattern_seeds[i - 1], "the caller takes only its session's");
+        keydown_ends();
+        TEST_ASSERT_EQUAL_INT(ARQ_CONN_LISTENING, sess.conn_state);
+        TEST_ASSERT_EQUAL_MESSAGE(0, sess.crc_seed, "plain frames only again");
+        TEST_ASSERT_TRUE(arq_fsm_finished(&sess));
+    }
+    TEST_ASSERT_EQUAL_INT(0, fake_send_tx_frame_fake.call_count);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, fake_notify_disconnected_fake.call_count, "the host was told already");
+}
+
+/* Not another session's, not after its time, not once the station has moved
+ * on, and not after a session that ended any other way. */
+void test_a_repeated_disconnect_is_answered_only_in_its_wait(void)
+{
+    callee_answered_the_end();
+    hear_disconnect(&sess, (uint8_t)(sess.session_id + 2));
+    TEST_ASSERT_EQUAL_INT(ARQ_EV_TIMER_RETRY, sess.deadline_event);
+    mock_set_uptime_ms(sess.deadline_ms);
+    arq_event_t ev = make_event(ARQ_EV_TIMER_RETRY);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_UINT64(UINT64_MAX, sess.deadline_ms);
+    hear_disconnect(&sess, sess.session_id);
+    TEST_ASSERT_EQUAL_UINT64_MESSAGE(UINT64_MAX, sess.deadline_ms, "its time was over");
+
+    callee_answered_the_end();
+    ev = make_event(ARQ_EV_APP_STOP_LISTEN);
+    arq_fsm_dispatch(&sess, &ev);
+    ev = make_event(ARQ_EV_APP_LISTEN);
+    arq_fsm_dispatch(&sess, &ev);
+    hear_disconnect(&sess, sess.session_id);
+    TEST_ASSERT_EQUAL_UINT64_MESSAGE(UINT64_MAX, sess.deadline_ms, "a LISTEN OFF ends the wait");
+
+    test_no_linger_after_an_answered_disconnect();     /* our own end, acknowledged */
+    hear_disconnect(&sess, sess.session_id);
+    TEST_ASSERT_EQUAL_UINT64(UINT64_MAX, sess.deadline_ms);
+}
+
+/* A LISTEN OFF or a CALL before the answer has gone: it is dropped with its
+ * seed. */
+void test_a_new_call_drops_the_answer_to_a_repeat(void)
+{
+    callee_answered_the_end();
+    hear_disconnect(&sess, sess.session_id);
+    arq_event_t ev = make_event(ARQ_EV_RX_CALL);
+    ev.session_id = 0x40;
+    strncpy(ev.remote_call, "AA1B", CALLSIGN_MAX_SIZE);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_ACCEPTING, sess.conn_state);
+    slot_opens_as(ARQ_EV_TIMER_RETRY);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(1, patterns, "only the first session's answer");
+
+    callee_answered_the_end();
+    hear_disconnect(&sess, sess.session_id);
+    ev = make_event(ARQ_EV_APP_STOP_LISTEN);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL(0, sess.crc_seed);
+    TEST_ASSERT_EQUAL_UINT64(UINT64_MAX, sess.deadline_ms);
 }
 
 /* A session the caller acknowledged ending leaves no linger. */
@@ -5400,6 +5515,9 @@ int main(void)
     RUN_TEST(test_no_linger_on_the_caller);
     RUN_TEST(test_no_linger_after_the_watchdog);
     RUN_TEST(test_no_linger_after_an_answered_disconnect);
+    RUN_TEST(test_a_repeated_disconnect_is_answered_again);
+    RUN_TEST(test_a_repeated_disconnect_is_answered_only_in_its_wait);
+    RUN_TEST(test_a_new_call_drops_the_answer_to_a_repeat);
     RUN_TEST(test_call_timeout);
     RUN_TEST(test_call_timeout_no_listen);
     RUN_TEST(test_call_gives_up_at_call_max_s);
