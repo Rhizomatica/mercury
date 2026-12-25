@@ -143,7 +143,6 @@ ctldeaf   Mut_nohold                       CtlDeaf            LossEnds          
 ctldeaf   Mut_pskclears                    CtlDeaf            HardNeedsOfdm          quick
 notices   BufferZero                       BufferZero         ok                     quick
 notices   CalleeNotices                    CalleeNotices      ok                     quick
-notices   CalleeNotices_early              CalleeNotices      ok                     quick
 notices   Mut_bufbare                      BufferZero         NoFalseZero            quick
 notices   Mut_buffailed                    BufferZero         NoFalseZero            quick
 notices   Mut_bufifqueued                  BufferZero         NoFalseZero            quick
@@ -151,8 +150,6 @@ notices   Mut_buforder                     BufferZero         NoFalseZero       
 notices   Mut_bufunheld                    BufferZero         NoFalseZero            quick
 notices   Mut_bufzeroed                    BufferZero         NoFalseZero            quick
 notices   Mut_early                        CalleeNotices      LateHeld               quick
-notices   Mut_earlypend                    CalleeNotices      Settled                quick
-notices   Mut_earlysilent                  CalleeNotices      NoStrayCancel          quick
 notices   Mut_noguard                      CalleeNotices      Settled                quick
 notices   Mut_silent                       CalleeNotices      Settled                quick
 rungs     Alt_reqonly                      RungAgreement      ok                     quick

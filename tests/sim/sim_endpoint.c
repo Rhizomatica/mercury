@@ -172,7 +172,6 @@ static void cb_send_tx_frame(int packet_type, int mode, size_t frame_size,
 static void cb_notify_connected(const char *remote_call, const char *local_call, bool we_called) { (void)remote_call; (void)local_call; (void)we_called; }
 static void cb_notify_pending(const char *remote_call, const char *local_call)    { (void)remote_call; (void)local_call; }
 static void cb_notify_cancelpending(void)                   { }
-static bool cb_notify_connected_early(const char *remote_call, const char *local_call) { (void)remote_call; (void)local_call; return true; }
 static void cb_notify_disconnected(bool to_no_client)       { (void)to_no_client; }
 
 static void cb_deliver_rx_data(const uint8_t *data, size_t len)
@@ -210,7 +209,6 @@ const arq_fsm_callbacks_t *sim_endpoint_callbacks(void)
     static const arq_fsm_callbacks_t cbs = {
         .send_tx_frame        = cb_send_tx_frame,
         .notify_connected     = cb_notify_connected,
-        .notify_connected_early = cb_notify_connected_early,
         .notify_pending       = cb_notify_pending,
         .notify_cancelpending = cb_notify_cancelpending,
         .notify_disconnected  = cb_notify_disconnected,

@@ -1,16 +1,14 @@
 # specs/notices
 
 What a callee tells its host about an incoming call (`PENDING`,
-`CANCELPENDING`, `CONNECTED`, `DISCONNECTED`), as `datalink_arq/arq_fsm.c` and `arq.c` say
+`CANCELPENDING`, `CONNECTED`), as `datalink_arq/arq_fsm.c` and `arq.c` say
 it:
 - `fsm_listening`'s `RX_CALL` (`cb_notify_pending`);
 - `fsm_accepting`'s ACCEPT-retry exhaustion;
 - the ACCEPT fallback and its hold of the host (`ARQ_TD_HOLDING`,
   `ARQ_ACCEPT_FALLBACK_HOLD_MS`, `release_fallback_hold`);
 - `car_connect_callee`;
-- `pending_hold` and `arrival_hold`;
-- `accept_connects_early` and `accept_cancel_host`: with `arq:short_connect`,
-  `CONNECTED` as an ACCEPT on a short connect frame ends (`Early`).
+- `pending_hold` and `arrival_hold`.
 
     java -cp /opt/TLA+Toolbox/tla2tools.jar tlc2.TLC -workers 2 \
         -metadir /tmp/tlc-notices -config CalleeNotices.cfg CalleeNotices.tla
@@ -40,8 +38,6 @@ What it models:
   - the host's DISCONNECT/ABORT, LISTEN OFF or CONNECT;
   - LISTEN ON again;
   - a session's end.
-- `early` is the code's `host_connected_early`, and `hc` the host's view:
-  `CONNECTED`, with no `DISCONNECTED` after it.
 - Time is abstract: the two timers are actions, and the hold's always
   comes first.
 
@@ -63,9 +59,6 @@ Properties:
 - `LateHeld`: in the fallback, within the hold's time, the host is held,
   so a late connect finds a scanning host still on the channel.
 - `HeldInTime`: the code holds only in the fallback, within its time.
-- `HostKnows`: the host thinks it is connected exactly while a session is up,
-  or it was told early and the call is still on.
-- `OneEach`: no second `CONNECTED`, and no `DISCONNECTED` without one.
 
 `CONNECTED` may come with no `PENDING` open. That happens with a late
 connect after the hold, from a frame no decoder locked on first (the
@@ -93,13 +86,8 @@ Mutants (each `.cfg` gives the violated property):
 - `Mut_silent.cfg`: the host's DISCONNECT leaves a held fallback without
   its `CANCELPENDING` (no `release_fallback_hold` on `APP_DISCONNECT`).
   `Settled` is violated.
-- `Mut_earlypend.cfg`: `pending_hold` goes on after an early `CONNECTED`.
-  `Settled` is violated.
-- `Mut_earlysilent.cfg`: the hold's end tells a host that has `CONNECTED` a
-  `CANCELPENDING`, not a `DISCONNECTED`. `NoStrayCancel` is violated.
 
 `CalleeNotices.cfg`: no error, 8 distinct states.
-`CalleeNotices_early.cfg` (`Early`): no error, 10 distinct states.
 
 ## BufferZero
 

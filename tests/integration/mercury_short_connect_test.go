@@ -10,9 +10,8 @@ import (
 // simulator (the crypto tests' two-station harness, encryption off).  A sends
 // only MFSK, so its first CALL is already the 1 kHz short frame; with DATAC16
 // allowed a clean channel would connect on that.  B answers on the short
-// frame, tells its host CONNECTED as the ACCEPT ends, and the session then
-// carries data and ends as any other.  The unit tests (test_arq_fsm.c,
-// test_short_*) pin the FSM's side.
+// frame, and the session then carries data and ends as any other.  The unit
+// tests (test_arq_fsm.c, test_short_connect_*) pin the FSM's side.
 func TestMercuryARQShortConnect(t *testing.T) {
 	l := startCryptoLink(t, writeIni(t, "[arq]\nshort_connect = true\nmfsk_tx_only = true\n"),
 		writeIni(t, "[arq]\nshort_connect = true\n"))
@@ -33,7 +32,7 @@ func TestMercuryARQShortConnect(t *testing.T) {
 		[]string{"DISCONNECTED"}, 60*time.Second); !ok {
 		l.failWithLogs("A should connect; saw %q", seen)
 	}
-	if !logContains(l.logsB, "ACCEPT sent on a short connect frame", 5*time.Second) {
+	if !logContains(l.logsB, "ACCEPT on the MFSK floor (a short frame)", 5*time.Second) {
 		l.failWithLogs("B did not answer on a short connect frame")
 	}
 

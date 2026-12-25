@@ -226,9 +226,6 @@ typedef struct
     int      call_carrier;             /* the carrier the last CALL went out on */
     int      call_rx_mode;             /* the connect's ACCEPT carrier: the one we key it
                                         * on (accept_carrier), or calling, the one it came on */
-    bool     host_connected_early;     /* the callee, still answering or in the ACCEPT
-                                        * fallback's hold: its host was told CONNECTED
-                                        * at our short ACCEPT (accept_connects_early) */
     char     remote_call[CALLSIGN_MAX_SIZE];
     char     local_call[CALLSIGN_MAX_SIZE];  /* our dialed callsign/SSID for an
                                               * accepted incoming CALL (empty =>
@@ -402,14 +399,6 @@ typedef struct
      *                      queued a CONNECT. */
     void (*notify_connected)(const char *remote_call, const char *local_call,
                              bool we_called);
-
-    /** arq:short_connect, the callee: its ACCEPT on a short connect frame has
-     *  gone out, and the host may be told CONNECTED now (as notify_connected
-     *  with we_called false).  False: not told, notify_connected comes with
-     *  the caller's first frame as usual (an encrypted session, whose
-     *  CONNECTED waits for its handshake).  True: the host's next notice for
-     *  this call is a DISCONNECTED.  Optional: NULL never tells it early. */
-    bool (*notify_connected_early)(const char *remote_call, const char *local_call);
 
     /** Notify TCP interface of an incoming call that is pending acceptance.
      *  @param remote_call  the peer (caller) callsign
