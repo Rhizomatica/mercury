@@ -726,3 +726,13 @@ round.  `Ends`: every caller that hangs up ends.
 (the 60 s and the reply guard).  `NoFalseAck` leaves out a callee that the
 other session's DISCONNECT ended while its own caller went on, which the
 plain CRC allows with or without this rule (`Foreign.cfg`).
+
+### A new CALL, or the end of the wait: `RepeatGuard.tla`
+
+The callee has the old session's seed back from the repeat until its answer
+is out.  A CALL taken meanwhile drops it: ACCEPTING reads a seed as "my
+ACCEPT is out", and a frame then connects (`BeforeConnected`, `FreshCall`;
+`Mut_keepold`).  A repeat queued behind the wait's end is not answered,
+though the event loop handles frames before a timer that is due (`InTime`;
+`Mut_lateanswer`).  `RepeatGuard_reached.cfg` is a witness, expected to fail:
+the new call does connect.
