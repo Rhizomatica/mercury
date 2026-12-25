@@ -46,6 +46,10 @@ jobs:
           path: tests/fuzz/corpus
           key: fuzz-corpus-${{ github.run_id }}
           restore-keys: fuzz-corpus-
+      # fuzz_arq_crypto_comp (the record layer of an encrypted session) needs
+      # libsodium; without it tests/fuzz leaves that target out of print-bins.
+      - name: Install libsodium
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libsodium-dev pkg-config
       - name: Build targets, smoke run, replay saved regressions
         run: make -C tests/fuzz check
       - name: Fuzz
