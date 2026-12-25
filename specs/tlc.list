@@ -271,6 +271,7 @@ teardown  Mut_repunkeyed                   RepeatEnd          OwnEnd            
 teardown  Mut_repanyend                    RepeatEnd          NoFalseAck             quick
 teardown  RepeatGuard                      RepeatGuard        ok                     quick
 teardown  Mut_keepold                      RepeatGuard        BeforeConnected        quick
+teardown  Mut_lateanswer                   RepeatGuard        InTime                 quick
 teardown  RepeatGuard_reached              RepeatGuard        NeverUp                quick
 turns     AbortKey                         AbortKey           ok                     quick
 turns     TxCut                            TxCut              ok                     quick

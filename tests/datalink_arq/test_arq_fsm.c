@@ -3909,6 +3909,21 @@ static void test_repeat_guard_then_other_call_and_late_data(void)
     TEST_ASSERT_EQUAL_INT(ARQ_CONN_ACCEPTING, sess.conn_state);
 }
 
+/* The event loop dispatches queued frames before checking the deadline. */
+static void test_late_repeat_before_expiry_event(void)
+{
+    callee_answered_the_end();
+    uint64_t deadline = sess.deadline_ms;
+    mock_set_uptime_ms(deadline + 1);
+    hear_disconnect(&sess, sess.session_id);
+    TEST_ASSERT_EQUAL_HEX16(0, sess.crc_seed);
+    TEST_ASSERT_EQUAL_UINT64(deadline, sess.deadline_ms);
+    arq_event_t ev = make_event(ARQ_EV_TIMER_RETRY);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_UINT64(UINT64_MAX, sess.deadline_ms);
+    TEST_ASSERT_EQUAL_INT(1, patterns);
+}
+
 static void test_repeat_guard_second_decode_and_other_tx(void)
 {
     uint16_t old = callee_answered_the_end();
@@ -5570,6 +5585,7 @@ int main(void)
     RUN_TEST(test_repeat_guard_then_other_call);
     RUN_TEST(test_repeat_guard_then_other_call_and_late_data);
     RUN_TEST(test_repeat_guard_second_decode_and_other_tx);
+    RUN_TEST(test_late_repeat_before_expiry_event);
     RUN_TEST(test_a_repeated_disconnect_is_answered_only_in_its_wait);
     RUN_TEST(test_a_new_call_drops_the_answer_to_a_repeat);
     RUN_TEST(test_call_timeout);

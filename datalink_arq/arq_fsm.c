@@ -1761,8 +1761,10 @@ static void await_repeat(arq_session_t *sess)
 
 static bool awaiting_repeat(const arq_session_t *sess)
 {
+    /* Queued frames are dispatched before a due timer in the same pass. */
     return sess->deadline_ms != UINT64_MAX && sess->deadline_event == ARQ_EV_TIMER_RETRY &&
-           sess->teardown == ARQ_TD_NONE && !sess->accept_fallback;
+           sess->teardown == ARQ_TD_NONE && !sess->accept_fallback &&
+           time_now_ms() < sess->deadline_ms;
 }
 
 /* A repeat heard: the seed is back, from the guard until the pattern is off
