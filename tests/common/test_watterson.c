@@ -1285,14 +1285,33 @@ void test_legacy_nyquist_doppler_and_nonfinite_noise_are_rejected(void)
     TEST_ASSERT_EQUAL_INT(-1, watterson_add_path(&w, 0.0f, 4000.0f, 0.0f, 1.0f));
     TEST_ASSERT_EQUAL_INT(-1, watterson_add_path(&w, 0.0f, 6000.0f, 0.0f, 1.0f));
     TEST_ASSERT_EQUAL_INT(0, w.num_paths);
+    TEST_ASSERT_EQUAL_INT(0, watterson_add_path(&w, 0.0f, 3999.0f, 0.0f, 1.0f));
 
-    watterson_set_noise(&w, -20.0f);
+    TEST_ASSERT_EQUAL_INT(-1, watterson_set_noise(&w, NAN));
+    TEST_ASSERT_EQUAL_INT(-1, watterson_set_noise(&w, INFINITY));
+    TEST_ASSERT_EQUAL_INT(-1, watterson_set_noise(&w, 400.0f));
+    TEST_ASSERT_EQUAL_INT(0, w.awgn_en);
+
+    TEST_ASSERT_EQUAL_INT(0, watterson_set_noise(&w, -20.0f));
     TEST_ASSERT_EQUAL_INT(1, w.awgn_en);
     float saved_var = w.noise_var;
-    watterson_set_noise(&w, NAN);
+    TEST_ASSERT_EQUAL_INT(-1, watterson_set_noise(&w, NAN));
+    TEST_ASSERT_EQUAL_INT(1, w.awgn_en);
     TEST_ASSERT_EQUAL_FLOAT(saved_var, w.noise_var);
-    watterson_set_noise(&w, INFINITY);
+    TEST_ASSERT_EQUAL_INT(-1, watterson_set_noise(&w, INFINITY));
+    TEST_ASSERT_EQUAL_INT(1, w.awgn_en);
     TEST_ASSERT_EQUAL_FLOAT(saved_var, w.noise_var);
+    TEST_ASSERT_EQUAL_INT(-1, watterson_set_noise(&w, 400.0f));
+    TEST_ASSERT_EQUAL_INT(1, w.awgn_en);
+    TEST_ASSERT_EQUAL_FLOAT(saved_var, w.noise_var);
+
+    TEST_ASSERT_EQUAL_INT(0, watterson_set_noise(&w, -INFINITY));
+    TEST_ASSERT_EQUAL_INT(0, w.awgn_en);
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, w.noise_var);
+    watterson_dispose(&w);
+
+    TEST_ASSERT_EQUAL_INT(0, watterson_init(&w, 8000));
+    TEST_ASSERT_EQUAL_INT(0, watterson_add_path(&w, 0.0f, 4000.0f, 0.0f, 1.0f));
     watterson_dispose(&w);
 }
 
