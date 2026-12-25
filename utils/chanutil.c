@@ -150,7 +150,12 @@ chanutil_t *chanutil_open_offset(int preset, float no_dbhz, unsigned seed,
         free(c);
         return NULL;
     }
-    watterson_set_noise(&c->w, no_dbhz);
+    if (watterson_set_noise(&c->w, no_dbhz) < 0)
+    {
+        watterson_dispose(&c->w);
+        free(c);
+        return NULL;
+    }
     watterson_reset_meas(&c->w);
     watterson_set_carrier_offset(&c->w, offset_hz);
 
