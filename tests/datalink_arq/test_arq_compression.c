@@ -378,6 +378,76 @@ void test_buffer_counts_bytes_queued_before_an_encrypted_session(void)
 #endif
 }
 
+/* A refusal over encryption (required mode meets a clear peer, a wrong key)
+ * ends the session as the host's ABORT does: nothing of it may go on the air,
+ * so the carousel is not drained.  A plain DISCONNECT kept a required station
+ * keying the floor for 95 s (AG7JC, 2026-12-22). */
+void test_a_refusal_over_encryption_ends_at_once(void)
+{
+    g_app_tx_buf = circular_buf_init(g_app_tx_storage, APP_TX_BUF_SIZE);
+    TEST_ASSERT_NOT_NULL(g_app_tx_buf);
+    g_initialized = true;
+    arq_xs_begin_clear(&g_xs);
+    pthread_mutex_lock(&g_evq_lock);
+    g_evq_head = g_evq_tail = g_evq_count = 0;
+    pthread_mutex_unlock(&g_evq_lock);
+
+    crypto_abort("test");
+    pthread_mutex_lock(&g_evq_lock);
+    size_t n = g_evq_count;
+    arq_event_t ev = g_evq[g_evq_head];
+    g_evq_head = g_evq_tail = g_evq_count = 0;
+    pthread_mutex_unlock(&g_evq_lock);
+
+    arq_xs_end(&g_xs);
+    g_failed_replaced = false;
+    end_test_session();
+    TEST_ASSERT_EQUAL_size_t(1, n);
+    TEST_ASSERT_EQUAL_INT(ARQ_EV_APP_DISCONNECT, ev.id);
+    TEST_ASSERT_TRUE_MESSAGE(ev.abort, "a refusal over encryption drained the carousel first");
+    TEST_ASSERT_TRUE_MESSAGE(ev.tell_twice, "a refusal over encryption is told to the peer in one copy");
+}
+
+/* A CALL that offers encryption to a station with [crypto] off is said in the
+ * log as it is answered -- a caller requiring encryption hangs up before the
+ * callee's session is up, and the callee's host has no other way to learn why.
+ * Only that CALL: not the next one, which offers nothing, nor our own. */
+static int lines_saying(const char *path, const char *what)
+{
+    FILE *fp = fopen(path, "r");
+    if (!fp)
+        return -1;
+    char line[512];
+    int n = 0;
+    while (fgets(line, sizeof line, fp))
+        if (strstr(line, what))
+            n++;
+    fclose(fp);
+    return n;
+}
+
+void test_an_offer_answered_in_the_clear_is_said(void)
+{
+    char log[] = "/tmp/mercury_offer_XXXXXX";
+    int fd = mkstemp(log);
+    TEST_ASSERT_TRUE(fd >= 0);
+    close(fd);
+    TEST_ASSERT_EQUAL_INT(0, hermes_log_init(64));
+    TEST_ASSERT_EQUAL_INT(0, hermes_log_set_file(log, HERMES_LOG_LEVEL_DEBUG, false));
+    hermes_log_set_level(HERMES_LOG_LEVEL_ERROR);    /* the line goes to the file, not the run */
+
+    arq_crypto_configure(ARQ_CRYPTO_OFF, NULL, NULL);
+    cb_crypto_negotiate(ARQ_NEG_CALL_IN, "TESTA", (uint8_t)(0x40 | ARQ_CALL_CRYPTO_OFFER), true);
+    cb_crypto_negotiate(ARQ_NEG_CALL_IN, "TESTB", 0x40, false);    /* the next CALL offers nothing */
+    cb_crypto_negotiate(ARQ_NEG_CALL_OUT, "TESTC", 0x44, false);   /* our own CALLs never note */
+    hermes_log_shutdown();                                         /* written out */
+
+    TEST_ASSERT_EQUAL_INT(1, lines_saying(log, "TESTA's CALL offers encryption; answering in the clear"));
+    TEST_ASSERT_EQUAL_INT_MESSAGE(1, lines_saying(log, "answering in the clear"),
+                                  "a CALL that offered nothing, or our own, was said too");
+    unlink(log);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -393,5 +463,7 @@ int main(void)
     RUN_TEST(test_buffer_is_not_zero_when_an_encrypted_session_fails);
     RUN_TEST(test_a_redial_ends_a_failed_sessions_hold_on_buffer);
     RUN_TEST(test_buffer_counts_bytes_queued_before_an_encrypted_session);
+    RUN_TEST(test_a_refusal_over_encryption_ends_at_once);
+    RUN_TEST(test_an_offer_answered_in_the_clear_is_said);
     return UNITY_END();
 }
