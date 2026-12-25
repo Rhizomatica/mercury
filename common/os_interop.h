@@ -90,6 +90,12 @@ static inline int sock_set_nonblocking(int fd)
     return ioctlsocket((SOCKET)fd, FIONBIO, &one) == 0 ? 0 : -1;
 }
 
+/* Before bind() on a TCP listener.  Nothing to set here: Winsock's
+ * SO_REUSEADDR is not POSIX's.  It lets a second program bind a port that is
+ * being listened on, with no error, and which of the two gets a client is
+ * undefined.  A port left in TIME_WAIT can be bound without it. */
+static inline int sock_reuse_listen_addr(int fd) { (void)fd; return 0; }
+
 static inline int sock_errno(void) { return WSAGetLastError(); }
 #define SOCK_EAGAIN      WSAEWOULDBLOCK
 #define SOCK_EWOULDBLOCK WSAEWOULDBLOCK
@@ -153,6 +159,7 @@ int COND_SIGNAL(HANDLE *mqh_wait);
 #include <sys/stat.h>        /* For mode constants */
 #include <unistd.h>
 #include <sys/ioctl.h>
+#include <sys/socket.h>
 #include <fcntl.h>
 #include <errno.h>
 
@@ -167,6 +174,14 @@ static inline int sock_set_nonblocking(int fd)
     int flags = fcntl(fd, F_GETFL, 0);
     if (flags < 0) return -1;
     return fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+}
+
+/* Before bind() on a TCP listener: a restart gets its port back while old
+ * connections are in TIME_WAIT.  A port being listened on is still refused. */
+static inline int sock_reuse_listen_addr(int fd)
+{
+    int one = 1;
+    return setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
 }
 
 static inline int sock_errno(void) { return errno; }
