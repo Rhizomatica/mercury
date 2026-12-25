@@ -338,9 +338,10 @@ bool car_is_idle(const car_t *c)
 {
     return c->master ? c->idle : !has_data(c) && peer_direction_done(c);
 }
-/* Everything delivered both ways: mine retired, and all the peer opened
- * here -- or, my application having hung up, nothing more of the peer's to
- * wait for (peer_direction_unread).  The caller's idle comes only after its
+/* Nothing more to deliver either way: mine retired, or the callee's
+ * application gone (has_data), and all the peer opened here -- or, my
+ * application having hung up, nothing more of the peer's to wait for
+ * (peer_direction_unread).  The caller's idle comes only after its
  * ack and an idle poll; a DISCONNECT that waited for it went 32 s after the
  * application's (sim, Winlink FF/FQ: the B2 client forces the disconnect at
  * 30 s, #384). */
@@ -982,6 +983,10 @@ static size_t app_pending(const car_t *c)
 
 static bool has_data(const car_t *c)
 {
+    /* The callee's application has hung up: what I still hold has no reader,
+     * and the M_END that said so named every block it did read (fill_poll).
+     * Repeated on, it took the turns of the callee's own last data. */
+    if (car_peer_ending(c)) return false;
     if (c->nsb > 0) return true;
     if (c->comp && c->comp_len > c->comp_pos) return true;   /* #506: in the car's buffer */
     return c->io.tx_pending && c->io.tx_pending(c->io.ctx) > 0;
@@ -1232,6 +1237,16 @@ static int build_round(car_t *c, int lv, int n, uint32_t poll_id, car_frame_t *f
             pos += SEG_HDR;
             for (int i = 0; i < count; i++, pos += P)
                 piece_bytes(s, s->resend + i, x->bytes + pos, P);
+            /* The requested gap can reach data we have not sent yet.
+             * Count that suffix once, or later rounds send it again as
+             * new and a pattern ACK can strand the head block. */
+            int end = s->resend + count;
+            if (s->sent == s->next && s->resend <= s->next && s->next < end) {
+                int fresh = end - s->next;
+                s->next = s->sent = end;
+                s->round_sent += fresh;
+                want[r] -= fresh;
+            }
             s->resend = -1;
             nseg++;
             break;
@@ -2274,7 +2289,8 @@ static void fill_poll(car_t *c, msg_t *m)
     c->polled_base = c->rbase;
     for (int o = 0; o < CAR_WIN; o++) {
         const car_rblock_t *r = &c->rb[(uint8_t)(c->rbase + o) % CAR_WIN];
-        m->need[o] = !r->known ? FB_UNSEEN : r->done ? 0 : r->K - r->have;
+        m->need[o] = !r->known ? FB_UNSEEN : !r->done ? r->K - r->have
+                   : peer_direction_unread(c) ? FB_UNSEEN : 0;   /* held, and never to be read */
     }
     /* In-order delivery waits at the first data piece missing from the base
      * block; name it so the sender repeats it rather than the stream waiting
@@ -2294,7 +2310,11 @@ static void fill_poll(car_t *c, msg_t *m)
 
 static void take_pieces(car_t *c, const msg_t *m)
 {
-    for (int g = 0; g < m->nseg; g++) {
+    /* My application has hung up: no block is taken in, so none is
+     * acknowledged that nobody read.  They were, and the peer's BUFFER went
+     * to 0 with its last blocks dropped here (specs/teardown/HangupAck.tla). */
+    int nseg = peer_direction_unread(c) ? 0 : m->nseg;
+    for (int g = 0; g < nseg; g++) {
         const seg_t *sg = &m->seg[g];
         int off = (sg->block - c->rbase) & 0x0F;
         if (off >= CAR_WIN) { c->rx_break = true; continue; }   /* delivered already */

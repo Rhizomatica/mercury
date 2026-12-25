@@ -38,6 +38,13 @@ PROJECT_INC = -I../../common -I../../modem -I../../datalink_arq \
 # Populated by later tasks.
 FUZZ_BINS = fuzz_arq_hdr fuzz_frame_header fuzz_kiss fuzz_arith fuzz_ws_json fuzz_car_comp fuzz_car_segments
 
+# fuzz_arq_crypto_comp needs libsodium (as the tree's own crypto does, config.mk); `all`
+# reads FUZZ_BINS where it is declared, so the choice is made before it.
+HAVE_SODIUM := $(shell pkg-config --exists libsodium 2>/dev/null && echo 1)
+ifneq ($(HAVE_SODIUM),)
+FUZZ_BINS += fuzz_arq_crypto_comp
+endif
+
 # Number of iterations for the smoke `check` run (kept short: this is a
 # build+no-crash gate, not a fuzzing campaign).
 CHECK_RUNS ?= 20000
@@ -100,11 +107,23 @@ fuzz_arith: fuzz_arith.c ../../datalink_arq/arith.c
 fuzz_ws_json: fuzz_ws_json.c ../../gui_interface/websocket/ws_json.c
 	$(FUZZ_CC) $(FUZZ_CFLAGS) $(PROJECT_INC) -o $@ $^ $(FUZZ_LDFLAGS)
 
-# The payload-compression backend's decoder and round trip (#803), and a compressed
-# block's receive path in carousel.c (the target includes carousel.c for its statics).
+# The record layer of an encrypted session that compresses (#803): the target includes
+# arq_crypto.c for its statics and holds both ends' keys.  It needs libsodium, as the
+# tree's own crypto does (config.mk); without it the target is left out.  The models are
+# 256 KB, not 4 MB: a run builds four of them, and a small one also fills and restarts
+# inside an input.
 CAR_COMP_SRC = ../../datalink_arq/car_comp.c ../../datalink_arq/ppmd7/Ppmd7.c \
                ../../datalink_arq/ppmd7/Ppmd7Enc.c ../../datalink_arq/ppmd7/Ppmd7Dec.c
 
+ifneq ($(HAVE_SODIUM),)
+fuzz_arq_crypto_comp: fuzz_arq_crypto_comp.c ../../common/noise_kk.c ../../common/hermes_log.c \
+                      $(CAR_COMP_SRC)
+	$(FUZZ_CC) $(FUZZ_CFLAGS) $(PROJECT_INC) -DARQ_HAVE_CRYPTO -DCAR_COMP_MEM='(256u<<10)' \
+	  $(shell pkg-config --cflags libsodium) -o $@ $^ $(FUZZ_LDFLAGS) $(shell pkg-config --libs libsodium)
+endif
+
+# The payload-compression backend's decoder and round trip (#803), and a compressed
+# block's receive path in carousel.c (the target includes carousel.c for its statics).
 fuzz_car_comp: fuzz_car_comp.c $(CAR_COMP_SRC)
 	$(FUZZ_CC) $(FUZZ_CFLAGS) $(PROJECT_INC) -o $@ $^ $(FUZZ_LDFLAGS)
 

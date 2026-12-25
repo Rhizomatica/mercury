@@ -12,6 +12,10 @@
 carousel  Adversary_Floor                  CarouselBlocks     ok                     long
 carousel  BlockForm                        BlockForm          ok                     quick
 carousel  DirDone                          DirDone            ok                     quick
+carousel  GapCursor                        GapCursor          ok                     quick
+carousel  Mut_gc_old                       GapCursor          TracksPrefix           quick
+carousel  Mut_gc_repeat                    GapCursor          FreshOnly              quick
+carousel  Mut_gc_wrap                      GapCursor          WrapSafe               quick
 carousel  Honest_Above                     CarouselBlocks     ok                     long
 carousel  Honest_Above_W3                  CarouselBlocks     ok                     long
 carousel  Honest_Floor                     CarouselBlocks     ok                     quick
@@ -218,6 +222,13 @@ teardown  Mut_anypattern                   SessionTeardown    ok                
 teardown  Mut_crossedsilent                SessionTeardown    Clean                  quick
 teardown  Mut_endheld                      SessionTeardown    NoLostWord             quick
 teardown  Mut_endsilence                   SessionTeardown    NoCut                  quick
+teardown  HangupAck                        HangupAck          ok                     quick
+teardown  Mut_huptake                      HangupAck          BufferZero             quick
+teardown  Mut_huptakelate                  HangupAck          NoLateAck              quick
+teardown  Mut_hupheld                      HangupAck          NoLateAck              quick
+teardown  Mut_hupmute                      HangupAck          OldAcked               quick
+teardown  Mut_hupmutestop                  HangupAck          StopSafe               quick
+teardown  Mut_hupwait                      HangupAck          Ends                   quick
 teardown  Mut_holdlate                     SessionTeardown    HoldOwnSession         quick
 teardown  Mut_idcallnow                    IdIdle             NoCarry                quick
 teardown  Mut_idcap                        IdIdle             NeverOver              quick

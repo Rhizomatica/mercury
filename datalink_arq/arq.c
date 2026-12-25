@@ -288,6 +288,19 @@ static void cb_send_tx_frame(int packet_type, int mode,
     if (!frame || frame_size == 0 || frame_size > INT_BUFFER_SIZE)
         return;
 
+    /* The CQ and the station ID are 14 bytes on any mode: fill the frame, as
+     * the FSM's send_frame does, or the modem refuses it for its size and a
+     * station that transmits only MFSK sends it on DATAC16. */
+    uint8_t padded[INT_BUFFER_SIZE];
+    const arq_mode_timing_t *tm = arq_protocol_mode_timing(mode);
+    if (tm && frame_size < (size_t)tm->payload_bytes)
+    {
+        memcpy(padded, frame, frame_size);
+        memset(padded + frame_size, 0, (size_t)tm->payload_bytes - frame_size);
+        frame = padded;
+        frame_size = (size_t)tm->payload_bytes;
+    }
+
     cbuf_handle_t dst = (packet_type == PACKET_TYPE_ARQ_DATA)
                         ? data_tx_buffer_arq
                         : data_tx_buffer_arq_control;

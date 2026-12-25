@@ -1,12 +1,12 @@
 # Mercury documentation
 
-Start with the [project README](../README.md) if you are new. This page is the
+Start with the [project README](https://github.com/Rhizomatica/mercury#readme) if you are new. This page is the
 map of everything else.
 
 **Install the app:** [Google Play (Android)](https://play.google.com/store/apps/details?id=org.rhizomatica.mercury) ·
 [App Store (iPhone, iPad)](https://apps.apple.com/app/mercury-hf-modem/id6822504870) ·
 [Releases (Linux, Windows, macOS)](https://github.com/Rhizomatica/mercury/releases) ·
-[Debian packages](../README.md#install-via-debian-package-on-linux).
+[Debian packages](https://github.com/Rhizomatica/mercury#install-via-debian-package-on-linux).
 
 Documentation here falls into three kinds, and it helps to know which you are
 reading: **reference** describes how Mercury behaves today and is kept current;
@@ -97,7 +97,7 @@ them for reasoning, not for current behaviour.
 - **Rendered HTML**: https://rhizomatica.github.io/mercury/
 - **Web interface**: https://rhizomatica.github.io/mercury/app/ (source in [app/](app/))
 - **Configuration**: every setting with its default is in
-  [mercury.ini.example](../mercury.ini.example)
+  [mercury.ini.example](https://github.com/Rhizomatica/mercury/blob/mercuryv2/mercury.ini.example)
 - **Mailing list**: https://lists.riseup.net/www/info/hermes-general
 
 ## A note on the measurements

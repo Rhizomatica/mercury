@@ -1710,7 +1710,10 @@ empty.  So a `BUFFER 0` before `DISCONNECTED` means delivered, and a last
 `BUFFER` above `0` at `DISCONNECTED` means that many bytes are not known to
 have arrived (some may have: their acknowledgement can be what was lost).  Up
 to 1.9.28 a `BUFFER 0` could come about a second before the `DISCONNECTED` of a
-session the peer ended with bytes unacknowledged (#834).  Bytes the host itself
+session the peer ended with bytes unacknowledged (#834).  Up to 1.9.29 the peer
+also acknowledged what arrived after its own program had hung up, and dropped
+it, so `BUFFER 0` could come for bytes that program never read; now those stay
+on `BUFFER`.  Bytes the host itself
 discards leave the count at once: `ABORT`, `CLEANTXBUFFER`, and a `CONNECT` that
 replaces a session still ending.
 
@@ -1916,4 +1919,4 @@ Client                          Mercury
 
 - [The carousel data plane](CAROUSEL-ARQ.md) — the ARQ data link and its wire formats.
 - [ARQ Protocol & Architecture](ARQ.md) — the connection FSM; mostly the history of the 1.9.x data plane.
-- [Mercury README](../README.md) — Build instructions, CLI usage, project links.
+- [Mercury README](https://github.com/Rhizomatica/mercury#readme) — Build instructions, CLI usage, project links.

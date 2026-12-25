@@ -1,0 +1,6 @@
+# GitHub Pages (Jekyll) settings for https://rhizomatica.github.io/mercury/
+
+# Jekyll skips files named README unless they are listed here.  This one is the
+# index of the documentation: it is published as README.html.
+include:
+  - README.md

@@ -1736,7 +1736,9 @@ static bool car_disconnect_must_wait(arq_session_t *sess, const arq_event_t *ev,
  * can go. */
 static bool car_drained(const arq_session_t *sess)
 {
-    return car_is_drained(sess->car) && session_tx_backlog(sess) == 0;
+    /* ...but for bytes queued to a peer whose application has gone. */
+    return car_is_drained(sess->car) &&
+           (session_tx_backlog(sess) == 0 || car_peer_ending(sess->car));
 }
 
 static void fsm_disconnected(arq_session_t *sess, const arq_event_t *ev)
@@ -3188,8 +3190,8 @@ static bool fsm_connected_carousel(arq_session_t *sess, const arq_event_t *ev)
         }
         if (car_peer_ending(sess->car) && now - sess->car_last_rx_ms >= car_peer_end_wait_ms(sess))
         {
-            /* The callee has all of ours (it says M_END only then) and its
-             * application has hung up: what it still holds is its last word,
+            /* The callee's application has hung up (M_END), so nothing of
+             * ours is owed any more: what it still holds is its last word,
              * lost now as it was at the watchdog, only later.  One DISCONNECT
              * tells it, in case it still hears us; no retries to a peer this
              * quiet. */
@@ -3292,8 +3294,8 @@ static bool fsm_connected_carousel(arq_session_t *sess, const arq_event_t *ev)
     if (sess->teardown == ARQ_TD_DRAINING && car_drained(sess) && !sess->tx_active &&
         !car_owes_ack(sess->car) && !car_keyed(sess->car))
         car_begin_disconnect(sess, now, false);
-    /* The callee's application has hung up (M_END), and everything is
-     * delivered both ways: the caller ends the session now, its DISCONNECT
+    /* The callee's application has hung up (M_END), and all of its data
+     * is here: the caller ends the session now, its DISCONNECT
      * answered by a pattern.  Left to the callee, the DISCONNECT waited for a
      * poll to give it a slot, and one to acknowledge its last data: below the
      * inline poll, two keydowns more (sim, conn_bench cliff:-5, the callee
