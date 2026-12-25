@@ -36,7 +36,7 @@ PROJECT_INC = -I../../common -I../../modem -I../../datalink_arq \
               -I../../gui_interface/websocket
 
 # Populated by later tasks.
-FUZZ_BINS = fuzz_arq_hdr fuzz_frame_header fuzz_kiss fuzz_arith fuzz_ws_json
+FUZZ_BINS = fuzz_arq_hdr fuzz_frame_header fuzz_kiss fuzz_arith fuzz_ws_json fuzz_car_comp fuzz_car_segments
 
 # fuzz_arq_crypto_comp needs libsodium (as the tree's own crypto does, config.mk); `all`
 # reads FUZZ_BINS where it is declared, so the choice is made before it.
@@ -121,3 +121,13 @@ fuzz_arq_crypto_comp: fuzz_arq_crypto_comp.c ../../common/noise_kk.c ../../commo
 	$(FUZZ_CC) $(FUZZ_CFLAGS) $(PROJECT_INC) -DARQ_HAVE_CRYPTO -DCAR_COMP_MEM='(256u<<10)' \
 	  $(shell pkg-config --cflags libsodium) -o $@ $^ $(FUZZ_LDFLAGS) $(shell pkg-config --libs libsodium)
 endif
+
+# The payload-compression backend's decoder and round trip (#803), and a compressed
+# block's receive path in carousel.c (the target includes carousel.c for its statics).
+fuzz_car_comp: fuzz_car_comp.c $(CAR_COMP_SRC)
+	$(FUZZ_CC) $(FUZZ_CFLAGS) $(PROJECT_INC) -o $@ $^ $(FUZZ_LDFLAGS)
+
+fuzz_car_segments: fuzz_car_segments.c ../../datalink_arq/rs_erasure.c $(CAR_COMP_SRC) \
+                   ../../datalink_arq/arq_protocol.c ../../datalink_arq/arith.c \
+                   ../../common/virtual_clock.c ../datalink_arq/arq_test_stubs.c
+	$(FUZZ_CC) $(FUZZ_CFLAGS) $(PROJECT_INC) -I../../datalink_arq -o $@ $^ $(FUZZ_LDFLAGS)
