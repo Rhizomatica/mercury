@@ -12,6 +12,7 @@ not part of the blocking CI gates and require clang with libFuzzer.
 | `fuzz_frame_header` | modem framer headers |
 | `fuzz_kiss` | KISS frames off the TCP link |
 | `fuzz_arith` | the arithmetic coder |
+| `fuzz_arq_crypto_comp` | the record layer of an encrypted session that compresses: the target includes `arq_crypto.c` for its statics and holds both ends' keys, so it can seal what a peer would send. An honest peer's stream must arrive intact (with CLEANTXBUFFER mid-stream), an authenticated peer's arbitrary record must stay inside the output buffer and fail closed, and an edited stream must deliver only a prefix of what was sent (#803). Needs libsodium |
 | `fuzz_ws_json` | UI commands off the WebSocket port (unauthenticated) |
 
 ## Build
