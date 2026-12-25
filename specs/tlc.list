@@ -269,6 +269,9 @@ teardown  Mut_repsilent                    RepeatEnd          ok                
 teardown  Mut_repframe                     RepeatEnd          Bounded                quick
 teardown  Mut_repunkeyed                   RepeatEnd          OwnEnd                 quick
 teardown  Mut_repanyend                    RepeatEnd          NoFalseAck             quick
+teardown  RepeatGuard                      RepeatGuard        ok                     quick
+teardown  Mut_keepold                      RepeatGuard        BeforeConnected        quick
+teardown  RepeatGuard_reached              RepeatGuard        NeverUp                quick
 turns     AbortKey                         AbortKey           ok                     quick
 turns     TxCut                            TxCut              ok                     quick
 turns     Mut_latesample                   TxCut              NoStale                quick

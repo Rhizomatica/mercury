@@ -3877,6 +3877,57 @@ static uint16_t callee_answered_the_end(void)
     return seed;
 }
 
+static void test_repeat_guard_then_other_call(void)
+{
+    uint16_t old = callee_answered_the_end();
+    hear_disconnect(&sess, sess.session_id);
+    TEST_ASSERT_EQUAL_HEX16(old, sess.crc_seed);
+    arq_event_t ev = make_event(ARQ_EV_RX_CALL);
+    ev.session_id = 0x40;
+    strcpy(ev.remote_call, "AA1B");
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_ACCEPTING, sess.conn_state);
+    TEST_ASSERT_EQUAL_UINT(0, fake_send_tx_frame_fake.call_count);
+    TEST_ASSERT_EQUAL_HEX16_MESSAGE(0, sess.crc_seed, "old seed before the next ACCEPT");
+}
+
+static void test_repeat_guard_then_other_call_and_late_data(void)
+{
+    callee_answered_the_end();
+    hear_disconnect(&sess, sess.session_id);
+    arq_event_t ev = make_event(ARQ_EV_RX_CALL);
+    ev.session_id = 0x40;
+    strcpy(ev.remote_call, "AA1B");
+    arq_fsm_dispatch(&sess, &ev);
+    RESET_FAKE(fake_notify_connected);
+    ev = make_event(ARQ_EV_RX_CAROUSEL);
+    ev.payload_len = 8;
+    /* No test_dispatch: it would synthesize an ACCEPT. */
+    (arq_fsm_dispatch)(&sess, &ev);
+    TEST_ASSERT_EQUAL_UINT(0, fake_send_tx_frame_fake.call_count);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, fake_notify_connected_fake.call_count, "connected before ACCEPT");
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_ACCEPTING, sess.conn_state);
+}
+
+static void test_repeat_guard_second_decode_and_other_tx(void)
+{
+    uint16_t old = callee_answered_the_end();
+    hear_disconnect(&sess, sess.session_id);
+    uint64_t deadline = sess.deadline_ms;
+    mock_set_uptime_ms(deadline - 100);
+    arq_event_t ev = make_event(ARQ_EV_TX_COMPLETE);
+    arq_fsm_dispatch(&sess, &ev);
+    hear_disconnect(&sess, sess.session_id);
+    TEST_ASSERT_EQUAL_UINT64(deadline, sess.deadline_ms);
+    TEST_ASSERT_EQUAL_HEX16(old, sess.crc_seed);
+    slot_opens();
+    TEST_ASSERT_EQUAL_INT(2, patterns);
+    TEST_ASSERT_EQUAL_HEX16(old, pattern_seeds[1]);
+    TEST_ASSERT_FALSE(arq_fsm_finished(&sess));
+    keydown_ends();
+    TEST_ASSERT_TRUE(arq_fsm_finished(&sess));
+}
+
 void test_a_repeated_disconnect_is_answered_again(void)
 {
     uint16_t seed = callee_answered_the_end();
@@ -5516,6 +5567,9 @@ int main(void)
     RUN_TEST(test_no_linger_after_the_watchdog);
     RUN_TEST(test_no_linger_after_an_answered_disconnect);
     RUN_TEST(test_a_repeated_disconnect_is_answered_again);
+    RUN_TEST(test_repeat_guard_then_other_call);
+    RUN_TEST(test_repeat_guard_then_other_call_and_late_data);
+    RUN_TEST(test_repeat_guard_second_decode_and_other_tx);
     RUN_TEST(test_a_repeated_disconnect_is_answered_only_in_its_wait);
     RUN_TEST(test_a_new_call_drops_the_answer_to_a_repeat);
     RUN_TEST(test_call_timeout);

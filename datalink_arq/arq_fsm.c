@@ -1935,6 +1935,10 @@ static void fsm_listening(arq_session_t *sess, const arq_event_t *ev)
                   "(arq:answer_bw500 is off)", ev->remote_call);
             break;
         }
+        /* A new CALL can replace a pending repeat answer. Until we send
+         * its ACCEPT, no carousel frame can belong to this caller. */
+        if (answering_repeat(sess))
+            car_set_seed(sess, 0);
         snprintf(sess->remote_call, CALLSIGN_MAX_SIZE, "%s", ev->remote_call);
         snprintf(sess->local_call, CALLSIGN_MAX_SIZE, "%s", ev->local_call);
         sess->session_id      = ev->session_id;
