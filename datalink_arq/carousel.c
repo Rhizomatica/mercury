@@ -4056,9 +4056,20 @@ static void s_answer_both(car_t *c, uint64_t now)
     send_poll_ex(c, lv, n, c->anc.mk, has_data(c), false);
 }
 
+/* Only the extra listener can have started a floor round while the
+ * payload decoder is still on the advertised rung. */
+static bool s_floor_round(const car_t *c)
+{
+    return !c->master && c->anc.on && c->anc.kind == ANC_ROUND && c->round_lv == 0 && c->rx_level != 0;
+}
+
 static void s_slot(car_t *c, uint64_t now)
 {
     if (!c->anc.on) return;
+    /* The listener has the next preamble even when decoding took longer
+     * than the inter-frame gap. Move only at the predicted end, including
+     * when the last frame was lost, before deciding what to answer. */
+    if (s_floor_round(c)) bind_rx(c, 0);
     if (c->end_req == CAR_END_SLOT) {
         /* Ending: the session's DISCONNECT goes in this slot instead of an
          * answer -- and in the next, if M keys again without hearing it. */
@@ -4108,9 +4119,15 @@ static void s_slot(car_t *c, uint64_t now)
     arm(c, CAR_T_S, c->anc.eh + TG_MS + (uint64_t)c->anc.i * c->anc.p);
 }
 
-static void s_on_data(car_t *c, uint64_t now, const msg_t *m, int lv)
+static void s_on_data(car_t *c, uint64_t now, const msg_t *m, int lv, int mode)
 {
-    if (lv != c->rx_level) return;           /* the payload decoder is on another mode */
+    if (lv != c->rx_level) {
+        /* M may resume its own round on the floor before it polls again.
+         * Only a timely frame from M can start it, never a reply slot. */
+        if (lv != 0 || mode != lmode(c, 0) || !car_listen_for_floor(c) ||
+            !m->ctl_deaf || !m->nseg || m->slot || m->pat_anchor || m->has_ctl ||
+            c->rx_late || c->tx_busy) return;
+    }
     s_heard_m(c, now);
     peer_data_heard(c, now);
     bool both = c->anc.on && c->anc.kind == ANC_BOTH && c->anc.mk == m->poll_id;
@@ -4174,6 +4191,9 @@ static void s_on_ctl(car_t *c, uint64_t now, const msg_t *m, int mode)
             car_trace(c, "the peer's application has hung up -- no slot, its DISCONNECT follows");
             c->anc.on = false;
             c->anc.kind = ANC_END;
+            /* The last ack closes the extra listener. M's DISCONNECT can
+             * still follow on the floor, and no data round follows it. */
+            if (c->io.pattern && c->rx_level != 0) bind_rx(c, 0);
         } else {
             s_anchor(c, ANC_DONE, (uint8_t)m->poll_id, eh, d, 0, 0);
         }
@@ -4348,6 +4368,17 @@ static void note_peer_ctl_deaf(car_t *c, bool deaf)
 
 bool car_peer_ctl_deaf(const car_t *c) { return c && ctl_on_floor(c); }
 
+/* M's asks and idle polls keep resetting S's silence timer even if every
+ * answer is lost. After such a control keydown, listen also at the floor
+ * for a repeat or a DISCONNECT, without leaving the rung we advertised.
+ * Keep that listener through any round it picks up. The anchor's end
+ * distinguishes a real poll from a zeroed ANC_POLL. */
+bool car_listen_for_floor(const car_t *c)
+{
+    return c && !c->master && c->io.pattern && c->anc.eh &&
+           (c->anc.kind == ANC_REQ || c->anc.kind == ANC_POLL || c->anc.kind == ANC_DONE || s_floor_round(c));
+}
+
 /* The peer hears my control mode, but not by much: how it last said it hears
  * me, moved by my own readings since where I have them (peer_hears_me_db),
  * is below CTL_LOSS_OFF_DB (-3 dB), the band where on air DATAC16 got
@@ -4516,6 +4547,9 @@ bool car_on_frame(car_t *c, uint64_t now, const uint8_t *bytes, size_t len, int 
     int lv = level_of_mode(mode);
     if (lv < 0 || !decode_data(bytes, len, &m, piece_of(c))) return false;
     if (m.left >= peer_keydown_cap(c, lv)) return false;   /* corrupt: no keydown on the rung is that long */
+    /* During the handoff the old payload decoder is still fed. Only
+     * continuations of the listener's round belong to this keydown. */
+    if (s_floor_round(c) && (mode != lmode(c, 0) || m.poll_id != c->anc.mk)) return false;
     peer_heard(c, now);
     note_peer_ctl_deaf(c, m.ctl_deaf);
     msg_t k;
@@ -4529,7 +4563,7 @@ bool car_on_frame(car_t *c, uint64_t now, const uint8_t *bytes, size_t len, int 
         ending = k.ending;
     }
     if (c->master) m_on_data(c, now, &m, lv);
-    else           s_on_data(c, now, &m, lv);
+    else           s_on_data(c, now, &m, lv, mode);
     return peer_ended(c, ending);
 }
 

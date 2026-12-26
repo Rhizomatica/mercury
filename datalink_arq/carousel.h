@@ -390,6 +390,8 @@ void car_seed_snr(car_t *c, float mine, float peers);
 /* The peer hears us below the control mode, as it last reported: our control
  * frames go on MFSK.  The session's own control frames follow the same rule. */
 bool car_peer_ctl_deaf(const car_t *c);
+/* Listen for a caller that has missed our answer and fallen back to MFSK. */
+bool car_listen_for_floor(const car_t *c);
 /* The peer hears my control mode, but below -3 dB as it last reported
  * (moved by my readings since): a frame there gets through only part of the
  * time.  False with no report. */

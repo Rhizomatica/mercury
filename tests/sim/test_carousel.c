@@ -776,6 +776,175 @@ static void test_carousel_floor_lost_done_moves_to_mfsk(void)
     TEST_ASSERT_TRUE_MESSAGE(ok, what);
 }
 
+static void floor_pattern(void *ctx, int kind) { (void)ctx; (void)kind; }
+
+/* All of S's DATAC16 answers are lost. M goes to the floor while S
+ * keeps hearing it. Waiting for S's silence fallback took 888 s here;
+ * hearing the floor requests but dropping M's resumed round took 497 s. */
+static void test_carousel_floor_listener_during_return_loss(void)
+{
+    car_sim_result_t r;
+    setenv("CAR_CS_DECODABLE", "1", 1);
+    setenv("SIM_WAVEFORM", "1", 1);
+    setenv("CAR_COMP", "0", 1);
+    setenv("CAR_SCRIPT", "A16+16,B14,A76,B36,A30,B8,A25,B36", 1);
+    setenv("CAR_CONFIRM", "1", 1);
+    carousel_sim_run(2, "ctlloss:1:1:1", true, 400000, &r);
+    unsetenv("CAR_CONFIRM");
+    TEST_ASSERT_TRUE(r.intact);
+    TEST_ASSERT_EQUAL(147, r.a2b);
+    TEST_ASSERT_EQUAL(94, r.b2a);
+    TEST_ASSERT_NOT_EQUAL(0, r.confirm_ms);
+    TEST_ASSERT_EQUAL_INT(0, r.collisions);
+    TEST_ASSERT_EQUAL_INT(0, r.kd_overlaps);
+    TEST_ASSERT_EQUAL_INT(0, r.overruns);
+}
+
+static void test_carousel_floor_listener_tracks_last_anchor(void)
+{
+    car_t *c = calloc(1, sizeof(*c));
+    car_io_t io = { .pattern = floor_pattern };
+    car_init(c, &io, 3, -1);
+    car_start_receiver(c, 1000);
+    TEST_ASSERT_FALSE(car_listen_for_floor(c));   /* not a poll yet */
+    c->anc.eh = 2000;
+    c->anc.kind = ANC_REQ;
+    TEST_ASSERT_TRUE(car_listen_for_floor(c));
+    c->anc.kind = ANC_ROUND;
+    TEST_ASSERT_FALSE(car_listen_for_floor(c));
+    c->anc.kind = ANC_DONE;
+    TEST_ASSERT_TRUE(car_listen_for_floor(c));
+    c->anc.kind = ANC_BOTH;
+    TEST_ASSERT_FALSE(car_listen_for_floor(c));
+    c->anc.kind = ANC_PATTERN;
+    TEST_ASSERT_FALSE(car_listen_for_floor(c));
+    c->anc.kind = ANC_END;
+    TEST_ASSERT_FALSE(car_listen_for_floor(c));
+    c->anc.kind = ANC_POLL;
+    TEST_ASSERT_TRUE(car_listen_for_floor(c));
+    c->master = true;
+    TEST_ASSERT_FALSE(car_listen_for_floor(c));
+    c->master = false;
+    c->io.pattern = NULL;
+    TEST_ASSERT_FALSE(car_listen_for_floor(c));
+    free(c);
+}
+
+static void count_floor_bytes(void *ctx, const uint8_t *buf, size_t len)
+{
+    size_t *count = ctx;
+    TEST_ASSERT_EQUAL_UINT8(0x5a, buf[0]);
+    *count += len;
+}
+
+static void check_floor_data(int bw, int floor, int other, bool lose_tail)
+{
+    size_t delivered = 0;
+    car_t *c = calloc(1, sizeof(*c));
+    car_io_t io = { .ctx = &delivered, .pattern = floor_pattern, .deliver = count_floor_bytes };
+    car_init(c, &io, 3, -1);
+    car_set_bandwidth(c, bw, floor);
+    car_start_receiver(c, 1000);
+    TEST_ASSERT_EQUAL_INT(3, c->rx_level);
+    /* One frame, block 0, one 24-byte piece: 0x5a, nineteen zeros, and
+     * the block check for key=0, id=0, K=1 (little-endian CRC32). */
+    uint8_t data[98] = { 0, 0, 0, 0, 0x80, 1, 0x5a, [26] = 0xa1, 0x96, 0x1d, 0xb2 };
+    car_on_frame(c, 20000, data, sizeof(data), floor, false, 1.0f, 0);
+    c->anc.kind = ANC_REQ;
+    c->anc.eh = 22000;
+    car_on_frame(c, 40000, data, sizeof(data), other, false, 1.0f, 0);
+    data[5] = 0;                       /* no control-deaf bit */
+    car_on_frame(c, 60000, data, sizeof(data), floor, false, 1.0f, 0);
+    data[5] = 1;
+    car_on_frame(c, 80000, data, sizeof(data), floor, false, 1.0f, 10000);
+    c->tx_busy = true;
+    car_on_frame(c, 82000, data, sizeof(data), floor, false, 1.0f, 0);
+    c->tx_busy = false;
+    data[0] = 1;                       /* a reply slot */
+    car_on_frame(c, 84000, data, sizeof(data), floor, false, 1.0f, 0);
+    data[0] = 0;
+    data[5] = 3;                       /* a pattern anchor */
+    car_on_frame(c, 86000, data, sizeof(data), floor, false, 1.0f, 0);
+    data[5] = 1;
+    data[4] = 0;                       /* no pieces */
+    car_on_frame(c, 88000, data, sizeof(data), floor, false, 1.0f, 0);
+    data[4] = 0x80;
+    uint8_t both[98] = { 0, 0, 0x0f, 0xe0, 0x80, 1 };  /* inline poll before the piece */
+    memcpy(both + 6 + CAR_POLL_BYTES, data + 2, 28);
+    car_on_frame(c, 90000, both, sizeof(both), floor, false, 1.0f, 0);
+    TEST_ASSERT_EQUAL_INT(3, c->rx_level);
+    TEST_ASSERT_EQUAL_UINT(0, delivered);
+    TEST_ASSERT_EQUAL_INT(ANC_REQ, c->anc.kind);
+
+    /* Two frames, with the first decoded 770 ms after it ends. The
+     * listener already has the next preamble; a new decoder would not. */
+    bool two = floor == MERCURY_MODE_MFSK; /* the 27 s narrow frame fits only once */
+    data[0] = two ? 0x10 : 0;
+    car_on_frame(c, 100770, data, sizeof(data), floor, false, 1.0f, 770);
+    TEST_ASSERT_EQUAL_INT(3, c->rx_level);
+    TEST_ASSERT_NULL(c->failed);
+    TEST_ASSERT_EQUAL_UINT(20, delivered);
+    TEST_ASSERT_EQUAL_INT(ANC_ROUND, c->anc.kind);
+    TEST_ASSERT_TRUE(car_listen_for_floor(c));
+    TEST_ASSERT_EQUAL_INT(1, c->round_seen);
+    TEST_ASSERT_EQUAL_INT(!two, c->rx_tail);
+    uint64_t slot = c->deadline[CAR_T_S];
+    TEST_ASSERT_TRUE(slot > 100000);
+    data[0] = 0;
+    if (two) {
+        data[1] = 0x10;                 /* not this keydown */
+        car_on_frame(c, 101000, data, sizeof(data), floor, false, 1.0f, 0);
+        data[1] = 0;
+        car_on_frame(c, 101000, data, sizeof(data), car_level_mode(3), false, 1.0f, 0);
+        TEST_ASSERT_EQUAL_INT(1, c->round_seen);
+        if (!lose_tail) {
+            car_on_frame(c, c->anc.eh, data, sizeof(data), floor, false, 1.0f, 0);
+            TEST_ASSERT_EQUAL_INT(2, c->round_seen);
+            TEST_ASSERT_TRUE(c->rx_tail);
+        }
+    }
+    TEST_ASSERT_EQUAL_INT(3, c->rx_level);
+    TEST_ASSERT_TRUE(car_listen_for_floor(c));
+    TEST_ASSERT_EQUAL_UINT64(slot, c->deadline[CAR_T_S]);
+    c->end_req = CAR_END_SLOT;
+    car_on_time(c, slot - 1);
+    TEST_ASSERT_EQUAL_INT(3, c->rx_level);
+    car_on_time(c, slot);
+    TEST_ASSERT_EQUAL_INT(0, c->rx_level);
+    TEST_ASSERT_FALSE(car_listen_for_floor(c));
+    car_on_frame(c, 140000, data, sizeof(data), floor, false, 1.0f, 0);
+    TEST_ASSERT_EQUAL_UINT(20, delivered);
+    free(c);
+}
+
+static void test_carousel_floor_listener_recovers_deaf_data(void)
+{
+    check_floor_data(2300, MERCURY_MODE_MFSK, MERCURY_MODE_MFSK_N32, false);
+    check_floor_data(2300, MERCURY_MODE_MFSK, MERCURY_MODE_MFSK_N32, true);
+    check_floor_data(2300, MERCURY_MODE_MFSK_N32, MERCURY_MODE_MFSK, false);
+    check_floor_data(500, MERCURY_MODE_MFSK_N32, MERCURY_MODE_MFSK, false);
+}
+
+static void test_carousel_final_ack_listens_for_floor_disconnect(void)
+{
+    car_t *c = calloc(1, sizeof(*c));
+    car_io_t io = { .pattern = floor_pattern };
+    car_init(c, &io, 3, -1);
+    car_set_bandwidth(c, 2300, MERCURY_MODE_MFSK_N32);
+    car_start_receiver(c, 1000);
+    c->anc.kind = ANC_REQ;
+    c->anc.eh = 2000;
+    TEST_ASSERT_TRUE(car_listen_for_floor(c));
+    /* A floor-marked M_END: the last acknowledgment, no reply slot. */
+    uint8_t end[98] = { 7, 0xc1 };
+    car_on_frame(c, 40000, end, sizeof(end), MERCURY_MODE_MFSK_N32, false, -9.0f, 0);
+    TEST_ASSERT_TRUE(car_caller_hung_up(c));
+    TEST_ASSERT_EQUAL_INT(0, c->rx_level);
+    TEST_ASSERT_FALSE(car_listen_for_floor(c));
+    TEST_ASSERT_FALSE(c->anc.on);
+    free(c);
+}
+
 static void test_carousel_drain_budget_fits_the_floor(void)
 {
     car_t *c = calloc(1, sizeof(*c));
@@ -1244,6 +1413,10 @@ int main(void)
     RUN_TEST(test_carousel_fading_no_blind_repoll);
     RUN_TEST(test_carousel_floor_handover_not_keyed_over);
     RUN_TEST(test_carousel_sender_holds_for_peer_turn);
+    RUN_TEST(test_carousel_floor_listener_tracks_last_anchor);
+    RUN_TEST(test_carousel_floor_listener_during_return_loss);
+    RUN_TEST(test_carousel_floor_listener_recovers_deaf_data);
+    RUN_TEST(test_carousel_final_ack_listens_for_floor_disconnect);
     RUN_TEST(test_carousel_drain_budget_fits_the_floor);
     RUN_TEST(test_carousel_piece_size_agrees);
     RUN_TEST(test_carousel_bandwidth_max_level);

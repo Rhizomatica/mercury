@@ -199,7 +199,7 @@ void test_round_anchor_counts_samples_not_the_scheduling_margin(void)
     car.io.burst_ms = arq_protocol_burst_ms;
     car.rx_level = 2;
     TEST_ASSERT_EQUAL_INT(MERCURY_MODE_PSK3, lmode(&car, 2));
-    s_on_data(&car, T0, &m, 2);
+    s_on_data(&car, T0, &m, 2, MERCURY_MODE_PSK3);
     uint64_t end = T0 + 5 * (3860 + 100) + TAIL_MS;
     TEST_ASSERT_EQUAL_UINT64(end + TG_MS, car.deadline[CAR_T_S]);
     TEST_ASSERT_EQUAL_UINT64(4300, level_air(&car, 2));   /* M's budget unchanged */

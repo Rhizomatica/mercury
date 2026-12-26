@@ -241,6 +241,45 @@ void test_car_idle_lossy_link_stays_connected(void)
     TEST_ASSERT_EQUAL_INT(20, up);
 }
 
+/* Return path gone. B still hears A's asks, so its payload decoder never
+ * falls back to MFSK. On the old silent-peer guess A keyed the one
+ * DISCONNECT there, leaving B waiting out its watchdog. */
+static void check_quiet_return(uint64_t seed, uint64_t silence)
+{
+    sim_t *s = idle_session(seed, 10.0);
+    sim_run_until_idle(s, 30000);             /* a good in-session report */
+    sim_set_snr_asym(s, 10.0, -90.0);
+    sim_run_until_idle(s, silence);
+    arq_session_t *a = sim_endpoint_session(sim_a(s));
+    arq_session_t *b = sim_endpoint_session(sim_b(s));
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_CONNECTED, a->conn_state);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_CONNECTED, b->conn_state);
+    TEST_ASSERT_TRUE(car_peer_ctl_deaf(a->car));
+    TEST_ASSERT_NOT_EQUAL(b->floor_mode, b->peer_tx_mode);
+    TEST_ASSERT_TRUE(car_listen_for_floor(b->car));
+    TEST_ASSERT_FALSE(car_listen_for_floor(a->car));
+
+    arq_event_t disc = { .id = ARQ_EV_APP_DISCONNECT };
+    sim_inject(s, sim_a(s), &disc);
+    for (int i = 0; i < 600 && b->conn_state == ARQ_CONN_CONNECTED; i++)
+        sim_run_until_idle(s, 100);
+    TEST_ASSERT_EQUAL_INT(ARQ_TD_REPLYING, b->teardown);
+    sim_destroy(s);
+}
+
+void test_car_disconnect_quiet_return_reaches_active_peer(void)
+{
+    check_quiet_return(1, 183000);
+}
+
+void test_car_disconnect_quiet_return_reaches_narrow_peer(void)
+{
+    int bw = arq_conn.bw;
+    arq_conn.bw = arq_test_session_bw_hz = ARQ_BANDWIDTH_NARROW_HZ;
+    check_quiet_return(8, 172000);
+    arq_conn.bw = bw;
+}
+
 /* #384: DISCONNECT after the peer has gone quiet: one try, not three. */
 void test_car_disconnect_quiet_peer_one_try(void)
 {
@@ -2521,6 +2560,8 @@ int main(void)
     RUN_TEST(test_car_watchdog_waits_for_the_callee_at_the_floor);
     RUN_TEST(test_car_callee_watchdog_waits_for_the_floor_poll);
     RUN_TEST(test_car_watchdog_waits_for_a_late_silence);
+    RUN_TEST(test_car_disconnect_quiet_return_reaches_active_peer);
+    RUN_TEST(test_car_disconnect_quiet_return_reaches_narrow_peer);
     RUN_TEST(test_car_disconnect_quiet_peer_one_try);
     RUN_TEST(test_car_disconnect_after_reply_is_prompt);
     RUN_TEST(test_car_winlink_tail_ends_cleanly);
