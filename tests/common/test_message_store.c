@@ -469,23 +469,27 @@ void test_seq_near_uint64_max_does_not_wrap_later(void)
     }
 }
 
-/* Whitespace between the number and its delimiter is valid JSON: such a seq is
- * kept.  Whitespace followed by anything else is not. */
-void test_seq_followed_by_whitespace_is_kept(void)
+/* Whitespace on either side of the number is valid JSON (Python's json.dumps
+ * puts a space after every colon): such a seq is kept.  Whitespace followed by
+ * anything else is not. */
+void test_seq_with_whitespace_around_it_is_kept(void)
 {
     FILE *f = fopen(TEST_PATH, "w");
     TEST_ASSERT_NOT_NULL(f);
+    fputs("{\"seq\": 50,\"ts\":0,\"ms\":0,\"plane\":\"arq\",\"dir\":\"rx\",\"peer\":\"A\",\"text\":\"dumps\"}\n", f);
+    fputs("{\"seq\":\t 60 ,\"ts\":0,\"ms\":0,\"plane\":\"arq\",\"dir\":\"rx\",\"peer\":\"A\",\"text\":\"both\"}\n", f);
     fputs("{\"seq\":100 ,\"ts\":1,\"ms\":0,\"plane\":\"arq\",\"dir\":\"rx\",\"peer\":\"A\",\"text\":\"space\"}\n", f);
     fputs("{\"seq\":200\t ,\"ts\":2,\"ms\":0,\"plane\":\"arq\",\"dir\":\"rx\",\"peer\":\"A\",\"text\":\"tab\"}\n", f);
     fputs("{\"seq\":900 x,\"ts\":3,\"ms\":0,\"plane\":\"arq\",\"dir\":\"rx\",\"peer\":\"A\",\"text\":\"garbage\"}\n", f);
+    fputs("{\"seq\": -7,\"ts\":3,\"ms\":0,\"plane\":\"arq\",\"dir\":\"rx\",\"peer\":\"A\",\"text\":\"negative\"}\n", f);
     fputs("{\"ts\":4,\"ms\":0,\"plane\":\"arq\",\"dir\":\"rx\",\"peer\":\"A\",\"text\":\"last\",\"seq\":300 }\n", f);
     fclose(f);
 
     TEST_ASSERT_EQUAL_INT(0, msg_store_init(TEST_PATH, 10));
-    TEST_ASSERT_EQUAL_size_t(4, msg_store_count());
+    TEST_ASSERT_EQUAL_size_t(7, msg_store_count());
     TEST_ASSERT_EQUAL_UINT64(300, msg_store_last_seq());
 
-    static const uint64_t want[] = { 100, 200, 201, 300 };
+    static const uint64_t want[] = { 50, 60, 100, 200, 201, 202, 300 };
     char out[4096];
     uint64_t last = 0;
     for (size_t i = 0; i < sizeof(want) / sizeof(want[0]); i++)
@@ -496,8 +500,10 @@ void test_seq_followed_by_whitespace_is_kept(void)
         TEST_ASSERT_TRUE(msg_store_get(i, get_buf, sizeof(get_buf)) > 0);
         TEST_ASSERT_EQUAL_INT(0, strncmp(out, get_buf, strlen(get_buf)));
     }
-    TEST_ASSERT_TRUE(msg_store_get(2, get_buf, sizeof(get_buf)) > 0);
+    TEST_ASSERT_TRUE(msg_store_get(4, get_buf, sizeof(get_buf)) > 0);
     TEST_ASSERT_NOT_NULL(strstr(get_buf, "\"seq\":201,"));
+    TEST_ASSERT_TRUE(msg_store_get(5, get_buf, sizeof(get_buf)) > 0);
+    TEST_ASSERT_NOT_NULL(strstr(get_buf, "\"seq\":202,"));
     msg_store_shutdown();
 }
 
@@ -517,7 +523,7 @@ int main(void)
     RUN_TEST(test_out_of_order_and_negative_seq_are_renumbered);
     RUN_TEST(test_uint64_max_seq_is_renumbered);
     RUN_TEST(test_seq_near_uint64_max_does_not_wrap_later);
-    RUN_TEST(test_seq_followed_by_whitespace_is_kept);
+    RUN_TEST(test_seq_with_whitespace_around_it_is_kept);
     RUN_TEST(test_feed_splits_on_newlines);
     RUN_TEST(test_feed_filters_binary);
     RUN_TEST(test_feed_drops_binary_frame_whose_pieces_look_like_text);

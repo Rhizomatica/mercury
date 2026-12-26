@@ -297,6 +297,7 @@ static uint64_t line_seq(const char *line)
     if (!p)
         return 0;
     p += 6;
+    p += strspn(p, " \t\r\n");          /* JSON allows whitespace here... */
     if (*p < '0' || *p > '9')
         return 0;
     errno = 0;
@@ -304,7 +305,7 @@ static uint64_t line_seq(const char *line)
     unsigned long long val = strtoull(p, &end, 10);
     if (errno == ERANGE || val > (unsigned long long)INT64_MAX)
         return 0;
-    end += strspn(end, " \t\r\n");      /* JSON allows whitespace here */
+    end += strspn(end, " \t\r\n");      /* ...and here */
     if (*end != ',' && *end != '}')
         return 0;
     return (uint64_t)val;
