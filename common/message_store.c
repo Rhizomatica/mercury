@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdbool.h>
+#include <ctype.h>
 #include <pthread.h>
 #include <time.h>
 #include <errno.h>
@@ -695,6 +696,205 @@ uint64_t msg_store_last_seq(void)
 }
 
 /* ------------------------------------------------------------------ */
+/*  Loading                                                            */
+/* ------------------------------------------------------------------ */
+
+/* A crash or power loss while a record is being written leaves part of it at
+ * the end of the file.  Loaded as it is, that part makes the whole history
+ * frame a UI gets invalid JSON, and the next record is appended to it.  So a
+ * record is loaded only if it is a complete JSON object. */
+
+#define JSON_WS        " \t\r\n"
+#define JSON_MAX_DEPTH 16
+
+/* Each returns the end of the item at p, or NULL if it is not a complete one. */
+static const char *json_string_end(const char *p)
+{
+    if (*p++ != '"')
+        return NULL;
+    while (*p != '"')
+    {
+        if ((unsigned char)*p < 0x20)       /* the NUL too */
+            return NULL;
+        if (*p++ != '\\')
+            continue;
+        if (*p == 'u')
+        {
+            for (int i = 1; i <= 4; i++)
+                if (!isxdigit((unsigned char)p[i]))
+                    return NULL;
+            p += 5;
+        }
+        else if (*p != '\0' && strchr("\"\\/bfnrt", *p))
+            p++;
+        else
+            return NULL;
+    }
+    return p + 1;
+}
+
+static const char *json_digits_end(const char *p)
+{
+    size_t n = strspn(p, "0123456789");
+    return n > 0 ? p + n : NULL;
+}
+
+static const char *json_number_end(const char *p)
+{
+    if (*p == '-')
+        p++;
+    p = (*p == '0') ? p + 1 : json_digits_end(p);
+    if (p && *p == '.')
+        p = json_digits_end(p + 1);
+    if (p && (*p == 'e' || *p == 'E'))
+    {
+        p++;
+        if (*p == '+' || *p == '-')
+            p++;
+        p = json_digits_end(p);
+    }
+    return p;
+}
+
+static const char *json_value_end(const char *p, int depth)
+{
+    if (*p == '"')
+        return json_string_end(p);
+    if (strncmp(p, "true", 4) == 0 || strncmp(p, "null", 4) == 0)
+        return p + 4;
+    if (strncmp(p, "false", 5) == 0)
+        return p + 5;
+    if (*p != '{' && *p != '[')
+        return json_number_end(p);
+    if (depth <= 0)
+        return NULL;
+
+    const bool object = (*p == '{');
+    const char close = object ? '}' : ']';
+    p++;
+    p += strspn(p, JSON_WS);
+    if (*p == close)
+        return p + 1;
+    for (;;)
+    {
+        if (object)
+        {
+            p = json_string_end(p);
+            if (!p)
+                return NULL;
+            p += strspn(p, JSON_WS);
+            if (*p++ != ':')
+                return NULL;
+            p += strspn(p, JSON_WS);
+        }
+        p = json_value_end(p, depth - 1);
+        if (!p)
+            return NULL;
+        p += strspn(p, JSON_WS);
+        if (*p == close)
+            return p + 1;
+        if (*p++ != ',')
+            return NULL;
+        p += strspn(p, JSON_WS);
+    }
+}
+
+static bool json_is_object(const char *s)
+{
+    if (*s != '{')
+        return false;
+    s = json_value_end(s, JSON_MAX_DEPTH);
+    return s && s[strspn(s, JSON_WS)] == '\0';
+}
+
+/* The first start of a record in s, or NULL.  Inside a stored text a quote is
+ * always escaped, so neither form can be part of a message. */
+static char *next_record(char *s)
+{
+    char *seq = strstr(s, "{\"seq\":");
+    char *ts  = strstr(s, "{\"ts\":");      /* a record from before seq */
+    if (!seq || (ts && ts < seq))
+        return ts;
+    return seq;
+}
+
+/* Read a line without its '\n'.  What a line cannot hold is left out, and
+ * *whole is then false: NULs, which some file systems leave where the data of
+ * a last write never arrived, and what is past the buffer.  *ended is false for
+ * a last line with no '\n'.  Returns false at the end of the file. */
+static bool read_line(FILE *f, char *buf, size_t cap, bool *whole, bool *ended)
+{
+    size_t n = 0;
+    int c;
+
+    *whole = true;
+    while ((c = getc(f)) != EOF && c != '\n')
+    {
+        if (c == '\0' || n + 1 >= cap)
+            *whole = false;
+        else
+            buf[n++] = (char)c;
+    }
+    buf[n] = '\0';
+    if (c == EOF && n == 0 && *whole)
+        return false;
+    *ended = (c == '\n');
+    return true;
+}
+
+typedef enum
+{
+    LOAD_AS_IS,
+    LOAD_RENUMBERED,
+    LOAD_DROPPED
+} load_result_t;
+
+/* Take one record of the file into the ring.
+ *
+ * The seq goes on from the file's: a record without one (written before seq)
+ * or out of order gets the next, in load order, and the in-memory line says so
+ * -- rewritten files then keep it.  An incomplete record is dropped, but uses
+ * up its seq: a client may have taken it before the crash. */
+static load_result_t load_record(const char *rec)
+{
+    char numbered[MSG_MAX_LINE];
+    load_result_t result = LOAD_AS_IS;
+    uint64_t seq = line_seq(rec);
+
+    if (seq <= g_store.last_seq)
+    {
+        const char *seq_pos = strstr(rec, "\"seq\":");
+        int m = -1;
+        seq = g_store.last_seq + 1;
+        if (rec[0] == '{' && !seq_pos)
+        {
+            m = snprintf(numbered, sizeof(numbered), "{\"seq\":%llu,%s",
+                         (unsigned long long)seq, rec + 1);
+        }
+        else if (seq_pos)
+        {
+            const char *val_start = seq_pos + 6;
+            const char *val_end = val_start;
+            while (*val_end && *val_end != ',' && *val_end != '}')
+                val_end++;
+            m = snprintf(numbered, sizeof(numbered), "%.*s%llu%s",
+                         (int)(val_start - rec), rec,
+                         (unsigned long long)seq, val_end);
+        }
+        if (m > 0 && (size_t)m < sizeof(numbered))
+        {
+            rec = numbered;
+            result = LOAD_RENUMBERED;
+        }
+    }
+    g_store.last_seq = seq;
+    if (!json_is_object(rec))
+        return LOAD_DROPPED;
+    ring_push(rec, strlen(rec), seq);
+    return result;
+}
+
+/* ------------------------------------------------------------------ */
 /*  Init / shutdown                                                    */
 /* ------------------------------------------------------------------ */
 
@@ -743,62 +943,55 @@ int msg_store_init(const char *path, int max_lines)
     if (g_store.fp)
     {
         char line[MSG_MAX_LINE];
-        bool renumbered = false;
+        bool changed = false;
+        bool whole, ended = true;
+        int dropped = 0;
         rewind(g_store.fp);
-        while (fgets(line, sizeof(line), g_store.fp))
+        while (read_line(g_store.fp, line, sizeof(line), &whole, &ended))
         {
-            size_t len = strlen(line);
-            if (len > 0 && line[len - 1] == '\n')
-                len--;
-            if (len == 0)
+            if (!whole)
+                changed = true;
+            if (line[0] == '\0')
                 continue;
             g_store.file_lines++;
-            line[len] = '\0';
-            /* The seq goes on from the file's: a line without one (written
-             * before seq) or out of order gets the next, in load order, and
-             * the in-memory line says so -- rewritten files then keep it. */
-            uint64_t seq = line_seq(line);
-            if (seq <= g_store.last_seq)
+
+            /* Versions that did not end a cut-off record wrote the next one
+             * on the same line: take such a line apart. */
+            char *rec = line;
+            while (rec)
             {
-                char numbered[MSG_MAX_LINE];
-                const char *seq_pos = strstr(line, "\"seq\":");
-                int m = -1;
-                seq = g_store.last_seq + 1;
-                if (line[0] == '{' && !seq_pos)
-                {
-                    m = snprintf(numbered, sizeof(numbered), "{\"seq\":%llu,%s",
-                                 (unsigned long long)seq, line + 1);
-                }
-                else if (seq_pos)
-                {
-                    const char *val_start = seq_pos + 6;
-                    const char *val_end = val_start;
-                    while (*val_end && *val_end != ',' && *val_end != '}')
-                        val_end++;
-                    m = snprintf(numbered, sizeof(numbered), "%.*s%llu%s",
-                                 (int)(val_start - line), line,
-                                 (unsigned long long)seq, val_end);
-                }
-                if (m > 0 && (size_t)m < sizeof(numbered))
-                {
-                    ring_push(numbered, (size_t)m, seq);
-                    g_store.last_seq = seq;
-                    renumbered = true;
-                    continue;
-                }
+                char *next = json_is_object(rec) ? NULL : next_record(rec + 1);
+                if (next)
+                    *next = '\0';
+                load_result_t result = load_record(rec);
+                if (result == LOAD_DROPPED)
+                    dropped++;
+                if (result != LOAD_AS_IS || next)
+                    changed = true;
+                if (next)
+                    *next = '{';
+                rec = next;
             }
-            g_store.last_seq = seq;
-            ring_push(line, len, seq);
         }
-        /* Reposition for appends (fgets may have hit EOF). */
+        /* Reposition for appends (the read has hit EOF), and end a last line
+         * that was cut off, so the next record starts its own. */
         fseek(g_store.fp, 0, SEEK_END);
+        if (!ended)
+        {
+            fputc('\n', g_store.fp);
+            fflush(g_store.fp);
+        }
+        if (dropped > 0)
+            HLOGW(MSG_STORE_LOG_TAG, "%s: dropped %d incomplete record(s)",
+                  resolved, dropped);
 
         /* A file larger than the ring (e.g. written before trimming existed)
          * is rewritten down to the last `cap` lines so the on-disk size obeys
          * max_messages from here on. */
         /* ...and so is a file whose lines were given their seq here, so the
-         * numbers stay the same when older lines are trimmed off the front. */
-        if (g_store.file_lines > g_store.count || renumbered)
+         * numbers stay the same when older lines are trimmed off the front, or
+         * one that was damaged. */
+        if (g_store.file_lines > g_store.count || changed)
         {
             msg_store_rewrite_file_locked();
             g_store.file_lines = g_store.count;

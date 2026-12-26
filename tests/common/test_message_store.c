@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -345,6 +346,194 @@ void test_since_follows_seq_across_restart_and_rollover(void)
     msg_store_shutdown();
 }
 
+/* ---- a file damaged by a crash or power loss ---- */
+
+#define REC(seq, text) "{\"seq\":" seq ",\"ts\":1,\"ms\":0,\"plane\":\"arq\"," \
+                       "\"dir\":\"rx\",\"peer\":\"A\",\"text\":\"" text "\"}"
+
+static void write_store_file(const char *data, size_t len)
+{
+    FILE *f = fopen(TEST_PATH, "wb");
+    TEST_ASSERT_NOT_NULL(f);
+    TEST_ASSERT_EQUAL_size_t(len, fwrite(data, 1, len, f));
+    TEST_ASSERT_EQUAL_INT(0, fclose(f));
+}
+
+/* The store holds exactly these texts, in this order, each in a record that is
+ * whole and has a higher seq than the one before. */
+static void check_texts(const char *const *texts, size_t n, const char *what)
+{
+    uint64_t prev = 0;
+    TEST_ASSERT_EQUAL_size_t_MESSAGE(n, msg_store_count(), what);
+    for (size_t i = 0; i < n; i++)
+    {
+        char want[64];
+        unsigned long long seq = 0;
+        size_t len = msg_store_get(i, get_buf, sizeof(get_buf));
+        snprintf(want, sizeof(want), "\"text\":\"%s\"}", texts[i]);
+        TEST_ASSERT_TRUE_MESSAGE(len > strlen(want), what);
+        TEST_ASSERT_EQUAL_STRING_MESSAGE(want, get_buf + len - strlen(want), what);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(1, sscanf(get_buf, "{\"seq\":%llu,\"ts\":", &seq), what);
+        TEST_ASSERT_NULL_MESSAGE(strstr(get_buf + 1, "{\"seq\":"), what);
+        TEST_ASSERT_TRUE_MESSAGE(seq > prev, what);
+        prev = seq;
+    }
+}
+
+/* Wherever the last record was cut off, it alone is lost: the ones before it
+ * and the ones stored after it are there, also after another restart. */
+void test_record_cut_off_at_any_byte_is_dropped(void)
+{
+    static const char good[] = REC("5", "good") "\n";
+    static const char last[] = REC("6", "a \\\"b\\\" \\\\ {");
+    const size_t glen = sizeof(good) - 1, llen = sizeof(last) - 1;
+    char data[512];
+
+    memcpy(data, good, glen);
+    memcpy(data + glen, last, llen);
+    for (size_t cut = 1; cut <= llen; cut++)
+    {
+        char what[32];
+        snprintf(what, sizeof(what), "cut at %u", (unsigned)cut);
+        const bool complete = (cut == llen);        /* only its '\n' is missing */
+        const char *with[]    = { "good", "a \\\"b\\\" \\\\ {", "new1", "new2" };
+        const char *without[] = { "good", "new1", "new2" };
+        const char *const *want = complete ? with : without;
+        const size_t before = complete ? 2 : 1;
+
+        write_store_file(data, glen + cut);
+        TEST_ASSERT_EQUAL_INT(0, msg_store_init(TEST_PATH, 10));
+        check_texts(want, before, what);
+        msg_store_append(MSG_PLANE_ARQ, MSG_DIR_RX, "A", "new1");
+        msg_store_append(MSG_PLANE_ARQ, MSG_DIR_RX, "A", "new2");
+        check_texts(want, before + 2, what);
+        msg_store_shutdown();
+
+        TEST_ASSERT_EQUAL_INT(0, msg_store_init(TEST_PATH, 10));
+        check_texts(want, before + 2, what);
+        msg_store_shutdown();
+    }
+}
+
+/* Earlier versions wrote the next record on the line of the one cut off. */
+void test_records_joined_after_a_cut_are_taken_apart(void)
+{
+    static const char good[] = REC("5", "good") "\n";
+    static const char last[] = REC("6", "cut");
+    static const char rest[] = REC("7", "joined") "\n" REC("8", "next") "\n";
+    const size_t glen = sizeof(good) - 1, llen = sizeof(last) - 1, rlen = sizeof(rest) - 1;
+    char data[512];
+
+    for (size_t cut = 1; cut <= llen; cut++)
+    {
+        char what[32];
+        snprintf(what, sizeof(what), "cut at %u", (unsigned)cut);
+        const char *with[]    = { "good", "cut", "joined", "next" };
+        const char *without[] = { "good", "joined", "next" };
+
+        memcpy(data, good, glen);
+        memcpy(data + glen, last, cut);
+        memcpy(data + glen + cut, rest, rlen);
+        write_store_file(data, glen + cut + rlen);
+        for (int start = 0; start < 2; start++)     /* as found, and as rewritten */
+        {
+            TEST_ASSERT_EQUAL_INT(0, msg_store_init(TEST_PATH, 10));
+            if (cut == llen)
+                check_texts(with, 4, what);
+            else
+                check_texts(without, 3, what);
+            msg_store_shutdown();
+        }
+    }
+}
+
+/* A block that was allocated but never written reads as NULs. */
+void test_nuls_left_by_a_crash_do_not_hide_the_next_record(void)
+{
+    static const char good[] = REC("5", "good") "\n";
+    static const char next[] = REC("6", "next") "\n";
+    const size_t glen = sizeof(good) - 1, nlen = sizeof(next) - 1;
+    static char data[12000];
+    const char *texts[] = { "good", "next", "new" };
+
+    memset(data, 0, sizeof(data));
+    memcpy(data, good, glen);
+    memcpy(data + 11000, next, nlen);
+    write_store_file(data, 11000 + nlen);
+    TEST_ASSERT_EQUAL_INT(0, msg_store_init(TEST_PATH, 10));
+    check_texts(texts, 2, "NULs before a record");
+    msg_store_shutdown();
+
+    memset(data, 0, sizeof(data));
+    memcpy(data, good, glen);
+    memcpy(data + glen, next, nlen);
+    write_store_file(data, 11000);                  /* NULs at the end */
+    TEST_ASSERT_EQUAL_INT(0, msg_store_init(TEST_PATH, 10));
+    check_texts(texts, 2, "NULs at the end");
+    msg_store_append(MSG_PLANE_ARQ, MSG_DIR_RX, "A", "new");
+    msg_store_shutdown();
+    TEST_ASSERT_EQUAL_INT(0, msg_store_init(TEST_PATH, 10));
+    check_texts(texts, 3, "NULs at the end, after a restart");
+    msg_store_shutdown();
+}
+
+/* A client may have taken the message before its record was cut off. */
+void test_seq_of_a_dropped_record_is_not_reused(void)
+{
+    static const char data[] = REC("5", "good") "\n" "{\"seq\":9,\"ts\":17";
+    char out[512];
+    uint64_t last = 0;
+
+    write_store_file(data, sizeof(data) - 1);
+    TEST_ASSERT_EQUAL_INT(0, msg_store_init(TEST_PATH, 10));
+    TEST_ASSERT_EQUAL_size_t(1, msg_store_count());
+    msg_store_append(MSG_PLANE_ARQ, MSG_DIR_RX, "A", "new");
+    TEST_ASSERT_GREATER_THAN(0, msg_store_since(9, out, sizeof(out), &last));
+    TEST_ASSERT_EQUAL_UINT64(10, last);
+    msg_store_shutdown();
+}
+
+/* Valid JSON is kept as it is, also what this store would not write. */
+void test_any_complete_record_is_kept(void)
+{
+    static const char *const lines[] = {
+        "{\"seq\":1,\"ts\":-1,\"x\":[],\"y\":{},\"text\":\"a\"}",
+        "{\"seq\":2,\"ts\":1.5e-3,\"x\":[1, 0, true,false , null],\"text\":\"\\u00e9\\/\\b\"}",
+        "{ \"seq\":3, \"meta\" : {\"ts\":4,\"n\":[{\"seq\":9}]}, \"text\" : \"{\\\"ts\\\":1\" } ",
+        "{\"seq\":4,\"text\":\"ol\xc3\xa1\"}",
+    };
+    static const char *const broken[] = {
+        "{\"seq\":4,\"text\":\"a\",}", "{\"seq\":4,\"text\":\"\\x\"}", "{\"seq\":4,\"x\":01}",
+        "{\"seq\":4,\"x\":[1,2}", "{\"seq\":4,\"x\":1 \"y\":2}", "{\"seq\":4,\"x\":tru}", "{\"seq\":4,\"x\":1.}",
+        "{\"seq\":4,\"x\":-}", "{\"seq\":4,\"text\":\"\\u12g4\"}", "{\"seq\":4}}", "[4]", "4", "text",
+        "{\"seq\":4,\"x\":[[[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]]]}",
+    };
+    char data[1024] = "";
+
+    for (size_t i = 0; i < 4; i++)
+        snprintf(data + strlen(data), sizeof(data) - strlen(data), "%s\n", lines[i]);
+    write_store_file(data, strlen(data));
+    TEST_ASSERT_EQUAL_INT(0, msg_store_init(TEST_PATH, 10));
+    TEST_ASSERT_EQUAL_size_t(4, msg_store_count());
+    for (size_t i = 0; i < 4; i++)
+    {
+        TEST_ASSERT_TRUE(msg_store_get(i, get_buf, sizeof(get_buf)) > 0);
+        TEST_ASSERT_EQUAL_STRING(lines[i], get_buf);
+    }
+    msg_store_shutdown();
+
+    for (size_t i = 0; i < sizeof(broken) / sizeof(broken[0]); i++)
+    {
+        snprintf(data, sizeof(data), "%s\n", broken[i]);
+        write_store_file(data, strlen(data));
+        TEST_ASSERT_EQUAL_INT(0, msg_store_init(TEST_PATH, 10));
+        TEST_ASSERT_EQUAL_size_t_MESSAGE(0, msg_store_count(), broken[i]);
+        msg_store_shutdown();
+    }
+}
+
+/* ---- seq of a loaded file ---- */
+
 /* A file from before seq gets one per line in load order, written back, so
  * the numbers stay put when old lines are trimmed off later. */
 void test_legacy_file_is_numbered_and_kept(void)
@@ -431,5 +620,10 @@ int main(void)
     RUN_TEST(test_snapshot_empty);
     RUN_TEST(test_file_trimmed_at_shutdown);
     RUN_TEST(test_file_trimmed_at_init);
+    RUN_TEST(test_record_cut_off_at_any_byte_is_dropped);
+    RUN_TEST(test_records_joined_after_a_cut_are_taken_apart);
+    RUN_TEST(test_nuls_left_by_a_crash_do_not_hide_the_next_record);
+    RUN_TEST(test_seq_of_a_dropped_record_is_not_reused);
+    RUN_TEST(test_any_complete_record_is_kept);
     return UNITY_END();
 }
