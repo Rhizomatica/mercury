@@ -412,6 +412,20 @@ on Intel and Apple Silicon) and self-contained (no Homebrew needed). It is
 signed with a Developer ID certificate and notarized by Apple, so it opens
 like any other app.
 
+#### Install with Homebrew
+
+You can also install Mercury with Homebrew by adding this repository as a tap:
+
+```sh
+brew tap Rhizomatica/mercury https://github.com/Rhizomatica/mercury.git
+brew install --cask Rhizomatica/mercury/mercury-hf-modem
+```
+
+This installs **Mercury.app** in Applications and links the `mercury` command
+line modem into Homebrew's binary directory. It requires macOS 15 or later.
+The cask downloads the signed and notarized release DMG and verifies its
+SHA-256 checksum.
+
 ### Install on Android (technology preview)
 
 You need a 64-bit ARM phone or tablet (almost every Android device since

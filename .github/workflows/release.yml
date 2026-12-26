@@ -14,6 +14,7 @@
 #   5. Build the iOS sideload .ipa
 #   6. Build the Linux AppImages (x86_64 and aarch64)
 #   7. Create GitHub release with signed zip (+ installer, .dmg, .apk, .ipa, .AppImage)
+#   8. Update the Homebrew cask on mercuryv2 (when build_macos is enabled)
 
 name: Release
 
@@ -805,3 +806,54 @@ jobs:
           gh release create "v${{ inputs.version }}" $ASSETS \
             --repo Rhizomatica/mercury --target mercuryv2 --generate-notes \
             --notes "$NOTES" --title "Mercury ${{ inputs.version }}"
+
+  # ---- Update Homebrew cask ----
+  homebrew-cask:
+    name: Update Homebrew cask
+    needs: release
+    # Explicit status check: `release` uses always() because optional build
+    # jobs may be skipped. Using !cancelled() instead of always() avoids
+    # running if the workflow is cancelled after `release` finishes.
+    if: ${{ !cancelled() && needs.release.result == 'success' && inputs.build_macos }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: mercuryv2
+          fetch-depth: 20
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Download notarized .dmg
+        uses: actions/download-artifact@v4
+        with:
+          name: macos-dmg
+          path: ${{ runner.temp }}/macos-dmg
+
+      - name: Generate Homebrew cask for this release
+        run: .github/scripts/generate-homebrew-cask.sh "${{ inputs.version }}" "${{ runner.temp }}/macos-dmg/Mercury-${{ inputs.version }}-universal.dmg"
+
+      - name: Publish updated Homebrew cask to mercuryv2
+        run: |
+          git config user.name "GitHub Actions"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add Casks/mercury-hf-modem.rb
+          if git diff --cached --quiet; then
+            echo "Homebrew cask already matches release ${{ inputs.version }}"
+            exit 0
+          fi
+          git commit -m "Update Homebrew cask for ${{ inputs.version }}"
+          for attempt in 1 2 3 4 5; do
+            if git push origin mercuryv2; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 5 ]; then
+              echo "Push attempt ${attempt} rejected; rebasing onto latest mercuryv2..."
+              git pull --rebase origin mercuryv2
+              sleep 2
+            fi
+          done
+          echo "::error::Failed to push Homebrew cask update after 5 attempts"
+          exit 1
