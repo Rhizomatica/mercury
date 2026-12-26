@@ -48,6 +48,7 @@
 #include "modem_psk.h"             /* MERCURY_MODE_PSK3 */
 _Static_assert(ARQ_CONTROL_MODE_FAST == MERCURY_MODE_PSKC, "the short control frame is one mode");
 
+#include <float.h>
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -1655,7 +1656,11 @@ static int level_earned(const car_t *c, int lv)
      * the measurements are MFSK2K's; an OFDM probe keeps the rule above. */
     if (got >= 0.5 && c->rung[lv].lost < 0.05 && mercury_mode_is_mfsk(lmode(c, lv)) && link_steady(c))
         return keydown_cap(c, lv);
-    return 1 + (int)((level_marginal(c, lv) || !c->snr_valid) && !proven ? got : 2.0 * got);
+    double credit = (level_marginal(c, lv) || !c->snr_valid) && !proven ? got : 2.0 * got;
+    /* sent and lost decay separately. Their difference can be just below
+     * a whole frame (2.44 - 1.4400000000000002 on i386). Allow roundoff
+     * at the scale of the counters, but still truncate fractional credit. */
+    return 1 + (int)(credit + 32.0 * DBL_EPSILON * (1.0 + c->rung[lv].sent));
 }
 /* What a measured rung delivers per second, in the rounds it has earned. */
 static double level_goodput(const car_t *c, int lv)
