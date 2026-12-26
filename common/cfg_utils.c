@@ -102,6 +102,7 @@ void cfg_set_defaults(mercury_config *cfg)
     cfg->call_scanning               = ARQ_CALL_SCANNING_DEFAULT;
     cfg->answer_bw500                = ARQ_ANSWER_BW500_DEFAULT;
     cfg->rung7                       = false;
+    cfg->start_mfsk2k                = ARQ_START_MFSK2K_DEFAULT;
     cfg->steady_climb                = false;
     cfg->deaf_mfsk_keep              = false;
     cfg->removed_keys                = 0;
@@ -599,6 +600,7 @@ static bool cfg_read_dict(mercury_config *cfg, dictionary *ini, const char *ini_
     cfg->answer_bw500 = (bool) iniparser_getboolean(ini, CFG_KEY_ARQ_ANSWER_BW500,
                                                     cfg->answer_bw500 ? 1 : 0);
     cfg->rung7 = (bool) iniparser_getboolean(ini, CFG_KEY_ARQ_RUNG7, cfg->rung7 ? 1 : 0);
+    cfg->start_mfsk2k = (bool) iniparser_getboolean(ini, CFG_KEY_ARQ_START_MFSK2K, cfg->start_mfsk2k ? 1 : 0);
     cfg->steady_climb = (bool) iniparser_getboolean(ini, CFG_KEY_ARQ_STEADY_CLIMB, cfg->steady_climb ? 1 : 0);
     cfg->deaf_mfsk_keep = (bool) iniparser_getboolean(ini, CFG_KEY_ARQ_DEAF_MFSK_KEEP,
                                                       cfg->deaf_mfsk_keep ? 1 : 0);
@@ -930,6 +932,7 @@ bool cfg_write(const mercury_config *cfg, const char *ini_path)
     fprintf(f, "call_scanning = %s\n", cfg->call_scanning ? "true" : "false");
     fprintf(f, "answer_bw500 = %s\n", cfg->answer_bw500 ? "true" : "false");
     fprintf(f, "rung7 = %s\n", cfg->rung7 ? "true" : "false");
+    fprintf(f, "start_mfsk2k = %s\n", cfg->start_mfsk2k ? "true" : "false");
     fprintf(f, "steady_climb = %s\n", cfg->steady_climb ? "true" : "false");
     fprintf(f, "deaf_mfsk_keep = %s\n", cfg->deaf_mfsk_keep ? "true" : "false");
     fprintf(f, "mfsk_tx_only = %s\n", cfg->mfsk_tx_only ? "true" : "false");
@@ -1140,6 +1143,7 @@ bool cfg_write_template(const char *ini_path)
     X(ARQ_CALL_SCANNING,   call_scanning,           CFG_BOOL,    CFG_AS_BOOL) \
     X(ARQ_ANSWER_BW500,    answer_bw500,            CFG_BOOL,    CFG_AS_BOOL) \
     X(ARQ_RUNG7,           rung7,                   CFG_BOOL,    CFG_AS_BOOL) \
+    X(ARQ_START_MFSK2K,    start_mfsk2k,            CFG_BOOL,    CFG_AS_BOOL) \
     X(ARQ_STEADY_CLIMB,    steady_climb,            CFG_BOOL,    CFG_AS_BOOL) \
     X(ARQ_DEAF_MFSK_KEEP,  deaf_mfsk_keep,          CFG_BOOL,    CFG_AS_BOOL) \
     X(ARQ_MFSK_TX_ONLY,    mfsk_tx_only,            CFG_BOOL,    CFG_AS_BOOL) \

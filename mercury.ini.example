@@ -377,6 +377,13 @@ answer_bw500 = true
 ; two ends need not agree.  docs/MODES.md.
 rung7 = false
 
+; Try 2 kHz MFSK instead of the slowest rung when a control-mode CALL
+; or ACCEPT reads at least -5 dB (BW2300/BW2750 only). From a 2 kHz
+; start, keep the full SNR margin for the first PSK3 probe unless an
+; MFSK frame held steady. Receiver only: the peer need not enable it.
+; A weak path that cannot carry 2 kHz costs a retry. Default: false.
+start_mfsk2k = false
+
 ; On a link that holds steady (white noise, not fading), climb sooner as a
 ; receiver (default: false): off the slowest MFSK rung to the 2 kHz one from
 ; an SNR of -8.5 dB as read, and from MFSK to PSK3 3 dB under its threshold.

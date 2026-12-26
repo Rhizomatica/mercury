@@ -19,7 +19,7 @@ void setUp(void)
     car_init(&car, &io, 3, 0);
     car.snr_valid = true; car.snr_ema = car.snr_last = 3.1f; car.snr_ms = 1;
 }
-void tearDown(void) {}
+void tearDown(void) { arq_protocol_set_start_mfsk2k(ARQ_START_MFSK2K_DEFAULT); }
 
 /* One round of one frame on lv, as a receiver scores it. */
 static void score(int lv, int seen)
@@ -128,6 +128,17 @@ static int psk3_try_after_one_mfsk2k_frame(bool on, float db, float fade_db)
     car_set_steady_climb(false);
     return lv;
 }
+void test_mfsk2k_start_keeps_the_psk3_margin_unless_steady(void)
+{
+    car.snr_level = 1;
+    arq_protocol_set_start_mfsk2k(true);
+    TEST_ASSERT_EQUAL_INT(1, psk3_try_after_one_mfsk2k_frame(false, -4.0f, 0.0f));
+    TEST_ASSERT_EQUAL_INT(1, psk3_try_after_one_mfsk2k_frame(true, -4.0f, 1.0f));
+    TEST_ASSERT_EQUAL_INT(2, psk3_try_after_one_mfsk2k_frame(false, -4.0f, 0.3f));
+    TEST_ASSERT_EQUAL_INT(2, psk3_try_after_one_mfsk2k_frame(true, -5.0f, 0.3f));
+    TEST_ASSERT_EQUAL_INT(2, psk3_try_after_one_mfsk2k_frame(false, -3.0f, 1.0f));
+}
+
 /* Off, as before: half the gate under PSK3's -3.0, whatever the frame says. */
 void test_steady_climb_off_keeps_the_half_gate(void)
 {
@@ -313,6 +324,7 @@ int main(void)
     RUN_TEST(test_a_req_for_the_held_round_is_scored_by_the_req_alone);
     RUN_TEST(test_an_unmeasured_start_follows_a_higher_reading);
     RUN_TEST(test_a_level_7_control_frame_is_dropped_on_bw500);
+    RUN_TEST(test_mfsk2k_start_keeps_the_psk3_margin_unless_steady);
     RUN_TEST(test_steady_climb_off_keeps_the_half_gate);
     RUN_TEST(test_steady_climb_on_tries_psk3_within_the_whole_gate);
     RUN_TEST(test_steady_climb_on_not_past_the_whole_gate);

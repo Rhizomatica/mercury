@@ -1768,6 +1768,13 @@ static float climb_allowance(const car_t *c, int from, int to)
 {
     if (mercury_mode_is_mfsk(lmode(c, from)) && lmode(c, to) == MERCURY_MODE_PSK3 && fade_says_steady(c))
         return SNR_GATE_DB;
+    /* A wide MFSK2K start puts the first PSK3 probe a round earlier.
+     * Without a steady frame, keep PSK3's fading margin: a single lucky
+     * probe can leave a weak link asking for PSK3 for the rest of a file. */
+    if (from == c->snr_level && lmode(c, from) == MERCURY_MODE_MFSK_W2 &&
+        lmode(c, to) == MERCURY_MODE_PSK3 && atomic_load(&arq_start_mfsk2k) &&
+        !(c->fade_db > 0.0f && c->fade_db <= FADE_STEADY_DB))
+        return 0.0f;
     /* Off the floor to an MFSK rung on a steady link: from the steady
      * floor's line (floor_leave_db), under the -8.0 dB that half of
      * MFSK2K's gate asks (on air, IONOS WGN -3 dB: the floor read -6.9 to
