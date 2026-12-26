@@ -4695,16 +4695,22 @@ void car_on_time(car_t *c, uint64_t now)
             if (c->rx_level == 0 && now >= c->heard_ms + S_FALLBACK_MS) {
                 car_trace(c, "rx: nothing from the peer in %d s -- staying at the floor",
                           (int)((now - c->heard_ms) / 1000));
-            } else if (c->rx_level == 0 && c->poll_level == 0 && c->ctl_deaf == CAR_DEAF_SNR && c->io.pattern) {
-                /* Nor off the floor when I asked for it because I hear M
-                 * below the control mode, below DATAC15 too: M's round on
-                 * the rung before never decodes here, and M's control comes
-                 * to the floor after its silence.  Back on DATAC3 I missed
-                 * it, until my own silence put me at the floor 65 s later
-                 * (sim, step:0:-10:60, messages). */
-                car_trace(c, "rx: no round on the floor -- staying there: I hear the peer below the control mode");
             } else if (c->rx_level == c->poll_level && c->s_prev_lv >= 0 && c->poll_level != c->s_prev_lv) {
-                car_trace(c, "rx: no round on lv=%d -- back to lv=%d", c->poll_level, c->s_prev_lv);
+                /* Not off the floor when I asked for it: the round is scored
+                 * as any other, but I go on listening there.  An M that has
+                 * my poll stays: a floor round with no answer is followed by
+                 * more of them (floor_silent), and nothing else decodes the
+                 * floor in a session.  On air (N3JXB-1 -> K7EK, 24 Dec 2026,
+                 * M read at -5.9 dB) I went back to MFSK2K 9 s into M's
+                 * second floor round, missed the third whole, and came back
+                 * on my own silence 2 s into the fourth.  An M that never had
+                 * the poll asks again on its control: the control mode, which
+                 * I decode on any rung, or the floor, and there I must be
+                 * (sim, step:0:-10:60, messages: back on DATAC3 I missed it
+                 * until my own silence, 65 s later). */
+                bool stay = c->poll_level == 0 && c->io.pattern;
+                if (stay) car_trace(c, "rx: no round on the floor -- staying there");
+                else car_trace(c, "rx: no round on lv=%d -- back to lv=%d", c->poll_level, c->s_prev_lv);
                 /* On a rung never tried, that the SNR gives room to spare,
                  * the score waits for what M sends next (s_settle_probe): my
                  * poll may be what was lost, and one lost frame there scores
@@ -4717,7 +4723,7 @@ void car_on_time(car_t *c, uint64_t now)
                     c->round_seen = 0; c->round_frames = asked_n(c);
                     rx_measure(c, c->poll_level, now);
                 }
-                bind_rx(c, c->s_prev_lv);
+                if (!stay) bind_rx(c, c->s_prev_lv);
             }
         }
         else if (c->rx_level != 0) {
