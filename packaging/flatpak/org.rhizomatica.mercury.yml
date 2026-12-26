@@ -1,0 +1,246 @@
+# Flatpak manifest for Mercury (mercury-ui GUI + embedded modem engine).
+#
+# Template: packaging/flatpak/build.sh renders it before building. By
+# default (head mode) the mercury source is this repository at the
+# checked-out commit (@COMMIT@, no tag lines); with
+# MERCURY_FLATPAK_SOURCE=tag it substitutes @TAG@/@COMMIT@ for the tag
+# matching common/mercury_version.h. This file alone does not build.
+#
+# C dependencies the runtime does not provide, pinned by version and
+# SHA-256. hamlib and libgpiod use the same versions and hashes as the
+# AppImage. The SDK ships FFTW only in double precision; config.mk
+# needs fftw3f.
+#
+# Go dependencies are declared in go.mod.yml (public proxy.golang.org
+# URL sources with SHA-256, generated with flatpak-go-mod). The local
+# replace targets (third_party/glfw-v3.4 and ../mercury-client) are not
+# ZIP sources: they enter with the git source and are registered in
+# modules.txt. The build compiles with -mod=vendor and GOPROXY=off:
+# no network during the build.
+
+app-id: org.rhizomatica.mercury
+runtime: org.freedesktop.Platform
+runtime-version: '26.08'
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.golang
+default-branch: stable
+command: mercury-ui
+
+finish-args:
+  - --share=ipc
+  # Network at runtime: the TNC TCP listens on INADDR_ANY
+  # (data_interfaces/tcp_interfaces.c) and the UI connects to a websocket
+  # or a user-chosen rigctld (gui_interface/fyne-ui/main.go).
+  - --share=network
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --socket=pulseaudio
+  # Sound cards, serial (/dev/ttyUSB*), GPIO (/dev/gpiochip*) and CM108
+  # (/dev/hidraw*) for PTT. Flatpak offers no portal for these.
+  # --device=all already includes dri, so a separate --device=dri is
+  # redundant.
+  - --device=all
+  # Received broadcast files land in ~/Downloads by default
+  # (defaultBroadcastRxDir); without the xdg-download permission that
+  # is the ephemeral sandbox home and the files are lost on exit.
+  - --filesystem=xdg-download
+  # State newer Flatpak sets through XDG_STATE_HOME: persist it here
+  # and unset the variable so Flatpak < 1.13 (which sets neither) also
+  # keeps config-adjacent state, message history and logs.
+  - --persist=.local/state
+  - --unset-env=XDG_STATE_HOME
+
+build-options:
+  append-path: /usr/lib/sdk/golang/bin
+  env:
+    GOROOT: /usr/lib/sdk/golang
+    GOTOOLCHAIN: local
+    GOFLAGS: -mod=vendor
+    GOPROXY: "off"
+    # Outside the build tree: the module cache is read-only and
+    # flatpak-builder cannot delete it from /run/build.
+    GOPATH: /tmp/go
+    GOCACHE: /tmp/go-build
+    GOMODCACHE: /tmp/go/pkg/mod
+
+modules:
+  - name: hamlib
+    buildsystem: autotools
+    # The app links Hamlib as a library and talks TCP to a rigctld the
+    # user runs themselves; the bundled daemons/clients, headers and
+    # build metadata are not runtime needs. Cleanup patterns without a
+    # leading / match basenames only, so every pattern here is a full
+    # /app-relative path; /bin is safe at this stage because only
+    # Hamlib's own binaries are in /app/bin so far.
+    cleanup:
+      - /bin
+      - /include
+      - /lib/pkgconfig
+      - /lib/*.la
+      - /share/man
+    config-opts:
+      - --enable-shared
+      - --disable-static
+      - --without-cxx-binding
+      - --without-perl-binding
+      - --without-python-binding
+      - --without-tcl-binding
+      - --without-lua-binding
+      - --without-readline
+      - --without-indi
+      - --without-xml-support
+    # The bundle redistributes Hamlib, so its licence texts ship with
+    # the app instead of only in /share/doc, which is cleaned up.
+    post-install:
+      - install -Dm644 COPYING /app/share/licenses/org.rhizomatica.mercury/hamlib-COPYING
+      - install -Dm644 COPYING.LIB /app/share/licenses/org.rhizomatica.mercury/hamlib-COPYING.LIB
+      - install -Dm644 LICENSE /app/share/licenses/org.rhizomatica.mercury/hamlib-LICENSE
+    sources:
+      - type: archive
+        url: https://github.com/Hamlib/Hamlib/releases/download/4.7.2/hamlib-4.7.2.tar.gz
+        sha256: ae1fcf2dbc80ea0786ea8f047b09399c3f7737d1930442f61a031708ed33e88f
+
+  - name: libgpiod
+    buildsystem: autotools
+    cleanup:
+      - /include
+      - /lib/pkgconfig
+      - /lib/*.la
+      - /share/man
+    config-opts:
+      - --enable-shared
+      - --disable-static
+      - --disable-tools
+    post-install:
+      - install -Dm644 COPYING /app/share/licenses/org.rhizomatica.mercury/libgpiod-COPYING
+    sources:
+      - type: archive
+        url: https://cdn.kernel.org/pub/software/libs/libgpiod/libgpiod-2.2.1.tar.xz
+        sha256: 0e948049c309b87c220fb24ee0d605d7cd5b72f22376e608470903fffa2d4b18
+
+  - name: libsodium
+    buildsystem: autotools
+    cleanup:
+      - /include
+      - /lib/pkgconfig
+      - /lib/*.la
+      - /share/man
+      - /share/doc
+    config-opts:
+      - --disable-static
+    post-install:
+      - install -Dm644 LICENSE /app/share/licenses/org.rhizomatica.mercury/libsodium-LICENSE
+    sources:
+      - type: archive
+        url: https://download.libsodium.org/libsodium/releases/libsodium-1.0.22.tar.gz
+        sha256: adbdd8f16149e81ac6078a03aca6fc03b592b89ef7b5ed83841c086191be3349
+
+  - name: hidapi
+    buildsystem: cmake-ninja
+    cleanup:
+      - /include
+      - /lib/pkgconfig
+      - /lib/*.la
+      - /share/man
+    config-opts:
+      - -DHIDAPI_WITH_TESTS=OFF
+    # Four texts: the HIDAPI licence, the BSD and GPL-3 variants of the
+    # backends, and the original.
+    post-install:
+      - install -Dm644 LICENSE.txt /app/share/licenses/org.rhizomatica.mercury/hidapi-LICENSE.txt
+      - install -Dm644 LICENSE-bsd.txt /app/share/licenses/org.rhizomatica.mercury/hidapi-LICENSE-bsd.txt
+      - install -Dm644 LICENSE-gpl3.txt /app/share/licenses/org.rhizomatica.mercury/hidapi-LICENSE-gpl3.txt
+      - install -Dm644 LICENSE-orig.txt /app/share/licenses/org.rhizomatica.mercury/hidapi-LICENSE-orig.txt
+    sources:
+      - type: archive
+        url: https://github.com/libusb/hidapi/archive/refs/tags/hidapi-0.16.0.tar.gz
+        sha256: bc599d295792fe515778f19ce86a49760b0ea5fc114e5258245d470609632bbf
+
+  - name: fftw3f
+    buildsystem: autotools
+    cleanup:
+      - /bin
+      - /include
+      - /lib/pkgconfig
+      - /lib/*.la
+      - /share/man
+      - /share/doc
+    config-opts:
+      - --enable-float
+      - --enable-shared
+      - --disable-static
+    # FFTW leaves SIMD off unless asked. Per-arch config-opts are
+    # appended to the module-level list by flatpak-builder, so only
+    # the SIMD flags belong here; FFTW picks codelets at runtime, so
+    # older x86_64 CPUs still work.
+    build-options:
+      arch:
+        x86_64:
+          config-opts:
+            - --enable-sse2
+            - --enable-avx
+            - --enable-avx2
+        aarch64:
+          config-opts:
+            - --enable-neon
+    post-install:
+      - install -Dm644 COPYING /app/share/licenses/org.rhizomatica.mercury/fftw3f-COPYING
+      - install -Dm644 COPYRIGHT /app/share/licenses/org.rhizomatica.mercury/fftw3f-COPYRIGHT
+    sources:
+      - type: archive
+        url: https://www.fftw.org/fftw-3.3.10.tar.gz
+        sha256: 56c932549852cddcfafdab3820b0200c7742675be92179e59e6215b340e26467
+
+  - name: mercury
+    buildsystem: simple
+    build-options:
+      env:
+        # mercury_link_linux.go uses `-l:audioio.a` in #cgo LDFLAGS; Go
+        # rejects it without this allowance (invalid flag in #cgo
+        # LDFLAGS).
+        CGO_LDFLAGS_ALLOW: '-l:.*'
+        # flatpak build tag: Fyne then uses the desktop portal for file
+        # dialogs instead of listing only the sandbox home. The portal
+        # packages it needs are already in modules.txt.
+        FYNE_UI_TAGS: flatpak
+    build-commands:
+      # The local replaces have no ZIP source in go.mod.yml. `go mod
+      # vendor` would copy them into vendor/; reproduce that here from
+      # the git source.
+      - mkdir -p gui_interface/fyne-ui/vendor/github.com/go-gl/glfw/v3.4
+      - cp -a gui_interface/fyne-ui/third_party/glfw-v3.4 gui_interface/fyne-ui/vendor/github.com/go-gl/glfw/v3.4/glfw
+      - cp -a gui_interface/mercury-client gui_interface/fyne-ui/vendor/mercury-client
+      - rm -f gui_interface/fyne-ui/vendor/github.com/go-gl/glfw/v3.4/glfw/go.mod gui_interface/fyne-ui/vendor/mercury-client/go.mod
+      - make fyne-ui EXTRA_CFLAGS="-g -O2"
+      - install -Dm755 mercury-ui /app/bin/mercury-ui
+      - install -Dm644 packaging/flatpak/org.rhizomatica.mercury.desktop /app/share/applications/org.rhizomatica.mercury.desktop
+      - install -Dm644 packaging/flatpak/org.rhizomatica.mercury.png /app/share/icons/hicolor/512x512/apps/org.rhizomatica.mercury.png
+      - install -Dm644 LICENSE /app/share/licenses/org.rhizomatica.mercury/LICENSE
+      - install -Dm644 LICENSE-freedv /app/share/licenses/org.rhizomatica.mercury/LICENSE-freedv
+      - mkdir -p /app/share/metainfo
+      - >-
+        VERSION="$(sed -n 's/^#define MERCURY_VERSION "\([^"]*\)".*/\1/p' common/mercury_version.h | head -n 1)" &&
+        test -n "$VERSION" &&
+        sed -e "s/@VERSION@/$VERSION/g" -e "s/@DATE@/$(date -u +%Y-%m-%d)/g"
+        packaging/flatpak/org.rhizomatica.mercury.metainfo.xml.in
+        > /app/share/metainfo/org.rhizomatica.mercury.metainfo.xml
+    sources:
+      - type: git
+        url: https://github.com/Rhizomatica/mercury.git
+        tag: '@TAG@'
+        commit: '@COMMIT@'
+      - go.mod.yml
+      # Canonical copies live in packaging/appimage/ (shared with the
+      # AppImage build); dest keeps the install paths below unchanged.
+      # The rendered manifest sits in packaging/flatpak/, so ../appimage
+      # resolves from the manifest's own directory.
+      - type: file
+        path: ../appimage/org.rhizomatica.mercury.desktop
+        dest: packaging/flatpak
+      - type: file
+        path: ../appimage/org.rhizomatica.mercury.metainfo.xml.in
+        dest: packaging/flatpak
+      - type: file
+        path: org.rhizomatica.mercury.png
+        dest: packaging/flatpak

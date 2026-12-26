@@ -2648,7 +2648,19 @@ func configStatusText(path string, loaded bool) string {
 // mercury.ini (common/mercury_cli.c: the working directory, then
 // cli_find_config; on Windows the UI passes the file next to the .exe; on
 // macOS, configPathLookup).
+// flatpakInfoPath is a variable so tests can point the Flatpak check
+// at a temporary file instead of the host's /.
+var flatpakInfoPath = "/.flatpak-info"
+
 func configSearchHint() string {
+	if _, err := os.Stat(flatpakInfoPath); err == nil {
+		// Flatpak: ~/.config/mercury/ here is the sandbox home
+		// (~/.var/app/org.rhizomatica.mercury/ on the host), not the
+		// user's own folder, so only the displayed path is advice
+		// that holds.
+		return "To use an existing file, copy it to the path above\n" +
+			"and start Mercury again."
+	}
 	if runtime.GOOS == "windows" {
 		return "To use an existing file, put it next to mercury-ui.exe,\n" +
 			"or start Mercury with:  mercury-ui.exe -C C:\\path\\to\\mercury.ini"
