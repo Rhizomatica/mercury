@@ -41,11 +41,28 @@
 /* Interpose joins only to schedule the disconnect/read race deterministically. */
 static int test_server_join(pthread_t thread, void **result);
 #define pthread_join test_server_join
+/* The shutdown cases bind port zero. Publish the assigned port only once
+ * the real listener is ready, without releasing it between probe and use. */
+static atomic_int shutdown_port = -1;
+static int test_server_listen(int fd, int backlog)
+{
+    int rc = listen(fd, backlog);
+    if (rc == 0 && shutdown_port == 0)
+    {
+        struct sockaddr_in bound;
+        socklen_t len = sizeof(bound);
+        shutdown_port = getsockname(fd, (struct sockaddr *)&bound, &len) == 0
+                        ? ntohs(bound.sin_port) : -1;
+    }
+    return rc;
+}
+#define listen test_server_listen
 /* include source to get access to static functions */
 /* The control-line queue: captured here, not put in a ring (see below). */
 static int capture_queued_line(const uint8_t *line, size_t len);
 #define TNC_TXQ_PUT(q, data, len) capture_queued_line((data), (len))
 #include "../../data_interfaces/tcp_interfaces.c"
+#undef listen
 #undef pthread_join
 
 #include "unity.h"
@@ -3120,14 +3137,8 @@ void test_bcast_busy_port_identifies_endpoint_and_error(void)
  * a regression fail instead of leaving the test runner stuck in join. */
 static void broadcast_shutdown_case(int client_mode)
 {
-    int probe = socket(AF_INET, SOCK_STREAM, 0);
-    struct sockaddr_in addr = { .sin_family = AF_INET,
-                               .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
-    socklen_t len = sizeof(addr);
-    TEST_ASSERT_EQUAL_INT(0, bind(probe, (struct sockaddr *)&addr, sizeof(addr)));
-    TEST_ASSERT_EQUAL_INT(0, getsockname(probe, (struct sockaddr *)&addr, &len));
-    int port = ntohs(addr.sin_port);
-    close(probe);
+    int port = 0;
+    shutdown_port = 0;
     mercury_stop = false;
     uint8_t backing[128] = {0};
     if (client_mode == 3)
@@ -3146,28 +3157,30 @@ static void broadcast_shutdown_case(int client_mode)
     pthread_t server;
     alarm(5);
     TEST_ASSERT_EQUAL_INT(0, pthread_create(&server, NULL, tcp_server_thread, &port));
+    for (int i = 0; i < 100 && shutdown_port == 0; ++i)
+        usleep(10000);
+    int bound = atomic_exchange(&shutdown_port, -1);
     int client = -1;
-    if (client_mode)
+    if (client_mode && bound > 0)
     {
-        for (int i = 0; i < 100; ++i)
+        struct sockaddr_in addr = { .sin_family = AF_INET, .sin_port = htons(bound),
+                                    .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+        client = socket(AF_INET, SOCK_STREAM, 0);
+        if (client >= 0 && connect(client, (struct sockaddr *)&addr, sizeof(addr)) < 0)
         {
-            client = socket(AF_INET, SOCK_STREAM, 0);
-            if (connect(client, (struct sockaddr *)&addr, sizeof(addr)) == 0)
-                break;
             close(client);
             client = -1;
-            usleep(10000);
         }
-        TEST_ASSERT_TRUE(client >= 0);
     }
+    bool connected = client >= 0;
     usleep(150000);
-    if (client_mode == 2)
+    if (connected && client_mode == 2)
     {
         close(client);
         client = -1;
         usleep(150000);
     }
-    if (client_mode == 3)
+    if (connected && client_mode == 3)
     {
         while (!race_read_entered) usleep(1000);
         /* EOF lets the server enter its disconnect teardown while read is paused. */
@@ -3180,16 +3193,24 @@ static void broadcast_shutdown_case(int client_mode)
     alarm(0);
     if (client >= 0)
         close(client);
-    TEST_ASSERT_TRUE(monotonic_ms() - start < 1000);
+    uint64_t elapsed = monotonic_ms() - start;
+    size_t remaining = 0;
     if (client_mode == 3)
     {
-        TEST_ASSERT_EQUAL_INT(2, race_reads);   /* the record's length, then its frame */
-        TEST_ASSERT_EQUAL_size_t(0, real_size_buffer(data_rx_buffer_broadcast));
+        remaining = real_size_buffer(data_rx_buffer_broadcast);
         circular_buf_free(data_rx_buffer_broadcast);
         data_rx_buffer_broadcast = NULL;
         race_enabled = false;
     }
     mercury_stop = false;
+    TEST_ASSERT_TRUE_MESSAGE(bound > 0, "broadcast listener not ready");
+    TEST_ASSERT_TRUE_MESSAGE(!client_mode || connected, "broadcast loopback connection failed");
+    TEST_ASSERT_TRUE(elapsed < 1000);
+    if (client_mode == 3)
+    {
+        TEST_ASSERT_EQUAL_INT(2, race_reads);   /* the record's length, then its frame */
+        TEST_ASSERT_EQUAL_size_t(0, remaining);
+    }
 }
 
 void test_bcast_disconnect_during_buffer_read(void) { broadcast_shutdown_case(3); }
