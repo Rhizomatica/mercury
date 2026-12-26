@@ -12,6 +12,10 @@
 carousel  Adversary_Floor                  CarouselBlocks     ok                     long
 carousel  BlockForm                        BlockForm          ok                     quick
 carousel  DirDone                          DirDone            ok                     quick
+carousel  GapCursor                        GapCursor          ok                     quick
+carousel  Mut_gc_old                       GapCursor          TracksPrefix           quick
+carousel  Mut_gc_repeat                    GapCursor          FreshOnly              quick
+carousel  Mut_gc_wrap                      GapCursor          WrapSafe               quick
 carousel  Honest_Above                     CarouselBlocks     ok                     long
 carousel  Honest_Above_W3                  CarouselBlocks     ok                     long
 carousel  Honest_Floor                     CarouselBlocks     ok                     quick
@@ -131,9 +135,12 @@ connect   Mut_staletake                    ConnectHandshake   NoDeadAnswer      
 connect   Mut_zanyaccept                   ConnectHandshake   AgreeZ                 quick
 connect   Mut_zreanswer                    ConnectHandshake   AgreeZ                 quick
 ctldeaf   CtlDeaf                          CtlDeaf            ok                     quick
+ctldeaf   Mut_earlyclear                   CtlDeaf            NarrowHolds            quick
 ctldeaf   Mut_fellback                     CtlDeaf            LossNeedsAsks          quick
 ctldeaf   Mut_nohold                       CtlDeaf            LossEnds               quick
+ctldeaf   Mut_norecent                     CtlDeaf            LossNeedsAsks          quick
 ctldeaf   Mut_pskclears                    CtlDeaf            HardNeedsOfdm          quick
+ctldeaf   Mut_snrgate                      CtlDeaf            NarrowRecovers         quick
 notices   BufferZero                       BufferZero         ok                     quick
 notices   CalleeNotices                    CalleeNotices      ok                     quick
 notices   Mut_bufbare                      BufferZero         NoFalseZero            quick
@@ -215,6 +222,13 @@ teardown  Mut_anypattern                   SessionTeardown    ok                
 teardown  Mut_crossedsilent                SessionTeardown    Clean                  quick
 teardown  Mut_endheld                      SessionTeardown    NoLostWord             quick
 teardown  Mut_endsilence                   SessionTeardown    NoCut                  quick
+teardown  HangupAck                        HangupAck          ok                     quick
+teardown  Mut_huptake                      HangupAck          BufferZero             quick
+teardown  Mut_huptakelate                  HangupAck          NoLateAck              quick
+teardown  Mut_hupheld                      HangupAck          NoLateAck              quick
+teardown  Mut_hupmute                      HangupAck          OldAcked               quick
+teardown  Mut_hupmutestop                  HangupAck          StopSafe               quick
+teardown  Mut_hupwait                      HangupAck          Ends                   quick
 teardown  Mut_holdlate                     SessionTeardown    HoldOwnSession         quick
 teardown  Mut_idcallnow                    IdIdle             NoCarry                quick
 teardown  Mut_idcap                        IdIdle             NeverOver              quick
@@ -250,9 +264,14 @@ teardown  SessionTeardown_linger_lossy     SessionTeardown    ok                
 teardown  SessionTeardown_lossy            SessionTeardown    ok                     long
 teardown  SessionTeardown_oneid            SessionTeardown    ok                     quick
 turns     AbortKey                         AbortKey           ok                     quick
+turns     TxCut                            TxCut              ok                     quick
+turns     Mut_latesample                   TxCut              NoStale                quick
+turns     Mut_earlysample                  TxCut              NoFreshDrop            quick
 turns     AbortMiss                        AbortKey           ok                     quick
 # the residual the README records (a keydown nothing senses or decodes): not a mutant, expected to violate
 turns     AbortMiss_unseen                 AbortKey           NoOverlap              quick
+turns     AbortRes                         AbortKey           ok                     quick
+turns     AbortRes_repoll                  AbortKey           NoOverlap              quick
 turns     CarouselTurns                    CarouselTurns      ok                     long
 turns     CarouselTurns_div                CarouselTurns      ok                     quick
 turns     CarouselTurns_div_mfsk           CarouselTurns      ok                     quick
@@ -293,4 +312,5 @@ turns     Mut_pskcpoll                     AbortKey           ok                
 turns     Mut_quietany                     CarouselTurns      NoOverlapAnswer        quick
 turns     Mut_reuse                        CarouselTurns      NoOverlap              quick
 turns     Mut_spentany                     CarouselTurns      NoOverlap              quick
+turns     Mut_researly                     AbortKey           NoOverlapAnswer        quick
 turns     Mut_stalesync                    AbortKey           NoOverlap              quick

@@ -1852,15 +1852,9 @@ static void append_burst_audio(const modem_codec_t *codec, const uint8_t *bytes_
 
 /* Key the transmitter, play `total_samples` of pre-built audio, unkey.  ARQ's
  * TX_STARTED reports the modem's current mode, so set that first. */
-/* ABORT, and a session ended because the peer has gone, cut what the TX worker
- * took before it (arq_modem_cut_tx).  Each cut
- * moves g_tx_cut_gen on; the worker notes the count as it takes each action
- * off the queue (g_tx_taken_gen, its thread only), and what it took before a
- * cut is cut -- on the air, or not keyed at all if the cut came while it was
- * still being built (#592 review: a keydown taken, not yet keyed, played its
- * whole 27 s).  The ABORT's own DISCONNECT is queued after the cut, so it is
- * taken at the new count and plays out whole. */
-static _Atomic unsigned g_tx_cut_gen = 0;
+/* A carousel keydown belongs to the generation in which it was queued.
+ * Sampling only after dequeue misses an ABORT while the worker is asleep
+ * or preempted: the old keydown can then play its whole 27 s. */
 /* Why the last cut was asked for: a string literal, for the log. */
 static _Atomic(const char *) g_tx_cut_why = "session over";
 static unsigned         g_tx_taken_gen = 0;
@@ -1873,24 +1867,24 @@ static void modem_cut_tx(const char *why)
 {
     if (why)
         atomic_store(&g_tx_cut_why, why);
-    atomic_fetch_add(&g_tx_cut_gen, 1);
 }
 
 /* The TX worker, as it takes an action (or none) off the queue. */
-static void tx_note_taken(void)
+static void tx_note_taken(const arq_action_t *action)
 {
     if (!atomic_load(&g_tx_worker_known))
     {
         g_tx_worker = pthread_self();
         atomic_store(&g_tx_worker_known, true);
     }
-    g_tx_taken_gen = atomic_load(&g_tx_cut_gen);
+    g_tx_taken_gen = action && action->type == ARQ_ACTION_TX_KEYDOWN
+                   ? action->cut_gen : arq_modem_cut_generation();
 }
 
 static bool tx_cut_asked(void)
 {
     return atomic_load(&g_tx_worker_known) && pthread_equal(pthread_self(), g_tx_worker) &&
-           atomic_load(&g_tx_cut_gen) != g_tx_taken_gen;
+           arq_modem_cut_generation() != g_tx_taken_gen;
 }
 
 /* The cut, if one was asked for: the audio not yet played is dropped, so the
@@ -1903,9 +1897,12 @@ static bool tx_cut_now(void)
     return true;
 }
 
-static void key_and_play(generic_modem_t *g_modem, int32_t *tx_buffer, size_t total_samples,
-                         float peak_fs)
+static void key_and_play(int mode, size_t frame_size, int32_t *tx_buffer,
+                         size_t total_samples, float peak_fs)
 {
+    /* A pattern has no coded frame. Keep its short ACK or BREAK intact,
+     * as before; only a coded keydown participates in TX cancellation. */
+    bool coded = frame_size != 0;
     /* Publish the post-gain, pre-saturation TX peak for the UI meter.
      * peak_fs was accumulated as |fs| inside tx_sample_with_gain before any
      * clamping, so it reflects the true level: at 0 dBFS the signal is right
@@ -1927,7 +1924,7 @@ static void key_and_play(generic_modem_t *g_modem, int32_t *tx_buffer, size_t to
 
     /* === STEP 2: Key transmitter and send pre-generated audio === */
 
-    if (tx_cut_asked())
+    if (coded && tx_cut_asked())
     {
         /* Cut before it keyed: the carousel still waits for its end. */
         HLOGI("modem-tx", "keydown dropped before keying (ABORT)");
@@ -1935,7 +1932,7 @@ static void key_and_play(generic_modem_t *g_modem, int32_t *tx_buffer, size_t to
         return;
     }
     ptt_on();
-    arq_modem_ptt_on(g_modem->mode, g_modem->payload_bytes_per_modem_frame + 2);
+    arq_modem_ptt_on(mode, frame_size);
 
     if (virtual_clock_enabled())
     {
@@ -1959,7 +1956,7 @@ static void key_and_play(generic_modem_t *g_modem, int32_t *tx_buffer, size_t to
                (size_buffer(playback_buffer) > 0 ||
                 time_now_ms() < t0_ms + burst_ms + tail_ms))
         {
-            if (tx_cut_now())
+            if (coded && tx_cut_now())
             {
                 HLOGI("modem-tx", "keydown cut short (%s)", atomic_load(&g_tx_cut_why));
                 break;
@@ -2009,7 +2006,7 @@ static void key_and_play(generic_modem_t *g_modem, int32_t *tx_buffer, size_t to
          * on a HERMES SHM station the radio daemon holds it there. */
         while (waited_us < playback_duration_us && !mercury_stop)
         {
-            if (tx_cut_now())
+            if (coded && tx_cut_now())
             {
                 HLOGI("modem-tx", "keydown cut short (%s) %llu of %llu ms in",
                       atomic_load(&g_tx_cut_why),
@@ -2110,7 +2107,8 @@ int send_modulated_data(generic_modem_t *g_modem, uint8_t *bytes_in, int frames_
         tx_buffer[total_samples++] = 0;
     pthread_mutex_unlock(ilock);
 
-    key_and_play(g_modem, tx_buffer, total_samples, peak_fs);
+    key_and_play(g_modem->mode, g_modem->payload_bytes_per_modem_frame + 2,
+                 tx_buffer, total_samples, peak_fs);
 
     free(tx_buffer);
     free(mod_out_short);
@@ -2220,7 +2218,8 @@ static int send_modulated_keydown(generic_modem_t *g_modem, const arq_keydown_t 
     }
 
     maybe_switch_modem_mode(g_modem, kd->f[0].mode, RX, true);
-    key_and_play(g_modem, tx_buffer, total, peak_fs);
+    key_and_play(g_modem->mode, g_modem->payload_bytes_per_modem_frame + 2,
+                 tx_buffer, total, peak_fs);
 
     free(tx_buffer);
     free(mod_out_short);
@@ -2230,8 +2229,7 @@ static int send_modulated_keydown(generic_modem_t *g_modem, const arq_keydown_t 
 /* Switch to an action's mode, check its frame size, and read its frames out
  * of the ARQ TX ring into *buf (grown as needed).  0 on success. */
 static int read_action_frames(generic_modem_t *modem, const arq_action_t *action,
-                              bool arq_policy_ready, uint8_t **buf, size_t *cap,
-                              int *frames_out)
+                              uint8_t **buf, size_t *cap, int *frames_out)
 {
     cbuf_handle_t ring = NULL;
     if (action->type == ARQ_ACTION_TX_CONTROL)
@@ -2241,7 +2239,11 @@ static int read_action_frames(generic_modem_t *modem, const arq_action_t *action
     else
         return -1;
 
-    if (action->mode >= 0 && arq_policy_ready)
+    /* Whatever tx_thread's snapshot said: it is taken before the wait for an
+     * action, and an action comes only from a running ARQ.  At startup the
+     * snapshot said "not ready", the mode stayed, and an MFSK CALL went out as
+     * seven raw DATAC16 frames. */
+    if (action->mode >= 0)
         maybe_switch_modem_mode(modem, action->mode, RX, true);
 
     pthread_mutex_lock(&modem_pool_lock);
@@ -2273,14 +2275,10 @@ static int read_action_frames(generic_modem_t *modem, const arq_action_t *action
     return 0;
 }
 
-/* Emit a Welch-Costas MFSK pattern ACK.  Sibling of send_modulated_data:
- * reuses the same head-silence / ptt_on / playback / ptt_off path so the
- * TX_STARTED/TX_COMPLETE events fire identically to a coded frame.  The tone
- * burst is generated at the MFSK passband geometry (8 kHz); the mode argument
- * only names which payload mode the ARQ layer keyed at (for logging). */
-static int send_pattern_ack(generic_modem_t *g_modem, int mode, int pattern_kind)
+/* Play the pattern on the same clock and with the same relay delay
+ * as a coded frame, without changing the modem's current codec. */
+static int send_pattern_ack(int pattern_kind)
 {
-    (void)mode;
     if (atomic_load(&g_tune_active))
     {
         HLOGW("modem", "TX suppressed: tuning carrier active (send TUNE OFF)");
@@ -2300,9 +2298,8 @@ static int send_pattern_ack(generic_modem_t *g_modem, int mode, int pattern_kind
         return -1;
     }
 
-    int samples_head = FREEDV_FS_8000 * 100 / 1000;   /* 100 ms head silence  */
-    int inter_burst  = 200;
-    int samples_tail = FREEDV_FS_8000 * inter_burst / 1000;
+    int samples_head = FREEDV_FS_8000 * TX_HEAD_SILENCE_MS / 1000;
+    int samples_tail = FREEDV_FS_8000 * TX_TAIL_SILENCE_MS / 1000;
     size_t total = (size_t)samples_head + (size_t)n_pat + (size_t)samples_tail;
 
     int32_t *tx_buffer = (int32_t *)malloc(total * sizeof(int32_t));
@@ -2322,27 +2319,7 @@ static int send_pattern_ack(generic_modem_t *g_modem, int mode, int pattern_kind
     for (int i = 0; i < samples_tail; i++) tx_buffer[k++] = 0;
     free(pat);
 
-    {
-        float dbfs = -120.0f;
-        if (peak_fs > 0.0f)
-        {
-            float lin = peak_fs / 2147483648.0f;
-            dbfs = 20.0f * log10f(lin);
-            if (dbfs < -120.0f) dbfs = -120.0f;
-        }
-        atomic_store(&g_tx_peak_dbfs, dbfs);
-    }
-
-    ptt_on();
-    arq_modem_ptt_on(MERCURY_MODE_MFSK, 0);
-    usleep(10000);
-    write_buffer(playback_buffer, (uint8_t *)tx_buffer, total * sizeof(int32_t));
-    uint64_t playback_duration_us = ((uint64_t)total * 1000000ULL) / FREEDV_FS_8000;
-    usleep((useconds_t)playback_duration_us);
-    usleep(TAIL_TIME_US);
-    ptt_off();
-    arq_modem_ptt_off();
-
+    key_and_play(MERCURY_MODE_MFSK, 0, tx_buffer, total, peak_fs);
     free(tx_buffer);
     HLOGD("modem-tx", "Pattern ACK sent (%s)",
           pattern_kind == 1 ? "BREAK" : "ACK");
@@ -3632,8 +3609,12 @@ void *tx_thread(void *g_modem)
         int beacon_mode = beacon_next_mode();
         bool beacon_ready = beacon_mode >= 0 && !arq_tx_queued &&
                             !arq_session_active() && !bcast_carousel_sending();
+        /* Application backlog includes bytes in flight, not work this
+         * thread can send. Wait on the action queue so the FSM can wake
+         * us with its next keydown instead of polling after 100 ms. */
         bool local_tx_queued =
-            arq_tx_queued ||
+            (pending_arq_data > 0) ||
+            (pending_arq_control > 0) ||
             (pending_broadcast > 0) ||
             beacon_ready;
         if (arq_policy_ready && arq_snapshot.trx != TX && arq_tx_queued)
@@ -3704,13 +3685,13 @@ void *tx_thread(void *g_modem)
         }
         /* After the wait, not before it: a DISCONNECT queued behind an ABORT
          * that came during the wait is taken at the ABORT's count. */
-        tx_note_taken();
+        tx_note_taken(have_action ? &action : NULL);
 
         if (have_action && action.type == ARQ_ACTION_TX_PATTERN)
         {
             /* Pattern ACK: a self-contained MFSK tone burst.  Emit it directly
              * without touching the codec/mode (it is not a coded frame). */
-            if (send_pattern_ack(modem, action.mode, action.pattern_kind) == 0)
+            if (send_pattern_ack(action.pattern_kind) == 0)
                 sent_from_action = true;
             else
             {
@@ -3725,7 +3706,7 @@ void *tx_thread(void *g_modem)
             int a_frames = 0;
             if (action.type == ARQ_ACTION_MODE_SWITCH)
             {
-                if (action.mode >= 0 && arq_policy_ready)
+                if (action.mode >= 0)
                     maybe_switch_modem_mode(modem, action.mode, RX, true);
                 sent_from_action = true;
             }
@@ -3742,8 +3723,8 @@ void *tx_thread(void *g_modem)
                 free(action.keydown);
                 sent_from_action = true;
             }
-            else if (read_action_frames(modem, &action, arq_policy_ready,
-                                        &data, &data_size, &a_frames) == 0)
+            else if (read_action_frames(modem, &action, &data, &data_size,
+                                        &a_frames) == 0)
             {
                 /* The ARQ's own station ID (#754): it waits for the end of its
                  * keydown, to place a call held behind it. */
@@ -3758,6 +3739,15 @@ void *tx_thread(void *g_modem)
                 if (station_id)
                     arq_notify_station_id_sent(rc == 0);
             }
+        }
+
+        /* The action may have changed the mode, and the sizes above are the old
+         * one's: what follows would key a frame cut to the wrong size, or read
+         * past the end of data.  Start over with the sizes of the mode now on. */
+        if (have_action)
+        {
+            beacon_wait_since = 0;
+            continue;
         }
 
         cbuf_handle_t arq_tx_buffer = (payload_bytes_per_modem_frame == 14) ? data_tx_buffer_arq_control : data_tx_buffer_arq;

@@ -73,6 +73,31 @@ void test_soft_demapper_agrees_with_the_mapper(void) {
   }
 }
 
+/* One input at a time takes the scalar path. Include partial groups,
+ * exact batch boundaries and a few symbols beyond two QPSK batches. */
+void test_soft_demapper_batches_match_single_symbols(void) {
+  enum { N = 131 };
+  static const int lengths[] = {1, 3, 4, 5, 15, 16, 17, 63, 64, 65, N};
+  COMP sym[N];
+  float amp[N], expected[6 * N], actual[6 * N + 1];
+  for (int i = 0; i < N; ++i) {
+    sym[i].real = ((37 * i) % 97 - 48) / 32.0f;
+    sym[i].imag = ((19 * i) % 83 - 41) / 32.0f;
+    amp[i] = (i % 23) / 16.0f;
+  }
+  for (int bps = 2; bps <= 6; bps += 2) {
+    for (int i = 0; i < N; ++i)
+      symbols_to_llrs(expected + bps * i, sym + i, amp + i, 3.0f, 1.0f, bps, 1);
+    for (size_t j = 0; j < sizeof(lengths) / sizeof(lengths[0]); ++j) {
+      int count = lengths[j] * bps;
+      actual[count] = 12345.0f;
+      symbols_to_llrs(actual, sym, amp, 3.0f, 1.0f, bps, lengths[j]);
+      TEST_ASSERT_EQUAL_MEMORY(expected, actual, count * sizeof(float));
+      TEST_ASSERT_EQUAL_FLOAT(12345.0f, actual[count]);
+    }
+  }
+}
+
 void test_decision_directed_estimate_reads_64qam(void) {
   enum { N = 4096 };
   static complex float rx[N];
@@ -151,6 +176,7 @@ int main(void) {
   UNITY_BEGIN();
   RUN_TEST(test_mapper_round_trips_with_unit_energy_and_gray_labels);
   RUN_TEST(test_soft_demapper_agrees_with_the_mapper);
+  RUN_TEST(test_soft_demapper_batches_match_single_symbols);
   RUN_TEST(test_decision_directed_estimate_reads_64qam);
   RUN_TEST(test_qam64c2_clean_frame);
   RUN_TEST(test_qam64c2w_clean_frame);

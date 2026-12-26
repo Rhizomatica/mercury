@@ -295,6 +295,8 @@ void watterson_dispose(watterson_t *w);
  *     8 kHz, 7e-7 Hz at 48 kHz).  Such a tap would be produced less than once
  *     per 2^30 samples and the generator's integer sizes no longer hold.
  *     Pass 0 for a static path instead.
+ *   - with WATTERSON_SPECTRUM_LEGACY, doppler_hz >= sample_rate / 2 (Nyquist),
+ *     where the legacy 2nd-order Butterworth filter is undefined.
  * No path is added and the channel is unchanged on -1.
  */
 int watterson_add_path(watterson_t *w, float delay_ms, float doppler_hz,
@@ -306,9 +308,13 @@ int watterson_add_path(watterson_t *w, float delay_ms, float doppler_hz,
  *   w            - Watterson state
  *   nodb         - Noise density in dB/Hz (e.g. -100)
  *
- * Set nodb <= -160 (or any very negative value) to disable AWGN.
+ * Set nodb <= -160 (or any very negative value, including -INFINITY) to
+ * disable AWGN.
+ *
+ * Returns 0 on success, -1 if nodb is NaN, +INFINITY, or large enough to
+ * overflow the computed noise variance. The channel state is unchanged on -1.
  */
-void watterson_set_noise(watterson_t *w, float nodb);
+int watterson_set_noise(watterson_t *w, float nodb);
 
 /* Reset the SNR power accumulators (sig_pwr_acc / noise_pwr_acc / meas_nsamp).
  * Called automatically by watterson_init(). */

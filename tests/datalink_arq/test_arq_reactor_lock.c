@@ -38,7 +38,8 @@ cbuf_handle_t data_tx_buffer_arq_control;
 
 int  arq_modem_queue_init(size_t capacity) { (void)capacity; return 0; }
 void arq_modem_queue_shutdown(void) { }
-int  arq_modem_enqueue(const arq_action_t *action) { (void)action; return 0; }
+static arq_action_t last_action;
+int  arq_modem_enqueue(const arq_action_t *action) { last_action = *action; return 0; }
 bool arq_modem_dequeue(arq_action_t *action, int timeout_ms) { (void)action; (void)timeout_ms; return false; }
 void arq_modem_set_event_fn(void (*fn)(int mode, bool ptt_on)) { (void)fn; }
 bool arq_modem_channel_busy(void) { return false; }
@@ -493,6 +494,69 @@ void test_wait_gives_up_at_its_limit(void)
     TEST_ASSERT_FALSE(arq_wait_tcp_cmds_handled(50));
 }
 
+/* ---- a short frame fills its mode's frame ----
+ * The CQ and the station ID are 14 bytes.  Queued as they were for an MFSK
+ * mode, the modem refused them for their size and sent them on DATAC16, from
+ * a station that transmits only MFSK; nothing then told the ARQ the ID was
+ * out, and the CONNECT held behind it waited 90 s. */
+static void take_full_frame(int mode, uint8_t frame[INT_BUFFER_SIZE])
+{
+    const arq_mode_timing_t *tm = arq_protocol_mode_timing(mode);
+    TEST_ASSERT_NOT_NULL(tm);
+    size_t len = (size_t)tm->payload_bytes;
+    TEST_ASSERT_EQUAL_INT(ARQ_ACTION_TX_CONTROL, last_action.type);
+    TEST_ASSERT_EQUAL_INT(mode, last_action.mode);
+    TEST_ASSERT_EQUAL_INT(1, last_action.frame_count);
+    TEST_ASSERT_EQUAL_size_t(len, last_action.frame_size);
+    TEST_ASSERT_EQUAL_size_t(len, size_buffer(data_tx_buffer_arq_control));
+    TEST_ASSERT_EQUAL_INT(0, read_buffer(data_tx_buffer_arq_control, frame, len));
+    for (size_t i = STATION_ID_LEN; i < len; i++)
+        TEST_ASSERT_EQUAL_UINT8_MESSAGE(0, frame[i], "the padding is not zeros");
+}
+
+void test_cq_and_station_id_fill_the_frame_of_their_mode(void)
+{
+    static const struct { bool mfsk_only; int bw, mode; } c[] = {
+        { false, ARQ_BANDWIDTH_FULL_HZ,   FREEDV_MODE_DATAC16 },
+        { true,  ARQ_BANDWIDTH_FULL_HZ,   MERCURY_MODE_MFSK },
+        { true,  ARQ_BANDWIDTH_NARROW_HZ, MERCURY_MODE_MFSK_N32 },
+    };
+    static uint8_t storage[DATA_TX_BUFFER_SIZE];
+    data_tx_buffer_arq_control = circular_buf_init(storage, sizeof(storage));
+    g_sess.control_mode = ARQ_CONTROL_MODE;
+    snprintf(arq_conn.my_call_sign, CALLSIGN_MAX_SIZE, "%s", "TESTA");
+    atomic_store(&g_sid_mode, STATION_ID_ALWAYS_ON);
+
+    for (size_t i = 0; i < sizeof(c) / sizeof(c[0]); i++)
+    {
+        uint8_t frame[INT_BUFFER_SIZE];
+        char call[CALLSIGN_MAX_SIZE] = "";
+        int bw = 0;
+        arq_set_tx_mfsk_only(c[i].mfsk_only);
+        arq_conn.bw = c[i].bw;
+
+        arq_cmd_msg_t cmd = { .type = ARQ_CMD_SEND_CQ, .value = c[i].bw };
+        snprintf(cmd.arg0, sizeof(cmd.arg0), "%s", "TESTA");
+        handle_cmd(&cmd);
+        take_full_frame(c[i].mode, frame);
+        TEST_ASSERT_GREATER_OR_EQUAL_INT(0, arq_protocol_parse_cq(frame, last_action.frame_size, call, &bw));
+        TEST_ASSERT_EQUAL_STRING("TESTA", call);
+        TEST_ASSERT_EQUAL_INT(c[i].bw, bw);
+
+        call[0] = '\0';
+        sid_key(1000, STATION_ID_OWED_CALL);
+        take_full_frame(c[i].mode, frame);
+        TEST_ASSERT_EQUAL_INT(0, station_id_parse(frame, last_action.frame_size, call));
+        TEST_ASSERT_EQUAL_STRING("TESTA", call);
+    }
+
+    arq_set_tx_mfsk_only(false);
+    atomic_store(&g_sid_mode, STATION_ID_ALLOW);
+    arq_conn.bw = ARQ_BANDWIDTH_FULL_HZ;
+    circular_buf_free(data_tx_buffer_arq_control);
+    data_tx_buffer_arq_control = NULL;
+}
+
 static int pending_sent, cancel_sent;
 static void count_pending(void) { pending_sent++; }
 static void count_cancel(void)  { cancel_sent++; }
@@ -647,5 +711,6 @@ int main(void)
     RUN_TEST(test_late_connect_handshake_sends_pending_again);
     RUN_TEST(test_abort_holds_a_scanner_until_the_disconnect_finishes);
     RUN_TEST(test_abort_hold_is_bounded_even_if_the_tx_worker_stalls);
+    RUN_TEST(test_cq_and_station_id_fill_the_frame_of_their_mode);
     return UNITY_END();
 }

@@ -26,10 +26,6 @@ static int setenv(const char *name, const char *value, int overwrite)
 static int unsetenv(const char *name) { return _putenv_s(name, ""); }
 #endif
 
-#ifdef __linux__
-#include <sys/resource.h>   /* the allocation-failure test, below: Linux only */
-#include <unistd.h>
-#endif
 #include "unity.h"
 #include "fff.h"
 
@@ -42,6 +38,18 @@ DEFINE_FFF_GLOBALS;
 #include "modem_mfsk.h"        /* MERCURY_MODE_MFSK */
 #include "carousel.h"          /* car_drain_budget_ms */
 #include "framer.h"            /* PACKET_TYPE_ARQ_CONTROL */
+
+/* Fail just the selected PPMd model allocation, not the FSM, the other
+ * model, or the test runner. Other translation units keep their malloc. */
+static int fail_model_at;
+static void *model_malloc(size_t n)
+{
+    if (fail_model_at > 0 && --fail_model_at == 0) return NULL;
+    return malloc(n);
+}
+#define malloc model_malloc
+#include "../../datalink_arq/car_comp.c"
+#undef malloc
 
 /* Provided by arq_test_stubs.c */
 extern void mock_set_uptime_ms(uint64_t ms);
@@ -154,6 +162,7 @@ void setUp(void)
 /* Tests that set these put them back here: a failed assertion leaves at once. */
 void tearDown(void)
 {
+    fail_model_at = 0;
     if (sess.car) car_set_comp(sess.car, false);   /* a fake negotiation can turn it on (#506) */
     atomic_store(&arq_call_retry_slots, ARQ_CALL_RETRY_SLOTS_DEFAULT);
     arq_protocol_set_call_max_s(ARQ_CALL_MAX_S_DEFAULT);
@@ -330,16 +339,9 @@ static void accept_until_fallback(void);
  * having taken the offer, must end the session at connect -- before it keys a
  * first round of plain blocks at a peer that reads them as compressed (the
  * peer drops the first byte of a block that starts with 0x00: silent
- * corruption).  The allocation is made to fail by capping the address space
- * a little above what the process uses; not under a sanitizer, which reserves
- * its own and would not live under the cap. */
-void test_caller_without_memory_for_the_models_closes_at_connect(void)
+ * corruption). Exercise both partial-allocation cleanup paths. */
+static void check_model_failure(int which)
 {
-#if !defined(__linux__)
-    TEST_IGNORE_MESSAGE("needs /proc/self/statm and RLIMIT_AS: Linux only");
-#elif defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
-    TEST_IGNORE_MESSAGE("an address-space cap does not hold under a sanitizer");
-#else
     RESET_FAKE(fake_compression_negotiate);
     fake_compression_negotiate_fake.return_val = true;
     test_callbacks.compression_negotiate = fake_compression_negotiate;
@@ -351,28 +353,20 @@ void test_caller_without_memory_for_the_models_closes_at_connect(void)
     strncpy(ev.remote_call, "DST1", CALLSIGN_MAX_SIZE);
     arq_fsm_dispatch(&sess, &ev);
 
-    unsigned long pages = 0;
-    FILE *f = fopen("/proc/self/statm", "r");
-    TEST_ASSERT_NOT_NULL(f);
-    TEST_ASSERT_EQUAL_INT(1, fscanf(f, "%lu", &pages));
-    fclose(f);
-    struct rlimit old, cap;
-    TEST_ASSERT_EQUAL_INT(0, getrlimit(RLIMIT_AS, &old));
-    cap = old;
-    cap.rlim_cur = (rlim_t)pages * (rlim_t)sysconf(_SC_PAGESIZE) + (1u << 20);
-    TEST_ASSERT_EQUAL_INT(0, setrlimit(RLIMIT_AS, &cap));
-
     ev = make_event(ARQ_EV_RX_ACCEPT);
     ev.session_id = sess.session_id;
     ev.compress = true;
     strncpy(ev.remote_call, "DST1", CALLSIGN_MAX_SIZE);
+    fail_model_at = which;
     arq_fsm_dispatch(&sess, &ev);
 
-    setrlimit(RLIMIT_AS, &old);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, fail_model_at, "the selected allocation was not reached");
     TEST_ASSERT_NOT_NULL_MESSAGE(car_failed(sess.car), "the car did not fail on a missing model");
     TEST_ASSERT_EQUAL_INT_MESSAGE(ARQ_CONN_DISCONNECTING, sess.conn_state, "the session was not ended at connect");
-#endif
 }
+
+void test_caller_without_tx_model_closes_at_connect(void) { check_model_failure(1); }
+void test_caller_without_rx_model_closes_at_connect(void) { check_model_failure(2); }
 
 /* The callee takes the CALL's compression bit to the negotiation once per
  * session, as it does the encryption bit: a repeat of the CALL is not asked
@@ -1648,6 +1642,18 @@ static int answer_mode(int call_mode)
     return fake_send_tx_frame_fake.arg1_val;
 }
 
+void test_narrow_listener_answers_short_control_on_datac16(void)
+{
+    extern int arq_test_session_bw_hz;
+    arq_event_t ev = make_event(ARQ_EV_APP_LISTEN);
+    arq_fsm_dispatch(&sess, &ev);
+    arq_test_session_bw_hz = ARQ_BANDWIDTH_NARROW_HZ;
+    int mode = answer_mode(ARQ_CONTROL_MODE_FAST);
+    arq_test_session_bw_hz = ARQ_BANDWIDTH_FULL_HZ;
+    TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_MODE, mode);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_MODE, sess.call_rx_mode);   /* what the connect log names */
+}
+
 void test_repeat_on_control_mode_is_answered_on_the_floor(void)
 {
     arq_event_t ev = make_event(ARQ_EV_APP_LISTEN);
@@ -2071,6 +2077,8 @@ void test_listen_mode_restored_after_session_ends(void)
 /* The guard expires and our DISCONNECT goes out: a DISCONNECT from the peer
  * after this answers ours (before it, the two crossed -- see
  * test_crossed_disconnect_is_answered). */
+static void goto_connected_callee(void);
+static void no_pattern(int kind);
 static void send_our_disconnect(void)
 {
     arq_event_t ev = make_event(ARQ_EV_TIMER_ACK);
@@ -2145,6 +2153,96 @@ void test_crossed_disconnect_is_answered(void)
     arq_fsm_dispatch(&sess, &ev);
     TEST_ASSERT_EQUAL_INT(1, fake_notify_disconnected_fake.call_count);
     TEST_ASSERT_EQUAL_INT(ARQ_CONN_LISTENING, sess.conn_state);
+}
+
+/* DISCONNECTs a caller keys when it hangs up at once and is never answered. */
+static unsigned unanswered_disconnects(bool tell_twice, bool in_teardown, bool floor)
+{
+    arq_fsm_init(&sess);
+    snprintf(arq_conn.my_call_sign, CALLSIGN_MAX_SIZE, "%s", "AAA");
+    arq_conn.bw = ARQ_BANDWIDTH_FULL_HZ;
+    fake_tx_backlog_fake.return_val = 0;
+    arq_event_t ev = make_event(ARQ_EV_APP_LISTEN);
+    arq_fsm_dispatch(&sess, &ev);
+    ev = make_event(ARQ_EV_APP_CONNECT);
+    strncpy(ev.remote_call, "DST1", CALLSIGN_MAX_SIZE);
+    arq_fsm_dispatch(&sess, &ev);
+    ev = make_event(ARQ_EV_RX_ACCEPT);
+    ev.session_id = sess.session_id;
+    ev.car_ctl_deaf = floor;                /* it hears us on the MFSK floor only */
+    ev.car_call_snr = floor ? -20.0f : 10.0f;
+    strncpy(ev.remote_call, "DST1", CALLSIGN_MAX_SIZE);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_CONNECTED, sess.conn_state);
+    RESET_FAKE(fake_send_tx_frame);
+    RESET_FAKE(fake_notify_disconnected);
+    ev = make_event(ARQ_EV_APP_DISCONNECT);
+    ev.abort = true;
+    ev.tell_twice = tell_twice;
+    arq_fsm_dispatch(&sess, &ev);
+    if (in_teardown)
+        arq_fsm_dispatch(&sess, &ev);       /* the same again, in DISCONNECTING */
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARQ_CONN_DISCONNECTING, sess.conn_state, "it drained first");
+    for (int i = 0; i < 300 && !fake_notify_disconnected_fake.call_count; i++)
+    {
+        unsigned before = fake_send_tx_frame_fake.call_count;
+        TEST_ASSERT_TRUE(sess.deadline_ms != UINT64_MAX);
+        if (sess.deadline_ms > time_now_ms())
+            mock_set_uptime_ms(sess.deadline_ms);
+        ev = make_event(sess.deadline_event);
+        arq_fsm_dispatch(&sess, &ev);
+        if (fake_send_tx_frame_fake.call_count == before)
+            continue;
+        ev = make_event(ARQ_EV_TX_STARTED);
+        arq_fsm_dispatch(&sess, &ev);
+        mock_set_uptime_ms(time_now_ms() + 3700);
+        ev = make_event(ARQ_EV_TX_COMPLETE);
+        arq_fsm_dispatch(&sess, &ev);
+    }
+    TEST_ASSERT_EQUAL_INT(1, fake_notify_disconnected_fake.call_count);
+    return fake_send_tx_frame_fake.call_count;
+}
+
+/* A caller that ends over encryption sends its one DISCONNECT in two copies:
+ * lost, the callee held its host on PENDING, or sat in the session to its
+ * watchdog (#893 review).  One on the floor, where a copy is 13.5 s or more,
+ * and one for the host's ABORT. */
+void test_a_callers_refusal_over_encryption_goes_in_two_copies(void)
+{
+    test_callbacks.send_pattern = no_pattern;       /* the floor needs one */
+    arq_fsm_set_callbacks(&test_callbacks);
+    TEST_ASSERT_EQUAL_UINT(2, unanswered_disconnects(true, false, false));
+    TEST_ASSERT_EQUAL_INT(sess.control_mode, fake_send_tx_frame_fake.arg1_val);
+    TEST_ASSERT_EQUAL_UINT(2, unanswered_disconnects(true, true, false));
+    TEST_ASSERT_EQUAL_UINT(1, unanswered_disconnects(true, false, true));
+    TEST_ASSERT_EQUAL_INT(MERCURY_MODE_MFSK, fake_send_tx_frame_fake.arg1_val);
+    TEST_ASSERT_EQUAL_UINT(1, unanswered_disconnects(false, false, false));
+    test_callbacks.send_pattern = NULL;
+    arq_fsm_set_callbacks(&test_callbacks);
+}
+
+/* The callee's goes once: its linger answers a caller that missed it. */
+void test_a_callees_end_over_encryption_goes_once(void)
+{
+    goto_connected_callee();
+    arq_event_t ev = make_event(ARQ_EV_APP_DISCONNECT);
+    ev.abort = true;
+    ev.tell_twice = true;
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_DISCONNECTING, sess.conn_state);
+    TEST_ASSERT_EQUAL_INT(0, sess.tx_retries_left);
+    RESET_FAKE(fake_send_tx_frame);
+    uint64_t t = time_now_ms();
+    for (int i = 0; i < 2000 && !arq_td_sent(&sess); i++)
+    {
+        t += 100;
+        mock_set_uptime_ms(t);
+        if (t < sess.deadline_ms)
+            continue;
+        ev = make_event(sess.deadline_event);
+        arq_fsm_dispatch(&sess, &ev);
+    }
+    TEST_ASSERT_EQUAL_INT(1, fake_send_tx_frame_fake.call_count);
 }
 
 /* Once ours is out, the peer's DISCONNECT is the answer: nothing more is sent. */
@@ -2954,6 +3052,76 @@ void test_callee_watchdog_sends_one_disconnect_out_of_turn(void)
     TEST_ASSERT_NOT_EQUAL_INT(ARQ_CONN_DISCONNECTING, sess.conn_state);
     TEST_ASSERT_EQUAL_UINT_MESSAGE(sent, fake_send_tx_frame_fake.call_count, "never retried");
     TEST_ASSERT_EQUAL_UINT(1, fake_notify_disconnected_fake.call_count);
+}
+
+/* The callee's watchdog fires with the channel held from then on: by a caught
+ * preamble's reservation, renewed by a false one every 5 s (a sync too, as in
+ * modem.c), after a decoder in sync for the first live_ms; my own last keydown ended tx_ago ms before.  Returns
+ * how long after the watchdog the DISCONNECT was keyed, 0 if never. */
+static uint64_t callee_teardown_held(uint64_t live_ms, uint64_t tx_ago)
+{
+    arq_event_t ev = make_event(ARQ_EV_APP_LISTEN);
+    arq_fsm_dispatch(&sess, &ev);
+    ev = make_event(ARQ_EV_RX_CALL);
+    ev.session_id = 0x21;
+    strncpy(ev.remote_call, "PU2UIT", CALLSIGN_MAX_SIZE);
+    arq_fsm_dispatch(&sess, &ev);
+    ev = make_event(ARQ_EV_RX_CAROUSEL);
+    ev.session_id = 0x21;
+    arq_fsm_dispatch(&sess, &ev);
+
+    uint64_t t0 = sess.car_last_rx_ms + 241000, t = t0;
+    sess.last_tx_end_ms = t0 - tx_ago;
+    mock_set_uptime_ms(t);
+    ev = make_event(ARQ_EV_TIMER_CAROUSEL);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_TD_LOST, sess.teardown);
+    unsigned sent = fake_send_tx_frame_fake.call_count;
+    while (sess.conn_state == ARQ_CONN_DISCONNECTING && !arq_td_sent(&sess) && t < t0 + 200000)
+    {
+        t += 100;
+        mock_set_uptime_ms(t);
+        if (t - t0 < live_ms)
+            sess.last_rx_sync_ms = t;
+        else if ((t - t0 - live_ms) % 5000 == 0 || t - t0 == 100)
+        {
+            sess.last_rx_sync_ms = t;
+            sess.rx_frame_busy_until_ms = t + 26600;
+        }
+        if (t >= sess.deadline_ms)
+        {
+            ev = make_event(sess.deadline_event);
+            arq_fsm_dispatch(&sess, &ev);
+        }
+    }
+    TEST_ASSERT_TRUE(t < t0 + 200000);
+    return fake_send_tx_frame_fake.call_count > sent ? t - t0 : 0;
+}
+
+/* A reservation alone holds the out-of-turn DISCONNECT for one keydown, not
+ * for good.  On air (KG9NI, 2026-12-20 23:06:28Z) it was given up unsent
+ * after 64 s, the caller gone. */
+void test_callee_teardown_outlasts_a_false_preamble(void)
+{
+    uint64_t at = callee_teardown_held(0, 230000);
+    uint64_t longest = car_peer_keydown_max_ms(sess.car) + ARQ_CHANNEL_GUARD_MS;
+    TEST_ASSERT_TRUE_MESSAGE(at >= longest, "keyed inside a keydown's length, or never");
+    TEST_ASSERT_TRUE(at <= longest + 2 * ARQ_CHANNEL_DEFER_MS);
+}
+
+/* ...counted from the end of the blind bound: my keydown just over, what
+ * holds may be the caller's answer to it. */
+void test_callee_teardown_counts_the_hold_from_the_blind_bound(void)
+{
+    uint64_t at = callee_teardown_held(0, 1000);
+    uint64_t longest = car_peer_keydown_max_ms(sess.car) + ARQ_CHANNEL_GUARD_MS;
+    TEST_ASSERT_TRUE_MESSAGE(at + 1000 >= 2 * longest, "keyed too early, or never");
+}
+
+/* A decoder in sync is a signal: never keyed over, and given up as before. */
+void test_callee_teardown_never_keys_over_a_live_sync(void)
+{
+    TEST_ASSERT_EQUAL_UINT64(0, callee_teardown_held(UINT64_MAX, 230000));
 }
 
 /* The callee's host hangs up with the caller quiet ARQ_CAR_PEER_QUIET_MS: no
@@ -5217,7 +5385,8 @@ int main(void)
     RUN_TEST(test_connect_session_id_offers_nothing);
     RUN_TEST(test_connect_offer_is_the_session_ids_low_bit);
     RUN_TEST(test_connect_carries_the_compression_offer_in_the_call);
-    RUN_TEST(test_caller_without_memory_for_the_models_closes_at_connect);
+    RUN_TEST(test_caller_without_tx_model_closes_at_connect);
+    RUN_TEST(test_caller_without_rx_model_closes_at_connect);
     RUN_TEST(test_compression_offer_of_a_call_is_asked_once);
     RUN_TEST(test_accept_takes_the_compression_answer_and_the_session_asks_once_up);
     RUN_TEST(test_call_retry_deadline_anchored_to_ptt_off);
@@ -5235,6 +5404,7 @@ int main(void)
     RUN_TEST(test_accept_reports_a_call_at_zero_db);
     RUN_TEST(test_control_mode_connect_goes_deaf_at_the_carousels_line);
     RUN_TEST(test_non_control_mode_connect_keeps_datac15s_line);
+    RUN_TEST(test_narrow_listener_answers_short_control_on_datac16);
     RUN_TEST(test_repeat_on_control_mode_is_answered_on_the_floor);
     RUN_TEST(test_wide_caller_also_calls_on_the_500_hz_mfsk);
     RUN_TEST(test_call_mfsk500_off_alternates_floor_and_control_mode);
@@ -5251,6 +5421,8 @@ int main(void)
     RUN_TEST(test_disconnect_from_connected);
     RUN_TEST(test_connect_during_teardown_is_deferred_not_dropped);
     RUN_TEST(test_crossed_disconnect_is_answered);
+    RUN_TEST(test_a_callers_refusal_over_encryption_goes_in_two_copies);
+    RUN_TEST(test_a_callees_end_over_encryption_goes_once);
     RUN_TEST(test_disconnect_after_ours_is_the_answer);
     RUN_TEST(test_peer_calling_again_ends_teardown);
     RUN_TEST(test_ending_callee_takes_a_call_from_any_callsign);
@@ -5290,6 +5462,9 @@ int main(void)
     RUN_TEST(test_watchdog_sends_one_disconnect_then_tells_the_host);
     RUN_TEST(test_watchdog_disconnect_mfsk_only);
     RUN_TEST(test_callee_watchdog_sends_one_disconnect_out_of_turn);
+    RUN_TEST(test_callee_teardown_outlasts_a_false_preamble);
+    RUN_TEST(test_callee_teardown_counts_the_hold_from_the_blind_bound);
+    RUN_TEST(test_callee_teardown_never_keys_over_a_live_sync);
     RUN_TEST(test_callee_hangup_on_a_quiet_caller_tells_it_once);
     RUN_TEST(test_callee_ends_when_a_hung_up_callers_disconnect_is_lost);
     RUN_TEST(test_callee_hangup_on_a_live_caller_waits_for_its_slot);

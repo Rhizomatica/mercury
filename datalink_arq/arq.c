@@ -110,6 +110,16 @@ static arq_xs_t g_xs;
  * answer at the caller, the CALL's offer and our answer at the callee.  Kept
  * here, not in the session.  Guarded by g_app_tx_mtx, like g_xs. */
 static struct { uint8_t session_id; bool valid, caller, offer, accept; } g_neg;
+/* A CALL that offers encryption this station does not take ([crypto] off, or
+ * no key for the caller) is said in the log as it is answered, before any
+ * connect -- a caller requiring encryption hangs up at once, often before the
+ * callee's session is up, and nothing else tells the callee's host why.  It can
+ * then turn encryption on and call back. */
+static void note_offer_answered_clear(const char *remote_call)
+{
+    HLOGI(LOG_COMP, "%s's CALL offers encryption; answering in the clear "
+          "(encryption is off here, or there is no key for it)", remote_call);
+}
 /* The compression negotiation's (#506): the same shape as g_neg, without a key
  * exchange -- our CALL's offer and the ACCEPT's answer at the caller, the
  * CALL's offer and our answer at the callee.  Guarded by g_app_tx_mtx. */
@@ -288,6 +298,19 @@ static void cb_send_tx_frame(int packet_type, int mode,
     if (!frame || frame_size == 0 || frame_size > INT_BUFFER_SIZE)
         return;
 
+    /* The CQ and the station ID are 14 bytes on any mode: fill the frame, as
+     * the FSM's send_frame does, or the modem refuses it for its size and a
+     * station that transmits only MFSK sends it on DATAC16. */
+    uint8_t padded[INT_BUFFER_SIZE];
+    const arq_mode_timing_t *tm = arq_protocol_mode_timing(mode);
+    if (tm && frame_size < (size_t)tm->payload_bytes)
+    {
+        memcpy(padded, frame, frame_size);
+        memset(padded + frame_size, 0, (size_t)tm->payload_bytes - frame_size);
+        frame = padded;
+        frame_size = (size_t)tm->payload_bytes;
+    }
+
     cbuf_handle_t dst = (packet_type == PACKET_TYPE_ARQ_DATA)
                         ? data_tx_buffer_arq
                         : data_tx_buffer_arq_control;
@@ -371,7 +394,15 @@ static bool g_failed_replaced;
  * held above 0 in between: 0 says the peer has it all. */
 static void crypto_abort(const char *why)
 {
-    arq_event_t ev = { .id = ARQ_EV_APP_DISCONNECT };
+    /* As the host's ABORT ends it: nothing of this session may go on the air
+     * any more (its bytes are dropped below; anything else would go clear),
+     * so there is nothing to deliver.  A plain DISCONNECT drained the
+     * carousel first: on air (AG7JC, 2026-12-22) a station in required mode
+     * that met a clear peer went on keying the floor for 95 s, until its
+     * host's call timeout, and its peer sat 148 s in a drain after a wrong
+     * key.  ev.abort drops the carousel and sends one DISCONNECT, the
+     * caller's in two copies off the floor (ev.tell_twice). */
+    arq_event_t ev = { .id = ARQ_EV_APP_DISCONNECT, .abort = true, .tell_twice = true };
 
     HLOGW(LOG_COMP, "Ending the session: %s", why);
     pthread_mutex_lock(&g_app_tx_mtx);
@@ -1025,9 +1056,14 @@ static bool cb_crypto_negotiate(arq_neg_step_t step, const char *remote_call,
                                 uint8_t session_id, bool peer_bit)
 {
     bool bit = false;
+    bool clear_offer = false;
 
     if (arq_crypto_mode() == ARQ_CRYPTO_OFF)
+    {
+        if (step == ARQ_NEG_CALL_IN && peer_bit)
+            note_offer_answered_clear(remote_call);
         return false;
+    }
     pthread_mutex_lock(&g_app_tx_mtx);
     switch (step)
     {
@@ -1042,6 +1078,7 @@ static bool cb_crypto_negotiate(arq_neg_step_t step, const char *remote_call,
         g_neg.valid = true; g_neg.session_id = session_id; g_neg.caller = false;
         g_neg.offer = peer_bit;
         g_neg.accept = arq_crypto_answer_call(remote_call, peer_bit) == ARQ_CRYPTO_ANSWER_SECURE;
+        clear_offer = peer_bit && !g_neg.accept;
         break;
     case ARQ_NEG_ACCEPT_OUT:
         bit = g_neg.valid && g_neg.session_id == session_id && g_neg.accept;
@@ -1055,6 +1092,8 @@ static bool cb_crypto_negotiate(arq_neg_step_t step, const char *remote_call,
         break;
     }
     pthread_mutex_unlock(&g_app_tx_mtx);
+    if (clear_offer)
+        note_offer_answered_clear(remote_call);
     return bit;
 }
 

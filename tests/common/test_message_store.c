@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "message_store.h"
 #include "hermes_log.h"
@@ -20,7 +21,7 @@ void hermes_logf(hermes_log_level_t level, const char *component,
     (void)level; (void)component; (void)fmt;
 }
 
-static const char *TEST_PATH = "/tmp/mercury_msgstore_test.jsonl";
+static char TEST_PATH[] = "mercury_msgstore_test_XXXXXX";
 
 static char get_buf[8192];
 
@@ -403,6 +404,13 @@ void test_out_of_order_and_negative_seq_are_renumbered(void)
 
 int main(void)
 {
+    /* Concurrent suites must not share the store or its .tmp rewrite. */
+    int fd = mkstemp(TEST_PATH);
+    if (fd < 0) {
+        perror("mkstemp");
+        return 1;
+    }
+    close(fd);
     UNITY_BEGIN();
     RUN_TEST(test_append_and_get_roundtrip);
     RUN_TEST(test_since_follows_seq_across_restart_and_rollover);

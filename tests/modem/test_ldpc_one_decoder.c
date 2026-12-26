@@ -226,6 +226,32 @@ static void test_datac16_near_cliff(void)
 #endif
 }
 
+/* A new instance for every packet: a long run on one receiver hides
+ * the first packet's soft-decision scale. */
+static void test_qam64_first_burst(void)
+{
+    struct freedv *tx = freedv_open(FREEDV_MODE_QAM64C2);
+    TEST_ASSERT_NOT_NULL(tx);
+    freedv_set_frames_per_burst(tx, 1);
+    int n = freedv_get_n_tx_preamble_modem_samples(tx) +
+            freedv_get_n_tx_modem_samples(tx) + freedv_get_n_tx_postamble_modem_samples(tx);
+    short *buf = malloc((size_t)(3200 + 2 * n) * sizeof(*buf));
+    TEST_ASSERT_NOT_NULL(buf);
+    struct result r = {0};
+    rng_s = 20261222ULL;
+    for (int i = 0; i < 12; i++) {
+        struct freedv *rx = freedv_open(FREEDV_MODE_QAM64C2);
+        TEST_ASSERT_NOT_NULL(rx);
+        freedv_set_frames_per_burst(rx, 1);
+        int total = make_burst(tx, 13.25, buf);
+        run_rx(rx, buf, total, &r);
+        freedv_close(rx);
+    }
+    free(buf);
+    freedv_close(tx);
+    TEST_ASSERT_GREATER_OR_EQUAL_INT(10, r.ok);
+}
+
 int main(void)
 {
     BE = &modem_backend_freedv;
@@ -234,5 +260,6 @@ int main(void)
     RUN_TEST(test_decode_uses_the_decoder);
     RUN_TEST(test_datac1_near_cliff);
     RUN_TEST(test_datac16_near_cliff);
+    RUN_TEST(test_qam64_first_burst);
     return UNITY_END();
 }

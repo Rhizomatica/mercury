@@ -75,6 +75,8 @@ typedef enum
                           * its one DISCONNECT, on the control mode, is due */
     ARQ_TD_LOST_QUEUED,  /* the same two phases for the watchdog          */
     ARQ_TD_LOST_SENT,
+    ARQ_TD_TELL_TWICE,   /* DISCONNECTING: a caller ending over encryption; its
+                          * one DISCONNECT, in two copies, is due           */
     ARQ_TD_LINGER,       /* LISTENING, a callee whose DISCONNECT went
                           * unanswered (end_unanswered): the session's seed
                           * is kept ARQ_LINGER_MS from state_enter_ms, and
@@ -179,6 +181,9 @@ typedef struct
     /* APP_DISCONNECT from the host's ABORT: drop what is still in flight and
      * go at once, rather than drain it first as DISCONNECT does (#218). */
     bool     abort;
+    /* With abort, from Mercury itself (arq.c, crypto_abort): the caller's one
+     * DISCONNECT goes in two copies (unretried_disconnect_copies). */
+    bool     tell_twice;
 
     /* Call setup */
     char     remote_call[CALLSIGN_MAX_SIZE];

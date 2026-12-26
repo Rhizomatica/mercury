@@ -589,6 +589,10 @@ static void send_call_accept(arq_session_t *sess, bool is_accept)
          * sends both on MFSK (arq_call_carrier, accept_keys). */
         int mode = is_accept ? (sess->call_rx_mode > 0 ? sess->call_rx_mode : sess->control_mode)
                              : arq_call_carrier(sess);
+        /* PSKC spans 1300 Hz. Both control carriers are heard in
+         * parallel, so a narrow station can still answer on DATAC16. */
+        if (is_accept && mode == ARQ_CONTROL_MODE_FAST && bw_hz == ARQ_BANDWIDTH_NARROW_HZ)
+            mode = sess->call_rx_mode = ARQ_CONTROL_MODE;   /* the connect log names the ACCEPT's carrier */
         if (!is_accept) {
             sess->call_carrier = mode;
             sess->call_sends_done++;
@@ -687,16 +691,24 @@ static void send_disconnect_frame(arq_session_t *sess)
  * the peer's answer to it would key over the second (sim: 650 ms both
  * keyed), losing a caller the answer it waits for.  On the floor it is
  * already about 10 dB deeper, and a second MFSK frame would hold the channel
- * 13.5 s more (26 s at 500 Hz). */
+ * 13.5 s more (26 s at 500 Hz).
+ *
+ * Two as well from a caller ending over encryption (ARQ_TD_TELL_TWICE), off the
+ * floor: no linger tells a callee that missed it, which holds its host on
+ * PENDING, or sits in the session to its watchdog.  Not retried instead: a
+ * callee still in ACCEPTING does not answer a DISCONNECT, so every retry
+ * would go out, 40 s of keying on the floor and 81 s at 500 Hz (#893
+ * review). */
 static int unretried_disconnect_copies(const arq_session_t *sess)
 {
     /* The link has just failed: how well the peer hears us is not known. */
     if (arq_td_lost(sess))
         return 2;
-    if (session_ctl_mode(sess) != sess->control_mode || !sess->car ||
-        !car_peer_hears_ctl_marginal(sess->car))
+    if (session_ctl_mode(sess) != sess->control_mode || !sess->car)
         return 1;
-    return 2;
+    if (sess->teardown == ARQ_TD_TELL_TWICE)
+        return 2;
+    return car_peer_hears_ctl_marginal(sess->car) ? 2 : 1;
 }
 
 /* The air time of a DISCONNECT that is never retried, all its copies. */
@@ -1640,6 +1652,31 @@ static bool channel_provably_clear(const arq_session_t *sess, uint64_t now)
                   ARQ_CHANNEL_GUARD_MS;
 }
 
+/* The callee's out-of-turn DISCONNECT held by a reservation alone (a caught
+ * preamble, a NAV header; no decoder in sync, no busy detector) for longer
+ * than any keydown of the caller's: not the caller.  The carousel's rule for
+ * its own keydowns (defer_if_busy, #607), which the teardown did not have:
+ * each false preamble renews the reservation, and the DISCONNECT was given up
+ * unsent.  On air (KG9NI, 2026-12-20 23:06:28Z, MFSK500) the channel read
+ * busy for 64 s with the caller gone.  The hold counts from the blind bound's
+ * end (channel_provably_clear), not from before it: until then the bound is
+ * what waits, and the caller may still be answering my keydown.
+ *
+ * A live signal during the hold counts towards it: a keydown whose preamble
+ * is caught just after one, and which no decoder then holds, is waited for
+ * less.  Never keyed over while a decoder is in sync, as defer_if_busy.
+ * Restarting the hold there needs state of its own (#846 review). */
+static bool reservation_outlasted(const arq_session_t *sess, uint64_t now)
+{
+    int k = peer_is_transmitting(sess);
+    if (k != CAR_KEYED_PREAMBLE && k != CAR_KEYED_NAV)
+        return false;
+    uint64_t longest = (uint64_t)car_peer_keydown_max_ms(sess->car) + ARQ_CHANNEL_GUARD_MS;
+    /* the first defer is at the hold's start: n of them are n - 1 steps */
+    return (uint64_t)sess->defer_count * ARQ_CHANNEL_DEFER_MS >= longest + ARQ_CHANNEL_DEFER_MS &&
+           (!sess->last_tx_end_ms || now >= sess->last_tx_end_ms + 2 * longest);
+}
+
 static bool abort_teardown(arq_session_t *sess, uint64_t now)
 {
     if (sess->conn_state != ARQ_CONN_DISCONNECTING)
@@ -1672,6 +1709,14 @@ static bool abort_teardown(arq_session_t *sess, uint64_t now)
     HLOGI(LOG_COMP, "ABORT: one DISCONNECT, no retries: in my next slot, or out of turn in %llu ms "
           "on a clear channel", (unsigned long long)(sess->teardown_deadline_ms - now));
     return false;
+}
+
+/* The caller's DISCONNECT, not queued yet, goes in two copies, or not. */
+static void tell_twice(arq_session_t *sess, bool twice)
+{
+    if (sess->conn_state == ARQ_CONN_DISCONNECTING && sess->car && car_is_master(sess->car) &&
+        (sess->teardown == ARQ_TD_NONE || sess->teardown == ARQ_TD_TELL_TWICE))
+        sess->teardown = twice ? ARQ_TD_TELL_TWICE : ARQ_TD_NONE;
 }
 
 /* The caller's DISCONNECT: when it would run into a slot of the callee's,
@@ -1707,7 +1752,9 @@ static bool car_disconnect_must_wait(arq_session_t *sess, const arq_event_t *ev,
  * can go. */
 static bool car_drained(const arq_session_t *sess)
 {
-    return car_is_drained(sess->car) && session_tx_backlog(sess) == 0;
+    /* ...but for bytes queued to a peer whose application has gone. */
+    return car_is_drained(sess->car) &&
+           (session_tx_backlog(sess) == 0 || car_peer_ending(sess->car));
 }
 
 static void fsm_disconnected(arq_session_t *sess, const arq_event_t *ev)
@@ -2880,8 +2927,14 @@ static void fsm_disconnecting(arq_session_t *sess, const arq_event_t *ev)
                  * caller can't hear it, and with no retries it would be lost.
                  * Held, the slots go on: the caller's keydown is followed by
                  * my slot, which carries it (car_io_end). */
-                if (!sess->tx_active && !peer_is_transmitting(sess) && channel_provably_clear(sess, now))
+                bool outlasted = reservation_outlasted(sess, now);
+                if (!sess->tx_active && (!peer_is_transmitting(sess) || outlasted) &&
+                    channel_provably_clear(sess, now))
                 {
+                    if (outlasted)
+                        HLOGI(LOG_COMP, "DISCONNECT held %u ms, longer than any keydown, by a caught preamble "
+                              "or NAV header alone: not the caller",
+                              (sess->defer_count - 1u) * ARQ_CHANNEL_DEFER_MS);
                     HLOGI(LOG_COMP, "%s: DISCONNECT keyed out of turn on a clear channel",
                           arq_td_lost(sess) ? (strcmp(lost_why(sess), "link lost") ? "Caller silent" : "Link lost") : "ABORT");
                     /* Its copies were timed to be off the air a margin
@@ -2997,8 +3050,12 @@ static void fsm_disconnecting(arq_session_t *sess, const arq_event_t *ev)
             HLOGI(LOG_COMP, "Deferred CONNECT to %s cancelled", sess->pending_connect_call);
             sess->pending_connect_call[0] = '\0';
         }
-        if (ev->abort && abort_teardown(sess, now))
-            return;
+        if (ev->abort)
+        {
+            tell_twice(sess, ev->tell_twice);
+            if (abort_teardown(sess, now))
+                return;
+        }
         break;
 
     case ARQ_EV_APP_STOP_LISTEN:
@@ -3153,8 +3210,8 @@ static bool fsm_connected_carousel(arq_session_t *sess, const arq_event_t *ev)
         }
         if (car_peer_ending(sess->car) && now - sess->car_last_rx_ms >= car_peer_end_wait_ms(sess))
         {
-            /* The callee has all of ours (it says M_END only then) and its
-             * application has hung up: what it still holds is its last word,
+            /* The callee's application has hung up (M_END), so nothing of
+             * ours is owed any more: what it still holds is its last word,
              * lost now as it was at the watchdog, only later.  One DISCONNECT
              * tells it, in case it still hears us; no retries to a peer this
              * quiet. */
@@ -3241,7 +3298,10 @@ static bool fsm_connected_carousel(arq_session_t *sess, const arq_event_t *ev)
             HLOGI(LOG_COMP, "DISCONNECT: nothing left to deliver, ending now");
         car_begin_disconnect(sess, now, false);
         if (ev->abort)
+        {
+            tell_twice(sess, ev->tell_twice);
             abort_teardown(sess, now);
+        }
         return true;
     }
     case ARQ_EV_RX_ACCEPT:
@@ -3257,8 +3317,8 @@ static bool fsm_connected_carousel(arq_session_t *sess, const arq_event_t *ev)
     if (sess->teardown == ARQ_TD_DRAINING && car_drained(sess) && !sess->tx_active &&
         !car_owes_ack(sess->car) && !car_keyed(sess->car))
         car_begin_disconnect(sess, now, false);
-    /* The callee's application has hung up (M_END), and everything is
-     * delivered both ways: the caller ends the session now, its DISCONNECT
+    /* The callee's application has hung up (M_END), and all of its data
+     * is here: the caller ends the session now, its DISCONNECT
      * answered by a pattern.  Left to the callee, the DISCONNECT waited for a
      * poll to give it a slot, and one to acknowledge its last data: below the
      * inline poll, two keydowns more (sim, conn_bench cliff:-5, the callee

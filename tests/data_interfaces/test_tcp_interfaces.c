@@ -9,6 +9,8 @@
  */
 
 #include <stdio.h>
+#include <errno.h>
+#include <stdarg.h>
 #include <stdlib.h>
 #include <pthread.h>
 #include <stdbool.h>
@@ -50,10 +52,17 @@ static int capture_queued_line(const uint8_t *line, size_t len);
 
 /* ---- hermes_log stubs ---- */
 
+static _Thread_local char bcast_error[256];
+
 void hermes_logf(hermes_log_level_t level, const char *component,
                  const char *fmt, ...)
 {
-    (void)level; (void)component; (void)fmt;
+    if (level != HERMES_LOG_LEVEL_ERROR || !component || strcmp(component, "tcp-bcast"))
+        return;
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(bcast_error, sizeof(bcast_error), fmt, ap);
+    va_end(ap);
 }
 
 uint64_t hermes_uptime_ms(void) { return 1000; }
@@ -3082,6 +3091,31 @@ void test_bitrate_query_is_always_answered(void)
         "host asked for BITRATE and got nothing: is the reply rate-limited?");
 }
 
+/* The engine may have started successfully with only the ARQ ports.
+ * Hold the wildcard port throughout so a retry cannot win a bind race. */
+void test_bcast_busy_port_identifies_endpoint_and_error(void)
+{
+    int busy = socket(AF_INET, SOCK_STREAM, 0);
+    TEST_ASSERT_TRUE(busy >= 0);
+    struct sockaddr_in addr = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_ANY) };
+    socklen_t len = sizeof(addr);
+    TEST_ASSERT_EQUAL_INT(0, bind(busy, (struct sockaddr *)&addr, sizeof(addr)));
+    TEST_ASSERT_EQUAL_INT(0, getsockname(busy, (struct sockaddr *)&addr, &len));
+    int port = ntohs(addr.sin_port);
+    bcast_error[0] = '\0';
+    mercury_stop = true;  /* do not enter the accept loop even on a regression */
+    tcp_server_thread(&port);
+    mercury_stop = false;
+    close(busy);
+
+    char endpoint[32], code[24];
+    snprintf(endpoint, sizeof(endpoint), "0.0.0.0:%d", port);
+    snprintf(code, sizeof(code), "(%d)", EADDRINUSE);
+    TEST_ASSERT_NOT_NULL(strstr(bcast_error, "bind"));
+    TEST_ASSERT_NOT_NULL(strstr(bcast_error, endpoint));
+    TEST_ASSERT_NOT_NULL(strstr(bcast_error, code));
+}
+
 /* Real loopback sockets, no modem/audio/radio. The process watchdog makes
  * a regression fail instead of leaving the test runner stuck in join. */
 static void broadcast_shutdown_case(int client_mode)
@@ -3549,6 +3583,7 @@ int main(void)
 {
     UNITY_BEGIN();
     RUN_TEST(test_bcast_disconnect_during_buffer_read);
+    RUN_TEST(test_bcast_busy_port_identifies_endpoint_and_error);
     RUN_TEST(test_bcast_shutdown_no_client);
     RUN_TEST(test_bcast_shutdown_idle_client);
     RUN_TEST(test_bcast_shutdown_disconnected_client);
