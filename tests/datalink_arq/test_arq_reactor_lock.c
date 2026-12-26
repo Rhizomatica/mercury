@@ -624,6 +624,108 @@ void test_abort_holds_a_scanner_until_the_disconnect_finishes(void)
     clear_abort_hold();
 }
 
+/* ---- an answer keyed while LISTENING ends the arrival hold too (#931) ----
+ * The host is on PENDING from the frame's lock.  No session begins, so the
+ * hold is what sends the CANCELPENDING, once the answer is out. */
+static void no_frame(int ptype, int mode, size_t size, const uint8_t *frame, int burst)
+{
+    (void)ptype; (void)mode; (void)size; (void)frame; (void)burst;
+}
+static void no_pattern(int kind) { (void)kind; }
+
+static void dispatch(arq_event_id_t id)
+{
+    arq_event_t ev = { .id = id, .session_id = 5 };
+    arq_fsm_dispatch(&g_sess, &ev);
+}
+
+/* A 3.7 s frame has just been heard to its end, at 4700. */
+static void lock_on_a_frame(void)
+{
+    static const arq_fsm_callbacks_t cbs = { .send_tx_frame = no_frame, .send_pattern = no_pattern };
+    arq_fsm_set_callbacks(&cbs);
+    arq_set_tnc_callbacks(&count_tnc);
+    pending_sent = cancel_sent = 0;
+    arq_fsm_init(&g_sess);
+    g_sess.conn_state = ARQ_CONN_LISTENING;
+    g_sess.session_id = 5;
+    atomic_store(&g_call_seen_ms, 1000);
+    arrival_hold(1000);
+    TEST_ASSERT_EQUAL_INT(1, pending_sent);
+    atomic_store(&g_call_seen_ms, 4700);
+    arrival_hold(4700);
+}
+
+static void end_arrival(void)
+{
+    static const arq_fsm_callbacks_t none = { 0 };
+    atomic_store(&g_call_seen_ms, 0);
+    g_arrival_ms = g_arrival_gone_ms = 0;
+    arq_fsm_release(&g_sess);
+    arq_fsm_init(&g_sess);
+    arq_fsm_set_callbacks(&none);
+    arq_set_tnc_callbacks(NULL);
+}
+
+void test_a_repeated_disconnect_answered_releases_the_scanner(void)
+{
+    lock_on_a_frame();
+    g_sess.deadline_ms    = ARQ_LINGER_MS;      /* waiting for a repeat */
+    g_sess.deadline_event = ARQ_EV_TIMER_RETRY;
+    dispatch(ARQ_EV_RX_DISCONNECT);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARQ_EV_TIMER_ACK, g_sess.deadline_event, "no answer due");
+    arrival_hold(4800);
+    dispatch(ARQ_EV_TIMER_ACK);
+    dispatch(ARQ_EV_TX_STARTED);
+    for (uint64_t t = 5500; t < 7400; t += 100)
+        arrival_hold(t);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, cancel_sent, "released under our answer");
+    dispatch(ARQ_EV_TX_COMPLETE);
+    arrival_hold(7400);
+    arrival_hold(7400 + ARQ_ARRIVAL_GRACE_MS - 1);
+    TEST_ASSERT_EQUAL_INT(0, cancel_sent);
+    for (uint64_t t = 7400 + ARQ_ARRIVAL_GRACE_MS; t < 70000; t += 500)
+        arrival_hold(t);
+    TEST_ASSERT_EQUAL_INT(1, cancel_sent);
+    TEST_ASSERT_EQUAL_INT(1, pending_sent);
+    end_arrival();
+}
+
+/* The DISCONNECT that answers a stale ACCEPT, 27 s long on the 500 Hz floor:
+ * PENDING again every 20 s. */
+void test_a_long_answer_keeps_the_scanner_held(void)
+{
+    lock_on_a_frame();
+    dispatch(ARQ_EV_TIMER_ACK);
+    dispatch(ARQ_EV_TX_STARTED);
+    for (uint64_t t = 5500; t < 32500; t += 500)
+        arrival_hold(t);
+    TEST_ASSERT_EQUAL_INT(2, pending_sent);
+    TEST_ASSERT_EQUAL_INT(0, cancel_sent);
+    dispatch(ARQ_EV_TX_COMPLETE);
+    for (uint64_t t = 32500; t < 70000; t += 500)
+        arrival_hold(t);
+    TEST_ASSERT_EQUAL_INT(1, cancel_sent);
+    TEST_ASSERT_EQUAL_INT(2, pending_sent);
+    end_arrival();
+}
+
+void test_an_answer_that_never_ends_releases_the_scanner(void)
+{
+    lock_on_a_frame();
+    dispatch(ARQ_EV_TIMER_ACK);
+    dispatch(ARQ_EV_TX_STARTED);
+    for (uint64_t t = 5500; t < 1000 + 2 * ARQ_ARRIVAL_MAX_MS; t += 500)
+        arrival_hold(t);
+    TEST_ASSERT_EQUAL_INT(0, cancel_sent);
+    int pendings = pending_sent;
+    for (uint64_t t = 1000 + 2 * ARQ_ARRIVAL_MAX_MS; t < 300000; t += 500)
+        arrival_hold(t);
+    TEST_ASSERT_EQUAL_INT(1, cancel_sent);
+    TEST_ASSERT_EQUAL_INT(pendings, pending_sent);
+    end_arrival();
+}
+
 /* ---- #410 review: a late connect's handshake holds the scanning host ----
  * The ACCEPT fallback's hold ended (CANCELPENDING, g_pending_ms 0), and the
  * caller connected later, inside the fallback: as the responder, the
@@ -711,6 +813,9 @@ int main(void)
     RUN_TEST(test_late_connect_handshake_sends_pending_again);
     RUN_TEST(test_abort_holds_a_scanner_until_the_disconnect_finishes);
     RUN_TEST(test_abort_hold_is_bounded_even_if_the_tx_worker_stalls);
+    RUN_TEST(test_a_repeated_disconnect_answered_releases_the_scanner);
+    RUN_TEST(test_a_long_answer_keeps_the_scanner_held);
+    RUN_TEST(test_an_answer_that_never_ends_releases_the_scanner);
     RUN_TEST(test_cq_and_station_id_fill_the_frame_of_their_mode);
     return UNITY_END();
 }

@@ -698,3 +698,41 @@ never read.  `BUFFER` stays above 0 then: the missing one is never
 acknowledged.  Not modelled: turns, timers, partly received blocks (their
 bytes already read stay unconfirmed), and which end hung up.  A caller that
 hangs up says so only in its last ack, so its callee is not told to stop.
+
+## The caller's DISCONNECT heard again: `RepeatEnd.tla`
+
+The callee answers the caller's DISCONNECT with one ACK pattern and goes
+back to LISTENING.  That pattern lost, the caller sends its DISCONNECT
+again; the callee answers again, for 60 s (`await_repeat`).
+
+Two sessions with the same id on the air, four stations that all hear each
+other, any reception lost.  `Bounded`: a caller's DISCONNECT gets at most
+one answer from each callee, and an answer gets none.  `OwnEnd`: a caller
+ends "answered" only once its own callee has heard it.  `NoFalseAck`: a
+caller still in its session never takes such an answer for the ACK of its
+round.  `Ends`: every caller that hangs up ends.
+
+- `RepeatEnd.cfg`: the code's rule, no error.
+- `RepeatEnd_reached.cfg`: expected to fail (`NeverRepeated`): a caller whose
+  first answer was lost ends answered.  `Mut_repsilent` (the rule before)
+  never reaches it.
+- `Mut_repframe`: the answer is a DISCONNECT frame, and the two callees
+  answer each other for ever (`Bounded`).
+- `Mut_repunkeyed`: the answer is not keyed by its session (`OwnEnd`).
+- `Mut_repanyend`: a repeat is answered whatever ended the session
+  (`NoFalseAck`): the caller may still be in it.
+
+`SessionTeardown.tla` has the answer too, over redials.  Not modelled: time
+(the 60 s and the reply guard).  `NoFalseAck` leaves out a callee that the
+other session's DISCONNECT ended while its own caller went on, which the
+plain CRC allows with or without this rule (`Foreign.cfg`).
+
+### A new CALL, or the end of the wait: `RepeatGuard.tla`
+
+The callee has the old session's seed back from the repeat until its answer
+is out.  A CALL taken meanwhile drops it: ACCEPTING reads a seed as "my
+ACCEPT is out", and a frame then connects (`BeforeConnected`, `FreshCall`;
+`Mut_keepold`).  A repeat queued behind the wait's end is not answered,
+though the event loop handles frames before a timer that is due (`InTime`;
+`Mut_lateanswer`).  `RepeatGuard_reached.cfg` is a witness, expected to fail:
+the new call does connect.

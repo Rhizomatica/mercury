@@ -1926,7 +1926,8 @@ static void abort_hold(uint64_t now)
  * ends and the FSM answers it a pass later, with the PENDING of the call
  * (cb_notify_pending), and a CANCELPENDING in between would let the host go.
  * A frame that is not a CALL for us -- another session's, a station calling
- * someone else -- holds the host for its length and the grace, no more.
+ * someone else -- holds the host for its length and the grace, no more; one
+ * we answer without a session, until our answer is out and the grace after it.
  * A lock that outlasts any frame (ARQ_ARRIVAL_MAX_MS) is noise: released, and
  * not held again until it has gone.
  *
@@ -1987,9 +1988,28 @@ static void arrival_hold(uint64_t now)
         g_arrival_noise = false;
     if (!idle)
     {
-        /* A session has taken over (its own notices follow), or we are keyed,
-         * or the host has asked for the radio back: nothing of this hold left
-         * to say. */
+        /* Keyed while LISTENING: the frame that held the host is being
+         * answered (a caller's repeated DISCONNECT, a stale ACCEPT).  The hold
+         * goes on to the answer's end, and the grace after it: dropped here,
+         * its CANCELPENDING never came.  The bound is for a TX_COMPLETE that
+         * never does. */
+        if (g_arrival_ms && g_sess.conn_state == ARQ_CONN_LISTENING && g_sess.teardown != ARQ_TD_HOLDING)
+        {
+            g_arrival_gone_ms = 0;
+            if (now - g_arrival_ms < 2 * ARQ_ARRIVAL_MAX_MS)
+            {
+                if (now - g_arrival_last_ms >= ARQ_PENDING_HOLD_MS)
+                {
+                    arq_tnc_send_pending();
+                    g_arrival_last_ms = now;
+                }
+                return;
+            }
+            arq_tnc_send_cancelpending();
+            HLOGW(LOG_COMP, "Keyed for longer than any answer: the scanner released");
+        }
+        /* A session has taken over (its own notices follow), or the host has
+         * asked for the radio back: nothing of this hold left to say. */
         g_arrival_ms = g_arrival_gone_ms = 0;
         return;
     }

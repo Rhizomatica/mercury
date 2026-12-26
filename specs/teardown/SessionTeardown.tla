@@ -580,6 +580,8 @@ HearPat(e, f) ==
 \* bytes wait unopened, and M knows which it holds (peer_ended).
 TakesEnd(f) == /\ f.k = "end" /\ st["M"] = "conn" /\ (Mine("M", f) \/ Mutant = "unkeyedend")
                /\ (word # "held" \/ f.g # gen["S"] \/ Mutant = "endheld")
+Repeat(f) == /\ st["S"] = "idle" /\ f.k = "disc" /\ f.sid = sid["S"]
+             /\ \E h \in how : h.e = "S" /\ h.g = gen["S"] /\ h.why \in {"peer", "killed"}
 Receive(e) ==
     /\ q[e] # <<>>
     /\ LET f == Head(q[e]) IN
@@ -636,6 +638,13 @@ Receive(e) ==
              \/ f.k = "disc" /\ f.sid = sid["S"]
           /\ st' = [st EXCEPT !["S"] = "idle"] /\ Pop("S")
           /\ UNCHANGED <<gen, sid, sent, tries, slot, placed, how, mcall, scall, dropped, wish, unasked, word, lostword, mw, sw, mdrain, asked, forced, mend, cut, wordgone, sab>>
+       \* S, back to idle on M's DISCONNECT, hears it again: M missed the
+       \* answer, and gets it again (await_repeat; its wait ends at any time:
+       \* the drop below.  Other stations': RepeatEnd.tla)
+       \/ /\ e = "S" /\ Repeat(f)
+          /\ Len(q["M"]) < QMAX
+          /\ q' = [q EXCEPT !["S"] = Tail(@), !["M"] = Append(@, Pattern(gen["S"]))]
+          /\ UNCHANGED <<st, gen, sid, sent, tries, slot, placed, how, mcall, scall, dropped, wish, unasked, word, lostword, mw, sw, mdrain, asked, forced, mend, cut, wordgone, sab>>
        \* anything else: not for it, or not in its state -- dropped
        \/ /\ ~(f.k = "disc" /\ st[e] \in {"conn", "ending"} /\ f.sid = sid[e])
           /\ ~(f.k = "pat" /\ TakesPat(e) /\ (Mine(e, f) \/ Mutant = "unkeyed"))

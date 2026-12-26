@@ -150,6 +150,7 @@ notices   Mut_buforder                     BufferZero         NoFalseZero       
 notices   Mut_bufunheld                    BufferZero         NoFalseZero            quick
 notices   Mut_bufzeroed                    BufferZero         NoFalseZero            quick
 notices   Mut_early                        CalleeNotices      LateHeld               quick
+notices   Mut_keyed                        CalleeNotices      Settled                quick
 notices   Mut_noguard                      CalleeNotices      Settled                quick
 notices   Mut_silent                       CalleeNotices      Settled                quick
 rungs     Alt_reqonly                      RungAgreement      ok                     quick
@@ -263,6 +264,16 @@ teardown  SessionTeardown_linger           SessionTeardown    ok                
 teardown  SessionTeardown_linger_lossy     SessionTeardown    ok                     huge
 teardown  SessionTeardown_lossy            SessionTeardown    ok                     long
 teardown  SessionTeardown_oneid            SessionTeardown    ok                     quick
+teardown  RepeatEnd                        RepeatEnd          ok                     quick
+teardown  RepeatEnd_reached                RepeatEnd          NeverRepeated          quick
+teardown  Mut_repsilent                    RepeatEnd          ok                     quick
+teardown  Mut_repframe                     RepeatEnd          Bounded                quick
+teardown  Mut_repunkeyed                   RepeatEnd          OwnEnd                 quick
+teardown  Mut_repanyend                    RepeatEnd          NoFalseAck             quick
+teardown  RepeatGuard                      RepeatGuard        ok                     quick
+teardown  Mut_keepold                      RepeatGuard        BeforeConnected        quick
+teardown  Mut_lateanswer                   RepeatGuard        InTime                 quick
+teardown  RepeatGuard_reached              RepeatGuard        NeverUp                quick
 turns     AbortKey                         AbortKey           ok                     quick
 turns     TxCut                            TxCut              ok                     quick
 turns     Mut_latesample                   TxCut              NoStale                quick
