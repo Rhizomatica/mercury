@@ -288,18 +288,26 @@ static void ring_push(const char *line, size_t len, uint64_t seq)
     g_store.seqs[idx] = seq;
 }
 
-/* A loaded line's "seq", or 0 when it has none (a file from before seq). */
+/* A loaded line's "seq", or 0 when it has none (a file from before seq) or one
+ * so near UINT64_MAX that counting on from it could wrap last_seq to 0.  The
+ * limit is no lower than that needs: a seq just below it is taken, and the
+ * store would refuse its own next ones at the following load. */
 static uint64_t line_seq(const char *line)
 {
     const char *p = strstr(line, "\"seq\":");
     if (!p)
         return 0;
     p += 6;
+    p += strspn(p, " \t\r\n");          /* JSON allows whitespace here... */
     if (*p < '0' || *p > '9')
         return 0;
     errno = 0;
-    unsigned long long val = strtoull(p, NULL, 10);
-    if (errno == ERANGE)
+    char *end = NULL;
+    unsigned long long val = strtoull(p, &end, 10);
+    if (errno == ERANGE || val > UINT64_MAX - (1ULL << 32))
+        return 0;
+    end += strspn(end, " \t\r\n");      /* ...and here */
+    if (*end != ',' && *end != '}')
         return 0;
     return (uint64_t)val;
 }

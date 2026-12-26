@@ -402,6 +402,138 @@ void test_out_of_order_and_negative_seq_are_renumbered(void)
     fclose(f);
 }
 
+void test_uint64_max_seq_is_renumbered(void)
+{
+    FILE *f = fopen(TEST_PATH, "w");
+    TEST_ASSERT_NOT_NULL(f);
+    fputs("{\"seq\":5,\"ts\":1,\"ms\":0,\"plane\":\"arq\",\"dir\":\"rx\",\"peer\":\"A\",\"text\":\"first\"}\n", f);
+    fputs("{\"seq\":18446744073709551615,\"ts\":2,\"ms\":0,\"plane\":\"arq\",\"dir\":\"rx\",\"peer\":\"A\",\"text\":\"corrupt\"}\n", f);
+    fputs("{\"seq\":12abc,\"ts\":3,\"ms\":0,\"plane\":\"arq\",\"dir\":\"rx\",\"peer\":\"A\",\"text\":\"garbage\"}\n", f);
+    fclose(f);
+
+    TEST_ASSERT_EQUAL_INT(0, msg_store_init(TEST_PATH, 10));
+    TEST_ASSERT_EQUAL_UINT64(7, msg_store_last_seq());
+
+    msg_store_append("arq", "rx", "A", "after");
+    TEST_ASSERT_EQUAL_UINT64(8, msg_store_last_seq());
+
+    char out[4096];
+    uint64_t last = 0;
+    TEST_ASSERT_GREATER_THAN(0, msg_store_since(5, out, sizeof(out), &last));
+    TEST_ASSERT_EQUAL_UINT64(8, last);
+    TEST_ASSERT_NOT_NULL(strstr(out, "\"seq\":6,"));
+    TEST_ASSERT_NOT_NULL(strstr(out, "\"seq\":7,"));
+    TEST_ASSERT_NOT_NULL(strstr(out, "\"seq\":8,"));
+    TEST_ASSERT_NULL(strstr(out, "18446744073709551615"));
+    TEST_ASSERT_NULL(strstr(out, "12abc"));
+    msg_store_shutdown();
+}
+
+/* A seq just below UINT64_MAX is as corrupt: taken, it wraps last_seq to 0 a
+ * message or two later, and a client's cursor then never sees a new line. */
+void test_seq_near_uint64_max_does_not_wrap_later(void)
+{
+    static const char *const corrupt[] = {
+        "18446744073709551614",     /* UINT64_MAX - 1 */
+        "18446744069414584320",     /* the first one refused */
+    };
+
+    for (size_t i = 0; i < sizeof(corrupt) / sizeof(corrupt[0]); i++)
+    {
+        FILE *f = fopen(TEST_PATH, "w");
+        TEST_ASSERT_NOT_NULL(f);
+        fputs("{\"seq\":5,\"ts\":1,\"ms\":0,\"plane\":\"arq\",\"dir\":\"rx\",\"peer\":\"A\",\"text\":\"first\"}\n", f);
+        fprintf(f, "{\"seq\":%s,\"ts\":2,\"ms\":0,\"plane\":\"arq\",\"dir\":\"rx\",\"peer\":\"A\",\"text\":\"corrupt\"}\n", corrupt[i]);
+        fclose(f);
+
+        TEST_ASSERT_EQUAL_INT(0, msg_store_init(TEST_PATH, 10));
+        TEST_ASSERT_EQUAL_UINT64(6, msg_store_last_seq());
+
+        /* A client at the newest line gets each one stored after it. */
+        uint64_t cursor = msg_store_last_seq();
+        for (uint64_t want = 7; want <= 9; want++)
+        {
+            char out[1024];
+            msg_store_append("arq", "rx", "A", "after");
+            TEST_ASSERT_GREATER_THAN(0, msg_store_since(cursor, out, sizeof(out), &cursor));
+            TEST_ASSERT_EQUAL_UINT64(want, cursor);
+        }
+        msg_store_shutdown();
+
+        /* The file was rewritten with the good numbers. */
+        TEST_ASSERT_EQUAL_INT(0, msg_store_init(TEST_PATH, 10));
+        TEST_ASSERT_EQUAL_UINT64(9, msg_store_last_seq());
+        TEST_ASSERT_TRUE(msg_store_get(1, get_buf, sizeof(get_buf)) > 0);
+        TEST_ASSERT_NOT_NULL(strstr(get_buf, "\"seq\":6,"));
+        msg_store_shutdown();
+    }
+}
+
+/* INT64_MAX is a likely value for a corrupt seq to have.  It is taken, so the
+ * ones counted on from it are too, at each load: refused, they would start from
+ * 1 again once the corrupt line is trimmed off, behind every client's cursor. */
+void test_seq_past_int64_max_goes_on_after_a_restart(void)
+{
+    FILE *f = fopen(TEST_PATH, "w");
+    TEST_ASSERT_NOT_NULL(f);
+    fputs("{\"seq\":9223372036854775807,\"ts\":1,\"ms\":0,\"plane\":\"arq\",\"dir\":\"rx\",\"peer\":\"A\",\"text\":\"corrupt\"}\n", f);
+    fclose(f);
+
+    TEST_ASSERT_EQUAL_INT(0, msg_store_init(TEST_PATH, 3));
+    for (int i = 0; i < 5; i++)
+        msg_store_append("arq", "rx", "A", "before");
+    uint64_t cursor = msg_store_last_seq();
+    TEST_ASSERT_EQUAL_UINT64((uint64_t)INT64_MAX + 5, cursor);
+    msg_store_shutdown();                           /* trims the corrupt line */
+
+    char out[1024];
+    TEST_ASSERT_EQUAL_INT(0, msg_store_init(TEST_PATH, 3));
+    TEST_ASSERT_EQUAL_UINT64(cursor, msg_store_last_seq());
+    msg_store_append("arq", "rx", "A", "after");
+    TEST_ASSERT_GREATER_THAN(0, msg_store_since(cursor, out, sizeof(out), &cursor));
+    TEST_ASSERT_NOT_NULL(strstr(out, "\"text\":\"after\""));
+    TEST_ASSERT_EQUAL_UINT64((uint64_t)INT64_MAX + 6, cursor);
+    msg_store_shutdown();
+}
+
+/* Whitespace on either side of the number is valid JSON (Python's json.dumps
+ * puts a space after every colon): such a seq is kept.  Whitespace followed by
+ * anything else is not. */
+void test_seq_with_whitespace_around_it_is_kept(void)
+{
+    FILE *f = fopen(TEST_PATH, "w");
+    TEST_ASSERT_NOT_NULL(f);
+    fputs("{\"seq\": 50,\"ts\":0,\"ms\":0,\"plane\":\"arq\",\"dir\":\"rx\",\"peer\":\"A\",\"text\":\"dumps\"}\n", f);
+    fputs("{\"seq\":\t 60 ,\"ts\":0,\"ms\":0,\"plane\":\"arq\",\"dir\":\"rx\",\"peer\":\"A\",\"text\":\"both\"}\n", f);
+    fputs("{\"seq\":100 ,\"ts\":1,\"ms\":0,\"plane\":\"arq\",\"dir\":\"rx\",\"peer\":\"A\",\"text\":\"space\"}\n", f);
+    fputs("{\"seq\":200\t ,\"ts\":2,\"ms\":0,\"plane\":\"arq\",\"dir\":\"rx\",\"peer\":\"A\",\"text\":\"tab\"}\n", f);
+    fputs("{\"seq\":900 x,\"ts\":3,\"ms\":0,\"plane\":\"arq\",\"dir\":\"rx\",\"peer\":\"A\",\"text\":\"garbage\"}\n", f);
+    fputs("{\"seq\": -7,\"ts\":3,\"ms\":0,\"plane\":\"arq\",\"dir\":\"rx\",\"peer\":\"A\",\"text\":\"negative\"}\n", f);
+    fputs("{\"ts\":4,\"ms\":0,\"plane\":\"arq\",\"dir\":\"rx\",\"peer\":\"A\",\"text\":\"last\",\"seq\":300 }\n", f);
+    fclose(f);
+
+    TEST_ASSERT_EQUAL_INT(0, msg_store_init(TEST_PATH, 10));
+    TEST_ASSERT_EQUAL_size_t(7, msg_store_count());
+    TEST_ASSERT_EQUAL_UINT64(300, msg_store_last_seq());
+
+    static const uint64_t want[] = { 50, 60, 100, 200, 201, 202, 300 };
+    char out[4096];
+    uint64_t last = 0;
+    for (size_t i = 0; i < sizeof(want) / sizeof(want[0]); i++)
+    {
+        /* Only this line and the later ones come after want[i] - 1. */
+        TEST_ASSERT_GREATER_THAN(0, msg_store_since(want[i] - 1, out, sizeof(out), &last));
+        TEST_ASSERT_EQUAL_UINT64(300, last);
+        TEST_ASSERT_TRUE(msg_store_get(i, get_buf, sizeof(get_buf)) > 0);
+        TEST_ASSERT_EQUAL_INT(0, strncmp(out, get_buf, strlen(get_buf)));
+    }
+    TEST_ASSERT_TRUE(msg_store_get(4, get_buf, sizeof(get_buf)) > 0);
+    TEST_ASSERT_NOT_NULL(strstr(get_buf, "\"seq\":201,"));
+    TEST_ASSERT_TRUE(msg_store_get(5, get_buf, sizeof(get_buf)) > 0);
+    TEST_ASSERT_NOT_NULL(strstr(get_buf, "\"seq\":202,"));
+    msg_store_shutdown();
+}
+
 int main(void)
 {
     /* Concurrent suites must not share the store or its .tmp rewrite. */
@@ -416,6 +548,10 @@ int main(void)
     RUN_TEST(test_since_follows_seq_across_restart_and_rollover);
     RUN_TEST(test_legacy_file_is_numbered_and_kept);
     RUN_TEST(test_out_of_order_and_negative_seq_are_renumbered);
+    RUN_TEST(test_uint64_max_seq_is_renumbered);
+    RUN_TEST(test_seq_near_uint64_max_does_not_wrap_later);
+    RUN_TEST(test_seq_past_int64_max_goes_on_after_a_restart);
+    RUN_TEST(test_seq_with_whitespace_around_it_is_kept);
     RUN_TEST(test_feed_splits_on_newlines);
     RUN_TEST(test_feed_filters_binary);
     RUN_TEST(test_feed_drops_binary_frame_whose_pieces_look_like_text);
