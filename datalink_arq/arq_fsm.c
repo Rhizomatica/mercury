@@ -650,7 +650,7 @@ static int session_ctl_mode(const arq_session_t *sess)
 /* The session's DISCONNECT: the one control frame a session sends outside
  * the carousel (plain CRC, so a peer that has dropped the seed still hears
  * it).  copies: that many back to back, in one keydown. */
-static void send_disconnect_frames(arq_session_t *sess, int copies)
+static void send_disconnect_on(arq_session_t *sess, int mode, int copies)
 {
     uint8_t frame[INT_BUFFER_SIZE];
     uint8_t snr_raw = 0;
@@ -664,7 +664,12 @@ static void send_disconnect_frames(arq_session_t *sess, int copies)
     if (n <= 0)
         return;
     for (int i = copies - 1; i >= 0; i--)
-        send_frame(PACKET_TYPE_ARQ_CONTROL, session_ctl_mode(sess), (size_t)n, frame, i);
+        send_frame(PACKET_TYPE_ARQ_CONTROL, mode, (size_t)n, frame, i);
+}
+
+static void send_disconnect_frames(arq_session_t *sess, int copies)
+{
+    send_disconnect_on(sess, session_ctl_mode(sess), copies);
 }
 
 static void send_disconnect_frame(arq_session_t *sess)
@@ -3093,6 +3098,11 @@ static void fsm_disconnecting(arq_session_t *sess, const arq_event_t *ev)
             if (tm)
                 sess->deadline_ms += (uint64_t)(copies - 1) * (uint64_t)(tm->frame_duration_s * 1000.0f);
         }
+        else if (sess->teardown == ARQ_TD_NONE && sess->car_session &&
+                 session_ctl_mode(sess) == ARQ_CONTROL_MODE && car_short_disconnect(sess->car, now))
+            /* Keep the long mode's answer window. TIMER_RETRY still
+             * sends on the regular carrier if this first try is lost. */
+            send_disconnect_on(sess, ARQ_CONTROL_MODE_FAST, 1);
         else
             send_disconnect_frame(sess);
         sess->deadline_event = ARQ_EV_TIMER_RETRY;

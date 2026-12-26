@@ -3202,10 +3202,9 @@ int arq_set_listen_mode(int mode)
 
 void arq_set_active_modem_mode(int mode, size_t frame_size)
 {
-    /* Only record payload_mode for data modes: a control-mode TX switch
-     * (DATAC16) must not overwrite it. */
+    /* Neither the long nor the short control TX changes the payload mode. */
     pthread_mutex_lock(&g_sess_lock);
-    if (mode != g_sess.control_mode)
+    if (mode != g_sess.control_mode && mode != ARQ_CONTROL_MODE_FAST)
         g_sess.payload_mode = mode;
     pthread_mutex_unlock(&g_sess_lock);
     pthread_mutex_lock(&g_conn_lock);
