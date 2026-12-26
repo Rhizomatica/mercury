@@ -84,11 +84,30 @@
 (* waits the floor's interval.  An MFSK-only C: every CALL on the floor,   *)
 (* Deep or not (ScanCarriers: never on deep, which no scanner catches).    *)
 (* A configuration turns it on with `ScanN <- ScanEvery`.                  *)
+(*                                                                         *)
+(* Short (arq:short_connect): FALSE, as above; else the short connect      *)
+(* frames, "sc" (the 1 kHz floor's geometry; at 500 Hz, the 500 Hz one's)  *)
+(* and, Deep, "dsc" (the 500 Hz one's), come first in each turn after the  *)
+(* fast CALLs: Deep, sc, dsc, the floor, deep; else sc, sc, the floor, fast.*)
+(* An MFSK-only C has no fast CALLs: the floor where fast would be.  C     *)
+(* listens on a short CALL's carrier, and E answers a short CALL on it.    *)
+(* arq_call_carrier sends one fast CALL then: F is 1 in the _short* ones.  *)
+(* EShort: E decodes the short frames (its listeners); FALSE, an older     *)
+(* callee, which hears nothing on them.  Lengths: 5.85 s -> LS 24, 11.65 s *)
+(* -> LDS 47; intervals the frame and 10.5 s: IvSc 66, IvDsc 89; their     *)
+(* decode allowance is the floor's (DM).                                   *)
+(*                                                                         *)
+(* Connects holds with only the short paths delivering (_shortonly), and   *)
+(* with an older callee and only the floor delivering (_short_old).        *)
 (***************************************************************************)
 EXTENDS Integers
 
 CONSTANTS LF, LM, LD, TG, DF, DM, DW, SA, IvFast, IvFloor, IvDeep, R, H,
-          F,      \* fast CALLs before the floor (ARQ_CALL_FAST_SLOTS), >= 2
+          LS, LDS, IvSc, IvDsc,   \* the short connect frames' lengths and intervals
+          Short,  \* TRUE: arq:short_connect at C
+          EShort, \* TRUE: E decodes the short frames
+          FwdSc, RetSc, FwdDsc, RetDsc,
+          F,      \* fast CALLs before the floor (ARQ_CALL_FAST_SLOTS), >= 2; 1 with Short
           Deep,   \* TRUE: C is wider than 500 Hz and CALLs on deep too
           FwdFast, RetFast, FwdFloor, RetFloor,  \* "always", "never" or "any"
           FwdDeep, RetDeep,
@@ -125,6 +144,9 @@ CONSTANTS LF, LM, LD, TG, DF, DM, DW, SA, IvFast, IvFloor, IvDeep, R, H,
                   \*                waits IvScan too
                   \*   "scandeep":   with ScanN, an MFSK-only C keeps the
                   \*                rotation it has without (deep too)
+                  \*   "scfloor":    after a short CALL C keeps listening on
+                  \*                the floor
+                  \*   "sciv":       a short CALL waits the fast interval
 
 VARIABLES t,
           cSt,      \* "calling", "connected", "gaveup"
@@ -132,7 +154,7 @@ VARIABLES t,
           cNext,    \* when C keys its next CALL (-1: none planned)
           cHeld,    \* that CALL has waited (call_must_wait's defer_count > 0)
           cTx,      \* C's latest keydown: [s, e, call]  (call 0: the round)
-          cListen,  \* the MFSK carrier C listens on: "none", "floor", "deep"
+          cListen,  \* the MFSK carrier C listens on: "none", "floor", "deep", "sc", "dsc"
           cDec,     \* when C decodes an ACCEPT (-1: none coming; -2: spent)
           eTx,      \* E's latest keydown, an ACCEPT: [s, e, car, sensed]
           eDec,     \* when E decodes a CALL (-1: none coming)
@@ -150,7 +172,9 @@ IvScan    == 20   \* ARQ_CALL_SCAN_INTERVAL_S, 5 s
 CM == MfskTx \in {"C", "CE"}
 EM == MfskTx \in {"E", "CE"}
 
-Len(car) == IF car = "fast" THEN LF ELSE IF car = "floor" THEN LM ELSE LD
+Len(car) == IF car = "fast" THEN LF ELSE IF car = "floor" THEN LM
+            ELSE IF car = "sc" THEN LS ELSE IF car = "dsc" THEN LDS ELSE LD
+ShortCar(car) == car \in {"sc", "dsc"}
 Dec(car) == IF car = "fast" THEN DF ELSE DM
 Mfsk(car) == car # "fast"
 \* The latest a CALL decodes and is answered: D(car), the decode bound
@@ -162,22 +186,32 @@ DecMax(car) == Dec(car) + (IF Mutant = "lateanswer" THEN IvFast ELSE 0)
 \* or, Deep, the floor and then deep twice.  An MFSK-only caller has no fast
 \* CALLs: the floor every time, or, Deep, the floor and deep twice from the
 \* first.
+\* With Short, the short frames first in each turn (arq_call_carrier).
+RotDeep  == <<"sc", "dsc", "floor", "deep">>
+RotWide  == <<"sc", "sc", "floor", "fast">>
+ShortCall(n) == IF Deep THEN RotDeep[(n % 4) + 1]
+                ELSE LET c == RotWide[(n % 4) + 1] IN IF CM /\ c = "fast" THEN "floor" ELSE c
 \* ScanN comes before either: its MFSK-only caller stays on the floor, Deep
 \* or not.
 CallCar(i) == IF ScanN > 0 /\ ~(CM /\ Mutant = "scandeep")
               THEN (IF CM \/ i % ScanN = 0 THEN "floor" ELSE "fast")
+              ELSE IF Short THEN (IF ~CM /\ i <= F THEN "fast"
+                                    ELSE ShortCall(i - 1 - (IF CM THEN 0 ELSE F)))
               ELSE IF CM THEN (IF Deep /\ (i - 1) % 3 # 0 THEN "deep" ELSE "floor")
               ELSE IF i <= F THEN "fast"
               ELSE IF Deep THEN (IF (i - F - 1) % 3 = 0 THEN "floor" ELSE "deep")
               ELSE IF (i - F - 1) % 2 = 0 THEN "floor" ELSE "fast"
 \* call_answer_carrier, as send_call_accept binds the payload decoder to it:
 \* the MFSK carrier C listens on after CALL i ("none": it keeps the last).
-Listen(i)  == IF CallCar(i) = "deep" THEN (IF Mutant = "deepfloor" THEN "floor" ELSE "deep")
+Listen(i)  == IF ShortCar(CallCar(i)) THEN (IF Mutant = "scfloor" THEN "floor" ELSE CallCar(i))
+              ELSE IF CallCar(i) = "deep" THEN (IF Mutant = "deepfloor" THEN "floor" ELSE "deep")
               ELSE IF CallCar(i) = "floor" \/ (i >= 2 /\ Mutant \notin {"old", "nolisten"})
                       \/ Mutant = "listenall" THEN "floor"
               ELSE "none"
 \* call_interval_s: the interval of the carrier the ACCEPT may come on.
 Wait(i)    == IF i = 1 /\ CM /\ Mutant = "firstiv" THEN 0
+              ELSE IF CallCar(i) = "sc" THEN (IF Mutant = "sciv" THEN IvFast ELSE IvSc)
+              ELSE IF CallCar(i) = "dsc" THEN (IF Mutant = "sciv" THEN IvFast ELSE IvDsc)
               ELSE IF CallCar(i) = "deep" THEN (IF Mutant = "deepiv" THEN IvFloor ELSE IvDeep)
               ELSE IF CallCar(i) = "floor" THEN IvFloor
               ELSE IF ScanN > 0 THEN (IF CallCar(i + 1) = "floor" /\ Mutant # "scanrush"
@@ -192,8 +226,11 @@ AcceptCar(car) == IF Mfsk(car) THEN car
                        THEN "floor" ELSE "fast"
 
 \* May a frame in this direction, on this carrier, arrive?
-Path(dir, car) == IF dir = "fwd" THEN (IF car = "fast" THEN FwdFast ELSE IF car = "floor" THEN FwdFloor ELSE FwdDeep)
-                  ELSE (IF car = "fast" THEN RetFast ELSE IF car = "floor" THEN RetFloor ELSE RetDeep)
+Path(dir, car) == IF dir = "fwd"
+                  THEN (IF car = "fast" THEN FwdFast ELSE IF car = "floor" THEN FwdFloor
+                        ELSE IF car = "sc" THEN FwdSc ELSE IF car = "dsc" THEN FwdDsc ELSE FwdDeep)
+                  ELSE (IF car = "fast" THEN RetFast ELSE IF car = "floor" THEN RetFloor
+                        ELSE IF car = "sc" THEN RetSc ELSE IF car = "dsc" THEN RetDsc ELSE RetDeep)
 Choice(p) == IF p = "always" THEN {TRUE} ELSE IF p = "never" THEN {FALSE} ELSE BOOLEAN
 
 On(x) == x.s <= t /\ t < x.e
@@ -233,7 +270,7 @@ CEnd == /\ cTx.call > 0 /\ cTx.e = t /\ cSt = "calling" /\ cNext = -1
         /\ cNext' = t + Wait(cTx.call)
         /\ LET car == CallCar(cTx.call) IN
            \E ok \in Choice(Path("fwd", car)), d \in 0 .. DecMax(car) :
-             IF ok /\ ~Meet(cTx, eTx) /\ eDec = -1
+             IF ok /\ ~Meet(cTx, eTx) /\ eDec = -1 /\ (EShort \/ ~ShortCar(car))
              THEN eDec' = t + d /\ eDecCar' = car
              ELSE UNCHANGED <<eDec, eDecCar>>
         /\ UNCHANGED <<t, cSt, k, cHeld, cTx, cListen, cDec, eTx, eHeard, eLast>>
@@ -285,11 +322,12 @@ Next == CHold \/ CKey \/ CGiveUp \/ CEnd \/ EAnswer \/ EEnd \/ CConnect \/ Tick
 Spec == Init /\ [][Next]_vars
 
 \* ---- properties ----
-Cars == {"fast", "floor", "deep"}
+Cars == {"fast", "floor", "deep", "sc", "dsc"}
 TypeOK == /\ t \in 0 .. H /\ cSt \in {"calling", "connected", "gaveup"} /\ k \in 0 .. R
-          /\ cHeld \in BOOLEAN /\ cListen \in {"none", "floor", "deep"} /\ eHeard \in BOOLEAN
+          /\ cHeld \in BOOLEAN /\ cListen \in {"none", "floor", "deep", "sc", "dsc"} /\ eHeard \in BOOLEAN
           /\ eDecCar \in Cars /\ eTx.car \in Cars /\ eLast \in Cars
-          /\ (~Deep => "deep" \notin {eDecCar, eTx.car, eLast, cListen})
+          /\ (~Deep => {"deep", "dsc"} \cap {eDecCar, eTx.car, eLast, cListen} = {})
+          /\ (~Short \/ ~EShort => {"sc", "dsc"} \cap {eDecCar, eTx.car, eLast} = {})
 
 NoOverlap == ~(On(cTx) /\ On(eTx))
 FloorOnly == /\ (EM /\ eTx.s >= 0 => Mfsk(eTx.car))

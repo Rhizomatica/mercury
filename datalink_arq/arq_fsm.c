@@ -356,6 +356,16 @@ static int session_tx_read(arq_session_t *sess, uint8_t *buf, size_t len)
     return n > 0 ? n : 0;
 }
 
+/* The CALLs on the control mode before the MFSK ones.  One with
+ * arq:short_connect: the CALL after a repeat waits out a floor ACCEPT
+ * (call_interval_s), so with two the first short CALL ended ~45 s into the
+ * call and connected no more often within 60 s than without the short frames
+ * (sim, 60 seeds, fade:-9: 3, 3 and 58 of 60 with neither, two and one). */
+static int call_fast_slots(void)
+{
+    return atomic_load(&arq_short_connect) ? 1 : ARQ_CALL_FAST_SLOTS;
+}
+
 int arq_call_carrier(const arq_session_t *sess)
 {
     if (!sess) return ARQ_CONTROL_MODE;
@@ -371,12 +381,32 @@ int arq_call_carrier(const arq_session_t *sess)
                           ARQ_CALL_SCAN_FLOOR_EVERY - 1;
         return mfsk_only || floor_turn ? arq_floor_mode(arq_get_bw()) : sess->control_mode;
     }
-    if (!mfsk_only && sess->call_sends_done < ARQ_CALL_FAST_SLOTS)
+    if (!mfsk_only && sess->call_sends_done < call_fast_slots())
         return sess->control_mode;
     /* The floor of my own bandwidth: the callee answers min(its own, mine),
      * and a BW500 station listens on the 500 Hz floor. */
     int floor = arq_floor_mode(arq_get_bw());
-    int n = sess->call_sends_done - (mfsk_only ? 0 : ARQ_CALL_FAST_SLOTS);
+    int n = sess->call_sends_done - (mfsk_only ? 0 : call_fast_slots());
+    /* arq:short_connect: the short frames first, then the normal ones, for a
+     * callee that does not hear them.  A short burst is 2.4 times shorter than
+     * its floor's and decoded 22/30 at -10 dB (SNR3k, Watterson poor) where
+     * the floor's decoded 2. */
+    if (atomic_load(&arq_short_connect))
+    {
+        /* One carrier at a time: the short frame of my floor's geometry
+         * twice, then the floor and the control mode. */
+        if (floor == MERCURY_MODE_MFSK_N32 || !atomic_load(&arq_call_mfsk500))
+        {
+            int s = floor == MERCURY_MODE_MFSK_N32 ? MERCURY_MODE_MFSK_N32_SC : MERCURY_MODE_MFSK_SC;
+            const int r[4] = { s, s, floor, mfsk_only ? floor : sess->control_mode };
+            return r[n % 4];
+        }
+        /* Each once, so that the default 5 CALLs reach the 500 Hz floor: with
+         * the 1 kHz short frame twice, a callee without the short frames was
+         * never called there and none of 60 connected at -15 dB (sim; 59 so). */
+        const int r[4] = { MERCURY_MODE_MFSK_SC, MERCURY_MODE_MFSK_N32_SC, floor, MERCURY_MODE_MFSK_N32 };
+        return r[n % 4];
+    }
     /* At 500 Hz, or wider with arq:call_mfsk500 off: the floor and the
      * control mode in turn.  On air (KG9NI calling K7EK, 2026-11-22) K7EK
      * scanned four channels, 16.7 s on each; every 27 s CALL of KG9NI's fell
@@ -531,13 +561,20 @@ static int accept_level(const arq_session_t *sess)
     return sess->car_ctl_deaf ? 0 : sess->car_rx_level;
 }
 
-/* The callee's wait, from the end of an ACCEPT on this carrier, for the
- * caller's first round: on the BW500 floor that round is a frame 13.5 s
- * longer than on the 1 kHz one. */
-static uint64_t accept_rx_window_ms(int call_mode)
+static int session_floor_mode(const arq_session_t *sess);
+
+/* The callee's wait, from the end of its ACCEPT, for the caller's first
+ * round: on the 500 Hz floor that round is a frame 13.5 s longer than on the
+ * 1 kHz one. */
+static uint64_t accept_rx_window_ms(const arq_session_t *sess)
 {
+    int call_mode = sess->call_rx_mode;
     if (!mercury_mode_is_mfsk(call_mode))
         return ARQ_ACCEPT_RX_WINDOW_MS;
+    /* After a short ACCEPT the caller's frames come on the session's floor,
+     * as after a floor one. */
+    if (mercury_mode_is_mfsk_sc(call_mode))
+        call_mode = session_floor_mode(sess);
     const arq_mode_timing_t *tm = arq_protocol_mode_timing(call_mode),
                             *t1 = arq_protocol_mode_timing(MERCURY_MODE_MFSK);
     float longer_s = tm && t1 ? tm->frame_duration_s - t1->frame_duration_s : 0.0f;
@@ -608,7 +645,11 @@ static void send_call_accept(arq_session_t *sess, bool is_accept)
         if (mode != sess->control_mode)
         {
             if (is_accept)
-                HLOGI(LOG_COMP, "ACCEPT on the MFSK floor");
+                HLOGI(LOG_COMP, "ACCEPT on the MFSK floor%s",
+                      mercury_mode_is_mfsk_sc(mode) ? " (a short frame)" : "");
+            else if (mercury_mode_is_mfsk_sc(mode))
+                HLOGI(LOG_COMP, "CALL on the %s MFSK, a short frame (the fast CALLs went unanswered)",
+                      mode == MERCURY_MODE_MFSK_N32_SC ? "500 Hz" : "1 kHz");
             else if (mode == MERCURY_MODE_MFSK_N32 && arq_floor_mode(arq_get_bw()) != mode)
                 HLOGI(LOG_COMP, "CALL on the 500 Hz MFSK (deep floor: the wider CALLs went unanswered)");
             else
@@ -1101,10 +1142,18 @@ static uint16_t car_seed(const arq_session_t *sess, bool is_caller)
 
 /* The session's floor: its bandwidth's, or the 500 Hz MFSK when the ACCEPT
  * went on it (call_rx_mode, both ends): a wider caller's CALL there reached
- * the fringe its own floor did not (arq_call_carrier). */
+ * the fringe its own floor did not (arq_call_carrier).
+ * The 1 kHz short frame also gets through where the 1 kHz floor's does not: a
+ * session that took that floor connected and carried nothing.  So after one,
+ * the 500 Hz floor where the callee read the CALL at ARQ_SC_DEEP_FLOOR_DB or
+ * below.  The ACCEPT carries that reading to the caller in whole dB: both
+ * ends round it the same way and take the same floor. */
 static int session_floor_mode(const arq_session_t *sess)
 {
-    return sess->call_rx_mode == MERCURY_MODE_MFSK_N32 ? MERCURY_MODE_MFSK_N32
+    if (sess->call_rx_mode == MERCURY_MODE_MFSK_SC && !isnan(sess->car_call_snr) &&
+        lrintf(sess->car_call_snr) <= ARQ_SC_DEEP_FLOOR_DB)
+        return MERCURY_MODE_MFSK_N32;
+    return mercury_mode_mfsk_geom(sess->call_rx_mode) == MERCURY_MODE_MFSK_N32 ? MERCURY_MODE_MFSK_N32
                                                        : arq_floor_mode(arq_reported_bandwidth_hz());
 }
 
@@ -1854,13 +1903,14 @@ static void release_fallback_hold(arq_session_t *sess)
         g_cbs.notify_cancelpending();
 }
 
-/* arq:answer_bw500 off: a CALL on the 500 Hz MFSK is not answered, whatever
- * bandwidth it advertises.  The ACCEPT would go on that carrier and make it
- * the session's floor (session_floor_mode).  A wider caller also CALLs on
+/* arq:answer_bw500 off: a CALL on the 500 Hz MFSK, short frame or long, is
+ * not answered, whatever bandwidth it advertises.  The ACCEPT would go on that
+ * carrier and make it the session's floor (session_floor_mode).  A wider caller also CALLs on
  * DATAC16 and the 1 kHz MFSK, and those are answered. */
 static bool refuses_narrow_carrier(const arq_event_t *ev)
 {
-    return ev->mode == MERCURY_MODE_MFSK_N32 && !atomic_load(&arq_answer_bw500);
+    return (ev->mode == MERCURY_MODE_MFSK_N32 || ev->mode == MERCURY_MODE_MFSK_N32_SC) &&
+           !atomic_load(&arq_answer_bw500);
 }
 
 /* arq:answer_bw500 off: a CALL for a new session that advertises 500 Hz, or
@@ -1955,6 +2005,12 @@ static void fsm_listening(arq_session_t *sess, const arq_event_t *ev)
             if (sess->car_ctl_deaf) sess->car_rx_level = 0;
             sess->car_call_snr = ev->rx_snr;
             sess->car_my_snr   = ev->rx_snr;
+            /* A station that must stay wide: no 500 Hz floor.  The caller
+             * goes by the reading we report (session_floor_mode), so report
+             * one just above the line. */
+            if (!atomic_load(&arq_answer_bw500) && atomic_load(&arq_short_connect) &&
+                sess->car_call_snr < ARQ_SC_DEEP_FLOOR_DB + 1)
+                sess->car_call_snr = ARQ_SC_DEEP_FLOOR_DB + 1;
         }
         sess->car_peer_ctl_deaf = false;
         sess->tx_retries_left = ARQ_ACCEPT_RETRY_SLOTS;
@@ -2154,7 +2210,8 @@ static bool call_over_time(const arq_session_t *sess)
 static bool call_must_wait(arq_session_t *sess)
 {
     /* the floor's frame, or the 500 Hz MFSK's after a CALL there */
-    int longest = call_answer_carrier(sess) == MERCURY_MODE_MFSK_N32 ? MERCURY_MODE_MFSK_N32
+    int longest = mercury_mode_mfsk_geom(call_answer_carrier(sess)) == MERCURY_MODE_MFSK_N32
+                ? MERCURY_MODE_MFSK_N32
                                                                     : arq_floor_mode(arq_get_bw());
     const arq_mode_timing_t *tm = arq_protocol_mode_timing(longest);
     float frame_ms = (tm ? tm->frame_duration_s : 13.5f) * 1000.0f;
@@ -2625,7 +2682,7 @@ static void fsm_accepting(arq_session_t *sess, const arq_event_t *ev)
          * one DATAC15 frame.  Reset the deadline here so we always have
          * a full ARQ_ACCEPT_RX_WINDOW_MS window (guard + DATAC15 frame +
          * margin) measured from the moment our TX actually ends. */
-        sess->deadline_ms = time_now_ms() + accept_rx_window_ms(sess->call_rx_mode);
+        sess->deadline_ms = time_now_ms() + accept_rx_window_ms(sess);
         /* This deadline is a LISTENING window, not a retransmission timer.  An
          * ACCEPT is only ever correct one channel guard after a CALL we heard,
          * because that is the only moment we know the caller has dropped PTT

@@ -85,6 +85,13 @@ connect   ConnectCarrier_scan_emfsk        ConnectCarrier     ok                
 connect   ConnectCarrier_scan_emfsk_floor  ConnectCarrier     ok                     quick -deadlock
 connect   ConnectCarrier_scan_floor        ConnectCarrier     ok                     quick -deadlock
 connect   ConnectCarrier_sense             ConnectCarrier     ok                     quick -deadlock
+connect   ConnectCarrier_short             ConnectCarrier     ok                     quick -deadlock
+connect   ConnectCarrier_short_narrow      ConnectCarrier     ok                     quick -deadlock
+connect   ConnectCarrier_short_cmfsk       ConnectCarrier     ok                     quick -deadlock
+connect   ConnectCarrier_shortonly         ConnectCarrier     ok                     quick -deadlock
+connect   ConnectCarrier_short_old         ConnectCarrier     ok                     quick -deadlock
+connect   Mut_scfloor                      ConnectCarrier     Connects               quick -deadlock
+connect   Mut_sciv                         ConnectCarrier     NoOverlap              quick -deadlock
 connect   ConnectHandshake                 ConnectHandshake   ok                     quick
 connect   ConnectHandshake_big             ConnectHandshake   ok                     quick
 connect   ConnectHandshake_creq            ConnectHandshake   ok                     quick

@@ -331,11 +331,12 @@ static void *mfsk_be_open(int mode)
     if (!h) return NULL;
 
     h->mode = mode;
+    int geom = mercury_mode_mfsk_geom(mode);   /* a short connect frame's: its floor's */
     int M = MFSK_M;
     h->nfft = MFSK_NFFT;
-    if (mode == MERCURY_MODE_MFSK_N16) M = 16;
-    if (mode == MERCURY_MODE_MFSK_N32) h->nfft = 2 * MFSK_NFFT;
-    if (mode == MERCURY_MODE_MFSK_W2) h->nfft = MFSK_NFFT / 2;
+    if (geom == MERCURY_MODE_MFSK_N16) M = 16;
+    if (geom == MERCURY_MODE_MFSK_N32) h->nfft = 2 * MFSK_NFFT;
+    if (geom == MERCURY_MODE_MFSK_W2) h->nfft = MFSK_NFFT / 2;
     h->fcg = h->nfft == MFSK_NFFT ? 0 : h->nfft > MFSK_NFFT ? 1 : 2;
     /* +/-94 Hz in half-bins of this geometry: 7 hypotheses at 62.5 Hz. */
     h->hyp_lo = MFSK_FREQ_HYP_LO * h->nfft / MFSK_NFFT;
@@ -352,6 +353,8 @@ static void *mfsk_be_open(int mode)
      * detector reaching its own noise floor, not the code.  Not worth 4x the
      * airtime per byte, so the fringe rung stays at rate 1/2. */
     h->code  = &mfsk_ldpc_8_16;          /* rate 1/2: 100-byte frame */
+    /* ...except the short connect frames' rate-1/5 640-bit one: 16 bytes */
+    if (mercury_mode_is_mfsk_sc(mode)) h->code = &mfsk_ldpc_4_20;
     h->Nofdm = ofdm_frame_nofdm(&h->o);
     /* The 500 Hz geometry's receiver at 2 kHz.  Its tones span 500 Hz and its
      * filter passes 400 Hz either side of the carrier (below), so a quarter
@@ -360,7 +363,7 @@ static void *mfsk_be_open(int mode)
      * quarter of the cost.  At 8 kHz its idle listener took 3.3 times the
      * floor's CPU, nearly all of it the preamble search (25 hypotheses of
      * 512-sample symbols against 13 of 256). */
-    h->dec = mode == MERCURY_MODE_MFSK_N32 ? 4 : 1;
+    h->dec = geom == MERCURY_MODE_MFSK_N32 ? 4 : 1;
     if (h->dec == 1)
         h->orx = h->o;
     else
@@ -1925,6 +1928,7 @@ static const pat_geom_t *pat_geom(void)
 void mfsk_pattern_set_geometry(int mode)
 {
     pthread_once(&g_pat_once, pat_geoms_init);
+    mode = mercury_mode_mfsk_geom(mode);   /* a short connect frame's: its floor's */
     int i = 0;
     while (i < PAT_NGEOM && g_pat_modes[i] != mode) i++;
     if (i == PAT_NGEOM || i == atomic_load(&g_pat_sel))

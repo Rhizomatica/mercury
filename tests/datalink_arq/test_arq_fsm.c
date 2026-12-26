@@ -169,6 +169,7 @@ void tearDown(void)
     arq_protocol_set_call_mfsk500(ARQ_CALL_MFSK500_DEFAULT);
     arq_protocol_set_call_scanning(ARQ_CALL_SCANNING_DEFAULT);
     unsetenv("MERCURY_CONNECT_DEAF_DB");
+    arq_protocol_set_short_connect(false);
     arq_protocol_set_answer_bw500(ARQ_ANSWER_BW500_DEFAULT);
 }
 
@@ -1920,6 +1921,178 @@ void test_connect_on_the_500_hz_mfsk_is_the_deep_floor(void)
      * CALLs come before any 500 Hz one). */
     TEST_ASSERT_EQUAL_INT(MERCURY_MODE_MFSK, answer_mode(FREEDV_MODE_DATAC16));
     TEST_ASSERT_EQUAL_INT(MERCURY_MODE_MFSK, sess.floor_mode);
+    arq_conn.bw = 0;
+}
+
+/* arq:short_connect: one CALL on the control mode, then the short connect
+ * frames, then the normal ones for a callee that does not hear them, each once
+ * so that 5 CALLs go through them all.  At 500 Hz (and wider with
+ * arq:call_mfsk500 off): the floor's short frame twice, the floor, the control
+ * mode.  Off (the other tests here), as before. */
+void test_short_connect_calls_on_the_short_frames_first(void)
+{
+    const int SC = MERCURY_MODE_MFSK_SC, NSC = MERCURY_MODE_MFSK_N32_SC,
+              FL = MERCURY_MODE_MFSK, N32 = MERCURY_MODE_MFSK_N32, CTL = FREEDV_MODE_DATAC16;
+    const int one[] = { CTL, SC, NSC, FL, N32, SC, NSC };
+    const int narrow[] = { CTL, NSC, NSC, N32, CTL, NSC, NSC };
+    const int no500[] = { CTL, SC, SC, FL, CTL, SC };
+    sess.control_mode = CTL;
+    TEST_ASSERT_EQUAL_INT(0, atomic_load(&arq_short_connect));   /* off unless asked */
+    arq_protocol_set_short_connect(true);
+    arq_conn.bw = ARQ_BANDWIDTH_FULL_HZ;
+    for (int i = 0; i < (int)(sizeof(one) / sizeof(one[0])); i++) {
+        sess.call_sends_done = i;
+        TEST_ASSERT_EQUAL_INT(one[i], arq_call_carrier(&sess));
+    }
+    arq_conn.bw = ARQ_BANDWIDTH_NARROW_HZ;
+    for (int i = 0; i < (int)(sizeof(narrow) / sizeof(narrow[0])); i++) {
+        sess.call_sends_done = i;
+        TEST_ASSERT_EQUAL_INT(narrow[i], arq_call_carrier(&sess));
+    }
+    arq_protocol_set_call_mfsk500(false);
+    arq_conn.bw = ARQ_BANDWIDTH_FULL_HZ;
+    for (int i = 0; i < (int)(sizeof(no500) / sizeof(no500[0])); i++) {
+        sess.call_sends_done = i;
+        TEST_ASSERT_EQUAL_INT(no500[i], arq_call_carrier(&sess));
+    }
+    arq_protocol_set_call_mfsk500(true);
+    /* A station that transmits only MFSK: no control-mode CALLs. */
+    atomic_store(&arq_tx_mfsk_only, 1);
+    for (int i = 0; i < 6; i++) {
+        sess.call_sends_done = i;
+        TEST_ASSERT_EQUAL_INT(one[i + 1], arq_call_carrier(&sess));
+    }
+    atomic_store(&arq_tx_mfsk_only, 0);
+    arq_conn.bw = 0;
+}
+
+/* A short CALL is answered once on its own short frame, and the session
+ * runs on the floor of that frame's geometry: the 1 kHz floor after the 1 kHz short frame, the
+ * 500 Hz one after the 500 Hz short frame -- at both ends. */
+void test_short_connect_frames_answer_on_themselves_and_set_the_floor(void)
+{
+    const int sc[2] = { MERCURY_MODE_MFSK_SC, MERCURY_MODE_MFSK_N32_SC };
+    const int fl[2] = { MERCURY_MODE_MFSK, MERCURY_MODE_MFSK_N32 };
+    for (int k = 0; k < 2; k++) {
+        arq_fsm_init(&sess);
+        arq_conn.bw = ARQ_BANDWIDTH_FULL_HZ;
+        arq_event_t ev = make_event(ARQ_EV_APP_LISTEN);
+        arq_fsm_dispatch(&sess, &ev);
+        TEST_ASSERT_EQUAL_INT(sc[k], answer_mode(sc[k]));
+        TEST_ASSERT_EQUAL_INT(14, (int)fake_send_tx_frame_fake.arg2_val);   /* not padded */
+        TEST_ASSERT_EQUAL_INT(fl[k], sess.floor_mode);
+        /* the caller, from the ACCEPT's carrier */
+        arq_fsm_init(&sess);
+        snprintf(arq_conn.my_call_sign, CALLSIGN_MAX_SIZE, "%s", "A0AAA");
+        arq_protocol_set_short_connect(true);
+        ev = make_event(ARQ_EV_APP_CONNECT);
+        strncpy(ev.remote_call, "DST1", CALLSIGN_MAX_SIZE);
+        arq_fsm_dispatch(&sess, &ev);
+        sess.call_carrier = sc[k];
+        ev = make_event(ARQ_EV_RX_ACCEPT);
+        ev.session_id = sess.session_id;
+        ev.rx_snr = -12.0f;
+        ev.bw_hz = ARQ_BANDWIDTH_FULL_HZ;
+        ev.mode = sc[k];
+        strncpy(ev.remote_call, "DST1", CALLSIGN_MAX_SIZE);
+        arq_fsm_dispatch(&sess, &ev);
+        TEST_ASSERT_EQUAL_INT(ARQ_CONN_CONNECTED, sess.conn_state);
+        TEST_ASSERT_EQUAL_INT(fl[k], sess.floor_mode);
+        TEST_ASSERT_EQUAL_INT(fl[k], car_session_level_mode(sess.car, 0));
+        arq_protocol_set_short_connect(false);
+    }
+    arq_conn.bw = 0;
+}
+
+/* The 1 kHz short frame decodes where the 1 kHz floor does not: a CALL read at
+ * ARQ_SC_DEEP_FLOOR_DB or below puts the session on the 500 Hz floor, at both
+ * ends, by the whole-dB reading the ACCEPT carries.  Not at a callee that must
+ * stay wide (arq:answer_bw500 off): its ACCEPT reports a reading above that. */
+void test_short_connect_read_weak_takes_the_deep_floor(void)
+{
+    const struct { float snr; bool narrow_ok; int floor; } row[] = {
+        { -9.0f,  true,  MERCURY_MODE_MFSK },
+        { -10.4f, true,  MERCURY_MODE_MFSK },
+        { -10.6f, true,  MERCURY_MODE_MFSK_N32 },
+        { -13.0f, true,  MERCURY_MODE_MFSK_N32 },
+        { NAN,    true,  MERCURY_MODE_MFSK },
+        { -13.0f, false, MERCURY_MODE_MFSK },
+    };
+    for (size_t i = 0; i < sizeof(row) / sizeof(row[0]); i++) {
+        setUp();
+        arq_conn.bw = ARQ_BANDWIDTH_FULL_HZ;
+        arq_protocol_set_short_connect(true);
+        arq_protocol_set_answer_bw500(row[i].narrow_ok);
+        arq_event_t ev = make_event(ARQ_EV_APP_LISTEN);
+        arq_fsm_dispatch(&sess, &ev);
+        ev = make_event(ARQ_EV_RX_CALL);
+        ev.session_id = 0x42;
+        ev.mode = MERCURY_MODE_MFSK_SC;
+        ev.bw_hz = ARQ_BANDWIDTH_FULL_HZ;
+        ev.rx_snr = row[i].snr;
+        strncpy(ev.remote_call, "REMOTE1", CALLSIGN_MAX_SIZE);
+        arq_fsm_dispatch(&sess, &ev);
+        mock_set_uptime_ms(1000);
+        TEST_ASSERT_EQUAL_INT(1, accepts_after_guard());
+        TEST_ASSERT_EQUAL_INT(MERCURY_MODE_MFSK_SC, sess.call_rx_mode);   /* the ACCEPT's own carrier */
+        TEST_ASSERT_EQUAL_INT_MESSAGE(row[i].floor, sess.floor_mode, "callee");
+        TEST_ASSERT_EQUAL_INT(row[i].floor, sess.peer_tx_mode);
+        /* and it waits out that floor's first frame */
+        ev = make_event(ARQ_EV_TX_COMPLETE);
+        arq_fsm_dispatch(&sess, &ev);
+        uint64_t longer = row[i].floor == MERCURY_MODE_MFSK ? 0 :
+            (uint64_t)((arq_protocol_mode_timing(MERCURY_MODE_MFSK_N32)->frame_duration_s -
+                        arq_protocol_mode_timing(MERCURY_MODE_MFSK)->frame_duration_s) * 1000.0f + 0.5f);
+        TEST_ASSERT_EQUAL_UINT64(time_now_ms() + ARQ_ACCEPT_RX_WINDOW_FLOOR_MS + longer, sess.deadline_ms);
+
+        /* the caller, from the reading as the ACCEPT carries it */
+        float reported = isnan(sess.car_call_snr) ? NAN : (float)lrintf(sess.car_call_snr);
+        setUp();
+        arq_conn.bw = ARQ_BANDWIDTH_FULL_HZ;
+        snprintf(arq_conn.my_call_sign, CALLSIGN_MAX_SIZE, "%s", "A0AAA");
+        arq_protocol_set_short_connect(true);
+        ev = make_event(ARQ_EV_APP_CONNECT);
+        strncpy(ev.remote_call, "DST1", CALLSIGN_MAX_SIZE);
+        arq_fsm_dispatch(&sess, &ev);
+        sess.call_carrier = MERCURY_MODE_MFSK_SC;
+        ev = make_event(ARQ_EV_RX_ACCEPT);
+        ev.session_id = sess.session_id;
+        ev.rx_snr = -9.0f;
+        ev.car_call_snr = reported;
+        ev.bw_hz = ARQ_BANDWIDTH_FULL_HZ;
+        ev.mode = MERCURY_MODE_MFSK_SC;
+        strncpy(ev.remote_call, "DST1", CALLSIGN_MAX_SIZE);
+        arq_fsm_dispatch(&sess, &ev);
+        TEST_ASSERT_EQUAL_INT(ARQ_CONN_CONNECTED, sess.conn_state);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(row[i].floor, sess.floor_mode, "caller");
+        TEST_ASSERT_EQUAL_INT(row[i].floor, car_session_level_mode(sess.car, 0));
+    }
+    arq_protocol_set_answer_bw500(ARQ_ANSWER_BW500_DEFAULT);
+    arq_conn.bw = 0;
+}
+
+/* The host hears CONNECTED at the caller's first frame, not at our ACCEPT,
+ * whatever carrier that went on: a short connect frame's too. */
+void test_every_accept_waits_for_the_callers_first_frame(void)
+{
+    const int modes[] = { FREEDV_MODE_DATAC16, MERCURY_MODE_MFSK, MERCURY_MODE_MFSK_N32,
+                          MERCURY_MODE_MFSK_SC, MERCURY_MODE_MFSK_N32_SC };
+    for (size_t i = 0; i < sizeof(modes) / sizeof(modes[0]); i++) {
+        setUp();
+        arq_conn.bw = ARQ_BANDWIDTH_FULL_HZ;
+        arq_event_t ev = make_event(ARQ_EV_APP_LISTEN);
+        arq_fsm_dispatch(&sess, &ev);
+        TEST_ASSERT_EQUAL_INT(modes[i], answer_mode(modes[i]));
+        ev = make_event(ARQ_EV_TX_COMPLETE);
+        arq_fsm_dispatch(&sess, &ev);
+        TEST_ASSERT_EQUAL_INT(0, fake_notify_connected_fake.call_count);
+        ev = make_event(ARQ_EV_RX_CAROUSEL);
+        ev.session_id  = sess.session_id;
+        ev.payload_len = 8;
+        arq_fsm_dispatch(&sess, &ev);
+        TEST_ASSERT_EQUAL_INT(ARQ_CONN_CONNECTED, sess.conn_state);
+        TEST_ASSERT_EQUAL_INT(1, fake_notify_connected_fake.call_count);
+    }
     arq_conn.bw = 0;
 }
 
@@ -5234,6 +5407,22 @@ void test_answer_bw500_off_ignores_a_wide_call_on_mfsk500(void)
     TEST_ASSERT_EQUAL_INT(ARQ_CONN_ACCEPTING, sess.conn_state);
 }
 
+/* Off, with short connect frames on: the 500 Hz short CALL is not answered
+ * either (its ACCEPT would make the 500 Hz MFSK the floor); the 1 kHz one is. */
+void test_answer_bw500_off_ignores_a_short_call_at_500(void)
+{
+    arq_protocol_set_answer_bw500(false);
+    arq_protocol_set_short_connect(true);
+    listen_on();
+    arq_event_t ev = bw_call(ARQ_BANDWIDTH_FULL_HZ, MERCURY_MODE_MFSK_N32_SC, 0x42, "W1WID");
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_LISTENING, sess.conn_state);
+    TEST_ASSERT_EQUAL_INT(0, fake_notify_pending_fake.call_count);
+    ev.mode = MERCURY_MODE_MFSK_SC;
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_ACCEPTING, sess.conn_state);
+}
+
 /* Off: the caller we are answering repeats its CALL on the 500 Hz MFSK.  The
  * answer stays open and the scanner held, nothing is keyed there, and its
  * next CALL on the 1 kHz MFSK gets the ACCEPT, on that carrier. */
@@ -5407,6 +5596,10 @@ int main(void)
     RUN_TEST(test_narrow_listener_answers_short_control_on_datac16);
     RUN_TEST(test_repeat_on_control_mode_is_answered_on_the_floor);
     RUN_TEST(test_wide_caller_also_calls_on_the_500_hz_mfsk);
+    RUN_TEST(test_short_connect_calls_on_the_short_frames_first);
+    RUN_TEST(test_short_connect_frames_answer_on_themselves_and_set_the_floor);
+    RUN_TEST(test_short_connect_read_weak_takes_the_deep_floor);
+    RUN_TEST(test_every_accept_waits_for_the_callers_first_frame);
     RUN_TEST(test_call_mfsk500_off_alternates_floor_and_control_mode);
     RUN_TEST(test_call_scanning_carriers);
     RUN_TEST(test_call_scanning_cadence_and_count);
@@ -5558,6 +5751,7 @@ int main(void)
     RUN_TEST(test_answer_bw500_off_narrow_redial_still_ends_the_session);
     RUN_TEST(test_answer_bw500_off_narrow_redial_still_ends_a_teardown);
     RUN_TEST(test_answer_bw500_off_ignores_a_wide_call_on_mfsk500);
+    RUN_TEST(test_answer_bw500_off_ignores_a_short_call_at_500);
     RUN_TEST(test_answer_bw500_off_no_accept_to_a_repeat_on_mfsk500);
     RUN_TEST(test_answer_bw500_off_fallback_ignores_a_repeat_on_mfsk500);
     RUN_TEST(test_answer_bw500_off_ends_a_wide_call_answered_narrow);

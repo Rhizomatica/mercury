@@ -24,6 +24,7 @@ _Atomic int arq_disconnect_retry_slots = ARQ_DISCONNECT_RETRY_SLOTS_DEFAULT;
 _Atomic int arq_silence_fallback_s    = ARQ_SILENCE_FALLBACK_S_DEFAULT;
 _Atomic int arq_call_max_s            = ARQ_CALL_MAX_S_DEFAULT;
 _Atomic int arq_call_mfsk500          = ARQ_CALL_MFSK500_DEFAULT;
+_Atomic int arq_short_connect         = ARQ_SHORT_CONNECT_DEFAULT;
 _Atomic int arq_call_scanning         = ARQ_CALL_SCANNING_DEFAULT;
 _Atomic int arq_answer_bw500          = ARQ_ANSWER_BW500_DEFAULT;
 _Atomic int arq_retry_stagger_ms       = ARQ_RETRY_STAGGER_MS_DEFAULT;
@@ -97,6 +98,11 @@ const arq_mode_timing_t arq_mode_table[] = {
     /* The 2 kHz rung: the same frame on 62.5 Hz tones, half the symbol
      * length, 6.56 s on the air. */
     {  MERCURY_MODE_MFSK_W2,   6.95f,    12.0f,          98,     6560 },
+    /* The short connect frames: CALL and
+     * ACCEPT only.  Bursts of 5.44 and 10.88 s (utils/mfsk_burst_file) and
+     * the floors' margins; the retry is the frame and the floors' 4.5-5 s. */
+    {  MERCURY_MODE_MFSK_SC,   5.85f,    10.0f,          14,     5440 },
+    {  MERCURY_MODE_MFSK_N32_SC, 11.65f,  16.5f,         14,    10880 },
     /* The three-carrier PSK rung: a 3.86 s frame of 133 payload bytes,
      * no preamble, and the same ~0.45 s margin. */
     {  MERCURY_MODE_PSK3,      4.30f,    12.0f,          133,    3860 },
@@ -181,6 +187,11 @@ void arq_protocol_set_call_max_s(int seconds)
     if (seconds < 0 || seconds > ARQ_CALL_MAX_S_MAX)
         seconds = ARQ_CALL_MAX_S_DEFAULT;
     atomic_store(&arq_call_max_s, seconds);
+}
+
+void arq_protocol_set_short_connect(bool on)
+{
+    atomic_store(&arq_short_connect, on ? 1 : 0);
 }
 
 void arq_protocol_set_call_mfsk500(bool on)
