@@ -1,5 +1,10 @@
 # specs/ctldeaf
 
+**OpeningDeaf** checks the opening MFSK exception separately from the
+established-link rules below. A peer report alone cannot substitute for
+the silence interval. A later control decode or withdrawal of the peer's
+deaf indication releases the hold; the mutants check entry and release.
+
 When the caller (M) takes itself deaf to the control mode, and when it
 stops: `car_t.ctl_deaf` in `datalink_arq/carousel.c` (`car_on_frame`,
 `ctl_deaf_on_asks`, `ctl_loss_expired`).  Deaf, M reports it in every frame

@@ -150,6 +150,16 @@ listed).
 
 ### 2.2 Control-deafness (floor control plane)
 
+Opening silence (`specs/ctldeaf/OpeningDeaf.tla`): with patterns enabled
+and no local deafness, a valid MFSK frame after `S_FALLBACK_MS` can set
+HARD when the reading is steady and the peer reports deafness. The last
+payload reading must be MFSK or PSK, or no frame reading yet. Any earlier
+successful OFDM delivery (`rung[lv].p_ok > 0`) rules it out. A separate
+peer report newer than the last payload blocks this exception unless the
+caller already moved control to the floor and has not received data.
+An inline poll and its payload have the same timestamp. An OFDM decode
+or the peer reporting restored control releases the hold.
+
 | Field | Meaning | Init |
 |---|---|---|
 | `ctl_deaf` | I hear the peer below the control mode (hysteresis: on if the estimate `< -7.5`, off if `>= -6.0`, C:1610-1614; **[#545]** the estimate as this reading would have moved it, control readings included, even where they leave `snr_ema` alone: the test asks whether the control mode gets through; an MFSK frame's own reading, when lower than `snr_ema`, decides going deaf alone, #431); reported in every frame I send. `CAR_DEAF_HARD`: deaf at connect though the SNR says the control mode works (the CALL or ACCEPT came only on MFSK); no MFSK or PSK3 reading clears it (PSK3, differential, gets through a Doppler spread DATAC16 does not, #628 review), only a decoded OFDM frame or the peer reporting it hears me; while HARD a poll may name the ladder's rung for one frame (`deaf_rung`), else the floor. `CAR_DEAF_LOSS`: the caller still hears the callee (within `SILENT_MS`) but its answers are missing. With patterns and a valid reading, set at `reqs >= 2` (including the ask about to be sent) below -3 dB (`CTL_LOSS_OFF_DB`). **[#863]** At BW500 only, also set at -3 dB or above: PSKC is too wide, so a good data reading cannot rule out DATAC16 loss. If DATAC16 control itself was decoded within `S_FALLBACK_MS`, require `reqs >= 5` at those readings. `datac16_ms` starts at zero; a poll carried in a data frame or on the floor does not refresh it. The separate floor-silence rule also sets LOSS after two unanswered floor rounds. Ends after `LOSS_HOLD_MS` (60 s, `CAR_T_F` on the caller, `ctl_loss_expired`), back to what `snr_ema` says, or **outside BW500** sooner on a reading whose estimate (control readings included) is `>= -3.0`. TLA+ `specs/ctldeaf/CtlDeaf.tla` (ask path; `LossEnds`, `LossNeedsAsks`, `NarrowRecovers`, `NarrowHolds`, `HardNeedsOfdm`); `deaf_rung` as for HARD | seeded at connect (C:1594-1600; HARD in `car_seed_snr`) |
