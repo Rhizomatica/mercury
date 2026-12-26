@@ -253,6 +253,8 @@ void ofdm_init_mode(char mode[], struct OFDM_CONFIG *config) {
     config->tx_bpf_proto = filtP400S600;
     config->tx_bpf_proto_n = sizeof(filtP400S600) / sizeof(float);
   } else if (strcmp(mode, "datac1") == 0) {
+    config->cell_est = 3;
+    config->EsNodB = 2.0f; /* LLR scale for the fitted pilot rows */
     config->ns = 5;
     config->np = 38;
     config->tcp = 0.006;
@@ -523,7 +525,8 @@ void ofdm_init_mode(char mode[], struct OFDM_CONFIG *config) {
     bool qam = strcmp(mode, "datan1") != 0;
     ofdm_init_mode(qam ? "qam16c2" : "datac1", config);
     strcpy(config->mode, mode);
-    config->cell_est = 0; /* QAM16C2's per-cell estimate is not measured on 9 carriers */
+    config->cell_est = 0; /* wide-mode estimators not fitted for 9 carriers */
+    if (!qam) config->EsNodB = 3.0f; /* keep DATAN1's decoder scale */
     config->nc = 9;
     config->np = qam ? 12 : 24;
     config->ns = 8;

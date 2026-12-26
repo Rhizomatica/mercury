@@ -511,9 +511,12 @@ static const snr_knot_t SNR_MAP_DATAC4[]  = {{12.00f, 12.00f}, {15.05f, 16.20f},
 static const snr_knot_t SNR_MAP_DATAC3[]  = {{-3.10f, -4.00f}, {-2.16f, -2.00f}, {-0.94f, 0.00f}, {0.62f, 2.00f},
                                              {2.20f, 4.00f},   {3.70f, 6.00f},   {5.06f, 8.00f},  {6.18f, 10.00f},
                                              {7.04f, 12.00f},  {7.69f, 14.00f},  {8.07f, 16.00f}, {8.37f, 18.00f}};
-static const snr_knot_t SNR_MAP_DATAC1[]  = {{2.00f, 2.00f},   {3.09f, 4.00f},   {4.46f, 6.00f},   {5.95f, 8.00f},
-                                             {7.43f, 10.00f},  {8.75f, 12.00f},  {9.90f, 14.00f},  {10.80f, 16.00f},
-                                             {11.46f, 18.00f}, {11.93f, 20.00f}};
+/* DATAC1, cell_est 3: median raw estimates on random white-noise
+ * trials at -1..21 dB SNR3k from burst power, 100 bursts per point.
+ * The old map overstates margin now that the pilots are cleaner. */
+static const snr_knot_t SNR_MAP_DATAC1[]  = {{1.66f, -1.00f},  {2.55f, 1.00f},   {3.72f, 3.00f},   {5.10f, 5.00f},
+                                             {6.55f, 7.00f},   {7.96f, 9.00f},   {9.20f, 11.00f},  {10.23f, 13.00f},
+                                             {11.06f, 15.00f}, {11.67f, 17.00f}, {12.12f, 19.00f}, {12.43f, 21.00f}};
 /* DATAC17 on the 2.0 geometry (36 carriers, 4 ms guard, a pilot every 8
  * symbols): the raw estimate against the truth, 40 frames a point on white
  * noise, SNR3k from the modem frames' power.  It flattens past 20 dB

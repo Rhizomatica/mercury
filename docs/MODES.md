@@ -83,7 +83,7 @@ single-frame bursts, 100 trials, "delivered" = acquired AND decoded.
 | FreeDV Mode | RF bandwidth (Hz) | Payload data rate bits/s | Payload bytes/frame | FEC | Duration (sec) | MPP test | Use case |
 |---|---|---|---|---|---|---|---|
 | DATAC0  | 500  | 291 | 14  | (256,128)   | 0.44 | 70/100 at 0 dB ¹ | Reverse link ACK packets |
-| DATAC1  | 1700 | 980 | 510 | (8192,4096) | 4.18 | 92/100 at 5 dB ¹ | Forward link data (medium SNR) |
+| DATAC1  | 1700 | 980 | 510 | (8192,4096) | 4.18 | 94/100 at 3.5 dB carrier (AWGN, see below) | Forward link data (medium SNR) |
 | DATAC3  | 500  | 321 | 126 | (2048,1024) | 3.19 | 74/100 at 0 dB ¹ | Forward link data (low SNR) |
 | DATAC4  | 250  | 87  | 54  | (1472,448)  | 5.17 | 90/100 at −4 dB ¹ ² | Forward link data (low SNR) |
 | DATAC13 | 200  | 64  | 14  | (384,128)   | 2.0  | 90/100 at −4 dB ¹ ² | Reverse link ACK packets (low SNR) |
@@ -230,7 +230,24 @@ fewer LDPC iterations, so a decode near threshold costs 24-38 % less.  The
 cleaner symbols read 0.5-1.2 dB higher in the raw SNR estimate, so the four
 maps were refitted, with knots down to the new thresholds; on CCIR Poor the
 16-QAM rungs now report 0.5-3.7 dB higher, closer to the truth, where they
-now decode.  The other modes are unchanged (`cell_est` 0).
+now decode.
+
+**DATAC1: fitting the paths.**  Its 27 pilots per row describe the same
+paths across the band.  Each delayed copy is a phase ramp across carriers.
+`cell_est` 3 finds the strongest delay in the summed power of the two
+zero-padded inverse transforms, interpolates the peak between bins, fits
+the complex gain separately on each row and subtracts that path.  Up to
+three more paths can follow, each explaining at least a quarter of the
+remaining energy.  The data cells use the same time interpolation as above.
+The LLR scale and S/N map are for the resulting symbols.  No change to
+the transmitted waveform, the acquisition thresholds or the ARQ ladder.
+DATAN1 keeps its old estimates and LLR scale.
+
+`utils/rung_sweep datac1`, 50 bursts per point and payload seed (61, 203),
+with independent fading seeds (759834, 2512824).  On white noise at 3.5 dB
+carrier S/N, about -0.7 dB from burst RMS power, 0 to 94 of 100 decode;
+at 5 dB, 65 to 100.  On CCIR Poor at 8 dB, 60 to 92, but at 12 dB,
+100 to 98.  These are single-frame results, not session throughput.
 
 The history below describes the 1.9.x modes.
 

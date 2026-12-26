@@ -304,6 +304,11 @@ struct OFDM *ofdm_create(const struct OFDM_CONFIG *config) {
         config->fmax; /* frequency maximum for ofdm acquisition range */
   }
 
+  ofdm->cell_ifft = NULL;
+  if (ofdm->cell_est == 3) {
+    ofdm->cell_ifft = kiss_fft_alloc(2 * ofdm->nc, 1, NULL, NULL);
+    if (!ofdm->cell_ifft) ofdm->cell_est = 0;
+  }
   ofdm->acq_fft_en = true; /* FFT acquisition search on by default */
   ofdm->acq_fold_en = false;
   ofdm->acq_fold_used = 0;
@@ -730,6 +735,7 @@ void ofdm_destroy(struct OFDM *ofdm) {
 #endif
   if (ofdm->acq_fold_inv) KISS_FFT_FREE(ofdm->acq_fold_inv);
   if (ofdm->acq_fold_buf) FREE(ofdm->acq_fold_buf);
+  if (ofdm->cell_ifft) KISS_FFT_FREE(ofdm->cell_ifft);
 
   FREE(ofdm->pilot_samples);
   FREE(ofdm->rxbuf);
@@ -2319,10 +2325,72 @@ void ofdm_demod_shorts(struct OFDM *ofdm, int *rx_bits, short *rxbuf_in,
   ofdm_demod_core(ofdm, rx_bits);
 }
 
-/*
- * This is the rest of the function which expects that the data is
- * already in ofdm->rxbuf
- */
+/* Power versus delay for one row of nc pilots. Zero-padding by two
+ * lets us interpolate the peak even when it falls between delay bins. */
+static void pilot_power(kiss_fft_cfg ifft, int nc, const complex float *row,
+                        float *power) {
+  kiss_fft_cpx in[2 * nc], out[2 * nc];
+  memset(in, 0, sizeof(in));
+  for (int i = 0; i < nc; i++) {
+    in[i].r = crealf(row[i + 1]);
+    in[i].i = cimagf(row[i + 1]);
+  }
+  kiss_fft(ifft, in, out);
+  for (int i = 0; i < 2 * nc; i++)
+    power[i] += out[i].r * out[i].r + out[i].i * out[i].i;
+}
+
+/* Each delayed copy is a phase ramp across the carriers. Find delays
+ * common to both pilot rows, but fit their complex gains independently:
+ * the paths can fade and turn between rows. Subtract each fitted ramp
+ * before looking for the next one (matching pursuit). */
+static void fit_pilot_paths(kiss_fft_cfg ifft, int nc, complex float *a,
+                            complex float *b, complex float *ha,
+                            complex float *hb) {
+  const int bins = 2 * nc;
+  float power[bins];
+  for (int i = 1; i <= nc; i++) ha[i] = hb[i] = 0;
+  for (int path = 0; path < 4; path++) {
+    memset(power, 0, sizeof(power));
+    pilot_power(ifft, nc, a, power);
+    pilot_power(ifft, nc, b, power);
+    int peak = 0;
+    for (int k = 1; k < bins; k++)
+      if (power[k] > power[peak]) peak = k;
+
+    /* Parabola through the peak and its two neighbours, wrapping at
+     * zero delay (the receive timing can be early or late). */
+    float left = power[(peak + bins - 1) % bins];
+    float right = power[(peak + 1) % bins];
+    float d = (power[peak] - left) + (power[peak] - right);
+    float bin = peak + (d > 0 ? 0.5f * (right - left) / d : 0);
+    complex float step = cmplx(TAU * bin / bins);
+    complex float r = 1, sa = 0, sb = 0;
+    float energy = 0;
+    for (int i = 1; i <= nc; i++) {
+      energy += crealf(a[i] * conjf(a[i]) + b[i] * conjf(b[i]));
+      sa += a[i] * r;
+      sb += b[i] * r;
+      r *= step;
+    }
+
+    /* Do not fit peaks in pilot noise. A further path must account
+     * for at least a quarter of the remaining power across both rows. */
+    float fitted = crealf(sa * conjf(sa) + sb * conjf(sb)) / nc;
+    if (path && fitted <= 0.25f * energy) break;
+    sa /= nc;
+    sb /= nc;
+    r = 1;
+    for (int i = 1; i <= nc; i++) {
+      ha[i] += sa * r;
+      hb[i] += sb * r;
+      a[i] -= sa * r;
+      b[i] -= sb * r;
+      r *= conjf(step);
+    }
+  }
+}
+
 /*
  * A channel estimate for every data cell (cell_est modes), from the two pilot
  * rows that bracket the modem frame:
@@ -2334,7 +2402,8 @@ void ofdm_demod_shorts(struct OFDM *ofdm, int *rx_bits, short *rxbuf_in,
  *    cell_est 1 smooths over 3 carriers ([1 2 1]), 2 over 5 ([1 2 3 2 1]):
  *    the wider window takes out more noise and follows a channel that
  *    changes fast across the band (a long delay spread) less well, which
- *    costs a 16-QAM rung more than a QPSK one;
+ *    costs a 16-QAM rung more than a QPSK one. Mode 3 fits the paths
+ *    directly instead: a long echo need not be smooth across carriers;
  *  - in time, the estimate for data row rr is the straight line from this
  *    frame's pilot to the next one's, so a channel that turns between the
  *    two pilots is followed rather than averaged.
@@ -2353,6 +2422,10 @@ static void cell_pilot_rows(struct OFDM *ofdm, complex float *h_this,
   for (int i = 1; i <= nc; i++) {
     a[i] = ofdm->rx_sym[1][i] * conjf(ofdm->pilots[i]);
     b[i] = ofdm->rx_sym[ofdm->ns + 1][i] * conjf(ofdm->pilots[i]);
+  }
+  if (ofdm->cell_est == 3) {
+    fit_pilot_paths(ofdm->cell_ifft, nc, a, b, h_this, h_next);
+    return;
   }
   for (int i = 1; i < nc; i++)
     step += a[i + 1] * conjf(a[i]) + b[i + 1] * conjf(b[i]);
