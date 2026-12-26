@@ -46,6 +46,8 @@
  * stay uniform; the DATAC rungs carry 4 % less at 23, so only a session
  * expected to live at the floor takes it. */
 #define CAR_PIECE_FLOOR  23
+#define CAR_BLOCK_CHECK_BYTES 4
+#define CAR_RECEIPT_BYTES (2 + CAR_BLOCK_CHECK_BYTES)
 #define CAR_MAX_K        96     /* data pieces per block (see carousel.c)        */
 #define CAR_WIN          8      /* open blocks at once                           */
 #define CAR_NLEVELS      8      /* the payload mode ladder (3 bits on the wire) */
@@ -280,6 +282,8 @@ typedef struct {
     car_sblock_t sb[CAR_WIN];
     int      nsb;
     uint8_t  next_blk_id;
+    uint16_t tx_blocks, rx_blocks;   /* opened / delivered in order, saturating past the receipt range */
+    uint8_t  rx_check[CAR_BLOCK_CHECK_BYTES]; /* last such block's verified check */
     int      tx_level, tx_n;        /* as the last poll directed (-1: never polled) */
     uint8_t  tx_poll_id;            /* the poll my rounds answer (its keydown id) */
     int      tx_slot;               /* ...in this slot (S) */
@@ -574,6 +578,9 @@ bool     car_caller_hung_up(const car_t *c);
 size_t car_tx_inflight(const car_t *c);
 /* ...of them, those no floor BREAK has said are in: what BUFFER shows. */
 size_t car_tx_inflight_unstopped(const car_t *c);
+/* Optional last-block receipt in the padding of a DISCONNECT. */
+bool car_write_receipt(const car_t *c, uint8_t out[CAR_RECEIPT_BYTES]);
+bool car_accept_receipt(car_t *c, const uint8_t in[CAR_RECEIPT_BYTES]);
 /* The peer still has data on its way to me: a block it opened is not all
  * delivered, or it says it holds bytes it has not opened. */
 bool   car_peer_data_open(const car_t *c);

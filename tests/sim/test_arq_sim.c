@@ -99,6 +99,14 @@ void test_translate_disconnect_only(void)
     TEST_ASSERT_TRUE(sim_translate_frame(frame, (size_t)fs, 3.0f, "B0BBB", &ev));
     TEST_ASSERT_EQUAL_INT(ARQ_EV_RX_DISCONNECT, ev.id);
     TEST_ASSERT_EQUAL_UINT8(0x42, ev.session_id);
+    TEST_ASSERT_EQUAL_size_t(ARQ_FRAME_HDR_SIZE, ev.payload_len);
+    const uint8_t receipt[] = { 0xD0, 1, 2, 3, 4, 5 };
+    memcpy(frame + fs, receipt, sizeof(receipt));
+    TEST_ASSERT_TRUE(sim_translate_frame(frame, ARQ_CONTROL_FRAME_SIZE - 1, 3.0f, "B0BBB", &ev));
+    TEST_ASSERT_EQUAL_size_t(ARQ_CONTROL_FRAME_SIZE - 1, ev.payload_len);
+    TEST_ASSERT_TRUE(sim_translate_frame(frame, ARQ_CONTROL_FRAME_SIZE, 3.0f, "B0BBB", &ev));
+    TEST_ASSERT_EQUAL_size_t(ARQ_CONTROL_FRAME_SIZE, ev.payload_len);
+    TEST_ASSERT_EQUAL_MEMORY(receipt, ev.payload + ARQ_FRAME_HDR_SIZE, sizeof(receipt));
 
     /* 1.9.x's DATA, and its ACK (control subtype 3). */
     arq_frame_hdr_t hdr = { .session_id = 0x42 };

@@ -207,6 +207,7 @@ teardown  EndId_lossy                      EndId              IdsApart          
 teardown  EndId_mfsk                       EndId              ok                     quick
 teardown  EndId_mfsk500                    EndId              ok                     quick
 teardown  EndId_retry                      EndId              NoOverlap              quick
+teardown  FinalReceipt                     FinalReceipt       ok                     quick
 teardown  Foreign                          SessionTeardown    NoKill                 quick
 teardown  ForeignEnd                       SessionTeardown    ok                     long
 teardown  ForeignPattern                   SessionTeardown    ok                     long
@@ -248,6 +249,9 @@ teardown  Mut_quietsilent                  SessionTeardown    NoSilentEnd       
 teardown  Mut_quietheard                   SessionTeardown    Clean                  quick
 teardown  Mut_quietunkeyed                 SessionTeardown    NoSilentEnd            quick
 teardown  Mut_rearm                        SessionTeardown    Released               quick
+teardown  Mut_receiptlate                  FinalReceipt       NoFalseAck             quick
+teardown  Mut_receiptplain                 FinalReceipt       NoFalseAck             quick
+teardown  Mut_receiptwrap                  FinalReceipt       NoFalseAck             quick
 teardown  Mut_redialwait                   SessionTeardown    Released               quick
 teardown  Mut_samecall                     SessionTeardown    Answered               quick
 teardown  Mut_skipreply                    SessionTeardown    Clean                  quick

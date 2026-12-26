@@ -366,6 +366,24 @@ its CALL reaches the callee while that one still owes its reply
 channel.  In the sim the CALL also keyed over the reply: both keyed for
 640 ms, and connected after 24.0 s against 13.8 s.
 
+## A lost final acknowledgment (`FinalReceipt.tla`)
+
+`SessionTeardown` still requires the ordinary acknowledgment.  This
+separate check starts with it lost.  Either direction is represented by
+one sender with a final block; `Finish` is verification and in-order
+delivery, or verification only if the host has left.  The snapshot in
+`HangUp` cannot advance during drain.  `End` either loses the DISCONNECT
+or presents the sender with a receipt, stale padding or a mismatch.
+The model samples ordinals 1 and 257 (same low id), 4095 and 4096.
+
+`NoFalseAck` requires a matching, eligible block delivered before host
+release.  `Recovers` checks that an eligible current receipt works.
+`Mut_receiptplain` trusts a legacy DISCONNECT, `Mut_receiptwrap` compares
+only the low id, and `Mut_receiptlate` includes late data; each violates
+`NoFalseAck`.  This abstracts the block check as a match or mismatch;
+it does not model collisions of check values, authentication, timers or
+the probability of receiving a frame.  Run `sh specs/tlc.sh quick FinalReceipt`.
+
 ## The callee's linger (`LINGER`, #679)
 
 A callee whose DISCONNECT went unanswered does not go idle at once

@@ -136,7 +136,7 @@ typedef struct
     arq_event_id_t id;
 
     /* RX events: the session id, the carrier the frame came on, and the
-     * frame itself (RX_CAROUSEL). */
+     * frame itself (RX_CAROUSEL or RX_DISCONNECT). */
     uint8_t  session_id;
     int      mode;
     uint8_t  payload[1280];           /* >= largest user payload: DATAC17
@@ -334,6 +334,7 @@ typedef struct
     car_t   *car;                     /* allocated by arq_fsm_init             */
     bool     car_active;
     bool     car_session;           /* this session ran the carousel (until idle) */
+    uint8_t  disc_receipt[CAR_RECEIPT_BYTES]; /* frozen when the host hangs up */
     uint16_t crc_seed;
     uint16_t car_nonce;             /* the callee's, in the ACCEPT: part of crc_seed */
     int      car_rx_level;            /* start rung for the peer's direction:
@@ -477,6 +478,9 @@ typedef struct
     /** Stop what the modem is keying: a session that ends with no peer left
      *  to hear it does not play its keydown out.  Optional. */
     void (*cut_tx)(const char *why);
+
+    /** Plain session with no receive drops. Absent disables receipts. */
+    bool (*allow_disc_receipt)(void);
 } arq_fsm_callbacks_t;
 
 /**

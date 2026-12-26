@@ -843,6 +843,11 @@ static void deliver_plaintext(const uint8_t *data, size_t len)
     msg_store_feed(MSG_PLANE_ARQ, MSG_DIR_RX, peer, data, len);
 }
 
+static bool cb_allow_disc_receipt(void)
+{
+    return !g_rx_dropped && arq_crypto_mode() == ARQ_CRYPTO_OFF;
+}
+
 static void cb_deliver_rx_data(const uint8_t *data, size_t len)
 {
     /* Only ever called from the event loop, so one static buffer is enough;
@@ -2800,6 +2805,10 @@ void arq_handle_incoming_frame(uint8_t *data, size_t frame_size, float rx_snr)
     arq_event_t ev = {0};
     ev.id         = ARQ_EV_RX_DISCONNECT;
     ev.session_id = hdr.session_id;
+    if (frame_size <= sizeof(ev.payload)) {
+        memcpy(ev.payload, data, frame_size);
+        ev.payload_len = frame_size;
+    }
 
     evq_push(&ev);
 }
@@ -2851,6 +2860,7 @@ int arq_init(size_t frame_size, int mode)
         .notify_cancelpending = cb_notify_cancelpending,
         .notify_disconnected = cb_notify_disconnected,
         .deliver_rx_data     = cb_deliver_rx_data,
+        .allow_disc_receipt  = cb_allow_disc_receipt,
         .tx_backlog          = cb_fsm_tx_backlog,
         .tx_read             = cb_tx_read,
         .tx_read_app         = cb_tx_read_app,

@@ -29,6 +29,13 @@
  *  Byte 5: rx_ack_seq   — 0
  *  Byte 6: snr_raw      — local RX SNR; 0=unknown, else round(dB) + 128
  *  Byte 7: ack_delay    — 0
+ *
+ * Optional receipt in the padding (carousel, plain sessions only):
+ *  Byte 8: high nibble C from callee / D from caller; low nibble is
+ *          bits 11..8 of the received block ordinal (1..4095).
+ *  Byte 9: bits 7..0 of the ordinal.
+ *  Bytes 10..13: that block's four check bytes in block order.
+ * An absent receipt or zero padding acknowledges nothing.
  * ====================================================================== */
 
 #define ARQ_HDR_SUBTYPE_IDX   1
@@ -622,7 +629,7 @@ uint16_t arq_protocol_callsign_crc16(const char *callsign);
  * are padded to ARQ_CONTROL_FRAME_SIZE (14 bytes) on the air.
  * ====================================================================== */
 
-/** DISCONNECT frame (PACKET_TYPE_ARQ_CONTROL). */
+/** DISCONNECT header (PACKET_TYPE_ARQ_CONTROL). The FSM may append a receipt. */
 int arq_protocol_build_disconnect(uint8_t *buf, size_t buf_len,
                                    uint8_t session_id, uint8_t snr_raw);
 

@@ -423,7 +423,10 @@ bool car_slot_reserved(const car_t *m, uint64_t start, uint64_t end)
  * wrong piece -- a corrupt frame that passed, or a frame of an earlier
  * session with the same seed -- and the block fails its check instead of
  * reaching the application.  Room for a MAC once sessions are keyed. */
-#define BLOCK_CHECK 4
+#define BLOCK_CHECK CAR_BLOCK_CHECK_BYTES
+/* The block id wraps every 256 blocks. Use a one-based ordinal instead,
+ * and stop issuing/accepting receipts rather than ever reusing one. */
+#define RECEIPT_MAX 4095
 static uint32_t crc32_step(uint32_t crc, const uint8_t *p, size_t n)
 {
     while (n--) {
@@ -1102,6 +1105,7 @@ static void open_block(car_t *c, int max_k)
 
     car_sblock_t *s = &c->sb[c->nsb++];
     s->id = c->next_blk_id++;
+    if (c->tx_blocks <= RECEIPT_MAX) c->tx_blocks++;
     s->app_len = (int)app_len;
     s->len = (int)plen + BLOCK_CHECK;
     s->K = (s->len + P - 1) / P;
@@ -2073,6 +2077,53 @@ static void decode_block(car_t *c, car_rblock_t *r)
     }
 }
 
+/* Only after the block check, any decompression and in-order delivery.
+ * The four check bytes may straddle pieces, including 23-byte ones. */
+static void finish_rx_block(car_t *c, car_rblock_t *r)
+{
+    int P = piece_of(c);
+    if (c->rx_blocks <= RECEIPT_MAX) c->rx_blocks++;
+    for (int i = 0; i < BLOCK_CHECK; i++) {
+        int pos = r->len - BLOCK_CHECK + i;
+        c->rx_check[i] = r->piece[pos / P][pos % P];
+    }
+    memset(r, 0, sizeof(*r));
+    c->rbase++;
+}
+
+/* High nibble C/D: receipt from the callee/caller. The check already
+ * covers the session seed, block id, piece count and the wire data. */
+bool car_write_receipt(const car_t *c, uint8_t out[CAR_RECEIPT_BYTES])
+{
+    if (c->failed || !c->io.block_key || !c->io.deliver || !c->rx_blocks || c->rx_blocks > RECEIPT_MAX)
+        return false;
+    out[0] = (uint8_t)((c->master ? 0xD0 : 0xC0) | (c->rx_blocks >> 8));
+    out[1] = (uint8_t)c->rx_blocks;
+    memcpy(out + 2, c->rx_check, BLOCK_CHECK);
+    return true;
+}
+
+bool car_accept_receipt(car_t *c, const uint8_t in[CAR_RECEIPT_BYTES])
+{
+    if (c->failed || !c->io.block_key || !c->tx_blocks || c->tx_blocks > RECEIPT_MAX || c->nsb != 1)
+        return false;
+    const car_sblock_t *s = &c->sb[0];
+    if (in[0] != ((c->master ? 0xC0 : 0xD0) | (c->tx_blocks >> 8)) ||
+        in[1] != (uint8_t)c->tx_blocks || s->id != (uint8_t)(c->tx_blocks - 1) ||
+        s->K < 1 || s->K > CAR_MAX_K || s->sent < s->K ||
+        s->len < BLOCK_CHECK || s->len > s->K * piece_of(c)) return false;
+    int P = piece_of(c);
+    for (int i = 0; i < BLOCK_CHECK; i++) {
+        int pos = s->len - BLOCK_CHECK + i;
+        if (in[2 + i] != s->data[pos / P][pos % P]) return false;
+    }
+    /* As in apply_need, retire before reporting BUFFER. Neither queued
+     * bytes nor compression input waiting for a block are acknowledged. */
+    c->nsb = 0;
+    if (c->io.tx_confirmed) c->io.tx_confirmed(c->io.ctx, (size_t)s->app_len);
+    return true;
+}
+
 /* Hand data to the application in order, sliding the window.  A decoded
  * block's data pieces are in piece[0..K-1].  The code is systematic, so the
  * block at the base is streamed as far as its data pieces have arrived
@@ -2145,8 +2196,7 @@ static void deliver_in_order(car_t *c)
                 break;
             }
             if (!r->done) break;
-            memset(r, 0, sizeof(*r));
-            c->rbase++;
+            finish_rx_block(c, r);
             continue;
         }
         if (r->done) {
@@ -2168,8 +2218,7 @@ static void deliver_in_order(car_t *c)
             c->deliver_seq++;
         }
         if (!r->done) break;
-        memset(r, 0, sizeof(*r));
-        c->rbase++;
+        finish_rx_block(c, r);
     }
 }
 
