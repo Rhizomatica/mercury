@@ -1231,6 +1231,49 @@ static void test_carousel_answers_in_slot_on_real_burst_lengths(void)
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, unfinished, what);
 }
 
+/* Short control survives, but neither the first OFDM round nor its
+ * alternate does. A REQ should start the probe fallback even when no
+ * payload has reached the callee yet. Check both opening directions. */
+static void test_doppler_lost_first_round(void)
+{
+    const char *channels[] = { "doppler:8", "doppler:10", "doppler:12", "doppler:20" };
+    for (int banner = 0; banner <= 1; banner++) {
+        for (size_t i = 0; i < sizeof(channels) / sizeof(*channels); i++) {
+            car_sim_result_t r;
+            setenv("CAR_SCRIPT", banner ? "B16,A14,B76,A36,B2048,A8,B25,A36"
+                                        : "A16,B14,A76,B36,A2048,B8,A25,B36", 1);
+            carousel_sim_run(1, channels[i], true, 600000, &r);
+            unsetenv("CAR_SCRIPT");
+            TEST_ASSERT_TRUE_MESSAGE(r.intact && r.done_ms && !r.stalled, channels[i]);
+            TEST_ASSERT_EQUAL_INT(banner ? 94 : 2165, r.a2b);
+            TEST_ASSERT_EQUAL_INT(banner ? 2165 : 94, r.b2a);
+            TEST_ASSERT_EQUAL_INT(0, r.collisions + r.kd_overlaps + r.overruns);
+        }
+    }
+}
+
+/* S still hears M's requests, but its DATAC16 answers never arrive.
+ * Seed 80 ran past 30 minutes. Asking for an MFSK reply alone still
+ * stalled at seed 93: S listened on DATAC1, M fell back to DATAC3. */
+static void test_lost_return_polls_after_data(void)
+{
+    static const char *queued = "A16,B14,A76,B36,A2048,B8,A25,B36";
+    const struct { int seed; const char *script; } runs[] = {
+        { 80, queued }, { 93, queued },
+        { 14, "A16+16,B14,A76,B36,A2048,B8,A25,B36" }  /* S's answer queued but not sent */
+    };
+    for (size_t i = 0; i < sizeof(runs) / sizeof(*runs); i++) {
+        car_sim_result_t r;
+        setenv("CAR_SCRIPT", runs[i].script, 1);
+        carousel_sim_run(runs[i].seed, "ctlloss:2:2:1", true, 1800000, &r);
+        unsetenv("CAR_SCRIPT");
+        TEST_ASSERT_TRUE(r.intact && r.done_ms && !r.stalled);
+        TEST_ASSERT_EQUAL_INT(2165, r.a2b);
+        TEST_ASSERT_EQUAL_INT(94, r.b2a);
+        TEST_ASSERT_EQUAL_INT(0, r.collisions + r.kd_overlaps + r.overruns);
+    }
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -1279,5 +1322,7 @@ int main(void)
     RUN_TEST(test_carousel_bw500_control_loss_does_not_stall);
     RUN_TEST(test_carousel_noise_does_not_hold_the_caller);
     RUN_TEST(test_carousel_answers_in_slot_on_real_burst_lengths);
+    RUN_TEST(test_doppler_lost_first_round);
+    RUN_TEST(test_lost_return_polls_after_data);
     return UNITY_END();
 }

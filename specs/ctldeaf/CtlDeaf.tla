@@ -7,7 +7,8 @@
 (*                                                                         *)
 (*   band: where M's smoothed reading of S (snr_ema) sits, against        *)
 (*   CTL_DEAF_ON_DB (-7.5), CTL_DEAF_OFF_DB (-6.0) and CTL_LOSS_OFF_DB    *)
-(*   (-3.0): "low" < ON <= "hyst" < OFF <= "mid" < LOSS_OFF <= "high".    *)
+(*   (-3.0): "low" < ON <= "hyst" < OFF <= "mid" < LOSS_OFF.                 *)
+(*   "probe": [-3,+3); "high": from ARQ_SNR_MIN_CTL_FAST_DB.             *)
 (*   The channel is free: any frame may read any band.                    *)
 (*                                                                         *)
 (*   deaf:                                                                 *)
@@ -18,7 +19,7 @@
 (*              #628 review).                                              *)
 (*     "mfsktx" S transmits only MFSK: for good.                          *)
 (*     "loss"   repeated misses while S is heard. Ends after LOSS_HOLD_MS *)
-(*              (Hold ticks of CAR_T_F), or outside BW500 on "high".      *)
+(*              (Hold ticks of CAR_T_F), or outside BW500 at -3 dB or above.*)
 (*                                                                         *)
 (*   reqs: asks in a row including the next (capped at 5), fellBack: a   *)
 (*   round unanswered, heard: S decoded within SILENT_MS. Any frame of S *)
@@ -38,7 +39,7 @@
 (*                  "hyst" or "mid" for ever and asks keep going          *)
 (*                  unanswered (it may be set again: each spell ends).    *)
 (*   LossNeedsAsks  LOSS requires misses, S heard and a low enough       *)
-(*                  reading or the BW500 exception.                       *)
+(*                  reading, a return probe or the BW500 exception.       *)
 (*   NarrowRecovers BW500 also sets LOSS at high SNR on enough misses.  *)
 (*   NarrowHolds    In BW500 only timer expiry may end LOSS (the silence *)
 (*                  rule, not modelled, may make it "snr": still MFSK).   *)
@@ -52,25 +53,28 @@
 (* "pskclears", a PSK frame's reading ends HARD (#628 before review);     *)
 (* "snrgate"/"earlyclear", the old strong-reading rules at BW500;         *)
 (* "norecent", even recent DATAC16 decodes buy no extra retries.         *)
+(* "early", wider ladders probe the return one ask too soon.              *)
 (***************************************************************************)
 EXTENDS Naturals
 
 CONSTANTS Hold,     \* LOSS_HOLD_MS, in ticks of the model's clock (>= 1)
           Mutant
 
-Bands  == {"low", "hyst", "mid", "high"}
+Bands  == {"low", "hyst", "mid", "probe", "high"}
+Clear  == {"probe", "high"}
 Deafs  == {"none", "snr", "hard", "mfsktx", "loss"}
 Kinds  == {"ofdm", "datac16", "mfsk", "psk"}
 Ofdm   == {"ofdm", "datac16"}
 
-VARIABLES deaf, band, reqs, fellBack, heard, hold, lastKind, narrow, recent
-vars == <<deaf, band, reqs, fellBack, heard, hold, lastKind, narrow, recent>>
+VARIABLES deaf, band, reqs, fellBack, heard, hold, lastKind, narrow, recent, hadData
+vars == <<deaf, band, reqs, fellBack, heard, hold, lastKind, narrow, recent, hadData>>
 
 TypeOK == /\ deaf \in Deafs
           /\ band \in Bands
           /\ reqs \in 0..5
           /\ narrow \in BOOLEAN
           /\ recent \in BOOLEAN
+          /\ hadData \in BOOLEAN
           /\ fellBack \in BOOLEAN
           /\ heard \in BOOLEAN
           /\ hold \in 0..Hold
@@ -83,7 +87,7 @@ SnrRule(was, b) == IF (IF was THEN b \in {"low", "hyst"} ELSE b = "low")
 \* What a frame of kind k read in band b does to deaf.
 KeepsHard(k) == IF Mutant = "pskclears" THEN k = "mfsk" ELSE k \notin Ofdm
 OnReading(d, b, k) ==
-    CASE d = "loss"                -> IF b = "high" /\ (~narrow \/ Mutant = "earlyclear")
+    CASE d = "loss"                -> IF b \in Clear /\ (~narrow \/ Mutant = "earlyclear")
                                       THEN "none" ELSE "loss"
       [] d = "mfsktx"              -> "mfsktx"
       [] d = "hard" /\ KeepsHard(k) -> "hard"
@@ -98,12 +102,14 @@ Init == /\ deaf \in {"none", "snr", "hard", "mfsktx"}   \* seeded by the connect
         /\ lastKind \in Kinds
         /\ narrow \in BOOLEAN
         /\ recent = FALSE
+        /\ hadData = FALSE
 
 \* A frame of S's: an answer (clears the misses) or anything else.
 Frame(b, k, answer) ==
     /\ band' = b
     /\ lastKind' = k
     /\ recent' = (recent \/ k = "datac16")
+    /\ hadData' \in {hadData, TRUE}   \* A payload received since connect.
     /\ heard' = TRUE
     /\ deaf' = OnReading(deaf, b, k)
     /\ hold' = IF OnReading(deaf, b, k) = "loss" THEN hold ELSE 0
@@ -113,30 +119,33 @@ Frame(b, k, answer) ==
 \* An ask of mine gone unanswered (m_decide_send): ctl_deaf_on_asks.
 Missed(r) == IF Mutant = "fellback" THEN r + (IF fellBack THEN 1 ELSE 0) ELSE r
 
-AskUnanswered ==
+\* ready stands for the last keydown, peer report and streaming guards.
+AskUnanswered(ready) ==
     LET r == IF reqs < 5 THEN reqs + 1 ELSE 5
         strong == narrow /\ Mutant # "snrgate" /\
                   (~recent \/ Mutant = "norecent" \/ Missed(r) >= 5)
-        go == Missed(r) >= 2 /\ deaf = "none" /\ heard /\ (band # "high" \/ strong)
+        probe == ~narrow /\ band = "probe" /\ ready /\ hadData /\
+                 r = (IF Mutant = "early" THEN 2 ELSE 3)
+        go == Missed(r) >= 2 /\ deaf = "none" /\ heard /\ (band \notin Clear \/ strong \/ probe)
     IN /\ reqs' = r
        /\ deaf' = IF go THEN "loss" ELSE deaf
        /\ hold' = IF go THEN Hold ELSE hold
-       /\ UNCHANGED <<band, fellBack, heard, lastKind, recent>>
+       /\ UNCHANGED <<band, fellBack, heard, lastKind, recent, hadData>>
 
 \* A round of mine gone unanswered: the next goes back a rung (fell_back).
 RoundUnanswered ==
     /\ fellBack' = TRUE
-    /\ UNCHANGED <<deaf, band, reqs, heard, hold, lastKind, recent>>
+    /\ UNCHANGED <<deaf, band, reqs, heard, hold, lastKind, recent, hadData>>
 
 ControlAges ==
     /\ recent' = FALSE
-    /\ UNCHANGED <<deaf, band, reqs, fellBack, heard, hold, lastKind>>
+    /\ UNCHANGED <<deaf, band, reqs, fellBack, heard, hold, lastKind, hadData>>
 
 \* SILENT_MS passes with nothing of S's decoded.
 Silence ==
     /\ heard' = FALSE
     /\ recent' = FALSE
-    /\ UNCHANGED <<deaf, band, reqs, fellBack, hold, lastKind>>
+    /\ UNCHANGED <<deaf, band, reqs, fellBack, hold, lastKind, hadData>>
 
 \* Time passes: CAR_T_F counts down LOSS's hold (ctl_loss_expired).
 Tick ==
@@ -144,11 +153,11 @@ Tick ==
        THEN /\ hold' = hold - 1
             /\ deaf' = IF hold = 1 THEN SnrRule(TRUE, band) ELSE "loss"
        ELSE UNCHANGED <<hold, deaf>>
-    /\ UNCHANGED <<band, reqs, fellBack, heard, lastKind, recent, narrow>>
+    /\ UNCHANGED <<band, reqs, fellBack, heard, lastKind, recent, narrow, hadData>>
 
 Next == /\ UNCHANGED narrow
         /\ \/ \E b \in Bands, k \in Kinds, answer \in BOOLEAN : Frame(b, k, answer)
-           \/ AskUnanswered
+           \/ \E ready \in BOOLEAN : AskUnanswered(ready)
            \/ RoundUnanswered
            \/ ControlAges
            \/ Silence
@@ -161,10 +170,12 @@ LossEnds == deaf = "loss" ~> deaf # "loss"
 
 LossNeedsAsks ==
     [][deaf # "loss" /\ deaf' = "loss" =>
-        reqs' >= 2 /\ heard /\ (band # "high" \/ (narrow /\ (~recent \/ reqs' >= 5)))]_vars
+        reqs' >= 2 /\ heard /\ (band \notin Clear \/
+           IF narrow THEN ~recent \/ reqs' >= 5
+           ELSE band = "probe" /\ reqs' = 3 /\ hadData)]_vars
 
 NarrowRecovers ==
-    [][narrow /\ deaf = "none" /\ heard /\ band = "high" /\
+    [][narrow /\ deaf = "none" /\ heard /\ band \in Clear /\
        reqs' > reqs /\ reqs' >= (IF recent THEN 5 ELSE 2) => deaf' = "loss"]_vars
 
 NarrowHolds == [][narrow /\ deaf = "loss" /\ deaf' # "loss" => Tick]_vars
