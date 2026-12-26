@@ -356,6 +356,28 @@ static int session_tx_read(arq_session_t *sess, uint8_t *buf, size_t len)
     return n > 0 ? n : 0;
 }
 
+/* TIMER_RETRY spent this slot before asking for its carrier. Leave a
+ * DATAC16 attempt in this call, even if RETRIES changed while it was
+ * held. Budget for the normal PTT-off wait and the larger retry rank;
+ * a later busy channel can still hold the retry past the time cap. */
+static bool short_call_fits(const arq_session_t *sess)
+{
+    if (sess->tx_retries_left <= 0)
+        return false;
+    int bw = arq_get_bw();
+    if (bw != ARQ_BANDWIDTH_FULL_HZ && bw != ARQ_BANDWIDTH_TACTICAL_HZ)
+        return false;
+    int cap = atomic_load(&arq_call_max_s);
+    if (!cap)
+        return true;
+    const arq_mode_timing_t *tm = arq_protocol_mode_timing(ARQ_CONTROL_MODE_FAST);
+    if (!tm)
+        return false;
+    uint64_t slot_ms = (uint64_t)((tm->frame_duration_s + arq_protocol_call_interval_s()) * 1000.0f + 0.5f);
+    return time_now_ms() - sess->state_enter_ms + slot_ms + atomic_load(&arq_retry_stagger_ms)
+           < (uint64_t)cap * 1000;
+}
+
 int arq_call_carrier(const arq_session_t *sess)
 {
     if (!sess) return ARQ_CONTROL_MODE;
@@ -371,12 +393,17 @@ int arq_call_carrier(const arq_session_t *sess)
                           ARQ_CALL_SCAN_FLOOR_EVERY - 1;
         return mfsk_only || floor_turn ? arq_floor_mode(arq_get_bw()) : sess->control_mode;
     }
-    if (!mfsk_only && sess->call_sends_done < ARQ_CALL_FAST_SLOTS)
+    int fast_slots = ARQ_CALL_FAST_SLOTS;
+    if (!mfsk_only && sess->call_sends_done < fast_slots) {
+        if (!sess->call_sends_done && atomic_load(&arq_short_call) &&
+            fast_slots > 1 && short_call_fits(sess))
+            return ARQ_CONTROL_MODE_FAST;
         return sess->control_mode;
+    }
     /* The floor of my own bandwidth: the callee answers min(its own, mine),
      * and a BW500 station listens on the 500 Hz floor. */
     int floor = arq_floor_mode(arq_get_bw());
-    int n = sess->call_sends_done - (mfsk_only ? 0 : ARQ_CALL_FAST_SLOTS);
+    int n = sess->call_sends_done - (mfsk_only ? 0 : fast_slots);
     /* At 500 Hz, or wider with arq:call_mfsk500 off: the floor and the
      * control mode in turn.  On air (KG9NI calling K7EK, 2026-11-22) K7EK
      * scanned four channels, 16.7 s on each; every 27 s CALL of KG9NI's fell
@@ -605,7 +632,7 @@ static void send_call_accept(arq_session_t *sess, bool is_accept)
         /* Why an ACCEPT goes on the floor is logged where the CALL is at
          * hand (log_accept_carrier): the CALL came on it, or a repeat on the
          * control mode moved it there. */
-        if (mode != sess->control_mode)
+        if (mercury_mode_is_mfsk(mode))
         {
             if (is_accept)
                 HLOGI(LOG_COMP, "ACCEPT on the MFSK floor");
@@ -650,7 +677,7 @@ static int session_ctl_mode(const arq_session_t *sess)
 /* The session's DISCONNECT: the one control frame a session sends outside
  * the carousel (plain CRC, so a peer that has dropped the seed still hears
  * it).  copies: that many back to back, in one keydown. */
-static void send_disconnect_frames(arq_session_t *sess, int copies)
+static void send_disconnect_on(arq_session_t *sess, int mode, int copies)
 {
     uint8_t frame[INT_BUFFER_SIZE];
     uint8_t snr_raw = 0;
@@ -664,7 +691,12 @@ static void send_disconnect_frames(arq_session_t *sess, int copies)
     if (n <= 0)
         return;
     for (int i = copies - 1; i >= 0; i--)
-        send_frame(PACKET_TYPE_ARQ_CONTROL, session_ctl_mode(sess), (size_t)n, frame, i);
+        send_frame(PACKET_TYPE_ARQ_CONTROL, mode, (size_t)n, frame, i);
+}
+
+static void send_disconnect_frames(arq_session_t *sess, int copies)
+{
+    send_disconnect_on(sess, session_ctl_mode(sess), copies);
 }
 
 static void send_disconnect_frame(arq_session_t *sess)
@@ -3093,6 +3125,11 @@ static void fsm_disconnecting(arq_session_t *sess, const arq_event_t *ev)
             if (tm)
                 sess->deadline_ms += (uint64_t)(copies - 1) * (uint64_t)(tm->frame_duration_s * 1000.0f);
         }
+        else if (sess->teardown == ARQ_TD_NONE && sess->car_session &&
+                 session_ctl_mode(sess) == ARQ_CONTROL_MODE && car_short_disconnect(sess->car, now))
+            /* Keep the long mode's answer window. TIMER_RETRY still
+             * sends on the regular carrier if this first try is lost. */
+            send_disconnect_on(sess, ARQ_CONTROL_MODE_FAST, 1);
         else
             send_disconnect_frame(sess);
         sess->deadline_event = ARQ_EV_TIMER_RETRY;

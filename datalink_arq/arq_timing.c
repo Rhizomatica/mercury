@@ -13,6 +13,7 @@
 #include "../common/hermes_log.h"
 #include "../common/virtual_clock.h"
 #include "../modem/modem_mfsk.h"
+#include "../modem/modem_psk.h"
 
 #define LOG_COMP "arq-timing"
 
@@ -32,6 +33,7 @@ static const char *mode_name(int mode)
     case MERCURY_MODE_MFSK:     return "MFSK";
     case MERCURY_MODE_MFSK_N32: return "MFSK500";
     case MERCURY_MODE_MFSK_W2:  return "MFSK2K";
+    case MERCURY_MODE_PSKC:     return "PSKC";
     default: return "?";
     }
 }

@@ -35,6 +35,7 @@ void setUp(void)    { }
 void tearDown(void)
 {
     arq_test_session_bw_hz = ARQ_BANDWIDTH_FULL_HZ;
+    arq_protocol_set_short_call(ARQ_SHORT_CALL_DEFAULT);
     atomic_store(&arq_silence_fallback_s, ARQ_SILENCE_FALLBACK_S_DEFAULT);
 }
 
@@ -104,6 +105,39 @@ void test_car_connect_seeds_both_ends(void)
     TEST_ASSERT_NOT_EQUAL(0, sa);
     TEST_ASSERT_EQUAL_UINT16(sa, sb);
     sim_destroy(s);
+}
+
+/* A missed short CALL leaves B listening. A missed short ACCEPT leaves
+ * B accepting, so the very same DATAC16 retry gets an MFSK answer. */
+void test_car_short_call_recovers_either_missing_frame(void)
+{
+    for (int dir = 0; dir < 2; dir++) {
+        sim_t *s = make_sim(42, 0.0);
+        sim_set_rx_snr(s, 12.0f);
+        sim_set_dir_mode_per(s, dir, ARQ_CONTROL_MODE_FAST, 1.0);
+        arq_protocol_set_short_call(true);
+        connect_ab(s);
+        const arq_session_t *a = sim_endpoint_session(sim_a(s));
+        uint8_t id = a->session_id;
+        TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_MODE_FAST, a->call_carrier);
+        for (int i = 0; i < 1200 && state(sim_a(s)) != ARQ_CONN_CONNECTED; i++)
+            sim_run_until_idle(s, 100);
+        TEST_ASSERT_EQUAL_INT(ARQ_CONN_CONNECTED, state(sim_a(s)));
+        TEST_ASSERT_EQUAL_INT(2, a->call_sends_done);
+        TEST_ASSERT_EQUAL_UINT8(id, a->session_id);
+        TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_MODE, a->call_carrier);
+        TEST_ASSERT_EQUAL_INT(dir ? MERCURY_MODE_MFSK : ARQ_CONTROL_MODE, a->call_rx_mode);
+        sim_set_dir_mode_per(s, dir, ARQ_CONTROL_MODE_FAST, 0.0);
+        uint8_t data[30], rx[30];
+        fill(data, sizeof(data), 13);
+        queue(s, sim_a(s), data, sizeof(data));
+        sim_run_until_idle(s, 120000);
+        TEST_ASSERT_EQUAL_INT(ARQ_CONN_CONNECTED, state(sim_b(s)));
+        TEST_ASSERT_EQUAL_size_t(sizeof(data), sim_endpoint_delivered(sim_b(s), rx, sizeof(rx)));
+        TEST_ASSERT_EQUAL_MEMORY(data, rx, sizeof(data));
+        TEST_ASSERT_EQUAL_INT(0, sim_collisions(s));
+        sim_destroy(s);
+    }
 }
 
 /* Data queued after the connect: the idle station takes the turn. */
@@ -2510,6 +2544,7 @@ int main(void)
     }
     UNITY_BEGIN();
     RUN_TEST(test_car_connect_seeds_both_ends);
+    RUN_TEST(test_car_short_call_recovers_either_missing_frame);
     RUN_TEST(test_car_transfer_after_connect);
     RUN_TEST(test_car_bidirectional);
     RUN_TEST(test_car_lossy);

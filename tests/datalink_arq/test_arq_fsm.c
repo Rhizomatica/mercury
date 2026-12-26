@@ -168,6 +168,7 @@ void tearDown(void)
     arq_protocol_set_call_max_s(ARQ_CALL_MAX_S_DEFAULT);
     arq_protocol_set_call_mfsk500(ARQ_CALL_MFSK500_DEFAULT);
     arq_protocol_set_call_scanning(ARQ_CALL_SCANNING_DEFAULT);
+    arq_protocol_set_short_call(ARQ_SHORT_CALL_DEFAULT);
     unsetenv("MERCURY_CONNECT_DEAF_DB");
     arq_protocol_set_answer_bw500(ARQ_ANSWER_BW500_DEFAULT);
 }
@@ -1742,6 +1743,100 @@ void test_call_mfsk500_off_alternates_floor_and_control_mode(void)
     arq_conn.bw = 0;
 }
 
+void test_short_call_accept_and_lost_answer(void)
+{
+    arq_event_t ev = make_event(ARQ_EV_APP_LISTEN);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_MODE_FAST, answer_mode(ARQ_CONTROL_MODE_FAST));
+    TEST_ASSERT_EQUAL_INT(MERCURY_MODE_MFSK, answer_mode(ARQ_CONTROL_MODE));
+}
+
+void test_short_call_gets_a_narrow_answer_at_bw500(void)
+{
+    extern int arq_test_session_bw_hz;
+    int saved = arq_test_session_bw_hz;
+    arq_test_session_bw_hz = ARQ_BANDWIDTH_NARROW_HZ;
+    arq_event_t ev = make_event(ARQ_EV_APP_LISTEN);
+    arq_fsm_dispatch(&sess, &ev);
+    int mode = answer_mode(ARQ_CONTROL_MODE_FAST);
+    arq_test_session_bw_hz = saved;
+    TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_MODE, mode);
+}
+
+void test_short_call_only_replaces_the_first_wide_slot(void)
+{
+    int saved_bw = arq_conn.bw;
+    sess.control_mode = ARQ_CONTROL_MODE;
+    sess.call_sends_done = 0;
+    sess.tx_retries_left = 1;
+    sess.state_enter_ms = time_now_ms();
+    arq_conn.bw = ARQ_BANDWIDTH_FULL_HZ;
+    TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_MODE, arq_call_carrier(&sess));
+    arq_protocol_set_short_call(true);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_MODE_FAST, arq_call_carrier(&sess));
+    arq_conn.bw = ARQ_BANDWIDTH_TACTICAL_HZ;
+    TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_MODE_FAST, arq_call_carrier(&sess));
+    arq_conn.bw = ARQ_BANDWIDTH_NARROW_HZ;
+    TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_MODE, arq_call_carrier(&sess));
+    arq_conn.bw = ARQ_BANDWIDTH_FULL_HZ;
+    atomic_store(&arq_tx_mfsk_only, 1);
+    int floor = arq_call_carrier(&sess);
+    atomic_store(&arq_tx_mfsk_only, 0);
+    TEST_ASSERT_EQUAL_INT(MERCURY_MODE_MFSK, floor);
+    arq_protocol_set_call_scanning(true);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_MODE, arq_call_carrier(&sess));
+    arq_protocol_set_call_scanning(false);
+    /* The current call has one retry, despite a new host setting. */
+    atomic_store(&arq_call_retry_slots, 0);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_MODE_FAST, arq_call_carrier(&sess));
+    atomic_store(&arq_call_retry_slots, ARQ_CALL_RETRY_SLOTS_DEFAULT);
+    sess.tx_retries_left = 0;
+    TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_MODE, arq_call_carrier(&sess));
+    arq_conn.bw = saved_bw;
+}
+
+void test_short_call_leaves_time_for_datac16_after_a_hold(void)
+{
+    int saved_bw = arq_conn.bw;
+    arq_conn.bw = ARQ_BANDWIDTH_FULL_HZ;
+    arq_protocol_set_short_call(true);
+    sess.control_mode = ARQ_CONTROL_MODE;
+    sess.state_enter_ms = time_now_ms();
+    sess.tx_retries_left = 1;
+    arq_protocol_set_call_max_s(30);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_MODE_FAST, arq_call_carrier(&sess));
+    mock_set_uptime_ms(sess.state_enter_ms + 25000);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_MODE, arq_call_carrier(&sess));
+    arq_protocol_set_call_max_s(0);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_MODE_FAST, arq_call_carrier(&sess));
+    arq_conn.bw = saved_bw;
+}
+
+void test_short_call_miss_keeps_the_long_retry_and_both_floors(void)
+{
+    int saved_bw = arq_conn.bw;
+    arq_conn.bw = ARQ_BANDWIDTH_FULL_HZ;
+    arq_protocol_set_short_call(true);
+    arq_event_t ev = make_event(ARQ_EV_APP_CONNECT);
+    snprintf(ev.remote_call, CALLSIGN_MAX_SIZE, "%s", "REMOTE1");
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_MODE_FAST, fake_send_tx_frame_fake.arg1_val);
+    uint8_t id = sess.session_id;
+    const int next[] = { ARQ_CONTROL_MODE, MERCURY_MODE_MFSK,
+                         MERCURY_MODE_MFSK_N32, MERCURY_MODE_MFSK_N32 };
+    for (size_t i = 0; i < sizeof(next) / sizeof(*next); i++) {
+        ev = make_event(ARQ_EV_TX_COMPLETE);
+        arq_fsm_dispatch(&sess, &ev);
+        RESET_FAKE(fake_send_tx_frame);
+        ev = make_event(ARQ_EV_TIMER_RETRY);
+        arq_fsm_dispatch(&sess, &ev);
+        TEST_ASSERT_EQUAL_INT(1, fake_send_tx_frame_fake.call_count);
+        TEST_ASSERT_EQUAL_INT(next[i], fake_send_tx_frame_fake.arg1_val);
+        TEST_ASSERT_EQUAL_INT(id, sess.session_id);
+    }
+    arq_conn.bw = saved_bw;
+}
+
 /* arq:call_scanning (#807): the control mode, every 8th CALL on the
  * bandwidth's floor, none of a wider caller's on the 500 Hz MFSK. */
 void test_call_scanning_carriers(void)
@@ -2527,6 +2622,107 @@ static void goto_connected(void)
     strncpy(ev.remote_call, "DST1", CALLSIGN_MAX_SIZE);
     arq_fsm_dispatch(&sess, &ev);
     TEST_ASSERT_EQUAL_INT(ARQ_CONN_CONNECTED, sess.conn_state);
+}
+
+/* A caller with a recent two-way report and a retry to spare. The
+ * receiver listens for both control modes, even after the data stops. */
+static void start_disconnect_test(float peer_db, uint64_t reported, int retries)
+{
+    mock_set_uptime_ms(60000);
+    goto_connected();
+    sess.car->snr_valid = true;
+    sess.car->snr_last = sess.car->snr_ema = 12.0f;
+    sess.car->snr_ms = 60000;
+    sess.car->peer_snr_db = peer_db;
+    sess.car->peer_snr_mine = 12.0f;
+    sess.car->peer_snr_ms = reported;
+    sess.car_last_rx_ms = 60000;
+    arq_event_t ev = make_event(ARQ_EV_APP_DISCONNECT);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_DISCONNECTING, sess.conn_state);
+    sess.tx_retries_left = retries;
+    RESET_FAKE(fake_send_tx_frame);
+    send_our_disconnect();
+    TEST_ASSERT_EQUAL_UINT(1, fake_send_tx_frame_fake.call_count);
+}
+
+void test_short_disconnect_needs_current_readings_in_both_directions(void)
+{
+    goto_connected();
+    car_t *c = sess.car;
+    c->snr_valid = true;
+    c->snr_last = c->snr_ema = c->peer_snr_mine = c->peer_snr_db = 6.0f;
+    c->peer_snr_ms = 1;   /* the connect's reading */
+    c->snr_ms = 2000;
+    TEST_ASSERT_FALSE(car_short_disconnect(c, 3000));
+    c->peer_snr_ms = 2000;
+    TEST_ASSERT_TRUE(car_short_disconnect(c, 3000));
+    car_set_bandwidth(c, ARQ_BANDWIDTH_NARROW_HZ, MERCURY_MODE_MFSK_N32);
+    TEST_ASSERT_FALSE(car_short_disconnect(c, 3000));
+    car_set_bandwidth(c, ARQ_BANDWIDTH_FULL_HZ, MERCURY_MODE_MFSK_N32);
+    TEST_ASSERT_TRUE(car_short_disconnect(c, 3000));   /* wide with a narrow floor */
+    c->snr_last = 5.9f;   /* the latest frame, before the average moves */
+    TEST_ASSERT_FALSE(car_short_disconnect(c, 3000));
+    c->snr_last = 6.0f;
+    c->peer_snr_mine = 12.0f;
+    c->snr_ms = 3000;     /* the return path has fallen by 6 dB */
+    TEST_ASSERT_FALSE(car_short_disconnect(c, 3000));
+    c->peer_snr_ms = 40000;
+    TEST_ASSERT_FALSE(car_short_disconnect(c, 40000));  /* stale local reading */
+    c->snr_ms = 40000;
+    TEST_ASSERT_TRUE(car_short_disconnect(c, 40000));
+    c->ctl_deaf = true;
+    TEST_ASSERT_FALSE(car_short_disconnect(c, 40000));
+}
+
+void test_short_disconnect_retries_on_the_long_mode(void)
+{
+    start_disconnect_test(12.0f, 60000, 1);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_MODE_FAST, fake_send_tx_frame_fake.arg1_val);
+    TEST_ASSERT_EQUAL_INT(ARQ_EV_TIMER_RETRY, sess.deadline_event);
+    uint64_t sent = time_now_ms();
+    mock_set_uptime_ms(sent + 2200);
+    arq_event_t ev = make_event(ARQ_EV_TX_COMPLETE);
+    arq_fsm_dispatch(&sess, &ev);
+    /* Earliest DATAC16 timer: an unsensed late reply can still be
+     * on air. Deferral must preserve the one remaining retry. */
+    mock_set_uptime_ms(sent + 8000);
+    ev = make_event(ARQ_EV_TIMER_RETRY);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_UINT(1, fake_send_tx_frame_fake.call_count);
+    TEST_ASSERT_EQUAL_INT(1, sess.tx_retries_left);
+    TEST_ASSERT_GREATER_THAN_UINT64(sent + 8000, sess.deadline_ms);
+    /* No answer. The report is still fresh, but the second try must
+     * use the ordinary control mode. */
+    mock_set_uptime_ms(sent + 12000);
+    ev = make_event(ARQ_EV_TIMER_RETRY);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_UINT(2, fake_send_tx_frame_fake.call_count);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_MODE, fake_send_tx_frame_fake.arg1_val);
+}
+
+void test_disconnect_keeps_the_long_mode_without_a_retry(void)
+{
+    start_disconnect_test(12.0f, 60000, 0);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_MODE, fake_send_tx_frame_fake.arg1_val);
+}
+
+void test_disconnect_keeps_the_long_mode_after_a_weak_report(void)
+{
+    start_disconnect_test(0.0f, 60000, 1);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_MODE, fake_send_tx_frame_fake.arg1_val);
+}
+
+void test_disconnect_keeps_the_long_mode_after_a_stale_report(void)
+{
+    start_disconnect_test(12.0f, 20000, 1);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_MODE, fake_send_tx_frame_fake.arg1_val);
+}
+
+void test_disconnect_keeps_the_long_mode_without_a_report(void)
+{
+    start_disconnect_test(12.0f, 0, 1);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_MODE, fake_send_tx_frame_fake.arg1_val);
 }
 
 /* Session ID zero is invalid, not a wildcard.  A zero-ID DISCONNECT used to
@@ -5409,6 +5605,11 @@ int main(void)
     RUN_TEST(test_wide_caller_also_calls_on_the_500_hz_mfsk);
     RUN_TEST(test_call_mfsk500_off_alternates_floor_and_control_mode);
     RUN_TEST(test_call_scanning_carriers);
+    RUN_TEST(test_short_call_only_replaces_the_first_wide_slot);
+    RUN_TEST(test_short_call_leaves_time_for_datac16_after_a_hold);
+    RUN_TEST(test_short_call_accept_and_lost_answer);
+    RUN_TEST(test_short_call_gets_a_narrow_answer_at_bw500);
+    RUN_TEST(test_short_call_miss_keeps_the_long_retry_and_both_floors);
     RUN_TEST(test_call_scanning_cadence_and_count);
     RUN_TEST(test_call_scanning_mfsk_only_cadence);
     RUN_TEST(test_call_scanning_count_under_call_max_s);
@@ -5446,6 +5647,12 @@ int main(void)
     RUN_TEST(test_listen_off_in_disconnecting_ends_the_session);
     RUN_TEST(test_rx_disconnect_from_connected);
     RUN_TEST(test_connected_rejects_zero_session_id);
+    RUN_TEST(test_short_disconnect_needs_current_readings_in_both_directions);
+    RUN_TEST(test_short_disconnect_retries_on_the_long_mode);
+    RUN_TEST(test_disconnect_keeps_the_long_mode_without_a_retry);
+    RUN_TEST(test_disconnect_keeps_the_long_mode_after_a_weak_report);
+    RUN_TEST(test_disconnect_keeps_the_long_mode_after_a_stale_report);
+    RUN_TEST(test_disconnect_keeps_the_long_mode_without_a_report);
     RUN_TEST(test_app_disconnect_defers_with_backlog);
     RUN_TEST(test_repeat_disconnect_while_draining_ends_now);
     RUN_TEST(test_redial_while_draining_ends_the_drain);

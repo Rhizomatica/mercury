@@ -234,6 +234,15 @@ The carriers and timing ConnectHandshake leaves out, in 0.25 s steps
   go on the CALL's carrier.  On air (2026-10-21, an sBitx calling an
   IC-7100) 0 of 3 DATAC16 ACCEPTs arrived and every MFSK one did, and the
   caller's MFSK CALL cost 22 s more.
+- `ConnectCarrier_short` lets the first wide CALL and its PSKC answer
+  be lost independently. `ConnectCarrier_short_long` instead answers
+  the short CALL on DATAC16, as a BW500 listener does. PSKC takes
+  eight ticks (1.86 s slot rounded up), with the ordinary control
+  decode bound. Both control carriers are heard in parallel. With
+  DATAC16 and the floor working, both cases check connection by CALL
+  two and no overlap. `Mut_shortagain` spends both fast slots on PSKC:
+  if both are lost, CALL three violates `Early`. The time cap and retry
+  budget deciding eligibility are tested in the FSM, not modeled here.
 - The caller listens on the floor from its first repeat on, and waits for
   an ACCEPT there: the next CALL is due one call interval of the carrier
   the ACCEPT may come on after the last ended (`call_interval_s`), the

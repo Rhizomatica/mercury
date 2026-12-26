@@ -747,6 +747,17 @@ callee may answer it on the floor (#536), so the first MFSK CALL comes about
 40 s after the first CALL with the default 2 fast CALLs, and about 95 s with
 4 (about 135 s at 500 Hz).
 
+On a known good path, `arq:short_call = true` (default false) replaces
+only the first BW2300 or BW2750 CALL with PSKC (1.42 s). The control
+decoder hears PSKC and DATAC16 together. A 500 Hz listener can answer
+on DATAC16. A miss still costs a slot: the next CALL uses DATAC16,
+then the normal sequence continues. Neither the retry count nor the
+reply interval changes. The shortcut needs a spare retry and enough
+time under `arq:call_max_s` for a nominal retry, including stagger.
+A busy channel can still delay it beyond the cap. Leave the option off
+for weak or unknown paths. It does not apply to BW500, MFSK-only
+transmit, or `arq:call_scanning`.
+
 However many CALLs `RETRIES` allows, no new one is keyed after
 `arq:call_max_s` seconds of calling (default 300; 0 = no cap).  `RETRIES 20`
 alone is about 8 minutes on the frequency.

@@ -150,9 +150,14 @@ IvScan    == 20   \* ARQ_CALL_SCAN_INTERVAL_S, 5 s
 CM == MfskTx \in {"C", "CE"}
 EM == MfskTx \in {"E", "CE"}
 
-Len(car) == IF car = "fast" THEN LF ELSE IF car = "floor" THEN LM ELSE LD
-Dec(car) == IF car = "fast" THEN DF ELSE DM
-Mfsk(car) == car # "fast"
+\* Opt-in first wide CALL only. "long" models a DATAC16 answer (BW500
+\* or an older peer). PSKC may be lost even on a working DATAC16 path.
+ShortCall == "off"
+ShortPair == "pair"
+LongReply == "long"
+Mfsk(car) == car \in {"floor", "deep"}
+Len(car) == IF car = "short" THEN 8 ELSE IF car = "fast" THEN LF ELSE IF car = "floor" THEN LM ELSE LD
+Dec(car) == IF Mfsk(car) THEN DM ELSE DF
 \* The latest a CALL decodes and is answered: D(car), the decode bound
 \* (call_too_late: a CALL decoded later is not answered).  The mutant
 \* answers one decoded up to IvFast past it.
@@ -167,6 +172,8 @@ DecMax(car) == Dec(car) + (IF Mutant = "lateanswer" THEN IvFast ELSE 0)
 CallCar(i) == IF ScanN > 0 /\ ~(CM /\ Mutant = "scandeep")
               THEN (IF CM \/ i % ScanN = 0 THEN "floor" ELSE "fast")
               ELSE IF CM THEN (IF Deep /\ (i - 1) % 3 # 0 THEN "deep" ELSE "floor")
+              ELSE IF ShortCall # "off" /\ F > 1 /\ R > 1 /\
+                      (i = 1 \/ (i = 2 /\ Mutant = "shortagain")) THEN "short"
               ELSE IF i <= F THEN "fast"
               ELSE IF Deep THEN (IF (i - F - 1) % 3 = 0 THEN "floor" ELSE "deep")
               ELSE IF (i - F - 1) % 2 = 0 THEN "floor" ELSE "fast"
@@ -189,10 +196,11 @@ Wait(i)    == IF i = 1 /\ CM /\ Mutant = "firstiv" THEN 0
 \* CALL's own; a repeat on fast on the floor, unless the last went there.
 AcceptCar(car) == IF Mfsk(car) THEN car
                   ELSE IF eHeard /\ Mutant # "old" /\ (eLast # "floor" \/ Mutant = "noalt")
-                       THEN "floor" ELSE "fast"
+                       THEN "floor" ELSE IF ShortCall = "long" THEN "fast" ELSE car
 
 \* May a frame in this direction, on this carrier, arrive?
-Path(dir, car) == IF dir = "fwd" THEN (IF car = "fast" THEN FwdFast ELSE IF car = "floor" THEN FwdFloor ELSE FwdDeep)
+Path(dir, car) == IF car = "short" THEN "any"
+                  ELSE IF dir = "fwd" THEN (IF car = "fast" THEN FwdFast ELSE IF car = "floor" THEN FwdFloor ELSE FwdDeep)
                   ELSE (IF car = "fast" THEN RetFast ELSE IF car = "floor" THEN RetFloor ELSE RetDeep)
 Choice(p) == IF p = "always" THEN {TRUE} ELSE IF p = "never" THEN {FALSE} ELSE BOOLEAN
 
@@ -244,11 +252,11 @@ CEnd == /\ cTx.call > 0 /\ cTx.e = t /\ cSt = "calling" /\ cNext = -1
 EAnswer == /\ eDec = t
            /\ LET car0 == AcceptCar(eDecCar)
                   car  == IF EM /\ Mutant \in {"loud", "listenall"} THEN "floor" ELSE car0 IN
-              /\ IF EM /\ car = "fast"
+              /\ IF EM /\ ~Mfsk(car)
                  THEN UNCHANGED eTx
                  ELSE \E sensed \in Choice(Sense) :
                         eTx' = [s |-> t + TG, e |-> t + TG + Len(car), car |-> car,
-                                sensed |-> sensed /\ (car = "fast" \/ cListen = car)]
+                                sensed |-> sensed /\ (~Mfsk(car) \/ cListen = car)]
               /\ eLast' = car
            /\ eHeard' = TRUE /\ eDec' = -1
            /\ UNCHANGED <<t, cSt, k, cNext, cHeld, cTx, cListen, cDec, eDecCar>>
@@ -256,7 +264,7 @@ EAnswer == /\ eDec = t
 \* An ACCEPT ends: C, still calling and listening on its carrier, may decode it.
 EEnd == /\ eTx.e = t /\ cDec = -1
         /\ \E ok \in Choice(Path("ret", eTx.car)), d \in 0 .. Dec(eTx.car) :
-             IF ok /\ cSt = "calling" /\ (eTx.car = "fast" \/ cListen = eTx.car) /\ ~Meet(cTx, eTx)
+             IF ok /\ cSt = "calling" /\ (~Mfsk(eTx.car) \/ cListen = eTx.car) /\ ~Meet(cTx, eTx)
              THEN cDec' = t + d
              ELSE cDec' = -2       \* this ACCEPT is spent
         /\ UNCHANGED <<t, cSt, k, cNext, cHeld, cTx, cListen, eTx, eDec, eDecCar, eHeard, eLast>>
@@ -285,7 +293,7 @@ Next == CHold \/ CKey \/ CGiveUp \/ CEnd \/ EAnswer \/ EEnd \/ CConnect \/ Tick
 Spec == Init /\ [][Next]_vars
 
 \* ---- properties ----
-Cars == {"fast", "floor", "deep"}
+Cars == {"fast", "short", "floor", "deep"}
 TypeOK == /\ t \in 0 .. H /\ cSt \in {"calling", "connected", "gaveup"} /\ k \in 0 .. R
           /\ cHeld \in BOOLEAN /\ cListen \in {"none", "floor", "deep"} /\ eHeard \in BOOLEAN
           /\ eDecCar \in Cars /\ eTx.car \in Cars /\ eLast \in Cars

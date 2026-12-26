@@ -85,6 +85,8 @@ connect   ConnectCarrier_scan_emfsk        ConnectCarrier     ok                
 connect   ConnectCarrier_scan_emfsk_floor  ConnectCarrier     ok                     quick -deadlock
 connect   ConnectCarrier_scan_floor        ConnectCarrier     ok                     quick -deadlock
 connect   ConnectCarrier_sense             ConnectCarrier     ok                     quick -deadlock
+connect   ConnectCarrier_short             ConnectCarrier     ok                     quick -deadlock
+connect   ConnectCarrier_short_long        ConnectCarrier     ok                     quick -deadlock
 connect   ConnectHandshake                 ConnectHandshake   ok                     quick
 connect   ConnectHandshake_big             ConnectHandshake   ok                     quick
 connect   ConnectHandshake_creq            ConnectHandshake   ok                     quick
@@ -109,6 +111,7 @@ connect   Mut_deepfloor                    ConnectCarrier     Connects          
 connect   Mut_deepiv                       ConnectCarrier     NoOverlap              quick -deadlock
 connect   Mut_fallbackbw                   ConnectHandshake   NoDoom                 quick
 connect   Mut_fastiv                       ConnectCarrier     NoOverlap              quick -deadlock
+connect   Mut_shortagain                   ConnectCarrier     Early                  quick -deadlock
 connect   Mut_firstiv                      ConnectCarrier     NoOverlap              quick -deadlock
 connect   Mut_ignorecall                   ConnectHandshake   NoDeafRedial           quick
 connect   Mut_ignorenewer                  ConnectHandshake   NoDeafRedial           quick
@@ -202,6 +205,9 @@ rungs     PollRung_dark                    PollRung           ok                
 rungs     RungAgreement                    RungAgreement      ok                     quick
 rungs     WastedF_Zero                     RungAgreement      WastedF                quick
 teardown  EndId                            EndId              ok                     quick
+teardown  ShortDisc                        ShortDisc          ok                     quick
+teardown  Mut_sdblind                      ShortDisc          NoOverlap              quick
+teardown  Mut_sdrepeat                     ShortDisc          Fallback               quick
 teardown  EndId_callee                     EndId              ok                     quick
 teardown  EndId_lossy                      EndId              IdsApart               quick
 teardown  EndId_mfsk                       EndId              ok                     quick
