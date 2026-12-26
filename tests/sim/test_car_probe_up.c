@@ -47,6 +47,60 @@ void test_a_delivered_round_still_probes_up(void)
     TEST_ASSERT_TRUE(choose_level(&car, 10000) > 3);
 }
 
+/* The optimistic prior still gives OFDM positive goodput after two
+ * misses.  Sample the other waveform before declaring OFDM dead. */
+void test_two_missed_datac3_frames_try_one_psk3_frame(void)
+{
+    score(3, 0);
+    TEST_ASSERT_EQUAL_INT(3, choose_level(&car, 10000));
+    score(3, 0);
+    TEST_ASSERT_FALSE(level_dead(&car, 3));
+    TEST_ASSERT_EQUAL_INT(2, choose_level(&car, 10000));
+    TEST_ASSERT_EQUAL_INT(1, poll_size(&car, 2, 10000));
+}
+
+void test_two_missed_datac1_frames_also_try_psk3(void)
+{
+    car.snr_ema = car.snr_last = 10.0f;
+    score(4, 0);
+    score(4, 0);
+    TEST_ASSERT_EQUAL_INT(2, choose_level(&car, 10000));
+    score(2, 0);
+    TEST_ASSERT_EQUAL_INT(4, best_level(&car, NULL));
+    TEST_ASSERT_EQUAL_INT(4, choose_level(&car, 10000));
+}
+
+void test_two_misses_do_not_bypass_a_recent_delivery(void)
+{
+    car.snr_ema = car.snr_last = 10.0f;
+    score(4, 1);
+    score(4, 0);
+    score(4, 0);
+    TEST_ASSERT_EQUAL_INT(4, choose_level(&car, 10000));
+}
+
+/* A silent reply to M may just mean its poll went unheard.  The peer
+ * answered something else between those polls, so this is not a dark run. */
+void test_missed_polls_across_turns_do_not_force_psk3(void)
+{
+    car.master = true;
+    score(3, 0);
+    car.silent_polls = SILENT_ROUND;
+    peer_heard(&car, 10000);
+    score(3, 0);
+    car.silent_polls += SILENT_ROUND;
+    TEST_ASSERT_FALSE(level_dark(&car));
+    TEST_ASSERT_EQUAL_INT(3, choose_level(&car, 20000));
+}
+
+void test_two_misses_higher_up_do_not_skip_down_to_psk3(void)
+{
+    car.snr_ema = car.snr_last = 14.0f;
+    score(5, 0);
+    score(5, 0);
+    TEST_ASSERT_EQUAL_INT(5, choose_level(&car, 10000));
+}
+
 /* On air (sBitx bench, 2026-11-25): my poll asking for an untried rung went
  * unheard, and M's REQ about the round I had answered came after my fallback.
  * The rung was never asked: untried still, not 0 of 1. */
@@ -307,6 +361,11 @@ int main(void)
 {
     UNITY_BEGIN();
     RUN_TEST(test_a_lost_first_round_does_not_probe_up);
+    RUN_TEST(test_two_missed_datac3_frames_try_one_psk3_frame);
+    RUN_TEST(test_two_missed_datac1_frames_also_try_psk3);
+    RUN_TEST(test_two_misses_do_not_bypass_a_recent_delivery);
+    RUN_TEST(test_missed_polls_across_turns_do_not_force_psk3);
+    RUN_TEST(test_two_misses_higher_up_do_not_skip_down_to_psk3);
     RUN_TEST(test_a_delivered_round_still_probes_up);
     RUN_TEST(test_a_lost_poll_leaves_the_rung_untried);
     RUN_TEST(test_a_lost_probe_is_scored_when_the_next_round_comes);

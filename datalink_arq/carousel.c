@@ -1926,6 +1926,17 @@ static int choose_level(const car_t *c, uint64_t now)
     if (best_gp <= 0.0) {
         for (int lv = fall_level(c, best - 1); lv >= 0; lv--)
             if (!c->rung[lv].rounds) return lv;
+    } else if (!c->master) {
+        /* On a spread channel the SNR can favour OFDM even when nothing
+         * decodes.  After two lost frames on either of the first two OFDM
+         * rungs, S tries differential PSK3 once if still unmeasured.  M
+         * cannot distinguish a lost poll from lost data: its misses may
+         * be turns apart, and level_dark handles consecutive silences. */
+        int psk = level_of_mode(MERCURY_MODE_PSK3);
+        if (psk >= 0 && best > psk && best <= psk + 2 && c->rung[best].dead_run >= 2 &&
+            c->rung[best].sent - c->rung[best].lost < 0.5 &&
+            !c->rung[psk].rounds && level_allowed(c, psk))
+            return psk;
     }
     /* A faster rung needs more SNR than the best one does, so probe upward
      * only while that one is delivering: after DATAC1 lost a frame at 8 dB,
