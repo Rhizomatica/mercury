@@ -25,6 +25,7 @@
 #include "carousel.h"
 #include "modem.h"
 #include "modem_freedv.h"
+#include "modem_psk.h"
 #include "gw_beacon.h"
 #include "station_id.h"
 #include "broadcast.h"
@@ -300,6 +301,7 @@ int mercury_engine_init(const mercury_config *cfg,
         arq_station_id_configure((int)sid);
     }
     modem_set_tx_gain(powf(10.0f, cfg->tx_gain_db / 20.0f));
+    modem_psk_set_true_peak(cfg->tx_psk_true_peak);
     modem_set_tx_delay_ms(cfg->tx_delay_ms);
     modem_set_rx_notch(cfg->rx_notch);
     modem_set_rx_blanker(cfg->rx_blanker);

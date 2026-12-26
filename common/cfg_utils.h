@@ -77,6 +77,7 @@
 #define CFG_KEY_PTT_HAMLIB_LOG      "ptt:hamlib_log_level"
 #define CFG_KEY_DISCONNECT_DRAIN_TIMEOUT_S "arq:disconnect_drain_timeout_s"
 #define CFG_KEY_TX_GAIN_DB          "audio:tx_gain_db"
+#define CFG_KEY_TX_PSK_TRUE_PEAK    "audio:tx_psk_true_peak"
 #define CFG_KEY_TX_DELAY_MS         "audio:tx_delay_ms"
 #define CFG_KEY_PULSE_KEEPALIVE     "audio:pulse_keepalive"
 #define CFG_KEY_RX_NOTCH            "audio:rx_notch"
@@ -256,6 +257,9 @@ typedef struct {
     float    tx_gain_db;            /* Linear-equivalent gain on the modulator
                                     * TX samples, in dB. 0.0 = no change.
                                     * Range -20.0 .. +20.0 (clamped). */
+    bool     tx_psk_true_peak;      /* Scale PSK frames at the peak between
+                                    * their 8 kHz samples, about 2 dB lower.
+                                    * Default false. */
     int      tx_delay_ms;           /* Delay (ms) after PTT ON before audio is
                                     * sent to the playback device on TX.
                                     * Default 10 covers the local radio

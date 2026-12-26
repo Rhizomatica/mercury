@@ -188,6 +188,15 @@ hamlib_log_level = 0
 ; Range: -20.0 .. +20.0 (values outside are clamped).
 tx_gain_db = 0.0
 
+; Scale the three-carrier PSK frames by the peak of the waveform between its
+; samples (default: false).  Off, they peak about 2 dB higher than every other
+; mode at the radio: drive set so that they do not overdrive it leaves the
+; other modes 2 dB under full power, the MFSK ones for weak signals too.  On,
+; the modes peak within about 1 dB of each other and PSK goes out about 2 dB
+; lower; set the drive again
+; after changing it.  Transmit only: the peer need not have it.
+tx_psk_true_peak = false
+
 ; TX keying delay in milliseconds (default: 10), waited after PTT ON before
 ; audio is written to the playback device on TX. The default covers the
 ; local radio relay's switch time. Increase this if your host app drives
