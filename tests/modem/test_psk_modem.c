@@ -13,6 +13,7 @@
 
 #include <math.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -38,7 +39,7 @@ static int make_frame(uint8_t *f, uint16_t seed)
 }
 
 /* One frame between silences, with white noise of the given rms. */
-static int16_t *air(const uint8_t *f, double noise, int *total)
+static int16_t *air_at_gain(const uint8_t *f, double gain, double noise, int *total)
 {
     int n = be->n_tx_samples(ctx), lead = 3000, tail = 4000;
     int16_t *tx = calloc((size_t)n, sizeof(int16_t)), *pb = calloc((size_t)(lead + n + tail), sizeof(int16_t));
@@ -46,12 +47,17 @@ static int16_t *air(const uint8_t *f, double noise, int *total)
     TEST_ASSERT_EQUAL_INT(n, be->rawdata_tx(ctx, tx, f));
     TEST_ASSERT_EQUAL_INT(0, be->postamble_tx(ctx, tx));
     for (int i = 0; i < lead + n + tail; i++) {
-        double v = (i >= lead && i < lead + n ? tx[i - lead] : 0) + noise * gauss();
+        double v = (i >= lead && i < lead + n ? gain * tx[i - lead] : 0) + noise * gauss();
         pb[i] = (int16_t)lrint(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
     }
     free(tx);
     *total = lead + n + tail;
     return pb;
+}
+
+static int16_t *air(const uint8_t *f, double noise, int *total)
+{
+    return air_at_gain(f, 1.0, noise, total);
 }
 
 static int feed(const int16_t *pb, int total, uint8_t *out)
@@ -140,6 +146,39 @@ void test_psk_reset_drops_a_cut_frame(void)
     free(pb);
 }
 
+/* Keep headroom for the noise: at a peak of 4096 and 5400 rms of
+ * white noise at 8 kHz, the carrier S/N in 3 kHz is -4.2 dB. */
+void test_psk_weak_seeded_frames(void)
+{
+    uint8_t f[256], got[256];
+    int total, delivered = 0;
+    uint64_t saved = s_rng;
+    s_rng = 0x123456789ABCDEF0ULL;
+    for (int i = 0; i < 12; i++) {
+        be->unsync(ctx);
+        uint16_t seed = (uint16_t)(0x5810 + i);
+        be->set_crc_seed(ctx, seed, 0);
+        int bytes = make_frame(f, seed);
+        int16_t *pb = air_at_gain(f, 0.25, 5400.0, &total);
+        int n = feed(pb, total, got);
+        if (n) {
+            TEST_ASSERT_EQUAL_INT(bytes, n);
+            TEST_ASSERT_EQUAL_MEMORY(f, got, (size_t)n);
+            TEST_ASSERT_TRUE(be->rx_crc_seeded(ctx));
+            if (!delivered) {
+                be->unsync(ctx);
+                be->set_crc_seed(ctx, 0x1234, 0);
+                TEST_ASSERT_EQUAL_INT(0, feed(pb, total, got));
+            }
+            delivered++;
+        }
+        free(pb);
+    }
+    s_rng = saved;
+    printf("# PSK3 weak: %d of 12 delivered\n", delivered);
+    TEST_ASSERT_GREATER_OR_EQUAL_INT(7, delivered);
+}
+
 void test_psk_noise_never_decodes(void)
 {
     int total = 8000 * 60;
@@ -185,5 +224,6 @@ int main(void)
     RUN_TEST(test_psk_reset_drops_a_cut_frame);
     RUN_TEST(test_psk_all_phases_across_wraps);
     RUN_TEST(test_psk_noise_never_decodes);
+    RUN_TEST(test_psk_weak_seeded_frames);
     return UNITY_END();
 }
