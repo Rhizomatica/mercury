@@ -25,6 +25,7 @@ _Atomic int arq_silence_fallback_s    = ARQ_SILENCE_FALLBACK_S_DEFAULT;
 _Atomic int arq_call_max_s            = ARQ_CALL_MAX_S_DEFAULT;
 _Atomic int arq_call_mfsk500          = ARQ_CALL_MFSK500_DEFAULT;
 _Atomic int arq_call_scanning         = ARQ_CALL_SCANNING_DEFAULT;
+_Atomic int arq_floor_accept          = ARQ_FLOOR_ACCEPT_DEFAULT;
 _Atomic int arq_answer_bw500          = ARQ_ANSWER_BW500_DEFAULT;
 _Atomic int arq_retry_stagger_ms       = ARQ_RETRY_STAGGER_MS_DEFAULT;
 _Atomic int arq_disconnect_drain_timeout_s = ARQ_DISCONNECT_DRAIN_TIMEOUT_S_DEFAULT;
@@ -157,15 +158,19 @@ float arq_protocol_call_interval_s(void)
     return tm ? tm->retry_interval_s : 8.0f;
 }
 
+float arq_protocol_floor_wait_s(int mode)
+{
+    const arq_mode_timing_t *tm = arq_protocol_mode_timing(mode);
+    return (tm ? tm->frame_duration_s : 13.5f) + 10.5f;
+}
+
 float arq_protocol_call_interval_for_mode_s(int mode)
 {
     float override = atomic_load(&arq_callint_override_s);
     if (override > 0.0f)
         return override;
-    if (mercury_mode_is_mfsk(mode)) {
-        const arq_mode_timing_t *tm = arq_protocol_mode_timing(mode);
-        return (tm ? tm->frame_duration_s : 13.5f) + 10.5f;
-    }
+    if (mercury_mode_is_mfsk(mode))
+        return arq_protocol_floor_wait_s(mode);
     return arq_protocol_call_interval_s();
 }
 
@@ -191,6 +196,11 @@ void arq_protocol_set_call_mfsk500(bool on)
 void arq_protocol_set_call_scanning(bool on)
 {
     atomic_store(&arq_call_scanning, on ? 1 : 0);
+}
+
+void arq_protocol_set_floor_accept(bool on)
+{
+    atomic_store(&arq_floor_accept, on ? 1 : 0);
 }
 
 void arq_protocol_set_answer_bw500(bool on)
@@ -604,14 +614,9 @@ bool arq_protocol_connect_crypto(const uint8_t *buf)
     return (buf[ARQ_CONNECT_SESSION_IDX] & ARQ_CALL_CRYPTO_OFFER) != 0;
 }
 
-bool arq_protocol_connect_compress(const uint8_t *buf)
+static bool call_has_flags(const uint8_t *buf)
 {
-    if (!buf)
-        return false;
-    if (buf[ARQ_CONNECT_SESSION_IDX] & ARQ_CONNECT_ACCEPT_FLAG)
-        return (buf[ARQ_ACCEPT_LEVEL_IDX] & ARQ_ACCEPT_COMPRESS_BIT) != 0;
-    /* A CALL: the bit counts only where the callsign does not reach it. */
-    if (!(buf[ARQ_CALL_FLAGS_IDX] & ARQ_CALL_COMPRESS_OFFER))
+    if (!buf || (buf[ARQ_CONNECT_SESSION_IDX] & ARQ_CONNECT_ACCEPT_FLAG))
         return false;
     uint8_t enc[ARQ_CONNECT_MAX_ENCODED];
     char caller[CALLSIGN_MAX_SIZE], unused[CALLSIGN_MAX_SIZE];
@@ -619,6 +624,27 @@ bool arq_protocol_connect_compress(const uint8_t *buf)
         return false;
     int n = encode_callsign_payload(caller, "", enc, sizeof(enc));
     return n > 0 && ARQ_CONNECT_PAYLOAD_IDX + n <= ARQ_CALL_FLAGS_IDX;
+}
+
+bool arq_protocol_connect_compress(const uint8_t *buf)
+{
+    if (!buf)
+        return false;
+    if (buf[ARQ_CONNECT_SESSION_IDX] & ARQ_CONNECT_ACCEPT_FLAG)
+        return (buf[ARQ_ACCEPT_LEVEL_IDX] & ARQ_ACCEPT_COMPRESS_BIT) != 0;
+    return (buf[ARQ_CALL_FLAGS_IDX] & ARQ_CALL_COMPRESS_OFFER) && call_has_flags(buf);
+}
+
+bool arq_protocol_request_floor_accept(uint8_t *buf)
+{
+    if (!call_has_flags(buf)) return false;
+    buf[ARQ_CALL_FLAGS_IDX] |= ARQ_CALL_FLOOR_ACCEPT;
+    return true;
+}
+
+bool arq_protocol_wants_floor_accept(const uint8_t *buf)
+{
+    return buf && (buf[ARQ_CALL_FLAGS_IDX] & ARQ_CALL_FLOOR_ACCEPT) && call_has_flags(buf);
 }
 
 static void put_crc16(uint8_t *p, uint16_t crc) { p[0] = (uint8_t)crc; p[1] = (uint8_t)(crc >> 8); }

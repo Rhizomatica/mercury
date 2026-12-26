@@ -159,6 +159,7 @@ typedef struct
     /* RX_CALL / RX_ACCEPT: the peer can only transmit MFSK (its CALL/ACCEPT
      * carried the TX-MFSK-only capability bit). */
     bool     tx_mfsk;
+    bool     floor_accept;             /* RX_CALL: requests MFSK on the return path */
 
     /* Local receive SNR at the time the frame was decoded (dB, 0 = unknown):
      * a CALL's sets the start rung the ACCEPT names. */

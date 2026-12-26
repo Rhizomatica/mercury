@@ -98,6 +98,8 @@ CONSTANTS LF, LM, LD, TG, DF, DM, DW, SA, IvFast, IvFloor, IvDeep, R, H,
                   \*   "old":       the code before: no floor answer to a
                   \*                repeat, no floor listening, no hold
                   \*   "nohold":    no hold: a CALL goes when it comes due
+                  \*   "rushinvite": fast retry over an invited floor ACCEPT
+                  \*   "missinvite": invitation without a bound floor decoder
                   \*   "nodecwait": the hold ends with the frame (DW 0)
                   \*   "noalt":     E answers every repeat on fast on the floor
                   \*   "nolisten":  C does not listen on the floor after a repeat
@@ -143,6 +145,8 @@ VARIABLES t,
 
 vars == <<t, cSt, k, cNext, cHeld, cTx, cListen, cDec, eTx, eDec, eDecCar, eHeard, eLast>>
 
+AskFloor == FALSE  \* first wide CALL has flag space and the host opted in
+TakeFloor == TRUE  \* a compatible listener has opted in too
 ScanN     == 0    \* off; overridden by the _scan configurations
 ScanEvery == 8    \* ARQ_CALL_SCAN_FLOOR_EVERY
 IvScan    == 20   \* ARQ_CALL_SCAN_INTERVAL_S, 5 s
@@ -170,16 +174,19 @@ CallCar(i) == IF ScanN > 0 /\ ~(CM /\ Mutant = "scandeep")
               ELSE IF i <= F THEN "fast"
               ELSE IF Deep THEN (IF (i - F - 1) % 3 = 0 THEN "floor" ELSE "deep")
               ELSE IF (i - F - 1) % 2 = 0 THEN "floor" ELSE "fast"
+Invited(i) == AskFloor /\ i = 1 /\ ScanN = 0 /\ CallCar(i) = "fast"
+
 \* call_answer_carrier, as send_call_accept binds the payload decoder to it:
 \* the MFSK carrier C listens on after CALL i ("none": it keeps the last).
 Listen(i)  == IF CallCar(i) = "deep" THEN (IF Mutant = "deepfloor" THEN "floor" ELSE "deep")
               ELSE IF CallCar(i) = "floor" \/ (i >= 2 /\ Mutant \notin {"old", "nolisten"})
-                      \/ Mutant = "listenall" THEN "floor"
+                      \/ (Invited(i) /\ Mutant # "missinvite") \/ Mutant = "listenall" THEN "floor"
               ELSE "none"
 \* call_interval_s: the interval of the carrier the ACCEPT may come on.
 Wait(i)    == IF i = 1 /\ CM /\ Mutant = "firstiv" THEN 0
               ELSE IF CallCar(i) = "deep" THEN (IF Mutant = "deepiv" THEN IvFloor ELSE IvDeep)
               ELSE IF CallCar(i) = "floor" THEN IvFloor
+              ELSE IF Invited(i) /\ Mutant # "rushinvite" THEN IvFloor
               ELSE IF ScanN > 0 THEN (IF CallCar(i + 1) = "floor" /\ Mutant # "scanrush"
                                       THEN IvFloor ELSE IvScan + (IF i % 2 = 0 THEN 8 ELSE 0))
               ELSE IF i >= 2 /\ Mutant \notin {"old", "nolisten", "fastiv"} THEN IvFloor
@@ -188,6 +195,7 @@ Wait(i)    == IF i = 1 /\ CM /\ Mutant = "firstiv" THEN 0
 \* accept_carrier: E's carrier for an ACCEPT to a CALL on car: an MFSK
 \* CALL's own; a repeat on fast on the floor, unless the last went there.
 AcceptCar(car) == IF Mfsk(car) THEN car
+                  ELSE IF ~eHeard /\ Invited(k) /\ TakeFloor THEN "floor"
                   ELSE IF eHeard /\ Mutant # "old" /\ (eLast # "floor" \/ Mutant = "noalt")
                        THEN "floor" ELSE "fast"
 
@@ -297,5 +305,6 @@ FloorOnly == /\ (EM /\ eTx.s >= 0 => Mfsk(eTx.car))
 ScanCarriers == ScanN > 0 /\ cTx.call > 0 =>
                   CallCar(cTx.call) \in (IF CM THEN {"floor"} ELSE {"fast", "floor"})
 Early     == k <= 2
+FirstOnly == k <= 1
 Connects  == t = H => cSt = "connected"
 =============================================================================

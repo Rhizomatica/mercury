@@ -274,7 +274,7 @@ frame on MFSK.
 | 0 | framer: type CALL2, 6 (3 bits); extension: bandwidth token (2), 2.x minor revision (2, = 3), the sender transmits only MFSK (1) | the same |
 | 1 | 0, session id (7; its low bit the encryption offer, 6 bits random above it) | 1, session id (7) |
 | 2-3 | CRC16 of the callsign it calls | CRC16 of the caller's callsign |
-| 4-5 | the caller's callsign, arithmetic-coded, to byte 13; a code that ends before byte 13 (any callsign in use: 8 bytes at most) leaves its low bit for the compression offer | CRC16 of the callsign the caller called (the callee's, primary or secondary) |
+| 4-5 | the caller's callsign, arithmetic-coded, to byte 13; if it ends earlier, byte 13 contains the compression offer (bit 0) and optional MFSK reply request (bit 1) | CRC16 of the callsign the caller called (the callee's, primary or secondary) |
 | 6-7 | | the callee's session nonce |
 | 8 | | the caller's start rung (3 bits, 0-6), the callee hears the caller below the control mode (1; the rung is then the floor), the answer to the encryption offer (1), the answer to the compression offer (1), 2 bits zero |
 | 9 | | the SNR the callee read the CALL at, dB + 128 (0: unknown) |
@@ -345,6 +345,16 @@ frame on MFSK.
   The offer is part of the session id, which the ACCEPT echoes, so an ACCEPT
   answers the offer of the CALLs of its id; a CONNECT that offers and one
   that does not never share an id.  specs/connect `Agree`.
+- Experimental `[arq] floor_accept = true` (default false) asks for a
+  1 kHz MFSK ACCEPT on the first wide control CALL only, and honors
+  the request from a peer with a compatible floor. No request on BW500,
+  MFSK CALLs, scanning calls or with a CALLINT override. Only a spare
+  byte 13 can carry it. The caller listens on the floor as well as on
+  control and reserves the full floor interval even if the request was
+  lost or the peer ignores it. Repeats use the existing alternation.
+  Use only on a paired link known to need MFSK on the return. It costs
+  time on good channels and delays retries on loss. It does not force the
+  caller's payload onto MFSK or change compression negotiation.
 - The payload compression offer (the CALL's byte 13, low bit) and answer
   (ACCEPT byte 8, bit 5), PPMd7 of order 6 and 4 MB a model, two models a
   compressing session.  As in VARA the caller decides, for both directions:

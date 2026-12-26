@@ -351,6 +351,12 @@ call_mfsk500 = true
 ; "Calling a scanning gateway" in docs/TNC.md.
 call_scanning = false
 
+; Experimental: for paired stations where the caller hears only MFSK
+; but the listener can decode wide control CALLs. Enable at both ends.
+; Ask for MFSK on the first return; may slow good links or a lost CALL.
+; No request at BW500, with CALLINT overrides, or while calling scanners.
+floor_accept = false
+
 ; Take 500 Hz sessions (default: true).  Set false for a station that must
 ; stay wide, as in the US ACDS segments, where wideband stations must operate
 ; and narrowband ones can go elsewhere.  Then:

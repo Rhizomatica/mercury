@@ -229,7 +229,13 @@ The carriers and timing ConnectHandshake leaves out, in 0.25 s steps
 (`arq_call_carrier`, `call_answer_carrier`, `accept_carrier`,
 `call_must_wait`):
 
-- The callee answers a repeated CALL on the control mode on the floor,
+- `AskFloor` models a wide, non-scanning caller with the optional flag
+  available. `Invite_first` expects one CALL on a reliable outward path
+  where only MFSK reaches the caller. `Invite_legacy` ignores the flag;
+  the second CALL suffices. `Invite_loss` checks overlap under arbitrary
+  losses and sensing. `Mut_invite_wait` retries too soon and collides;
+  `Mut_invite_listen` omits the decoder and misses the first answer.
+- By default the callee answers a repeated CALL on the control mode on the floor,
   unless its last ACCEPT went there; the first answer, and an MFSK CALL's,
   go on the CALL's carrier.  On air (2026-10-21, an sBitx calling an
   IC-7100) 0 of 3 DATAC16 ACCEPTs arrived and every MFSK one did, and the

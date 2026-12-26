@@ -287,6 +287,7 @@ int mercury_engine_init(const mercury_config *cfg,
     arq_protocol_set_silence_fallback_s(cfg->silence_fallback_s);
     arq_protocol_set_call_max_s(cfg->call_max_s);
     arq_protocol_set_call_mfsk500(cfg->call_mfsk500);
+    arq_protocol_set_floor_accept(cfg->floor_accept);
     arq_protocol_set_call_scanning(cfg->call_scanning);
     arq_protocol_set_answer_bw500(cfg->answer_bw500);
     car_set_rung7(cfg->rung7);
