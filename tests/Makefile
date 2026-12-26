@@ -652,8 +652,8 @@ test_mode_table: datalink_arq/test_mode_table.c $(UNITY_SRC) ../common/virtual_c
 test_mfsk_harq: modem/test_mfsk_harq.c ../modem/mfsk/mfsk_ldpc.c ../modem/mfsk/mfsk_ldpc_8_16.c
 	$(CC) $(CFLAGS) -I../modem -o $@ $(filter %.c %.a %.o,$^) -lm
 
-# The age of the frame a decoder is locked onto (a header-only rule)
-test_rx_inflight: modem/test_rx_inflight.c $(UNITY_SRC)
+# Receiver sample positions and the age of an in-flight lock (header only)
+test_rx_inflight: modem/test_rx_inflight.c ../modem/rx_inflight.h $(UNITY_SRC)
 	$(CC) $(CFLAGS) -I../modem -o $@ $(filter %.c,$^) $(LDFLAGS)
 
 # MFSK modem backend (burst TX/RX through the vtable); links libfreedvdata for CRC16
@@ -671,7 +671,8 @@ test_rx_filters_ladder: modem/test_rx_filters_ladder.c ../modem/rx_notch.c ../mo
 	$(CC) $(CFLAGS) -I../modem -I../modem/psk -I../modem/freedv -o $@ $(filter %.c %.a,$^) $(LDFLAGS) -lm
 
 # The control plane's codec (control mode and the short control frame)
-test_ctl_modem: modem/test_ctl_modem.c $(UNITY_SRC) ../modem/modem_ctl.c ../modem/modem_freedv.c ../modem/modem_psk.c ../modem/psk/mpsk.c $(FREEDV_LIB)
+test_ctl_modem: modem/test_ctl_modem.c $(UNITY_SRC) ../modem/modem_ctl.c ../modem/modem_ctl.h \
+                ../modem/modem_freedv.c ../modem/modem_psk.c ../modem/psk/mpsk.c $(FREEDV_LIB)
 	$(CC) $(CFLAGS) -I../modem -I../modem/psk -I../modem/freedv -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS) -lm
 
 # Pattern ACK DSP (mfsk_pattern_tx/detect: noise rejects, real detects)

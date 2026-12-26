@@ -19,6 +19,8 @@
 #include "modem_ctl.h"
 #include "modem_freedv.h"
 #include "modem_psk.h"
+#include "freedv_api_internal.h"
+#include "ofdm_internal.h"
 
 #define CTL_MAX_IN 8192             /* more than any nin of the control mode */
 #define CTL_FRAME  64               /* more than the control frame's bytes */
@@ -31,6 +33,7 @@ typedef struct {
     uint8_t held[CTL_FRAME];        /* a short frame decoded with a control-mode one */
     int nheld;
     int last;                       /* 0: the last frame was the control mode's, 1: the short one's */
+    int acq_age;                    /* samples from the current DATAC16 acquisition, 0 if unknown */
 } ctl_t;
 
 #define F (&modem_backend_freedv)
@@ -66,6 +69,34 @@ void *modem_ctl_freedv_ctx(void *ctx)
     return h ? h->fdv : NULL;
 }
 
+/* A PSK3 carrier can look like a DATAC16 preamble. Only abandon a lock
+ * whose start was inside the verified payload. Keep the samples: the
+ * next preamble search needs their energy for normalisation. */
+void modem_ctl_after_psk3(void *ctx, int64_t samples_since_decode)
+{
+    /* A negative offset is a control worker still collecting its next
+     * chunk (at most 220 ms). Do not act on a stalled or stale worker. */
+    if (samples_since_decode < -FREEDV_FS_8000 / 4 ||
+        samples_since_decode >= FREEDV_FS_8000 / 2)
+        return;
+    struct freedv *f = modem_ctl_freedv_ctx(ctx);
+    struct OFDM *o = f && f->mode == FREEDV_MODE_DATAC16 ? f->ofdm : NULL;
+    if (!o || o->sync_state == search) return;
+
+    /* Leave 60 ms for the PSK decoder's tail. */
+    int age = ((ctl_t *)ctx)->acq_age;
+    if (!age || samples_since_decode >= age - 60 * FREEDV_FS_8000 / 1000) return;
+
+    /* As in UN_SYNC, undo any postamble rewind. An acquisition can
+     * request zero input (postamble) or skip past a preamble. Resume
+     * ordinary search steps without skipping or replaying samples. */
+    o->sync_state = search;
+    o->rxbufst = o->nrxbufhistory;
+    if (o->sync_start || !o->nin)
+        f->nin = o->nin = o->samplesperframe;
+    f->rx_status = f->sync = 0;
+}
+
 #define FC(ctx) (((ctl_t *)(ctx))->fdv)
 static void ctl_configure(void *ctx, int fpb, int v) { F->configure(FC(ctx), fpb, v); }
 static int ctl_bits_per_frame(void *ctx)   { return F->bits_per_frame(FC(ctx)); }
@@ -93,6 +124,16 @@ static int ctl_rawdata_rx(void *ctx, uint8_t *bytes_out, const int16_t *demod_in
     ctl_t *h = ctx;
     int n = F->nin(h->fdv);
     int got = F->rawdata_rx(h->fdv, bytes_out, demod_in);
+    /* ofdm_sync_search_burst starts at st, two frames and two symbols
+     * before the end of rxbuf. Postamble rewind steps take no input. */
+    struct freedv *f = h->fdv;
+    struct OFDM *o = f->mode == FREEDV_MODE_DATAC16 ? f->ofdm : NULL;
+    if (!o || o->sync_state == search)
+        h->acq_age = 0;
+    else if (o->sync_start)
+        h->acq_age = 2 * (o->samplesperframe + o->samplespersymbol) - o->ct_est;
+    else if (h->acq_age && h->acq_age < FREEDV_FS_8000)
+        h->acq_age += n;
     if (got > 0) h->last = 0;
     if (n > 0 && h->nin + n <= CTL_MAX_IN) {
         memcpy(h->in + h->nin, demod_in, sizeof(int16_t) * (size_t)n);
@@ -150,6 +191,7 @@ static void ctl_flush(void *ctx)
     ctl_t *h = ctx;
     P->unsync(h->psk);
     h->nin = h->nheld = 0;
+    h->acq_age = 0;
 }
 static void ctl_unsync(void *ctx)
 {

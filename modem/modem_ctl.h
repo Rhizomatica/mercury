@@ -16,4 +16,7 @@ extern const modem_backend_t modem_backend_ctl;
  * inspect the control mode's decoder as well. */
 void *modem_ctl_freedv_ctx(void *ctx);
 
+/* On the control decoder thread, before nin(). Signed offset at 8 kHz. */
+void modem_ctl_after_psk3(void *ctx, int64_t samples_since_decode);
+
 #endif

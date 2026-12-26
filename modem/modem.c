@@ -2470,6 +2470,8 @@ int receive_modulated_data(generic_modem_t *g_modem, uint8_t *bytes_out, size_t 
 
 typedef struct {
     modem_codec_t codec;   /* bound backend instance for this decoder's mode */
+    rx_pair_t *pair;       /* main control and payload only */
+    int64_t chunk_end;
     int mode;
     int16_t *demod_in;
     int demod_count;
@@ -3165,6 +3167,10 @@ static void *rx_worker_thread(void *arg)
     {
         if (atomic_load(&w->flush_req))
         {
+            /* Take the request before clearing the ring. A second flush
+             * during the clear must not be erased by a late acknowledgement:
+             * queued samples could then straddle two capture epochs. */
+            atomic_store(&w->flush_req, false);
             /* A PSK decoder always drops its frame here: it reports no sync
              * for anything else to drop it by, and the audio after the flush
              * (our own keydown's end) would complete it as a fresh one. */
@@ -3182,7 +3188,7 @@ static void *rx_worker_thread(void *arg)
             }
             clear_buffer(w->ring);
             w->state.demod_count = 0;   /* owned by this thread */
-            atomic_store(&w->flush_req, false);
+            continue;                  /* recheck before taking new input */
         }
 
         int mode = atomic_load(&w->mode);
@@ -3276,7 +3282,10 @@ static void *rx_worker_thread(void *arg)
         read_buffer(w->ring, (uint8_t *)buf, sizeof(int16_t) * (size_t)want);
         /* What waits behind this chunk: with the rest of the chunk and the
          * decoder's own buffer, how long ago a frame decoded now ended. */
+        rx_pair_t *pair = w->state.pair;
+        int64_t head = pair ? atomic_load(&pair->head) : 0;
         w->state.backlog = (int)(size_buffer(w->ring) / sizeof(int16_t));
+        w->state.chunk_end = pair ? rx_pair_chunk_end(pair, head, w->state.backlog) : 0;
 #ifdef ARQ_TRACE_ENABLED
         w->dbg_samples += want;
         if (w->dbg_samples >= 8000) {
@@ -3373,6 +3382,14 @@ static void rx_decoder_consume_chunk(rx_decoder_state_t *state,
         const modem_backend_t *be = state->codec.be;
         void *ctx = state->codec.ctx;
 
+        /* Signed position before this decode, including any unconsumed
+         * input from the previous chunk. Only the owner touches the codec. */
+        int64_t pos = state->chunk_end - state->demod_count - (sample_count - fed);
+        if (state->pair && pos > 0 && be == &modem_backend_ctl)
+        {
+            int64_t end = atomic_load(&state->pair->psk3_end);
+            if (end) modem_ctl_after_psk3(ctx, pos - end);
+        }
         nin = be->nin(ctx);
         if (nin < 0 || nin > state->demod_count)
         {
@@ -3424,6 +3441,8 @@ static void rx_decoder_consume_chunk(rx_decoder_state_t *state,
         rx_status = be->get_rx_status(ctx);
         be->get_stats(ctx, &sync, &snr_est);
         bool seeded = nbytes_out > 0 && be->rx_crc_seeded && be->rx_crc_seeded(ctx);
+        if (seeded && fmode == MERCURY_MODE_PSK3 && state->pair && pos > 0)
+            atomic_store(&state->pair->psk3_end, pos + nin);
         if (nbytes_out > 0 && main_path)
             note_peer_pattern_offset(&state->codec, state->mode, seeded);
         pthread_mutex_unlock(ilock);
@@ -4050,6 +4069,8 @@ void *rx_thread(void *g_modem)
     pthread_mutex_init(&w_listen.mlock, NULL);
     pthread_mutex_init(&w_listen_alt.mlock, NULL);
     w_pay.takes_payload_resync = true;
+    rx_pair_t pair = {0};
+    w_ctrl.state.pair = w_pay.state.pair = &pair;
     /* Two seconds of 8 kHz int16 per plane: the same order as the capture
      * backlog cap, so a stalled worker is bounded by its own ring rather than
      * by starving the other plane. */
@@ -4263,6 +4284,7 @@ void *rx_thread(void *g_modem)
              * accumulator resets (they only drop pre-TX partial input). */
             if (!virtual_clock_enabled())
                 clear_buffer(capture_buffer);
+            rx_pair_flush(&pair);
             /* The workers own their demod accumulators, so ask them to drop
              * what they hold rather than reaching into their state. */
             atomic_store(&w_ctrl.flush_req, true);
@@ -4316,6 +4338,7 @@ void *rx_thread(void *g_modem)
              * dispatcher already handed on would still be decoded -- the S1
              * was_tx bug, one level further down the pipe.  The workers reset
              * their own demod_count, since they own it. */
+            rx_pair_flush(&pair);
             atomic_store(&w_ctrl.flush_req, true);
             atomic_store(&w_pay.flush_req, true);
             atomic_store(&w_listen.flush_req, true);
@@ -4378,6 +4401,7 @@ void *rx_thread(void *g_modem)
             if (listen_spells_known && arq_snapshot.listen_releases != listen_releases_seen)
             {
                 rx_worker_t *drop[] = { &w_ctrl, &w_pay, &w_listen, &w_listen_alt };
+                rx_pair_flush(&pair);
                 for (size_t k = 0; k < sizeof(drop) / sizeof(drop[0]); k++)
                 {
                     atomic_store(&drop[k]->unsync_req, true);
@@ -4553,10 +4577,13 @@ void *rx_thread(void *g_modem)
             tee[ntee++] = &w_listen;
         if (feed_listen_alt)
             tee[ntee++] = &w_listen_alt;
+        int dropped_capacity = 0;
+        rx_pair_begin(&pair, chunk_samples);
         for (int t = 0; t < ntee; t++)
         {
             if (circular_buf_free_size(tee[t]->ring) < tee_bytes)
             {
+                if (t < 2) dropped_capacity = ring_bytes / (int)sizeof(int16_t);
                 long d = atomic_fetch_add(&tee[t]->dropped_samples, chunk_samples)
                          + chunk_samples;
                 if ((d / chunk_samples) % 64 == 1)
@@ -4567,6 +4594,8 @@ void *rx_thread(void *g_modem)
             }
             write_buffer(tee[t]->ring, (uint8_t *)dec_i16, tee_bytes);
         }
+        rx_pair_publish(&pair, dropped_capacity,
+                        atomic_load(&w_ctrl.flush_req) || atomic_load(&w_pay.flush_req));
 
         /* Tee the same chunk to the monitor decoders (one per mode). */
         for (int t = 0; t < monitor_count; t++)
