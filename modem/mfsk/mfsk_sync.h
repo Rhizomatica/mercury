@@ -2,7 +2,7 @@
  *
  * Non-coherent (envelope) matched-filter preamble detection: two-phase search
  * (coarse 4x-oversampled + fine), per-symbol normalized correlation averaged
- * over the preamble symbols, threshold 0.5. Works below the coherent-OFDM
+ * over the preamble symbols. Works below the coherent-OFDM
  * acquisition floor because it needs no phase/frequency lock.
  *
  * Copyright (C) 2022-2024 Fadi Jerji (original C++ implementation)
@@ -14,6 +14,7 @@
 #define MERCURY_MFSK_SYNC_H
 
 #include <complex.h>
+#include <stdbool.h>
 #include "mfsk.h"
 #include "mfsk_ofdm.h"
 
@@ -32,11 +33,18 @@ int mfsk_sync_build_postamble_template(const mfsk_t *m, const ofdm_frame_t *o,
 
 /* Search baseband for the preamble. rx has rx_len complex samples at
  * interpolation_rate (use 1 for base-rate). Returns the detected start sample
- * offset (metric >= 0.5), or -1 if not found; *out_metric gets the best metric. */
+ * offset or -1 if not found; *out_metric gets the best metric. */
 int mfsk_sync_search(const double complex *rx, int rx_len, int interpolation_rate,
                      const double complex *tmpl, const double *sym_energy,
                      int template_nsymb, int Nofdm, int search_start_symb,
                      double *out_metric);
+
+/* With try_weak, accept a weaker timing hypothesis for a complete payload,
+ * never to sense a carrier. The caller must check the code and CRC. */
+int mfsk_sync_frame(const double complex *rx, int rx_len, int interpolation_rate,
+                    const double complex *tmpl, const double *sym_energy,
+                    int template_nsymb, int Nofdm, int search_start_symb,
+                    bool try_weak, double *out_metric);
 
 /* Pattern (ACK/BREAK/HAIL) detection: slide the baseband buffer and, for each
  * candidate start, count pattern symbols whose expected hopped tone is the peak

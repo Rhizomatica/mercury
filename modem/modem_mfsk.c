@@ -213,7 +213,7 @@ typedef struct {
     int             harq_copies;    /* copies currently summed into llr_acc     */
     uint64_t        harq_first_ms;  /* when the current accumulation started    */
     int            *info;           /* K info bits */
-    double complex *preT, *pstT;
+    double complex *preT, *pstT;   /* preT becomes scratch after preT_hyp is built */
     /* Preamble templates pre-rotated by each frequency hypothesis. A dial
      * error shifts every tone; beyond half a subcarrier (15.6 Hz here) the
      * nominal FFT bins see nothing and the mode goes stone deaf. Measured on
@@ -228,6 +228,7 @@ typedef struct {
      * index, -1 for none), sample ratio and dial offset in half subcarriers.
      * Its LLRs are in llr_di and its SNR sums in dm_snr_s/_n. */
     long            dm_key;
+    int             dm_freq_hb;    /* acquisition hypothesis before refining dm_hb */
     double          dm_rate, dm_hb, dm_snr_s, dm_snr_n, dm_fade;
     long            pst_tried_abs;  /* furthest postamble whose payload was tried */
     long            pre_fail_abs;   /* where the payload of the last preamble whose
@@ -762,31 +763,41 @@ static inline double complex bf_at(const mfsk_modem_t *h, double x)
          + (t + 1.0) * t * (t - 1.0) / 6.0 * p[3];
 }
 
-/* One symbol's depadded bins, read from bf at pos onwards, one sample every
- * `rate`, with a dial offset of hb half subcarriers undone so the tones land
- * back on their nominal bins.  The phase restarts each symbol, which is
- * harmless: the demod is non-coherent, only the frequency matters. */
-static void mfsk_sym_bins(const mfsk_modem_t *h, double pos, double rate, double hb,
-                          double complex *dep)
+/* Every symbol starts at the same phase. Compute the correction once
+ * per dial hypothesis and skip the guard interval the FFT will discard.
+ * Advance through it first to preserve the original rotation exactly. */
+static const double complex *mfsk_rotation(const mfsk_modem_t *h, double hb,
+                                            double complex *rot)
 {
-    double complex rmv[MFSK_NFFT_MAX], ff[MFSK_NFFT_MAX], sym[MFSK_NFFT_MAX * 2];
-    const double complex *src = sym;
+    if (hb == 0.0) return NULL;
     double ph = -M_PI * hb / (double)h->nfft;
     double complex w = cos(ph) + I * sin(ph), p = 1.0;
+    for (int n = 0; n < h->o.Ngi; n++) p *= w;
+    for (int n = 0; n < h->nfft; n++, p *= w) rot[n] = p;
+    return rot;
+}
+
+static void mfsk_sym_bins(const mfsk_modem_t *h, double pos, double rate,
+                          const double complex *rot, double complex *dep)
+{
+    double complex sym[MFSK_NFFT_MAX], ff[MFSK_NFFT_MAX];
+    const double complex *src = sym;
+    int gi = h->o.Ngi;
     if (rate == 1.0 && pos == floor(pos))
     {
-        int b = (int)pos;
-        if (hb == 0.0)
-            src = &h->bf8[b];
+        const double complex *b = h->bf8 + (int)pos + gi;
+        if (!rot)
+            src = b;
         else
-            for (int n = 0; n < h->Nofdm; n++, p *= w)
-                sym[n] = h->bf8[b + n] * p;
+            for (int n = 0; n < h->nfft; n++) sym[n] = b[n] * rot[n];
     }
     else
-        for (int n = 0; n < h->Nofdm; n++, p *= w)
-            sym[n] = bf_at(h, pos + (double)n * rate) * p;
-    ofdm_gi_remover(&h->o, src, rmv);
-    ofdm_fft(&h->o, rmv, ff);
+        for (int n = 0; n < h->nfft; n++)
+        {
+            double complex x = bf_at(h, pos + (double)(n + gi) * rate);
+            sym[n] = rot ? x * rot[n] : x;
+        }
+    ofdm_fft(&h->o, src, ff);
     ofdm_zero_depadder(&h->o, ff, dep);
 }
 
@@ -837,12 +848,12 @@ static int mfsk_pay_ready(const mfsk_modem_t *h, int payoff, int ref)
 /* One symbol's strongest tone per stream, summed: how well a position, ratio
  * and offset line its tone up with the bins.  *all (if not NULL) gets every
  * tone bin's energy, which a misplaced window keeps and silence does not. */
-static double mfsk_sym_energy(const mfsk_modem_t *h, double pos, double rate, double hb,
-                              double *all)
+static double mfsk_sym_energy(const mfsk_modem_t *h, double pos, double rate,
+                              const double complex *rot, double *all)
 {
     double complex dep[MFSK_NCAR];
     double e = 0.0, a = 0.0;
-    mfsk_sym_bins(h, pos, rate, hb, dep);
+    mfsk_sym_bins(h, pos, rate, rot, dep);
     for (int st = 0; st < h->m.nStreams; st++)
     {
         double emax = 0.0;
@@ -862,9 +873,11 @@ static double mfsk_sym_energy(const mfsk_modem_t *h, double pos, double rate, do
 /* ...summed over every `every`-th symbol of a payload read. */
 static double mfsk_pay_energy(const mfsk_modem_t *h, const mfsk_read_t *rd, double hb, int every)
 {
+    double complex phase[MFSK_NFFT_MAX];
+    const double complex *rot = mfsk_rotation(h, hb, phase);
     double e = 0.0;
     for (int s = 0; s < h->NPAY; s += every)
-        e += mfsk_sym_energy(h, mfsk_read_pos(h, rd, s), rd->rate, hb, NULL);
+        e += mfsk_sym_energy(h, mfsk_read_pos(h, rd, s), rd->rate, rot, NULL);
     return e;
 }
 
@@ -969,13 +982,14 @@ static int mfsk_decode_llrs(mfsk_modem_t *h, uint8_t *bytes_out)
            mfsk_frame_crc_ok(h, out_bits, bytes_out);
 }
 
-/* Demod and decode the payload as rd reads it, the dial offset refined about
- * acquisition's.  Leaves the LLRs in llr_di and what it did in dm_*; returns
- * whether the frame passed its CRC (bytes_out filled). */
-static int mfsk_decode_at(mfsk_modem_t *h, long key, const mfsk_read_t *rd, uint8_t *bytes_out)
+/* Decode the payload as rd reads it at the refined dial offset. Leaves
+ * the LLRs in llr_di and what it did in dm_*. */
+static int mfsk_decode_hb(mfsk_modem_t *h, long key, const mfsk_read_t *rd,
+                          double hb, uint8_t *bytes_out)
 {
     double rate = rd->rate;
-    double hb = mfsk_refine_hb(h, rd, h->freq_hb * rate);
+    double complex phase[MFSK_NFFT_MAX];
+    const double complex *rot = mfsk_rotation(h, hb, phase);
 
     /* SNR: per symbol, the strongest tone bin of each stream (signal + noise)
      * against the noise in that stream's own band: the median of its other
@@ -995,7 +1009,7 @@ static int mfsk_decode_at(mfsk_modem_t *h, long key, const mfsk_read_t *rd, uint
     for (int s = 0; s < h->NPAY; s++)
     {
         double complex dep[MFSK_NCAR];
-        mfsk_sym_bins(h, mfsk_read_pos(h, rd, s), rate, hb, dep);
+        mfsk_sym_bins(h, mfsk_read_pos(h, rd, s), rate, rot, dep);
         for (int k = 0; k < MFSK_NCAR; k++)
         {
             h->rb[s * MFSK_NCAR + k].re = creal(dep[k]);
@@ -1046,12 +1060,55 @@ static int mfsk_decode_at(mfsk_modem_t *h, long key, const mfsk_read_t *rd, uint
         if (j < h->code->N) h->llr_di[j] = h->llr[t];   /* undo the scatter */
     }
     h->dm_key = key;
+    h->dm_freq_hb = h->freq_hb;
     h->dm_rate = rate;
     h->dm_hb = hb;
     h->dm_snr_s = snr_s;
     h->dm_snr_n = snr_n;
 
     return mfsk_decode_llrs(h, bytes_out);
+}
+
+static int mfsk_decode_at(mfsk_modem_t *h, long key, const mfsk_read_t *rd, uint8_t *bytes_out)
+{
+    double hb = mfsk_refine_hb(h, rd, h->freq_hb * rd->rate);
+    return mfsk_decode_hb(h, key, rd, hb, bytes_out);
+}
+
+enum { MFSK_MAX_SPLITS = 3 + 7 };
+
+/* Each possible gap reads the same two symbol placements, changing
+ * only where it switches from a to b. Score each just once per offset.
+ * The centre energies are already available from the gap search. Sum
+ * in symbol order and keep the first maximum, as in mfsk_refine_hb. */
+static void mfsk_split_hb(const mfsk_modem_t *h, double a, double b,
+                          const double *ea, const double *eb,
+                          const int *cuts, int count, double *out)
+{
+    double best[MFSK_MAX_SPLITS], r = h->rate;
+    int lo = cuts[0], hi = cuts[0];
+    for (int i = 1; i < count; i++)
+    {
+        if (cuts[i] < lo) lo = cuts[i];
+        if (cuts[i] > hi) hi = cuts[i];
+    }
+    for (int j = -2; j <= 2; j++)
+    {
+        double score[MFSK_MAX_SPLITS] = {0};
+        double hb = h->freq_hb * r + 0.25 * j;
+        double complex phase[MFSK_NFFT_MAX];
+        const double complex *rot = mfsk_rotation(h, hb, phase);
+        for (int s = 0; s < h->NPAY; s++)
+        {
+            double off = (double)s * h->Nofdm * r;
+            /* Only between the outermost cuts do we need both placements. */
+            double left = j && s < hi ? mfsk_sym_energy(h, a + off, r, rot, NULL) : ea[s];
+            double right = j && s >= lo ? mfsk_sym_energy(h, b + off, r, rot, NULL) : eb[s];
+            for (int i = 0; i < count; i++) score[i] += s < cuts[i] ? left : right;
+        }
+        for (int i = 0; i < count; i++)
+            if (j == -2 || score[i] > best[i]) { best[i] = score[i]; out[i] = hb; }
+    }
 }
 
 /* A burst with a gap (MFSK_SLIP_MIN): its payload read from the preamble's
@@ -1088,11 +1145,13 @@ static int mfsk_try_split(mfsk_modem_t *h, long key, int payoff, int ref, int pr
     if (!ea)
         return 0;
     double *eb = ea + h->NPAY, *ta = eb + h->NPAY, tot_b = 0.0;
+    double complex phase[MFSK_NFFT_MAX];
+    const double complex *rot = mfsk_rotation(h, hb, phase);
     for (int s = 0; s < h->NPAY; s++)
     {
         double off = (double)s * h->Nofdm * r;
-        ea[s] = mfsk_sym_energy(h, a + off, r, hb, &ta[s]);
-        eb[s] = mfsk_sym_energy(h, b + off, r, hb, NULL);
+        ea[s] = mfsk_sym_energy(h, a + off, r, rot, &ta[s]);
+        eb[s] = mfsk_sym_energy(h, b + off, r, rot, NULL);
         tot_b += eb[s];
     }
     /* sum_{s<k} ea + sum_{s>=k} eb, for k = 1 .. NPAY-1 (0 and NPAY are the
@@ -1105,12 +1164,14 @@ static int mfsk_try_split(mfsk_modem_t *h, long key, int payoff, int ref, int pr
         if (run > best) { best = run; k_best = k; }
         if (ta[k] < ta[s_dip]) s_dip = k;
     }
-    free(ea);
-    int cand[3 + 7] = { k_best, s_dip, s_dip + 1 }, nc = 3, pass = 0;
+    int cand[MFSK_MAX_SPLITS] = { k_best, s_dip, s_dip + 1 }, nc = 3, pass = 0;
     double res = fmod(d, (double)h->Nofdm), gi = (double)(h->Nofdm - h->nfft);
     if (d >= h->Nofdm - gi && (res < gi || res > h->Nofdm - gi))
         for (int e = 1; e < 8; e++)
             cand[nc++] = e * h->NPAY / 8;
+    double offsets[MFSK_MAX_SPLITS];
+    mfsk_split_hb(h, a, b, ea, eb, cand, nc, offsets);
+    free(ea);
     for (int c = 0; c < nc && !pass; c++)
     {
         int k = cand[c], seen = 0;
@@ -1118,7 +1179,7 @@ static int mfsk_try_split(mfsk_modem_t *h, long key, int payoff, int ref, int pr
         if (k < 1 || k >= h->NPAY || seen)
             continue;
         mfsk_read_t rd = { a, b, r, k };
-        pass = mfsk_decode_at(h, key, &rd, bytes_out);
+        pass = mfsk_decode_hb(h, key, &rd, offsets[c], bytes_out);
     }
     return pass;
 }
@@ -1142,7 +1203,8 @@ static int mfsk_try_payload(mfsk_modem_t *h, int payoff, int ref, int pre_payoff
 {
     long key = h->n_abs + (long)payoff;
     int pass = 0;
-    if (h->dm_key != key)
+    /* A postamble can agree on timing and correct a bad dial estimate. */
+    if (h->dm_key != key || h->dm_freq_hb != h->freq_hb)
     {
         double st = mfsk_pay_start(h, payoff, ref, h->rate);
         if (!mfsk_pay_fits(h, st, h->rate))
@@ -1557,6 +1619,43 @@ static void mfsk_rx_consume(mfsk_modem_t *h, int pay8, int ref)
     h->carrier_scan_abs = past;
 }
 
+/* The burst may have lost its entire preamble. In that case the dial
+ * correction is unknown too; finding a postamble at nominal frequency
+ * alone only recovers a station tuned to within a fraction of a bin. */
+static int mfsk_tail_search(mfsk_modem_t *h, int start, bool try_weak, int *best_hb)
+{
+    double best = -1.0;
+    int pos = -1;
+    *best_hb = h->freq_hb;
+    if (!try_weak)
+        return mfsk_sync_search(h->bf, h->bf_len, 1, h->pstT, h->pstE,
+                                h->pstN, h->Nr, start, &best);
+
+    /* A postamble earlier than this has no payload in the window, even
+     * with the fastest clock. Leave a symbol for fine timing. */
+    int earliest = (int)(h->NPAY * (1.0 - MFSK_RATE_MAX)) - 1;
+    if (start < earliest) start = earliest;
+    if (start > h->bf_len / h->Nr - h->pstN) return -1;
+    for (int hy = 0; hy < h->nhyp; hy++)
+    {
+        int hb = h->hyp_lo + hy;
+        double ph = M_PI * hb / h->nfft_r;
+        double complex w = cos(ph) + I * sin(ph), p = 1.0;
+        for (int i = 0; i < h->pstN * h->Nr; i++, p *= w)
+            h->preT[i] = h->pstT[i] * p;
+        double metric = 0.0;
+        int o = mfsk_sync_frame(h->bf, h->bf_len, 1, h->preT, h->pstE,
+                                h->pstN, h->Nr, start, true, &metric);
+        if (o >= 0 && metric > best)
+        {
+            pos = o;
+            best = metric;
+            *best_hb = hb;
+        }
+    }
+    return pos;
+}
+
 static int mfsk_be_rawdata_rx(void *ctx, uint8_t *bytes_out, const int16_t *demod_in)
 {
     mfsk_modem_t *h = ctx;
@@ -1611,6 +1710,10 @@ static int mfsk_be_rawdata_rx(void *ctx, uint8_t *bytes_out, const int16_t *demo
     double metric = 0.0;
     int off = -1;
     int search_len = h->bf_len - h->NPAY * h->Nr;
+    /* Only these two searches have a full payload to verify. Keep the
+     * carrier detector, dial lock and Chase combining on the normal gate:
+     * a weak peak alone must not hold off TX or contaminate a later copy. */
+    const bool try_weak = h->mode == MERCURY_MODE_MFSK && !h->harq_on;
 
     if (h->anchor_abs >= 0)
     {
@@ -1694,9 +1797,8 @@ static int mfsk_be_rawdata_rx(void *ctx, uint8_t *bytes_out, const int16_t *demo
             for (int hy = 0; hy < h->nhyp; hy++)
             {
                 double m = 0.0;
-                int o = mfsk_sync_search(h->bf, search_len, 1, h->preT_hyp[hy],
-                                         h->preE, h->preN, h->Nr,
-                                         start_symb, &m);
+                int o = mfsk_sync_frame(h->bf, search_len, 1, h->preT_hyp[hy],
+                                        h->preE, h->preN, h->Nr, start_symb, try_weak, &m);
                 if (o >= 0 && m > best_metric)
                 {
                     best_metric = m;
@@ -1791,29 +1893,31 @@ static int mfsk_be_rawdata_rx(void *ctx, uint8_t *bytes_out, const int16_t *demo
     int payload_was_resident = payload_resident;
     if (nbytes <= 0 && (off < 0 || payload_was_resident))
     {
-        double pmetric = 0.0;
+        int pst_hb;
         int pstart = 0;
         if (h->pst_scan_abs >= 0)
         {
             long rel = h->pst_scan_abs - h->b_abs - (long)SCAN_OVERLAP_SYMB * h->Nr;
             pstart = rel > 0 ? (int)(rel / h->Nr) : 0;
         }
-        int poff = mfsk_sync_search(h->bf, h->bf_len, 1, h->pstT, h->pstE,
-                                    h->pstN, h->Nr, pstart, &pmetric);
-        /* The search refines its candidate and can land back on a postamble
-         * it was told to start past, as the preamble's can (above), and a
-         * payload is tried once: re-reading a failed one every 4 symbols,
-         * sample-clock search and all, would be most of the decoder's CPU. */
-        if (poff >= 0 && h->b_abs + (long)poff <= h->pst_tried_abs)
+        /* As for a rejected preamble, skip two whole symbol boundaries:
+         * fine timing reaches one symbol back. Otherwise a rejected peak
+         * can win every search until it leaves the window. */
+        if (h->pst_tried_abs >= h->b_abs)
         {
-            h->pst_scan_abs = h->b_abs + (long)poff + (long)(SCAN_OVERLAP_SYMB + 1) * h->Nr;
+            int next = (int)((h->pst_tried_abs - h->b_abs) / h->Nr) + 2;
+            if (next > pstart) pstart = next;
         }
-        else if (poff >= 0)
+        int poff = mfsk_tail_search(h, pstart, try_weak, &pst_hb);
+        if (poff >= 0)
         {
             int ppayoff8 = (poff - h->NPAY * h->Nr) * h->dec;
             long pre = h->pre_fail_abs - h->n_abs;   /* that burst's preamble, if it failed */
             mfsk_full_rate(h, (pre >= 0 && pre < ppayoff8 ? (int)pre : ppayoff8) - reach8);
+            int previous_hb = h->freq_hb;
+            h->freq_hb = pst_hb;
             int pn = mfsk_try_payload(h, ppayoff8, -h->NPAY, pre >= 0 ? (int)pre : -1, bytes_out);
+            if (!pn) h->freq_hb = previous_hb;
             h->pst_tried_abs = h->b_abs + (long)poff;
             if (pn > 0)
             {
@@ -1822,8 +1926,6 @@ static int mfsk_be_rawdata_rx(void *ctx, uint8_t *bytes_out, const int16_t *demo
                 dec_pay8 = ppayoff8;
                 dec_ref = -h->NPAY;
             }
-            else   /* its payload failed, or is not in view: it will not change */
-                h->pst_scan_abs = h->b_abs + (long)poff + (long)(SCAN_OVERLAP_SYMB + 1) * h->Nr;
         }
         else
             h->pst_scan_abs = h->b_abs + (long)(h->bf_len / h->Nr - h->P) * h->Nr;
