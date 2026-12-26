@@ -2877,14 +2877,20 @@ static void rx_score(car_t *c, int lv, int frames, uint64_t now)
 
 /* S: the most frames M's round on lv can have held -- what fits between the
  * end of my keydown, which M answered, and the round's end as its frames
- * said (anc.eh), to the nearest frame.  0: not known. */
+ * said (anc.eh), to the nearest frame.  Counted in the bursts M really
+ * queued (rx_burst_ms), as anc.eh is: in frame budgets, ~0.45 s longer each,
+ * a round of 12 QAM64C2 frames that brought only its sixth read as 10.  M
+ * keys no sooner than its guard and head after my keydown; that is no part
+ * of the round, and counted in, it reads as a frame more on the short
+ * bursts.  0: not known. */
 static int s_round_fit(const car_t *c, int lv)
 {
+    uint64_t from = c->s_tx_end + TURN_G_MS + HEAD_MS;
     if (c->master || !c->s_tx_end || !c->anc.on || c->anc.kind != ANC_ROUND ||
-        c->anc.eh <= c->s_tx_end + TAIL_MS)
+        c->anc.eh <= from + TAIL_MS)
         return 0;
-    uint64_t gap = burst_gap_ms(c, lv), per = level_air(c, lv) + gap;
-    return (int)((c->anc.eh - TAIL_MS - c->s_tx_end + gap + per / 2) / per);
+    uint64_t gap = burst_gap_ms(c, lv), per = rx_burst_ms(c, lv) + gap;
+    return (int)((c->anc.eh - TAIL_MS - from + gap + per / 2) / per);
 }
 
 /* M: the same bound on S's round, which answers my last poll: S's response
