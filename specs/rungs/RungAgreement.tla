@@ -31,6 +31,8 @@
 (*   (CAR_T_W): with no M keydown decoded by the end of the round, S goes *)
 (*   back to the rung they last came on (s_prev_lv).  A REQ about a round *)
 (*   S has answers with an ack; about one it missed, with a sized poll.   *)
+(*   Before any round arrives, S may take its fallback from a REQ for a  *)
+(*   dead rung. Explore both loss verdicts, not the estimator itself.    *)
 (*                                                                         *)
 (* An exchange -- M's keydown and S's answer in its slot -- is one step:  *)
 (* the turn rules (specs/turns) keep them apart in time.  A round carries *)
@@ -206,8 +208,9 @@ Req(clean) ==
               ELSE
                  \* it missed it: a sized poll for it on rung l
                  \E l \in Rungs, lostS \in Lossy(lossS, clean) :
-                   /\ sBind' = l /\ sPrev' = sPrev
-                   /\ wArmed' = (sPrev # -1 /\ l # sPrev)
+                   /\ sBind' = l
+                   /\ sPrev' \in (IF OkOnReq /\ sPrev = -1 THEN {lastLv, sPrev} ELSE {sPrev})
+                   /\ wArmed' = (sPrev' # -1 /\ l # sPrev')
                    /\ lossS' = IF lostS THEN lossS + 1 ELSE 0
                    /\ mDone' = FALSE
                    /\ IF lostS THEN
