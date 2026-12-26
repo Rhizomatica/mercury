@@ -2082,6 +2082,12 @@ static void fsm_listening(arq_session_t *sess, const arq_event_t *ev)
             HLOGI(LOG_COMP, "Nothing from %s in the %d s after our last ACCEPT: the host is released",
                   sess->remote_call, ARQ_ACCEPT_FALLBACK_HOLD_MS / 1000);
             release_fallback_hold(sess);
+            /* A connected caller with unanswered asks falls back to MFSK
+             * after silence (car_on_tx_done). Until its first frame, our
+             * carousel has no fallback timer of its own. Listen there for
+             * the rest of the session window, keeping the ACCEPT's rung
+             * for the piece size and seed. */
+            sess->peer_tx_mode = sess->floor_mode;
             sess->deadline_ms = time_now_ms() + (ARQ_CAR_PEER_LOST_MS - ARQ_ACCEPT_FALLBACK_HOLD_MS);
             break;
         }
@@ -2705,7 +2711,8 @@ static void fsm_accepting(arq_session_t *sess, const arq_event_t *ev)
             if (seed)
             {
                 car_set_seed(sess, seed);
-                sess->peer_tx_mode = rx_mode;
+                /* The retries can already have used up the host hold. */
+                sess->peer_tx_mode = keyed && !hold ? sess->floor_mode : rx_mode;
                 /* ...but not past the point where a connected caller would
                  * have given up on us: a seed left set drops every plain
                  * frame, broadcast included. */

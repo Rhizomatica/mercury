@@ -38,6 +38,7 @@ carousel  Spurious_Floor_Big               CarouselBlocks     ok                
 carousel  Stale_Above                      CarouselBlocks     ok                     quick
 carousel  Stale_Above_NoCheck              CarouselBlocks     Integrity              quick
 carousel  Stale_Poll                       CarouselBlocks     RetireSafe             quick
+connect   AcceptListen                     AcceptListen       ok                     quick
 connect   CallHold                         CallHold           ok                     long
 connect   CallHold_bounded                 CallHold           ok                     quick
 connect   CallHold_frames                  CallHold           ok                     quick
@@ -122,6 +123,7 @@ connect   Mut_scandeep                     ConnectCarrier     ScanCarriers      
 connect   Mut_scanrush                     ConnectCarrier     Connects               quick -deadlock
 connect   Mut_scansense                    ConnectCarrier     NoOverlap              quick -deadlock
 connect   Mut_noalt                        ConnectCarrier     ok                     quick -deadlock
+connect   Mut_keeprung                     AcceptListen       LateProbe              quick
 connect   Mut_noceiling                    CallHold           Bounded                quick
 connect   Mut_nodecwait                    ConnectCarrier     ok                     quick -deadlock
 connect   Mut_nohold                       ConnectCarrier     ok                     quick -deadlock

@@ -89,6 +89,7 @@ static arq_fsm_callbacks_t test_callbacks = {
 static arq_session_t sess;
 static arq_timing_ctx_t timing;
 extern int arq_test_session_bw_clears;   /* arq_test_stubs.c */
+extern int arq_test_session_bw_hz;
 
 /* ---- Helper: create a minimal event ---- */
 static arq_event_t make_event(arq_event_id_t id)
@@ -163,6 +164,7 @@ void setUp(void)
 void tearDown(void)
 {
     fail_model_at = 0;
+    arq_test_session_bw_hz = ARQ_BANDWIDTH_FULL_HZ;
     if (sess.car) car_set_comp(sess.car, false);   /* a fake negotiation can turn it on (#506) */
     atomic_store(&arq_call_retry_slots, ARQ_CALL_RETRY_SLOTS_DEFAULT);
     arq_protocol_set_call_max_s(ARQ_CALL_MAX_S_DEFAULT);
@@ -741,6 +743,7 @@ void test_accept_fallback_no_hold_past_the_last_accept(void)
     TEST_ASSERT_EQUAL_INT(1, fake_notify_cancelpending_fake.call_count);
     /* The fallback, too, counts from that ACCEPT (the caller's watchdog,
      * 240 s), not from the retries' end. */
+    TEST_ASSERT_EQUAL_INT(sess.floor_mode, sess.peer_tx_mode);
     TEST_ASSERT_EQUAL_UINT64(1000 + 240000, sess.deadline_ms);
 }
 
@@ -4962,6 +4965,41 @@ static void listen_on(void)
     TEST_ASSERT_EQUAL_INT(ARQ_CONN_LISTENING, sess.conn_state);
 }
 
+/* Until M's first frame S has no carousel timers. After the host hold,
+ * M's unanswered requests come on the floor, not the ACCEPT's rung. */
+void test_accept_fallback_listens_on_negotiated_floor(void)
+{
+    const int bw[] = { ARQ_BANDWIDTH_FULL_HZ, ARQ_BANDWIDTH_NARROW_HZ };
+    const int floor[] = { MERCURY_MODE_MFSK, MERCURY_MODE_MFSK_N32 };
+    for (int i = 0; i < 2; i++) {
+        setUp();
+        arq_test_session_bw_hz = bw[i];
+        listen_on();
+        arq_event_t ev = bw_call(bw[i], FREEDV_MODE_DATAC16, 0x42, "REMOTE1");
+        arq_fsm_dispatch(&sess, &ev);
+        TEST_ASSERT_EQUAL_INT(1, accepts_after_guard());
+        int mode = sess.peer_tx_mode, level = sess.car_rx_level;
+        uint16_t seed = sess.crc_seed;
+        TEST_ASSERT_GREATER_THAN(0, level);
+        TEST_ASSERT_NOT_EQUAL(floor[i], mode);
+        accept_until_fallback();
+        TEST_ASSERT_EQUAL_INT(ARQ_TD_HOLDING, sess.teardown);
+        TEST_ASSERT_EQUAL_INT(mode, sess.peer_tx_mode);
+
+        mock_set_uptime_ms(sess.deadline_ms);
+        ev = make_event(ARQ_EV_TIMER_RETRY);
+        arq_fsm_dispatch(&sess, &ev);
+        TEST_ASSERT_EQUAL_INT(floor[i], sess.peer_tx_mode);
+        TEST_ASSERT_EQUAL_INT(level, sess.car_rx_level);
+        TEST_ASSERT_NOT_EQUAL(0, seed);
+        TEST_ASSERT_EQUAL_UINT16(seed, sess.crc_seed);
+        mock_set_uptime_ms(sess.deadline_ms);
+        arq_fsm_dispatch(&sess, &ev);
+        TEST_ASSERT_EQUAL_INT(sess.initial_payload_mode, sess.peer_tx_mode);
+        TEST_ASSERT_EQUAL(0, sess.crc_seed);
+    }
+}
+
 /* On by default: a BW500 caller is answered, as before the setting. */
 void test_answer_bw500_default_answers_a_narrow_call(void)
 {
@@ -5518,6 +5556,7 @@ int main(void)
     RUN_TEST(test_accept_fallback_ends_on_the_callers_disconnect);
     RUN_TEST(test_accept_fallback_holds_the_host_until_the_late_connect);
     RUN_TEST(test_accept_fallback_hold_ends_with_one_cancelpending);
+    RUN_TEST(test_accept_fallback_listens_on_negotiated_floor);
     RUN_TEST(test_accept_fallback_no_hold_past_the_last_accept);
     RUN_TEST(test_accept_fallback_no_hold_without_a_keyed_accept);
     RUN_TEST(test_accept_fallback_hold_released_by_the_callers_disconnect);
