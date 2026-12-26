@@ -92,6 +92,35 @@ void test_psk_peak(void)
     free(tx);
 }
 
+/* The backend uses PSK3 and PSKC. Also cover the longer overlapping
+ * pulses of the six- and eight-carrier layouts used by psk_sweep. */
+void test_psk_all_levels_roundtrip(void)
+{
+    for (int lv = 0; lv < mpsk_nlevels; lv++) {
+        mpsk_t *m = mpsk_open(lv);
+        TEST_ASSERT_NOT_NULL(m);
+        int bytes = mpsk_frame_bytes(m), n = mpsk_tx_samples(m);
+        uint8_t *f = malloc((size_t)bytes), *got = malloc((size_t)bytes);
+        int16_t *audio = calloc((size_t)n + MPSK_FS, sizeof(*audio));
+        TEST_ASSERT_NOT_NULL(f);
+        TEST_ASSERT_NOT_NULL(got);
+        TEST_ASSERT_NOT_NULL(audio);
+        for (int pass = 0; pass < 2; pass++) {
+            for (int i = 0; i < bytes; i++) f[i] = (uint8_t)(37 * i + 71 * pass);
+            int peak = pass ? 4000 : 16384, pk = 0, found = 0;
+            TEST_ASSERT_EQUAL_INT(n, mpsk_modulate(m, f, audio, peak));
+            for (int i = 0; i < n; i++) if (abs(audio[i]) > pk) pk = abs(audio[i]);
+            TEST_ASSERT_INT_WITHIN(1, peak, pk);
+            TEST_ASSERT_EQUAL_INT(1, mpsk_demod(m, audio, n + MPSK_FS, got, &found, NULL));
+            TEST_ASSERT_EQUAL_MEMORY(f, got, (size_t)bytes);
+        }
+        free(f);
+        free(got);
+        free(audio);
+        mpsk_close(m);
+    }
+}
+
 /* A seeded receiver takes its session's frames and refuses another's. */
 void test_psk_crc_seed(void)
 {
@@ -181,6 +210,7 @@ int main(void)
     UNITY_BEGIN();
     RUN_TEST(test_psk_roundtrip);
     RUN_TEST(test_psk_peak);
+    RUN_TEST(test_psk_all_levels_roundtrip);
     RUN_TEST(test_psk_crc_seed);
     RUN_TEST(test_psk_reset_drops_a_cut_frame);
     RUN_TEST(test_psk_all_phases_across_wraps);
