@@ -76,7 +76,7 @@ TEST_BINS = test_ring_buffer test_arq_protocol test_car_comp test_arq_compressio
             test_ofdm_acq test_ofdm_acq_fold test_acq_fold_switch test_rx_notch test_rx_blanker test_rx_filters_ladder test_ldpc_early_stop test_ldpc_flat test_ldpc_one_decoder test_qam64 test_tx_bpf test_crc_seed test_ui_status test_ui_devices test_ui_ptt_persist test_sock_listen test_tx_pacing test_radio_port test_net_probe \
             test_radio_io_frequency test_mfsk test_rs_erasure test_carousel test_carousel_sim test_car_explore test_car_poll_size test_car_drop_rung test_car_pattern_late test_car_probe_up test_car_empty_queue test_car_rung7 test_car_deaf_mfsk_keep \
             test_mfsk_harq test_mfsk_modem test_psk_modem test_ctl_modem test_rx_inflight test_pattern_ack_detection \
-            test_message_store test_chan test_ui_history test_ws_protocol \
+            test_message_store test_message_store_io test_chan test_ui_history test_ws_protocol \
             test_monitor_frame test_rx_diversity test_gw_beacon test_station_id test_hermes_log test_audio_rt test_host test_api_host test_bcast_carousel test_bcast_rx_host
 ifneq ($(strip $(CRYPTO_CFLAGS)),)
 TEST_BINS += test_noise_kk test_arq_crypto test_bcast_aead
@@ -110,7 +110,7 @@ WIN_TEST_BINS = test_ring_buffer test_arq_protocol test_arq_timing test_arq_fsm 
                 test_virtual_clock test_watterson test_mercury_prng test_car_short_msg test_car_deaf_ack test_car_floor_mark \
                 test_carousel_sim test_car_poll_size test_car_drop_rung test_car_probe_up test_car_empty_queue test_mfsk test_mfsk_harq test_rs_erasure \
                 test_rx_inflight test_sock_listen test_tx_pacing test_radio_port test_radio_io_frequency test_ui_status \
-                test_ui_devices test_ui_ptt_persist test_ui_history test_ws_protocol test_message_store test_chan \
+                test_ui_devices test_ui_ptt_persist test_ui_history test_ws_protocol test_message_store test_message_store_io test_chan \
                 test_monitor_frame test_gw_beacon test_station_id test_api_host
 
 .PHONY: all test test-windows clean
@@ -470,6 +470,10 @@ test_mercury_prng: common/test_mercury_prng.c $(UNITY_SRC) ../common/mercury_prn
 # Persistent message store (JSONL append, feed/append/count/get, reload).
 test_message_store: common/test_message_store.c $(UNITY_SRC) ../common/message_store.c
 	$(CC) $(CFLAGS) -o $@ common/test_message_store.c $(UNITY_SRC) ../common/message_store.c $(LDFLAGS)
+
+# The same with read and write errors (message_store.c is built in).
+test_message_store_io: common/test_message_store_io.c $(UNITY_SRC) ../common/message_store.c
+	$(CC) $(CFLAGS) -o $@ common/test_message_store_io.c $(UNITY_SRC) $(LDFLAGS)
 
 # UI history frame builder (pure string function; no engine/websocket deps).
 # host/: the daemon build's audio, radio and UI modules (MERCURY_HOST=daemon).

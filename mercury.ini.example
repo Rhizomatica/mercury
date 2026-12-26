@@ -520,6 +520,8 @@ enabled = true
 ;   Linux   ~/.local/state/mercury/messages.jsonl
 ;   macOS   ~/Library/Application Support/mercury/messages.jsonl
 ;   Windows %LOCALAPPDATA%\mercury\messages.jsonl
+; A line damaged by a crash or power loss is moved to a file of the same name
+; with .bad added.
 ;path =
 
 ; Number of recent messages kept in memory (and returned by the HISTORY TNC

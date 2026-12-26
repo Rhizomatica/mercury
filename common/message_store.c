@@ -40,6 +40,9 @@
 /* Per-plane/direction partial-line assembly buffer. */
 #define FEED_BUF_SIZE (MSG_MAX_TEXT + 2)
 
+/* A file with more damage than this is not rewritten. */
+#define MSG_MAX_DROPPED (1024 * 1024)
+
 typedef enum
 {
     PLANE_ARQ,
@@ -67,6 +70,9 @@ static struct
     int          start;              /* index of oldest entry */
     int          count;
     int          file_lines;         /* records currently in the JSONL file */
+    bool         keep_file;          /* never rewrite the file: see msg_store_init() */
+    char        *dropped;            /* damaged lines of the file, to be saved to */
+    size_t       dropped_len;        /* <path>.bad before a rewrite removes them */
 
     /* Partial line being assembled per (plane, dir). */
     char         feed[PLANE_COUNT][DIR_COUNT][FEED_BUF_SIZE];
@@ -330,8 +336,39 @@ static bool msg_store_atomic_replace(const char *tmp_path, const char *path)
 #endif
 }
 
+/* Append the damaged lines a rewrite is about to remove to "<path>.bad". */
+static bool msg_store_save_dropped(void)
+{
+    char bad_path[sizeof(g_store.path) + 8];
+
+    if (g_store.dropped_len == 0)
+        return true;
+
+    snprintf(bad_path, sizeof(bad_path), "%s.bad", g_store.path);
+    FILE *f = fopen(bad_path, "a");
+    bool ok = f && fwrite(g_store.dropped, 1, g_store.dropped_len, f) == g_store.dropped_len &&
+              fflush(f) == 0 && msg_store_fsync(f);
+    if (f && fclose(f) != 0)
+        ok = false;
+    if (!ok)
+    {
+        HLOGW(MSG_STORE_LOG_TAG, "cannot save damaged lines to %s: %s — keeping old file",
+              bad_path, strerror(errno));
+        return false;
+    }
+    HLOGW(MSG_STORE_LOG_TAG, "damaged lines moved to %s", bad_path);
+    free(g_store.dropped);
+    g_store.dropped = NULL;
+    g_store.dropped_len = 0;
+    return true;
+}
+
 /* Rewrite the JSONL file to mirror the in-memory ring (the last `cap` lines),
  * oldest first.
+ *
+ * Not while the newest seq is that of a damaged line: only the file has it, and
+ * without it the next start would give that seq again.  The rewrite then waits
+ * until a newer message is stored.
  *
  * Crash-safe: the new contents are written to "<path>.tmp", fsync'd so they are
  * durable, and only then atomically renamed over the live file.  A crash or
@@ -346,7 +383,12 @@ static void msg_store_rewrite_file_locked(void)
     FILE *tmp;
     bool ok = false;
 
-    if (!g_store.fp || g_store.path[0] == '\0')
+    if (!g_store.fp || g_store.path[0] == '\0' || g_store.keep_file)
+        return;
+    if (g_store.count == 0 ||
+        g_store.seqs[(g_store.start + g_store.count - 1) % g_store.cap] != g_store.last_seq)
+        return;
+    if (!msg_store_save_dropped())
         return;
 
     fflush(g_store.fp);
@@ -387,6 +429,10 @@ static void msg_store_rewrite_file_locked(void)
                 HLOGW(MSG_STORE_LOG_TAG, "replace %s with %s failed: %s — keeping old file",
                       g_store.path, tmp_path, strerror(errno));
                 remove(tmp_path);
+            }
+            else
+            {
+                g_store.file_lines = g_store.count;
             }
         }
         else
@@ -818,28 +864,64 @@ static char *next_record(char *s)
     return seq;
 }
 
-/* Read a line without its '\n'.  What a line cannot hold is left out, and
- * *whole is then false: NULs, which some file systems leave where the data of
- * a last write never arrived, and what is past the buffer.  *ended is false for
- * a last line with no '\n'.  Returns false at the end of the file. */
-static bool read_line(FILE *f, char *buf, size_t cap, bool *whole, bool *ended)
+/* Where the next piece of a line starts after the one at s, or NULL: behind a
+ * complete object, else at the next start of a record. */
+static char *next_piece(char *s)
+{
+    const char *end = (*s == '{') ? json_value_end(s, JSON_MAX_DEPTH) : NULL;
+    if (!end)
+        return next_record(s + 1);
+    s += end - s;
+    s += strspn(s, JSON_WS);
+    return *s ? s : NULL;
+}
+
+/* Read a line without its '\n', or as much of it as fits.  A NUL ends a line
+ * too, and *nuls is then true: some file systems leave NULs where the data of a
+ * last write never arrived, and what is on either side of them is not one
+ * record.  *ended is false for a last line with no '\n'.  Returns false at the
+ * end of the file, or at a read error. */
+static bool read_line(FILE *f, char *buf, size_t cap, bool *nuls, bool *ended)
 {
     size_t n = 0;
-    int c;
+    int c = 0;
 
-    *whole = true;
-    while ((c = getc(f)) != EOF && c != '\n')
+    *nuls = false;
+    while (n + 1 < cap && (c = getc(f)) != EOF && c != '\n')
     {
-        if (c == '\0' || n + 1 >= cap)
-            *whole = false;
-        else
+        if (c != '\0')
+        {
             buf[n++] = (char)c;
+            continue;
+        }
+        *nuls = true;
+        if (n > 0)
+            break;
     }
     buf[n] = '\0';
-    if (c == EOF && n == 0 && *whole)
+    if (c == EOF && n == 0 && !*nuls)
         return false;
     *ended = (c == '\n');
     return true;
+}
+
+/* Keep a damaged line for msg_store_save_dropped(). */
+static void keep_dropped(const char *line)
+{
+    size_t len = strlen(line);
+    char *p = NULL;
+
+    if (g_store.dropped_len + len < MSG_MAX_DROPPED)
+        p = realloc(g_store.dropped, g_store.dropped_len + len + 1);
+    if (!p)
+    {
+        g_store.keep_file = true;
+        return;
+    }
+    memcpy(p + g_store.dropped_len, line, len);
+    p[g_store.dropped_len + len] = '\n';
+    g_store.dropped = p;
+    g_store.dropped_len += len + 1;
 }
 
 typedef enum
@@ -854,13 +936,17 @@ typedef enum
  * The seq goes on from the file's: a record without one (written before seq)
  * or out of order gets the next, in load order, and the in-memory line says so
  * -- rewritten files then keep it.  An incomplete record is dropped, but uses
- * up its seq: a client may have taken it before the crash. */
+ * up its seq: a client may have taken it before the crash.  What is not even
+ * the start of a record has none. */
 static load_result_t load_record(const char *rec)
 {
     char numbered[MSG_MAX_LINE];
     load_result_t result = LOAD_AS_IS;
-    uint64_t seq = line_seq(rec);
+    uint64_t seq;
 
+    if (rec[0] != '{')
+        return LOAD_DROPPED;
+    seq = line_seq(rec);
     if (seq <= g_store.last_seq)
     {
         const char *seq_pos = strstr(rec, "\"seq\":");
@@ -944,12 +1030,12 @@ int msg_store_init(const char *path, int max_lines)
     {
         char line[MSG_MAX_LINE];
         bool changed = false;
-        bool whole, ended = true;
+        bool nuls, ended = true;
         int dropped = 0;
         rewind(g_store.fp);
-        while (read_line(g_store.fp, line, sizeof(line), &whole, &ended))
+        while (read_line(g_store.fp, line, sizeof(line), &nuls, &ended))
         {
-            if (!whole)
+            if (nuls)
                 changed = true;
             if (line[0] == '\0')
                 continue;
@@ -960,30 +1046,49 @@ int msg_store_init(const char *path, int max_lines)
             char *rec = line;
             while (rec)
             {
-                char *next = json_is_object(rec) ? NULL : next_record(rec + 1);
+                char *next = next_piece(rec);
+                const char first = next ? *next : '\0';
                 if (next)
                     *next = '\0';
                 load_result_t result = load_record(rec);
                 if (result == LOAD_DROPPED)
+                {
                     dropped++;
+                    keep_dropped(rec);
+                }
                 if (result != LOAD_AS_IS || next)
                     changed = true;
                 if (next)
-                    *next = '{';
+                    *next = first;
                 rec = next;
             }
         }
+        const bool read_error = ferror(g_store.fp) != 0;
+        clearerr(g_store.fp);
         /* Reposition for appends (the read has hit EOF), and end a last line
          * that was cut off, so the next record starts its own. */
         fseek(g_store.fp, 0, SEEK_END);
-        if (!ended)
+        if (!ended && !read_error)
         {
             fputc('\n', g_store.fp);
             fflush(g_store.fp);
         }
-        if (dropped > 0)
-            HLOGW(MSG_STORE_LOG_TAG, "%s: dropped %d incomplete record(s)",
-                  resolved, dropped);
+
+        /* Do not rewrite the file in this session when it holds more than was
+         * read, or nothing that was read is a message: then it is probably not
+         * a message file at all, but a wrong [store] path. */
+        if (read_error)
+        {
+            HLOGW(MSG_STORE_LOG_TAG, "read error in %s: only the first %d message(s) loaded",
+                  resolved, g_store.count);
+            g_store.keep_file = true;
+        }
+        else if (dropped > 0)
+        {
+            HLOGW(MSG_STORE_LOG_TAG, "%s: %d damaged record(s) not loaded", resolved, dropped);
+            if (g_store.count == 0)
+                g_store.keep_file = true;
+        }
 
         /* A file larger than the ring (e.g. written before trimming existed)
          * is rewritten down to the last `cap` lines so the on-disk size obeys
@@ -992,10 +1097,7 @@ int msg_store_init(const char *path, int max_lines)
          * numbers stay the same when older lines are trimmed off the front, or
          * one that was damaged. */
         if (g_store.file_lines > g_store.count || changed)
-        {
             msg_store_rewrite_file_locked();
-            g_store.file_lines = g_store.count;
-        }
     }
 
     g_store.enabled = true;
@@ -1030,6 +1132,9 @@ void msg_store_shutdown(void)
     g_store.lines = NULL;
     free(g_store.seqs);
     g_store.seqs = NULL;
+    free(g_store.dropped);
+    g_store.dropped = NULL;
+    g_store.dropped_len = 0;
     g_store.cap = 0;
     g_store.start = 0;
     g_store.count = 0;
