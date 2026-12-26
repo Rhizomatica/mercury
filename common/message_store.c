@@ -289,8 +289,9 @@ static void ring_push(const char *line, size_t len, uint64_t seq)
 }
 
 /* A loaded line's "seq", or 0 when it has none (a file from before seq) or one
- * no store gave: past INT64_MAX it is corruption, and counting on from there
- * could wrap last_seq to 0. */
+ * so near UINT64_MAX that counting on from it could wrap last_seq to 0.  The
+ * limit is no lower than that needs: a seq just below it is taken, and the
+ * store would refuse its own next ones at the following load. */
 static uint64_t line_seq(const char *line)
 {
     const char *p = strstr(line, "\"seq\":");
@@ -303,7 +304,7 @@ static uint64_t line_seq(const char *line)
     errno = 0;
     char *end = NULL;
     unsigned long long val = strtoull(p, &end, 10);
-    if (errno == ERANGE || val > (unsigned long long)INT64_MAX)
+    if (errno == ERANGE || val > UINT64_MAX - (1ULL << 32))
         return 0;
     end += strspn(end, " \t\r\n");      /* ...and here */
     if (*end != ',' && *end != '}')

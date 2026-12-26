@@ -435,7 +435,7 @@ void test_seq_near_uint64_max_does_not_wrap_later(void)
 {
     static const char *const corrupt[] = {
         "18446744073709551614",     /* UINT64_MAX - 1 */
-        "9223372036854775808",      /* INT64_MAX + 1 */
+        "18446744069414584320",     /* the first one refused */
     };
 
     for (size_t i = 0; i < sizeof(corrupt) / sizeof(corrupt[0]); i++)
@@ -467,6 +467,33 @@ void test_seq_near_uint64_max_does_not_wrap_later(void)
         TEST_ASSERT_NOT_NULL(strstr(get_buf, "\"seq\":6,"));
         msg_store_shutdown();
     }
+}
+
+/* INT64_MAX is a likely value for a corrupt seq to have.  It is taken, so the
+ * ones counted on from it are too, at each load: refused, they would start from
+ * 1 again once the corrupt line is trimmed off, behind every client's cursor. */
+void test_seq_past_int64_max_goes_on_after_a_restart(void)
+{
+    FILE *f = fopen(TEST_PATH, "w");
+    TEST_ASSERT_NOT_NULL(f);
+    fputs("{\"seq\":9223372036854775807,\"ts\":1,\"ms\":0,\"plane\":\"arq\",\"dir\":\"rx\",\"peer\":\"A\",\"text\":\"corrupt\"}\n", f);
+    fclose(f);
+
+    TEST_ASSERT_EQUAL_INT(0, msg_store_init(TEST_PATH, 3));
+    for (int i = 0; i < 5; i++)
+        msg_store_append("arq", "rx", "A", "before");
+    uint64_t cursor = msg_store_last_seq();
+    TEST_ASSERT_EQUAL_UINT64((uint64_t)INT64_MAX + 5, cursor);
+    msg_store_shutdown();                           /* trims the corrupt line */
+
+    char out[1024];
+    TEST_ASSERT_EQUAL_INT(0, msg_store_init(TEST_PATH, 3));
+    TEST_ASSERT_EQUAL_UINT64(cursor, msg_store_last_seq());
+    msg_store_append("arq", "rx", "A", "after");
+    TEST_ASSERT_GREATER_THAN(0, msg_store_since(cursor, out, sizeof(out), &cursor));
+    TEST_ASSERT_NOT_NULL(strstr(out, "\"text\":\"after\""));
+    TEST_ASSERT_EQUAL_UINT64((uint64_t)INT64_MAX + 6, cursor);
+    msg_store_shutdown();
 }
 
 /* Whitespace on either side of the number is valid JSON (Python's json.dumps
@@ -523,6 +550,7 @@ int main(void)
     RUN_TEST(test_out_of_order_and_negative_seq_are_renumbered);
     RUN_TEST(test_uint64_max_seq_is_renumbered);
     RUN_TEST(test_seq_near_uint64_max_does_not_wrap_later);
+    RUN_TEST(test_seq_past_int64_max_goes_on_after_a_restart);
     RUN_TEST(test_seq_with_whitespace_around_it_is_kept);
     RUN_TEST(test_feed_splits_on_newlines);
     RUN_TEST(test_feed_filters_binary);
