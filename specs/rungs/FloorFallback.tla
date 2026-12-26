@@ -25,8 +25,8 @@
 (*   hold's expiry (LOSS_HOLD_MS), at any unanswered REQ.                 *)
 (*                                                                         *)
 (*   S falls back to the floor after FS exchanges with nothing of M's     *)
-(*   decoded (S_FALLBACK_MS), once a silence, and stays there through     *)
-(*   its round timer (FloorSilence).                                      *)
+(*   decoded (S_FALLBACK_MS), once a silence.  Its round timer (CAR_T_W)  *)
+(*   never takes it off the floor, fallen back to or asked for.           *)
 (*                                                                         *)
 (* The case: M on the floor, S's floor poll moves it to rung r, ok_lv     *)
 (* stays at the floor.  S decodes M's round on r and confirms it          *)
@@ -139,13 +139,13 @@ Init ==
     /\ lossM = 0 /\ lossS = 0 /\ wf = 0 /\ wfb = 0 /\ wa = -1
 
 \* S decoded nothing of M's keydown: its silence grows; S_FALLBACK_MS takes it
-\* to the floor once a silence, else CAR_T_W back to sPrev (not off a floor it
-\* fell back to).
+\* to the floor once a silence, else CAR_T_W back to sPrev (not off the floor,
+\* fallen back to or asked for).
 SDeaf ==
     /\ sSilent' = Min(sSilent + 1, FS)
     /\ IF sSilent + 1 >= FS /\ ~sFell THEN
           sBind' = Floor /\ sFell' = TRUE /\ wArmed' = FALSE
-       ELSE IF wArmed /\ ~(sFell /\ sBind = Floor) THEN
+       ELSE IF wArmed /\ sBind # Floor THEN
           sBind' = sPrev /\ wArmed' = FALSE /\ sFell' = sFell
        ELSE UNCHANGED <<sBind, wArmed, sFell>>
     /\ UNCHANGED <<sPrev, sHave>>
