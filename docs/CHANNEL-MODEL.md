@@ -91,7 +91,9 @@ needs no warm-up. `doppler_hz = 0` gives a static path.
 `watterson_add_path()` returns −1 for a non-finite argument, a negative delay
 or spread, or a gain outside [0, 1]. It also returns −1 for a spread below
 about fs / 2^36 (1.2e-7 Hz at 8 kHz). Below that value the generator's
-integer sizes overflow.
+integer sizes overflow. Under `WATTERSON_SPECTRUM_LEGACY`, a spread at or above
+fs / 2 (Nyquist) is also rejected because the legacy 2nd-order Butterworth
+filter is undefined there.
 
 **The delay line** reads its slot before writing it, so a path is delayed by
 exactly ceil(delay_ms × fs / 1000) samples. A custom delay is rounded up to a
