@@ -1,0 +1,111 @@
+{
+  "slug": "ep07-broadcast-fountain",
+  "episodeNum": 7,
+  "diataxis": "howto",
+  "title": "One-Way Broadcasting: RaptorQ Files, Beacons & Remote Pi",
+  "scenes": [
+    {
+      "id": "s1",
+      "label": "Water Fountain Math"
+    },
+    {
+      "id": "s2",
+      "label": "Modes & Cycle Math"
+    },
+    {
+      "id": "s3",
+      "label": "GUI, CLI & Beacons"
+    },
+    {
+      "id": "s4",
+      "label": "Remote Pi + Web PWA"
+    }
+  ],
+  "cues": [
+    {
+      "scene": "s1",
+      "dur": 7.38,
+      "reveal": "fountain",
+      "text": "How do you send a file over HF to 100 listeners at once — when NONE of them can transmit back?",
+      "audioDur": 7.03,
+      "padAfter": 0.35,
+      "spokenText": "How do you send a file over HF to 100 listeners at once — when NONE of them can transmit back?"
+    },
+    {
+      "scene": "s1",
+      "dur": 7.56,
+      "reveal": "bucket",
+      "text": "Mercury uses <span class='sub-hi'>RaptorQ fountain coding</span>: like catching water droplets in a bucket — it doesn't matter WHICH droplets you catch!",
+      "audioDur": 7.21,
+      "padAfter": 0.35,
+      "spokenText": "Mercury uses RaptorQ fountain coding: like catching water droplets in a bucket — it doesn't matter WHICH droplets you catch!"
+    },
+    {
+      "scene": "s1",
+      "dur": 11.65,
+      "reveal": "oti",
+      "text": "Every frame carries its own 8-byte recipe (OTI) + fixed <span class='sub-hi'>41-byte symbols</span> in one single block — so late joiners decode too!",
+      "audioDur": 11.0,
+      "padAfter": 0.65,
+      "spokenText": "Every frame carries its own 8-byte recipe (O T I) plus fixed 41-byte symbols in one single block — so late joiners decode too!"
+    },
+    {
+      "scene": "s2",
+      "dur": 11.01,
+      "reveal": "table",
+      "text": "Both stations MUST set the same mode by hand! Only modes with ≥ 53-byte frames carry files: <span class='sub-hi'>DATAC4</span> up to <span class='sub-hi'>QAM16C2</span>.",
+      "audioDur": 10.66,
+      "padAfter": 0.35,
+      "spokenText": "Both stations MUST set the same mode by hand! Only modes with at least 53-byte frames carry files: DATAC4 up to QAM 16 C 2."
+    },
+    {
+      "scene": "s2",
+      "dur": 15.6,
+      "reveal": "cliff",
+      "text": "Pick for the path you have: QAM16C2 moves 5 KB in 17 seconds (+17 dB), while DATAC4 takes 695 seconds but reaches −6.8 dB!",
+      "audioDur": 14.95,
+      "padAfter": 0.65,
+      "spokenText": "Pick for the path you have: QAM 16 C 2 moves 5 kilobytes in 17 seconds (+17 decibels), while DATAC4 takes 695 seconds but reaches minus 6.8 decibels!"
+    },
+    {
+      "scene": "s3",
+      "dur": 9.83,
+      "reveal": "send",
+      "text": "Send files right from the Fyne GUI's <span class='sub-hi'>Broadcast file</span> panel, or on Linux/macOS with <span class='sub-hi'>utils/bcast_file_tool</span> (up to 1.44 MB).",
+      "audioDur": 9.48,
+      "padAfter": 0.35,
+      "spokenText": "Send files right from the Fyne GUI's Broadcast file panel, or on Linux/macOS with bcast file tool (up to 1.44 megabytes)."
+    },
+    {
+      "scene": "s3",
+      "dur": 12.77,
+      "reveal": "beacon",
+      "text": "Need to send GPS or station status? Mercury also supports <span class='sub-hi'>HERMES beacons (0x07)</span> via <span class='sub-hi'>BEACONMODE</span> (defaults to DATAC16 so everyone hears it).",
+      "audioDur": 12.12,
+      "padAfter": 0.65,
+      "spokenText": "Need to send GPS or station status? Mercury also supports HERMES beacons (zero x zero seven) via BEACONMODE (defaults to DATAC16 so everyone hears it)."
+    },
+    {
+      "scene": "s4",
+      "dur": 11.16,
+      "reveal": "pi",
+      "text": "Want your radio out by the antenna? Run headless <span class='sub-hi'>mercury -G</span> on a Raspberry Pi to open its built-in WebSocket &amp; HTTP server on port 10000.",
+      "audioDur": 10.81,
+      "padAfter": 0.35,
+      "spokenText": "Want your radio out by the antenna? Run headless mercury dash G on a Raspberry Pi to open its built-in WebSocket and HTTP server on port 10000."
+    },
+    {
+      "scene": "s4",
+      "dur": 12.967,
+      "reveal": "pwa",
+      "text": "Open the built-in <span class='sub-hi'>Browser Web UI / PWA</span> from any laptop or phone for a 20 fps waterfall, live SNR, and remote audio/PTT control!",
+      "audioDur": 12.16,
+      "padAfter": 0.8,
+      "spokenText": "Open the built-in Browser Web UI / P W A from any laptop or phone for a 20 fps waterfall, live S N R, and remote audio/P T T control!"
+    }
+  ],
+  "audio": "../audio/ep07-broadcast-fountain.opus",
+  "ttsModel": "google/gemini-3.8-flash-tts",
+  "ttsVoice": "Sulafat",
+  "totalAudioDur": 99.927
+}

@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Mercury HF Modem — Visual Tutorial Hub (YouTube Series)</title>
+<style>
+  :root {
+    --bg: #080d15;
+    --panel: #111a28;
+    --card: #142033;
+    --border: #253650;
+    --text: #edf4fc;
+    --muted: #93a7c4;
+    --tut: #4ade80;
+    --exp: #ff7a1a;
+    --how: #38bdf8;
+    --ref: #c084fc;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: radial-gradient(circle at 50% 0%, #16243b 0%, var(--bg) 55%);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+    min-height: 100vh;
+    padding: 32px 24px 64px;
+  }
+  .wrap { max-width: 1180px; margin: 0 auto; }
+  header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 20px;
+    padding-bottom: 24px;
+    border-bottom: 1px solid var(--border);
+    margin-bottom: 28px;
+  }
+  .kicker {
+    display: inline-block;
+    font-size: 12px;
+    font-weight: 800;
+    letter-spacing: 1px;
+    text-transform: uppercase;
+    color: var(--exp);
+    background: rgba(255,122,26,0.14);
+    border: 1px solid rgba(255,122,26,0.5);
+    padding: 4px 11px;
+    border-radius: 999px;
+    margin-bottom: 10px;
+  }
+  h1 { font-size: clamp(26px, 3.6vw, 40px); font-weight: 900; letter-spacing: -0.02em; }
+  .subtitle { color: var(--muted); font-size: 15.5px; margin-top: 8px; max-width: 720px; line-height: 1.5; }
+  .hero-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 11px 18px;
+    border-radius: 10px;
+    font-size: 14px;
+    font-weight: 800;
+    text-decoration: none;
+    border: 1px solid var(--border);
+    background: var(--card);
+    color: var(--text);
+    cursor: pointer;
+    transition: transform 0.15s, border-color 0.15s;
+  }
+  .btn:hover { transform: translateY(-2px); border-color: #6783ab; }
+  .btn.primary { background: var(--exp); color: #080d15; border-color: var(--exp); }
+
+  .filters {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 22px;
+  }
+  .chip {
+    background: var(--panel);
+    color: var(--muted);
+    border: 1px solid var(--border);
+    padding: 7px 14px;
+    border-radius: 999px;
+    font-size: 13px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  .chip.active { background: #22324c; color: #fff; border-color: #fff; }
+
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(275px, 1fr));
+    gap: 18px;
+  }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    transition: transform 0.18s, border-color 0.18s;
+  }
+  .card:hover { transform: translateY(-3px); border-color: #5b78a1; }
+  .card.hidden { display: none; }
+  .card-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .tag {
+    font-size: 11px;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: 0.6px;
+    padding: 3px 9px;
+    border-radius: 999px;
+    border: 1px solid currentColor;
+  }
+  .tag.tutorials { color: var(--tut); background: rgba(74,222,128,0.12); }
+  .tag.explanation { color: var(--exp); background: rgba(255,122,26,0.12); }
+  .tag.howto { color: var(--how); background: rgba(56,189,248,0.12); }
+  .tag.reference { color: var(--ref); background: rgba(192,132,252,0.12); }
+  .ep-num { font-family: monospace; font-size: 13px; font-weight: 800; color: var(--muted); }
+  .card h2 { font-size: 18px; line-height: 1.3; }
+  .card p { font-size: 13.5px; color: var(--muted); line-height: 1.5; flex: 1; }
+  .card-links { display: flex; gap: 8px; flex-wrap: wrap; padding-top: 6px; }
+  .card-links a {
+    font-size: 12.5px;
+    font-weight: 800;
+    padding: 7px 12px;
+    border-radius: 8px;
+    text-decoration: none;
+    background: #1d2d45;
+    color: var(--text);
+    border: 1px solid var(--border);
+  }
+  .card-links a.watch { background: var(--exp); color: #080d15; border-color: var(--exp); }
+
+  .recording-box {
+    margin-top: 34px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 22px;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+    gap: 18px;
+  }
+  .recording-box h3 { font-size: 15.5px; color: var(--exp); margin-bottom: 6px; }
+  .recording-box p, .recording-box code { font-size: 13px; color: var(--muted); line-height: 1.55; }
+  code {
+    background: #0a101b;
+    color: #7dd3fc;
+    padding: 2px 6px;
+    border-radius: 5px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <span class="kicker">Mercury v1.9.27 · Carousel 2.0 · Diátaxis Series</span>
+      <h1>Mercury HF Modem — Visual Tutorial Series</h1>
+      <p class="subtitle">
+        8 animated 16:9 HTML+SVG YouTube-ready episodes with Gemini TTS <strong>Sulafat</strong> voice narration &amp; synchronized global-friendly subtitles — built directly from Mercury's verified C &amp; Go source code.
+      </p>
+    </div>
+    <div class="hero-actions">
+      <a class="btn primary" href="episodes/ep01-meet-mercury.html">▶ Start Episode 01</a>
+      <a class="btn" href="mindmap/diataxis-mindmap.html">🗺 Open Diátaxis Mindmap</a>
+    </div>
+  </header>
+
+  <div class="filters">
+    <button class="chip active" data-q="all">All 8 Episodes</button>
+    <button class="chip" data-q="tutorials">🎓 Tutorials (Ep 01–02)</button>
+    <button class="chip" data-q="explanation">💡 Explanation (Ep 03–05)</button>
+    <button class="chip" data-q="howto">🛠️ How-To Guides (Ep 06–07)</button>
+    <button class="chip" data-q="reference">📚 Reference &amp; Lab (Ep 08)</button>
+  </div>
+
+  <section class="grid">
+    <article class="card" data-q="tutorials">
+      <div class="card-top"><span class="tag tutorials">🎓 Tutorial</span><span class="ep-num">EP 01 · 1:33</span></div>
+      <h2>Meet Mercury: Internet-Free Messaging Over HF Radio</h2>
+      <p>What Mercury is, why HERMES &amp; Rhizomatica built it, the Radio-to-TCP bridge mental model, both data lanes, all platforms, and the 3 UIs.</p>
+      <div class="card-links">
+        <a class="watch" href="episodes/ep01-meet-mercury.html">▶ Watch</a>
+        <a href="episodes/ep01-meet-mercury.html?record=1&autoplay=1">🎬 Clean Record</a>
+      </div>
+    </article>
+
+    <article class="card" data-q="tutorials">
+      <div class="card-top"><span class="tag tutorials">🎓 Tutorial</span><span class="ep-num">EP 02 · 1:43</span></div>
+      <h2>Your First Mercury Station: Audio, Waterfall &amp; First Link</h2>
+      <p>Launching single-binary mercury-ui ("In app" mode), picking soundcards &amp; PTT, running -Q &amp; TUNE safely, reading the 1500 Hz waterfall, and connecting.</p>
+      <div class="card-links">
+        <a class="watch" href="episodes/ep02-first-station.html">▶ Watch</a>
+        <a href="episodes/ep02-first-station.html?record=1&autoplay=1">🎬 Clean Record</a>
+      </div>
+    </article>
+
+    <article class="card" data-q="explanation">
+      <div class="card-top"><span class="tag explanation">💡 Explanation</span><span class="ep-num">EP 03 · 1:58</span></div>
+      <h2>The 7-Rung Speed Ladder: From −14 dB Whispers to 3.9 kbps</h2>
+      <p>Why HF multipath breaks TCP, per-bandwidth 7-rung ladders (BW500 up to QAM16N2, BW2300/2750 with MFSK2K, PSK3 &amp; QAM16C2W), DATAC16/PSKC control, and ±50 Hz tuning.</p>
+      <div class="card-links">
+        <a class="watch" href="episodes/ep03-speed-ladder.html">▶ Watch</a>
+        <a href="episodes/ep03-speed-ladder.html?record=1&autoplay=1">🎬 Clean Record</a>
+      </div>
+    </article>
+
+    <article class="card" data-q="explanation">
+      <div class="card-top"><span class="tag explanation">💡 Explanation</span><span class="ep-num">EP 04 · 1:38</span></div>
+      <h2>Inside the Carousel: Erasure Coding That Never Stalls</h2>
+      <p>Reed-Solomon GF(256) "Magic Puzzle Pieces", fixed 23/24-byte pieces, receiver-driven POLLs, measured goodput adaptation, and fail-closed CRC-32 integrity.</p>
+      <div class="card-links">
+        <a class="watch" href="episodes/ep04-carousel-arq.html">▶ Watch</a>
+        <a href="episodes/ep04-carousel-arq.html?record=1&autoplay=1">🎬 Clean Record</a>
+      </div>
+    </article>
+
+    <article class="card" data-q="explanation">
+      <div class="card-top"><span class="tag explanation">💡 Explanation</span><span class="ep-num">EP 05 · 1:45</span></div>
+      <h2>Zero Collisions in the Fog: Turns, Slots &amp; Tone Patterns</h2>
+      <p>Single Timing Master (M) &amp; anchored Responder slots (S), 0 collisions in 960 deep-fade runs, 0.64 s Welch-Costas tone patterns (−14 dB), and TLA+ proofs.</p>
+      <div class="card-links">
+        <a class="watch" href="episodes/ep05-turns-and-tones.html">▶ Watch</a>
+        <a href="episodes/ep05-turns-and-tones.html?record=1&autoplay=1">🎬 Clean Record</a>
+      </div>
+    </article>
+
+    <article class="card" data-q="howto">
+      <div class="card-top"><span class="tag howto">🛠️ How-To</span><span class="ep-num">EP 06 · 2:08</span></div>
+      <h2>Wiring Any Radio, Hermes-Lite 2 &amp; Your Favorite Apps</h2>
+      <p>DigiRig, AIOC, CM108, Hamlib &amp; Direct USB, cable-free Hermes-Lite 2 SDR (-x hl2), Winlink/Pat, scanning BPQ32, JNOS 2.0, and Reticulum Mesh (KISS 8100).</p>
+      <div class="card-links">
+        <a class="watch" href="episodes/ep06-radios-and-apps.html">▶ Watch</a>
+        <a href="episodes/ep06-radios-and-apps.html?record=1&autoplay=1">🎬 Clean Record</a>
+      </div>
+    </article>
+
+    <article class="card" data-q="howto">
+      <div class="card-top"><span class="tag howto">🛠️ How-To + 💡</span><span class="ep-num">EP 07 · 1:40</span></div>
+      <h2>One-Way Broadcasting: RaptorQ Files, Beacons &amp; Remote Pi</h2>
+      <p>RaptorQ "Water Fountain" file broadcast (41-byte symbols, 1.44 MB cap, DATAC4..QAM16C2), HERMES beacons (0x07), and headless Raspberry Pi WebSocket/PWA (-G).</p>
+      <div class="card-links">
+        <a class="watch" href="episodes/ep07-broadcast-fountain.html">▶ Watch</a>
+        <a href="episodes/ep07-broadcast-fountain.html?record=1&autoplay=1">🎬 Clean Record</a>
+      </div>
+    </article>
+
+    <article class="card" data-q="reference">
+      <div class="card-top"><span class="tag reference">📚 Reference</span><span class="ep-num">EP 08 · 1:59</span></div>
+      <h2>Operator Cheat Sheet, Troubleshooting &amp; Experimental RX Lab</h2>
+      <p>All 21 modes (0–20), ports, minor 3 compatibility, TNC commands (DRIVELEVEL/ENCRYPT), QDX &amp; vARIM quirks, optional Noise_KK crypto, rx_notch &amp; opt-in RX lab.</p>
+      <div class="card-links">
+        <a class="watch" href="episodes/ep08-reference-and-lab.html">▶ Watch</a>
+        <a href="episodes/ep08-reference-and-lab.html?record=1&autoplay=1">🎬 Clean Record</a>
+      </div>
+    </article>
+  </section>
+
+  <section class="recording-box">
+    <div>
+      <h3>🎬 Recording for YouTube (OBS Studio)</h3>
+      <p>Click <strong>Clean Record</strong> on any episode (or press <code>R</code> + <code>F</code> for fullscreen). Capture the 1920×1080 window in OBS, then press <code>Space</code> to play from start to finish with zero UI clutter.</p>
+    </div>
+    <div>
+      <h3>🔊 Voice-Locked Narration + Subtitles</h3>
+      <p>Every episode is narrated by Gemini TTS voice <strong>Sulafat</strong> (<code>audio/ep*.opus</code>) with slides &amp; captions frame-locked to the voice track. Press <code>M</code> to mute, or add <code>&amp;subs=0</code> to upload <code>scripts/*.srt</code>/<code>*.vtt</code> as YouTube Closed Captions.</p>
+    </div>
+    <div>
+      <h3>♻️ Reusable Source Artifacts</h3>
+      <p>Edit text in <code>scripts/ep*.json</code>, re-run <code>generate_tts.py</code> (cached per cue!), then <code>validate_and_sync.py --sync</code> and <code>generate_subtitles.py</code>.</p>
+    </div>
+  </section>
+</div>
+
+<script>
+document.querySelectorAll(".chip").forEach(btn => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll(".chip").forEach(c => c.classList.remove("active"));
+    btn.classList.add("active");
+    const q = btn.dataset.q;
+    document.querySelectorAll(".card").forEach(card => {
+      card.classList.toggle("hidden", q !== "all" && card.dataset.q !== q);
+    });
+  });
+});
+</script>
+</body>
+</html>

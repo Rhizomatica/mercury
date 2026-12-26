@@ -1,0 +1,111 @@
+{
+  "slug": "ep08-reference-and-lab",
+  "episodeNum": 8,
+  "diataxis": "reference",
+  "title": "Operator Cheat Sheet, Troubleshooting & Experimental RX Lab",
+  "scenes": [
+    {
+      "id": "s1",
+      "label": "All 21 Modes & Ports"
+    },
+    {
+      "id": "s2",
+      "label": "TNC Command Cheat Sheet"
+    },
+    {
+      "id": "s3",
+      "label": "Field Troubleshooting"
+    },
+    {
+      "id": "s4",
+      "label": "Bench & Experimental RX"
+    }
+  ],
+  "cues": [
+    {
+      "scene": "s1",
+      "dur": 8.75,
+      "reveal": "modes",
+      "text": "Here is your pause-and-bookmark reference: all <span class='sub-hi'>21 Mercury modes (indices 0–20)</span>, verified directly from mercury -l.",
+      "audioDur": 8.4,
+      "padAfter": 0.35,
+      "spokenText": "Here is your pause-and-bookmark reference: all 21 Mercury modes (indices 0 to 20), verified directly from mercury dash L."
+    },
+    {
+      "scene": "s1",
+      "dur": 12.86,
+      "reveal": "compat",
+      "text": "On-air rule: <span class='sub-hi'>v1.9.27 (protocol minor 3)</span> connects only to 1.9.27 — upgrade both stations and gateways together!",
+      "audioDur": 12.21,
+      "padAfter": 0.65,
+      "spokenText": "On-air rule: version 1.9.27 (protocol minor 3) connects only to 1.9.27 — upgrade both stations and gateways together!"
+    },
+    {
+      "scene": "s2",
+      "dur": 16.55,
+      "reveal": "tnc",
+      "text": "Essential TNC commands on port 8300: MYCALL, LISTEN, BW500/2300/2750, CONNECT, DISCONNECT (clean drain), and ABORT (instant).",
+      "audioDur": 16.2,
+      "padAfter": 0.35,
+      "spokenText": "Essential TNC commands on port 8300: MYCALL, LISTEN, B W 500, 2300, and 2750, CONNECT, DISCONNECT (clean drain), and ABORT (instant)."
+    },
+    {
+      "scene": "s2",
+      "dur": 10.89,
+      "reveal": "tools",
+      "text": "Operator power tools: <span class='sub-hi'>MONITOR ON</span> (9 passive decoders, ~4× CPU), <span class='sub-hi'>TUNE</span> (60 s cap), <span class='sub-hi'>MODE</span>, and <span class='sub-hi'>BUSYDETECT</span>.",
+      "audioDur": 10.24,
+      "padAfter": 0.65,
+      "spokenText": "Operator power tools: MONITOR ON (9 passive decoders, about 4 times CPU), TUNE (60 second cap), MODE, and BUSYDETECT."
+    },
+    {
+      "scene": "s3",
+      "dur": 14.27,
+      "reveal": "quirks",
+      "text": "Field fixes: FSK-only radio like a QDX? Set <span class='sub-hi'>mfsk_tx_only = true</span>. Older vARIM (<1.13)? Set <span class='sub-hi'>max_keydown_s = 16</span>.",
+      "audioDur": 13.92,
+      "padAfter": 0.35,
+      "spokenText": "Field fixes: FSK-only radio like a Q D X? Set M F S K T X only equals true. Older V-ARIM (max keydown seconds equals 16."
+    },
+    {
+      "scene": "s3",
+      "dur": 11.84,
+      "reveal": "busy",
+      "text": "Why is <span class='sub-hi'>busy_detect</span> OFF by default? False triggers on static or narrow filters (<1.8 kHz) strand queued mail in BPQ32 and Winlink!",
+      "audioDur": 11.49,
+      "padAfter": 0.35,
+      "spokenText": "Why is busy detect OFF by default? False triggers on static or narrow filters (under 1.8 kilohertz) strand queued mail in B P Q 32 and Winlink!"
+    },
+    {
+      "scene": "s3",
+      "dur": 17.65,
+      "reveal": "logs",
+      "text": "Debugging an on-air link? Run <span class='sub-hi'>mercury -v -d -L session.log -J</span> for rotating 20 MB JSONL logs (add log_utc = true to match BPQ32).",
+      "audioDur": 17.0,
+      "padAfter": 0.65,
+      "spokenText": "Debugging an on-air link? Run mercury dash v, dash d, dash L session dot log, dash J for rotating 20 megabytes JSONL logs (add log U T C equals true to match B P Q 32)."
+    },
+    {
+      "scene": "s4",
+      "dur": 11.95,
+      "reveal": "bench",
+      "text": "Every change in Mercury is measured on an <span class='sub-hi'>ITU-R F.1487 Watterson</span> fading simulator — 26 of 26 checks validated against MATLAB!",
+      "audioDur": 11.6,
+      "padAfter": 0.35,
+      "spokenText": "Every change in Mercury is measured on an I T U R F 1487 Watterson fading simulator — 26 of 26 checks validated against MATLAB!"
+    },
+    {
+      "scene": "s4",
+      "dur": 13.767,
+      "reveal": "rxexp",
+      "text": "Finally, v1.9.27 adds optional <span class='sub-hi'>Noise_KK encryption</span> and <span class='sub-hi'>rx_notch</span> carrier removal — plus this fork's opt-in RX lab (all OFF by default)!",
+      "audioDur": 12.96,
+      "padAfter": 0.8,
+      "spokenText": "Finally, version 1.9.27 adds optional Noise K K encryption and R X notch carrier removal — plus this fork's opt-in RX lab (all OFF by default)!"
+    }
+  ],
+  "audio": "../audio/ep08-reference-and-lab.opus",
+  "ttsModel": "google/gemini-3.8-flash-tts",
+  "ttsVoice": "Sulafat",
+  "totalAudioDur": 118.526
+}

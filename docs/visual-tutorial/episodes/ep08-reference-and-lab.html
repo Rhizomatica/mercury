@@ -1,0 +1,395 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Ep 08 · Operator Cheat Sheet, Troubleshooting &amp; Experimental RX Lab</title>
+<link rel="stylesheet" href="../assets/theme.css">
+</head>
+<body>
+<div class="app-shell">
+  <header class="top-bar">
+    <div class="top-left">
+      <a class="nav-btn" href="../index.html">← Hub</a>
+      <a class="nav-btn" href="../mindmap/diataxis-mindmap.html">Mindmap</a>
+      <span class="ep-badge reference">📚 Reference · Ep 08</span>
+      <span class="top-title">Operator Cheat Sheet, Troubleshooting &amp; Experimental RX Lab</span>
+    </div>
+    <div class="top-right">
+      <a class="nav-btn" href="ep07-broadcast-fountain.html">← Ep 07</a>
+      <button class="nav-btn" id="dlSrtBtn">⬇ .SRT</button>
+      <button class="nav-btn" id="dlVttBtn">⬇ .VTT</button>
+      <button class="nav-btn" id="recBtn">🎬 Record (R)</button>
+      <a class="nav-btn primary" href="../index.html">Hub ⌂</a>
+    </div>
+  </header>
+
+  <div class="stage-viewport">
+    <div class="stage" id="stage">
+      <div class="stage-hud">
+        <div class="stage-brand"><span class="dot"></span> MERCURY v1.9.27 · EP 08</div>
+        <div class="stage-scene-tag" id="stageSceneTag">All 21 Modes &amp; Ports</div>
+      </div>
+
+      <!-- SCENE 1: Complete 21-Mode & Port Reference -->
+      <div class="scene active" data-scene="s1">
+        <svg viewBox="0 0 1280 720" xmlns="http://www.w3.org/2000/svg">
+          <text x="640" y="92" fill="#eef4fc" font-size="33" font-weight="900" text-anchor="middle">Complete Reference: All 21 Modes (0–20) &amp; Ports</text>
+
+          <!-- Left: 21 Modes Compact Reference Table -->
+          <g data-reveal="modes" transform="translate(60,122)">
+            <rect width="785" height="442" rx="14" fill="#0d1626" stroke="#c084fc" stroke-width="2"/>
+            <rect width="785" height="34" rx="14" fill="#211433"/>
+            <g fill="#e9d5ff" font-size="12" font-weight="900" font-family="monospace">
+              <text x="14" y="22">IDX</text>
+              <text x="60" y="22">MODE</text>
+              <text x="166" y="22">BW Hz</text>
+              <text x="236" y="22">BYTES</text>
+              <text x="304" y="22">BPS</text>
+              <text x="372" y="22">ROLE (v1.9.27 PER-BW LADDERS)</text>
+            </g>
+            <g font-family="monospace" font-size="11.6" fill="#dce6f5">
+              <text x="14" y="54"> 0</text><text x="60" y="54" fill="#fbbf24" font-weight="800">DATAC1</text><text x="166" y="54">1687</text><text x="236" y="54"> 510</text><text x="304" y="54"> 980</text><text x="372" y="54" fill="#86efac">Rung 4 (BW2300/2750) · Files · Reticulum ✓</text>
+              <text x="14" y="79"> 1</text><text x="60" y="79" fill="#38bdf8" font-weight="800">DATAC3</text><text x="166" y="79"> 562</text><text x="236" y="79"> 126</text><text x="304" y="79"> 321</text><text x="372" y="79" fill="#7dd3fc">Rung 3 (all 3 BWs) · Default -m · Files ✓</text>
+              <text x="14" y="104"> 3</text><text x="60" y="104" fill="#38bdf8" font-weight="800">DATAC4</text><text x="166" y="104"> 250</text><text x="236" y="104">  54</text><text x="304" y="104">  87</text><text x="372" y="104">Rung 2 (BW500) · Robust Bcast File Floor ✓</text>
+              <text x="14" y="129"> 7</text><text x="60" y="129" fill="#4ade80" font-weight="800">DATAC15</text><text x="166" y="129"> 187</text><text x="236" y="129">  30</text><text x="304" y="129">  68</text><text x="372" y="129">Rung 1 (BW500) · Rate-1/3 LDPC</text>
+              <text x="14" y="154"> 8</text><text x="60" y="154" fill="#4ade80" font-weight="800">DATAC16</text><text x="166" y="154"> 187</text><text x="236" y="154">  14</text><text x="304" y="154">  42</text><text x="372" y="154" fill="#4ade80">ARQ Control (CALLs/weak) · BEACONMODE</text>
+              <text x="14" y="179"> 9</text><text x="60" y="179" fill="#4ade80" font-weight="800">DATAC17</text><text x="166" y="179">2250</text><text x="236" y="179">1184</text><text x="304" y="179">1741</text><text x="372" y="179" fill="#86efac">Rung 5 (BW2300, 36c) · Files · Reticulum ✓</text>
+              <text x="14" y="204">10</text><text x="60" y="204" fill="#ff7a1a" font-weight="800">QAM16C2</text><text x="166" y="204">2250</text><text x="236" y="204">1183</text><text x="304" y="204">3286</text><text x="372" y="204" fill="#ffd2ad">Rung 6 (BW2300, clipped) · Files · RNS ✓</text>
+              <text x="14" y="229">11</text><text x="60" y="229" fill="#c084fc" font-weight="800">MFSK</text><text x="166" y="229">1000</text><text x="236" y="229">  98</text><text x="304" y="229">  61</text><text x="372" y="229" fill="#e9d5ff">Rung 0 (BW2300/2750 floor) · Chat/Beacons</text>
+              <text x="14" y="254">12</text><text x="60" y="254" fill="#c084fc" font-weight="800">MFSK500</text><text x="166" y="254"> 500</text><text x="236" y="254">  98</text><text x="304" y="254">  31</text><text x="372" y="254" fill="#e9d5ff">Rung 0 (BW500 + deep floor · −14.1 dB!)</text>
+              <text x="14" y="279">13-14</text><text x="60" y="279" fill="#ff7a1a" font-weight="800">17W/C2W</text><text x="166" y="279">2750</text><text x="236" y="279">1170</text><text x="304" y="279">3897</text><text x="372" y="279" fill="#ffd2ad">Rungs 5–6 (BW2750 · DATAC17W &amp; QAM16C2W!)</text>
+              <text x="14" y="304">15-17</text><text x="60" y="304" fill="#38bdf8" font-weight="800">N1/N2</text><text x="166" y="304"> 562</text><text x="236" y="304"> 243</text><text x="304" y="304"> 868</text><text x="372" y="304" fill="#7dd3fc">Rungs 4–6 (BW500: DATAN1, QAM16N1/N2!)</text>
+              <text x="14" y="329">18</text><text x="60" y="329" fill="#c084fc" font-weight="800">MFSK2K</text><text x="166" y="329">2000</text><text x="236" y="329">  98</text><text x="304" y="329"> 123</text><text x="372" y="329" fill="#e9d5ff">Rung 1 (BW2300/2750 · 3.5% Pi4 CPU)</text>
+              <text x="14" y="354">19</text><text x="60" y="354" fill="#38bdf8" font-weight="800">PSK3</text><text x="166" y="354">1300</text><text x="236" y="354"> 133</text><text x="304" y="354"> 277</text><text x="372" y="354" fill="#7dd3fc">Rung 2 (BW2300/2750 · 3-carrier DQPSK!)</text>
+              <text x="14" y="379">20</text><text x="60" y="379" fill="#4ade80" font-weight="800">PSKC</text><text x="166" y="379">1300</text><text x="236" y="379">  14</text><text x="304" y="379">  — </text><text x="372" y="379" fill="#86efac">Short Control Frame (1.42 s ≥ +3 dB!)</text>
+              <text x="14" y="410" fill="#93a7c4">2,4,5,6: DATAC0, DATAC13, DATAC14, FSK_LDPC (broadcast / monitor / test only)</text>
+            </g>
+          </g>
+
+          <!-- Right: Ports & Version Compatibility -->
+          <g data-reveal="compat" transform="translate(868,122)">
+            <rect width="352" height="236" rx="14" fill="#111d2e" stroke="#38bdf8" stroke-width="2"/>
+            <text x="176" y="32" fill="#38bdf8" font-size="16.5" font-weight="900" text-anchor="middle">Default Network Ports</text>
+            <g transform="translate(20,56)" font-family="monospace" font-size="13" fill="#dce6f5">
+              <text y="18"><tspan fill="#ff7a1a" font-weight="800">TCP 8300</tspan>  ARQ Control (-p)</text>
+              <text y="46"><tspan fill="#ff7a1a" font-weight="800">TCP 8301</tspan>  ARQ Data (base + 1)</text>
+              <text y="74"><tspan fill="#38bdf8" font-weight="800">TCP 8100</tspan>  Broadcast KISS (-b)</text>
+              <text y="102"><tspan fill="#4ade80" font-weight="800">TCP 10000</tspan> WebSocket/HTTP (-G -U)</text>
+              <text y="130"><tspan fill="#c084fc" font-weight="800">UDP 1024</tspan>  Hermes-Lite 2 (-x hl2)</text>
+              <text y="158"><tspan fill="#93a7c4" font-weight="800">RTP mcast</tspan> 239.255.72.1 / .2</text>
+            </g>
+
+            <rect y="252" width="352" height="190" rx="14" fill="#23140b" stroke="#ff7a1a" stroke-width="2"/>
+            <text x="176" y="284" fill="#ff7a1a" font-size="16" font-weight="900" text-anchor="middle">On-Air Compatibility (Minor 3)</text>
+            <g transform="translate(20,308)" font-size="13" fill="#dce6f5">
+              <text y="14" fill="#4ade80" font-weight="800">✓ 1.9.27 connects ONLY to 1.9.27!</text>
+              <text y="38" fill="#cbd5e1">   (Minor 3 added PSK3 on rung 2.)</text>
+              <text y="66" fill="#fca5a5" font-weight="800">✕ 1.9.25–26 &amp; 1.9.20–24 are separate</text>
+              <text y="90" fill="#cbd5e1">   Upgrade both ends &amp; gateways first!</text>
+              <text y="116" fill="#ffd2ad" font-size="12">Broadcast KISS (8100) still interops!</text>
+            </g>
+          </g>
+        </svg>
+      </div>
+
+      <!-- SCENE 2: VARA-Compatible TNC Cheat Sheet -->
+      <div class="scene" data-scene="s2">
+        <svg viewBox="0 0 1280 720" xmlns="http://www.w3.org/2000/svg">
+          <text x="640" y="94" fill="#eef4fc" font-size="34" font-weight="900" text-anchor="middle">VARA-Compatible TNC Command Cheat Sheet</text>
+
+          <!-- Left: Session & Link Control -->
+          <g data-reveal="tnc" transform="translate(80,140)">
+            <rect width="540" height="412" rx="16" fill="#101a2a" stroke="#4ade80" stroke-width="2.2"/>
+            <text x="270" y="38" fill="#4ade80" font-size="19" font-weight="900" text-anchor="middle">Session &amp; Link Commands (Port 8300)</text>
+            <g transform="translate(24,64)" font-family="monospace" font-size="13" fill="#dce6f5">
+              <text y="18"><tspan fill="#4ade80" font-weight="800">MYCALL A [B C D E]</tspan>  Primary + 4 secondaries</text>
+              <text y="48"><tspan fill="#4ade80" font-weight="800">LISTEN ON|OFF|CQ</tspan>    Wait for incoming CALL2</text>
+              <text y="78"><tspan fill="#4ade80" font-weight="800">BW500|BW2300|BW2750</tspan> Max session bandwidth</text>
+              <text y="108"><tspan fill="#ff7a1a" font-weight="800">CONNECT &lt;src&gt; &lt;dst&gt;</tspan> Start ARQ session</text>
+              <text y="138"><tspan fill="#38bdf8" font-weight="800">DISCONNECT</tspan>          Drain queue, clean end</text>
+              <text y="168"><tspan fill="#f87171" font-weight="800">ABORT</tspan>               Drop queue, end NOW</text>
+              <text y="198"><tspan fill="#c084fc" font-weight="800">CQFRAME &lt;call&gt; &lt;bw&gt;</tspan> Send compact DATAC16 CQ</text>
+              <text y="228"><tspan fill="#fbbf24" font-weight="800">RETRIES n / CALLINT</tspan> Connect retries &amp; pace</text>
+              <text y="258"><tspan fill="#93a7c4" font-weight="800">BUFFER / SN / BITRATE</tspan> Query live telemetry</text>
+              <text y="298" fill="#86efac" font-family="sans-serif" font-size="13" font-weight="700">Async Events: PENDING, CONNECTED, PTT ON/OFF,</text>
+              <text y="320" fill="#86efac" font-family="sans-serif" font-size="13" font-weight="700">BUFFER, SN, BITRATE, BUSY, MONITOR, IAMALIVE</text>
+            </g>
+          </g>
+
+          <!-- Right: Operator Power Commands -->
+          <g data-reveal="tools" transform="translate(660,140)">
+            <rect width="540" height="412" rx="16" fill="#101a2a" stroke="#38bdf8" stroke-width="2.2"/>
+            <text x="270" y="38" fill="#38bdf8" font-size="19" font-weight="900" text-anchor="middle">Operator Power Commands</text>
+            <g transform="translate(24,68)" font-size="13.5" fill="#dce6f5">
+              <rect width="492" height="72" rx="10" fill="#132236" stroke="#c084fc"/>
+              <text x="16" y="26" fill="#e9d5ff" font-family="monospace" font-weight="800">MONITOR ON | OFF</text>
+              <text x="16" y="48" fill="#cbd5e1" font-size="12.5">9 parallel passive decoders (CALL/CQ/BCAST/beacons).</text>
+              <text x="16" y="64" fill="#93a7c4" font-size="11.5">Uses ~4× idle CPU; skips seeded in-session carousel frames.</text>
+
+              <rect y="86" width="492" height="68" rx="10" fill="#132236" stroke="#fbbf24"/>
+              <text x="16" y="112" fill="#fde68a" font-family="monospace" font-weight="800">TUNE -15  |  DRIVELEVEL -30..0</text>
+              <text x="16" y="136" fill="#cbd5e1" font-size="12.5">1 kHz ATU tone (60 s cap) · DRIVELEVEL trims TX dB live!</text>
+
+              <rect y="168" width="492" height="68" rx="10" fill="#132236" stroke="#4ade80"/>
+              <text x="16" y="194" fill="#86efac" font-family="monospace" font-weight="800">MODE &lt;idx&gt;  /  BEACONMODE  /  ENCRYPT</text>
+              <text x="16" y="218" fill="#cbd5e1" font-size="12.5">Idle listen mode, beacons, or opt-in Noise_KK toggle.</text>
+
+              <rect y="250" width="492" height="68" rx="10" fill="#132236" stroke="#ff7a1a"/>
+              <text x="16" y="276" fill="#ffd2ad" font-family="monospace" font-weight="800">BUSYDETECT ON|OFF  /  BUSYRESEED ON|OFF</text>
+              <text x="16" y="300" fill="#cbd5e1" font-size="12.5">Live channel-occupancy switches (both OFF by default).</text>
+            </g>
+          </g>
+        </svg>
+      </div>
+
+      <!-- SCENE 3: Field Troubleshooting -->
+      <div class="scene" data-scene="s3">
+        <svg viewBox="0 0 1280 720" xmlns="http://www.w3.org/2000/svg">
+          <text x="640" y="94" fill="#eef4fc" font-size="34" font-weight="900" text-anchor="middle">Field-Tested Troubleshooting &amp; Special Radios</text>
+
+          <!-- Card 1: QDX & Older vARIM -->
+          <g data-reveal="quirks" transform="translate(75,144)">
+            <rect width="356" height="404" rx="16" fill="#111d2e" stroke="#ff7a1a" stroke-width="2.2"/>
+            <text x="178" y="38" fill="#ff7a1a" font-size="18.5" font-weight="900" text-anchor="middle">Special Rigs &amp; Hosts</text>
+
+            <rect x="20" y="64" width="316" height="146" rx="10" fill="#23140b" stroke="#ff7a1a"/>
+            <text x="36" y="92" fill="#ffd2ad" font-size="14.5" font-weight="800">FSK-Only Radios (QDX, AFSK III)</text>
+            <text x="36" y="118" fill="#4ade80" font-family="monospace" font-size="13">[arq] mfsk_tx_only = true</text>
+            <text x="36" y="144" fill="#cbd5e1" font-size="12.5">TX stays on constant-envelope MFSK;</text>
+            <text x="36" y="164" fill="#cbd5e1" font-size="12.5">RX still decodes fast OFDM from peers!</text>
+            <text x="36" y="190" fill="#93a7c4" font-size="11.5">(Needs v1.9.21+ at the remote end.)</text>
+
+            <rect x="20" y="228" width="316" height="152" rx="10" fill="#132236" stroke="#38bdf8"/>
+            <text x="36" y="256" fill="#7dd3fc" font-size="14.5" font-weight="800">vARIM Keydown Limit</text>
+            <text x="36" y="282" fill="#4ade80" font-family="monospace" font-size="13">[arq] max_keydown_s = 16</text>
+            <text x="36" y="308" fill="#cbd5e1" font-size="12.5">Only needed for vARIM &lt; 1.13 (which</text>
+            <text x="36" y="328" fill="#cbd5e1" font-size="12.5">aborts after ~20 s keyed).</text>
+            <text x="36" y="358" fill="#86efac" font-size="12.5" font-weight="700">✓ vARIM 1.13+ needs NO setting (35 s)!</text>
+          </g>
+
+          <!-- Card 2: Why BUSYDETECT is OFF -->
+          <g data-reveal="busy" transform="translate(462,144)">
+            <rect width="356" height="404" rx="16" fill="#111d2e" stroke="#fbbf24" stroke-width="2.2"/>
+            <text x="178" y="38" fill="#fbbf24" font-size="18.5" font-weight="900" text-anchor="middle">Why busy_detect = false</text>
+            <g transform="translate(22,70)" font-size="13.5" fill="#dce6f5">
+              <text y="16">Field experience on HF (like VARA):</text>
+              <text y="50">• BPQ32 &amp; Winlink <tspan fill="#fca5a5" font-weight="700">block TX</tspan> on BUSY ON.</text>
+              <text y="84">• Needs an RX filter <tspan fill="#4ade80" font-weight="700">≥ 1.8 kHz wide</tspan>!</text>
+              <text y="106" fill="#93a7c4" font-size="12.5">  A narrow 600–2200 Hz filter makes an</text>
+              <text y="124" fill="#93a7c4" font-size="12.5">  empty channel read BUSY 99% of the time.</text>
+              <text y="160">• Leave OFF when BPQ32 is scanning.</text>
+              <rect y="186" width="312" height="114" rx="10" fill="#1f1a0d" stroke="#fbbf24"/>
+              <text x="156" y="214" fill="#fde68a" font-size="13.5" font-weight="800" text-anchor="middle">Quick Checklist When Links Fail:</text>
+              <text x="16" y="242" fill="#e2e8f0" font-size="12.5">1. Radio in USB (not LSB) &amp; within ±50 Hz?</text>
+              <text x="16" y="264" fill="#e2e8f0" font-size="12.5">2. Same protocol era (1.9.20–1.9.23)?</text>
+              <text x="16" y="286" fill="#e2e8f0" font-size="12.5">3. ALC clean &amp; right capture channel?</text>
+            </g>
+          </g>
+
+          <!-- Card 3: Config Search & Logging -->
+          <g data-reveal="logs" transform="translate(849,144)">
+            <rect width="356" height="404" rx="16" fill="#111d2e" stroke="#4ade80" stroke-width="2.2"/>
+            <text x="178" y="38" fill="#4ade80" font-size="18.5" font-weight="900" text-anchor="middle">Config &amp; Smart Logging</text>
+            <g transform="translate(22,68)" font-size="13" fill="#dce6f5">
+              <text y="14" fill="#fff" font-weight="800">mercury.ini Search Order (-C overrides):</text>
+              <text y="38" fill="#7dd3fc" font-family="monospace" font-size="12">1. ./mercury.ini</text>
+              <text y="60" fill="#7dd3fc" font-family="monospace" font-size="12">2. ~/.config/mercury/mercury.ini</text>
+              <text y="82" fill="#7dd3fc" font-family="monospace" font-size="12">3. /etc/mercury/mercury.ini</text>
+              <text y="108" fill="#fca5a5" font-size="12">Strict parse: bad INI stops before keying!</text>
+
+              <rect y="132" width="312" height="176" rx="10" fill="#09111d" stroke="#4ade80"/>
+              <text x="16" y="158" fill="#4ade80" font-family="monospace" font-size="12.5" font-weight="800">mercury -v -d -L run.log -J</text>
+              <text x="16" y="186" fill="#cbd5e1" font-size="12.5">• <tspan font-weight="700" fill="#fff">-v</tspan> DEBUG + TIMING traces</text>
+              <text x="16" y="210" fill="#cbd5e1" font-size="12.5">• <tspan font-weight="700" fill="#fff">-d</tspan> Raw CALL bytes (who calls whom)</text>
+              <text x="16" y="234" fill="#cbd5e1" font-size="12.5">• <tspan font-weight="700" fill="#fff">-J</tspan> JSONL format (parse with jq)</text>
+              <text x="16" y="258" fill="#cbd5e1" font-size="12.5">• <tspan font-weight="700" fill="#fff">log_max_mb = 20</tspan> auto-rotates</text>
+              <text x="16" y="282" fill="#cbd5e1" font-size="12.5">• <tspan font-weight="700" fill="#fff">log_utc = true</tspan> matches BPQ32!</text>
+            </g>
+          </g>
+        </svg>
+      </div>
+
+      <!-- SCENE 4: Calibrated Bench & Experimental RX Lab -->
+      <div class="scene" data-scene="s4">
+        <svg viewBox="0 0 1280 720" xmlns="http://www.w3.org/2000/svg">
+          <text x="640" y="92" fill="#eef4fc" font-size="33" font-weight="900" text-anchor="middle">Watterson Bench, Optional Crypto &amp; Opt-In RX Lab</text>
+
+          <!-- Top: ITU-R F.1487 Channel Bench -->
+          <g data-reveal="bench" transform="translate(80,128)">
+            <rect width="1120" height="142" rx="16" fill="#101d2e" stroke="#38bdf8" stroke-width="2"/>
+            <text x="28" y="34" fill="#38bdf8" font-size="18" font-weight="900">Calibrated ITU-R F.1487 / CCIR 520-2 Watterson HF Channel Simulator</text>
+            <text x="28" y="62" fill="#dce6f5" font-size="14">• Built right into <tspan font-family="monospace" fill="#7dd3fc">common/watterson.c</tspan> with presets: ccir-good/moderate/poor/flutter &amp; 10 itur-* (incl. disturbed NVIS 7 ms!)</text>
+            <text x="28" y="90" fill="#dce6f5" font-size="14">• Cross-validated against MATLAB R2026a Communications Toolbox: <tspan fill="#4ade80" font-weight="900">26 of 26 checks passed byte-for-byte!</tspan></text>
+            <text x="28" y="118" fill="#93a7c4" font-size="13.5">• Rule of the lab: every new receiver improvement is off by default, works against unmodified peers, and lands with paired bench data.</text>
+          </g>
+
+          <!-- Bottom: v1.9.27 Opt-In Crypto + rx_notch + Experimental RX Lab -->
+          <g data-reveal="rxexp" transform="translate(80,292)">
+            <text x="560" y="16" fill="#c084fc" font-size="15" font-weight="900" text-anchor="middle" letter-spacing="1.2">OPT-IN FEATURES (v1.9.27 &amp; EXPERIMENTAL RX LAB — ALL OFF BY DEFAULT)</text>
+
+            <!-- Card 1: Optional Noise_KK Crypto (v1.9.27) -->
+            <g transform="translate(0,32)">
+              <rect width="356" height="226" rx="14" fill="#1a142d" stroke="#c084fc" stroke-width="2"/>
+              <text x="178" y="34" fill="#e9d5ff" font-size="16.5" font-weight="900" text-anchor="middle">1. Optional Encryption (1.9.27)</text>
+              <text x="178" y="58" fill="#4ade80" font-family="monospace" font-size="12.5" text-anchor="middle">[crypto] mode = off (default)</text>
+              <text x="20" y="90" fill="#cbd5e1" font-size="13">• Noise_KK (X25519 + ChaCha20) ARQ</text>
+              <text x="20" y="112" fill="#cbd5e1" font-size="13">• XChaCha20-Poly1305 broadcast files</text>
+              <text x="20" y="142" fill="#fbbf24" font-size="12.5" font-weight="800">⚠ Check amateur radio rules first!</text>
+              <text x="20" y="168" fill="#cbd5e1" font-size="12.5">Linux / single-arch macOS (libsodium)</text>
+              <text x="20" y="204" fill="#93a7c4" font-family="monospace" font-size="11.5">Keys via utils/mercury_keygen</text>
+            </g>
+
+            <!-- Card 2: Upstream rx_notch & rx_early_stop (v1.9.27) -->
+            <g transform="translate(382,32)">
+              <rect width="356" height="226" rx="14" fill="#122233" stroke="#38bdf8" stroke-width="2"/>
+              <text x="178" y="34" fill="#7dd3fc" font-size="16.5" font-weight="900" text-anchor="middle">2. Carrier Notch &amp; Early Stop</text>
+              <text x="178" y="58" fill="#4ade80" font-family="monospace" font-size="12.5" text-anchor="middle">rx_notch = false (default)</text>
+              <text x="20" y="90" fill="#cbd5e1" font-size="13">• Auto-notches up to 4 steady carriers</text>
+              <text x="20" y="112" fill="#cbd5e1" font-size="13">  (birdies, heterodynes, tuning tones).</text>
+              <text x="20" y="142" fill="#7dd3fc" font-size="13" font-weight="800">Sim: 0/40 → 36+/40 under strong tone!</text>
+              <text x="20" y="168" fill="#cbd5e1" font-size="12.5">• rx_early_stop saves Pi CPU on fails</text>
+              <text x="20" y="204" fill="#93a7c4" font-family="monospace" font-size="11.5">Waterfall &amp; busy detector still see it</text>
+            </g>
+
+            <!-- Card 3: Experimental Opt-In RX Lab -->
+            <g transform="translate(764,32)">
+              <rect width="356" height="226" rx="14" fill="#23160c" stroke="#ff7a1a" stroke-width="2"/>
+              <text x="178" y="34" fill="#ffd2ad" font-size="16.5" font-weight="900" text-anchor="middle">3. Experimental RX Lab</text>
+              <text x="178" y="58" fill="#4ade80" font-family="monospace" font-size="12.5" text-anchor="middle">All switches OFF by default</text>
+              <text x="20" y="88" fill="#cbd5e1" font-size="12.5">• <tspan fill="#e9d5ff" font-weight="700">rx_chanest + rx_cp_recycle:</tspan> ~2 dB AWGN</text>
+              <text x="20" y="112" fill="#cbd5e1" font-size="12.5">• <tspan fill="#ff7a1a" font-weight="700">rx_profile_track:</tspan> 7 ms disturbed NVIS</text>
+              <text x="20" y="136" fill="#cbd5e1" font-size="12.5">• <tspan fill="#7dd3fc" font-weight="700">noise_weight, blanker, DD, known_bits</tspan></text>
+              <text x="20" y="164" fill="#86efac" font-size="12.5" font-weight="700">• Fast SIMD/NEON flat LDPC kernels!</text>
+              <text x="20" y="204" fill="#93a7c4" font-family="monospace" font-size="11.5">Works against unmodified peers</text>
+            </g>
+          </g>
+        </svg>
+      </div>
+
+      <div class="subtitle-wrap" id="subtitleWrap"><div class="subtitle-box" id="subtitleBox"></div></div>
+      <div class="stage-progress"><div class="stage-progress-fill" id="stageProgressFill"></div></div>
+    </div>
+  </div>
+
+  <footer class="controls-bar">
+    <button class="nav-btn primary" id="playBtn">▶ Play</button>
+    <div class="scrubber-wrap">
+      <input type="range" class="scrubber" id="scrubber" min="0" max="1000" value="0">
+      <div class="scene-pips" id="scenePips"></div>
+    </div>
+    <span class="time-readout" id="timeReadout">00:00 / 00:00</span>
+    <button class="nav-btn" id="speedBtn">1×</button>
+    <button class="nav-btn" id="subBtn">CC: ON</button>
+    <button class="nav-btn" id="fsBtn">⛶</button>
+  </footer>
+</div>
+<div class="rec-toast" id="recToast"></div>
+
+<script>
+window.EPISODE_DATA = {
+  "slug": "ep08-reference-and-lab",
+  "episodeNum": 8,
+  "diataxis": "reference",
+  "title": "Operator Cheat Sheet, Troubleshooting & Experimental RX Lab",
+  "scenes": [
+    {
+      "id": "s1",
+      "label": "All 21 Modes & Ports"
+    },
+    {
+      "id": "s2",
+      "label": "TNC Command Cheat Sheet"
+    },
+    {
+      "id": "s3",
+      "label": "Field Troubleshooting"
+    },
+    {
+      "id": "s4",
+      "label": "Bench & Experimental RX"
+    }
+  ],
+  "cues": [
+    {
+      "scene": "s1",
+      "dur": 8.75,
+      "reveal": "modes",
+      "text": "Here is your pause-and-bookmark reference: all <span class='sub-hi'>21 Mercury modes (indices 0–20)</span>, verified directly from mercury -l.",
+      "audioDur": 8.4,
+      "padAfter": 0.35
+    },
+    {
+      "scene": "s1",
+      "dur": 12.86,
+      "reveal": "compat",
+      "text": "On-air rule: <span class='sub-hi'>v1.9.27 (protocol minor 3)</span> connects only to 1.9.27 — upgrade both stations and gateways together!",
+      "audioDur": 12.21,
+      "padAfter": 0.65
+    },
+    {
+      "scene": "s2",
+      "dur": 16.55,
+      "reveal": "tnc",
+      "text": "Essential TNC commands on port 8300: MYCALL, LISTEN, BW500/2300/2750, CONNECT, DISCONNECT (clean drain), and ABORT (instant).",
+      "audioDur": 16.2,
+      "padAfter": 0.35
+    },
+    {
+      "scene": "s2",
+      "dur": 10.89,
+      "reveal": "tools",
+      "text": "Operator power tools: <span class='sub-hi'>MONITOR ON</span> (9 passive decoders, ~4× CPU), <span class='sub-hi'>TUNE</span> (60 s cap), <span class='sub-hi'>MODE</span>, and <span class='sub-hi'>BUSYDETECT</span>.",
+      "audioDur": 10.24,
+      "padAfter": 0.65
+    },
+    {
+      "scene": "s3",
+      "dur": 14.27,
+      "reveal": "quirks",
+      "text": "Field fixes: FSK-only radio like a QDX? Set <span class='sub-hi'>mfsk_tx_only = true</span>. Older vARIM (<1.13)? Set <span class='sub-hi'>max_keydown_s = 16</span>.",
+      "audioDur": 13.92,
+      "padAfter": 0.35
+    },
+    {
+      "scene": "s3",
+      "dur": 11.84,
+      "reveal": "busy",
+      "text": "Why is <span class='sub-hi'>busy_detect</span> OFF by default? False triggers on static or narrow filters (<1.8 kHz) strand queued mail in BPQ32 and Winlink!",
+      "audioDur": 11.49,
+      "padAfter": 0.35
+    },
+    {
+      "scene": "s3",
+      "dur": 17.65,
+      "reveal": "logs",
+      "text": "Debugging an on-air link? Run <span class='sub-hi'>mercury -v -d -L session.log -J</span> for rotating 20 MB JSONL logs (add log_utc = true to match BPQ32).",
+      "audioDur": 17.0,
+      "padAfter": 0.65
+    },
+    {
+      "scene": "s4",
+      "dur": 11.95,
+      "reveal": "bench",
+      "text": "Every change in Mercury is measured on an <span class='sub-hi'>ITU-R F.1487 Watterson</span> fading simulator — 26 of 26 checks validated against MATLAB!",
+      "audioDur": 11.6,
+      "padAfter": 0.35
+    },
+    {
+      "scene": "s4",
+      "dur": 13.767,
+      "reveal": "rxexp",
+      "text": "Finally, v1.9.27 adds optional <span class='sub-hi'>Noise_KK encryption</span> and <span class='sub-hi'>rx_notch</span> carrier removal — plus this fork's opt-in RX lab (all OFF by default)!",
+      "audioDur": 12.96,
+      "padAfter": 0.8
+    }
+  ],
+  "audio": "../audio/ep08-reference-and-lab.opus",
+  "ttsModel": "google/gemini-3.8-flash-tts",
+  "ttsVoice": "Sulafat",
+  "totalAudioDur": 118.526
+};
+</script>
+<script src="../assets/player.js"></script>
+</body>
+</html>
