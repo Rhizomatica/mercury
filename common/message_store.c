@@ -288,7 +288,9 @@ static void ring_push(const char *line, size_t len, uint64_t seq)
     g_store.seqs[idx] = seq;
 }
 
-/* A loaded line's "seq", or 0 when it has none (a file from before seq). */
+/* A loaded line's "seq", or 0 when it has none (a file from before seq) or one
+ * no store gave: past INT64_MAX it is corruption, and counting on from there
+ * could wrap last_seq to 0. */
 static uint64_t line_seq(const char *line)
 {
     const char *p = strstr(line, "\"seq\":");
@@ -301,7 +303,7 @@ static uint64_t line_seq(const char *line)
     char *end = NULL;
     unsigned long long val = strtoull(p, &end, 10);
     if (errno == ERANGE || end == p || (*end != ',' && *end != '}') ||
-        (uint64_t)val == UINT64_MAX)
+        val > (unsigned long long)INT64_MAX)
         return 0;
     return (uint64_t)val;
 }

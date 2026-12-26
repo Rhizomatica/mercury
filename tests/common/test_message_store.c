@@ -429,6 +429,46 @@ void test_uint64_max_seq_is_renumbered(void)
     msg_store_shutdown();
 }
 
+/* A seq just below UINT64_MAX is as corrupt: taken, it wraps last_seq to 0 a
+ * message or two later, and a client's cursor then never sees a new line. */
+void test_seq_near_uint64_max_does_not_wrap_later(void)
+{
+    static const char *const corrupt[] = {
+        "18446744073709551614",     /* UINT64_MAX - 1 */
+        "9223372036854775808",      /* INT64_MAX + 1 */
+    };
+
+    for (size_t i = 0; i < sizeof(corrupt) / sizeof(corrupt[0]); i++)
+    {
+        FILE *f = fopen(TEST_PATH, "w");
+        TEST_ASSERT_NOT_NULL(f);
+        fputs("{\"seq\":5,\"ts\":1,\"ms\":0,\"plane\":\"arq\",\"dir\":\"rx\",\"peer\":\"A\",\"text\":\"first\"}\n", f);
+        fprintf(f, "{\"seq\":%s,\"ts\":2,\"ms\":0,\"plane\":\"arq\",\"dir\":\"rx\",\"peer\":\"A\",\"text\":\"corrupt\"}\n", corrupt[i]);
+        fclose(f);
+
+        TEST_ASSERT_EQUAL_INT(0, msg_store_init(TEST_PATH, 10));
+        TEST_ASSERT_EQUAL_UINT64(6, msg_store_last_seq());
+
+        /* A client at the newest line gets each one stored after it. */
+        uint64_t cursor = msg_store_last_seq();
+        for (uint64_t want = 7; want <= 9; want++)
+        {
+            char out[1024];
+            msg_store_append("arq", "rx", "A", "after");
+            TEST_ASSERT_GREATER_THAN(0, msg_store_since(cursor, out, sizeof(out), &cursor));
+            TEST_ASSERT_EQUAL_UINT64(want, cursor);
+        }
+        msg_store_shutdown();
+
+        /* The file was rewritten with the good numbers. */
+        TEST_ASSERT_EQUAL_INT(0, msg_store_init(TEST_PATH, 10));
+        TEST_ASSERT_EQUAL_UINT64(9, msg_store_last_seq());
+        TEST_ASSERT_TRUE(msg_store_get(1, get_buf, sizeof(get_buf)) > 0);
+        TEST_ASSERT_NOT_NULL(strstr(get_buf, "\"seq\":6,"));
+        msg_store_shutdown();
+    }
+}
+
 int main(void)
 {
     /* Concurrent suites must not share the store or its .tmp rewrite. */
@@ -444,6 +484,7 @@ int main(void)
     RUN_TEST(test_legacy_file_is_numbered_and_kept);
     RUN_TEST(test_out_of_order_and_negative_seq_are_renumbered);
     RUN_TEST(test_uint64_max_seq_is_renumbered);
+    RUN_TEST(test_seq_near_uint64_max_does_not_wrap_later);
     RUN_TEST(test_feed_splits_on_newlines);
     RUN_TEST(test_feed_filters_binary);
     RUN_TEST(test_feed_drops_binary_frame_whose_pieces_look_like_text);
