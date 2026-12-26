@@ -4034,7 +4034,7 @@ void *rx_thread(void *g_modem)
      * capture_buffer, the flush policy and the spectrum/busy work; the workers
      * only decode. */
     static rx_worker_t w_ctrl, w_pay, w_listen, w_listen_alt;
-    int ctrl_was_sync = 0, pay_was_sync = 0;   /* for preamble edges (arq_note_rx_preamble) */
+    bool ctrl_was_sync = false, pay_was_sync = false;   /* for preamble edges (arq_note_rx_preamble) */
     /* Pattern-ACK window, and whether an ACK was due on the previous chunk
      * (its rising edge resets the window; see the detector below). */
     mfsk_pattern_window_t pat_win = {0};
@@ -4735,17 +4735,19 @@ void *rx_thread(void *g_modem)
         rx_metrics_merge(&metrics, &m_pay);
         /* A decoder that has just caught a preamble holds the channel busy
          * for one frame of its mode, sync or not (arq_note_rx_preamble). */
+        bool ctrl_caught = rx_preamble_caught(&ctrl_was_sync, m_ctrl.reported, m_ctrl.sync != 0,
+                                              m_ctrl.frame_decoded);
+        bool pay_caught = rx_preamble_caught(&pay_was_sync, m_pay.reported, m_pay.sync != 0,
+                                             m_pay.frame_decoded);
         if (arq_policy_ready)
         {
-            if (m_ctrl.sync && !ctrl_was_sync && !m_ctrl.frame_decoded)
+            if (ctrl_caught)
                 arq_note_rx_preamble(atomic_load(&w_ctrl.mode));
-            if (m_pay.sync && !pay_was_sync && !m_pay.frame_decoded)
+            if (pay_caught)
                 arq_note_rx_preamble(atomic_load(&w_pay.mode));
             if (m_ctrl.frame_decoded || m_pay.frame_decoded)
                 arq_note_rx_frame_done();
         }
-        ctrl_was_sync = m_ctrl.sync;
-        pay_was_sync  = m_pay.sync;
         {
             /* The listener is not a link-quality source: it hears noise while
              * idle.  Drain its metrics so they do not accumulate; they only

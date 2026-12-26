@@ -32,4 +32,23 @@ static inline uint64_t rx_inflight_next(uint64_t since, uint64_t heard, bool rep
     return 0;
 }
 
+/* Has the decoder just caught a preamble, after one pass of the RX loop?  *was
+ * is its sync at its last report, kept here.
+ *
+ * As above, a pass with no report is no news.  Read as "no sync", it made one
+ * steady sync a new preamble at every report, and each reserved a whole
+ * frame's airtime from that moment (arq_note_rx_preamble).  A frame that
+ * decodes ends its reservation; one that did not held the channel for a
+ * frame's length after its sender had unkeyed: on air (KG9NI, 2026-12-25
+ * 02:43Z) a caller keyed 13.7 s after a lost MFSK answer, its slot being 5.5 s.
+ * Sync that outlasts a decoded frame is not a new preamble either. */
+static inline bool rx_preamble_caught(bool *was, bool reported, bool sync, bool decoded)
+{
+    if (!reported)
+        return false;
+    bool caught = sync && !decoded && !*was;
+    *was = sync;
+    return caught;
+}
+
 #endif
