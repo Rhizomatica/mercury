@@ -1279,6 +1279,8 @@ floor), and `PENDING` is the only thing that keeps it there (#527).  It is
 repeated every 20 s while the lock lasts, and ends with `CANCELPENDING` two
 seconds after the lock is gone if no CALL for this station followed: a frame
 for another station, or noise, holds the host for its length and that grace.
+A frame Mercury answers without a session (a caller's DISCONNECT sent again, an
+`ACCEPT` that came too late) holds it until two seconds after the answer.
 A lock that outlasts any frame (45 s) is noise and is released.  The 500 Hz
 MFSK is left out of this, at every bandwidth (the floor a BW500 station
 listens on, the second listener above it): on the 40 m band its carrier

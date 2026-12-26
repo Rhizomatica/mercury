@@ -150,6 +150,7 @@ notices   Mut_buforder                     BufferZero         NoFalseZero       
 notices   Mut_bufunheld                    BufferZero         NoFalseZero            quick
 notices   Mut_bufzeroed                    BufferZero         NoFalseZero            quick
 notices   Mut_early                        CalleeNotices      LateHeld               quick
+notices   Mut_keyed                        CalleeNotices      Settled                quick
 notices   Mut_noguard                      CalleeNotices      Settled                quick
 notices   Mut_silent                       CalleeNotices      Settled                quick
 rungs     Alt_reqonly                      RungAgreement      ok                     quick
