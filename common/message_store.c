@@ -298,8 +298,10 @@ static uint64_t line_seq(const char *line)
     if (*p < '0' || *p > '9')
         return 0;
     errno = 0;
-    unsigned long long val = strtoull(p, NULL, 10);
-    if (errno == ERANGE)
+    char *end = NULL;
+    unsigned long long val = strtoull(p, &end, 10);
+    if (errno == ERANGE || end == p || (*end != ',' && *end != '}') ||
+        (uint64_t)val == UINT64_MAX)
         return 0;
     return (uint64_t)val;
 }

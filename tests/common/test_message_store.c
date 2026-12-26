@@ -402,6 +402,33 @@ void test_out_of_order_and_negative_seq_are_renumbered(void)
     fclose(f);
 }
 
+void test_uint64_max_seq_is_renumbered(void)
+{
+    FILE *f = fopen(TEST_PATH, "w");
+    TEST_ASSERT_NOT_NULL(f);
+    fputs("{\"seq\":5,\"ts\":1,\"ms\":0,\"plane\":\"arq\",\"dir\":\"rx\",\"peer\":\"A\",\"text\":\"first\"}\n", f);
+    fputs("{\"seq\":18446744073709551615,\"ts\":2,\"ms\":0,\"plane\":\"arq\",\"dir\":\"rx\",\"peer\":\"A\",\"text\":\"corrupt\"}\n", f);
+    fputs("{\"seq\":12abc,\"ts\":3,\"ms\":0,\"plane\":\"arq\",\"dir\":\"rx\",\"peer\":\"A\",\"text\":\"garbage\"}\n", f);
+    fclose(f);
+
+    TEST_ASSERT_EQUAL_INT(0, msg_store_init(TEST_PATH, 10));
+    TEST_ASSERT_EQUAL_UINT64(7, msg_store_last_seq());
+
+    msg_store_append("arq", "rx", "A", "after");
+    TEST_ASSERT_EQUAL_UINT64(8, msg_store_last_seq());
+
+    char out[4096];
+    uint64_t last = 0;
+    TEST_ASSERT_GREATER_THAN(0, msg_store_since(5, out, sizeof(out), &last));
+    TEST_ASSERT_EQUAL_UINT64(8, last);
+    TEST_ASSERT_NOT_NULL(strstr(out, "\"seq\":6,"));
+    TEST_ASSERT_NOT_NULL(strstr(out, "\"seq\":7,"));
+    TEST_ASSERT_NOT_NULL(strstr(out, "\"seq\":8,"));
+    TEST_ASSERT_NULL(strstr(out, "18446744073709551615"));
+    TEST_ASSERT_NULL(strstr(out, "12abc"));
+    msg_store_shutdown();
+}
+
 int main(void)
 {
     /* Concurrent suites must not share the store or its .tmp rewrite. */
@@ -416,6 +443,7 @@ int main(void)
     RUN_TEST(test_since_follows_seq_across_restart_and_rollover);
     RUN_TEST(test_legacy_file_is_numbered_and_kept);
     RUN_TEST(test_out_of_order_and_negative_seq_are_renumbered);
+    RUN_TEST(test_uint64_max_seq_is_renumbered);
     RUN_TEST(test_feed_splits_on_newlines);
     RUN_TEST(test_feed_filters_binary);
     RUN_TEST(test_feed_drops_binary_frame_whose_pieces_look_like_text);
