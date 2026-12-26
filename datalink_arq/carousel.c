@@ -4306,13 +4306,18 @@ void car_start_sender(car_t *c, uint64_t now)
 {
     c->master = true;
     c->heard_ms = now;
+    /* The ACCEPT is our first poll. As for a decoded carousel frame,
+     * leave its sender a turnaround guard even without carrier sense. */
+    c->last_carrier_ms = now;
     c->piece = car_piece_for_start(c->peer_snr_level);
     c->tx_level = cap_tx(c, c->peer_snr_level); c->tx_n = 1;
     c->poll_level = c->snr_level; c->poll_n = 1;
     c->phase = PH_IDLE;
     c->phase_start = now;
     c->m_state = MS_WAIT;
-    arm(c, CAR_T_M, now);
+    /* Decide what to send when we may key, not before the application
+     * has had a chance to write during the turnaround. */
+    arm(c, CAR_T_M, now + GUARD_MS);
 }
 
 /* The callee: it keys only in slots, so it starts by listening -- for the
@@ -4653,6 +4658,7 @@ static const char *app_wait_why(const car_t *c)
 {
     if (!c->master)              return "the peer's next keydown: I key only in its slots";
     if (c->tx_busy)              return "my keydown on the air, then the peer's answer slot";
+    if (!c->m_keyed && c->m_state == MS_WAIT) return "the ACCEPT turnaround guard";
     if (c->m_state == MS_WAIT)   return "the peer's answer slot";
     return "a time clear of the peer's slots";
 }
