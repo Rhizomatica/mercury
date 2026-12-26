@@ -578,14 +578,22 @@ static bool inline_ok(const car_t *c, int lv)
     return lv > 0 && mode_payload(lmode(c, lv)) - FRAME_HDR - INLINE_CTL >= SEG_HDR + CAR_PIECE;
 }
 /* My next poll with a round rides in the round: on a rung that holds it,
- * and that my last round got an answer on (the peer listens there).  The one
+ * where the peer listens (the opening, or an answered round).  The one
  * test both for the keydown's length and for what goes out: a keydown keyed
  * as "inline" by the length but sent with a control frame first was 3.7 s
  * longer than the slots it was checked against, and ran into S's floor
  * continuation (sim, fade:-5 both ways seed 20). */
 static bool inline_poll(const car_t *c)
 {
-    return c->tx_level > 0 && inline_ok(c, c->tx_level) && c->ok_lv == c->tx_level;
+    if (!inline_ok(c, c->tx_level)) return false;
+    if (c->ok_lv == c->tx_level) return true;
+    /* Before a round has been answered, the ACCEPT tells M where S
+     * listens and M's inline poll tells S where M listens. Never take
+     * a later probe for an opening, even if nobody answered it. */
+    if (!g_short_rung) return false;
+    if (c->master)
+        return !c->m_keyed && c->peer_level_known && c->tx_level == c->peer_snr_level;
+    return !c->s_tx_end && c->anc.on && c->anc.kind == ANC_BOTH;
 }
 /* S learns the end of M's keydown from the frames still to come.
  * The modem queues them in one buffer: no scheduling margin between
@@ -2688,9 +2696,9 @@ static int send_poll_ex(car_t *c, int lv, int n, uint8_t id, bool with_round, bo
     /* My round rides after the poll -- or, where its first frame has room,
      * the poll rides in it: 14 bytes there instead of a control frame of
      * 3.7 s.  Losing that frame loses the poll; the peer then answers my
-     * round alone, which my slot allows.  Only on a rung my last round got
-     * an answer on: the peer listens there.  A probe's poll inline went with
-     * it to a peer that had gone back to its last rung, and it never heard
+     * round alone, which my slot allows.  Only where the peer listens
+     * (inline_poll).  A probe's poll went with it to a peer that had
+     * gone back to its last rung, and it never heard
      * that I polled -- nor told me to leave the dead rung (sim, cliff:5 both
      * ways: 326 -> 614 s). */
     bool inl = with_round && inline_poll(c);
@@ -3218,7 +3226,6 @@ static uint32_t my_ctl_d(const car_t *c) { return d_of_mode(my_ctl_mode(c)); }
 static void m_key_plan(car_t *c)
 {
     int kind = c->plan;
-    c->m_keyed = true;
     c->plan_not_before = 0;
     if (!c->m_heard) c->s_prev_lv = -1;      /* unanswered: S may have left its rung */
     c->kd_allowed = kind_len(c, kind);
@@ -3298,6 +3305,7 @@ static void m_key_plan(car_t *c)
         send_req(c, id);
         break;
     }
+    c->m_keyed = true;    /* after send_poll_ex: inline_poll as in plan_len */
     if (c->m_kind != KD_BOTH) c->offered = false;   /* it went as something else */
     if (kind == KD_ROUND || kind == KD_BOTH) c->s_prev_lv = -1;  /* my round: S answers anew */
 }
@@ -3499,23 +3507,41 @@ static void m_decide_idle(car_t *c, uint64_t now)
 #define OFFER_RECENT_MS 120000
 static bool offer_both(car_t *c, uint64_t now)
 {
-    if (!inline_poll(c)) return false;
-    /* ...to a peer that sends: a lost answer costs the wait for the round S
-     * might have sent, and offered to a peer with nothing, every probe lost
-     * on a cliff cost it (sim, cliff:5 one way 155 -> 181 s).  And that has
-     * sent all it had: a peer with more goes by turns, as both ways in bulk
-     * -- offered every round there, a lossy link lost both ways at once
-     * (sim, nvis both ways 3743 -> 3853 s over 60 seeds). */
-    if (!peer_direction_done(c) || c->hung_up) return false;
-    if (!c->peer_has_data && !(c->peer_data_ms && now - c->peer_data_ms < OFFER_RECENT_MS)) return false;
-    int lv = no_marginal_probe(c, choose_level(c, now), m_peer_expect(c));
+    if (c->hung_up || !inline_poll(c)) return false;
+    size_t want;
+    if (!c->m_keyed) {
+        /* A short request at CONNECTED usually expects a short answer.
+         * Offer it only if the request, stored uncompressed with the
+         * optional tag, still fits in the first frame beside the poll. */
+        size_t bytes = app_pending(c);
+        int room = mode_payload(lmode(c, c->tx_level)) - FRAME_HDR - INLINE_CTL - SEG_HDR;
+        int pieces = room / piece_of(c);
+        if (!bytes || bytes > BL_SMALL_BYTES ||
+            bytes + BLOCK_CHECK + c->comp > (size_t)(pieces * piece_of(c))) return false;
+        want = BL_SMALL_BYTES;
+    } else {
+        /* Thereafter only to a peer that sends: a lost answer costs the
+         * wait for the round S might have sent (sim, cliff:5 one way
+         * 155 -> 181 s). And that has sent all it had: in bulk, offering
+         * every round lost both ways at once on a lossy link (sim, nvis
+         * both ways 3743 -> 3853 s over 60 seeds). */
+        if (!peer_direction_done(c)) return false;
+        if (!c->peer_has_data && !(c->peer_data_ms && now - c->peer_data_ms < OFFER_RECENT_MS)) return false;
+        want = m_peer_expect(c);
+    }
+    int lv = no_marginal_probe(c, choose_level(c, now), want);
     if (c->ctl_deaf && c->io.pattern) lv = 0;
+    /* A QAM return path need not mean S can hear another poll.
+     * Before a multi-rung jump to QAM, get a separate report on our
+     * request. Keep the inline exchange on slower return paths. */
+    if (!c->m_keyed && lv >= level_of_mode(FREEDV_MODE_QAM16C2) && lv > c->tx_level + 1)
+        return false;
     if (!both_ok(c, lv)) return false;
     m_enter(c, PH_RECV, now);
     c->silent_polls &= ~SILENT_ASKED;
     c->offered = true;
     int n = poll_size(c, lv, now);
-    lv = short_rung(c, lv, m_peer_expect(c), &n);
+    lv = short_rung(c, lv, want, &n);
     m_plan(c, KD_BOTH, lv, n);
     return true;
 }
@@ -3583,15 +3609,23 @@ static void ctl_deaf_on_asks(car_t *c, uint64_t now)
         return;
     if (!c->snr_valid) return;
     if (c->snr_ema >= CTL_LOSS_OFF_DB) {
-        /* At BW500 there is no PSKC. Even a strong data rung can coexist
-         * with a notch on DATAC16. If DATAC16 itself got through lately,
-         * give it four retries before paying for a 27 s MFSK answer:
-         * reqs includes the ask about to go out. Without that grace, random
-         * loss (awgn:0.25, 60 seeds, one way) took 327 s instead of 285.
-         * On the wider ladders keep the SNR gate (NVIS, #538). */
-        if (c->ladder != LADDER_500) return;
-        if (c->datac16_ms && now < c->datac16_ms + S_FALLBACK_MS && c->reqs < RECENT_CTL_REQS)
-            return;
+        if (c->ladder == LADDER_500) {
+            /* There is no PSKC at BW500. Even a strong data rung can coexist
+             * with a notch on DATAC16. If DATAC16 itself got through lately,
+             * give it four retries before paying for a 27 s MFSK answer:
+             * reqs includes the ask about to go out. Without that grace, random
+             * loss (awgn:0.25, 60 seeds, one way) took 327 s instead of 285. */
+            if (c->datac16_ms && now < c->datac16_ms + S_FALLBACK_MS && c->reqs < RECENT_CTL_REQS)
+                return;
+        } else {
+            /* After data, try the return path once on the third ask below
+             * the PSKC threshold. A turn change can leave reqs nonzero after
+             * a data round. Also leave room for S's floor continuation. */
+            bool try_return = c->reqs == 3 && c->m_kind == KD_REQ && c->peer_data_ms &&
+                              (c->rx_data_lv > 0 || peer_direction_done(c)) &&
+                              !c->peer_ctl_deaf && c->snr_ema < ARQ_SNR_MIN_CTL_FAST_DB;
+            if (!try_return) return;
+        }
     }
     c->ctl_deaf = CAR_DEAF_LOSS;
     arm(c, CAR_T_F, now + LOSS_HOLD_MS);
@@ -3955,6 +3989,9 @@ static int s_idle_rung(car_t *c, uint64_t now)
 {
     if (!g_short_rung || !c->peer_short) return 0;
     if (c->io.pattern && (c->ctl_deaf || c->poll_level == 0)) return 0;
+    /* M's first request may precede a file. Keep its proven rung on
+     * the first combined ack, as for a request without an inline poll. */
+    if (!c->s_tx_end && rx_round_declared(c) && c->s_prev_lv > 0) return c->s_prev_lv;
     /* From the rung M's rounds last came on, not a probe: an ack is no place
      * to try a rung out.  But no lower than where my reading would start a
      * session: one misread SNR at the connect kept a session on MFSK2K, every
@@ -4004,6 +4041,7 @@ static void s_settle_probe(car_t *c, uint64_t now, bool req)
 
 static void s_answer(car_t *c, uint64_t now, bool req)
 {
+    bool dead_start = false;
     s_settle_probe(c, now, req);
     if (req) {
         /* M's round had no answer from me.  None of it came: score it lost,
@@ -4015,7 +4053,31 @@ static void s_answer(car_t *c, uint64_t now, bool req)
          * 1.9.22: 299 s against 240 s at 25 dB, #502). */
         if (c->req_mk != c->rx_mk && c->req_n > 0) {
             c->round_seen = 0; c->round_frames = c->req_n;
-            rx_score(c, c->req_lv, c->req_n, now);
+            /* With data both ways and the replies on DATAC16, another
+             * REQ for this same round means our answer was lost, not
+             * another loss of M's data. Remember its id as for a round.
+             * Not on a one-way stream: M has no data reading for the
+             * return probe, and needs the faster drop (ctlloss:0:0:1). */
+            bool return_loss = c->peer_data_ms && (c->last_nf || has_data(c)) &&
+                               my_ctl_mode(c) == ARQ_CONTROL_MODE;
+            if (return_loss) c->rx_mk = c->req_mk;
+            if (return_loss && c->req_lv > 0 && c->req_lv <= c->max_level &&
+                c->s_prev_lv > 0 && c->req_lv != c->rx_level && c->req_lv != c->poll_level) {
+                /* M fell back where we were not listening. A poll it
+                 * hears sets ok_lv to that rung (m_on_ctl): follow it
+                 * at CAR_T_W instead of penalising an untested rung. */
+                c->s_prev_lv = c->req_lv;
+            } else {
+                rx_score(c, c->req_lv, c->req_n, now);
+            }
+            /* Before S decodes its first round, M's REQ says which rung
+             * M will retry if it hears our poll and the next round fails
+             * (m_on_ctl, ok_lv). Arm the usual fallback on a change, so
+             * CAR_T_W can score the probe. Otherwise two dead OFDM rungs
+             * can alternate forever while short control still works. */
+            dead_start = !c->peer_data_ms && c->req_lv > 0 && c->req_lv <= c->max_level &&
+                         level_dead(c, c->req_lv);
+            if (dead_start && c->s_prev_lv < 0) c->s_prev_lv = c->req_lv;
         }
     } else {
         rx_measure(c, c->round_lv, now);
@@ -4024,6 +4086,17 @@ static void s_answer(car_t *c, uint64_t now, bool req)
     rx_trace(c);
     int lv = 0, n = 0;
     int kind = rx_next(c, now, &lv, &n);
+    /* A high SNR with no payload on the initial OFDM rung can be a
+     * Doppler spread. Try a single differential PSK frame before
+     * spending another round on an unproven OFDM mode. */
+    int psk = level_of_mode(MERCURY_MODE_PSK3);
+    if (dead_start && kind == KD_POLL && psk > 0 && lv > psk && c->req_lv > psk && !c->ctl_deaf &&
+        lmode(c, psk) == MERCURY_MODE_PSK3 && !c->rung[psk].rounds &&
+        level_allowed(c, psk)) {
+        car_trace(c, "rx: initial lv=%d dead -- probing PSK3", c->req_lv);
+        lv = psk;
+        n = 1;
+    }
     switch (kind) {
     case KD_DONE:          c->name_lv = s_idle_rung(c, now);
                            send_poll(c, 0, 0, c->anc.mk); break;    /* ack only */

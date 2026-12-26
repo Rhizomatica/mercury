@@ -237,13 +237,24 @@ What the rules became in `carousel.c`, beyond §2-§4:
   margin.
 - **Inline polls** (branch carousel-nvis): a poll may ride in the first frame
   of a round, marked by a segment header with K - 1 = 127, instead of a
-  control frame (3.7 s of DATAC16 for 14 bytes).  Only on a rung the
-  sender's last round was answered on, where the peer listens.  M's round
+  control frame (3.7 s of DATAC16 for 14 bytes).  Only where the peer
+  listens: normally the rung the sender's last round was answered on.
+  At the opening, the ACCEPT names where S listens; M can offer a reply
+  in its first keydown if the request is small (at most 90 bytes) and
+  fits beside the poll in the first frame, including the block check
+  and any compression tag. If the proposed reply jumps more than one
+  rung above the request into QAM (rung 6 or higher), M waits for a
+  separate report: a strong reverse path can hide S hearing M poorly.
+  M's poll names where M listens, so S can
+  inline the first answer too.  Neither exception applies to later
+  probes.  S keeps M's opening rung for the next request, which may be
+  a file rather than another short message.  M's round
   then *offers* S its turn: S with data answers with its round and its poll
   inline; S with none answers M's round as before (a poll or a pattern).  M
-  offers on a clean link (`both_ok`) to a peer that has sent all it had and
-  sent within 120 s -- request/response traffic, as UUCP's.  A peer with more
-  to send goes by turns.  The timing rules are unchanged: an offering
+  offers on a clean link (`both_ok`); after the opening, to a peer that
+  has sent all it had and sent within 120 s -- request/response traffic,
+  as UUCP's.  A peer with more to send goes by turns.  The timing rules
+  are unchanged: an offering
   keydown allows S an answer as long as a control frame and the round M
   asked for, like any both-ways keydown, and S keys only in its slot.
   Request/response in the sim (`CAR_CHAT=<exchanges>:<bytes>`): two

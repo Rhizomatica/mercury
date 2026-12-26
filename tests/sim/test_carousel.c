@@ -195,6 +195,52 @@ static void test_carousel_sender_holds_for_peer_turn(void)
         check(SEEDS[i], "fade:-5:0.5", true);
 }
 
+/* A whole opening request beside a poll: S can answer it in the same
+ * exchange. At 0 dB MFSK2K has three pieces, minus the block check and
+ * (with compression) a tag. Do not rely on the bytes compressing. */
+static void test_carousel_first_request_inline(void)
+{
+    static const struct { const char *script, *channel; int comp, keys; } runs[] = {
+        { "A30,B30", "cliff:12", 0, 2 },
+        { "A30,B30", "asym:4:12", 0, 2 },   /* still below QAM */
+        { "A30,B30", "asym:10:30", 0, 4 },  /* unproven return two rungs faster */
+        { "A68,B14", "cliff:0",  0, 2 },
+        { "A69,B14", "cliff:0",  0, 4 },
+        { "A67,B14", "cliff:0",  1, 2 },
+        { "A68,B14", "cliff:0",  1, 4 },
+    };
+    for (size_t i = 0; i < sizeof runs / sizeof runs[0]; i++) {
+        car_sim_result_t r;
+        setenv("CAR_SCRIPT", runs[i].script, 1);
+        setenv("CAR_COMP", runs[i].comp ? "1" : "0", 1);
+        carousel_sim_force_losses(NULL, 0);
+        carousel_sim_run(1, runs[i].channel, true, LIMIT_MS, &r);
+        carousel_sim_force_losses(NULL, -1);
+        TEST_ASSERT_TRUE(r.intact && r.done_ms);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(runs[i].keys, r.keydowns, runs[i].script);
+        TEST_ASSERT_EQUAL_INT(0, r.overruns + r.kd_overlaps + r.collisions + r.bad_frames);
+        if (runs[i].keys == 2) TEST_ASSERT_EQUAL_INT(0, r.ctl_frames);
+    }
+}
+
+/* Losing the first frame loses its poll too. Still deliver exactly
+ * once after losing either of the first two frames, or both. */
+static void test_carousel_first_request_loss(void)
+{
+    static const int lost[] = { 0, 1 };
+    setenv("CAR_SCRIPT", "A16,B14,A76,B36,A512,B8", 1);
+    for (int i = 0; i < 3; i++) {
+        car_sim_result_t r;
+        carousel_sim_force_losses(i == 2 ? lost : &lost[i], i == 2 ? 2 : 1);
+        carousel_sim_run(1, "cliff:12", true, LIMIT_MS, &r);
+        carousel_sim_force_losses(NULL, -1);
+        TEST_ASSERT_TRUE(r.intact && r.done_ms);
+        TEST_ASSERT_EQUAL(604, r.a2b);
+        TEST_ASSERT_EQUAL(58, r.b2a);
+        TEST_ASSERT_EQUAL_INT(0, r.overruns + r.kd_overlaps + r.collisions + r.bad_frames);
+    }
+}
+
 /* A DISCONNECT waits for what is left to be delivered, for as long as a few
  * exchanges take on the rung in use.  A fixed 30 s dropped the final UUCP
  * reply at the floor (on air, car29), where one exchange is 40-50 s. */
@@ -492,27 +538,30 @@ static void test_carousel_short_round_scored_as_sent(void)
 /* M's side of #516: A polled B for 8; B had 2 to send, and the second was
  * lost.  M kept no time to bound the round with, and scored it 1 of 8
  * (QAM16C2 read 0.31 delivered); S's answer slot opens no sooner
- * than mslot_lo, so 2 fit, and it is 1 of 2 (0.69).  The frames: A's 30
+ * than mslot_lo, so 2 fit, and it is 1 of 2 (0.69).  The frames: A's 100
  * bytes (0), B's ack (1), A's ack-only poll (2), B's first round (3), A's
- * poll for 8 (4), B's 2 (5, 6). */
+ * poll (4), B's 2 (5, 6). A small opening folds the first two polls into
+ * the data, leaving B's two frames at 3 and 4 instead. */
 static void test_carousel_m_scores_a_short_round_as_sent(void)
 {
-    static const int lost[] = { 6 };
-    car_sim_result_t r;
-    setenv("CAR_SCRIPT", "A30,B3000+500", 1);
-    setenv("CAR_MAX_LEVEL", "6", 1);   /* the frames scripted before rung 7 */
-    carousel_sim_force_losses(NULL, 0);
-    carousel_sim_run(1, "cliff:20", false, LIMIT_MS, &r);
-    TEST_ASSERT_TRUE(r.intact);
-    TEST_ASSERT_EQUAL_INT_MESSAGE(7, r.frames, "the frame order changed: pick the lost frame again (CAR_TRACE=1)");
-    carousel_sim_force_losses(lost, 1);
-    carousel_sim_run(1, "cliff:20", false, LIMIT_MS, &r);
-    carousel_sim_force_losses(NULL, -1);
-    unsetenv("CAR_SCRIPT");
-    unsetenv("CAR_MAX_LEVEL");
-    TEST_ASSERT_TRUE(r.intact);
-    TEST_ASSERT_EQUAL_INT_MESSAGE(0, r.over_scored, "scored as more frames than were sent");
-    TEST_ASSERT_EQUAL_INT_MESSAGE(0, r.under_scored, "scored as fewer frames than were sent");
+    static const int lost[] = { 6, 4 };
+    car_sim_result_t clean, r;
+    for (int i = 0; i < 2; i++) {
+        setenv("CAR_SCRIPT", i ? "A30,B3000+500" : "A100,B3000+500", 1);
+        setenv("CAR_MAX_LEVEL", "6", 1);
+        carousel_sim_force_losses(NULL, 0);
+        carousel_sim_run(1, "cliff:20", false, LIMIT_MS, &clean);
+        carousel_sim_force_losses(&lost[i], 1);
+        carousel_sim_run(1, "cliff:20", false, LIMIT_MS, &r);
+        carousel_sim_force_losses(NULL, -1);
+        unsetenv("CAR_SCRIPT");
+        unsetenv("CAR_MAX_LEVEL");
+        TEST_ASSERT_TRUE(clean.intact);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(lost[i] + 1, clean.frames, "the frame order changed: pick the lost frame again (CAR_TRACE=1)");
+        TEST_ASSERT_TRUE(r.intact);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(0, r.over_scored, "scored as more frames than were sent");
+        TEST_ASSERT_EQUAL_INT_MESSAGE(0, r.under_scored, "scored as fewer frames than were sent");
+    }
 }
 
 /* A round M carried with its poll (ANC_BOTH) is the size the poll said: B
@@ -1231,6 +1280,49 @@ static void test_carousel_answers_in_slot_on_real_burst_lengths(void)
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, unfinished, what);
 }
 
+/* Short control survives, but neither the first OFDM round nor its
+ * alternate does. A REQ should start the probe fallback even when no
+ * payload has reached the callee yet. Check both opening directions. */
+static void test_doppler_lost_first_round(void)
+{
+    const char *channels[] = { "doppler:8", "doppler:10", "doppler:12", "doppler:20" };
+    for (int banner = 0; banner <= 1; banner++) {
+        for (size_t i = 0; i < sizeof(channels) / sizeof(*channels); i++) {
+            car_sim_result_t r;
+            setenv("CAR_SCRIPT", banner ? "B16,A14,B76,A36,B2048,A8,B25,A36"
+                                        : "A16,B14,A76,B36,A2048,B8,A25,B36", 1);
+            carousel_sim_run(1, channels[i], true, 600000, &r);
+            unsetenv("CAR_SCRIPT");
+            TEST_ASSERT_TRUE_MESSAGE(r.intact && r.done_ms && !r.stalled, channels[i]);
+            TEST_ASSERT_EQUAL_INT(banner ? 94 : 2165, r.a2b);
+            TEST_ASSERT_EQUAL_INT(banner ? 2165 : 94, r.b2a);
+            TEST_ASSERT_EQUAL_INT(0, r.collisions + r.kd_overlaps + r.overruns);
+        }
+    }
+}
+
+/* S still hears M's requests, but its DATAC16 answers never arrive.
+ * Seed 80 ran past 30 minutes. Asking for an MFSK reply alone still
+ * stalled at seed 93: S listened on DATAC1, M fell back to DATAC3. */
+static void test_lost_return_polls_after_data(void)
+{
+    static const char *queued = "A16,B14,A76,B36,A2048,B8,A25,B36";
+    const struct { int seed; const char *script; } runs[] = {
+        { 80, queued }, { 93, queued },
+        { 14, "A16+16,B14,A76,B36,A2048,B8,A25,B36" }  /* S's answer queued but not sent */
+    };
+    for (size_t i = 0; i < sizeof(runs) / sizeof(*runs); i++) {
+        car_sim_result_t r;
+        setenv("CAR_SCRIPT", runs[i].script, 1);
+        carousel_sim_run(runs[i].seed, "ctlloss:2:2:1", true, 1800000, &r);
+        unsetenv("CAR_SCRIPT");
+        TEST_ASSERT_TRUE(r.intact && r.done_ms && !r.stalled);
+        TEST_ASSERT_EQUAL_INT(2165, r.a2b);
+        TEST_ASSERT_EQUAL_INT(94, r.b2a);
+        TEST_ASSERT_EQUAL_INT(0, r.collisions + r.kd_overlaps + r.overruns);
+    }
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -1252,6 +1344,8 @@ int main(void)
     RUN_TEST(test_carousel_max_keydown);
     RUN_TEST(test_carousel_request_response_completes);
     RUN_TEST(test_carousel_app_wait_is_said);
+    RUN_TEST(test_carousel_first_request_inline);
+    RUN_TEST(test_carousel_first_request_loss);
     RUN_TEST(test_carousel_drop_below_control_mode);
     RUN_TEST(test_carousel_no_reprobe_below_gate);
     RUN_TEST(test_carousel_dark_rounds_drop_the_rung);
@@ -1279,5 +1373,7 @@ int main(void)
     RUN_TEST(test_carousel_bw500_control_loss_does_not_stall);
     RUN_TEST(test_carousel_noise_does_not_hold_the_caller);
     RUN_TEST(test_carousel_answers_in_slot_on_real_burst_lengths);
+    RUN_TEST(test_doppler_lost_first_round);
+    RUN_TEST(test_lost_return_polls_after_data);
     return UNITY_END();
 }
