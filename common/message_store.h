@@ -30,8 +30,11 @@
  * @brief Initialise the message store.
  *
  * Opens (or creates) the JSONL file and loads existing messages into the
- * in-memory ring.  Calling again after a previous successful init first
- * shuts the store down.
+ * in-memory ring.  A record that is not complete JSON (cut off by a crash or
+ * power loss) is not loaded, and is moved to "<path>.bad" when the file is next
+ * rewritten.  The file is not rewritten after a read error, or when nothing in
+ * it is a message.  Calling again after a previous successful init first shuts
+ * the store down.
  *
  * @param path      JSONL file path.  NULL or "" selects the platform default
  *                  data-directory path (messages.jsonl).
