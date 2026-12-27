@@ -78,6 +78,70 @@ void test_psk_roundtrip(void)
     free(pb);
 }
 
+/* Use measured burst power, not a carrier at its peak. Keep 12 dB of
+ * headroom before adding white noise so the 0 dB trials do not clip. */
+static void check_burst_snr(double target, int clicks)
+{
+    uint64_t saved = s_rng;
+    s_rng = 0xD6E8FEB86659FD93ULL;
+    double sq = 0;
+    const int trials = 8;
+    for (int t = 0; t < trials; t++) {
+        uint8_t f[256], got[256];
+        int bytes = be->bits_per_frame(ctx) / 8, total;
+        for (int i = 0; i < bytes - 2; i++) f[i] = (uint8_t)(256 * uni());
+        uint16_t crc = freedv_gen_crc16(f, bytes - 2);
+        f[bytes - 2] = (uint8_t)(crc >> 8);
+        f[bytes - 1] = (uint8_t)crc;
+        int16_t *pb = air(f, 0.0, &total);
+        double p = 0;
+        for (int i = 0; i < total; i++) p += (double)pb[i] * pb[i];
+        p /= be->n_tx_samples(ctx);
+        double sigma = sqrt(p / (0.75 * pow(10.0, target / 10.0)));
+        /* A 5 ms click every second at 20 times signal RMS. Keep the
+         * payload and background noise identical with or without clicks. */
+        uint32_t bits = 1u + t;
+        for (int i = 0; i < total; i++) {
+            double sample = pb[i] + sigma * gauss();
+            if (clicks && i % 8000 >= 7000 && i % 8000 < 7040) {
+                bits = bits * 1664525u + 1013904223u;
+                sample += (bits >> 31 ? 20.0 : -20.0) * sqrt(p);
+            }
+            double v = (clicks ? 0.0625 : 0.25) * sample;
+            TEST_ASSERT_TRUE(fabs(v) < 32767);
+            pb[i] = (int16_t)lrint(v);
+        }
+        be->unsync(ctx);
+        int n = feed(pb, total, got);
+        free(pb);
+        TEST_ASSERT_EQUAL_INT(bytes, n);
+        TEST_ASSERT_EQUAL_MEMORY(f, got, (size_t)bytes);
+        int sync;
+        float snr;
+        be->get_stats(ctx, &sync, &snr);
+        sq += (snr - target) * (snr - target);
+    }
+    s_rng = saved;
+    TEST_ASSERT_LESS_THAN_FLOAT(1.0f, (float)sqrt(sq / trials));
+}
+
+void test_psk3_reports_burst_snr(void)
+{
+    check_burst_snr(0.0, 0);
+    check_burst_snr(20.0, 0);
+    check_burst_snr(10.0, 1);
+}
+
+void test_pskc_reports_burst_snr(void)
+{
+    be->close(ctx);
+    ctx = be->open(MERCURY_MODE_PSKC);
+    TEST_ASSERT_NOT_NULL(ctx);
+    check_burst_snr(0.0, 0);
+    check_burst_snr(20.0, 0);
+    check_burst_snr(10.0, 1);
+}
+
 /* The peak the codec2 modes go out at, and no more. */
 void test_psk_peak(void)
 {
@@ -180,6 +244,8 @@ int main(void)
 {
     UNITY_BEGIN();
     RUN_TEST(test_psk_roundtrip);
+    RUN_TEST(test_psk3_reports_burst_snr);
+    RUN_TEST(test_pskc_reports_burst_snr);
     RUN_TEST(test_psk_peak);
     RUN_TEST(test_psk_crc_seed);
     RUN_TEST(test_psk_reset_drops_a_cut_frame);
