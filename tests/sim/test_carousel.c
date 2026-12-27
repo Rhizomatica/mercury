@@ -837,7 +837,7 @@ static void test_carousel_piece_size_agrees(void)
     car_io_t io = {0};
     for (int lv = 0; lv < CAR_NLEVELS; lv++) {
         car_init(a, &io, 3, lv);   car_start_sender(a, 0);
-        car_init(b, &io, lv, -1);  car_start_receiver(b, 0);
+        car_init(b, &io, lv, -1);  car_start_receiver(b, 0, false);
         TEST_ASSERT_EQUAL_INT(lv == 0 ? CAR_PIECE_FLOOR : CAR_PIECE, car_piece(a));
         TEST_ASSERT_EQUAL_INT(car_piece(a), car_piece(b));
         TEST_ASSERT_EQUAL_INT(car_piece_for_start(lv), car_piece(a));

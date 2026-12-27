@@ -1177,8 +1177,18 @@ static bool connect_deaf(const arq_event_t *ev)
     return deaf;
 }
 
-static void car_start(arq_session_t *sess, bool is_caller, uint64_t now)
+int arq_fsm_accept_floor(const arq_session_t *sess)
 {
+    /* The host hold says nothing about the caller's silence timer.
+     * Keep the opening decoder and use the listener already on the
+     * session's floor. Never attach a seed to the other bandwidth. */
+    return sess->conn_state == ARQ_CONN_LISTENING && sess->accept_fallback &&
+           sess->crc_seed && sess->floor_mode != sess->peer_tx_mode ? sess->floor_mode : -1;
+}
+
+static void car_start(arq_session_t *sess, const arq_event_t *first, uint64_t now)
+{
+    bool is_caller = first == NULL;
     car_io_t io = {
         .keydown = car_io_keydown, .bind_rx = car_io_bind_rx, .peer_keyed = car_io_peer_keyed,
         .tx_read = car_io_tx_read, .tx_read_app = car_io_tx_read_app, .tx_pending = car_io_tx_pending, .deliver = car_io_deliver,
@@ -1229,7 +1239,7 @@ static void car_start(arq_session_t *sess, bool is_caller, uint64_t now)
     if (is_caller)
         car_start_sender(sess->car, now);
     else
-        car_start_receiver(sess->car, now);
+        car_start_receiver(sess->car, now, !first->from_control && first->mode == sess->floor_mode);
 }
 
 static void car_stop(arq_session_t *sess)
@@ -2110,7 +2120,14 @@ static void fsm_listening(arq_session_t *sess, const arq_event_t *ev)
 
     case ARQ_EV_RX_CAROUSEL:
         if (sess->accept_fallback && sess->crc_seed)
+        {
+            /* A diversity receiver can hear both MFSK listeners. Only
+             * the session's floor or its original rung can start it. */
+            if (mercury_mode_is_mfsk(ev->mode) && ev->mode != sess->peer_tx_mode &&
+                ev->mode != sess->floor_mode)
+                break;
             car_connect_callee(sess, ev);
+        }
         else if (sess->teardown == ARQ_TD_LINGER)
             linger_heard(sess, ev);
         break;
@@ -2135,10 +2152,6 @@ static void fsm_listening(arq_session_t *sess, const arq_event_t *ev)
             release_fallback_hold(sess);
             if (time_now_ms() < fallback_end)
             {
-                /* The caller can already be on the floor after unanswered
-                 * asks. Until its first frame, our carousel has no fallback
-                 * timer of its own. Keep the ACCEPT's rung for the piece size. */
-                sess->peer_tx_mode = sess->floor_mode;
                 sess->deadline_ms = fallback_end;
                 break;
             }
@@ -2423,7 +2436,7 @@ static void fsm_calling(arq_session_t *sess, const arq_event_t *ev)
         if (g_timing)
             arq_timing_record_connect(g_timing, sess->call_rx_mode > 0 ? sess->call_rx_mode : sess->control_mode);
         car_set_seed(sess, car_seed(sess, true));
-        car_start(sess, true, time_now_ms());
+        car_start(sess, NULL, time_now_ms());
         /* A car that could not start (the compression models did not allocate,
          * and the peer took the offer) ends the session now, before the first
          * round is keyed: that round would be plain blocks at a peer that reads
@@ -2542,7 +2555,7 @@ static void car_connect_callee(arq_session_t *sess, const arq_event_t *ev)
         return;
     }
     uint64_t now = time_now_ms();
-    car_start(sess, false, now);
+    car_start(sess, ev, now);
     if (g_timing) g_timing->frames_rx++;
     car_note_fade(sess->car, ev->mode, ev->from_control, ev->rx_fade_db);
     car_on_frame(sess->car, now, ev->payload, ev->payload_len, ev->mode, ev->from_control, ev->rx_snr,
@@ -2789,8 +2802,7 @@ static void fsm_accepting(arq_session_t *sess, const arq_event_t *ev)
             if (seed)
             {
                 car_set_seed(sess, seed);
-                /* The retries can already have used up the host hold. */
-                sess->peer_tx_mode = keyed && !hold ? sess->floor_mode : rx_mode;
+                sess->peer_tx_mode = rx_mode;
                 /* Bound the time off the broadcast decoder. The caller's
                  * own recovery and answer deadlines can run longer. */
                 uint64_t fallback_end = last_accept + ARQ_CAR_PEER_LOST_MS;
@@ -3610,6 +3622,12 @@ void arq_fsm_dispatch(arq_session_t *sess, const arq_event_t *ev)
     HLOGD(LOG_COMP, "state=%s ev=%s",
           arq_conn_state_name(sess->conn_state),
           arq_event_name(ev->id));
+
+    /* A CALL listener can finish decoding just before the fallback is
+     * replaced or released. Never deliver its queued round to a new seed. */
+    if (ev->id == ARQ_EV_RX_CAROUSEL && ev->rx_listener_seed &&
+        (ev->rx_listener_seed != sess->crc_seed || ev->mode != sess->floor_mode))
+        return;
 
     /* Once a session is established, every session-bound frame must carry
      * exactly its ID.  In particular, zero is not a wildcard: transmitters

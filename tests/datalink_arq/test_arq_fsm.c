@@ -732,6 +732,7 @@ void test_accept_fallback_hold_ends_with_one_cancelpending(void)
 void test_accept_fallback_late_hold_timer_keeps_original_expiry(void)
 {
     accept_once_then_fall_back();
+    int opening = sess.peer_tx_mode;
     mock_set_uptime_ms(80000);
     arq_event_t tx = make_event(ARQ_EV_TX_COMPLETE);
     arq_fsm_dispatch(&sess, &tx);
@@ -743,7 +744,8 @@ void test_accept_fallback_late_hold_timer_keeps_original_expiry(void)
     TEST_ASSERT_EQUAL_INT(1, fake_notify_cancelpending_fake.call_count);
     TEST_ASSERT_TRUE(sess.accept_fallback);
     TEST_ASSERT_NOT_EQUAL(0, sess.crc_seed);
-    TEST_ASSERT_EQUAL_INT(sess.floor_mode, sess.peer_tx_mode);
+    TEST_ASSERT_EQUAL_INT(opening, sess.peer_tx_mode);
+    TEST_ASSERT_EQUAL_INT(sess.floor_mode, arq_fsm_accept_floor(&sess));
     TEST_ASSERT_EQUAL_UINT64(1000 + 240000, sess.deadline_ms);
 }
 
@@ -769,6 +771,7 @@ void test_accept_fallback_no_hold_past_the_last_accept(void)
     enter_accepting();
     mock_set_uptime_ms(1000);
     TEST_ASSERT_EQUAL_INT(1, accepts_after_guard());
+    int opening = sess.peer_tx_mode;
     mock_set_uptime_ms(1000 + ARQ_ACCEPT_FALLBACK_HOLD_MS + 1);
     for (int i = 0; i < ARQ_ACCEPT_RETRY_SLOTS + 2 && sess.conn_state != ARQ_CONN_LISTENING; i++) {
         arq_event_t ev = make_event(ARQ_EV_TIMER_RETRY);
@@ -780,7 +783,8 @@ void test_accept_fallback_no_hold_past_the_last_accept(void)
     TEST_ASSERT_EQUAL_INT(1, fake_notify_cancelpending_fake.call_count);
     /* The fallback, too, counts from that ACCEPT (the caller's watchdog,
      * 240 s), not from the retries' end. */
-    TEST_ASSERT_EQUAL_INT(sess.floor_mode, sess.peer_tx_mode);
+    TEST_ASSERT_EQUAL_INT(opening, sess.peer_tx_mode);
+    TEST_ASSERT_EQUAL_INT(sess.floor_mode, arq_fsm_accept_floor(&sess));
     TEST_ASSERT_EQUAL_UINT64(1000 + 240000, sess.deadline_ms);
 }
 
@@ -5183,8 +5187,32 @@ static void listen_on(void)
     TEST_ASSERT_EQUAL_INT(ARQ_CONN_LISTENING, sess.conn_state);
 }
 
-/* Until M's first frame S has no carousel timers. After the host hold,
- * M's unanswered requests come on the floor, not the ACCEPT's rung. */
+void test_accept_fallback_checks_the_queued_listener_seed(void)
+{
+    accept_once_then_fall_back();
+    uint16_t seed = sess.crc_seed;
+    TEST_ASSERT_NOT_EQUAL(0, seed);
+    arq_event_t round = make_event(ARQ_EV_RX_CAROUSEL);
+    round.mode = sess.floor_mode;
+    round.payload_len = 8;
+    round.rx_listener_seed = seed == 1 ? 2 : 1;
+    uint64_t deadline = sess.deadline_ms;
+    uint64_t last = sess.last_rx_ms;
+    mock_set_uptime_ms(80000);
+    arq_fsm_dispatch(&sess, &round);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_LISTENING, sess.conn_state);
+    TEST_ASSERT_TRUE(sess.accept_fallback);
+    TEST_ASSERT_EQUAL_UINT64(deadline, sess.deadline_ms);
+    TEST_ASSERT_EQUAL_UINT64(last, sess.last_rx_ms);
+    TEST_ASSERT_EQUAL_INT(0, fake_notify_connected_fake.call_count);
+    round.rx_listener_seed = seed;
+    arq_fsm_dispatch(&sess, &round);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_CONNECTED, sess.conn_state);
+    TEST_ASSERT_EQUAL_INT(1, fake_notify_connected_fake.call_count);
+}
+
+/* Before the first round, M may be on either carrier. Releasing the
+ * host must not drop a CALL or a round in progress on the other one. */
 void test_accept_fallback_listens_on_negotiated_floor(void)
 {
     const int bw[] = { ARQ_BANDWIDTH_FULL_HZ, ARQ_BANDWIDTH_NARROW_HZ };
@@ -5200,14 +5228,23 @@ void test_accept_fallback_listens_on_negotiated_floor(void)
         uint16_t seed = sess.crc_seed;
         TEST_ASSERT_GREATER_THAN(0, level);
         TEST_ASSERT_NOT_EQUAL(floor[i], mode);
+        TEST_ASSERT_EQUAL_INT(-1, arq_fsm_accept_floor(&sess));
         accept_until_fallback();
+        TEST_ASSERT_EQUAL_INT(floor[i], arq_fsm_accept_floor(&sess));
         TEST_ASSERT_EQUAL_INT(ARQ_TD_HOLDING, sess.teardown);
         TEST_ASSERT_EQUAL_INT(mode, sess.peer_tx_mode);
 
         mock_set_uptime_ms(sess.deadline_ms);
         ev = make_event(ARQ_EV_TIMER_RETRY);
         arq_fsm_dispatch(&sess, &ev);
-        TEST_ASSERT_EQUAL_INT(floor[i], sess.peer_tx_mode);
+        TEST_ASSERT_EQUAL_INT(mode, sess.peer_tx_mode);
+        TEST_ASSERT_EQUAL_INT(floor[i], arq_fsm_accept_floor(&sess));
+        arq_event_t foreign = make_event(ARQ_EV_RX_CAROUSEL);
+        foreign.mode = floor[1-i];
+        foreign.payload_len = 8;
+        arq_fsm_dispatch(&sess, &foreign);
+        TEST_ASSERT_EQUAL_INT(ARQ_CONN_LISTENING, sess.conn_state);
+        TEST_ASSERT_TRUE(sess.accept_fallback);
         TEST_ASSERT_EQUAL_INT(level, sess.car_rx_level);
         TEST_ASSERT_NOT_EQUAL(0, seed);
         TEST_ASSERT_EQUAL_UINT16(seed, sess.crc_seed);
@@ -5215,6 +5252,7 @@ void test_accept_fallback_listens_on_negotiated_floor(void)
         arq_fsm_dispatch(&sess, &ev);
         TEST_ASSERT_EQUAL_INT(sess.initial_payload_mode, sess.peer_tx_mode);
         TEST_ASSERT_EQUAL(0, sess.crc_seed);
+        TEST_ASSERT_EQUAL_INT(-1, arq_fsm_accept_floor(&sess));
     }
 }
 
@@ -5782,6 +5820,7 @@ int main(void)
     RUN_TEST(test_accept_fallback_holds_the_host_until_the_late_connect);
     RUN_TEST(test_accept_fallback_hold_ends_with_one_cancelpending);
     RUN_TEST(test_accept_fallback_listens_on_negotiated_floor);
+    RUN_TEST(test_accept_fallback_checks_the_queued_listener_seed);
     RUN_TEST(test_accept_fallback_late_hold_timer_keeps_original_expiry);
     RUN_TEST(test_accept_fallback_overdue_hold_expires_in_same_dispatch);
     RUN_TEST(test_accept_fallback_no_hold_past_the_last_accept);

@@ -2478,6 +2478,7 @@ typedef struct {
     size_t bytes_cap;
     int last_sync;      /* previous sync state, for change detection */
     int backlog;        /* samples queued behind the chunk being decoded */
+    uint16_t listener_seed;  /* applied to a CALL listener, else zero */
     /* Receive diversity: which receiver this decoder hears (0 = the main
      * radio), and the lock of its own instances when it is not the main
      * radio's (NULL: the pool's per-instance locks, modem_inst_lock_for). */
@@ -2715,6 +2716,7 @@ static void process_received_frame(const uint8_t *data,
                                    float snr_est,
                                    int mode,
                                    bool seeded,
+                                   uint16_t listener_seed,
                                    uint32_t age_ms,
                                    float fade_db)
 {
@@ -2735,7 +2737,7 @@ static void process_received_frame(const uint8_t *data,
     {
         if (arq_policy_ready)
             arq_handle_carousel_frame(data, payload_nbytes, mode,
-                                      ARQ_MODE_IS_CONTROL(mode), snr_est, age_ms, fade_db);
+                                      ARQ_MODE_IS_CONTROL(mode), snr_est, age_ms, fade_db, listener_seed);
         return;
     }
 
@@ -2914,6 +2916,8 @@ typedef struct {
     div_slot_t      slot[DIV_POOL_MAX];
     int             n;
     uint32_t        seed_gen;   /* the g_crc_seed_gen last applied */
+    uint16_t        seed;       /* as applied, even if dispatch has moved on */
+    bool            listener;
     pthread_mutex_t lock;
 } div_pool_t;
 
@@ -2938,12 +2942,12 @@ static void div_apply_session_locked(div_slot_t *sl, uint16_t seed)
 static modem_codec_t div_pool_get(div_pool_t *p, int mode)
 {
     uint32_t gen = atomic_load(&g_crc_seed_gen);
-    uint16_t seed = (uint16_t)atomic_load(&g_crc_seed_value);
     if (gen != p->seed_gen)
     {
+        p->seed = (uint16_t)atomic_load(&g_crc_seed_value);
         pthread_mutex_lock(&p->lock);
         for (int i = 0; i < p->n; i++)
-            div_apply_session_locked(&p->slot[i], seed);
+            div_apply_session_locked(&p->slot[i], p->seed);
         pthread_mutex_unlock(&p->lock);
         p->seed_gen = gen;
     }
@@ -2967,7 +2971,7 @@ static modem_codec_t div_pool_get(div_pool_t *p, int mode)
     sl->codec.be = be;
     sl->codec.ctx = ctx;
     pthread_mutex_lock(&p->lock);
-    div_apply_session_locked(sl, seed);
+    div_apply_session_locked(sl, p->seed);
     pthread_mutex_unlock(&p->lock);
     return sl->codec;
 }
@@ -2992,6 +2996,7 @@ typedef struct {
     /* The MFSK call listener's second instance, for the 500 Hz floor
      * (MERCURY_MODE_MFSK_N32): it decodes with whichever its mode names. */
     modem_codec_t       own_narrow;
+    _Atomic int         accept_floor; /* which CALL listener may also decode a seeded round */
     /* Honour g_payload_resync_req.  Exactly one worker may: the flag is taken
      * with atomic_exchange, so a second consumer would steal the payload
      * plane's resync. */
@@ -3158,6 +3163,7 @@ static int rx_decoder_bind_own(rx_decoder_state_t *state, modem_codec_t codec, i
 static void *rx_worker_thread(void *arg)
 {
     rx_worker_t *w = (rx_worker_t *)arg;
+    int seed_mode = -1;
     int16_t *buf = NULL;
     int cap = 0;
 
@@ -3195,6 +3201,7 @@ static void *rx_worker_thread(void *arg)
              * it comes back to may hold a failed frame's soft information
              * from before, which the pool's bind clears; so here too. */
             own = div_pool_get(w->div, mode);
+            w->state.listener_seed = w->div->listener ? w->div->seed : 0;
             void *was = w->state.codec.ctx;
             bound = modem_codec_valid(&own) ? rx_decoder_bind_own(&w->state, own, mode) : -1;
             if (bound == 0 && was != own.ctx && own.be->harq_reset)
@@ -3285,6 +3292,25 @@ static void *rx_worker_thread(void *arg)
             w->dbg_samples = 0;
         }
 #endif
+
+        /* The CALL listeners own their codecs, outside the pool updated
+         * by modem_apply_crc_seed. Change just the CRC check, without
+         * flushing a CALL in progress. Plain CALLs still count. */
+        if (!w->monitor && !w->div && modem_codec_valid(&own) && own.be->set_crc_seed)
+        {
+            bool correct = mode != MERCURY_MODE_MFSK_N32 || modem_codec_valid(&w->own_narrow);
+            uint16_t seed = correct && mode == atomic_load(&w->accept_floor)
+                          ? (uint16_t)atomic_load(&g_crc_seed_value) : 0;
+            if (mode != seed_mode || seed != w->state.listener_seed)
+            {
+                pthread_mutex_t *rl = rx_state_lock(&w->state);
+                pthread_mutex_lock(rl);
+                own.be->set_crc_seed(own.ctx, seed, 1);
+                pthread_mutex_unlock(rl);
+                seed_mode = mode;
+                w->state.listener_seed = seed;
+            }
+        }
 
         rx_metrics_accum_t m = {0};
         rx_decoder_consume_chunk(&w->state, buf, want,
@@ -3540,6 +3566,7 @@ static void rx_decoder_consume_chunk(rx_decoder_state_t *state,
                                        snr_est,
                                        fmode,
                                        seeded,
+                                       state->listener_seed,
                                        age_ms,
                                        fade_db);
         }
@@ -3966,6 +3993,7 @@ static int div_workers_start(rx_worker_t *ws, div_pool_t *pools)
         w->div = &pools[i];
         w->state.branch = 1;
         w->state.own_lock = &pools[i].lock;
+        pools[i].listener = i == DIV_LISTEN || i == DIV_LISTEN_ALT;
         pools[i].seed_gen = atomic_load(&g_crc_seed_gen) - 1;   /* apply on first use */
         atomic_store(&w->mode, i == DIV_CTRL ? ARQ_CONTROL_MODE
                              : i == DIV_PAY ? FREEDV_MODE_DATAC15
@@ -4330,6 +4358,9 @@ void *rx_thread(void *g_modem)
         atomic_store(&w_pay.policy_ready,  arq_policy_ready);
         atomic_store(&w_listen.policy_ready, arq_policy_ready);
         atomic_store(&w_listen_alt.policy_ready, arq_policy_ready);
+        int accept_floor = arq_policy_ready ? arq_snapshot.accept_floor_mode : -1;
+        atomic_store(&w_listen.accept_floor, accept_floor);
+        atomic_store(&w_listen_alt.accept_floor, accept_floor);
 
         /* The MFSK call listener only runs while a CALL can arrive on MFSK and
          * nothing else would decode it.  Leaving that state drops what it

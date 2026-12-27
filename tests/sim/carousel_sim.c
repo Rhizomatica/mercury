@@ -955,7 +955,7 @@ void carousel_sim_run(uint64_t seed, const char *chan, bool bidir, uint64_t limi
     }
 
     now_ms = 0;
-    car_start_receiver(&S[1].car, 0);
+    car_start_receiver(&S[1].car, 0, false);
     car_start_sender(&S[0].car, 0);
 
     uint64_t done_ms = 0, confirm_ms = 0;

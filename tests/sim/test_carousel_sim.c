@@ -1018,6 +1018,66 @@ static void lost_opening(int bw_hz)
     arq_conn.bw = saved;
 }
 
+/* Lost control does not tell S which payload rung M is still using.
+ * Check the first 30 bytes, not just entering CONNECTED on a frame
+ * that the carousel then ignores. Times are from M's CONNECTED. */
+static void delayed_first_write(int bw_hz, int silence_s, bool no_ctl,
+                                int clear_s, int write_s, int by_s)
+{
+    int saved = arq_conn.bw;
+    arq_conn.bw = arq_test_session_bw_hz = bw_hz;
+    atomic_store(&arq_silence_fallback_s, silence_s);
+    sim_t *s = make_sim(912, 0.0);
+    connect_ab(s);
+    for (int i = 0; i < 1200 && !sim_keyed(s, sim_b(s)); i++)
+        sim_run_until_idle(s, 100);
+    TEST_ASSERT_TRUE(sim_keyed(s, sim_b(s)));
+    sim_set_per(s, 1.0);      /* ACCEPT already in flight */
+    for (int i = 0; i < 1200 && state(sim_a(s)) != ARQ_CONN_CONNECTED; i++)
+        sim_run_until_idle(s, 100);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_CONNECTED, state(sim_a(s)));
+    int level = sim_endpoint_session(sim_b(s))->car_rx_level;
+    TEST_ASSERT_GREATER_THAN(0, level);
+    sim_run_until_idle(s, clear_s * 1000);
+    sim_set_per(s, 0.0);
+    if (no_ctl) {
+        const sim_mode_per_t notch[] = { { FREEDV_MODE_DATAC16, 1.0 } };
+        sim_set_mode_per(s, notch, 1, 12.0f);
+    }
+    sim_run_until_idle(s, (write_s - clear_s) * 1000);
+    uint8_t msg[30];
+    fill(msg, sizeof(msg), 17);
+    queue(s, sim_a(s), msg, sizeof(msg));
+    sim_run_until_idle(s, (by_s - write_s) * 1000);
+    size_t got;
+    TEST_ASSERT_TRUE(intact_prefix(sim_b(s), msg, sizeof(msg), &got));
+    TEST_ASSERT_EQUAL_size_t(sizeof(msg), got);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_CONNECTED, state(sim_b(s)));
+    TEST_ASSERT_EQUAL_INT(-1, arq_fsm_accept_floor(sim_endpoint_session(sim_b(s))));
+    TEST_ASSERT_EQUAL_INT(car_piece_for_start(level), sim_endpoint_session(sim_b(s))->car->piece);
+    TEST_ASSERT_EQUAL_INT(0, sim_collisions(s));
+    sim_destroy(s);
+    arq_conn.bw = saved;
+    arq_test_session_bw_hz = ARQ_BANDWIDTH_FULL_HZ;
+    atomic_store(&arq_silence_fallback_s, ARQ_SILENCE_FALLBACK_S_DEFAULT);
+}
+
+void test_car_keeps_opening_after_hold_with_datac16_lost(void)
+{
+    delayed_first_write(ARQ_BANDWIDTH_NARROW_HZ, 230, true, 0, 160, 190);
+}
+
+void test_car_keeps_round_in_flight_at_hold_release(void)
+{
+    delayed_first_write(ARQ_BANDWIDTH_FULL_HZ, 150, false, 78, 80, 95);
+    delayed_first_write(ARQ_BANDWIDTH_NARROW_HZ, 150, false, 78, 80, 115);
+}
+
+void test_car_delivers_the_connecting_floor_round(void)
+{
+    delayed_first_write(ARQ_BANDWIDTH_FULL_HZ, 150, false, 160, 160, 190);
+}
+
 void test_car_recovers_lost_opening_on_floor(void)
 {
     lost_opening(ARQ_BANDWIDTH_FULL_HZ);
@@ -2554,6 +2614,9 @@ int main(void)
     RUN_TEST(test_car_lossy);
     RUN_TEST(test_car_peer_loss_disconnects);
     RUN_TEST(test_car_recovers_lost_opening_on_floor);
+    RUN_TEST(test_car_keeps_opening_after_hold_with_datac16_lost);
+    RUN_TEST(test_car_keeps_round_in_flight_at_hold_release);
+    RUN_TEST(test_car_delivers_the_connecting_floor_round);
     RUN_TEST(test_car_accept_fallback_seed_expires);
     RUN_TEST(test_car_idle_peer_loss_disconnects);
     RUN_TEST(test_car_idle_lossy_link_stays_connected);

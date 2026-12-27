@@ -149,6 +149,7 @@ typedef struct
     /* The MFSK floor of my own bandwidth (arq_floor_mode), which callers at
      * it escalate to: the one the MFSK call listener decodes. */
     int listen_floor_mode;
+    int accept_floor_mode;  /* also hear a pending session on this floor, or -1 */
     int trx;
     int tx_backlog_bytes;
     int speed_level;
@@ -344,7 +345,8 @@ bool arq_handle_incoming_connect_frame(uint8_t *data, size_t frame_size, float r
  * from_control: the control decoder produced it; otherwise mode is the
  * payload decoder's. */
 void arq_handle_carousel_frame(const uint8_t *data, size_t frame_size, int mode,
-                               bool from_control, float rx_snr, uint32_t age_ms, float fade_db);
+                               bool from_control, float rx_snr, uint32_t age_ms, float fade_db,
+                               uint16_t listener_seed);
 
 /**
  * @brief Handle incoming compact CQ frame and emit host-side CQFRAME notification.
