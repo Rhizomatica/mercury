@@ -50,9 +50,9 @@ extern int  arithmetic_decode(uint8_t *input, int max_len, char *output, int max
 /* ======================================================================
  * Mode timing table
  *
- * frame_duration_s, measured on the bench (single-frame burst incl.
- * preamble): DATAC16 3740 ms, DATAC15 4400, DATAC4 5800, DATAC3 3820,
- * DATAC1 4810, DATAC17 7400, QAM16C2 3700.
+ * frame_duration_s budgets a single frame including scheduling margin.
+ * burst_ms counts only the queued samples, from preamble to postamble:
+ * use it to predict the end of a keydown that is already on the air.
  *
  * retry_interval_s: the wait before a CALL, ACCEPT or DISCONNECT sent in
  * this mode is repeated -- the frame, the peer's answer (about 4 s back on
@@ -64,45 +64,45 @@ extern int  arithmetic_decode(uint8_t *input, int max_len, char *output, int max
  * ====================================================================== */
 
 const arq_mode_timing_t arq_mode_table[] = {
-    /*  freedv_mode           frame_dur  retry_interval  payload */
-    {  FREEDV_MODE_DATAC16,   3.74f,     8.0f,           14   },
-    {  FREEDV_MODE_DATAC15,   4.40f,     12.0f,          30   },
-    {  FREEDV_MODE_DATAC4,    5.80f,     14.0f,          54   },
-    {  FREEDV_MODE_DATAC3,    3.82f,     12.0f,          126  },
-    {  FREEDV_MODE_DATAC1,    4.81f,     13.0f,          510  },
-    {  FREEDV_MODE_DATAC17,   5.90f,     15.0f,          1184 },
-    {  FREEDV_MODE_QAM16C2,   3.30f,     12.0f,          1183 },
+    /*  freedv_mode           frame_dur  retry_interval  payload  burst_ms */
+    {  FREEDV_MODE_DATAC16,   3.74f,     8.0f,           14,     3300 },
+    {  FREEDV_MODE_DATAC15,   4.40f,     12.0f,          30,     3960 },
+    {  FREEDV_MODE_DATAC4,    5.80f,     14.0f,          54,     5390 },
+    {  FREEDV_MODE_DATAC3,    3.82f,     12.0f,          126,    3410 },
+    {  FREEDV_MODE_DATAC1,    4.81f,     13.0f,          510,    4400 },
+    {  FREEDV_MODE_DATAC17,   5.90f,     15.0f,          1184,   5440 },
+    {  FREEDV_MODE_QAM16C2,   3.30f,     12.0f,          1183,   2880 },
     /* BW2750's top rungs (44 carriers) and BW500's above DATAC3 (9):
      * the burst and the same ~0.45 s margin as their BW2300 versions. */
-    {  FREEDV_MODE_DATAC17W,  4.95f,     15.0f,          1170 },
-    {  FREEDV_MODE_QAM16C2W,  2.85f,     12.0f,          1169 },
-    {  FREEDV_MODE_DATAN1,    4.60f,     12.0f,          243  },
-    {  FREEDV_MODE_QAM16N1,   2.70f,     12.0f,          179  },
-    {  FREEDV_MODE_QAM16N2,   2.70f,     12.0f,          242  },
+    {  FREEDV_MODE_DATAC17W,  4.95f,     15.0f,          1170,   4480 },
+    {  FREEDV_MODE_QAM16C2W,  2.85f,     12.0f,          1169,   2400 },
+    {  FREEDV_MODE_DATAN1,    4.60f,     12.0f,          243,    4160 },
+    {  FREEDV_MODE_QAM16N1,   2.70f,     12.0f,          179,    2240 },
+    {  FREEDV_MODE_QAM16N2,   2.70f,     12.0f,          242,    2240 },
     /* Rung 7 on BW2300 and BW2750: 64-QAM on QAM16C2's and QAM16C2W's
      * geometries, the burst (1.92 and 1.60 s: a 1.60 / 1.28 s frame and
      * 0.16 s of preamble and postamble each) and the same ~0.45 s margin.
      * test_mode_table holds every OFDM row to the modem's own counts. */
-    {  FREEDV_MODE_QAM64C2,   2.37f,     12.0f,          1192 },
-    {  FREEDV_MODE_QAM64C2W,  2.05f,     12.0f,          1150 },
+    {  FREEDV_MODE_QAM64C2,   2.37f,     12.0f,          1192,   1920 },
+    {  FREEDV_MODE_QAM64C2W,  2.05f,     12.0f,          1150,   1600 },
     /* The MFSK fringe rung: non-coherent 32-MFSK, a ~13.5 s burst of 98
      * payload bytes, below DATAC15 (50 % FER at -11.2 dB AWGN against
      * DATAC15's -10.3, docs/MFSK-PORT.md).  Its row also sets the
      * longest burst, which sizes the modem's RX backlog: shorter, and the
      * backlog cap chopped MFSK bursts in half (mfsk-margin, 7feaadb). */
-    {  MERCURY_MODE_MFSK,     13.50f,    18.0f,          98   },
+    {  MERCURY_MODE_MFSK,     13.50f,    18.0f,          98,    13120 },
     /* The BW500 floor: the same frame on 32 tones 15.6 Hz apart, twice the
      * symbol length, 26.2 s on the air (arq_floor_mode). */
-    {  MERCURY_MODE_MFSK_N32, 27.00f,    32.0f,          98   },
+    {  MERCURY_MODE_MFSK_N32, 27.00f,    32.0f,          98,    26240 },
     /* The 2 kHz rung: the same frame on 62.5 Hz tones, half the symbol
      * length, 6.56 s on the air. */
-    {  MERCURY_MODE_MFSK_W2,   6.95f,    12.0f,          98   },
+    {  MERCURY_MODE_MFSK_W2,   6.95f,    12.0f,          98,     6560 },
     /* The three-carrier PSK rung: a 3.86 s frame of 133 payload bytes,
      * no preamble, and the same ~0.45 s margin. */
-    {  MERCURY_MODE_PSK3,      4.30f,    12.0f,          133  },
-    /* The short control frame: 1.42 s, the control mode's 14 bytes, and the
+    {  MERCURY_MODE_PSK3,      4.30f,    12.0f,          133,    3860 },
+    /* The short control frame: 1.44 s, the control mode's 14 bytes, and the
      * same ~0.45 s margin. */
-    {  ARQ_CONTROL_MODE_FAST,  1.86f,    8.0f,           14   },
+    {  ARQ_CONTROL_MODE_FAST,  1.86f,    8.0f,           14,     1440 },
 };
 
 const int arq_mode_table_count =
@@ -126,6 +126,12 @@ const arq_mode_timing_t *arq_protocol_mode_timing(int freedv_mode)
             return &arq_mode_table[i];
     }
     return NULL;
+}
+
+uint32_t arq_protocol_burst_ms(int mode)
+{
+    const arq_mode_timing_t *tm = arq_protocol_mode_timing(mode);
+    return tm ? (uint32_t)tm->burst_ms : 0;
 }
 
 float arq_protocol_longest_burst_s(void)

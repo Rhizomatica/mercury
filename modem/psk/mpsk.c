@@ -84,12 +84,13 @@ struct mpsk {
     double complex u[MPSK_MAXC][2 * LPF_N];   /* mixed input, doubled ring    */
     double complex y[MPSK_MAXC][2 * 160];     /* decimated, doubled ring      */
     double complex *zr[MPSK_MAXC], *dr[MPSK_MAXC], *d4[MPSK_MAXC];
-    double complex qa[MPSK_MAXC][400], q4[MPSK_MAXC][400];
+    double complex ref[MPSK_MAXC][400];
     int np, nd, upos, zmask;
     /* sample counts since the reset: 64 bits, as a 32-bit long (Windows)
      * would wrap after 75 h of audio and leave the receiver deaf */
     int64_t nin, ny, zn, nextT, bT;
     double best;
+    float decoded_snr;
     float *llr; uint8_t *cw;
     uint16_t seed; int accept_plain, seeded;
 };
@@ -228,8 +229,7 @@ mpsk_t *mpsk_open(int level)
     for (int c = 0; c < l->nc; c++)
         for (int k = 1; k < l->nsym; k++) {
             double complex q = m->ph[c][k] * conj(m->ph[c][k - 1]), q2 = q * q;
-            m->qa[c][k] = q;
-            m->q4[c][k] = q2 * q2;
+            m->ref[c][k] = m->pil[c][k] ? q : q2 * q2;
             if (m->pil[c][k]) m->np++; else m->nd++;
         }
     m->llr = malloc(sizeof(float) * (size_t)m->N);
@@ -431,6 +431,17 @@ int mpsk_modulate_raw(mpsk_t *m, const uint8_t *frame, int16_t *out, double peak
 #define RX_LAG   (2 * MPSK_RSPS)
 
 static double complex unitc(double complex v) { double a = cabs(v); return a > 1e-30 ? v / a : 0; }
+
+/* Transpose just the two search histories. A hypothesis always reads
+ * one sample phase per carrier, so its symbols are now adjacent.
+ * The sample ring and samples per symbol are both powers of two. */
+_Static_assert((MPSK_RSPS & (MPSK_RSPS - 1)) == 0, "power-of-two symbol period");
+static inline int search_index(const mpsk_t *m, int64_t sample)
+{
+    unsigned slot = (unsigned)(sample & m->zmask);
+    unsigned symbols = (m->zmask + 1) / MPSK_RSPS;
+    return (int)((slot % MPSK_RSPS) * symbols + slot / MPSK_RSPS);
+}
 
 static void rx_free(mpsk_t *m)
 {
@@ -745,9 +756,56 @@ static int decode_at(mpsk_t *m, int64_t T, uint8_t *frame, float *snr_db, int we
     if (pcc != m->ldpc.NumberParityBits) return 0;
     uint16_t crc = freedv_gen_crc16(frame, m->nbytes - 2);
     uint16_t got = (uint16_t)(frame[m->nbytes - 2] << 8 | frame[m->nbytes - 1]);
-    if (m->seed && (uint16_t)(crc ^ m->seed) == got) { m->seeded = 1; return 1; }
-    if ((!m->seed || m->accept_plain) && crc == got) { m->seeded = 0; return 1; }
-    return 0;
+    if (m->seed && (uint16_t)(crc ^ m->seed) == got) m->seeded = 1;
+    else if ((!m->seed || m->accept_plain) && crc == got) m->seeded = 0;
+    else return 0;
+
+    /* With a verified codeword every differential step is known. Undo it:
+     * the adjacent-symbol correlation measures signal power (the magnitude
+     * removes any common frequency offset). The excess in the two symbols'
+     * average power is noise. A changing path also adds to that excess. */
+    /* A click hits several carriers together. Reject a symbol time only
+     * for excess error, not excess power: a peak in a fade is useful.
+     * The markers have already removed the common phase step. */
+    static __thread double complex col_corr[400];
+    static __thread double col_power[400];
+    double error = 0;
+    for (int k = 1; k < l->nsym; k++) {
+        col_corr[k] = 0;
+        col_power[k] = 0;
+        for (int c = 0; c < l->nc; c++) {
+            int j = m->cell[c][k];
+            int step = j < 0 ? 0 : 2 * cw[m->perm[2 * j]] + cw[m->perm[2 * j + 1]];
+            col_corr[k] += ds[c][k] * conj(CST[step]);
+            col_power[k] += 0.5 * (pw[c][k] + pw[c][k - 1]);
+        }
+        error += col_power[k] - creal(col_corr[k]);
+    }
+
+    /* Drop errors above five times the mean. Recompute the mean once
+     * if a large impulse might have hidden smaller ones. Apply the same
+     * mask to both sums so the SNR still refers to the same samples. */
+    double complex corr = 0;
+    double total = 0;
+    int kept = l->nsym - 1;
+    for (int pass = 0; pass < 2; pass++) {
+        double limit = fmax(1e-12, 5.0 * error / kept);
+        int prev = kept;
+        corr = 0;
+        total = 0;
+        kept = 0;
+        for (int k = 1; k < l->nsym; k++) {
+            if (col_power[k] - creal(col_corr[k]) > limit) continue;
+            corr += col_corr[k];
+            total += col_power[k];
+            kept++;
+        }
+        if (kept == prev || !kept) break;
+        error = total - creal(corr);
+    }
+    double signal = cabs(corr);
+    m->decoded_snr = (float)(10.0 * log10(fmax(signal, 1e-12) / fmax(total - signal, 1e-12)));
+    return 1;
 }
 
 /* One receiver sample (z index j) arrived: its products, and the search at
@@ -757,21 +815,25 @@ static int rx_step(mpsk_t *m, uint8_t *frame, int *found, float *snr_db, int all
     const mpsk_level_t *l = m->lv;
     const int R = MPSK_RSPS;
     int64_t j = m->zn - 1;
+    int pos = search_index(m, j);
     for (int c = 0; c < l->nc; c++) {
         double complex v = j >= R ? unitc(ZI(zr, c, j) * conj(ZI(zr, c, j - R))) : 0;
         double complex v2 = v * v;
-        ZI(dr, c, j) = v;
-        ZI(d4, c, j) = v2 * v2;
+        m->dr[c][pos] = v;
+        m->d4[c][pos] = v2 * v2;
     }
     int64_t T = j - m->stmax - (int64_t)(l->nsym - 1) * R;
     if (T < m->nextT) return 0;
     double complex A = 0, B = 0;
+    int mask = m->zmask / R;
     for (int c = 0; c < l->nc; c++) {
-        int64_t b0 = T + m->st[c] / MPSK_DEC;
+        int first = search_index(m, T + m->st[c] / MPSK_DEC);
+        const double complex *a = m->dr[c] + (first & ~mask);
+        const double complex *b = m->d4[c] + (first & ~mask);
         for (int k = 1; k < l->nsym; k++) {
-            int64_t i = b0 + (int64_t)k * R;
-            if (m->pil[c][k]) A += ZI(dr, c, i) * m->qa[c][k];
-            else              B += ZI(d4, c, i) * m->q4[c][k];
+            int i = (first + k) & mask;
+            if (m->pil[c][k]) A += a[i] * m->ref[c][k];
+            else              B += b[i] * m->ref[c][k];
         }
     }
     double chi = creal(A * conj(A)) / m->np + creal(B * conj(B)) / m->nd;
@@ -853,6 +915,7 @@ int mpsk_demod(mpsk_t *m, const int16_t *in, int n, uint8_t *frame, int *found, 
 
 void mpsk_set_crc_seed(mpsk_t *m, uint16_t seed, int accept_plain) { m->seed = seed; m->accept_plain = accept_plain; }
 int  mpsk_rx_seeded(const mpsk_t *m) { return m->seeded; }
+float mpsk_rx_decoded_snr(const mpsk_t *m) { return m->decoded_snr; }
 
 /* Debug: the codeword of frame[] (its CRC as mpsk_modulate writes it) and the
  * receiver's last soft bits. */

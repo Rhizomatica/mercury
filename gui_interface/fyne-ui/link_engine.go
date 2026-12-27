@@ -416,6 +416,8 @@ func statusFromC(cst *C.ui_status_t) telemetryState {
 		HL2RxGainDB:        int(cst.hl2_rx_gain_db),
 		HL2TxDrive:         int(cst.hl2_tx_drive),
 		HL2PA:              bool(cst.hl2_pa),
+		AnswerBW500:        bool(cst.answer_bw500),
+		AnswerBW500Known:   true,
 	}
 }
 

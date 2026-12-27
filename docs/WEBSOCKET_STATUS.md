@@ -28,7 +28,7 @@ are appended after the audio-health fields:
   frames, the ladder can act on a newer estimate than `peer_snr`.
 - `peer_snr_age_ms`: how long ago the peer said it, in ms (for the connect's
   report, the time since the session came up), or `null` while
-  `peer_snr_valid` is false.  Appended last, after `hl2`.
+  `peer_snr_valid` is false.  Appended after `hl2`.
 - `peer_hears_mode`: in a carousel session, the highest rung the far station
   last reported its SNR supports for our signal, a rung of the session's
   ladder (`MFSK` ... `QAM16C2` at BW2300, `MFSK500` ... `QAM16N2` at BW500,
@@ -55,7 +55,10 @@ are appended after the audio-health fields:
   `frames_sent`.  An ARQ session starting stops it (`stopped_by_arq`).
 - `hl2`: on `-x hl2`, the Hermes-Lite 2's settings,
   `{"frequency_hz":N,"rx_gain_db":N,"tx_drive":N,"pa":bool}`; `null` with
-  any other sound system.  The last field.
+  any other sound system.
+- `answer_bw500`: whether 500 Hz sessions are taken (`[arq] answer_bw500`,
+  the `set_answer_bw500` command).  The last field, after `peer_snr_age_ms`;
+  up to 1.9.28 it is absent.
 
 Frequency telemetry is read-only. It never opens another CAT session, changes
 the VFO, or waits for the shared radio mutex. A busy radio causes the optional
