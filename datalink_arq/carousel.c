@@ -3841,9 +3841,21 @@ static void m_timer(car_t *c, uint64_t now)
     m_decide(c, now);
 }
 
-/* M heard a keydown of S's end at te: decide then (or key, if planned). */
+/* M heard a keydown of S's end at te: decide then (or key, if planned).
+ * A poll still held (for S's slots, a carrier) that has nothing left to ask
+ * is decided again: S has sent the last it had meanwhile, or my application
+ * has hung up.  On air (KG9NI -> K7EK, 2026-12-26 10:18:13Z) one held 98 s
+ * went 0.7 s after K7EK's last bytes and KG9NI's hang-up, which it did not
+ * say, and K7EK answered it with a 13.6 s floor frame.  With S mid-stream the
+ * poll goes as planned: decided again there too, 8 KB both ways took no less
+ * (sim, fade:-5 +11 +-12 s, cliff:-7:0.3 +11 +-25 s). */
 static void m_heard_end(car_t *c, uint64_t te, int mk, bool pat, int slot)
 {
+    if (c->m_state == MS_PLAN && c->plan == KD_POLL &&
+        (peer_direction_done(c) || peer_direction_unread(c))) {
+        car_trace(c, "tx: the poll held has nothing left to ask -- deciding again");
+        c->m_state = MS_WAIT;
+    }
     c->m_heard = true;
     c->m_heard_ever = true;
     m_close_slot(c, te, mk, pat, slot);
@@ -4019,8 +4031,14 @@ static void s_answer(car_t *c, uint64_t now, bool req)
          * on DATAC17 at half the goodput (NW8L-KA8RYU, IONOS MPD 35 dB,
          * 1.9.22: 299 s against 240 s at 25 dB, #502). */
         if (c->req_mk != c->rx_mk && c->req_n > 0) {
+            c->round_lv = c->req_lv;
             c->round_seen = 0; c->round_frames = c->req_n;
             rx_score(c, c->req_lv, c->req_n, now);
+            /* The opening round is charged once: M asks about it again only
+             * because my answer was lost.  Charged on every ask, one lost
+             * frame and three lost polls made the starting rung dead (sim,
+             * cliff:6, 8 KB: 111 -> 403 s). */
+            if (c->rx_mk == 0xFF) c->rx_mk = c->req_mk;
         }
     } else {
         rx_measure(c, c->round_lv, now);
@@ -4235,6 +4253,7 @@ void car_init(car_t *c, const car_io_t *io, int rx_level, int tx_level)
     c->peer_level_known = tx_level >= 0;   /* the caller read it in the ACCEPT */
     c->tx_level = -1;
     c->s_prev_lv = c->ok_lv = -1;
+    c->rx_mk = 0xFF;    /* no M round heard yet: id 0 can name the very first one */
     c->rx_data_lv = -1;
     c->snr_data_mode = -1;
     c->max_level = CAR_NLEVELS - 1;

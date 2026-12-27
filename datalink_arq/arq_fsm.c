@@ -107,6 +107,7 @@ void arq_fsm_init(arq_session_t *sess)
     car_t *car = sess->car;
     if (car) car_set_comp(car, false);     /* a session that ended without a disconnect callback */
     memset(sess, 0, sizeof(*sess));
+    sess->local_snr_x10 = ARQ_SNR_X10_UNKNOWN;
     sess->car = car ? car : calloc(1, sizeof(car_t));
     sess->conn_state     = ARQ_CONN_DISCONNECTED;
     arq_protocol_rivals_clear();
@@ -246,7 +247,11 @@ static void sess_enter_td(arq_session_t *sess, arq_conn_state_t new_state, arq_t
      * while LISTENING. */
     if (new_state == ARQ_CONN_DISCONNECTED || new_state == ARQ_CONN_LISTENING)
     {
-        sess->peer_tx_mode      = sess->initial_payload_mode;
+        sess->peer_tx_mode = sess->initial_payload_mode;
+        /* A delayed reply or a lingering retry can still build this
+         * session's DISCONNECT. Clear its reading when that ends. */
+        if (td != ARQ_TD_REPLYING && td != ARQ_TD_LINGER)
+            sess->local_snr_x10 = ARQ_SNR_X10_UNKNOWN;
     }
     /* Nothing is in flight any more -- but BUFFER keeps its count until the
      * host has its DISCONNECTED (enter_idle_after_call), which waits for our
@@ -658,7 +663,7 @@ static void send_disconnect_frames(arq_session_t *sess, int copies)
      * scanner held across that gap, including on a later retry. */
     if (sess->conn_state == ARQ_CONN_DISCONNECTING)
         sess->teardown = arq_td_lost(sess) ? ARQ_TD_LOST_QUEUED : ARQ_TD_QUEUED;
-    if (sess->local_snr_x10 != 0)
+    if (sess->local_snr_x10 != ARQ_SNR_X10_UNKNOWN)
         snr_raw = arq_protocol_encode_snr((float)sess->local_snr_x10 / 10.0f);
     int n = arq_protocol_build_disconnect(frame, sizeof(frame), sess->session_id, snr_raw);
     if (n <= 0)
@@ -865,6 +870,8 @@ static void send_disconnect_reply(arq_session_t *sess)
         g_cbs.send_pattern(CAR_PATTERN_ACK);
     else
         send_disconnect_frame(sess);
+    /* A queued CONNECT can follow directly, without another idle state. */
+    sess->local_snr_x10 = ARQ_SNR_X10_UNKNOWN;
 }
 
 /* ======================================================================
@@ -929,6 +936,8 @@ static void disconnect_answered(arq_session_t *sess)
  * heard, and its floor poll has to have reached me) -- and then, if the
  * callee's answer to a keydown of mine already on the air by that mark is
  * still due, once that answer's slot is over.
+ * So a caller that heard only the ACCEPT may outlast the callee's
+ * 240 s decoder fallback: the callee never joined the carousel.
  * At the floor an answer is a 27 s keydown, and the 240 s fell inside it: on
  * NW8L's IONOS MPD at -10 dB (1.9.23, BW500) the caller polled at the floor,
  * the callee keyed its answer at once, and the session ended 6 s before the
@@ -1263,6 +1272,7 @@ static void end_linger(arq_session_t *sess, const char *why)
     if (sess->teardown != ARQ_TD_LINGER)
         return;
     sess->teardown = ARQ_TD_NONE;
+    sess->local_snr_x10 = ARQ_SNR_X10_UNKNOWN;
     HLOGI(LOG_COMP, "No longer listening for %s's polls (%s)", sess->remote_call, why);
     if (sess->crc_seed)
         car_set_seed(sess, 0);
