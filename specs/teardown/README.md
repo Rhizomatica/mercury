@@ -31,7 +31,10 @@ What it models:
 - Either end, hearing the peer's DISCONNECT, ends.  A connected end replies
   one guard later.  An ending end replies only if its own had not gone out
   (the crossed case).
-- An ending end that hears its peer CALL again ends and takes the CALL.  A
+- An ending end that hears its peer CALL again ends and takes the CALL, and
+  so does a callee still in the session (connected, or answering) that
+  hears its caller CALL for another session: the caller gave up on it and
+  redials (`fsm_connected`, `fsm_accepting`, `RX_CALL`).  A
   callee whose DISCONNECT is out, waiting only for the answer, takes a CALL
   for it from any callsign: a station calls with another MYCALL per
   application (`CALLS`).
@@ -580,7 +583,80 @@ Two things the model showed:
   ended the session, up to `ARQ_CAR_PEER_LOST_MS` (240 s) after the
   caller's last frame.  A delay, not a safety violation (`Mutual` holds).
   Since 2026-10-18 a connected station takes its peer's CALL
-  (specs/connect, `NoDeafRedial`).
+  (specs/connect, `NoDeafRedial`).  This spec kept the old rule until
+  trace validation (below) caught the code taking the CALL, 2026-11-23.
+
+## Trace validation: is the code one of the spec's behaviours?
+
+    make -C tests teardown_trace
+    TMPDIR=... specs/teardown/trace_check.sh 1 160              # each seed its own
+    TMPDIR=... specs/teardown/trace_check.sh 201 210 0.5 M 2    # 50 % loss, M hangs up, 2 sessions
+
+As specs/connect's (its README has the method): `tests/sim/teardown_trace`
+runs the two real FSMs of the sim through a connect, a few bytes each way
+and a hang-up -- the caller's or the callee's host DISCONNECT, both, or
+either's ABORT -- with every frame lost with a probability, and the caller
+calling again once with 2 sessions.  It writes what this spec sees of each
+end: its state (the callee's ACCEPTING and its ACCEPT fallback are `conn`:
+the connect, one step here, is specs/connect's; DISCONNECTED with the reply
+to the peer's DISCONNECT still to key, `ARQ_TD_REPLYING`, is `reply`), its
+session id, and whether a DISCONNECT is queued or sent (`arq_td_sent`,
+read while ending). This includes a watchdog DISCONNECT. Queuing a
+retry does not undo the first transmission (`MRetry`); this observation
+does not measure key-up or completion on air. The trace also records
+the caller's drain
+(`ARQ_TD_DRAINING`, read while connected).  `TraceTeardown.tla` checks it.
+
+Every CALL attempt has a comment after the trace with the number of rows
+before the CALL, which ends actually entered CONNECTED, and the number of
+rows before S's fallback expired (zero if it did not). These are not inputs
+to the model. A redial can reuse the same id: count the CALLs, not unique
+ids. S stays with its previous attempt until it accepts the next CALL.
+
+TLC checks the **whole** trace. Exit 0 means strict matches with at least
+one joined session per trace. A failed CALL where neither end joined can
+match too, but is counted separately. Exit 1 means a rejection; 2 means
+a tool or input error. Exit 3 means partial or absent teardown coverage.
+A rejection takes precedence over a partial result. The script keeps
+the full trace for either, including the metadata.
+
+Seeds 1-160 matched. Of the 50 higher-loss traces below, 49 matched.
+Across 342 attempts, both ends joined 315, neither joined 26, and only
+M joined one. In `trace_check.sh 201 201 0.5 mabort 2` S never joined
+the second call. Its ACCEPT fallback expired before M's watchdog fired.
+The handshake model covers that order. Here the fallback projects to
+`conn`, but a connected S cannot simply go idle on silence. TLC **rejects**
+the strict trace after row 12 of 16. The script reports PARTIAL (exit 3):
+only the 9 rows before the second CALL are credited. This requires the
+mismatch exactly at the observed fallback expiry of a final caller-only
+attempt. There is no general exception for going idle.
+
+`sh specs/teardown/test_trace.sh` (Linux/glibc seeds) checks the attempt
+counts and two controls: the first call alone matches, and a forged silent
+end after both joined is rejected after row 4 of 5.
+
+Historical results:
+
+- The first runs rejected seeds 20 (31 % loss, the caller's ABORT, 2
+  sessions) and 36 (36 % loss, the caller hangs up, 2 sessions): the caller
+  left a session the callee was still in -- its CALLs or its DISCONNECTs
+  all lost -- and called again, and the callee, still in the old session,
+  took the new CALL.  The code does (`RX_CALL` in `fsm_connected` and
+  `fsm_accepting`, since 2026-10-18); this spec had such a callee drop the
+  CALL.  Added to `Takes`: the callee ends the session (`recall`, its host
+  told as for any end) and answers.  `SessionTeardown.cfg` passes with the
+  same 669 778 states (losslessly the caller never leaves a session the
+  callee is in), and so does every other configuration, with the counts
+  below unchanged: the lossy one (11 077 245) and the ABORT one (7 628 010)
+  among them -- the states were reachable already, the transition was not.
+  Every mutant fails as below; `Race.cfg` and `Foreign.cfg` are violated as
+  they should be.
+- With it, seeds 1-160 (each its own loss 0-39 %, hang-up and 1-2
+  sessions): all 160 accepted; seeds 201-210 at 50 % loss with 2 sessions,
+  for each of M, S, both, M's ABORT and S's ABORT: all 50 accepted.
+
+Not read yet: the frames on their way, the last words and the host's
+notices (`told`, `ToldOnce`), which the sim's callbacks could report.
 
 ## The station ID, outside the session (`IdIdle.tla`, `EndId.tla`, #754)
 

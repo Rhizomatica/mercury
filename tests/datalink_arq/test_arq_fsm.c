@@ -2191,6 +2191,41 @@ void test_crossed_disconnect_is_answered(void)
     TEST_ASSERT_EQUAL_INT(ARQ_CONN_LISTENING, sess.conn_state);
 }
 
+static void check_disconnect_snr(uint8_t expected)
+{
+    memset(sent_call, 0xff, sizeof(sent_call));
+    fake_send_tx_frame_fake.custom_fake = keep_sent_call;
+    send_our_disconnect();
+    TEST_ASSERT_NOT_EQUAL(0, fake_send_tx_frame_fake.call_count);
+    TEST_ASSERT_EQUAL_HEX8(expected, sent_call[ARQ_HDR_SNR_IDX]);
+}
+
+void test_disconnect_reports_measured_zero_db(void)
+{
+    goto_disconnecting_caller_held();
+    sess.local_snr_x10 = 0;
+    check_disconnect_snr(128);
+}
+
+void test_disconnect_without_a_measurement_reports_unknown(void)
+{
+    goto_disconnecting_caller_held();
+    TEST_ASSERT_EQUAL_INT(ARQ_SNR_X10_UNKNOWN, sess.local_snr_x10);
+    check_disconnect_snr(0);
+}
+
+void test_disconnect_drops_the_estimate_on_return_to_idle(void)
+{
+    goto_disconnecting_caller_held();
+    sess.local_snr_x10 = -60;
+    check_disconnect_snr(122);
+    arq_event_t ev = make_event(ARQ_EV_RX_DISCONNECT);
+    ev.session_id = sess.session_id;
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_LISTENING, sess.conn_state);
+    TEST_ASSERT_EQUAL_INT(ARQ_SNR_X10_UNKNOWN, sess.local_snr_x10);
+}
+
 /* DISCONNECTs a caller keys when it hangs up at once and is never answered. */
 static unsigned unanswered_disconnects(bool tell_twice, bool in_teardown, bool floor)
 {
@@ -3631,9 +3666,10 @@ static void goto_connected_callee(void)
 /* The callee's host ABORTs: its one DISCONNECT goes out (out of turn, by its
  * key-by time) and nothing answers it.  Followed on the FSM's own deadlines
  * until the session has ended. */
-static void callee_ends_unanswered(void)
+static void callee_ends_unanswered_at(int snr_x10)
 {
     goto_connected_callee();
+    sess.local_snr_x10 = snr_x10;
     arq_event_t ev = make_event(ARQ_EV_APP_DISCONNECT);
     ev.abort = true;
     arq_fsm_dispatch(&sess, &ev);
@@ -3657,6 +3693,11 @@ static void callee_ends_unanswered(void)
     TEST_ASSERT_EQUAL_INT(ARQ_CONN_LISTENING, sess.conn_state);
     RESET_FAKE(fake_send_tx_frame);
     RESET_FAKE(fake_notify_cancelpending);
+}
+
+static void callee_ends_unanswered(void)
+{
+    callee_ends_unanswered_at(ARQ_SNR_X10_UNKNOWN);
 }
 
 /* A frame of the caller's session, decoded age_ms after it ended. */
@@ -3713,6 +3754,45 @@ static void keydown_ends(void)
     arq_fsm_dispatch(&sess, &ev);
     ev = make_event(ARQ_EV_TX_COMPLETE);
     arq_fsm_dispatch(&sess, &ev);
+}
+
+/* Without a pattern sender the reply is a DISCONNECT frame, built a
+ * guard after the callee has already entered DISCONNECTED. */
+void test_disconnect_reply_keeps_measured_zero_db(void)
+{
+    goto_connected_callee();
+    sess.local_snr_x10 = 0;
+    arq_event_t ev = make_event(ARQ_EV_RX_DISCONNECT);
+    ev.session_id = sess.session_id;
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_TD_REPLYING, sess.teardown);
+
+    RESET_FAKE(fake_send_tx_frame);
+    fake_send_tx_frame_fake.custom_fake = keep_sent_call;
+    slot_opens();
+    TEST_ASSERT_EQUAL_INT(1, fake_send_tx_frame_fake.call_count);
+    TEST_ASSERT_EQUAL_HEX8(128, sent_call[ARQ_HDR_SNR_IDX]);
+    TEST_ASSERT_EQUAL_INT(ARQ_SNR_X10_UNKNOWN, sess.local_snr_x10);
+    keydown_ends();
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_LISTENING, sess.conn_state);
+}
+
+void test_disconnect_linger_keeps_the_estimate_until_a_new_call(void)
+{
+    callee_ends_unanswered_at(-60);
+    fake_send_tx_frame_fake.custom_fake = keep_sent_call;
+    hear_poll(0, false);
+    slot_opens();
+    TEST_ASSERT_EQUAL_INT(1, fake_send_tx_frame_fake.call_count);
+    TEST_ASSERT_EQUAL_HEX8(122, sent_call[ARQ_HDR_SNR_IDX]);
+    keydown_ends();
+
+    arq_event_t ev = make_event(ARQ_EV_RX_CALL);
+    ev.session_id = 0x42;
+    strncpy(ev.remote_call, "OTHER", CALLSIGN_MAX_SIZE);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_ACCEPTING, sess.conn_state);
+    TEST_ASSERT_EQUAL_INT(ARQ_SNR_X10_UNKNOWN, sess.local_snr_x10);
 }
 
 /* On air, K7EK <- N3JXB 2026-11-26 19:30:41Z: N3JXB missed K7EK's DISCONNECT
@@ -5638,6 +5718,9 @@ int main(void)
     RUN_TEST(test_disconnect_from_connected);
     RUN_TEST(test_connect_during_teardown_is_deferred_not_dropped);
     RUN_TEST(test_crossed_disconnect_is_answered);
+    RUN_TEST(test_disconnect_reports_measured_zero_db);
+    RUN_TEST(test_disconnect_without_a_measurement_reports_unknown);
+    RUN_TEST(test_disconnect_drops_the_estimate_on_return_to_idle);
     RUN_TEST(test_a_callers_refusal_over_encryption_goes_in_two_copies);
     RUN_TEST(test_a_callees_end_over_encryption_goes_once);
     RUN_TEST(test_disconnect_after_ours_is_the_answer);
@@ -5696,6 +5779,8 @@ int main(void)
     RUN_TEST(test_keydown_tells_peer_reply);
     RUN_TEST(test_disconnect_drain_timeout_forces_teardown);
     /* Timeout tests */
+    RUN_TEST(test_disconnect_reply_keeps_measured_zero_db);
+    RUN_TEST(test_disconnect_linger_keeps_the_estimate_until_a_new_call);
     RUN_TEST(test_linger_answers_a_callers_poll_in_its_slot);
     RUN_TEST(test_linger_answers_only_the_end_of_a_keydown);
     RUN_TEST(test_linger_answers_only_where_it_fits);

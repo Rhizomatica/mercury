@@ -4031,8 +4031,14 @@ static void s_answer(car_t *c, uint64_t now, bool req)
          * on DATAC17 at half the goodput (NW8L-KA8RYU, IONOS MPD 35 dB,
          * 1.9.22: 299 s against 240 s at 25 dB, #502). */
         if (c->req_mk != c->rx_mk && c->req_n > 0) {
+            c->round_lv = c->req_lv;
             c->round_seen = 0; c->round_frames = c->req_n;
             rx_score(c, c->req_lv, c->req_n, now);
+            /* The opening round is charged once: M asks about it again only
+             * because my answer was lost.  Charged on every ask, one lost
+             * frame and three lost polls made the starting rung dead (sim,
+             * cliff:6, 8 KB: 111 -> 403 s). */
+            if (c->rx_mk == 0xFF) c->rx_mk = c->req_mk;
         }
     } else {
         rx_measure(c, c->round_lv, now);
@@ -4247,6 +4253,7 @@ void car_init(car_t *c, const car_io_t *io, int rx_level, int tx_level)
     c->peer_level_known = tx_level >= 0;   /* the caller read it in the ACCEPT */
     c->tx_level = -1;
     c->s_prev_lv = c->ok_lv = -1;
+    c->rx_mk = 0xFF;    /* no M round heard yet: id 0 can name the very first one */
     c->rx_data_lv = -1;
     c->snr_data_mode = -1;
     c->max_level = CAR_NLEVELS - 1;
