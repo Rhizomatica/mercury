@@ -210,11 +210,55 @@ func TestMercuryMFSKOnlySendsItsCQAndStationIDOnMFSK(t *testing.T) {
 	p.await(p.linesB, "IDHEARD TESTA", 10*time.Second)
 	p.await(p.linesA, "PTT ON", 10*time.Second) // the CALL
 
-	log := p.logA()
-	if !strings.Contains(log, "Switched modem mode to 100 (MFSK)") {
-		p.fail("A's log does not show its modem mode")
+	// PTT ON is queued to the host before the corresponding log entry.
+	// Wait for all three keyings, not just the first mode switch.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		n, err := mfskKeyings(p.logA())
+		if err != nil {
+			p.fail("%v", err)
+		}
+		if n == 3 {
+			return
+		}
+		if n > 3 || time.Now().After(deadline) {
+			p.fail("saw %d keyings in A's log, want CQ, station ID and CALL", n)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
-	if strings.Contains(log, "(DATAC16), payload=14") {
-		p.fail("a station that transmits only MFSK went to DATAC16 to transmit")
+}
+
+// The TX worker may briefly select its preferred DATAC16 mode before
+// selecting the queued action's actual mode. Only the mode at PTT counts.
+func mfskKeyings(log string) (int, error) {
+	mode := "unknown"
+	n := 0
+	for _, line := range strings.Split(log, "\n") {
+		if _, m, ok := strings.Cut(line, "[modem] Switched modem mode to "); ok {
+			mode = m
+		}
+		if strings.Contains(line, "[radio] TX enabled (PTT ON)") {
+			if !strings.HasPrefix(mode, "100 (MFSK),") {
+				return n, fmt.Errorf("keying %d: want MFSK, got %s", n+1, mode)
+			}
+			n++
+		}
+	}
+	return n, nil
+}
+
+func TestMFSKKeyingsUseTheModeAtPTT(t *testing.T) {
+	const mfsk = "[modem] Switched modem mode to 100 (MFSK), payload=98\n"
+	const other = "[modem] Switched modem mode to 23 (DATAC16), payload=14\n"
+	const key = "[radio] TX enabled (PTT ON)\n"
+	prefix := mfsk + key + key + other
+	if n, err := mfskKeyings(prefix + mfsk + key); err != nil || n != 3 {
+		t.Fatalf("transient mode: %d keyings, %v", n, err)
+	}
+	if n, err := mfskKeyings(prefix + key + mfsk); err == nil || n != 2 {
+		t.Fatalf("keyed DATAC16: %d keyings, %v", n, err)
+	}
+	if _, err := mfskKeyings(key); err == nil {
+		t.Fatal("accepted a keying with no known mode")
 	}
 }
