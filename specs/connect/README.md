@@ -31,7 +31,11 @@ What it models:
 - The callee connects on the caller's first frame only on the rung it named
   and with its nonce (the CRC is seeded).  A caller that gave up and hears an
   ACCEPT sends a DISCONNECT; a connected caller whose callee never answers
-  gives up when the callee's kept seed lapses (`PeerLost`, one step).
+  gives up after its lost-peer watchdog (`PeerLost`). The callee's seed
+  lapses 240 s after its last ACCEPT (`EExpire`). If the caller gives up
+  first it can redial into the fallback. If it waits longer for recovery
+  or a reply (`car_lost_at`, #623), it cannot connect on the expired seed.
+  The untimed model checks both orders, not the timer durations.
 
 - Encryption (`arq_crypto.h`, `crypto_negotiate`): a CONNECT's CALLs offer
   it or not, in the session id's low bit (`Offers`: odd ids offer; reserved
@@ -119,36 +123,42 @@ Properties:
   calling on, it kept the old callee answering, and a scanning gateway's
   scanner held (KG9NI -> K7EK, 2026-11-29: 18 such ACCEPTs over three calls,
   K7EK held 4 to 7 min each).
+- `ConnectHandshake_recovery.cfg` explores two CONNECTs, two session ids
+  and two nonces, so the caller can reuse or change its id. After expiry
+  with the caller still connected, only the caller giving up may change
+  state (`NoRevival`), its watchdog must eventually fire (`RecoveryEnds`),
+  and if attempts remain it must be able to CONNECT again (`RedialReady`).
+  Readiness does not promise that the channel delivers another call.
+  `Mut_revive` lets a late frame connect on the expired seed, `Mut_stuck`
+  withholds watchdog fairness during this wait, and `Mut_blockredial`
+  refuses the next CONNECT. Each breaks its corresponding property.
 
-Results:
+Results with both expiry orders (TLC 2026.10.05, 36 configurations,
+all with their expected outcome). Counts are distinct states. Runs to
+a counterexample can stop at different counts depending on search order.
 
-- `ConnectHandshake.cfg`: the code's rules.  No error, 12017 distinct
-  states; `ConnectHandshake_big.cfg` (3 CALLs, 3 CONNECTs, 3 nonces): 89929.
-  Four session ids, two for each offer (10609 and 52649 with two ids and
-  the offer apart from the id; 9473 and 34177 before the stale CALL; 1857 and 6421 before encryption;
-  1425 and 4813 before the caller's watchdog could fire first.)
-- `ConnectHandshake_creq.cfg`, `ConnectHandshake_ereq.cfg`: the caller, or
-  the callee, required.  No error: 4833 and 4113 distinct states (4833 and
-  3313 with two ids; 3009 and 2913 before the stale CALL).
-- `ConnectHandshake_narrow.cfg`: the callee with `answer_bw500 = false`.
-  No error, `NarrowOff` included: 6089 distinct states.
-  (Every configuration above is of two 2.0 stations; the counts are those
-  of two minor-3 stations before the wrap.  With `ENarrowOff` FALSE, as in
-  all but `_narrow`, the counts are those before it.)
+- `ConnectHandshake.cfg`: no error, 64,545 states. The larger
+  `ConnectHandshake_big.cfg` (3 CALLs, 3 CONNECTs, 3 nonces) checked
+  534,025 states. It runs in the long suite, not in `make tla-quick`.
+- `ConnectHandshake_recovery.cfg`: 1,945 states, no error. The three
+  negative controls above violate the named properties.
+- `ConnectHandshake_oneid.cfg`: three CONNECTs sharing an id, 8,041 states.
+- `ConnectHandshake_creq.cfg`, `ConnectHandshake_ereq.cfg`: caller or
+  callee required, 26,113 and 21,729 states respectively.
+- `ConnectHandshake_narrow.cfg`, `ConnectHandshake_cnarrow.cfg` and
+  `ConnectHandshake_bothnarrow.cfg`: 500 Hz answering disabled on the
+  callee, caller or both, 32,433, 65,913 and 32,433 states respectively.
 - `ConnectHandshake_oldE.cfg` (a 2.0 caller, a 1.9.27 callee),
   `ConnectHandshake_old26.cfg` (a 2.0 caller, a 1.9.26 callee),
   `ConnectHandshake_oldC.cfg` (a 1.9.27 caller, a 2.0 callee) and
   `ConnectHandshake_oldC24.cfg` (a 1.9.24 caller, a 2.0 callee): no error,
-  `Settles` included, 161 distinct states each.  They never connect: no
-  callee answers.  `ConnectHandshake_old24.cfg` (a 2.0 caller, a 1.9.24
-  callee, which reads any minor): no error, 7649 distinct states; the old
-  callee answers, and the caller ends the call on its ACCEPT.
+  `Settles` included, 321 states each. They never connect: no callee
+  answers. `ConnectHandshake_old24.cfg` (2.0 calling 1.9.24): 38,337 states.
+  The old callee answers, and the caller ends the call on its ACCEPT.
 - `ConnectHandshake_old20.cfg` and `ConnectHandshake_oldC20.cfg` (2.0 and
-  1.9.20, either end calling): **violate `SameLadder`**, 90 and 96 distinct
-  states.  Both send minor 0 and 1.9.20 reads any minor, so neither can
-  tell the other apart and they connect on different ladders.  This is the
-  risk the wrap takes: 1.9.20 was current for two days (1.9.21 followed on
-  2026-10-24).
+  1.9.20, either end calling): **violate `SameLadder`**. Both send minor
+  0 and 1.9.20 reads any minor, so neither can tell the other apart and
+  they connect on different ladders.
 - `Mut_nowindow.cfg`: 2.0 keeps the old rule after the wrap (any minor from
   its lowest, 0, up).  Violates `SameLadder`: a 1.9.24 caller connects to a
   2.0 callee.
@@ -213,6 +223,58 @@ Results:
   a late connect from the fallback ran at the callee's own bandwidth (a
   narrower caller's: other rungs and floor).  Violates `NoDoom`.  The model
   had always kept it (`EFallback` left `eBw` alone); the code had drifted.
+
+## Trace validation: is the code one of the spec's behaviours?
+
+    make -C tests connect_trace
+    TMPDIR=... specs/connect/trace_check.sh 1 100              # each seed its own loss
+    TMPDIR=... specs/connect/trace_check.sh 101 160 0.75 3 4   # 75 % loss, 3 CONNECTs, 4 CALLs
+
+The specs above say what the code should do; nothing so far checked that
+the code does it.  `tests/sim/connect_trace` runs the two real FSMs of the
+sim (tests/sim: the caller CONNECTs once or twice, every frame lost with a
+probability), reads both sessions after every dispatch, and writes each
+change of what `ConnectHandshake` sees as module `TraceData`: both ends'
+states (the callee's fallback is LISTENING with `accept_fallback`), session
+ids and nonces, numbered in order of appearance.  `TraceHandshake.tla` takes
+every step of the spec that goes to the trace's next row or keeps the one it
+is on (a step the trace cannot see: a CALL lost, an ACCEPT keyed again), and
+leaves the rest of the spec's state -- CALLs left, the ACCEPTs in the air,
+rungs, bandwidths, encryption -- to TLC.  The run is a behaviour of the
+spec iff TLC reaches the last row (`TraceNotDone` violated); otherwise TLC
+prints the furthest row matched, and the row after it is where code and
+spec part.
+
+With the longer caller recovery window, 16 of the 250 simulations below
+exposed the opposite order. In seed 7, for example, the ACCEPT ends at
+68180 ms, the callee forgets it at 308180 ms and the caller times out at
+402830 ms. The caller has not heard another frame. Neither timer needs
+to be extended; the trace must still match through the caller's timeout.
+
+With both orders modelled, all 250 traces matched through the final
+row (143 distinct inputs after removing the seed comment). 175 ended
+with both connected, 75 with both idle. Matching a failed connection
+means that the model accounted for it, not that it delivered data.
+
+Historical results:
+
+- The first run rejected seed 7 (47 % loss, 2 CONNECTs) after row 5 of 10:
+  the caller's watchdog fired while the callee was still in its fallback
+  with the session's seed, the caller CONNECTed again, and the callee
+  answered from there.  The spec had both lapse in one step (`PeerLost`), so
+  it never took that path -- nor its case where the new CONNECT picks the
+  same id and gets the old ACCEPT.  Split (`PeerLost`, `EExpire`): every
+  configuration above passes with the counts above (the states were all
+  reachable already, by a caller giving up while calling; the transition
+  was not), and every mutant still fails.
+- Since, with the start rungs read too (the caller's first round,
+  `car_tx_level`, and the rung the callee's ACCEPT names, `accept_level`),
+  each seed picking its SNR (-2..20 dB) and half duplex or not: seeds 1-150
+  (their own loss, 0-69 %, 1-2 CONNECTs, 2-4 CALLs) all accepted; seeds
+  151-250 at 75 % loss, 3 CONNECTs of 4 CALLs, all accepted, up to 19 rows.
+
+Not read yet: bandwidths and encryption (the sim has no crypto callback),
+and the stale CALL (the sim does not delay a decode).
 
 ## ConnectCarrier
 

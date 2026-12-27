@@ -936,6 +936,8 @@ static void disconnect_answered(arq_session_t *sess)
  * heard, and its floor poll has to have reached me) -- and then, if the
  * callee's answer to a keydown of mine already on the air by that mark is
  * still due, once that answer's slot is over.
+ * So a caller that heard only the ACCEPT may outlast the callee's
+ * 240 s decoder fallback: the callee never joined the carousel.
  * At the floor an answer is a 27 s keydown, and the 240 s fell inside it: on
  * NW8L's IONOS MPD at -10 dB (1.9.23, BW500) the caller polled at the floor,
  * the callee keyed its answer at once, and the session ended 6 s before the
