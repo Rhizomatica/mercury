@@ -98,7 +98,8 @@
 (***************************************************************************)
 EXTENDS Naturals
 
-CONSTANTS Tg, W, Acq, R, C, Ld, H, Mutant, Miss
+CONSTANTS Tg, W, Acq, R, C, Ld, H, Mutant, Miss,
+          Res   \* false preambles keep a reservation up all along (#846)
 
 Asks  == {"ofdm", "psk", "nothing"}
 
@@ -166,6 +167,11 @@ Silence == Rm + Tg
 Bound  == IF ClearAt > Silence THEN ClearAt ELSE Silence
 
 \* S's decoder held sync at tt: the FSM's Sensed, at an arbitrary time.
+\* With Res, S keys past the reservation once it has outlasted a keydown of
+\* M's and the guard, counted from the blind bound's end, nothing live
+\* (reservation_outlasted).  Mutant "researly": past it at the bound itself.
+ResBound == IF Res /\ Mutant # "researly" /\ 2 * Silence > Bound THEN 2 * Silence ELSE Bound
+
 SensedAt(tt) == \/ /\ mStart # None /\ mKind = "ofdm" /\ synced
                    /\ mStart + front + Acq <= tt /\ tt < MEnd
                 \* lateabort: S senses M's idle keydown too when it is OFDM,
@@ -197,9 +203,9 @@ SKey == /\ sKey = None
            \* bound, so S keys at any tick past it where it senses nothing.
            ELSE IF Mutant = "lateabort"
            THEN ~SensedAt(t) /\ t >= Bound
-           ELSE /\ t >= Bound
+           ELSE /\ t >= ResBound
                 /\ Clear(t)
-                /\ (t = Bound \/ ~Clear(t - 1))
+                /\ (t = ResBound \/ ~Clear(t - 1))
         /\ sKey' = t
         /\ UNCHANGED <<t, asked, idle, hears, front, mKind, mLen, mStart, m2Kind, m2Len, m2Start, synced, dec>>
 
@@ -231,6 +237,8 @@ Meet(a, b, c, d) == a < d /\ c < b
 NoOverlap == sKey = None
            \/ ( (mStart = None \/ ~Meet(sKey, sKey + Ld, mStart, MEnd))
               /\ (m2Start = None \/ ~Meet(sKey, sKey + Ld, m2Start, M2End)) )
+\* ...over M's answer alone, sensed or not: what the longer wait buys.
+NoOverlapAnswer == sKey = None \/ mStart = None \/ ~Meet(sKey, sKey + Ld, mStart, MEnd)
 \* ...whenever S sensed M's answer or decoded a frame of it.
 NoOverlapSeen == (synced \/ Known) => NoOverlap
 =============================================================================
