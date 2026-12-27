@@ -25,9 +25,10 @@
 (*                                                                         *)
 (*   C, out of CALLs, may hear an ACCEPT of its session: it sends a       *)
 (*   DISCONNECT, and E listens again.  Connected, C gives up on an E that *)
-(*   never answers after ARQ_CAR_PEER_LOST_MS (PeerLost).  E's kept seed  *)
-(*   lapses as long after its last ACCEPT, so later (EExpire): C may      *)
-(*   CONNECT again meanwhile, and E answer from its fallback.             *)
+(*   never answers (PeerLost). E's seed lapses 240 s after its last      *)
+(*   ACCEPT. C may give up first and redial into the fallback, or wait   *)
+(*   longer for floor recovery or an answer (#623). In that case the     *)
+(*   seed is gone: only PeerLost can end C's wait.                        *)
 (*                                                                         *)
 (*   Both connected, C's lost-peer watchdog may fire first (it last heard *)
 (*   E earlier than E heard it): C is idle, E still connected until its   *)
@@ -211,6 +212,7 @@ EHolds == eSt \in {"accepting", "fallback"}
 \* The application asks C to connect: a new session.
 AppConnect ==
     /\ cSt = "idle" /\ cSessions < S
+    /\ ~(Mutant = "blockredial" /\ cSid # 0 /\ cSid = eSid /\ eSt = "listening")
     /\ \E s \in Sids, b \in Bws : cSid' = s /\ cBw' = b /\ cAsk' = b
     /\ cSt' = "calling" /\ cCalls' = R /\ cSessions' = cSessions + 1
     /\ cNonce' = 0 /\ cLevel' = 0
@@ -358,11 +360,10 @@ EFallback ==
     /\ UNCHANGED <<cSt, cSid, cCalls, cNonce, cLevel, cSessions, cBw, eSid, eNonce, eLevel, sent>>
     /\ UNCHANGED <<eLeft, deaf, cPast>> /\ UNCHANGED cryptoVars
 
-\* The kept seed lapses (ARQ_CAR_PEER_LOST_MS after E's last ACCEPT) -- with
-\* no caller connected on it: C took the ACCEPT before E sent its last, so
-\* its own watchdog (PeerLost) fires first.
+\* Only E's clock controls the decoder fallback. C may still be waiting
+\* for a floor poll or its answer (car_lost_at), even on this session.
 EExpire ==
-    /\ eSt = "fallback" /\ ~(cSt = "connected" /\ cSid = eSid)
+    /\ eSt = "fallback"
     /\ eSt' = "listening"
     /\ sent' = {} /\ UNCHANGED <<cSt, cSid, cCalls, cNonce, cLevel, cSessions, cBw, eSid, eNonce, eLevel, eBw>>
     /\ UNCHANGED <<eLeft, deaf, cPast>> /\ UNCHANGED cryptoVars
@@ -387,17 +388,15 @@ ForeignCall ==
 \* (On another bandwidth the ends cap their rungs and pick their floor apart:
 \* NoDoom catches it.)
 FirstFrame ==
-    /\ cSt = "connected" /\ EHolds /\ eSid = cSid
+    /\ cSt = "connected" /\ eSid = cSid
+    /\ EHolds \/ (Mutant = "revive" /\ eSt = "listening")
     /\ cNonce = eNonce /\ cLevel = eLevel
     /\ eSt' = "connected"
     /\ UNCHANGED <<cSt, cSid, cCalls, cNonce, cLevel, cSessions, cBw, eSid, eNonce, eLevel, eBw, sent>>
     /\ UNCHANGED <<eLeft, deaf, cPast>> /\ UNCHANGED cryptoVars
 
-\* C connected, E never: C's watchdog fires (ARQ_CAR_PEER_LOST_MS after the
-\* ACCEPT it took).  E's kept seed lapses later (EExpire); until then C may
-\* CONNECT again and E answer it from the fallback -- the same ACCEPT if C
-\* picked the same id (trace validation found the code doing this, sim
-\* seed 7: the two lapsed in one step here before 2026-11-23).
+\* C connected, E never: C's watchdog fires. If E still holds the seed,
+\* a redial with the same id gets the same ACCEPT.
 PeerLost ==
     /\ cSt = "connected" /\ eSt # "connected"
     /\ cSt' = "idle"
@@ -445,10 +444,18 @@ Done == /\ \/ cSt = "connected" /\ eSt = "connected"
 Next == AppConnect \/ Call \/ HearAccept \/ HearNarrowAccept \/ HearOldAccept \/ CallGiveUp \/ EFallback \/ EExpire \/ StaleAccept
         \/ ForeignCall \/ FirstFrame \/ PeerLost \/ CLinkLost \/ ELinkLost \/ StaleCall \/ Done
 
+\* E never joined and has already forgotten the seed. No late first
+\* frame, no change of session: only C giving up can make progress.
+WaitingAlone == cSt = "connected" /\ eSt = "listening"
+NoRevival == [][WaitingAlone => PeerLost]_vars
+RecoveryEnds == WaitingAlone ~> (cSt = "idle")
+RedialReady == (WaitingAlone /\ cSessions < S) ~> (cSt = "idle" /\ ENABLED AppConnect)
+
 \* Timers run out and the channel is not an adversary for ever: C's first
 \* round, possible again and again, gets through at last.
 Spec == Init /\ [][Next]_vars
-        /\ WF_vars(Call) /\ WF_vars(CallGiveUp) /\ WF_vars(EExpire) /\ WF_vars(PeerLost) /\ WF_vars(EFallback)
+        /\ WF_vars(Call) /\ WF_vars(CallGiveUp) /\ WF_vars(EExpire) /\ WF_vars(EFallback)
+        /\ WF_vars(PeerLost /\ ~(Mutant = "stuck" /\ WaitingAlone))
         /\ WF_vars(ELinkLost)
         /\ SF_vars(FirstFrame)
 
