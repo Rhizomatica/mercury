@@ -90,12 +90,18 @@ void test_connect_report_of_0_db_is_kept(void)
     uint64_t at = 99;
     car_seed_snr(&car, NAN, NAN);                     /* no report */
     TEST_ASSERT_FALSE(car_ui_peer_snr(&car, &db, &at));
+    TEST_ASSERT_FALSE(car.snr_valid);
 
     car_seed_snr(&car, NAN, 0.0f);                    /* 0 dB, no reading of mine */
     TEST_ASSERT_TRUE(car_ui_peer_snr(&car, &db, &at));
     TEST_ASSERT_EQUAL_FLOAT(0.0f, db);
     TEST_ASSERT_EQUAL_UINT64(0, at);                  /* the connect's */
     TEST_ASSERT_TRUE(isnan(peer_hears_me_db(&car)));  /* raw until the peer reports again */
+
+    car_seed_snr(&car, 0.0f, -3.0f);
+    TEST_ASSERT_TRUE(car.snr_valid);
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, car.snr_ema);
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, car.peer_snr_mine);
 
     car_seed_snr(&car, 5.0f, -3.0f);                  /* with a reading of mine */
     TEST_ASSERT_TRUE(car_ui_peer_snr(&car, &db, &at));

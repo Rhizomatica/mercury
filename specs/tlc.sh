@@ -46,6 +46,11 @@ mkdir -p "$out"
 missing=0
 for f in "$here"/*/*.cfg; do
     d=${f%/*}; d=${d##*/}; c=${f##*/}; c=${c%.cfg}
+    # These require TraceData.tla from the corresponding two-FSM run.
+    case "$d/$c" in
+        connect/TraceHandshake|teardown/TraceTeardown)
+            [ -f "$here/$d/trace_check.sh" ] && continue ;;
+    esac
     grep -Eq "^$d[[:space:]]+$c([[:space:]]|\$)" "$here/tlc.list" ||
         { echo "no tlc.list line: $d/$c" >&2; missing=1; }
 done
