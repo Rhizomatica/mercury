@@ -168,6 +168,42 @@ static size_t some_read(void *ctx, uint8_t *buf, size_t max)
     return max;
 }
 
+/* A short reply can consist entirely of the requested gap. That need
+ * not be a repeat: the receiver asks for its first missing piece. */
+static void check_gap_cursor(int lv, int overlap)
+{
+    car_frame_t *fr = car.txbuf;
+    car.master = true;
+    car.io.tx_read = some_read;
+    open_block(&car, 16);
+    car_sblock_t *s = &car.sb[0];
+    TEST_ASSERT_EQUAL_INT(1, build_round(&car, 3, 1, 0, fr, 0));
+    int next = s->next;
+    TEST_ASSERT_EQUAL_INT(5, next);
+    msg_t poll = {0}, data;
+    poll.base = s->id;
+    poll.gap = next - overlap;
+    poll.need[0] = s->K - poll.gap;
+    apply_need(&car, &poll);
+    TEST_ASSERT_EQUAL_INT(1, build_round(&car, lv, 1, 1, fr, 0));
+    TEST_ASSERT_TRUE(decode_data(fr->bytes, fr->len, &data, piece_of(&car)));
+    int cursor = poll.gap;
+    for (int i = 0; i < data.nseg; i++) {
+        TEST_ASSERT_EQUAL_INT(cursor, data.seg[i].first);
+        cursor += data.seg[i].count;
+    }
+    TEST_ASSERT_GREATER_THAN_INT(next, cursor);
+    TEST_ASSERT_EQUAL_INT(cursor, s->next);
+    TEST_ASSERT_EQUAL_INT(cursor, s->sent);
+    TEST_ASSERT_EQUAL_INT(cursor - next, s->round_sent);
+    car.pat_waiting = true;
+    TEST_ASSERT_TRUE(tx_on_pattern(&car, CAR_PATTERN_ACK));
+    TEST_ASSERT_EQUAL_INT(poll.need[0] - (cursor - next), s->need);
+}
+
+void test_mfsk_gap_advances_the_piece_cursor(void) { check_gap_cursor(1, 0); }
+void test_gap_counts_only_the_fresh_suffix(void) { check_gap_cursor(3, 1); }
+
 void test_a_failed_car_opens_no_block(void)
 {
     car_io_t io;
@@ -391,6 +427,8 @@ int main(void)
     RUN_TEST(test_the_floor_still_probes_up);
     RUN_TEST(test_buffer_counts_the_bytes_held_for_compression);
     RUN_TEST(test_an_unknown_compression_tag_fails_the_session);
+    RUN_TEST(test_mfsk_gap_advances_the_piece_cursor);
+    RUN_TEST(test_gap_counts_only_the_fresh_suffix);
     RUN_TEST(test_a_failed_car_opens_no_block);
     RUN_TEST(test_a_clean_drops_the_bytes_held_for_compression);
     RUN_TEST(test_a_compressed_block_streams_by_segment);

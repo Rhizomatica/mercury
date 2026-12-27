@@ -34,14 +34,14 @@ static void frame(uint8_t *f, int bytes, int k)
 }
 
 /* Append codec's burst for f, then silence, to pb at *n. */
-static void burst(const modem_backend_t *b, void *c, const uint8_t *f, int16_t *pb, int *n)
+static void burst(const modem_backend_t *b, void *c, const uint8_t *f, int16_t *pb, int *n, int gap)
 {
     int16_t *tmp = malloc(sizeof(int16_t) * 2 * (size_t)b->n_tx_samples(c) + 65536);
     int k = b->preamble_tx(c, tmp);
     k += b->rawdata_tx(c, tmp + k, f);
     k += b->postamble_tx(c, tmp + k);
     memcpy(pb + *n, tmp, sizeof(int16_t) * (size_t)k);
-    *n += k + 8000;
+    *n += k + gap;
     free(tmp);
 }
 
@@ -54,14 +54,17 @@ void test_ctl_hears_both(void)
     frame(b, bytes, 2);
     int cap = 8000 * 20, n = 4000;
     int16_t *pb = calloc((size_t)cap, sizeof(int16_t));
-    burst(be, ctx, a, pb, &n);           /* the control mode, from the wrapper itself */
-    burst(pk, psk, b, pb, &n);           /* the short control frame */
+    burst(be, ctx, a, pb, &n, 8000);     /* the control mode, from the wrapper itself */
+    burst(pk, psk, b, pb, &n, 8000);     /* the short control frame */
     for (int i = 0; i < cap; i++) {
         double v = pb[i] * 0.5 + 200.0 * gauss();
         pb[i] = (int16_t)lrint(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
     }
     int seen_a = 0, seen_b = 0;
     for (int off = 0; off < cap;) {
+        /* An old or badly delayed notification must leave both decoders alone. */
+        modem_ctl_after_psk3(ctx, -2001);
+        modem_ctl_after_psk3(ctx, 4000);
         int nin = be->nin(ctx);
         if (off + nin > cap) break;
         int k = be->rawdata_rx(ctx, got, pb + off);
@@ -88,7 +91,7 @@ void test_ctl_flush_drops_a_cut_short_frame(void)
     frame(b, bytes, 3);
     int cap = 8000 * 12, n = 4000;
     int16_t *pb = calloc((size_t)cap, sizeof(int16_t));
-    burst(pk, psk, b, pb, &n);
+    burst(pk, psk, b, pb, &n, 8000);
     int len = n - 8000 - 4000;
     for (int pct = 50; pct <= 90; pct += 10) {
         int cut = 4000 + len * pct / 100, seen = 0, flushed = 0;
@@ -113,10 +116,96 @@ void test_ctl_flush_drops_a_cut_short_frame(void)
     free(pb);
 }
 
+/* This PSK3 payload makes the DATAC16 receiver acquire the tail as
+ * control. Without the payload notification it reports sync 159 ms
+ * later and misses even a clean DATAC16 reply starting at the tail. */
+static void psk3_then_control(int gap_ms, int notify_ms)
+{
+    void *p = pk->open(MERCURY_MODE_PSK3);
+    TEST_ASSERT_NOT_NULL(p);
+    pk->configure(p, 1, 0);
+    uint8_t a[512], b[64], got[512];
+    int data = pk->bits_per_frame(p) / 8, bytes = be->bits_per_frame(ctx) / 8;
+    TEST_ASSERT_TRUE(data <= (int)sizeof(a) && bytes <= (int)sizeof(b));
+    frame(a, data, 1);
+    frame(b, bytes, 20);
+    const uint16_t seed = 0x75b1;
+    a[data - 2] ^= seed >> 8; a[data - 1] ^= (uint8_t)seed;
+    b[bytes - 2] ^= seed >> 8; b[bytes - 1] ^= (uint8_t)seed;
+    int cap = 8000 * 12, n = 8083;
+    int16_t *pb = calloc((size_t)cap, sizeof(int16_t));
+    TEST_ASSERT_NOT_NULL(pb);
+    burst(pk, p, a, pb, &n, gap_ms > 0 ? 8 * gap_ms : 0);
+    if (gap_ms >= 0) burst(be, ctx, b, pb, &n, 0);
+    uint64_t before = s_rng;
+    s_rng = 312958;
+    for (int i = 0; i < cap; i++)
+        pb[i] = (int16_t)lrint(pb[i] * 0.5 + 300.0 * gauss());
+    s_rng = before;
+
+    pk->set_crc_seed(p, seed, 0);
+    pk->unsync(p);
+    int end = 0;
+    for (int off = 0; off < cap;) {
+        int nin = pk->nin(p);
+        if (off + nin > cap) break;
+        int k = pk->rawdata_rx(p, got, pb + off);
+        off += nin;
+        if (k) {
+            TEST_ASSERT_EQUAL_INT(data, k);
+            TEST_ASSERT_EQUAL_MEMORY(a, got, data);
+            TEST_ASSERT_TRUE(pk->rx_crc_seeded(p));
+            end = off;
+            break;
+        }
+    }
+    pk->close(p);
+    TEST_ASSERT_NOT_EQUAL(0, end);
+
+    be->set_crc_seed(ctx, seed, 0);
+    be->unsync(ctx);
+    int heard = 0, first = 0, steps = 0;
+    for (int off = 0; off < cap;) {
+        TEST_ASSERT_TRUE(++steps < 600);
+        int nin = be->nin(ctx);
+        if (off + nin >= end + notify_ms * 8) {
+            modem_ctl_after_psk3(ctx, off - end);
+            nin = be->nin(ctx);
+        }
+        if (off + nin > cap) break;
+        int k = be->rawdata_rx(ctx, got, pb + off);
+        off += nin;
+        int sync = 0;
+        float snr;
+        be->get_stats(ctx, &sync, &snr);
+        if (sync && !first && off > end + notify_ms * 8) first = off - end;
+        if (k) {
+            TEST_ASSERT_EQUAL_INT(bytes, k);
+            TEST_ASSERT_EQUAL_MEMORY(b, got, bytes);
+            TEST_ASSERT_EQUAL_INT(FREEDV_MODE_DATAC16, be->rx_mode(ctx));
+            heard++;
+        }
+    }
+    free(pb);
+    TEST_ASSERT_EQUAL_INT(gap_ms < 0 ? 0 : 1, heard);
+    if (gap_ms < 0) TEST_ASSERT_EQUAL_INT(0, first);
+    else TEST_ASSERT_TRUE(first > 250 * 8 && first <= 700 * 8);
+}
+
+void test_ctl_releases_psk3_tail(void) { psk3_then_control(-1, 20); }
+void test_ctl_keeps_immediate_reply(void) { psk3_then_control(0, 20); }
+void test_ctl_keeps_delayed_reply(void) { psk3_then_control(300, 20); }
+/* The false lock has already advanced by the time the payload reports. */
+void test_ctl_late_notice_keeps_reply(void) { psk3_then_control(0, 180); }
+
 int main(void)
 {
     UNITY_BEGIN();
     RUN_TEST(test_ctl_hears_both);
     RUN_TEST(test_ctl_flush_drops_a_cut_short_frame);
+    RUN_TEST(test_ctl_releases_psk3_tail);
+    RUN_TEST(test_ctl_keeps_immediate_reply);
+    RUN_TEST(test_ctl_keeps_delayed_reply);
+    RUN_TEST(test_ctl_late_notice_keeps_reply);
     return UNITY_END();
 }

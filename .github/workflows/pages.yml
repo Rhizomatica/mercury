@@ -1,0 +1,69 @@
+# Mercury CI Pipeline - GitHub Pages
+#
+# Triggers:
+#   - Automatically on pushes to mercuryv2 that change docs/
+#   - Manually via workflow_dispatch
+#
+# Builds docs/ with Jekyll and publishes it to
+# https://rhizomatica.github.io/mercury/
+#
+# Needs Settings > Pages > Source set to "GitHub Actions".  With "Deploy from a
+# branch", GitHub also runs its own job on every push, whatever it changed.
+
+name: Pages
+
+on:
+  push:
+    branches: [mercuryv2]
+    paths:
+      - 'docs/**'
+  workflow_dispatch:
+
+# One deployment at a time.  One that has started is left to finish; of those
+# waiting behind it, GitHub keeps only the newest.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build site
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: read   # Jekyll reads the site's URL from the Pages settings
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # Renders the .md files too: PRIVACY.html, which the AltStore listing
+      # links to, only exists once this has run.
+      - name: Build with Jekyll
+        uses: actions/jekyll-build-pages@v1
+        with:
+          source: ./docs
+          destination: ./_site
+
+      - name: Upload site
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: ./_site
+
+  deploy:
+    name: Deploy site
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15   # above the action's own 10 min
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v5
