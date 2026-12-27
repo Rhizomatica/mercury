@@ -307,8 +307,11 @@ struct OFDM *ofdm_create(const struct OFDM_CONFIG *config) {
   ofdm->cell_ifft = NULL;
   if (ofdm->cell_est == 3 || ofdm->cell_est == 4) {
     ofdm->cell_ifft = kiss_fft_alloc(2 * ofdm->nc, 1, NULL, NULL);
-    if (!ofdm->cell_ifft)
+    if (!ofdm->cell_ifft) {
       ofdm->cell_est = ofdm->cell_est == 4 ? 2 : (ofdm->bps == 4 ? 1 : 0);
+      /* Keep the fallback estimator and its original LLR scale together. */
+      if (!strcmp(ofdm->mode, "datac1")) ofdm->EsNodB = 3.0f;
+    }
   }
   ofdm->acq_fft_en = true; /* FFT acquisition search on by default */
   ofdm->acq_fold_en = false;
@@ -418,8 +421,9 @@ struct OFDM *ofdm_create(const struct OFDM_CONFIG *config) {
   assert(ofdm->rxbuf != NULL);
   for (int i = 0; i < ofdm->nrxbuf; i++) ofdm->rxbuf[i] = 0;
 
-  ofdm->pilots =
-      (complex float *)MALLOC(sizeof(complex float) * (ofdm->nc + 2));
+  bool clip_ref = ofdm->cell_est == 3 && ofdm->bps == 4 && ofdm->clip_en;
+  ofdm->pilots = (complex float *)MALLOC(sizeof(complex float) *
+                                         (ofdm->nc + 2) * (clip_ref ? 2 : 1));
   assert(ofdm->pilots != NULL);
 
   /*
@@ -612,6 +616,23 @@ struct OFDM *ofdm_create(const struct OFDM_CONFIG *config) {
     ofdm->pilot_samples[i] = temp[j];
   }
 
+  /* The first clipper acts on the known pilot, and can leave a
+   * repeatable ripple as large as a weak echo. Undo it in the channel
+   * estimate only. Keep the mean level for the data demapper. */
+  ofdm->cell_pilots = ofdm->pilots;
+  if (clip_ref && ofdm->tx_nlower == ofdm->rx_nlower) {
+    complex float *ref = ofdm->pilots + ofdm->nc + 2;
+    for (int k = 0; k < ofdm->m; k++)
+      temp[k] *= ofdm->amp_scale * ofdm->clip_gain1;
+    ofdm_clip(temp, OFDM_PEAK, ofdm->m);
+    dft(ofdm, ref, temp);
+    float mean = 0;
+    for (int k = 1; k <= ofdm->nc; k++)
+      mean += crealf(ref[k] * conjf(ofdm->pilots[k])) / ofdm->nc;
+    for (int k = 1; k <= ofdm->nc; k++)
+      ref[k] = cabsf(ref[k]) > 0.5f * mean ? mean / conjf(ref[k]) : ofdm->pilots[k];
+    ofdm->cell_pilots = ref;
+  }
   FREE(temp);
 
   /* calculate constant used to normalise timing correlation maximum */
@@ -2341,16 +2362,83 @@ static void pilot_power(kiss_fft_cfg ifft, int nc, const complex float *row,
     power[i] += out[i].r * out[i].r + out[i].i * out[i].i;
 }
 
+/* The first peak in a close pair is pulled towards (or away from)
+ * the second one. Refit the two phase ramps together. At each step
+ * solve the 2-by-2 complex normal equations for both rows. Their
+ * residual gives a common, bounded delay correction for each path. */
+static bool pilot_pair(int nc, complex float first, complex float second,
+                       complex float *a, complex float *b,
+                       complex float *ha, complex float *hb) {
+  complex float step[2] = {first, second};
+  complex float va[nc], vb[nc];
+  for (int i = 0; i < nc; i++) {
+    va[i] = a[i + 1] + ha[i + 1];
+    vb[i] = b[i + 1] + hb[i + 1];
+  }
+  for (int pass = 0; pass <= 2; pass++) {
+    complex float s[2] = {0}, t[2] = {0}, cross = 0, u = 1, v = 1;
+    for (int i = 0; i < nc; i++) {
+      s[0] += va[i] * u;
+      t[0] += vb[i] * u;
+      s[1] += va[i] * v;
+      t[1] += vb[i] * v;
+      cross += u * conjf(v);
+      u *= step[0];
+      v *= step[1];
+    }
+    float det = nc * nc - crealf(cross * conjf(cross));
+    /* Nearly collinear ramps: retain the sequential fit. */
+    if (det < 0.1f * nc * nc) return false;
+    complex float sa[2] = {(nc * s[0] - cross * s[1]) / det,
+                           (nc * s[1] - conjf(cross) * s[0]) / det};
+    complex float sb[2] = {(nc * t[0] - cross * t[1]) / det,
+                           (nc * t[1] - conjf(cross) * t[0]) / det};
+    float grad[2] = {0};
+    u = v = 1;
+    for (int i = 0; i < nc; i++) {
+      complex float pa = sa[0] * conjf(u) + sa[1] * conjf(v);
+      complex float pb = sb[0] * conjf(u) + sb[1] * conjf(v);
+      complex float ra = va[i] - pa, rb = vb[i] - pb;
+      if (pass == 2) {
+        ha[i + 1] = pa;
+        hb[i + 1] = pb;
+        a[i + 1] = ra;
+        b[i + 1] = rb;
+      } else {
+        float x = i - 0.5f * (nc - 1);
+        grad[0] += x * cimagf(u * (conjf(sa[0]) * ra + conjf(sb[0]) * rb));
+        grad[1] += x * cimagf(v * (conjf(sa[1]) * ra + conjf(sb[1]) * rb));
+      }
+      u *= step[0];
+      v *= step[1];
+    }
+    if (pass == 2) break;
+    for (int k = 0; k < 2; k++) {
+      float power = crealf(sa[k] * conjf(sa[k]) + sb[k] * conjf(sb[k]));
+      float bend = nc * (nc * nc - 1) * (1.0f / 12) * power;
+      if (bend > 0) {
+        float limit = 0.25f * TAU / (2 * nc);
+        step[k] *= cmplx(fmaxf(-limit, fminf(limit, -grad[k] / bend)));
+      }
+    }
+  }
+  return true;
+}
+
 /* Each delayed copy is a phase ramp across the carriers. Find delays
  * common to both pilot rows, but fit their complex gains independently:
  * the paths can fade and turn between rows. Subtract each fitted ramp
  * before looking for the next one (matching pursuit). */
-static void fit_pilot_paths(kiss_fft_cfg ifft, int nc, bool refine,
-                            complex float *a,
+static void fit_pilot_paths(const struct OFDM *ofdm, complex float *a,
                             complex float *b, complex float *ha,
                             complex float *hb) {
+  const bool qam16 = ofdm->bps == 4;
+  const bool refine = qam16 || ofdm->cell_est == 4;
+  kiss_fft_cfg ifft = ofdm->cell_ifft;
+  const int nc = ofdm->nc;
   const int bins = 2 * nc;
-  float min_power = 0.0f;
+  float total = 0.0f;
+  complex float first = 1;
   float power[bins];
   for (int i = 1; i <= nc; i++) ha[i] = hb[i] = 0;
   for (int path = 0; path < 4; path++) {
@@ -2404,8 +2492,18 @@ static void fit_pilot_paths(kiss_fft_cfg ifft, int nc, bool refine,
     /* Do not fit peaks in pilot noise. A further path must account
      * for at least a quarter of the remaining power across both rows. */
     float fitted = crealf(sa * conjf(sa) + sb * conjf(sb)) / nc;
-    if (path == 0 && refine) min_power = 0.02f * energy;
-    if (path && (fitted <= 0.25f * energy || fitted < min_power)) break;
+    if (path && fitted <= 0.25f * energy) break;
+    if (refine) {
+      if (path == 0) {
+        total = energy;
+        first = step;
+      } else {
+        /* The compensated pilot resolves a weak second path. Keep
+         * the higher floor for later peaks in the residual. */
+        if (fitted < (qam16 && path == 1 ? 0.004f : 0.02f) * total) break;
+        if (qam16 && path == 1 && pilot_pair(nc, first, step, a, b, ha, hb)) continue;
+      }
+    }
     sa /= nc;
     sb /= nc;
     r = 1;
@@ -2452,14 +2550,11 @@ static void cell_pilot_rows(struct OFDM *ofdm, complex float *h_this,
   complex float step = 0.0f;
 
   for (int i = 1; i <= nc; i++) {
-    a[i] = ofdm->rx_sym[1][i] * conjf(ofdm->pilots[i]);
-    b[i] = ofdm->rx_sym[ofdm->ns + 1][i] * conjf(ofdm->pilots[i]);
+    a[i] = ofdm->rx_sym[1][i] * conjf(ofdm->cell_pilots[i]);
+    b[i] = ofdm->rx_sym[ofdm->ns + 1][i] * conjf(ofdm->cell_pilots[i]);
   }
   if (ofdm->cell_est == 3) {
-    /* On a strong 16-QAM signal even the clipper's residual can
-     * pass the relative test. Fitting it as another path makes
-     * the decision-directed SNR turn down above 18 dB. */
-    fit_pilot_paths(ofdm->cell_ifft, nc, ofdm->bps == 4, a, b, h_this, h_next);
+    fit_pilot_paths(ofdm, a, b, h_this, h_next);
     return;
   }
   for (int i = 1; i < nc; i++)
@@ -2468,7 +2563,7 @@ static void cell_pilot_rows(struct OFDM *ofdm, complex float *h_this,
   /* Use the phase step of the original pilots. The fitter leaves
    * residuals in a and b and the fitted part in h_this and h_next. */
   if (mixed)
-    fit_pilot_paths(ofdm->cell_ifft, nc, true, a, b, h_this, h_next);
+    fit_pilot_paths(ofdm, a, b, h_this, h_next);
 
   complex float r = 1.0f;
   for (int i = 1; i <= nc; i++) {
