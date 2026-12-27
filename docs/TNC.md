@@ -1279,6 +1279,8 @@ floor), and `PENDING` is the only thing that keeps it there (#527).  It is
 repeated every 20 s while the lock lasts, and ends with `CANCELPENDING` two
 seconds after the lock is gone if no CALL for this station followed: a frame
 for another station, or noise, holds the host for its length and that grace.
+A frame Mercury answers without a session (a caller's DISCONNECT sent again, an
+`ACCEPT` that came too late) holds it until two seconds after the answer.
 A lock that outlasts any frame (45 s) is noise and is released.  The 500 Hz
 MFSK is left out of this, at every bandwidth (the floor a BW500 station
 listens on, the second listener above it): on the 40 m band its carrier
@@ -1351,7 +1353,18 @@ hear what they hear while a call is placed and answered: the caller's a
 every 20 s.  A session that ends before `CONNECTED` (the peer's key did not
 match, or the link was lost) is reported as a call that failed: `DISCONNECTED`
 to the caller's host, `CANCELPENDING` then `DISCONNECTED` to the called
-station's.
+station's.  Such a session ends at once: nothing of it may go on the air any
+more, so, as with `ABORT`, nothing is drained first.  One DISCONNECT tells
+the peer; the caller's goes in two copies, except on the MFSK floor.  This
+is also how `required` mode ends a session the peer answered in the clear.
+
+A station that answers a CALL offering encryption in the clear (its
+`[crypto]` is off, or it has no key for the caller) logs
+`<call>'s CALL offers encryption; answering in the clear (encryption is off
+here, or there is no key for it)` as it answers.  A caller in `required` mode
+then hangs up at once, often before the called station's host is told
+`CONNECTED`; the line is how that host can learn why, and turn encryption on
+and call back if it holds the caller's key.
 
 ### ENCRYPTED LINK / UNENCRYPTED LINK
 
@@ -1710,7 +1723,10 @@ empty.  So a `BUFFER 0` before `DISCONNECTED` means delivered, and a last
 `BUFFER` above `0` at `DISCONNECTED` means that many bytes are not known to
 have arrived (some may have: their acknowledgement can be what was lost).  Up
 to 1.9.28 a `BUFFER 0` could come about a second before the `DISCONNECTED` of a
-session the peer ended with bytes unacknowledged (#834).  Bytes the host itself
+session the peer ended with bytes unacknowledged (#834).  Up to 1.9.29 the peer
+also acknowledged what arrived after its own program had hung up, and dropped
+it, so `BUFFER 0` could come for bytes that program never read; now those stay
+on `BUFFER`.  Bytes the host itself
 discards leave the count at once: `ABORT`, `CLEANTXBUFFER`, and a `CONNECT` that
 replaces a session still ending.
 
@@ -1916,4 +1932,4 @@ Client                          Mercury
 
 - [The carousel data plane](CAROUSEL-ARQ.md) — the ARQ data link and its wire formats.
 - [ARQ Protocol & Architecture](ARQ.md) — the connection FSM; mostly the history of the 1.9.x data plane.
-- [Mercury README](../README.md) — Build instructions, CLI usage, project links.
+- [Mercury README](https://github.com/Rhizomatica/mercury#readme) — Build instructions, CLI usage, project links.
