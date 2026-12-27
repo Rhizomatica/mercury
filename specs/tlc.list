@@ -346,3 +346,7 @@ turns     Mut_reuse                        CarouselTurns      NoOverlap         
 turns     Mut_spentany                     CarouselTurns      NoOverlap              quick
 turns     Mut_researly                     AbortKey           NoOverlapAnswer        quick
 turns     Mut_stalesync                    AbortKey           NoOverlap              quick
+turns     HeldPoll                         HeldPoll           ok                     quick
+turns     Mut_hp_keep                      HeldPoll           NoStalePoll            quick
+turns     Mut_hp_always                    HeldPoll           AsPlanned              quick
+turns     Mut_hp_rest                      HeldPoll           AckGoes                quick
