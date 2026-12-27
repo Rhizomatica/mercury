@@ -244,9 +244,11 @@ close paths can pull the peak of the first one away from its true delay.
 Keep the sequential fit if the two ramps are almost parallel. In addition
 to explaining more than a quarter of the residual energy, the second
 path must explain at least 0.4% of the original pilot energy; later paths
-still need 2%. If the search FFT is unavailable, use the three-carrier
-smoother and its original S/N map. The narrow and 64-QAM modes do not
-use this fit.
+still need 2%. The fitted pilots use a 9 dB soft-decision scale instead
+of 10 dB to avoid overconfidence in deep notches. This does not change
+the reported S/N. If the search FFT is unavailable, use the three-carrier
+smoother, its 10 dB scale and its original S/N map. The narrow and
+64-QAM modes do not use this fit.
 
 **DATAC1: fitting the paths.**  Its 27 pilots per row describe the same
 paths across the band.  Each delayed copy is a phase ramp across carriers.

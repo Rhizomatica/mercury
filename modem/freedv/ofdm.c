@@ -311,6 +311,8 @@ struct OFDM *ofdm_create(const struct OFDM_CONFIG *config) {
       ofdm->cell_est = ofdm->bps == 4 ? 1 : 0;
       /* Keep the fallback estimator and its original LLR scale together. */
       if (!strcmp(ofdm->mode, "datac1")) ofdm->EsNodB = 3.0f;
+      if (!strcmp(ofdm->mode, "qam16c2") || !strcmp(ofdm->mode, "qam16c2w"))
+        ofdm->EsNodB = 10.0f;
     }
   }
   ofdm->acq_fft_en = true; /* FFT acquisition search on by default */

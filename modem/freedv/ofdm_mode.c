@@ -157,7 +157,7 @@ void ofdm_init_mode(char mode[], struct OFDM_CONFIG *config) {
     memset(config->tx_uw, 0, config->nuwbits);
     memcpy(config->tx_uw, uw, sizeof(uw));
     memcpy(&config->tx_uw[config->nuwbits - sizeof(uw)], uw, sizeof(uw));
-    config->EsNodB = 10;
+    config->EsNodB = 9.0f; /* LLR scale with the fitted 16-QAM pilots */
     config->codename = "H_16200_9720";
     config->tx_bpf_proto = filtP1150S1350;
     config->tx_bpf_proto_n = sizeof(filtP1150S1350) / sizeof(float);
@@ -522,7 +522,7 @@ void ofdm_init_mode(char mode[], struct OFDM_CONFIG *config) {
     ofdm_init_mode(qam ? "qam16c2" : "datac1", config);
     strcpy(config->mode, mode);
     config->cell_est = 0; /* wide-mode estimators not fitted for 9 carriers */
-    if (!qam) config->EsNodB = 3.0f; /* keep DATAN1's decoder scale */
+    config->EsNodB = qam ? 10.0f : 3.0f; /* keep the narrow decoder scales */
     config->nc = 9;
     config->np = qam ? 12 : 24;
     config->ns = 8;
