@@ -1681,6 +1681,27 @@ void test_mfsk_modem_lost_tail_does_not_restart_sync(void)
     TEST_ASSERT_FALSE(prev);
 }
 
+/* This station starts inside the last burst's tail, just outside the
+ * two-symbol postamble alias. Rejecting that whole region before CRC
+ * failure lost the preamble and let ARQ's reservation lapse while R
+ * was still sending, even though its payload eventually decoded. */
+void test_mfsk_modem_senses_a_burst_near_an_unsettled_tail(void)
+{
+    static const int bad[] = {1};
+    const double clock = 1.01, at = 25.47;
+    be->close(ctx);
+    ctx = be->open(MERCURY_MODE_MFSK_N32);
+    TEST_ASSERT_NOT_NULL(ctx);
+    train_t r = burst_train_ex(-8.0, bad, 1, 10, 2.0,
+                               (train_opt_t){ .clock = clock, .r_at_s = at, .pat = 10 });
+    TEST_ASSERT_TRUE(r.decoded & 2);
+    long hits[16], start = lround(clock * (5.0 + at) * be->sample_rate(ctx));
+    int n = mfsk_carrier_hits(ctx, hits, 16);
+    for (int i = 0; i < n; i++)
+        if (labs(hits[i] - start) <= be->nin(ctx)) return;
+    TEST_FAIL_MESSAGE("missed the overlapping station's preamble");
+}
+
 /* ...and after a lost burst at a sample clock off by a few tenths of a percent, on MFSK500
  * as well, whose 320-symbol payload hosts preamble-shaped phantoms: a hit inside it armed a
  * carrier that held sync on a quiet channel for up to a phantom's whole length (#691).
@@ -1949,6 +1970,7 @@ int main(void)
     RUN_TEST(test_mfsk_modem_no_carrier_after_a_decoded_frame);
     RUN_TEST(test_mfsk_modem_no_carrier_after_a_lost_frame);
     RUN_TEST(test_mfsk_modem_lost_tail_does_not_restart_sync);
+    RUN_TEST(test_mfsk_modem_senses_a_burst_near_an_unsettled_tail);
     RUN_TEST(test_mfsk_modem_no_carrier_after_a_lost_frame_off_clock);
     RUN_TEST(test_mfsk_modem_senses_a_burst_inside_a_lost_one);
     RUN_TEST(test_mfsk_modem_senses_a_burst_just_after_a_released_phantom);

@@ -1296,16 +1296,17 @@ static long mfsk_cs_past_tail(const mfsk_modem_t *h, long at_abs)
         if (at_abs >= pst - before && at_abs <= pst + h->Nr / 2)
             at_abs = pst + h->Nr / 2 + 1;
     }
-    /* Sync can fall at the nominal end while mfsk_pay_ready still waits
-     * for the slowest clock. A tail hit in that gap re-arms a whole frame
-     * before pre_fail_abs is set. The newer anchor is a preamble start
-     * in receiver samples. Resume at the first unexcluded sample, not a
-     * whole symbol past the hit: the next preamble can be closer. */
-    if (h->anchor_abs >= 0)
+    /* Sync can drop before the final clock trial is ready. A new match
+     * two symbols before the predicted postamble then re-arms a whole
+     * burst. Until CRC failure is known, reject only that alias (within
+     * one cyclic prefix), not a whole tail or a carrier still held: the
+     * next station may already be sending. anchor_abs is a preamble
+     * start in receiver samples. */
+    if (!h->last_sync && h->anchor_abs >= 0)
     {
-        long pst = h->anchor_abs + (long)h->P * h->Nr + span;
-        if (at_abs >= pst - before && at_abs <= pst + h->Nr / 2)
-            at_abs = pst + h->Nr / 2 + 1;
+        long alias = h->anchor_abs + (long)(h->P - 2) * h->Nr + span;
+        if (at_abs >= alias - h->orx.Ngi && at_abs <= alias + h->orx.Ngi)
+            at_abs = alias + h->orx.Ngi + 1;
     }
     return at_abs;
 }
