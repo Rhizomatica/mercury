@@ -119,6 +119,11 @@ void ofdm_set_acq_fft_enable(struct OFDM *, bool);
  * false is returned).  When val is false, disables the folded path and returns
  * false. */
 bool ofdm_set_acq_fold_enable(struct OFDM *, bool);
+/* One frequency hypothesis of the FFT acquisition search: C = A * conj(B
+ * rotated by k0 bins), interleaved (re, im) floats, nfft complex values each,
+ * no overlap.  Exposed so tests/modem/test_acq_rotate_mul.c can hold it to the
+ * original loop. */
+void ofdm_acq_rotate_mul(const float *A, const float *B, float *C, int nfft, int k0);
 /* Acquisition tuning: the preamble-correlation acceptance threshold and the
  * unique-word error budget.  Per-mode defaults live in ofdm_mode.c; these
  * exist so bench tools can sweep them (see utils/acq_tuning_sweep.c). */

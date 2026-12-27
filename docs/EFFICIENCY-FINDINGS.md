@@ -17,7 +17,17 @@ about 2.85 s / 1185 B; `arq_mode_table`'s session slot (5.90 s / 1184 B for
 DATAC17, 3.30 s / 1183 B for QAM16C2) is that burst plus a ~0.45 s margin,
 not the same quantity. The tables below describe `237481e7`; re-running the
 grid on current trunk is a rerun of the same drivers, not a rewrite.  §1
-has that rerun for 1.9.27 ("1.9.27 (2026-12-03)").** Three instruments: the integration harness
+has that rerun for 1.9.27 ("1.9.27 (2026-12-03)").  §2 has a second table,
+the whole airtime grid rerun on 2026-12-19 on the `v1.9.28` tag (`c336566a`,
+2026-12-09) and on `mercuryv2` at `0e0ada31`, which is after 1.9.28 (#774, #793,
+#794, #795 and #809 came in between; EFFICIENCY-FOLLOWUPS lists what each did);
+§2's first table is still `237481e7`'s.  §2 also has the grid at `a15858a1`
+(2026-12-25), where one change, #930, moves 8 of the 18 cells, and §3 has a
+re-capture on the same date.  §1's throughput grid was not rerun after 1.9.27,
+so it describes the builds named there.  #785 (short messages climb off the
+MFSK floor) merged on 2026-12-15 and was reverted the same day, so it is in no
+table here.**
+Three instruments: the integration harness
 (`TestMercuryARQTransfer`, `MERCURY_CH_ENGINE=watterson`, fixed seeds), the
 carousel simulator (`carousel_bench` with `SIM_STATS=1` and a new per-station
 air/keydown line), and two CPU probes (`utils/modem_cpu_probe`, new, next to
@@ -40,12 +50,15 @@ protocol around the data, not the modem.** Concretely:
   and 1400 on Poor while VARA climbs to 2330-4990, the crossing landing
   between 17 and 21 dB on AWGN and wandering around 1 on the CCIR grids.
   This is the same shape the 2020 comparison found, on a current build.
-- **A message-session's airtime is mostly not data.** An 8 KB bulk transfer
-  spends 68-89 % of its on-air time on data frames; an exchange of short
-  messages on the same channel spends 23-72 %, the rest going to control
-  frames (23-69 %), the floor and patterns (5-10 %), and silence (17-44 %)
-  -- message traffic only; the bulk rows sit at the bottom of each range
-  (floor 3-10 %, silence 6-44 % overall).
+- **A message-session's airtime is mostly not data.** At `237481e7`, an 8 KB
+  bulk transfer spends 68-89 % of its on-air time on data frames; an exchange
+  of short messages on the same channel spends 23-72 %, the rest going to
+  control frames (23-69 %), the keying overhead (5-8 %; see the note in §2) and
+  silence (17-44 %) -- message traffic only; the bulk rows sit at the bottom
+  of each range (overhead 3-7 %, silence 6-44 % overall).  The rerun at
+  `0e0ada31` (§2's second table) moves it: data is 77-92 % of bulk air, 54-81 %
+  of dense and 35-46 % of sparse, and control 4-16 %, 13-36 % and 44-55 %, so
+  "mostly not data" now holds for sparse traffic only.
 - **The modem is nowhere near the CPU wall.** Listening costs 1.5-3.3 % of
   a core per mode on x86; talking (encode + in-sync decode) 1.1-4.5 % as
   captured on 2026-11-16, QAM16C2 the expensive one. These are per-mode
@@ -168,8 +181,18 @@ Method: `carousel_bench` with `SIM_STATS=1`, 10 seeds per cell, on six
 channels; traffic is an 8 KB one-way transfer ("bulk"), an 8-message
 exchange with turns every 2-4 s ("dense"), and five 30-byte writes spaced
 ~9 s ("sparse" -- a request/response or typed-terminal session). SIM_STATS
-separates the control mode's (DATAC16) air from the data modes'; the floor
-and patterns are the residual against each station's total air. Raw rows in
+separates the control mode's (DATAC16) air from the data modes'; the "floor"
+column is the residual against each station's total air: the MFSK floor frames,
+if any, **plus the keying overhead** (110 ms head and 200 ms tail of every
+keydown, the gaps between frames, the rounding of SIM_STATS).  Three of the
+180 runs sent a floor frame (mode 100): `nvis` sparse seeds 1 and 5 (two frames,
+27 s) and `nvis` dense seed 5 (one frame, 14 s).  That was found in #813's
+review and checked by rebuilding `237481e7` with only `SIM_STAT_MODES` raised to
+128, which counts them: all 180 finish times match the committed rows.  So the
+column is overhead alone except in those runs, and the `nvis` sparse cell's
+10.3 % is about 7.2 % overhead and 3.1 points of floor frames (the other rows
+are 3.4-7.8 %).  The patterns are not in it: the sim's `air=` total leaves
+pattern keydowns out. Raw rows in
 `efficiency_airtime.csv`; the table is each seed's shares of both stations'
 total air, mean over the 10 seeds (the csv's clean pass -- see the note at
 the top).
@@ -219,6 +242,177 @@ What it says:
   totals (their bps above is payload over the same wall) but not the split
   -- no integration log records air per mode today. A `-L` timing log
   parsed the way `onair_logs.py` does would close that; not done here.
+
+### After 1.9.28 (2026-12-19): the whole grid again, on the release and on trunk
+
+The same grid (`airtime_sweep.sh`, `airtime_parse.py`: six channels, bulk, dense
+and sparse, seeds 1-10, 180 runs) twice, each time with #812 (the `SIM_STATS`
+fix, `99067716`): on the `v1.9.28` tag (`c336566a`, 2026-12-09, with #812's
+`sim_channel.c`, parser and sweep put on top of it), and on `mercuryv2` at
+`0e0ada31` (2026-12-18).  The second is 1.9.28 plus what merged after it, among
+others #774, #793, #794, #795 and #809; the two builds print the same version
+and give different results (65 of the 180 runs differ in session time), so the
+tables below name the commit.  All 360 payloads came back intact.  Before that
+fix `sim_channel.c` kept counters for mode ids below 32 only, so the MFSK modes
+(100-104), PSK3 (110), the short control frame PSKC (111) and QAM64C2W (32) were
+never counted and their airtime fell into the residual; a run made on `mercuryv2`
+then read control and data low.  The table's own rows (`237481e7`, which has
+neither PSK3 nor PSKC) are not affected by that.  Raw rows:
+`efficiency_airtime_v1.9.28.csv` (the tag) and `efficiency_airtime_0e0ada31.csv`,
+with two columns more than the old file (`floor_air`, the floor frames alone,
+and `pattern_air`).  Reproducing them needs #812 (merged 2026-12-21); its
+`airtime_sweep.sh` writes to `efficiency_airtime_sweep.csv` (`OUT=...` changes
+it) with the fourteen-column header.
+
+The parser's classes: control is DATAC16 (23) and PSKC (111); the floor is the
+MFSK floors (100, 102, 103); every other listed mode is data, PSK3 (110) and the
+2 kHz MFSK (104, rung 1 of BW2300 and BW2750) included.  Each cell is
+`237481e7` -> the `v1.9.28` tag -> `0e0ada31`; shares are of both stations'
+on-air time (`air_a + air_b`), and silent is the share of the session's wall
+time with nobody on the air, as before.  The `nvis` sparse "floor + overhead"
+of 10 at `237481e7` includes about 3 points of floor frames (see above); no run
+at the tag or at `0e0ada31` has a floor frame.
+
+| channel | traffic | session s | data % | control % | floor + overhead % | silent % |
+|---|---|---|---|---|---|---|
+| awgn:0.02 | bulk | 53 -> 43 -> 43 | 68 -> 77 -> 77 | 24 -> 16 -> 16 | 7 -> 8 -> 8 | 9 -> 12 -> 12 |
+| awgn:0.02 | dense | 202 -> 167 -> 167 | 40 -> 54 -> 54 | 53 -> 36 -> 36 | 7 -> 10 -> 10 | 29 -> 40 -> 40 |
+| awgn:0.02 | sparse | 147 -> 122 -> 122 | 29 -> 40 -> 40 | 64 -> 49 -> 49 | 7 -> 11 -> 11 | 39 -> 52 -> 52 |
+| cliff:8 | bulk | 76 -> 60 -> 60 | 80 -> 84 -> 84 | 16 -> 11 -> 11 | 3 -> 5 -> 5 | 6 -> 8 -> 8 |
+| cliff:8 | dense | 232 -> 197 -> 197 | 48 -> 63 -> 63 | 46 -> 29 -> 29 | 6 -> 8 -> 8 | 26 -> 36 -> 36 |
+| cliff:8 | sparse | 142 -> 120 -> 120 | 25 -> 38 -> 38 | 68 -> 51 -> 51 | 8 -> 11 -> 11 | 40 -> 53 -> 53 |
+| cliff:3 | bulk | 368 -> 357 -> 361 | 89 -> 93 -> 92 | 7 -> 3 -> 4 | 4 -> 4 -> 4 | 10 -> 11 -> 10 |
+| cliff:3 | dense | 572 -> 544 -> 545 | 72 -> 81 -> 81 | 23 -> 13 -> 13 | 5 -> 6 -> 6 | 17 -> 21 -> 21 |
+| cliff:3 | sparse | 140 -> 118 -> 118 | 23 -> 35 -> 35 | 69 -> 53 -> 53 | 8 -> 12 -> 12 | 41 -> 54 -> 54 |
+| fade:8:0.5 | bulk | 242 -> 211 -> 214 | 79 -> 86 -> 87 | 17 -> 9 -> 9 | 4 -> 5 -> 4 | 15 -> 17 -> 15 |
+| fade:8:0.5 | dense | 446 -> 400 -> 415 | 57 -> 72 -> 73 | 37 -> 21 -> 20 | 6 -> 7 -> 7 | 26 -> 29 -> 28 |
+| fade:8:0.5 | sparse | 160 -> 130 -> 130 | 27 -> 38 -> 38 | 66 -> 51 -> 51 | 8 -> 11 -> 11 | 41 -> 54 -> 54 |
+| fade:3:0.5 | bulk | 567 -> 563 -> 481 | 87 -> 87 -> 89 | 9 -> 9 -> 8 | 4 -> 4 -> 4 | 11 -> 13 -> 10 |
+| fade:3:0.5 | dense | 895 -> 808 -> 722 | 70 -> 78 -> 77 | 25 -> 17 -> 18 | 5 -> 5 -> 5 | 19 -> 21 -> 18 |
+| fade:3:0.5 | sparse | 193 -> 182 -> 182 | 31 -> 35 -> 35 | 62 -> 55 -> 55 | 7 -> 10 -> 10 | 40 -> 52 -> 52 |
+| nvis | bulk | 1470 -> 1053 -> 743 | 78 -> 85 -> 85 | 18 -> 10 -> 10 | 4 -> 5 -> 5 | 17 -> 20 -> 21 |
+| nvis | dense | 2226 -> 1207 -> 805 | 65 -> 80 -> 80 | 30 -> 14 -> 14 | 5 -> 6 -> 6 | 25 -> 23 -> 22 |
+| nvis | sparse | 381 -> 266 -> 266 | 32 -> 46 -> 46 | 58 -> 44 -> 44 | 10 -> 11 -> 11 | 44 -> 54 -> 54 |
+
+The residual is split in the `0e0ada31` runs, which the old rows cannot be (they
+have no `floor_air`; the tag's runs have the same split and no floor frame
+either, and are in `efficiency_airtime_v1.9.28.csv`):
+
+| channel | traffic | floor frames % | keying overhead % | pattern air s (not in the shares) | keys |
+|---|---|---|---|---|---|
+| awgn:0.02 | bulk | 0.0 | 7.8 | 0.0 | 7 |
+| awgn:0.02 | dense | 0.0 | 10.0 | 0.1 | 30 |
+| awgn:0.02 | sparse | 0.0 | 10.9 | 0.0 | 20 |
+| cliff:8 | bulk | 0.0 | 4.9 | 0.0 | 7 |
+| cliff:8 | dense | 0.0 | 8.1 | 0.1 | 32 |
+| cliff:8 | sparse | 0.0 | 11.3 | 0.0 | 20 |
+| cliff:3 | bulk | 0.0 | 4.0 | 4.5 | 28 |
+| cliff:3 | dense | 0.0 | 5.7 | 3.4 | 64 |
+| cliff:3 | sparse | 0.0 | 11.7 | 0.0 | 20 |
+| fade:8:0.5 | bulk | 0.0 | 4.4 | 0.8 | 20 |
+| fade:8:0.5 | dense | 0.0 | 6.5 | 0.8 | 56 |
+| fade:8:0.5 | sparse | 0.0 | 11.3 | 0.0 | 22 |
+| fade:3:0.5 | bulk | 0.0 | 3.9 | 5.1 | 38 |
+| fade:3:0.5 | dense | 0.0 | 5.3 | 3.0 | 80 |
+| fade:3:0.5 | sparse | 0.0 | 10.2 | 0.0 | 28 |
+| nvis | bulk | 0.0 | 4.8 | 3.8 | 73 |
+| nvis | dense | 0.0 | 5.6 | 3.4 | 94 |
+| nvis | sparse | 0.0 | 10.7 | 0.0 | 42 |
+
+What it says, and what it cannot:
+
+- **The control share fell in all 18 cells and the data share rose in all 18**,
+  at the tag and at `0e0ada31` alike.  The biggest drops (to `0e0ada31`) are the
+  dense rows, 16.4 points on `awgn:0.02` (52.8 -> 36.4), 17.3 on `cliff:8`
+  (46.2 -> 28.8), 16.7 on `fade:8:0.5` (37.0 -> 20.2) and 15.7 on `nvis`
+  (29.6 -> 13.9); the sparse rows go from 58-69 % to 44-55 %.  The bench's readings (bulk, seed 1)
+  are 12 dB on `awgn:0.02`, 8 on `cliff:8`, 3.0 on `cliff:3`, 7.5-9.9 on
+  `fade:8:0.5`, 1.9-4.3 on `fade:3:0.5` and 10 on `nvis`, so the short control
+  frame (#629, used from 3 dB) carries the control on all six, and only on
+  `fade:3:0.5`, which straddles the threshold, does some still go on DATAC16: it
+  has the smallest drop (bulk 9 -> 8 %, dense 25 -> 18 %).  That fits the short
+  frame, but this run did not switch it off to see.
+- **No run at the tag or at `0e0ada31` sent a floor frame.** The old "floor"
+  column (3-10 %) was the keying overhead, apart from the three `nvis` runs
+  above that did send one; it is 4-12 % of the on-air time in the `0e0ada31`
+  runs: about 0.31 s a keydown (110 ms head, 200 ms tail) plus the gaps between
+  frames and the rounding.  On a channel that reaches the MFSK floor (`cliff:-5`
+  is one) the column would hold floor frames too; none of these six does.
+- **On sparse traffic silence is now over half the session**, 52-54 % on all six
+  channels (39-44 % before).  Part of that is the sessions shrinking, but the
+  silent seconds of a sparse session grew too: 57.5 -> 64.0 s on `awgn:0.02` and
+  `cliff:8` (57.6 -> 64.1 on `cliff:3`), 65.8 -> 70.9 on `fade:8:0.5` and
+  78.1 -> 94.5 on `fade:3:0.5`; only `nvis` fell (166.9 -> 142.8), and the tag
+  and `0e0ada31` agree on all six, so it was already there at 1.9.28.  A guess,
+  not tested: the slots are still sized for DATAC16, so part of what PSKC saves
+  becomes silence; if it is so, it is a candidate worth listing.
+  Dense: silence rose on `awgn:0.02`, `cliff:8`, `cliff:3` and `fade:8:0.5`, and
+  fell on `fade:3:0.5` (19 -> 18) and `nvis` (25 -> 22).  The sparse script's own
+  9 s gaps (36 s) are part of the silence, so it is not all the protocol's.
+- **Pattern air is counted as silence.** The patterns are in no total.  At
+  `0e0ada31`: 5.1 s a session on average in the largest cell (`fade:3:0.5`
+  bulk; the largest single session is 7.0 s, seed 2).  At the `v1.9.28` tag the
+  largest cell is `nvis` bulk, 6.4 s, and the largest session 11.5 s.  About
+  1 % of a session, on the channels that use them.
+- **Which change moved what is only split in two.**  Between `237481e7` and the
+  tag came the rung changes (#599, #602, #621), PSK3 (#628), PSKC (#629) and
+  more; between the tag and `0e0ada31` came the climb and fall-back work of
+  2026-12-15 (#774, #793, #794, #795; #785 is not in it) and #809.  `nvis` shows
+  it most, and the tag column says when: bulk 1470 -> 1053 -> 743 s and dense
+  2226 -> 1207 -> 805 s, so a little over half of the bulk gain (417 of 727 s)
+  came with the release and the rest after it.  The tag and `0e0ada31` agree on
+  every sparse row and on `awgn:0.02`; they differ in the bulk and dense rows
+  of `nvis`, `fade:3:0.5` and `fade:8:0.5` (all ten seeds on the first two, 6-8
+  on `fade:8:0.5`), in 10 `cliff:3` runs and in one `cliff:8` dense run (65 of
+  the 180).  PSK3 carries data on `nvis`.
+- **The mode split is the sim's**, as before; no integration log records air per
+  mode.
+
+### At `a15858a1` (2026-12-25): the grid again, and what moved it
+
+The same grid and drivers (180 runs, all intact) on current `mercuryv2`, after
+the 64 PRs merged since `0e0ada31` (#803 to #930).  Raw rows:
+`efficiency_airtime_a15858a1.csv`.  Compression stays off in the sim unless
+`CAR_COMP` is set, so the grid is like for like.  Over seeds 1-10, ten of the 18
+cells are identical to `0e0ada31`, run for run: every sparse row, `awgn:0.02`,
+`cliff:8` bulk and `fade:8:0.5` bulk.  The other eight differ, and one change
+does all of it: #930 (Rafael's: the unsent pieces of a resent gap count once).
+Three checks agree.  The grid at `15c3e4cf` (#928, the merge before) equals the
+`0e0ada31` rows, and nothing merged after #930 moves a cell.  Head with #930
+reverted gives the `0e0ada31` rows again, cell for cell, and differs from head
+in those same eight.  And #883 (the caller's late data goes in place of its
+ack), which one might suspect, changes nothing in this grid.
+
+The first ten seeds overstate some of the small figures, so the table pools
+seeds 1-60 (the other fifty were run afterwards, on the two builds on either
+side of #930).  Paired by seed, geometric mean, 95 % interval:
+
+| cell | session time | total air (A + B) | seeds shorter / longer |
+|---|---|---|---|
+| `cliff:3` dense | -5.0 % | -4.9 % [-5.3, -4.5] | 59 / 0 of 60 |
+| `cliff:8` dense | -5.8 % | -6.3 % [-7.9, -4.8] | 52 / 2 |
+| `fade:3:0.5` dense | -1.3 % | -1.7 % [-2.7, -0.6] | 33 / 14 |
+| `fade:8:0.5` dense | -0.8 % | -1.1 % [-3.5, +1.3] | 16 / 12 |
+| `nvis` dense | -0.3 % | +0.0 % [-0.8, +0.9] | 24 / 13 |
+
+The gain is in the dense traffic, sessions with data both ways, and it is data
+air that falls (`cliff:8` dense, seeds 1-10: 76.9 -> 69.2 s a session at the
+median; control air is unchanged).  It is large and certain on the steady links
+(`cliff:3`, `cliff:8`), small on `fade:3:0.5`, and not distinguishable from
+nothing on `fade:8:0.5` and `nvis`; in the first ten seeds `fade:8:0.5` dense
+read +1.3 % and `fade:3:0.5` dense -3.7 %, which the fifty more did not repeat.
+The bulk rows move by 0.0 to 0.4 % (`cliff:3` -0.4 % [-0.6, -0.2], `nvis` -0.2 %
+[-0.4, -0.1]; `cliff:8` and `fade:3:0.5` straddle zero), including `cliff:8`
+bulk, which was identical over the first ten seeds and is not over sixty
+(2 seeds shorter, none longer).  The sparse rows were run on seeds 1-10 only.
+
+On the channels #930's own description uses (30 seeds, the bench's bulk 8 KB
+transfer): `cliff:-5` -2.8 % of air, `doppler:0` -2.4 %, `doppler:-3` -3.6 %,
+against the PR's -3.0 %, -2.6 % and -4.0 % from 400 seeds.  Its dense traffic
+here differs from the PR's "file exchange" and the figures do not line up
+(`cliff:-5` dense -7.6 % here, against -3.9 % there).  The earlier findings of
+this section hold: the control share, the floor residual and the sparse rows
+are unchanged.
 
 ## 3. CPU (utils/modem_cpu_probe, utils/idle_cpu_probe)
 
@@ -270,15 +464,72 @@ What it says:
   configuration, but it is the number the scaled arithmetic should be read
   against, and it sits under a third of a core. A Pi runs the whole ladder
   with room for the UI, the TNC socket work and the audio stack.
-- **QAM16C2's decode is the outlier** (3.8 % against 0.6-1.0 % for every
-  other mode): the 1215-byte frame at 3.3 s air is the top rung's rate,
+- **QAM16C2's decode was the outlier** (3.8 % against 0.6-1.0 % for every
+  other mode; no longer so, see the 2026-12-25 re-capture below): the
+  1215-byte frame at 3.3 s air is the top rung's rate,
   paid for in decoder work. It is also the rung the ladder reaches least
   often on fading channels, so its cost is rare by construction.
-- **Idle cost is flat across modes** (~1.5-3.3 %): the acquisition search,
+- **Idle cost is flat across modes** (~1.5-3.3 %; 0.4-0.7 % on the faster box
+  of the 2026-12-25 re-capture, the same shape): the acquisition search,
   not the payload demodulator, is what listening spends. That is why
   #455/#470's acquisition knobs traded whole idle percents -- and why the
   wider +-150 Hz search (2.5x idle CPU, OFFSET-ACQUISITION-FINDINGS) remains the
   largest CPU number in the project, still under a tenth of a core.
+
+### Re-captured 2026-12-25, on `a15858a1`
+
+The same probes (`modem_cpu_probe 200`, `idle_cpu_probe MODE 120`, stock
+threshold) on an AMD Ryzen 9 5900XT, one core, LDPC decoder avx2.  This is a
+different box from the table above, so its absolutes are not comparable with
+that one's: the build of 2026-11-17 (`a58c8288`, the probe's fixed timing) was
+run on this same box for the comparison, and reads 2 to 4 times lower than the
+table above, which is the box.  Head is the median of three runs (run to run
+within about 1 %); the 2026-11-17 column is one run.  The rows are today's modes
+(QAM16C2 1185 B in 2.88 s and DATAC17 1186 B in 5.44 s, not 1215 B in 3.30 s
+and 1182 B in 6.93 s).
+
+| mode | bytes/frame | air s/frame | encode CPUx | decode CPUx | decode at 2026-11-17 | idle CPU% | idle at 2026-11-17 |
+|---|---|---|---|---|---|---|---|
+| DATAC3 | 128 | 3.41 | 0.0016 | 0.00095 | 0.0017 | 0.6 | 1.2 |
+| DATAC1 | 512 | 4.40 | 0.0018 | 0.0013 | 0.0023 | 0.5-0.6 | 1.2 |
+| DATAC17 | 1186 | 5.44 | 0.0020 | 0.0014 | 0.0027 | 0.4 | 1.2 |
+| QAM16C2 | 1185 | 2.88 | 0.0020 | 0.0023 | 0.0101 | 0.4 | 0.7 |
+| DATAC16 (control) | 16 | 3.30 | 0.0016 | 0.0020 | 0.0027 | 0.7 | 1.3 |
+| DATAC15 | 32 | 3.96 | 0.0016 | 0.0019 | 0.0025 | 0.7 | 1.3 |
+| DATAC4 | 56 | 5.39 | 0.0016 | 0.0019 | 0.0024 | 0.7 | 1.3 |
+
+- **Decode is 20 to 77 % cheaper than on 2026-11-17, and listening 43 to 67 %,
+  on this box.**  The build at `0e0ada31` reads the same as head (within 4 %,
+  `QAM16C2` -3.5 % the most), so the fall is between those two dates.  Checked
+  a second way (the probe pinned to one core, the builds run in both orders,
+  and at +4 dB as well as +10 dB, a build at a time): head against 2026-11-17
+  reads 0.56 times on the three OFDM data modes, 0.22 on QAM16C2 and 0.75 to 0.80
+  on the control modes, and the whole run takes 15.9 s against 22.0 s.  The
+  fast (flat) LDPC decoder (#735, merged as #765) explains much of it: the build of 2026-12-06 with
+  the decoder's switch off and on reads 0.40 times on QAM16C2 (0.0081 -> 0.0032),
+  0.73 on DATAC17, 0.84 on DATAC1, 0.92 on DATAC3 and 0.96 to 0.99 on the
+  control modes, which gain little from it.  It does not explain all of the
+  fall: between 2026-12-06 and 0e0ada31 all seven modes read 17 to 39 % lower
+  again (the control modes 0.0027 -> 0.0021), and I did not find which change
+  did that.  At +4 dB, where the LDPC decoder iterates more, the
+  2026-11-17 build reads 4.7 times head on DATAC17 and 9 times on QAM16C2
+  (QAM16C2 delivers 0 of 100 frames at +4 dB on head, so its CPU there is a
+  decoder failing, not one working).
+  The receiver-CPU changes merged since `0e0ada31` barely move this table:
+  #877 (PSK), #895, #902 and #914 (MFSK) act on modes it does not contain (the
+  PSK control frame, the MFSK floor), and #881 (the OFDM demapper), the one
+  that does reach it, shows as -3.5 % on QAM16C2 and less on the rest.
+- **QAM16C2 is no longer the outlier.**  Its decode (0.0023) is now about equal
+  to the control modes' (0.0019 to 0.0020) and 2.4 times DATAC3's.  The top
+  rung's cost is the one that fell most (-77 %).
+- **Talking is 0.26 to 0.42 % of one core** (encode plus decode) on this box,
+  and listening 0.4 to 0.7 %.  The conclusion that the modem is not the
+  bottleneck stands, with more room than the table above suggests.  This box is
+  not a Pi: the scaled Pi 4 arithmetic of the bullets above is not repeated
+  here, and nothing in this re-capture was run on one.
+- The PSK control frame (`PSKC`) and the MFSK floor are still not in the
+  table; #877, #895, #902 and #914 are about exactly those, and their CPU is
+  not measured here.
 
 ## What this does not say
 
