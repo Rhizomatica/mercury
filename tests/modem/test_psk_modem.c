@@ -272,7 +272,9 @@ static int weak_frames(double gain, double sigma, bool seeded)
         free(pb);
     }
     s_rng = saved;
-    printf("# PSK3 weak (%s): %d of 12 delivered\n", seeded ? "seeded" : "plain", delivered);
+    printf("# %s weak (%s): %d of 12 delivered\n",
+           be->get_mode(ctx) == MERCURY_MODE_PSKC ? "PSKC" : "PSK3",
+           seeded ? "seeded" : "plain", delivered);
     return delivered;
 }
 
@@ -295,6 +297,17 @@ void test_psk_weak_plain_frames(void)
 void test_psk_coherent_seeded_frames(void)
 {
     TEST_ASSERT_GREATER_OR_EQUAL_INT(8, weak_frames(0.125, 3330.0, true));
+}
+
+/* PSKC: 2048 peak, 4200 rms in 8 kHz, -8 dB carrier in 3 kHz.
+ * The short control word still has to match this session's CRC. */
+void test_pskc_weak_seeded_frames(void)
+{
+    be->close(ctx);
+    ctx = be->open(MERCURY_MODE_PSKC);
+    TEST_ASSERT_NOT_NULL(ctx);
+    check_idle_receiver(4200.0);
+    TEST_ASSERT_GREATER_OR_EQUAL_INT(8, weak_frames(0.125, 4200.0, true));
 }
 
 void test_psk_noise_never_decodes(void)
@@ -348,5 +361,6 @@ int main(void)
     RUN_TEST(test_psk_weak_seeded_frames);
     RUN_TEST(test_psk_weak_plain_frames);
     RUN_TEST(test_psk_coherent_seeded_frames);
+    RUN_TEST(test_pskc_weak_seeded_frames);
     return UNITY_END();
 }
