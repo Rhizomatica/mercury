@@ -115,8 +115,8 @@ unconfirmed, since the last loss, at most `B`.
 - `FloorFallback.cfg`: the code's rules (`FB = 1`, `FMax = 6`, `FL = 2`,
   `FS = 3`: S_FALLBACK_MS, 90 s, over a 24-31 s floor exchange).  `Agree`,
   `WastedF` (`W = 2`), `WastedFB` (`B = 2`) and `Delivered` hold: no error,
-  3665 distinct states.  `FloorFallback_FS8.cfg` (`FS = 8`): `Agree`,
-  `WastedFB` (`B = 2`) and `Delivered` hold, 5609 states.
+  3637 distinct states.  `FloorFallback_FS8.cfg` (`FS = 8`): the same hold
+  with the same bounds, 3709 states.
 - `Mut_fb_six.cfg`: the old cap (`FB = 6`, `FLOOR_SILENT_MAX`).  Violates
   `WastedFB` with `B = 2` (3 rounds at `FS = 3`); `Mut_fb_six_FS8.cfg`
   violates it with `B = 6` (7 rounds at `FS = 8`).  `Delivered` still holds
@@ -135,15 +135,19 @@ unconfirmed, since the last loss, at most `B`.
   does not depend on `FS`.  At the default timers (`FS` 3-4) the cap
   saves 1-2 floor rounds per such loss, 24-62 s, about what the
   field log shows (#529).
-- Found by the model, not fixed here: `WastedF` with `FB = 1` grows with
-  `FS` (2, 2, 3, 6 at `FS` = 2, 3, 4, 8) through another path.  S's sized
-  poll moves the session down onto the floor and arms `CAR_T_W`; M's first
-  floor round is lost, so S goes back up (`s_prev_lv`).  M came to the
-  floor on S's word, not by a fall-back, so `fell_back` is clear and it
-  keeps going for up to `FLOOR_SILENT_MAX` rounds before it falls back up
-  to `ok_lv`.  S staying at a floor it asked for while it reads M below the
-  control mode (`CAR_T_W`, #548) avoids this; the model lets the timer take
-  S up either way.  Not seen in the sim yet.
+- S stays at a floor it asked for (`car_on_time`, `CAR_T_W`).  It used to go
+  back up (`s_prev_lv`) unless it read M below the control mode (#548), and
+  the model found what that costs: S's sized poll moves the session down onto
+  the floor, M's first floor round is lost, and S leaves.  M came to the
+  floor on S's word, not by a fall-back, so `fell_back` is clear and it keeps
+  going for up to `FLOOR_SILENT_MAX` rounds before it falls back up to
+  `ok_lv`.  Seen on air on 24 Dec 2026 (N3JXB-1 -> K7EK, M read at -5.9 dB).
+  The smallest `W` that holds, with `FB = 1`, by `FS`:
+
+  | `FS`                          | 2 | 3 | 4 | 8 |
+  |-------------------------------|---|---|---|---|
+  | S's round timer takes it up   | 2 | 2 | 3 | 7 |
+  | S stays (the code)            | 2 | 2 | 2 | 2 |
 - Not modelled: the channel going down (`FloorSilence` covers it), time,
   KD_BOTH on the floor, and patterns as a separate signal.
 
@@ -172,7 +176,7 @@ until S keys again, at most `A`.
   sends its next round on its old rung, and falls back to the floor after it.
 - `Mut_deafack.cfg` (`"old"`): violates `WastedAck`; `Mut_deafack_WastedF.cfg`
   violates `WastedF` (`W = 2`); `Mut_deafack_Delivered.cfg`: `Delivered`
-  holds (8535 states), S's silence fallback brings it to the floor: the old
+  holds (8025 states), S's silence fallback brings it to the floor: the old
   rule costs time, not delivery.  On air, 2026-12-04: VE4KLM missed four of
   K7EK's MFSK polls in 85 s, KG9NI two in 90 s.
 - `Mut_deafack_s.cfg` (`"s"`): violates `Agree` (M heard S's ack, on a rung
@@ -243,10 +247,10 @@ fallback) does not take a fallen-back S off the floor.
     its own ini, S's `S_FALLBACK_MS` from its own.
   - The round timer firing is a choice in `SDeaf` (`w`): it may take S
     back to `sPrev`, or leave it where it is.  So S staying at the floor it
-    asked for while it reads M below the control mode (`car_on_time`,
-    `CAR_T_W`, #548) is among the behaviours checked, and the result is
-    unchanged: no error, 1360 distinct states.  Only taking a fallen-back S
-    off the floor is excluded (`Mut_fs_nostay`).
+    asked for (`car_on_time`, `CAR_T_W`: first only while it reads M below
+    the control mode, #548, now always) is among the behaviours checked, and
+    the result is unchanged: no error, 1360 distinct states.  Only taking a
+    fallen-back S off the floor is excluded (`Mut_fs_nostay`).
   - Not modelled: M's shortcut after two unanswered REQs
     (`car_on_tx_done`: `reqs >= 2 ? S_FALLBACK_MS : SILENT_MS`), which takes
     M to the floor after its own `S_FALLBACK_MS`.  It only moves M there
