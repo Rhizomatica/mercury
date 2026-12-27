@@ -1,7 +1,7 @@
 # specs/rungs
 
 Rung agreement: the caller's rounds go on the rung the callee's payload
-decoder listens on, under any loss.  The rung count is a parameter of every model here
+decoder listens on, under any loss.  The agreement models take a rung count
 (`Rungs`), and none of the rules depends on which rung is the top: 2.0's
 rung 7 (64-QAM, BW2300 and BW2750 only, `CAR_NLEVELS` 8) adds no rule.  Both
 ends take the session's top from the bandwidth the connect agreed, as
@@ -636,3 +636,19 @@ Results:
   time, which the model does not show (the sim does).
 - `Mut_noguard.cfg`: the blocks left out with nothing new beside them too.
   Violates `NeverNone`.
+
+## FirstReq
+
+The first REQ about M's opening round can reach S when none of the
+round did. `FirstReq.tla` checks the extra losses `s_answer` scores for
+that REQ, before any id is reused. S remembers a round from its data or
+a two-way poll declaring it, as in `s_on_data` and `s_on_ctl`. The model
+does not choose a rung, model later REQs or bound the cost of retries.
+
+- `FirstReq.cfg`: 1,728 distinct states. `CountMissing` charges the frame
+  count in the REQ for an unseen round (zero if there was no round).
+  `NoDoubleCharge` adds nothing for a round already identified.
+- `Mut_fr_zero` initializes S's remembered id to zero, as before;
+  `Mut_fr_one` counts only one lost frame. Both violate `CountMissing`.
+- `Mut_fr_always` always charges round zero; `Mut_fr_header` forgets a
+  round declared in a poll. Both violate `NoDoubleCharge`.
