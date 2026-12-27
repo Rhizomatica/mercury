@@ -31,11 +31,11 @@ What it models:
 - The callee connects on the caller's first frame only on the rung it named
   and with its nonce (the CRC is seeded).  A caller that gave up and hears an
   ACCEPT sends a DISCONNECT; a connected caller whose callee never answers
-  gives up after its lost-peer watchdog (`PeerLost`).  The callee's kept
-  seed lapses later, as long after its last ACCEPT (`EExpire`): meanwhile
-  the caller may CONNECT again, and the callee answers from its fallback.
-  (The two lapsed in one step before 2026-11-23; trace validation, below,
-  found the code doing otherwise.)
+  gives up after its lost-peer watchdog (`PeerLost`). The callee's seed
+  lapses 240 s after its last ACCEPT (`EExpire`). If the caller gives up
+  first it can redial into the fallback. If it waits longer for recovery
+  or a reply (`car_lost_at`, #623), it cannot connect on the expired seed.
+  The untimed model checks both orders, not the timer durations.
 
 - Encryption (`arq_crypto.h`, `crypto_negotiate`): a CONNECT's CALLs offer
   it or not, in the session id's low bit (`Offers`: odd ids offer; reserved
@@ -123,8 +123,17 @@ Properties:
   calling on, it kept the old callee answering, and a scanning gateway's
   scanner held (KG9NI -> K7EK, 2026-11-29: 18 such ACCEPTs over three calls,
   K7EK held 4 to 7 min each).
+- `ConnectHandshake_recovery.cfg` explores two CONNECTs, two session ids
+  and two nonces, so the caller can reuse or change its id. After expiry
+  with the caller still connected, only the caller giving up may change
+  state (`NoRevival`), its watchdog must eventually fire (`RecoveryEnds`),
+  and if attempts remain it must be able to CONNECT again (`RedialReady`).
+  Readiness does not promise that the channel delivers another call.
+  `Mut_revive` lets a late frame connect on the expired seed, `Mut_stuck`
+  withholds watchdog fairness during this wait, and `Mut_blockredial`
+  refuses the next CONNECT. Each breaks its corresponding property.
 
-Results:
+Historical results before allowing both expiry orders:
 
 - `ConnectHandshake.cfg`: the code's rules.  No error, 12017 distinct
   states; `ConnectHandshake_big.cfg` (3 CALLs, 3 CONNECTs, 3 nonces): 89929.
@@ -239,7 +248,13 @@ spec iff TLC reaches the last row (`TraceNotDone` violated); otherwise TLC
 prints the furthest row matched, and the row after it is where code and
 spec part.
 
-Results:
+With the longer caller recovery window, 16 of the 250 simulations below
+exposed the opposite order. In seed 7, for example, the ACCEPT ends at
+68180 ms, the callee forgets it at 308180 ms and the caller times out at
+402830 ms. The caller has not heard another frame. Neither timer needs
+to be extended; the trace must still match through the caller's timeout.
+
+Historical results:
 
 - The first run rejected seed 7 (47 % loss, 2 CONNECTs) after row 5 of 10:
   the caller's watchdog fired while the callee was still in its fallback

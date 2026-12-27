@@ -86,6 +86,10 @@ connect   ConnectCarrier_scan_emfsk_floor  ConnectCarrier     ok                
 connect   ConnectCarrier_scan_floor        ConnectCarrier     ok                     quick -deadlock
 connect   ConnectCarrier_sense             ConnectCarrier     ok                     quick -deadlock
 connect   ConnectHandshake                 ConnectHandshake   ok                     quick
+connect   ConnectHandshake_recovery        ConnectHandshake   ok                     quick
+connect   Mut_revive                       ConnectHandshake   NoRevival              quick
+connect   Mut_stuck                        ConnectHandshake   RecoveryEnds           quick
+connect   Mut_blockredial                  ConnectHandshake   RedialReady            quick
 connect   ConnectHandshake_big             ConnectHandshake   ok                     quick
 connect   ConnectHandshake_creq            ConnectHandshake   ok                     quick
 connect   ConnectHandshake_ereq            ConnectHandshake   ok                     quick
