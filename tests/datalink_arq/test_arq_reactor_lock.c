@@ -38,7 +38,8 @@ cbuf_handle_t data_tx_buffer_arq_control;
 
 int  arq_modem_queue_init(size_t capacity) { (void)capacity; return 0; }
 void arq_modem_queue_shutdown(void) { }
-int  arq_modem_enqueue(const arq_action_t *action) { (void)action; return 0; }
+static arq_action_t last_action;
+int  arq_modem_enqueue(const arq_action_t *action) { last_action = *action; return 0; }
 bool arq_modem_dequeue(arq_action_t *action, int timeout_ms) { (void)action; (void)timeout_ms; return false; }
 void arq_modem_set_event_fn(void (*fn)(int mode, bool ptt_on)) { (void)fn; }
 bool arq_modem_channel_busy(void) { return false; }
@@ -493,6 +494,69 @@ void test_wait_gives_up_at_its_limit(void)
     TEST_ASSERT_FALSE(arq_wait_tcp_cmds_handled(50));
 }
 
+/* ---- a short frame fills its mode's frame ----
+ * The CQ and the station ID are 14 bytes.  Queued as they were for an MFSK
+ * mode, the modem refused them for their size and sent them on DATAC16, from
+ * a station that transmits only MFSK; nothing then told the ARQ the ID was
+ * out, and the CONNECT held behind it waited 90 s. */
+static void take_full_frame(int mode, uint8_t frame[INT_BUFFER_SIZE])
+{
+    const arq_mode_timing_t *tm = arq_protocol_mode_timing(mode);
+    TEST_ASSERT_NOT_NULL(tm);
+    size_t len = (size_t)tm->payload_bytes;
+    TEST_ASSERT_EQUAL_INT(ARQ_ACTION_TX_CONTROL, last_action.type);
+    TEST_ASSERT_EQUAL_INT(mode, last_action.mode);
+    TEST_ASSERT_EQUAL_INT(1, last_action.frame_count);
+    TEST_ASSERT_EQUAL_size_t(len, last_action.frame_size);
+    TEST_ASSERT_EQUAL_size_t(len, size_buffer(data_tx_buffer_arq_control));
+    TEST_ASSERT_EQUAL_INT(0, read_buffer(data_tx_buffer_arq_control, frame, len));
+    for (size_t i = STATION_ID_LEN; i < len; i++)
+        TEST_ASSERT_EQUAL_UINT8_MESSAGE(0, frame[i], "the padding is not zeros");
+}
+
+void test_cq_and_station_id_fill_the_frame_of_their_mode(void)
+{
+    static const struct { bool mfsk_only; int bw, mode; } c[] = {
+        { false, ARQ_BANDWIDTH_FULL_HZ,   FREEDV_MODE_DATAC16 },
+        { true,  ARQ_BANDWIDTH_FULL_HZ,   MERCURY_MODE_MFSK },
+        { true,  ARQ_BANDWIDTH_NARROW_HZ, MERCURY_MODE_MFSK_N32 },
+    };
+    static uint8_t storage[DATA_TX_BUFFER_SIZE];
+    data_tx_buffer_arq_control = circular_buf_init(storage, sizeof(storage));
+    g_sess.control_mode = ARQ_CONTROL_MODE;
+    snprintf(arq_conn.my_call_sign, CALLSIGN_MAX_SIZE, "%s", "TESTA");
+    atomic_store(&g_sid_mode, STATION_ID_ALWAYS_ON);
+
+    for (size_t i = 0; i < sizeof(c) / sizeof(c[0]); i++)
+    {
+        uint8_t frame[INT_BUFFER_SIZE];
+        char call[CALLSIGN_MAX_SIZE] = "";
+        int bw = 0;
+        arq_set_tx_mfsk_only(c[i].mfsk_only);
+        arq_conn.bw = c[i].bw;
+
+        arq_cmd_msg_t cmd = { .type = ARQ_CMD_SEND_CQ, .value = c[i].bw };
+        snprintf(cmd.arg0, sizeof(cmd.arg0), "%s", "TESTA");
+        handle_cmd(&cmd);
+        take_full_frame(c[i].mode, frame);
+        TEST_ASSERT_GREATER_OR_EQUAL_INT(0, arq_protocol_parse_cq(frame, last_action.frame_size, call, &bw));
+        TEST_ASSERT_EQUAL_STRING("TESTA", call);
+        TEST_ASSERT_EQUAL_INT(c[i].bw, bw);
+
+        call[0] = '\0';
+        sid_key(1000, STATION_ID_OWED_CALL);
+        take_full_frame(c[i].mode, frame);
+        TEST_ASSERT_EQUAL_INT(0, station_id_parse(frame, last_action.frame_size, call));
+        TEST_ASSERT_EQUAL_STRING("TESTA", call);
+    }
+
+    arq_set_tx_mfsk_only(false);
+    atomic_store(&g_sid_mode, STATION_ID_ALLOW);
+    arq_conn.bw = ARQ_BANDWIDTH_FULL_HZ;
+    circular_buf_free(data_tx_buffer_arq_control);
+    data_tx_buffer_arq_control = NULL;
+}
+
 static int pending_sent, cancel_sent;
 static void count_pending(void) { pending_sent++; }
 static void count_cancel(void)  { cancel_sent++; }
@@ -558,6 +622,108 @@ void test_abort_holds_a_scanner_until_the_disconnect_finishes(void)
     abort_hold(28510);
     TEST_ASSERT_EQUAL_INT(1, cancel_sent);
     clear_abort_hold();
+}
+
+/* ---- an answer keyed while LISTENING ends the arrival hold too (#931) ----
+ * The host is on PENDING from the frame's lock.  No session begins, so the
+ * hold is what sends the CANCELPENDING, once the answer is out. */
+static void no_frame(int ptype, int mode, size_t size, const uint8_t *frame, int burst)
+{
+    (void)ptype; (void)mode; (void)size; (void)frame; (void)burst;
+}
+static void no_pattern(int kind) { (void)kind; }
+
+static void dispatch(arq_event_id_t id)
+{
+    arq_event_t ev = { .id = id, .session_id = 5 };
+    arq_fsm_dispatch(&g_sess, &ev);
+}
+
+/* A 3.7 s frame has just been heard to its end, at 4700. */
+static void lock_on_a_frame(void)
+{
+    static const arq_fsm_callbacks_t cbs = { .send_tx_frame = no_frame, .send_pattern = no_pattern };
+    arq_fsm_set_callbacks(&cbs);
+    arq_set_tnc_callbacks(&count_tnc);
+    pending_sent = cancel_sent = 0;
+    arq_fsm_init(&g_sess);
+    g_sess.conn_state = ARQ_CONN_LISTENING;
+    g_sess.session_id = 5;
+    atomic_store(&g_call_seen_ms, 1000);
+    arrival_hold(1000);
+    TEST_ASSERT_EQUAL_INT(1, pending_sent);
+    atomic_store(&g_call_seen_ms, 4700);
+    arrival_hold(4700);
+}
+
+static void end_arrival(void)
+{
+    static const arq_fsm_callbacks_t none = { 0 };
+    atomic_store(&g_call_seen_ms, 0);
+    g_arrival_ms = g_arrival_gone_ms = 0;
+    arq_fsm_release(&g_sess);
+    arq_fsm_init(&g_sess);
+    arq_fsm_set_callbacks(&none);
+    arq_set_tnc_callbacks(NULL);
+}
+
+void test_a_repeated_disconnect_answered_releases_the_scanner(void)
+{
+    lock_on_a_frame();
+    g_sess.deadline_ms    = ARQ_LINGER_MS;      /* waiting for a repeat */
+    g_sess.deadline_event = ARQ_EV_TIMER_RETRY;
+    dispatch(ARQ_EV_RX_DISCONNECT);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARQ_EV_TIMER_ACK, g_sess.deadline_event, "no answer due");
+    arrival_hold(4800);
+    dispatch(ARQ_EV_TIMER_ACK);
+    dispatch(ARQ_EV_TX_STARTED);
+    for (uint64_t t = 5500; t < 7400; t += 100)
+        arrival_hold(t);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, cancel_sent, "released under our answer");
+    dispatch(ARQ_EV_TX_COMPLETE);
+    arrival_hold(7400);
+    arrival_hold(7400 + ARQ_ARRIVAL_GRACE_MS - 1);
+    TEST_ASSERT_EQUAL_INT(0, cancel_sent);
+    for (uint64_t t = 7400 + ARQ_ARRIVAL_GRACE_MS; t < 70000; t += 500)
+        arrival_hold(t);
+    TEST_ASSERT_EQUAL_INT(1, cancel_sent);
+    TEST_ASSERT_EQUAL_INT(1, pending_sent);
+    end_arrival();
+}
+
+/* The DISCONNECT that answers a stale ACCEPT, 27 s long on the 500 Hz floor:
+ * PENDING again every 20 s. */
+void test_a_long_answer_keeps_the_scanner_held(void)
+{
+    lock_on_a_frame();
+    dispatch(ARQ_EV_TIMER_ACK);
+    dispatch(ARQ_EV_TX_STARTED);
+    for (uint64_t t = 5500; t < 32500; t += 500)
+        arrival_hold(t);
+    TEST_ASSERT_EQUAL_INT(2, pending_sent);
+    TEST_ASSERT_EQUAL_INT(0, cancel_sent);
+    dispatch(ARQ_EV_TX_COMPLETE);
+    for (uint64_t t = 32500; t < 70000; t += 500)
+        arrival_hold(t);
+    TEST_ASSERT_EQUAL_INT(1, cancel_sent);
+    TEST_ASSERT_EQUAL_INT(2, pending_sent);
+    end_arrival();
+}
+
+void test_an_answer_that_never_ends_releases_the_scanner(void)
+{
+    lock_on_a_frame();
+    dispatch(ARQ_EV_TIMER_ACK);
+    dispatch(ARQ_EV_TX_STARTED);
+    for (uint64_t t = 5500; t < 1000 + 2 * ARQ_ARRIVAL_MAX_MS; t += 500)
+        arrival_hold(t);
+    TEST_ASSERT_EQUAL_INT(0, cancel_sent);
+    int pendings = pending_sent;
+    for (uint64_t t = 1000 + 2 * ARQ_ARRIVAL_MAX_MS; t < 300000; t += 500)
+        arrival_hold(t);
+    TEST_ASSERT_EQUAL_INT(1, cancel_sent);
+    TEST_ASSERT_EQUAL_INT(pendings, pending_sent);
+    end_arrival();
 }
 
 /* ---- #410 review: a late connect's handshake holds the scanning host ----
@@ -647,5 +813,9 @@ int main(void)
     RUN_TEST(test_late_connect_handshake_sends_pending_again);
     RUN_TEST(test_abort_holds_a_scanner_until_the_disconnect_finishes);
     RUN_TEST(test_abort_hold_is_bounded_even_if_the_tx_worker_stalls);
+    RUN_TEST(test_a_repeated_disconnect_answered_releases_the_scanner);
+    RUN_TEST(test_a_long_answer_keeps_the_scanner_held);
+    RUN_TEST(test_an_answer_that_never_ends_releases_the_scanner);
+    RUN_TEST(test_cq_and_station_id_fill_the_frame_of_their_mode);
     return UNITY_END();
 }

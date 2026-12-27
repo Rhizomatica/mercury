@@ -67,7 +67,7 @@ struct mpsk {
     double complex u[MPSK_MAXC][2 * LPF_N];   /* mixed input, doubled ring    */
     double complex y[MPSK_MAXC][2 * 160];     /* decimated, doubled ring      */
     double complex *zr[MPSK_MAXC], *dr[MPSK_MAXC], *d4[MPSK_MAXC];
-    double complex qa[MPSK_MAXC][400], q4[MPSK_MAXC][400];
+    double complex ref[MPSK_MAXC][400];
     int np, nd, upos, zmask;
     /* sample counts since the reset: 64 bits, as a 32-bit long (Windows)
      * would wrap after 75 h of audio and leave the receiver deaf */
@@ -211,8 +211,7 @@ mpsk_t *mpsk_open(int level)
     for (int c = 0; c < l->nc; c++)
         for (int k = 1; k < l->nsym; k++) {
             double complex q = m->ph[c][k] * conj(m->ph[c][k - 1]), q2 = q * q;
-            m->qa[c][k] = q;
-            m->q4[c][k] = q2 * q2;
+            m->ref[c][k] = m->pil[c][k] ? q : q2 * q2;
             if (m->pil[c][k]) m->np++; else m->nd++;
         }
     m->llr = malloc(sizeof(float) * (size_t)m->N);
@@ -395,6 +394,17 @@ int mpsk_modulate_raw(mpsk_t *m, const uint8_t *frame, int16_t *out, double peak
 
 static double complex unitc(double complex v) { double a = cabs(v); return a > 1e-30 ? v / a : 0; }
 
+/* Transpose just the two search histories. A hypothesis always reads
+ * one sample phase per carrier, so its symbols are now adjacent.
+ * The sample ring and samples per symbol are both powers of two. */
+_Static_assert((MPSK_RSPS & (MPSK_RSPS - 1)) == 0, "power-of-two symbol period");
+static inline int search_index(const mpsk_t *m, int64_t sample)
+{
+    unsigned slot = (unsigned)(sample & m->zmask);
+    unsigned symbols = (m->zmask + 1) / MPSK_RSPS;
+    return (int)((slot % MPSK_RSPS) * symbols + slot / MPSK_RSPS);
+}
+
 static void rx_free(mpsk_t *m)
 {
     for (int c = 0; c < MPSK_MAXC; c++) {
@@ -523,21 +533,25 @@ static int rx_step(mpsk_t *m, uint8_t *frame, int *found, float *snr_db)
     const mpsk_level_t *l = m->lv;
     const int R = MPSK_RSPS;
     int64_t j = m->zn - 1;
+    int pos = search_index(m, j);
     for (int c = 0; c < l->nc; c++) {
         double complex v = j >= R ? unitc(ZI(zr, c, j) * conj(ZI(zr, c, j - R))) : 0;
         double complex v2 = v * v;
-        ZI(dr, c, j) = v;
-        ZI(d4, c, j) = v2 * v2;
+        m->dr[c][pos] = v;
+        m->d4[c][pos] = v2 * v2;
     }
     int64_t T = j - m->stmax - (int64_t)(l->nsym - 1) * R;
     if (T < m->nextT) return 0;
     double complex A = 0, B = 0;
+    int mask = m->zmask / R;
     for (int c = 0; c < l->nc; c++) {
-        int64_t b0 = T + m->st[c] / MPSK_DEC;
+        int first = search_index(m, T + m->st[c] / MPSK_DEC);
+        const double complex *a = m->dr[c] + (first & ~mask);
+        const double complex *b = m->d4[c] + (first & ~mask);
         for (int k = 1; k < l->nsym; k++) {
-            int64_t i = b0 + (int64_t)k * R;
-            if (m->pil[c][k]) A += ZI(dr, c, i) * m->qa[c][k];
-            else              B += ZI(d4, c, i) * m->q4[c][k];
+            int i = (first + k) & mask;
+            if (m->pil[c][k]) A += a[i] * m->ref[c][k];
+            else              B += b[i] * m->ref[c][k];
         }
     }
     double chi = creal(A * conj(A)) / m->np + creal(B * conj(B)) / m->nd;

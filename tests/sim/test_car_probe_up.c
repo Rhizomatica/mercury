@@ -218,6 +218,25 @@ void test_steady_climb_on_not_under_the_floor_line(void)
     TEST_ASSERT_EQUAL_INT(0, after_one_steady_floor_frame(true, -9.3f));
 }
 
+/* Two single-frame losses followed by one delivery. The same 0.8
+ * decay can leave sent one ulp lower on i386 (BW500, seed 153). */
+void test_one_delivery_after_losses_earns_a_whole_frame(void)
+{
+    car.rung[1].lost = 1.4400000000000002;
+    car.rung[1].sent = 2.44;
+    TEST_ASSERT_EQUAL_INT(3, level_earned(&car, 1));
+    car.rung[1].sent = 2.4400000000000004;
+    TEST_ASSERT_EQUAL_INT(3, level_earned(&car, 1));
+    car.rung[1].sent = 2.44 - 1e-10;
+    TEST_ASSERT_EQUAL_INT(2, level_earned(&car, 1));
+
+    car.snr_valid = false;  /* one credit per frame rather than two */
+    car.rung[1].sent = 2.44;
+    TEST_ASSERT_EQUAL_INT(2, level_earned(&car, 1));
+    car.rung[1].sent = 2.44 - 1e-10;
+    TEST_ASSERT_EQUAL_INT(1, level_earned(&car, 1));
+}
+
 /* [arq] steady_climb: an MFSK2K probe that came whole on a steady link
  * earns full rounds at once; off, it earns them as before (1 + 2 x got). */
 static int earned_after_a_whole_mfsk2k_probe(bool on)
@@ -323,6 +342,7 @@ int main(void)
     RUN_TEST(test_steady_climb_off_keeps_the_floor_at_minus_8);
     RUN_TEST(test_steady_climb_on_tries_mfsk2k_from_the_floor_at_minus_8);
     RUN_TEST(test_steady_climb_on_not_under_the_floor_line);
+    RUN_TEST(test_one_delivery_after_losses_earns_a_whole_frame);
     RUN_TEST(test_steady_climb_off_a_whole_probe_earns_as_before);
     RUN_TEST(test_steady_climb_on_a_whole_probe_earns_full_rounds);
     RUN_TEST(test_steady_climb_floor_line_on_one_steady_frame);

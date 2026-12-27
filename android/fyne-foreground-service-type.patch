@@ -1,0 +1,55 @@
+--- a/cmd/fyne/internal/mobile/binres/table.go
++++ b/cmd/fyne/internal/mobile/binres/table.go
+@@ -179,6 +179,11 @@
+ 			}
+ 		}
+ 	}
++	// Newer than the prepacked table (arsc.go), which cannot be regenerated
++	// from a current SDK: public android: attribute ids never change.
++	if name == "attr/foregroundServiceType" {
++		return TableRef(0x01010599), nil // android.R.attr.foregroundServiceType (API 29)
++	}
+ 	return 0, fmt.Errorf("failed to find table ref by %q", name)
+ }
+ 
+--- a/cmd/fyne/internal/mobile/binres/binres.go
++++ b/cmd/fyne/internal/mobile/binres/binres.go
+@@ -512,6 +512,14 @@
+ 					return false
+ 				}
+ 				return a < b
++			})
++		} else if el.Name.Resolve(bxPool) == "service" {
++			// In ascending resource id order, the order Android reads them in
++			// (foregroundServiceType, a flags value, would otherwise come
++			// before the booleans).
++			rank := map[string]int{"name": 1, "exported": 2, "stopWithTask": 3, "foregroundServiceType": 4}
++			sort.SliceStable(el.attrs, func(i, j int) bool {
++				return rank[el.attrs[i].Name.Resolve(bxPool)] < rank[el.attrs[j].Name.Resolve(bxPool)]
+ 			})
+ 		}
+ 
+@@ -664,6 +672,23 @@
+ // If the value was not already present in pool, it is added.
+ func addAttributeNamespace(attr xml.Attr, nattr *Attribute, tbl *Table, pool *Pool) error {
+ 	//revive:disable:add-constant
++	// Flags, as in android.content.pm.ServiceInfo; the prepacked table has no
++	// entry for this attribute (see RefByName).
++	if attr.Name.Local == "foregroundServiceType" {
++		types := map[string]uint32{
++			"dataSync": 0x01, "mediaPlayback": 0x02, "phoneCall": 0x04, "location": 0x08,
++			"connectedDevice": 0x10, "mediaProjection": 0x20, "camera": 0x40, "microphone": 0x80,
++		}
++		nattr.TypedValue.Type = DataIntHex
++		for _, x := range strings.Split(attr.Value, "|") {
++			v, ok := types[x]
++			if !ok {
++				return fmt.Errorf("unknown foregroundServiceType %q", x)
++			}
++			nattr.TypedValue.Value |= v
++		}
++		return nil
++	}
+ 	// get type spec and value data type
+ 	ref, err := tbl.RefByName("attr/" + attr.Name.Local)
+ 	if err != nil {

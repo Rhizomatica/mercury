@@ -48,6 +48,7 @@
 #include "modem_psk.h"             /* MERCURY_MODE_PSK3 */
 _Static_assert(ARQ_CONTROL_MODE_FAST == MERCURY_MODE_PSKC, "the short control frame is one mode");
 
+#include <float.h>
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -338,9 +339,10 @@ bool car_is_idle(const car_t *c)
 {
     return c->master ? c->idle : !has_data(c) && peer_direction_done(c);
 }
-/* Everything delivered both ways: mine retired, and all the peer opened
- * here -- or, my application having hung up, nothing more of the peer's to
- * wait for (peer_direction_unread).  The caller's idle comes only after its
+/* Nothing more to deliver either way: mine retired, or the callee's
+ * application gone (has_data), and all the peer opened here -- or, my
+ * application having hung up, nothing more of the peer's to wait for
+ * (peer_direction_unread).  The caller's idle comes only after its
  * ack and an idle poll; a DISCONNECT that waited for it went 32 s after the
  * application's (sim, Winlink FF/FQ: the B2 client forces the disconnect at
  * 30 s, #384). */
@@ -982,6 +984,10 @@ static size_t app_pending(const car_t *c)
 
 static bool has_data(const car_t *c)
 {
+    /* The callee's application has hung up: what I still hold has no reader,
+     * and the M_END that said so named every block it did read (fill_poll).
+     * Repeated on, it took the turns of the callee's own last data. */
+    if (car_peer_ending(c)) return false;
     if (c->nsb > 0) return true;
     if (c->comp && c->comp_len > c->comp_pos) return true;   /* #506: in the car's buffer */
     return c->io.tx_pending && c->io.tx_pending(c->io.ctx) > 0;
@@ -1174,7 +1180,11 @@ static int build_round(car_t *c, int lv, int n, uint32_t poll_id, car_frame_t *f
     while (!c->failed && queued < n * ppf && c->nsb < CAR_WIN && unopened(c) && !(floor && live < c->nsb) &&
            (c->nsb == 0 || (uint8_t)(c->next_blk_id - c->sb[0].id) < CAR_WIN))
     {
+        /* No block opens when there turns out to be nothing to read: the host's
+         * CLEANTXBUFFER can empty the queue between unopened() and the read. */
+        int had = c->nsb;
         open_block(c, block_k_for(c, lv));
+        if (c->nsb == had) break;
         queued += (int)ceil(c->sb[c->nsb - 1].need * (1.0 + margin));
     }
     if (!c->nsb || n < 1) return 0;
@@ -1228,6 +1238,16 @@ static int build_round(car_t *c, int lv, int n, uint32_t poll_id, car_frame_t *f
             pos += SEG_HDR;
             for (int i = 0; i < count; i++, pos += P)
                 piece_bytes(s, s->resend + i, x->bytes + pos, P);
+            /* The requested gap can reach data we have not sent yet.
+             * Count that suffix once, or later rounds send it again as
+             * new and a pattern ACK can strand the head block. */
+            int end = s->resend + count;
+            if (s->sent == s->next && s->resend <= s->next && s->next < end) {
+                int fresh = end - s->next;
+                s->next = s->sent = end;
+                s->round_sent += fresh;
+                want[r] -= fresh;
+            }
             s->resend = -1;
             nseg++;
             break;
@@ -1636,7 +1656,11 @@ static int level_earned(const car_t *c, int lv)
      * the measurements are MFSK2K's; an OFDM probe keeps the rule above. */
     if (got >= 0.5 && c->rung[lv].lost < 0.05 && mercury_mode_is_mfsk(lmode(c, lv)) && link_steady(c))
         return keydown_cap(c, lv);
-    return 1 + (int)((level_marginal(c, lv) || !c->snr_valid) && !proven ? got : 2.0 * got);
+    double credit = (level_marginal(c, lv) || !c->snr_valid) && !proven ? got : 2.0 * got;
+    /* sent and lost decay separately. Their difference can be just below
+     * a whole frame (2.44 - 1.4400000000000002 on i386). Allow roundoff
+     * at the scale of the counters, but still truncate fractional credit. */
+    return 1 + (int)(credit + 32.0 * DBL_EPSILON * (1.0 + c->rung[lv].sent));
 }
 /* What a measured rung delivers per second, in the rounds it has earned. */
 static double level_goodput(const car_t *c, int lv)
@@ -2270,7 +2294,8 @@ static void fill_poll(car_t *c, msg_t *m)
     c->polled_base = c->rbase;
     for (int o = 0; o < CAR_WIN; o++) {
         const car_rblock_t *r = &c->rb[(uint8_t)(c->rbase + o) % CAR_WIN];
-        m->need[o] = !r->known ? FB_UNSEEN : r->done ? 0 : r->K - r->have;
+        m->need[o] = !r->known ? FB_UNSEEN : !r->done ? r->K - r->have
+                   : peer_direction_unread(c) ? FB_UNSEEN : 0;   /* held, and never to be read */
     }
     /* In-order delivery waits at the first data piece missing from the base
      * block; name it so the sender repeats it rather than the stream waiting
@@ -2290,7 +2315,11 @@ static void fill_poll(car_t *c, msg_t *m)
 
 static void take_pieces(car_t *c, const msg_t *m)
 {
-    for (int g = 0; g < m->nseg; g++) {
+    /* My application has hung up: no block is taken in, so none is
+     * acknowledged that nobody read.  They were, and the peer's BUFFER went
+     * to 0 with its last blocks dropped here (specs/teardown/HangupAck.tla). */
+    int nseg = peer_direction_unread(c) ? 0 : m->nseg;
+    for (int g = 0; g < nseg; g++) {
         const seg_t *sg = &m->seg[g];
         int off = (sg->block - c->rbase) & 0x0F;
         if (off >= CAR_WIN) { c->rx_break = true; continue; }   /* delivered already */
@@ -3325,6 +3354,17 @@ static void m_try(car_t *c, uint64_t now)
             int sl = short_rung(c, lv, m_peer_expect(c), &n);
             if (sl != lv) car_trace(c, "tx: the poll sized for the answer -- lv=%d n=%d, not lv=%d", sl, n, lv);
             m_plan(c, KD_BOTH, sl, n);
+        } else if (!c->hung_up) {
+            /* Not both ways (both_ok: the floor, a lossy link): my round
+             * alone, as m_decide_recv sends it when the data comes before the
+             * choice.  It acknowledges nothing (only a poll retires S's
+             * blocks): the ack is still owed, and goes after it.  The ack
+             * went first and the data waited out S's slot after it: 9 to 72 s
+             * in 69 cases in K7EK's logs, 2026-11-19 to 12-21. */
+            car_trace(c, "tx: data came -- my round goes in place of the ack");
+            if (c->tx_level < 0) { c->tx_level = c->peer_snr_level; c->tx_n = 1; }
+            m_enter(c, PH_SEND, now);
+            m_plan(c, KD_ROUND, 0, 0);
         }
     }
     if (c->plan == KD_DONE && now < c->plan_not_before) {     /* waiting for my application */
@@ -3426,6 +3466,16 @@ static void m_decide_idle(car_t *c, uint64_t now)
     if (c->peer_has_data && !c->hung_up) {
         c->idle = false; c->idle_backoff_ms = 0;
         m_start_recv(c, now);
+        return;
+    }
+    /* My application has hung up and S's last data is not acknowledged yet:
+     * my round went in the ack's place (m_try, m_decide_recv).  The ack goes
+     * now, saying so (M_END); left to the idle poll, the DISCONNECT waited
+     * for that poll and its answer (car_owes_ack): 46 s from the hang-up at
+     * -4 dB in the sim, 29 s with this. */
+    if (c->hung_up && car_owes_ack(c)) {
+        m_enter(c, PH_IDLE, now);
+        m_plan(c, KD_DONE, 0, 0);
         return;
     }
     /* Nothing either way: S cannot key without me, so ask it now and then. */
@@ -4650,16 +4700,22 @@ void car_on_time(car_t *c, uint64_t now)
             if (c->rx_level == 0 && now >= c->heard_ms + S_FALLBACK_MS) {
                 car_trace(c, "rx: nothing from the peer in %d s -- staying at the floor",
                           (int)((now - c->heard_ms) / 1000));
-            } else if (c->rx_level == 0 && c->poll_level == 0 && c->ctl_deaf == CAR_DEAF_SNR && c->io.pattern) {
-                /* Nor off the floor when I asked for it because I hear M
-                 * below the control mode, below DATAC15 too: M's round on
-                 * the rung before never decodes here, and M's control comes
-                 * to the floor after its silence.  Back on DATAC3 I missed
-                 * it, until my own silence put me at the floor 65 s later
-                 * (sim, step:0:-10:60, messages). */
-                car_trace(c, "rx: no round on the floor -- staying there: I hear the peer below the control mode");
             } else if (c->rx_level == c->poll_level && c->s_prev_lv >= 0 && c->poll_level != c->s_prev_lv) {
-                car_trace(c, "rx: no round on lv=%d -- back to lv=%d", c->poll_level, c->s_prev_lv);
+                /* Not off the floor when I asked for it: the round is scored
+                 * as any other, but I go on listening there.  An M that has
+                 * my poll stays: a floor round with no answer is followed by
+                 * more of them (floor_silent), and nothing else decodes the
+                 * floor in a session.  On air (N3JXB-1 -> K7EK, 24 Dec 2026,
+                 * M read at -5.9 dB) I went back to MFSK2K 9 s into M's
+                 * second floor round, missed the third whole, and came back
+                 * on my own silence 2 s into the fourth.  An M that never had
+                 * the poll asks again on its control: the control mode, which
+                 * I decode on any rung, or the floor, and there I must be
+                 * (sim, step:0:-10:60, messages: back on DATAC3 I missed it
+                 * until my own silence, 65 s later). */
+                bool stay = c->poll_level == 0 && c->io.pattern;
+                if (stay) car_trace(c, "rx: no round on the floor -- staying there");
+                else car_trace(c, "rx: no round on lv=%d -- back to lv=%d", c->poll_level, c->s_prev_lv);
                 /* On a rung never tried, that the SNR gives room to spare,
                  * the score waits for what M sends next (s_settle_probe): my
                  * poll may be what was lost, and one lost frame there scores
@@ -4672,7 +4728,7 @@ void car_on_time(car_t *c, uint64_t now)
                     c->round_seen = 0; c->round_frames = asked_n(c);
                     rx_measure(c, c->poll_level, now);
                 }
-                bind_rx(c, c->s_prev_lv);
+                if (!stay) bind_rx(c, c->s_prev_lv);
             }
         }
         else if (c->rx_level != 0) {
