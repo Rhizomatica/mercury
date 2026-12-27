@@ -723,6 +723,42 @@ void test_accept_fallback_hold_ends_with_one_cancelpending(void)
     TEST_ASSERT_EQUAL_INT(1, fake_notify_cancelpending_fake.call_count);
 }
 
+/* The event loop clears deadline_ms before dispatch. A delayed pass
+ * must not restart the rest of the fallback from the dispatch time.
+ * Nor can last_tx_end_ms still be assumed to name the ACCEPT: a stale
+ * ACCEPT can have had a DISCONNECT from us in the meantime. */
+void test_accept_fallback_late_hold_timer_keeps_original_expiry(void)
+{
+    accept_once_then_fall_back();
+    mock_set_uptime_ms(80000);
+    arq_event_t tx = make_event(ARQ_EV_TX_COMPLETE);
+    arq_fsm_dispatch(&sess, &tx);
+
+    mock_set_uptime_ms(1000 + ARQ_ACCEPT_FALLBACK_HOLD_MS + 5000);
+    sess.deadline_ms = UINT64_MAX;
+    arq_event_t timer = make_event(ARQ_EV_TIMER_RETRY);
+    arq_fsm_dispatch(&sess, &timer);
+    TEST_ASSERT_EQUAL_INT(1, fake_notify_cancelpending_fake.call_count);
+    TEST_ASSERT_TRUE(sess.accept_fallback);
+    TEST_ASSERT_NOT_EQUAL(0, sess.crc_seed);
+    TEST_ASSERT_EQUAL_UINT64(1000 + 240000, sess.deadline_ms);
+}
+
+void test_accept_fallback_overdue_hold_expires_in_same_dispatch(void)
+{
+    accept_once_then_fall_back();
+    mock_set_uptime_ms(1000 + 240000);
+    sess.deadline_ms = UINT64_MAX;
+    arq_event_t timer = make_event(ARQ_EV_TIMER_RETRY);
+    arq_fsm_dispatch(&sess, &timer);
+    TEST_ASSERT_EQUAL_INT(1, fake_notify_cancelpending_fake.call_count);
+    TEST_ASSERT_EQUAL_INT(ARQ_TD_NONE, sess.teardown);
+    TEST_ASSERT_FALSE(sess.accept_fallback);
+    TEST_ASSERT_EQUAL(0, sess.crc_seed);
+    TEST_ASSERT_EQUAL_UINT64(UINT64_MAX, sess.deadline_ms);
+    TEST_ASSERT_EQUAL_INT(sess.initial_payload_mode, sess.peer_tx_mode);
+}
+
 /* ACCEPT retries that outlast the hold (a host's RETRIES 20) end as before:
  * CANCELPENDING at once, nothing held. */
 void test_accept_fallback_no_hold_past_the_last_accept(void)
@@ -5518,6 +5554,8 @@ int main(void)
     RUN_TEST(test_accept_fallback_ends_on_the_callers_disconnect);
     RUN_TEST(test_accept_fallback_holds_the_host_until_the_late_connect);
     RUN_TEST(test_accept_fallback_hold_ends_with_one_cancelpending);
+    RUN_TEST(test_accept_fallback_late_hold_timer_keeps_original_expiry);
+    RUN_TEST(test_accept_fallback_overdue_hold_expires_in_same_dispatch);
     RUN_TEST(test_accept_fallback_no_hold_past_the_last_accept);
     RUN_TEST(test_accept_fallback_no_hold_without_a_keyed_accept);
     RUN_TEST(test_accept_fallback_hold_released_by_the_callers_disconnect);
