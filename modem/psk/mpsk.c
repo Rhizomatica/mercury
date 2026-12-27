@@ -520,15 +520,45 @@ static int decode_at(mpsk_t *m, int64_t T, uint8_t *frame, float *snr_db)
      * the adjacent-symbol correlation measures signal power (the magnitude
      * removes any common frequency offset). The excess in the two symbols'
      * average power is noise. A changing path also adds to that excess. */
-    double complex corr = 0;
-    double total = 0;
-    for (int c = 0; c < l->nc; c++)
-        for (int k = 1; k < l->nsym; k++) {
+    /* A click hits several carriers together. Reject a symbol time only
+     * for excess error, not excess power: a peak in a fade is useful.
+     * The markers have already removed the common phase step. */
+    static __thread double complex col_corr[400];
+    static __thread double col_power[400];
+    double error = 0;
+    for (int k = 1; k < l->nsym; k++) {
+        col_corr[k] = 0;
+        col_power[k] = 0;
+        for (int c = 0; c < l->nc; c++) {
             int j = m->cell[c][k];
             int step = j < 0 ? 0 : 2 * cw[m->perm[2 * j]] + cw[m->perm[2 * j + 1]];
-            corr += ds[c][k] * conj(CST[step]);
-            total += 0.5 * (pw[c][k] + pw[c][k - 1]);
+            col_corr[k] += ds[c][k] * conj(CST[step]);
+            col_power[k] += 0.5 * (pw[c][k] + pw[c][k - 1]);
         }
+        error += col_power[k] - creal(col_corr[k]);
+    }
+
+    /* Drop errors above five times the mean. Recompute the mean once
+     * if a large impulse might have hidden smaller ones. Apply the same
+     * mask to both sums so the SNR still refers to the same samples. */
+    double complex corr = 0;
+    double total = 0;
+    int kept = l->nsym - 1;
+    for (int pass = 0; pass < 2; pass++) {
+        double limit = fmax(1e-12, 5.0 * error / kept);
+        int prev = kept;
+        corr = 0;
+        total = 0;
+        kept = 0;
+        for (int k = 1; k < l->nsym; k++) {
+            if (col_power[k] - creal(col_corr[k]) > limit) continue;
+            corr += col_corr[k];
+            total += col_power[k];
+            kept++;
+        }
+        if (kept == prev || !kept) break;
+        error = total - creal(corr);
+    }
     double signal = cabs(corr);
     m->decoded_snr = (float)(10.0 * log10(fmax(signal, 1e-12) / fmax(total - signal, 1e-12)));
     return 1;

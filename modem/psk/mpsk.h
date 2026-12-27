@@ -73,7 +73,8 @@ int  mpsk_rx(mpsk_t *m, const int16_t *in, int n, uint8_t *frame, int *found, fl
  * takes an unseeded CRC.  mpsk_rx_seeded: the last frame matched the seed. */
 void mpsk_set_crc_seed(mpsk_t *m, uint16_t seed, int accept_plain);
 int  mpsk_rx_seeded(const mpsk_t *m);
-/* Raw symbol S/N from all differential steps of the last good frame.
+/* Raw symbol S/N from the last good frame's differential steps, excluding
+ * symbol times with impulsive errors across the carriers.
  * The marker estimate returned by mpsk_rx is available even on a miss. */
 float mpsk_rx_decoded_snr(const mpsk_t *m);
 
