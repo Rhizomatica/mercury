@@ -3070,6 +3070,35 @@ float ofdm_esno_est_calc(complex float *rx_sym, int nsym) {
   return EsNodB;
 }
 
+/* On DATAC17 a short echo can leave a phase error on a particular
+ * carrier even when the data decode cleanly. Rotate each QPSK decision
+ * onto +I. Remove the mean Q displacement separately on each carrier
+ * between consecutive pilot rows; measure the remaining scatter over
+ * all symbols, including carriers below the packet RMS. */
+static float datac17_esno(const struct OFDM *ofdm, const complex float *syms,
+                          int n) {
+  const int nc = ofdm->nc, rows = ofdm->ns - 1;
+  assert(nc > 0 && rows > 1 && n % (rows * nc) == 0);
+  double power = 0, variance = 0;
+  for (int base = 0; base < n; base += rows * nc) {
+    for (int k = 0; k < nc; k++) {
+      double sum = 0, sum2 = 0;
+      for (int j = 0; j < rows; j++) {
+        complex float z = syms[base + j * nc + k];
+        float x = crealf(z), y = cimagf(z);
+        float q = fabsf(x) >= fabsf(y) ? (x < 0 ? -y : y) : (y < 0 ? x : -x);
+        power += x * x + y * y;
+        sum += q;
+        sum2 += q * q;
+      }
+      variance += sum2 - sum * sum / rows;
+    }
+  }
+  /* Two noise components and one degree of freedom spent on each mean. */
+  double noise = 2.0 * fmax(variance, 0) * rows / (rows - 1);
+  return 10.0f * log10f((power + 1E-12) / (noise + 1E-12));
+}
+
 float ofdm_snr_from_esno(struct OFDM *ofdm, float EsNodB) {
   float cyclic_power = 10.0f * log10f((float)(ofdm->ncp + ofdm->m) / ofdm->m);
   return EsNodB + 10.0f * log10f((float)(ofdm->nc * ofdm->rs) / 3000.0f) +
@@ -3442,7 +3471,9 @@ void ofdm_get_demod_stats(struct OFDM *ofdm, struct MODEM_STATS *stats,
   stats->Nc = ofdm->nc;
   assert(stats->Nc <= MODEM_STATS_NC_MAX);
 
-  float EsNodB = ofdm_esno_est_calc(rx_syms, Nsymsperpacket);
+  float EsNodB = ofdm->cell_est == 4
+                     ? datac17_esno(ofdm, rx_syms, Nsymsperpacket)
+                     : ofdm_esno_est_calc(rx_syms, Nsymsperpacket);
   float SNR3kdB = ofdm_snr_from_esno(ofdm, EsNodB);
 
   if (strlen(ofdm->data_mode))
