@@ -1,3 +1,89 @@
+mercury (1.9.29-1) unstable; urgency=medium
+
+  * Release 1.9.29.
+  * docs: release notes for 1.9.28.
+  * freedv: one LDPC decoder -- the flat one with its SIMD kernels (#735 rework).
+  * docs: the JNOS connect timeout is a deadline, not an idle timer (#771).
+  * freedv: guard phi0 against NaN/-inf before the fixed-point cast.
+  * cfg: the three TCP ports on one range check -- the file and the flags refuse the same values (#746).
+  * modem: FFTW3 for the acquisition FFTs when available, kiss_fft otherwise.
+  * build: fail loud on empty LDPC kernels in Windows builds; portable -j.
+  * cfg: the integer keys read as strictly as their flags (#769 follow-up).
+  * modem: gateway beacon service code 9, dtn.
+  * freedv: optional folded OFDM acquisition search (rx_acq_fold), off by default.
+  * station ID: layout-3 station message frame (#754, step 1).
+  * Windows releases signed through SignPath (production certificate).
+  * log: name the caller when a CALL for another station held the scanner.
+  * specs/rungs: FloorSilence reports a session stuck repeating one exchange.
+  * carousel: a corrupt floor control frame is dropped, not read as data.
+  * log: optional log file per UTC day (main:log_daily).
+  * tnc: BUSYTHRESHOLD, BUSYHYSTERESIS, BUSYDEBOUNCE, BUSYHANG: the busy detector's settings while running.
+  * Station ID before a call and after a session: the models and the plan (#754, step 2).
+  * CLI: exit when the sound card or radio does not start; -N keeps running (#505).
+  * carousel: climb and stay up on a steady weak link ([arq] steady_climb, [arq] deaf_mfsk_keep, both off).
+  * Carousel: short messages climb off the MFSK floor; an ack from the floor keeps both fall-backs there.
+  * ci: add Linux AppImage build (x86_64 and aarch64).
+  * carousel: drop a rung after a round that loses more than half.
+  * carousel: an end whose application hung up stops waiting for the peer's data.
+  * carousel: score the frames a round lost before its last one heard.
+  * station ID: before a call and after a session, only with no session (#754).
+  * audioio: find a saved Windows device whose instance number changed.
+  * arq: a held ABORT DISCONNECT drops to one copy against its own key-by time.
+  * mfsk: carrier sense scans a held burst for another station's preamble (#691).
+  * ui,audioio: device persistence, radio auto-mapping, and audio auto-fallback.
+  * station ID: a test against an older peer; Pat and BPQ32 checked (#754).
+  * arq: call_scanning, CALLs quick enough for a gateway that scans (#807).
+  * ci: give the sanitizer jobs 45 minutes instead of 30.
+  * engine,audioio: auto-probe audio fallback and Fyne-only radio init resilience.
+  * arq: the callee's clear time waits out a caller keydown a decoded frame announced.
+  * common: close all retired log FILE handles instead of leaking earlier ones.
+  * tcp,arq: answer MYCALL once the ARQ layer has the callsign (#818).
+  * tests: the integration harness hands Mercury ports from below the kernel's ephemeral range.
+  * arq: a station with no callsign yet answers no CALL.
+  * Audio: limit USB instance renumbering to WASAPI and DirectSound.
+  * sim, specs: keydowns missed whole, and #815's hold in AbortKey.
+  * carousel: payload compression (PPMd7), negotiated like the crypto offer (#506).
+  * datalink_arq: make clean removes ppmd7's objects too (universal macOS build).
+  * macos: check vendored hamlib target before linking, document older-macOS builds.
+  * mfsk: no carrier on the tail of a burst that decoded.
+  * carousel: the callee's backlog hint leaves out a round the caller took its turn on.
+  * integration tests: raise the suite's time limit, it runs at 40 of 40 minutes.
+  * arq: BUFFER 0 only once every byte is acknowledged, at a session's end too (#834).
+  * common: rewrite out-of-order seq numbers and reject negative seq in message_store.
+  * audioio: real-time priority for the audio threads, off by default (#481).
+  * sim: SIM_STATS counts every mode id; the airtime parser classes control, floor and data.
+  * integration tests: the floor-round abort test calls at -12 dB, not -9 (#826).
+  * arq: answer_bw500 = false keeps our own calls and MFSK500 CALLs off 500 Hz too.
+  * arq: a wide call answered at 500 Hz with answer_bw500 off frees the callee.
+  * carousel, crypto: a block goes compressed or stored, whichever carries more.
+  * arq: the DISCONNECT that refuses a 500 Hz ACCEPT goes with LISTEN OFF too.
+  * arq: BUFFER stays above 0 when an encrypted session fails, and drops at CLEANTXBUFFER.
+  * arq: BUFFER counts the host's bytes before an encrypted session is up.
+  * arq: preserve measured 0 dB at connect and in the carousel.
+  * common: exclude closed channels from chan_select send candidates.
+  * gui: Settings > Connections, "Accept 500 Hz connections".
+  * TLA+: check the silent ABORT safety mutant before periodic liveness.
+  * ARQ: hold scanning hosts through the queued ABORT disconnect.
+  * tests: test_audio_rt's rule above test_hermes_log's comment (#833 review).
+  * ARQ: keep bursts of data-ready events from crowding out DISCONNECT.
+  * MFSK: reject a CRC-valid false frame when LDPC checks fail badly.
+  * OFDM: reject unconverged data on the first decode as well as HARQ.
+  * chan: skip closed unbuffered receive channels in chan_select.
+  * Keep callee replies in slot after partial rounds by timing the queued audio.
+  * Test both compression allocation failures without a process memory cap.
+  * docs: efficiency -- the follow-ups at 1.9.28 (an audit), candidate E is partly built, the airtime grid on the tag and head.
+  * docs: add a procedure for timing short calls on two radios.
+  * tests: hold the callee to its slot on real burst lengths.
+  * ARQ: keep 1300 Hz PSKC control frames out of BW500 sessions.
+  * ci: skip documentation-only changes and cancel outdated PR runs.
+  * arq: a false preamble no longer keeps the callee's last DISCONNECT off the air.
+  * sim: isolate scheduled channel steps between carousel runs.
+  * carousel: the caller's late data goes in place of its ack.
+  * ARQ: prevent a queued carousel keydown from starting after ABORT.
+  * docs: release notes for 1.9.29.
+
+ -- Rafael Diniz <rafael@riseup.net>  Wed, 23 Dec 2026 15:15:32 +0000
+
 mercury (1.9.28-1) unstable; urgency=medium
 
   * Release 1.9.28.

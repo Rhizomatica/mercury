@@ -551,9 +551,15 @@ SkipReply(e) == /\ Mutant = "skipreply" /\ st[e] = "reply"
 \* caller's callsign -- or from any once its DISCONNECT is out and it only
 \* waits for the answer.
 Waiting == st["S"] = "ending" /\ sent["S"]
+\* ...and in a session, its caller's CALL of another session: the caller has
+\* left this one (it gave up, its watchdog fired) and redials, so S ends it
+\* and answers (fsm_connected, fsm_accepting: RX_CALL; specs/connect).
+\* Trace validation found the code doing this, sim seeds 20 and 36: the spec
+\* had a connected S drop that CALL before 2026-11-23.
 Takes(f) == \/ st["S"] \in {"idle", "linger"}
             \/ st["S"] = "ending" /\ f.c = scall
             \/ Waiting /\ Mutant # "samecall"
+            \/ st["S"] = "conn" /\ f.c = scall /\ f.g # gen["S"]
 \* e takes the frame at the head of its queue.
 Mine(e, f) == f.g = gen[e]                                   \* seeded: its session's
 HearDisc(e, f) ==
@@ -580,18 +586,21 @@ HearPat(e, f) ==
 \* bytes wait unopened, and M knows which it holds (peer_ended).
 TakesEnd(f) == /\ f.k = "end" /\ st["M"] = "conn" /\ (Mine("M", f) \/ Mutant = "unkeyedend")
                /\ (word # "held" \/ f.g # gen["S"] \/ Mutant = "endheld")
+Repeat(f) == /\ st["S"] = "idle" /\ f.k = "disc" /\ f.sid = sid["S"]
+             /\ \E h \in how : h.e = "S" /\ h.g = gen["S"] /\ h.why \in {"peer", "killed"}
 Receive(e) ==
     /\ q[e] # <<>>
     /\ LET f == Head(q[e]) IN
        \/ HearDisc(e, f) /\ Pop(e)
        \/ HearPat(e, f) /\ Pop(e)
-       \* S answers a CALL when idle, or when ending and its peer calls again
+       \* S answers a CALL when idle, or when in a session (ending, or not yet)
+       \* and its peer calls again
        \/ /\ e = "S" /\ f.k = "call" /\ Takes(f)
           /\ st' = [st EXCEPT !["S"] = "conn"] /\ gen' = [gen EXCEPT !["S"] = f.g]
           /\ scall' = f.c /\ wish' = (IF Mutant = "staleteardown" THEN wish ELSE 0) /\ word' = "none" /\ UNCHANGED <<dropped, unasked, lostword, mw, sw>>
           /\ sid' = [sid EXCEPT !["S"] = f.sid] /\ sent' = [sent EXCEPT !["S"] = FALSE]
           /\ slot' = FALSE
-          /\ IF st["S"] = "ending" THEN End("S", "recall") ELSE UNCHANGED how
+          /\ IF st["S"] \in {"ending", "conn"} THEN End("S", "recall") ELSE UNCHANGED how
           /\ Len(q["M"]) < QMAX
           /\ q' = [q EXCEPT !["S"] = Tail(@), !["M"] = Append(@, Frame("accept", f.sid, f.g))]
           /\ sab' = "no"
@@ -636,6 +645,13 @@ Receive(e) ==
              \/ f.k = "disc" /\ f.sid = sid["S"]
           /\ st' = [st EXCEPT !["S"] = "idle"] /\ Pop("S")
           /\ UNCHANGED <<gen, sid, sent, tries, slot, placed, how, mcall, scall, dropped, wish, unasked, word, lostword, mw, sw, mdrain, asked, forced, mend, cut, wordgone, sab>>
+       \* S, back to idle on M's DISCONNECT, hears it again: M missed the
+       \* answer, and gets it again (await_repeat; its wait ends at any time:
+       \* the drop below.  Other stations': RepeatEnd.tla)
+       \/ /\ e = "S" /\ Repeat(f)
+          /\ Len(q["M"]) < QMAX
+          /\ q' = [q EXCEPT !["S"] = Tail(@), !["M"] = Append(@, Pattern(gen["S"]))]
+          /\ UNCHANGED <<st, gen, sid, sent, tries, slot, placed, how, mcall, scall, dropped, wish, unasked, word, lostword, mw, sw, mdrain, asked, forced, mend, cut, wordgone, sab>>
        \* anything else: not for it, or not in its state -- dropped
        \/ /\ ~(f.k = "disc" /\ st[e] \in {"conn", "ending"} /\ f.sid = sid[e])
           /\ ~(f.k = "pat" /\ TakesPat(e) /\ (Mine(e, f) \/ Mutant = "unkeyed"))

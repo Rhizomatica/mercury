@@ -90,7 +90,8 @@ int ui_status_to_json(const ui_status_t *st, char *buf, size_t buflen)
         "\"busy\":\"%s\","
         "\"broadcast\":{\"state\":\"%s\",\"cycle\":%d,\"cycles_total\":%d,\"frames_sent\":%llu},"
         "\"hl2\":%s,"
-        "\"peer_snr_age_ms\":%s}",
+        "\"peer_snr_age_ms\":%s,"
+        "\"answer_bw500\":%s}",
         st->bitrate_bps,
         st->snr_db,
         st->user_callsign,
@@ -122,7 +123,8 @@ int ui_status_to_json(const ui_status_t *st, char *buf, size_t buflen)
         st->bcast_cycles_total,
         (unsigned long long)st->bcast_frames_sent,
         hl2,
-        peer_age);
+        peer_age,
+        st->answer_bw500 ? "true" : "false");
 
     if (n < 0 || (size_t)n >= buflen)
         return -1;

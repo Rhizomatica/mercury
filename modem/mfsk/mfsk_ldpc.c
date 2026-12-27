@@ -71,8 +71,8 @@ static void build_graph(mfsk_ldpc_ws_t *ws, const mfsk_ldpc_code_t *c)
     ws->code = c;
 }
 
-int mfsk_ldpc_decode_ws(mfsk_ldpc_ws_t *ws, const mfsk_ldpc_code_t *c, const float *llr,
-                        int *info_out, int max_iter)
+static int decode(mfsk_ldpc_ws_t *ws, const mfsk_ldpc_code_t *c, const float *llr,
+                  int *info_out, int max_iter, int final_limit)
 {
     if (ws->code != c) build_graph(ws, c);
     const double alpha = 0.75;
@@ -83,8 +83,8 @@ int mfsk_ldpc_decode_ws(mfsk_ldpc_ws_t *ws, const mfsk_ldpc_code_t *c, const flo
 
     for (int e = 0; e < ne; e++) { m_vc[e] = llr[ev[e]]; m_cv[e] = 0.0; }
 
-    int converged = 0;
-    for (int it = 0; it < max_iter && !converged; it++)
+    int accepted = 0;
+    for (int it = 0; it < max_iter && !accepted; it++)
     {
         /* check-node update (normalized min-sum, exclude self) */
         int e = 0;
@@ -123,7 +123,9 @@ int mfsk_ldpc_decode_ws(mfsk_ldpc_ws_t *ws, const mfsk_ldpc_code_t *c, const flo
                 m_vc[ws->vedge[v][i]] = t;
             }
         }
-        /* syndrome */
+        /* Never stop early on a partial result. Only the last iteration
+         * can admit a near-codeword for the modem's separate CRC check. */
+        int limit = it + 1 == max_iter ? final_limit : 0;
         int bad = 0, ee = 0;
         while (ee < ne)
         {
@@ -133,14 +135,26 @@ int mfsk_ldpc_decode_ws(mfsk_ldpc_ws_t *ws, const mfsk_ldpc_code_t *c, const flo
                 if (total[ev[ee]] < 0) par ^= 1;
                 ee++;
             }
-            if (par) { bad = 1; break; }
+            if (par && ++bad > limit) break;
         }
-        if (!bad) converged = 1;
+        if (bad <= limit) accepted = 1;
     }
 
     for (int i = 0; i < c->K; i++)
         info_out[i] = (total[i] < 0) ? 1 : 0;
-    return converged;
+    return accepted;
+}
+
+int mfsk_ldpc_decode_ws(mfsk_ldpc_ws_t *ws, const mfsk_ldpc_code_t *c, const float *llr,
+                        int *info_out, int max_iter)
+{
+    return decode(ws, c, llr, info_out, max_iter, 0);
+}
+
+int mfsk_ldpc_candidate_ws(mfsk_ldpc_ws_t *ws, const mfsk_ldpc_code_t *c, const float *llr,
+                           int *info_out, int max_iter)
+{
+    return decode(ws, c, llr, info_out, max_iter, c->P / 10);
 }
 
 /* For tools and tests: a workspace per calling thread, made on first use and

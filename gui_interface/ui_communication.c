@@ -41,6 +41,7 @@
 #include "ui_status.h"
 
 #include "../datalink_arq/arq.h"
+#include "../datalink_arq/arq_protocol.h"   /* arq_answer_bw500 */
 #include "../data_interfaces/net.h"
 #include "../data_interfaces/tcp_interfaces.h"
 #include "../common/hermes_log.h"
@@ -481,6 +482,32 @@ int ui_comm_handle_command(ui_ctx_t *ctx, const ws_command_t *cmd)
         }
         HLOGI(UI_LOG_TAG, "TCP ports saved to %s: ARQ %ld/%ld, broadcast %ld, used from the next start",
               ctx->cfg_path, arq, arq + 1, bc);
+
+    } else if (strcmp(cmd->command, "set_answer_bw500") == 0) {
+        /* Settings > Connections, "Accept 500 Hz connections" (VARA HF has
+         * the same box): arq:answer_bw500, value "on" or "off".  Live from
+         * the next CALL, and saved to mercury.ini. */
+        bool on;
+        if (strcmp(cmd->value, "on") == 0)
+            on = true;
+        else if (strcmp(cmd->value, "off") == 0)
+            on = false;
+        else {
+            HLOGE(UI_LOG_TAG, "set_answer_bw500: value must be on or off (got \"%s\")", cmd->value);
+            return -1;
+        }
+        arq_protocol_set_answer_bw500(on);
+        HLOGI(UI_LOG_TAG, "500 Hz connections %s by UI command (arq:answer_bw500 = %s)",
+              on ? "accepted" : "refused", on ? "true" : "false");
+        pthread_mutex_lock(&ctx->cfg_mutex);
+        ctx->cfg.answer_bw500 = on;
+        bool saved = ctx->cfg_path[0] && cfg_write(&ctx->cfg, ctx->cfg_path);
+        pthread_mutex_unlock(&ctx->cfg_mutex);
+        if (!saved) {
+            HLOGE(UI_LOG_TAG, "set_answer_bw500: in use now, but not saved to \"%s\"", ctx->cfg_path);
+            return -1;
+        }
+        HLOGI(UI_LOG_TAG, "Config saved to %s", ctx->cfg_path);
 
     } else if (strcmp(cmd->command, "set_tx_gain") == 0) {
         /* value carries the dB string; clamp to plan range and convert to
@@ -928,6 +955,7 @@ static void ui_gather_status(ui_ctx_t *ctx, ui_status_t *out)
                                                       &out->freq_offset_age_ms);
 
     out->waterfall_enabled = ctx->waterfall_enabled ? true : false;
+    out->answer_bw500 = atomic_load(&arq_answer_bw500) != 0;
 
     /* The broadcast plane: listen mode, what holds the modem, the carousel. */
     {
