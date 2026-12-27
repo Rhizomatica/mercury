@@ -307,7 +307,11 @@ struct OFDM *ofdm_create(const struct OFDM_CONFIG *config) {
   ofdm->cell_ifft = NULL;
   if (ofdm->cell_est == 3) {
     ofdm->cell_ifft = kiss_fft_alloc(2 * ofdm->nc, 1, NULL, NULL);
-    if (!ofdm->cell_ifft) ofdm->cell_est = 0;
+    if (!ofdm->cell_ifft) {
+      ofdm->cell_est = 0;
+      /* Keep the fallback estimator and its original LLR scale together. */
+      if (!strcmp(ofdm->mode, "datac1")) ofdm->EsNodB = 3.0f;
+    }
   }
   ofdm->acq_fft_en = true; /* FFT acquisition search on by default */
   ofdm->acq_fold_en = false;
