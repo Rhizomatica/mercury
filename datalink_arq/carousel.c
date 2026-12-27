@@ -1707,12 +1707,13 @@ void car_set_rung7(bool on) { g_rung7 = on; }
 
 /* [arq] steady_climb (off by default): on a link that holds steady the
  * receiver climbs sooner -- off the floor to MFSK2K from a reading of -8.5 dB
- * (floor_leave_db), and from MFSK to PSK3 within the whole gate
+ * (floor_leave_db), and from MFSK to PSK3 from -4.0 dB, not -3.5
  * (climb_allowance).  Off, link_steady is never true and nothing changes.
  * On air (IONOS WGN, against the reference modem): at -6 dB the floor read
  * -8.4 dB, delivered every frame, and the transfer stayed there, 870-912 B
- * of 1,024 in 180 s; at 0 dB the first MFSK2K frame read -4.7 dB, just past
- * the half gate under PSK3's -3.0, and a 2-frame MFSK2K round came first. */
+ * of 1,024 in 180 s; at 0 dB, with PSK 2.1 dB louder than now, the first
+ * MFSK2K frame read -4.7 dB, just past the -4.5 dB PSK3 was then tried from,
+ * and a 2-frame MFSK2K round came first. */
 static bool g_steady_climb = false;
 void car_set_steady_climb(bool on) { g_steady_climb = on; }
 
@@ -1761,18 +1762,22 @@ void car_note_fade(car_t *c, int mode, bool control, float fade_db)
     car_trace(c, "rx: in-frame spread %.2f dB", fade_db);
 }
 
+/* How far under PSK3's threshold an MFSK reading may try it: -3.5 dB, and
+ * -4.0 when the last MFSK frame held steady (steady_climb).  Less than the
+ * other rungs' half gate, since PSK goes out 2.1 dB lower than it did
+ * (modem_psk.c, PSK_TX_PEAK) and MFSK as before.  Through the real modems on
+ * white noise, PSK3 after an MFSK2K frame read at -4.5 to -4.0 dB decoded 2 %
+ * of the frames, at -4.0 to -3.5 30 %, at -3.5 to -3.0 84 % and at -3.0 to
+ * -2.5 95 % (129-216 frames each; before, 100 % from -4.5 up). */
+#define PSK3_CLIMB_DB        0.5f
+#define PSK3_CLIMB_STEADY_DB 1.0f
+
 /* How far under a rung's threshold its first try may start: half the gate.
- * From MFSK to PSK3, when the last MFSK frame held steady, the whole gate
- * (steady_climb): PSK3 decodes 90 % at -4.5 dB on white noise, 1.5 dB under
- * its -3.0 threshold, which carries a fading margin (+1.6 dB CCIR
- * Moderate).  On air (IONOS WGN -1 dB) MFSK2K's first reading was -4.6 to
- * -5.1 dB, past the half gate, and PSK3 then decoded every frame at -1.8 to
- * -3.1; WGN -1/-2/-3 dB, 4 runs each: 89.5 -> 61.3 s, 112.9 -> 71.0 s,
- * 119.2 -> 85.9 s, PSK3 107 frames of 107. */
+ * From MFSK to PSK3, PSK3_CLIMB_DB or PSK3_CLIMB_STEADY_DB. */
 static float climb_allowance(const car_t *c, int from, int to)
 {
-    if (mercury_mode_is_mfsk(lmode(c, from)) && lmode(c, to) == MERCURY_MODE_PSK3 && fade_says_steady(c))
-        return SNR_GATE_DB;
+    if (mercury_mode_is_mfsk(lmode(c, from)) && lmode(c, to) == MERCURY_MODE_PSK3)
+        return fade_says_steady(c) ? PSK3_CLIMB_STEADY_DB : PSK3_CLIMB_DB;
     /* Off the floor to an MFSK rung on a steady link: from the steady
      * floor's line (floor_leave_db), under the -8.0 dB that half of
      * MFSK2K's gate asks (on air, IONOS WGN -3 dB: the floor read -6.9 to

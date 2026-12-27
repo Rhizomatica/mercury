@@ -128,25 +128,25 @@ static int psk3_try_after_one_mfsk2k_frame(bool on, float db, float fade_db)
     car_set_steady_climb(false);
     return lv;
 }
-/* Off, as before: half the gate under PSK3's -3.0, whatever the frame says. */
-void test_steady_climb_off_keeps_the_half_gate(void)
+/* Off: from -3.5 dB, whatever the frame says (PSK3_CLIMB_DB). */
+void test_steady_climb_off_tries_psk3_from_its_line(void)
 {
-    TEST_ASSERT_EQUAL_INT(1, psk3_try_after_one_mfsk2k_frame(false, -5.0f, 0.3f));
-    TEST_ASSERT_EQUAL_INT(2, psk3_try_after_one_mfsk2k_frame(false, -4.0f, 0.3f));
+    TEST_ASSERT_EQUAL_INT(1, psk3_try_after_one_mfsk2k_frame(false, -4.0f, 0.3f));
+    TEST_ASSERT_EQUAL_INT(1, psk3_try_after_one_mfsk2k_frame(false, -3.7f, 0.3f));
+    TEST_ASSERT_EQUAL_INT(2, psk3_try_after_one_mfsk2k_frame(false, -3.3f, 0.3f));
 }
-/* On air (IONOS WGN -1 dB) MFSK2K's first reading was -4.6 to -5.1 dB and
- * PSK3 then decoded every frame: on a frame that held steady, the whole gate. */
-void test_steady_climb_on_tries_psk3_within_the_whole_gate(void)
+/* On a frame that held steady, from -4.0 dB (PSK3_CLIMB_STEADY_DB). */
+void test_steady_climb_on_tries_psk3_sooner(void)
 {
-    TEST_ASSERT_EQUAL_INT(2, psk3_try_after_one_mfsk2k_frame(true, -5.0f, 0.3f));
+    TEST_ASSERT_EQUAL_INT(2, psk3_try_after_one_mfsk2k_frame(true, -3.8f, 0.3f));
 }
-void test_steady_climb_on_not_past_the_whole_gate(void)
+void test_steady_climb_on_not_past_the_steady_line(void)
 {
-    TEST_ASSERT_EQUAL_INT(1, psk3_try_after_one_mfsk2k_frame(true, -6.5f, 0.3f));
+    TEST_ASSERT_EQUAL_INT(1, psk3_try_after_one_mfsk2k_frame(true, -4.2f, 0.3f));
 }
 void test_steady_climb_on_not_on_a_frame_that_faded(void)
 {
-    TEST_ASSERT_EQUAL_INT(1, psk3_try_after_one_mfsk2k_frame(true, -5.0f, 1.6f));
+    TEST_ASSERT_EQUAL_INT(1, psk3_try_after_one_mfsk2k_frame(true, -3.8f, 1.6f));
 }
 
 /* Leaving the floor for MFSK2K: DATAC15's -7 dB as before; on a steady link
@@ -277,7 +277,7 @@ void test_steady_climb_floor_line_on_one_steady_frame(void)
 
 /* ...and only on the 1 kHz floor's ladders, where it was measured: on a
  * deep ladder's MFSK_N32 floor nothing of steady_climb applies -- the floor
- * line, full rounds for a whole MFSK probe, PSK3 within the whole gate. */
+ * line, full rounds for a whole MFSK probe, PSK3 from the steady line. */
 void test_steady_climb_not_on_the_deep_floor(void)
 {
     car_set_bandwidth(&car, 2300, MERCURY_MODE_MFSK_N32);
@@ -299,7 +299,7 @@ void test_steady_climb_not_on_the_deep_floor(void)
     TEST_ASSERT_FALSE(fade_says_steady(&car));
     TEST_ASSERT_EQUAL_FLOAT(ARQ_SNR_MIN_DATAC15_DB, floor_leave_db(&car, lv));
     TEST_ASSERT_EQUAL_INT(off, level_earned(&car, lv));
-    TEST_ASSERT_EQUAL_FLOAT(SNR_GATE_DB / 2, climb_allowance(&car, lv, psk3));
+    TEST_ASSERT_EQUAL_FLOAT(PSK3_CLIMB_DB, climb_allowance(&car, lv, psk3));
     car_set_steady_climb(false);
 }
 
@@ -332,9 +332,9 @@ int main(void)
     RUN_TEST(test_a_req_for_the_held_round_is_scored_by_the_req_alone);
     RUN_TEST(test_an_unmeasured_start_follows_a_higher_reading);
     RUN_TEST(test_a_level_7_control_frame_is_dropped_on_bw500);
-    RUN_TEST(test_steady_climb_off_keeps_the_half_gate);
-    RUN_TEST(test_steady_climb_on_tries_psk3_within_the_whole_gate);
-    RUN_TEST(test_steady_climb_on_not_past_the_whole_gate);
+    RUN_TEST(test_steady_climb_off_tries_psk3_from_its_line);
+    RUN_TEST(test_steady_climb_on_tries_psk3_sooner);
+    RUN_TEST(test_steady_climb_on_not_past_the_steady_line);
     RUN_TEST(test_steady_climb_on_not_on_a_frame_that_faded);
     RUN_TEST(test_steady_climb_floor_leave_line);
     RUN_TEST(test_steady_climb_reads_the_moves_between_frames);
