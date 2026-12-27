@@ -525,7 +525,9 @@ GLFWbool _glfwConnectWayland(int platformID, _GLFWplatform* platform)
 
     PFN_wl_display_connect wl_display_connect = (PFN_wl_display_connect)
         _glfwPlatformGetModuleSymbol(module, "wl_display_connect");
-    if (!wl_display_connect)
+    PFN_wl_proxy_marshal_flags proxy_marshal_flags = (PFN_wl_proxy_marshal_flags)
+        _glfwPlatformGetModuleSymbol(module, "wl_proxy_marshal_flags");
+    if (!wl_display_connect || !proxy_marshal_flags)
     {
         if (platformID == GLFW_PLATFORM_WAYLAND)
         {
@@ -617,7 +619,8 @@ int _glfwInitWayland(void)
         !_glfw.wl.client.proxy_get_user_data ||
         !_glfw.wl.client.proxy_set_user_data ||
         !_glfw.wl.client.proxy_get_tag ||
-        !_glfw.wl.client.proxy_set_tag)
+        !_glfw.wl.client.proxy_set_tag ||
+        !_glfw.wl.client.proxy_marshal_flags)
     {
         _glfwInputError(GLFW_PLATFORM_ERROR,
                         "Wayland: Failed to load libwayland-client entry point");

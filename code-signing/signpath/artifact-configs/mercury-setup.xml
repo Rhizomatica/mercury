@@ -4,10 +4,13 @@
   The Setup.exe is renamed to a fixed mercury-setup.exe before upload so the
   path never changes between releases. Portal: paste this XML when creating
   the artifact configuration 'mercury-setup'.
+  The product name carries trailing spaces on purpose: Inno Setup space-pads
+  its version strings, so Setup.exe's ProductName is "Mercury HF Modem"
+  padded to 60 characters, and SignPath compares it exactly.
 -->
 <artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
   <zip-file>
-    <pe-file path="mercury-setup.exe">
+    <pe-file path="mercury-setup.exe" product-name="Mercury HF Modem                                            ">
       <authenticode-sign hash-algorithm="sha256" />
     </pe-file>
   </zip-file>

@@ -112,12 +112,18 @@ type sockChannel struct {
 	in     []byte
 	out    []byte
 	errBuf *bytes.Buffer
+	// ssbfiltOff: the model runs with --ssbfilt 0 and real output, where its
+	// printed SNR3k reads ssbfiltRealNoiseDB high (ChannelParams.SSBFiltOff).
+	ssbfiltOff bool
 }
 
 // MeasuredSNR3k returns the channel model's own SNR3k reading, and the duty
 // correction that converts it to an in-burst figure: the model averages signal
 // power over every sample it processed, including the silence between bursts,
-// so a link that transmits d of the time reads 10log10(d) dB low.
+// so a link that transmits d of the time reads 10log10(d) dB low.  With the
+// SSB filter off the model's figure reads ssbfiltRealNoiseDB high (its own
+// --help), so it is taken off: both arms of an SSB-filter A/B then report the
+// in-band SNR they actually carry.
 func (c *sockChannel) MeasuredSNR3k(duty float64) (reported, inBurst float64, ok bool) {
 	m := regexp.MustCompile(`SNR3k\(dB\):\s*([-\d.]+)`).FindStringSubmatch(c.errBuf.String())
 	if m == nil {
@@ -126,6 +132,9 @@ func (c *sockChannel) MeasuredSNR3k(duty float64) (reported, inBurst float64, ok
 	v, err := strconv.ParseFloat(m[1], 64)
 	if err != nil || duty <= 0 {
 		return 0, 0, false
+	}
+	if c.ssbfiltOff {
+		v -= ssbfiltRealNoiseDB
 	}
 	return v, v - 10*math.Log10(duty), true
 }
@@ -161,8 +170,9 @@ func startSockChannel(ctx context.Context, chBin string, p ChannelParams) (*sock
 	}
 	return &sockChannel{
 		cmd: cmd, stdin: stdin, stdout: stdout, errBuf: &errBuf,
-		in:  make([]byte, sockBlockSamples*2),
-		out: make([]byte, sockBlockSamples*2),
+		ssbfiltOff: p.SSBFiltOff && p.Engine != "pathsim",
+		in:         make([]byte, sockBlockSamples*2),
+		out:        make([]byte, sockBlockSamples*2),
 	}, nil
 }
 

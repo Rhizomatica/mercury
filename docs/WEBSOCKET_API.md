@@ -119,18 +119,19 @@ republishes the radio list.
 
 | Field | Meaning | Accepted values |
 |---|---|---|
-| `value` | PTT method | `none`, `hamlib`, `serial`, `cm108`, `hermes_shm` (legacy `serial_rts`) |
-| `value2` | Device path | e.g. `/dev/ttyUSB0`, `127.0.0.1:4532` |
+| `value` | PTT method | `none`, `hamlib`, `serial`, `cm108`, `hermes_shm`, `gpio` (legacy `serial_rts`) |
+| `value2` | Device path; for `gpio`, the GPIO chip | e.g. `/dev/ttyUSB0`, `127.0.0.1:4532`; `/dev/gpiochip0` |
 | `value3` | Hamlib model id | Integer > 0 (required for `hamlib`) |
 | `value4` | Hamlib serial speed | Integer, clamped ≥ 0 |
 | `value5` | Serial PTT line | `rts`, `dtr`, `both` |
-| `value6` | Serial invert | `none`, `rts`, `dtr`, `both` |
-| `value7` | CM108 GPIO pin | Integer 1–4 |
+| `value6` | Serial invert; for `gpio`, active-low | `none`, `rts`, `dtr`, `both`; `true`/`false` (or `1`/`0`) |
+| `value7` | CM108 GPIO pin; for `gpio`, the BCM line | Integer 1–4; integer ≥ 0 |
 
 Validation: `hamlib` requires `value3 > 0`; `serial` requires a non-empty
 `value2`. `value2` always replaces the device path, so an empty one clears it;
 only the omitted advanced fields (`value3`–`value7`) retain their current
-values. Source: `ui_communication.c:278-326`.
+values.  For `gpio`, `value2` is the chip and the saved serial/Hamlib device
+path is left as it is (an empty `value2` keeps the saved chip). Source: `ui_communication.c:278-326`.
 
 ### 3.3 `set_waterfall`
 
@@ -172,6 +173,20 @@ section.
 
 The current values ride in the status event's `hl2` field.
 
+### 3.4b `refresh_devices`
+
+Re-list the capture and playback devices. No fields. The engine enumerates
+the devices again and publishes `capture_dev_list`, `playback_dev_list`,
+`input_channel` and `audio_system` (§5.2–§5.4) to every client, as it does
+when a client connects. The lists are otherwise sent only on connect and after
+`set_audio_config`, so a sound card plugged in later was not offered until a
+restart (issue #556). The UI sends this when its Soundcards dialog opens.
+
+The lists go to every connected client, and each carries the engine's current
+selection. A UI that puts its pickers back to that selection when a list
+arrives (the Fyne UI does) loses a choice its operator has made but not yet
+applied, whenever any other client sends `refresh_devices`.
+
 ### 3.5 `set_callsign`
 
 Persist the operator callsign so it survives a restart.
@@ -182,6 +197,50 @@ Persist the operator callsign so it survives a restart.
 
 Source: `ui_communication.c:350-359`.
 
+### 3.6 `set_tcp_ports`
+
+Set the TNC TCP ports: the ARQ control and data ports and the broadcast port
+(issue #722). The Fyne UI sends it from **Settings > TCP Ports**.
+
+| Field | Meaning |
+|---|---|
+| `value` | ARQ base port, decimal. Control is this port, data is this port + 1 |
+| `value2` | Broadcast port, decimal |
+
+The ports are **saved to mercury.ini and used from the next start**. The
+running listeners are not moved, so a connected host client is not cut off.
+Until the restart the engine still listens on, and reports to the embedded UI,
+the ports it started with.
+
+Refused with `{"status":"error",...}`, and nothing changed, when:
+
+- either value is empty or not a plain decimal number;
+- the ARQ base port is outside **1-65534** (base + 1 must also be a port);
+- the broadcast port is outside **1-65535**;
+- the broadcast port is the ARQ control or data port;
+- any of the three ports is the engine's UI (WebSocket) port;
+- mercury.ini cannot be written, or the engine was started without one. The
+  ports in memory are then put back, so a later save of another setting does
+  not write them either.
+
+The engine's log says which rule refused it. Source: `ui_communication.c`
+(`set_tcp_ports`, `ui_comm_tcp_ports_problem`).
+
+### 3.7 `set_answer_bw500`
+
+Whether 500 Hz sessions are taken (`[arq] answer_bw500`). The Fyne UI sends it
+from **Settings > Connections**.
+
+| Field | Meaning |
+|---|---|
+| `value` | `on` or `off` |
+
+It applies from the next CALL, without a restart, and is saved to mercury.ini.
+Any other value is refused with `{"status":"error",...}` and changes nothing.
+The same error with `on` or `off` means that mercury.ini could not be written:
+the setting is in use, but is lost at the next restart. `status` reports the
+setting in use as `answer_bw500`. Source: `ui_communication.c`.
+
 ---
 
 ## 4. Command replies (server → same connection)
@@ -190,11 +249,17 @@ Sent on the connection that sent the command (`mercury_websocket.c:45-102`).
 
 | Condition | Response |
 |---|---|
-| Handler returned 0 | `{"status":"ok"}` |
-| Handler returned non-zero `rc` | `{"status":"error","code":<rc>}` |
+| Handler returned 0 | `{"status":"ok","command":"<command>"}` |
+| Handler returned non-zero `rc` | `{"status":"error","code":<rc>,"command":"<command>"}` |
 | No command handler registered | `{"error":"no handler"}` |
 | Empty message or > 8192 bytes | `{"error":"invalid message size"}` |
 | JSON parse failure / missing `command` | `{"error":"malformed command JSON"}` |
+
+`command` names the command answered, so a client can tell which change was
+refused. It is left out when the name is not plain (`[A-Za-z0-9_]`), since it
+comes from the client and is echoed only when it needs no escaping. Older
+engines (1.9.27 and before) reply without `command`. Formatted by
+`ws_json_command_reply` (`ws_json.c`).
 
 ---
 
@@ -206,10 +271,10 @@ Sent to every connected client via `ws_broadcast_json()` /
 | Event (`type`) | Encoding | Cadence / trigger |
 |---|---|---|
 | `status` | text JSON | Every 500 ms (`UI_PUBLISH_INTERVAL_US`) |
-| `capture_dev_list` | text JSON | On connect / after an audio change |
-| `playback_dev_list` | text JSON | On connect / after an audio change |
-| `input_channel` | text JSON | On connect / after an audio change |
-| `audio_system` | text JSON | On connect / after an audio change |
+| `capture_dev_list` | text JSON | On connect / after an audio change / on `refresh_devices` |
+| `playback_dev_list` | text JSON | On connect / after an audio change / on `refresh_devices` |
+| `input_channel` | text JSON | On connect / after an audio change / on `refresh_devices` |
+| `audio_system` | text JSON | On connect / after an audio change / on `refresh_devices` |
 | `radio_list` | text JSON | On connect / after a PTT change |
 | `history` | text JSON | On connect |
 | spectrum | **binary** | Polled every 50 ms; sent only when a new spectrum is available |
@@ -253,7 +318,7 @@ order is a stable wire format — do not reorder.
 | Field | Notes |
 |---|---|
 | `bitrate` | Bits per second |
-| `snr` | Signal-to-noise ratio (dB, 1 decimal) |
+| `snr` | Signal-to-noise ratio of the last frame this station decoded (dB, 1 decimal): the control port's `SN` |
 | `user_callsign` / `dest_callsign` | Local and destination callsigns |
 | `sync` | ARQ/modem sync flag |
 | `direction` | `"tx"` or `"rx"` |
@@ -264,13 +329,15 @@ order is a stable wire format — do not reorder.
 | `audio_ok` / `audio_error` | Audio health and reason string.  `false` also while a capture device that opened delivers no audio (`capture: the capture device delivers no audio (still trying it)`); back to `true` when samples return.  Likewise while the playback device takes no audio: after three reopens in a row that bring nothing (`playback: the playback device takes no audio (still trying it)`); back to `true` when the device takes audio again.  With `[audio] pulse_keepalive` on, this can also happen while idle |
 | `arq_tx_mode` / `arq_rx_mode` | Payload modes; see `WEBSOCKET_STATUS.md` |
 | `radio_frequency_hz` / `radio_frequency_age_ms` | Cached Hamlib frequency, or `null` |
-| `peer_snr` / `peer_snr_valid` | Kept for compatibility (`-99.9` / `false`) |
+| `peer_snr` / `peer_snr_valid` | In a carousel session, how the peer last said it hears this station (whole dB from its control frames, or the connect's report); `-99.9` / `false` outside a session and before the peer has said.  `-24` and `+38` are the ends of the report's range: "-24 or worse", "+38 or better".  See `WEBSOCKET_STATUS.md` |
+| `peer_snr_age_ms` | How long ago the peer said it (ms), or `null` while `peer_snr_valid` is false |
 | `peer_hears_mode` | Highest rung the peer reports supporting |
 | `freq_offset_hz` / `freq_offset_age_ms` | Carrier offset of the last decoded frame and its age, or `null` |
 | `listen_mode` / `listen_mode_name` | The broadcast plane's listen mode (`MODE` index and name; `-1` and empty while unknown) |
 | `busy` | What holds the modem: `"arq"`, `"broadcast"` or `""` |
 | `broadcast` | The host's broadcast carousel: `{"state":S,"cycle":N,"cycles_total":N,"frames_sent":N}` |
-| `hl2` | On `-x hl2`, `{"frequency_hz":N,"rx_gain_db":N,"tx_drive":N,"pa":bool}`; `null` otherwise (last field) |
+| `hl2` | On `-x hl2`, `{"frequency_hz":N,"rx_gain_db":N,"tx_drive":N,"pa":bool}`; `null` otherwise |
+| `answer_bw500` | Whether 500 Hz sessions are taken (`set_answer_bw500`); absent up to 1.9.28 (last field) |
 
 See [WEBSOCKET_STATUS.md](WEBSOCKET_STATUS.md) for the full semantics of the
 ARQ-mode, frequency and peer fields.
@@ -319,10 +386,14 @@ Source: `ui_communication.c:796-800`.
  "ptt_line":"rts",
  "ptt_invert":"none",
  "cm108_gpio":1,
+ "gpio_chip":"/dev/gpiochip0",
+ "gpio_line":17,
+ "gpio_invert":false,
  "list":[{"name":"None","id":"-1"}]}
 ```
 
-`list` is the Hamlib model list with `None` first. Source:
+`list` is the Hamlib model list with `None` first.  `gpio_chip`,
+`gpio_line` and `gpio_invert` are the `gpio` method's settings. Source:
 `ui_communication.c:822-868`.
 
 ### 5.6 `history`
@@ -405,6 +476,10 @@ WSS/TLS, `-W` disable the waterfall (see `mercury.1`).
 # Set 10 dB TX gain
 {"command":"set_tx_gain","value":"10"}            -> {"status":"ok"}
 
+# Re-list the sound cards, e.g. after plugging one in
+{"command":"refresh_devices"}                     -> {"status":"ok"}
+   then capture_dev_list, playback_dev_list, input_channel, audio_system
+
 # Bad PTT config: hamlib requires a positive model id
 {"command":"set_ptt_config","value":"hamlib","value3":"0"}  -> {"status":"error","code":-1}
 
@@ -424,7 +499,7 @@ WSS/TLS, `-W` disable the waterfall (see `mercury.1`).
 | `gui_interface/websocket/ws_server.c` | Poll loop, handshake, framing, HTTP, broadcast queue |
 | `gui_interface/websocket/ws_server.h` | Server options and callbacks |
 | `gui_interface/websocket/ws_frame.c` / `.h` | RFC 6455 frame codec |
-| `gui_interface/websocket/ws_json.c` / `.h` | Flat-JSON parser, `ws_command_t`, UTF-8 sanitiser |
+| `gui_interface/websocket/ws_json.c` / `.h` | Flat-JSON parser, `ws_command_t`, UTF-8 sanitiser, command replies |
 | `gui_interface/websocket/ws_crypto.c` / `.h` | SHA-1 + base64 for `Sec-WebSocket-Accept` |
 | `gui_interface/websocket/ws_tls.c` / `.h` | Optional WSS via OpenSSL |
 | `gui_interface/ui_status.c` | `status` and device-list JSON rendering |

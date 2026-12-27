@@ -227,18 +227,28 @@ func TestIdleDataClientOversizeWriteDroppedOnClose(t *testing.T) {
 	if err != nil {
 		fail("data port: %v", err)
 	}
-	// Three times the queue, in the bridge's 4 KiB messages.  Mercury may
-	// stop reading once the queue is full, so the write runs in the
-	// background and the close cuts it short.
+	// Three times the queue.  The first 64 KiB go in 8 KiB writes, each
+	// waited for: with no call up, a piece the payload bus (128 pieces of
+	// 128 bytes) has no room for is dropped (#572), and one unpaced write
+	// left the queue anywhere from 30 to 65 KiB, short of full, about one
+	// run in three.  The rest runs in the background, as Mercury may stop
+	// reading once the queue is full, and the close cuts it short.
 	big := make([]byte, 192*1024)
 	for i := range big {
 		big[i] = byte('a' + i%26)
 	}
-	go func() { _, _ = data.Write(big) }()
-	if got, ok := bw.waitFor(t, 64*1024, 5*time.Second); !ok {
-		data.Close()
-		fail("BUFFER while writing %d bytes = %q, want the full queue (BUFFER 65536)", len(big), got)
+	const step = 8 * 1024
+	for q := 0; q < 64*1024; q += step {
+		if _, err := data.Write(big[q : q+step]); err != nil {
+			data.Close()
+			fail("data write: %v", err)
+		}
+		if got, ok := bw.waitFor(t, q+step, 3*time.Second); !ok {
+			data.Close()
+			fail("BUFFER after writing %d bytes = %q, want BUFFER %d", q+step, got, q+step)
+		}
 	}
+	go func() { _, _ = data.Write(big[64*1024:]) }()
 	time.Sleep(300 * time.Millisecond) // let the bridge block on the full queue
 
 	data.Close()

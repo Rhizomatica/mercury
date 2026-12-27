@@ -18,6 +18,22 @@
 #include "arq_protocol.h"
 #include "carousel.h"      /* car_t: the carousel data plane */
 
+/* How long after our last ACCEPT left the air the host stays held on PENDING,
+ * even once the ACCEPT retries have run out (the fallback, arq_fsm.c).
+ *
+ * The caller may have decoded that ACCEPT without our decoding any of its
+ * replies: it is connected and polling, and its next poll completes the
+ * session from LISTENING.  A CANCELPENDING at the start of that wait lets a
+ * scanning host (BPQ32) hop away, and the connect that follows lands on a
+ * channel the host has left.  On air (VE4KLM <- K7EK, 30 m, 2026-11-23) the
+ * caller's frame came 70 s and 51 s after our last ACCEPT, 31 s and 12 s
+ * after the CANCELPENDING.  A caller that heard us polls at once and then
+ * every 24-37 s at the floor: 90 s covers three of its polls.  It applies
+ * only when the ACCEPT retries ran out sooner than that -- with the default
+ * 4 slots, about 43 s after the last ACCEPT; a host's RETRIES 20 answers
+ * past it already, and is unchanged. */
+#define ARQ_ACCEPT_FALLBACK_HOLD_MS 90000
+
 /* ======================================================================
  * Level 1 — Connection FSM states
  * ====================================================================== */
@@ -41,14 +57,32 @@ typedef enum
     ARQ_TD_NONE = 0,
     ARQ_TD_LISTEN_OFF,   /* ACCEPTING: a LISTEN OFF inside the grace period,
                           * honoured when it expires or once connected     */
+    ARQ_TD_HOLDING,      /* LISTENING, the ACCEPT fallback: the host is still
+                          * held on PENDING, its CANCELPENDING owed when the
+                          * hold ends without a connect
+                          * (ARQ_ACCEPT_FALLBACK_HOLD_MS)                   */
     ARQ_TD_DRAINING,     /* CONNECTED: the application's DISCONNECT waits
                           * for delivery, until teardown_deadline_ms       */
-    ARQ_TD_SENT,         /* DISCONNECTING: our DISCONNECT is on the air    */
+    ARQ_TD_QUEUED,       /* DISCONNECTING: still waiting for the modem    */
+    ARQ_TD_SENT,         /* DISCONNECTING: started, out once !tx_active   */
     ARQ_TD_REPLYING,     /* DISCONNECTED: the reply to the peer's
                           * DISCONNECT is due when the reply guard expires */
     ARQ_TD_NOTIFYING,    /* DISCONNECTED: the reply is out; the host hears
                           * DISCONNECTED when it has finished (TX_COMPLETE),
                           * so data_rx_buffer_arq drains to it first       */
+    ARQ_TD_LOST,         /* DISCONNECTING: the lost-peer watchdog fired, or
+                          * the host hung up a callee whose caller is quiet;
+                          * its one DISCONNECT, on the control mode, is due */
+    ARQ_TD_LOST_QUEUED,  /* the same two phases for the watchdog          */
+    ARQ_TD_LOST_SENT,
+    ARQ_TD_TELL_TWICE,   /* DISCONNECTING: a caller ending over encryption; its
+                          * one DISCONNECT, in two copies, is due           */
+    ARQ_TD_LINGER,       /* LISTENING, a callee whose DISCONNECT went
+                          * unanswered (end_unanswered): the session's seed
+                          * is kept ARQ_LINGER_MS from state_enter_ms, and
+                          * a poll of the caller's is answered with the
+                          * DISCONNECT again in its response slot, at most
+                          * tx_retries_left more times                     */
 } arq_teardown_t;
 
 /* ======================================================================
@@ -81,6 +115,12 @@ typedef enum
     ARQ_EV_RX_CAROUSEL,             /* a frame with the session's CRC seed */
     ARQ_EV_TIMER_CAROUSEL,          /* the carousel's next deadline  */
     ARQ_EV_RX_PATTERN,              /* a pattern heard (pattern_break) */
+    ARQ_EV_RX_RIVAL,                /* a CALL/ACCEPT between other stations
+                                     * (rival_accept, car_called_crc,
+                                     * rival_caller_crc, remote_call) */
+
+    /* An ACCEPT for us from a protocol minor we do not connect to */
+    ARQ_EV_RX_ACCEPT_OLD,
 
     ARQ_EV__COUNT
 } arq_event_id_t;
@@ -125,6 +165,15 @@ typedef struct
     float    rx_snr;
     /* RX_CAROUSEL: how long ago the frame ended when it was decoded. */
     uint32_t rx_age_ms;
+    /* RX_CAROUSEL: how far its SNR moved within it (dB), 0 when unknown
+     * (modem_backend_t.rx_fade_db). */
+    float    rx_fade_db;
+
+    /* RX_RIVAL: an ACCEPT from car_called_crc to rival_caller_crc, or a CALL
+     * to car_called_crc from rival_caller_crc (0: unknown), remote_call its
+     * callsign ("" unknown).  arq_protocol_rival_heard. */
+    bool     rival_accept;
+    uint16_t rival_caller_crc;
 
     /* RX_PATTERN: the BREAK kind, else the session ACK. */
     bool     pattern_break;
@@ -132,6 +181,9 @@ typedef struct
     /* APP_DISCONNECT from the host's ABORT: drop what is still in flight and
      * go at once, rather than drain it first as DISCONNECT does (#218). */
     bool     abort;
+    /* With abort, from Mercury itself (arq.c, crypto_abort): the caller's one
+     * DISCONNECT goes in two copies (unretried_disconnect_copies). */
+    bool     tell_twice;
 
     /* Call setup */
     char     remote_call[CALLSIGN_MAX_SIZE];
@@ -140,7 +192,26 @@ typedef struct
      * when not applicable; the callee reports this as the connection's local
      * address so a station listening on multiple SSIDs shows the dialed one. */
     char     local_call[CALLSIGN_MAX_SIZE];
+
+    /* RX_CALL / RX_ACCEPT: the frame's encryption bit (arq_crypto.h) and
+     * its compression bit (car_comp.h, #506). */
+    bool     crypto;
+    bool     compress;
 } arq_event_t;
+
+/* The steps of a connect's encryption and compression negotiations
+ * (crypto_negotiate, compression_negotiate). */
+typedef enum {
+    ARQ_NEG_CALL_OUT,     /* a CONNECT picks its session id (offer bits
+                             clear): offer?  The offer is its bit.         */
+    ARQ_NEG_CALL_IN,      /* we take a CALL: what it offered               */
+    ARQ_NEG_ACCEPT_OUT,   /* our ACCEPT is built: take the offer?          */
+    ARQ_NEG_ACCEPT_IN,    /* the ACCEPT of our CALL: what it took          */
+    ARQ_NEG_CALL_TX,      /* a CALL is built: did its CONNECT offer?
+                             (compression only, #506)                     */
+    ARQ_NEG_SESSION_UP,   /* the carousel is up: does the session compress?
+                             (compression only, #506)                     */
+} arq_neg_step_t;
 
 /* ======================================================================
  * Session structure — replaces arq_ctx_t
@@ -245,6 +316,11 @@ typedef struct
                                         * DISCONNECT tears down regardless
                                         * (CONNECTED), the callee ending stops
                                         * waiting for an answer (DISCONNECTING) */
+    uint64_t abort_key_by_ms;          /* the callee's ABORT: the key-by time
+                                        * abort_key_by set, which its
+                                        * DISCONNECT's copies were timed to.
+                                        * The holds move teardown_deadline_ms
+                                        * on, not this.  0: no ABORT's      */
     char     pending_connect_call[CALLSIGN_MAX_SIZE];
                                        /* a CONNECT that came during the
                                         * teardown, placed once it completes;
@@ -267,10 +343,9 @@ typedef struct
                                        * mode (CAR_DEAF_*: MFSK_TX, it transmits only MFSK) */
     bool     car_peer_ctl_deaf;       /* connect: ...and it, me (the CALL came on MFSK) */
     float    car_call_snr;            /* connect: the SNR the callee read the CALL at
-                                       * (the callee: its own; the caller: from the
-                                       * ACCEPT), 0 unknown */
+                                       * (local or from the ACCEPT; NAN unknown) */
     float    car_my_snr;              /* connect: the SNR I read the peer's connect
-                                       * frame at (the CALL, the ACCEPT), 0 unknown */
+                                       * frame at (the CALL, the ACCEPT), NAN unknown */
     bool     ctl_floor_at_stop;       /* the carousel's peer_ctl_deaf when it stopped,
                                        * for the DISCONNECT exchange after it */
     int      floor_mode;              /* the session's MFSK floor (arq_floor_mode
@@ -281,6 +356,26 @@ typedef struct
     uint64_t       deadline_ms;       /* absolute monotonic deadline           */
     arq_event_id_t deadline_event;   /* event to fire when deadline fires     */
 } arq_session_t;
+
+/* Our DISCONNECT has been queued, the watchdog's or any other. */
+static inline bool arq_td_sent(const arq_session_t *sess)
+{
+    return sess->teardown == ARQ_TD_QUEUED || sess->teardown == ARQ_TD_LOST_QUEUED ||
+           sess->teardown == ARQ_TD_SENT || sess->teardown == ARQ_TD_LOST_SENT;
+}
+/* The modem has finished it, not just taken the request. */
+static inline bool arq_td_out(const arq_session_t *sess)
+{
+    return !sess->tx_active &&
+           (sess->teardown == ARQ_TD_SENT || sess->teardown == ARQ_TD_LOST_SENT);
+}
+/* The lost-peer watchdog ended the session: one DISCONNECT, to a peer that
+ * may still hear us (car_end_lost). */
+static inline bool arq_td_lost(const arq_session_t *sess)
+{
+    return sess->teardown == ARQ_TD_LOST || sess->teardown == ARQ_TD_LOST_QUEUED ||
+           sess->teardown == ARQ_TD_LOST_SENT;
+}
 
 /* ======================================================================
  * FSM action callbacks
@@ -339,6 +434,10 @@ typedef struct
     /** Read up to len bytes from the TX buffer; returns bytes actually read. */
     int  (*tx_read)(uint8_t *buf, size_t len);
 
+    /** Optional: of what the last tx_read returned, the application's bytes
+     *  (an encrypted record is longer, a compressed one shorter). */
+    int  (*tx_read_app)(void);
+
     /** Send BUFFER status (bytes remaining) to TCP interface. */
     void (*send_buffer_status)(int backlog_bytes);
 
@@ -354,10 +453,30 @@ typedef struct
     void (*send_keydown)(const arq_keydown_t *kd);
     /** Key a pattern (arq_pattern_kind_t) on the air.  Optional. */
     void (*send_pattern)(int pattern_kind);
+    uint32_t (*burst_ms)(int mode);   /* one transmitted burst, without margins */
     void (*set_crc_seed)(uint16_t seed);
     /** The session's MFSK floor (arq_floor_mode), set with its seed: the
      *  geometry patterns are keyed and detected at.  Optional. */
     void (*set_floor_mode)(int mode);
+    /** The connect's encryption bit (arq_crypto.h), at each step of it: the
+     *  offer as a CONNECT picks its session id, the answer as an ACCEPT is
+     *  built, and what the peer's said
+     *  (peer_bit) as we take its CALL or hear its ACCEPT.  The bits are kept
+     *  there, by session id, not in the session.  Optional: NULL never
+     *  encrypts. */
+    bool (*crypto_negotiate)(arq_neg_step_t step, const char *remote_call,
+                             uint8_t session_id, bool peer_bit);
+    /** The compression negotiation (#506), the same steps: the offer as a
+     *  CONNECT picks its id (CALL_OUT, before the id's other offer bits are
+     *  set), the id once it is final (CALL_ID), what a taken CALL offered
+     *  (CALL_IN), the answer on our ACCEPT (ACCEPT_OUT), what the ACCEPT of
+     *  our CALL took (ACCEPT_IN), and whether the car compresses
+     *  (SESSION_UP).  Optional: NULL never offers. */
+    bool (*compression_negotiate)(arq_neg_step_t step, const char *remote_call,
+                                  uint8_t session_id, bool peer_bit);
+    /** Stop what the modem is keying: a session that ends with no peer left
+     *  to hear it does not play its keydown out.  Optional. */
+    void (*cut_tx)(const char *why);
 } arq_fsm_callbacks_t;
 
 /**
@@ -433,13 +552,30 @@ int arq_fsm_timeout_ms(const arq_session_t *sess, uint64_t now);
 
 /** The carrier the next CALL goes out on: the control mode for the first
  *  ARQ_CALL_FAST_SLOTS, then MFSK and the control mode alternately -- or,
- *  wider than 500 Hz, the floor and then the 500 Hz MFSK twice. */
+ *  wider than 500 Hz with arq:call_mfsk500 on (the default), the floor and
+ *  then the 500 Hz MFSK twice.  With arq:call_scanning, the control mode but
+ *  for every ARQ_CALL_SCAN_FLOOR_EVERY-th, on the floor. */
 int arq_call_carrier(const arq_session_t *sess);
 /** Whether a pattern can arrive now (the modem's detector runs only then). */
 bool arq_fsm_expect_pattern(const arq_session_t *sess, uint64_t now);
+/* The session ending now (DISCONNECTING) ends into a linger (ARQ_TD_LINGER):
+ * for arq.c, whose ABORT hold then carries on as the linger's. */
+bool arq_fsm_lingers_next(const arq_session_t *sess);
 /** Why the channel is busy now (a CAR_KEYED_* sign), 0 when clear: the
  *  listen-before-talk test the FSM keys by. */
 int arq_fsm_channel_keyed(const arq_session_t *sess);
+/** Whether the keydown on the air, if any, is our DISCONNECT or our reply to
+ *  the peer's: the frame that tells the peer the session is over, which
+ *  ABORT does not cut (arq.c). */
+bool arq_fsm_keydown_tells_peer(const arq_session_t *sess);
+/** The station has no session left at all (STATION-ID-PLAN.md, "No
+ *  session"): LISTENING or DISCONNECTED, with no teardown step owed (no reply
+ *  to the peer's DISCONNECT, no linger, no ACCEPT fallback hold), no seed (the
+ *  ACCEPT fallback's), no DISCONNECT due for a stale ACCEPT and no
+ *  CONNECT deferred.  Only then is a station ID keyed.  Not
+ *  arq_session_active(), which is false through all of these.  Our own
+ *  keying is not looked at: the caller counts it as a signal. */
+bool arq_fsm_finished(const arq_session_t *sess);
 /** Whether the FSM will still tell the host DISCONNECTED for this session:
  *  it is up, or it ended on the peer's DISCONNECT and the reply (then the
  *  notice) is still to go.  A host DISCONNECT or ABORT is answered at once
@@ -465,6 +601,12 @@ const char *arq_event_name(arq_event_id_t ev);
  * as last set with tx_inflight_bytes, readable without the session lock
  * (BUFFER from the TCP reactor). */
 int arq_fsm_tx_inflight_published(void);
+/* The host had bytes the carousel held dropped (CLEANTXBUFFER): BUFFER's count
+ * without them, now and not at the next event.  Holding the session lock. */
+void arq_fsm_tx_dropped_by_host(arq_session_t *sess);
+/* In a session the host has not ended, the peer's data is still on its way
+ * (car_peer_data_open); readable without the session lock. */
+bool arq_fsm_rx_open_published(void);
 /* What BUFFER counts of `inflight` unconfirmed bytes in the carousel's open
  * blocks, `unstopped` of them in blocks no floor BREAK has said are in: those,
  * but at least 1 while any is unconfirmed (0 means all acknowledged). */

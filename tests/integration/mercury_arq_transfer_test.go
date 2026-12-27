@@ -80,13 +80,36 @@ func TestMercuryARQCalleeAbortHoldsTheScan(t *testing.T) {
 // unkeys within the tail, not at the round's end, and the ABORT's one
 // DISCONNECT still reaches the callee (#592).  On air (VE4KLM, 2026-11-15
 // 17:07:34, JNOS "mbox reset") a 27 s round played on 20 s past the ABORT.
-// A->B at about -9 dB (SNR3k = -No - 14.82) keeps the caller's data on the
-// MFSK floor; B->A is clean, so B's patterns and polls reach A.
+// A->B at about -12 dB (SNR3k = -No - 14.82) keeps the caller's data on the
+// MFSK floor: at -9 dB some runs start a rung up, and the payload is through
+// before a floor round is keyed (#826).  B->A is clean, so B's patterns and
+// polls reach A.
 func TestMercuryARQAbortCutsTheFloorRound(t *testing.T) {
 	t.Setenv("MERCURY_TEST_ABORT_MIDROUND", "1")
-	t.Setenv("MERCURY_CH_NO_FWD", "-5.82")
+	t.Setenv("MERCURY_CH_NO_FWD", "-2.82")
 	t.Setenv("MERCURY_CH_NO_REV", "-24.82")
 	t.Setenv("MERCURY_TEST_PAYLOAD_B", "1024")
+	TestMercuryARQTransfer(t)
+}
+
+// The caller's host ABORTs 1 s into its DISCONNECT (BPQ32 does, 30 s after
+// a DISCONNECT not yet answered): that keydown is the peer's word that the
+// session is over, so it plays out and the callee ends on it, not on its
+// 240 s watchdog (on air, K7EK 2026-11-24 20:30:34Z, cut 3.7 s into a 26.5 s
+// MFSK500 DISCONNECT).
+func TestMercuryARQAbortLeavesTheDisconnect(t *testing.T) {
+	t.Setenv("MERCURY_TEST_DISCONNECT_BY", "A")
+	t.Setenv("MERCURY_TEST_ABORT_IN_DISCONNECT", "1")
+	t.Setenv("MERCURY_TEST_PAYLOAD_B", "64")
+	TestMercuryARQTransfer(t)
+}
+
+// ...and a second ABORT while it plays out stops it at once: ABORT is also
+// the operator's stop button, and a DISCONNECT at the floor is 26.5 s.
+func TestMercuryARQSecondAbortCutsTheDisconnect(t *testing.T) {
+	t.Setenv("MERCURY_TEST_DISCONNECT_BY", "A")
+	t.Setenv("MERCURY_TEST_ABORT_IN_DISCONNECT", "2")
+	t.Setenv("MERCURY_TEST_PAYLOAD_B", "64")
 	TestMercuryARQTransfer(t)
 }
 
@@ -128,6 +151,49 @@ func TestMercuryARQCallerHangsUpOnCalleesLastBytes(t *testing.T) {
 	TestMercuryARQTransfer(t)
 }
 
+// A DISCONNECT is answered by a tone pattern, not a coded frame. A slow
+// relay needs its configured lead time on that answer too. Measure the
+// actual PTT interval on the callee, not the time to receive a TCP line.
+func TestMercuryARQPatternKeyingDelay(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("MERCURY_TEST_LOGDIR", dir)
+	t.Setenv("MERCURY_TEST_VERBOSE", "1")
+	t.Setenv("MERCURY_TEST_TRANSPORT", "fifo")
+	t.Setenv("MERCURY_TEST_PAYLOAD_B", "30")
+	t.Setenv("MERCURY_TEST_DISCONNECT_BY", "A")
+	t.Setenv("MERCURY_TEST_INI_BODY_B", "[audio]\ntx_delay_ms = 460\n")
+	TestMercuryARQTransfer(t)
+
+	log := readLog(t, filepath.Join(dir, "B.stderr.log"))
+	_, reply, ok := strings.Cut(log, "disconnect reason=rx_disconnect")
+	if !ok || !strings.Contains(reply, "Pattern ACK sent (ACK)") {
+		t.Fatal("callee did not acknowledge the DISCONNECT with a pattern")
+	}
+	stamp := func(event string) time.Duration {
+		t.Helper()
+		for _, line := range strings.Split(reply, "\n") {
+			if strings.Contains(line, event) {
+				_, s, _ := strings.Cut(line, "[+")
+				s, _, _ = strings.Cut(s, "]")
+				d, err := time.ParseDuration(s)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return d
+			}
+		}
+		t.Fatalf("no %s on the DISCONNECT reply", event)
+		return 0
+	}
+	// 460 ms delay + 100 ms head + 640 ms pattern + 200 ms silence +
+	// 100 ms tail. Allow for timestamp rounding; the old path took 1.05 s.
+	if held := stamp("(PTT OFF)") - stamp("(PTT ON)"); held < 1450*time.Millisecond {
+		t.Fatalf("ACK keyed only %v with tx_delay_ms = 460", held)
+	} else {
+		t.Logf("ACK keyed for %v", held)
+	}
+}
+
 func TestMercuryARQTransfer(t *testing.T) {
 	repoRoot := mustRepoRoot(t)
 	bin := locateOrBuildMercury(t, repoRoot)
@@ -160,6 +226,28 @@ func TestMercuryARQTransfer(t *testing.T) {
 	}
 	if err != nil {
 		t.Skipf("channel simulator unavailable: %v", err)
+	}
+	// MERCURY_CH_SSBFILT=0: the engine's SSB passband filter (300-2700 Hz)
+	// off -- the wide-TX-radio arm of the BW2750 check.  Pairing: with the
+	// filter off, real output carries the full complex noise, 3.01 dB more
+	// in-band at the same No; args() takes that off the --No it passes, so
+	// this arm and a filter-on arm at the same MERCURY_CH_NO carry the same
+	// in-band SNR.  pathsim has no such flag: refuse the mix rather than
+	// silently measure the default passband.  1 is the filter on (the
+	// default), and anything else fails: before, only 0 acted and
+	// MERCURY_CH_SSBFILT=off passed no --ssbfilt at all (the #717 review).
+	if v := os.Getenv("MERCURY_CH_SSBFILT"); v != "" {
+		if params.Engine == "pathsim" {
+			t.Fatalf("MERCURY_CH_SSBFILT with MERCURY_CH_ENGINE=pathsim: pathsim takes no --ssbfilt")
+		}
+		switch v {
+		case "0":
+			params.SSBFiltOff = true
+		case "1":
+			// the default: the filter stays on
+		default:
+			t.Fatalf("MERCURY_CH_SSBFILT=%q: 0 turns the SSB passband filter off, 1 leaves it on", v)
+		}
 	}
 
 	if v := os.Getenv("MERCURY_CH_NO"); v != "" {
@@ -228,6 +316,17 @@ func TestMercuryARQTransfer(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
+	// MERCURY_TEST_DIVERSITY=1: B gets an extra receiver (diversity_tap_test.go).
+	diversity := diversityRequested()
+	if diversity && useSock {
+		t.Skip("MERCURY_TEST_DIVERSITY needs the FIFO bridge, not MERCURY_TEST_TRANSPORT=sock")
+	}
+	divIni, divPort := "", 0
+	if diversity {
+		divPort = freeUDPPort(t)
+		divIni = writeDiversityIni(t, divPort)
+	}
+
 	timingLogs := map[string]string{}
 	startInstance := func(name, rxPath, txPath string, port, bcastPort int) (*exec.Cmd, *processWait, *os.File, *os.File) {
 		stdout, stderr := tempLogFilesNamed(t, name)
@@ -245,11 +344,66 @@ func TestMercuryARQTransfer(t *testing.T) {
 			transport = []string{"-x", "sock", "-i", rxPath}
 		}
 		args := append([]string{"-L", timing}, transport...)
+		// The station's ini, in layers: B's diversity ini (if any), then the
+		// bench body, then MERCURY_TEST_RUNG7's [arq] rung7.  A later layer's
+		// key wins over an earlier one's (iniparser keeps the last value of a
+		// repeated key).  With none of them, the station runs with a
+		// deliberately-missing ini.
+		//
+		// MERCURY_TEST_INI_BODY[_A|_B]: the bench body -- the hook for
+		// ini-gated features (audio:rx_early_stop, the notch) measured end
+		// to end.  Per-station variants win over the shared one (only B with
+		// the notch, only A with early stop).  Precedence: mercury reads the
+		// ini once at startup, and what this bench passes another way -- the
+		// ports, -m, and the bandwidth command on the control port -- wins
+		// over it; a body setting those measures nothing.  The hook cannot
+		// show whether its keys took effect (iniparser drops unknown keys
+		// without a word), so the run fails if the station's startup config
+		// dump (#737) calls a key of it unknown or removed; to check a value
+		// took effect, pair it with MERCURY_TEST_EXPECT_LOG[_B] and that
+		// dump's "section:key = value" line.
+		//
+		// MERCURY_TEST_RUNG7=1: both stations ask for rung 7 (64-QAM,
+		// [arq] rung7, off by default).
+		ini := filepath.Join(t.TempDir(), "missing-mercury.ini")
+		var body []byte
+		if name == "B" && divIni != "" {
+			ini = divIni
+			b, err := os.ReadFile(divIni)
+			if err != nil {
+				t.Fatalf("read %s: %v", divIni, err)
+			}
+			body = b
+		}
+		layer := func(text string) {
+			if len(body) > 0 && body[len(body)-1] != '\n' {
+				body = append(body, '\n')
+			}
+			body = append(body, text...)
+			if text[len(text)-1] != '\n' {
+				body = append(body, '\n')
+			}
+		}
+		layered := false
+		if bench := benchIniBody(name); bench != "" {
+			layer(bench)
+			layered = true
+		}
+		if os.Getenv("MERCURY_TEST_RUNG7") != "" {
+			layer("[arq]\nrung7 = true\n")
+			layered = true
+		}
+		if layered {
+			ini = filepath.Join(t.TempDir(), "mercury-"+name+".ini")
+			if err := os.WriteFile(ini, body, 0600); err != nil {
+				t.Fatalf("write %s: %v", ini, err)
+			}
+		}
 		args = append(args,
 			"-p", fmt.Sprint(port),
 			"-b", fmt.Sprint(bcastPort),
 			"-m", "1",
-			"-C", filepath.Join(t.TempDir(), "missing-mercury.ini"),
+			"-C", ini,
 		)
 		// MERCURY_TEST_VERBOSE=1: -v on both stations, for diagnosis (it
 		// perturbs timing, see -L above).
@@ -294,7 +448,19 @@ func TestMercuryARQTransfer(t *testing.T) {
 			fmt.Printf("SOCKSIM measured SNR3k: %s\n", sim.ChannelSNR())
 		}()
 	} else {
-		bridge := startChannelBridge(ctx, chBin, aTX, bRX, bTX, aRX, params)
+		// With diversity the stations' TX FIFOs are teed; the bridge reads
+		// the copies, so the main path is exactly as without it.
+		aBridge, bBridge := aTX, bTX
+		if diversity {
+			fwd, _ := directionParams(params)
+			var tap *diversityTap
+			aBridge, bBridge, tap = startDiversityTap(ctx, t, chBin, dir, aTX, bTX, fwd, divPort)
+			defer func() {
+				tap.Close()
+				t.Logf("diversity: %d datagrams sent to B's extra receiver", tap.Sent())
+			}()
+		}
+		bridge := startChannelBridge(ctx, chBin, aBridge, bRX, bBridge, aRX, params)
 		defer bridge.Close()
 	}
 
@@ -352,6 +518,14 @@ func TestMercuryARQTransfer(t *testing.T) {
 	}
 	if bw := os.Getenv("MERCURY_TEST_BW_B"); bw != "" {
 		setup = append(setup, setupCmd{connB, rwB, "BW" + bw, ""})
+	}
+	// MERCURY_TEST_HOST_CMD_A / _B=<command>: one more line from that
+	// station's host before the call (COMPRESSION OFF).
+	if c := os.Getenv("MERCURY_TEST_HOST_CMD_A"); c != "" {
+		setup = append(setup, setupCmd{connA, rwA, c, ""})
+	}
+	if c := os.Getenv("MERCURY_TEST_HOST_CMD_B"); c != "" {
+		setup = append(setup, setupCmd{connB, rwB, c, ""})
 	}
 	// MERCURY_TEST_LISTEN_DELAY_S=<s>: B starts listening that long after A's
 	// CONNECT, so A's fast CALLs go unheard and the connect goes on MFSK on a
@@ -465,6 +639,34 @@ func TestMercuryARQTransfer(t *testing.T) {
 		}
 		if !found {
 			failWithLogs("B's log never said %q", want)
+		}
+	}
+	// MERCURY_TEST_EXPECT_LOG=<text>: A's log must say it -- the check that
+	// an MERCURY_TEST_INI_BODY key took effect (the keys' lines land in the
+	// TIMING log; iniparser drops unknown keys silently).
+	if want := os.Getenv("MERCURY_TEST_EXPECT_LOG"); want != "" {
+		found := false
+		for end := time.Now().Add(2 * time.Second); time.Now().Before(end) && !found; time.Sleep(100 * time.Millisecond) {
+			b, _ := os.ReadFile(timingLogs["A"])
+			found = strings.Contains(string(b), want)
+		}
+		if !found {
+			failWithLogs("A's log never said %q", want)
+		}
+	}
+	// A bench body's keys were read: the startup config dump (#737) names
+	// every key it did not read, "(unknown: ...)" or "(removed: ignored)".
+	// A typo or a key mercury no longer has would otherwise measure the
+	// default config under the arm's name.
+	for _, name := range []string{"A", "B"} {
+		if benchIniBody(name) == "" {
+			continue
+		}
+		b, _ := os.ReadFile(timingLogs[name])
+		for _, line := range strings.Split(string(b), "\n") {
+			if strings.Contains(line, "(unknown: ") || strings.Contains(line, "(removed: ignored)") {
+				failWithLogs("%s: MERCURY_TEST_INI_BODY key not read: %s", name, strings.TrimSpace(line))
+			}
 		}
 	}
 	_ = connA.SetReadDeadline(time.Time{})
@@ -638,6 +840,10 @@ func TestMercuryARQTransfer(t *testing.T) {
 	if string(rx) != string(payload) {
 		failWithLogs("payload mismatch: got %d bytes, want %d", len(rx), len(payload))
 	}
+	t.Logf("TRANSFER %d bytes in %.1f s", len(payload), time.Since(tConnect).Seconds())
+	if diversity {
+		reportDiversity(t, timingLogs["B"], failWithLogs)
+	}
 
 	// MERCURY_TEST_REPLY_B=<n>: B answers with n bytes once it has A's, and
 	// A has them before it hangs up (MERCURY_TEST_DISCONNECT_BY=A) with no
@@ -779,6 +985,81 @@ func TestMercuryARQTransfer(t *testing.T) {
 			}
 			after = append(after, line)
 		}
+		// MERCURY_TEST_ABORT_IN_DISCONNECT=1: the host ABORTs while the
+		// DISCONNECT is on the air, as BPQ32 does 30 s after a DISCONNECT
+		// not yet answered.  That keydown is the one that tells the peer:
+		// it must play out, and the peer end on it, not on its watchdog
+		// (on air, K7EK 2026-11-24 20:30:34Z: cut 3.7 s into a 26.5 s
+		// MFSK500 DISCONNECT, and KG9NI sat out its 240 s).
+		if os.Getenv("MERCURY_TEST_ABORT_IN_DISCONNECT") != "" {
+			_ = hang.SetDeadline(time.Now().Add(3 * time.Minute))
+			tearing := func() bool {
+				b, _ := os.ReadFile(timingLogs[by])
+				return strings.Contains(string(b), "Teardown starts")
+			}
+			for {
+				line, err := hangRW.ReadString('\r')
+				if err != nil {
+					failWithLogs("%s's DISCONNECT never keyed: %v (%q)", by, err, after)
+				}
+				line = strings.TrimSpace(line)
+				after = append(after, line)
+				if line == "PTT ON" && tearing() {
+					break
+				}
+			}
+			time.Sleep(time.Second)
+			if _, err := hangRW.WriteString("ABORT\r"); err != nil {
+				t.Fatalf("write ABORT: %v", err)
+			}
+			if err := hangRW.Flush(); err != nil {
+				t.Fatalf("flush ABORT: %v", err)
+			}
+			// =2: the host ABORTs again 0.5 s later, and the keydown stops.
+			if os.Getenv("MERCURY_TEST_ABORT_IN_DISCONNECT") == "2" {
+				time.Sleep(500 * time.Millisecond)
+				if _, err := hangRW.WriteString("ABORT\r"); err != nil {
+					t.Fatalf("write second ABORT: %v", err)
+				}
+				if err := hangRW.Flush(); err != nil {
+					t.Fatalf("flush second ABORT: %v", err)
+				}
+				time.Sleep(3 * time.Second) // the cut, and the async logger
+				b, _ := os.ReadFile(timingLogs[by])
+				if !strings.Contains(string(b), "ABORT again: our DISCONNECT stops now") ||
+					!strings.Contains(string(b), "keydown cut short (ABORT)") {
+					failWithLogs("%s's second ABORT did not cut its DISCONNECT", by)
+				}
+				t.Logf("%s's second ABORT cut its DISCONNECT", by)
+				return
+			}
+			_ = hang.SetDeadline(time.Time{})
+			tAbort := time.Now()
+			_ = other.SetReadDeadline(tAbort.Add(4 * time.Minute))
+			heard := false
+			for !heard {
+				line, err := otherRW.ReadString('\r')
+				if err != nil {
+					break
+				}
+				heard = strings.HasPrefix(strings.TrimSpace(line), "DISCONNECTED")
+			}
+			waited := time.Since(tAbort)
+			time.Sleep(time.Second) // the async logger
+			b, _ := os.ReadFile(timingLogs[by])
+			if strings.Contains(string(b), "keydown cut short (ABORT)") {
+				failWithLogs("%s's ABORT cut its own DISCONNECT", by)
+			}
+			if !strings.Contains(string(b), "left to finish") {
+				failWithLogs("%s's log never said its DISCONNECT was left to finish", by)
+			}
+			if !heard || waited > 60*time.Second {
+				failWithLogs("%s heard %s's DISCONNECT %v after the ABORT (heard=%v): its watchdog, not the frame",
+					name, by, waited.Round(time.Second), heard)
+			}
+			t.Logf("%s heard %s's DISCONNECT %.1f s after the ABORT", name, by, waited.Seconds())
+			return
+		}
 		if abort {
 			// DISCONNECTED, then PENDING (the scan held), then CANCELPENDING
 			// once the one DISCONNECT is out: never PENDING before
@@ -859,5 +1140,35 @@ func TestMercuryARQTransfer(t *testing.T) {
 	if engine == "" {
 		engine = "ch"
 	}
+	// MERCURY_TEST_HAS_LOG[_B]=<text>: A's (B's) log must say it once the
+	// transfer is done -- for what the callee logs only when its carousel
+	// starts, which is after the caller's CONNECTED (EXPECT_LOG_B is read
+	// before that).  MERCURY_TEST_NOT_LOG[_B]=<text>: it must NOT say it -- the
+	// check that something did not happen (a session that did not compress).
+	for _, st := range []struct{ name, env string }{{"A", "MERCURY_TEST_HAS_LOG"}, {"B", "MERCURY_TEST_HAS_LOG_B"}} {
+		if want := os.Getenv(st.env); want != "" {
+			b, _ := os.ReadFile(timingLogs[st.name])
+			if !strings.Contains(string(b), want) {
+				failWithLogs("%s's log never said %q by the end of the transfer", st.name, want)
+			}
+		}
+	}
+	for _, st := range []struct{ name, env string }{{"A", "MERCURY_TEST_NOT_LOG"}, {"B", "MERCURY_TEST_NOT_LOG_B"}} {
+		if banned := os.Getenv(st.env); banned != "" {
+			b, _ := os.ReadFile(timingLogs[st.name])
+			if strings.Contains(string(b), banned) {
+				failWithLogs("%s's log said %q, which it must not", st.name, banned)
+			}
+		}
+	}
 	t.Logf("ARQ transfer complete over %s (No=%.1f dB): %d bytes delivered", engine, params.No_dBHz, len(payload))
+}
+
+// benchIniBody is the station's MERCURY_TEST_INI_BODY: its own
+// (MERCURY_TEST_INI_BODY_A / _B) over the shared one.
+func benchIniBody(name string) string {
+	if b := os.Getenv("MERCURY_TEST_INI_BODY_" + name); b != "" {
+		return b
+	}
+	return os.Getenv("MERCURY_TEST_INI_BODY")
 }

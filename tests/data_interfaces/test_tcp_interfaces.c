@@ -9,6 +9,8 @@
  */
 
 #include <stdio.h>
+#include <errno.h>
+#include <stdarg.h>
 #include <stdlib.h>
 #include <pthread.h>
 #include <stdbool.h>
@@ -22,6 +24,8 @@
 #include <sys/socket.h>
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <sys/stat.h>
+#include <dirent.h>
 
 /* Project headers for type declarations */
 #include "os_interop.h"
@@ -37,21 +41,45 @@
 /* Interpose joins only to schedule the disconnect/read race deterministically. */
 static int test_server_join(pthread_t thread, void **result);
 #define pthread_join test_server_join
+/* The shutdown cases bind port zero. Publish the assigned port only once
+ * the real listener is ready, without releasing it between probe and use. */
+static atomic_int shutdown_port = -1;
+static int test_server_listen(int fd, int backlog)
+{
+    int rc = listen(fd, backlog);
+    if (rc == 0 && shutdown_port == 0)
+    {
+        struct sockaddr_in bound;
+        socklen_t len = sizeof(bound);
+        shutdown_port = getsockname(fd, (struct sockaddr *)&bound, &len) == 0
+                        ? ntohs(bound.sin_port) : -1;
+    }
+    return rc;
+}
+#define listen test_server_listen
 /* include source to get access to static functions */
 /* The control-line queue: captured here, not put in a ring (see below). */
 static int capture_queued_line(const uint8_t *line, size_t len);
 #define TNC_TXQ_PUT(q, data, len) capture_queued_line((data), (len))
 #include "../../data_interfaces/tcp_interfaces.c"
+#undef listen
 #undef pthread_join
 
 #include "unity.h"
 
 /* ---- hermes_log stubs ---- */
 
+static _Thread_local char bcast_error[256];
+
 void hermes_logf(hermes_log_level_t level, const char *component,
                  const char *fmt, ...)
 {
-    (void)level; (void)component; (void)fmt;
+    if (level != HERMES_LOG_LEVEL_ERROR || !component || strcmp(component, "tcp-bcast"))
+        return;
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(bcast_error, sizeof(bcast_error), fmt, ap);
+    va_end(ap);
 }
 
 uint64_t hermes_uptime_ms(void) { return 1000; }
@@ -96,12 +124,24 @@ bool arq_is_link_connected(void) { return false; }
 bool arq_call_in_progress(void) { return false; }
 bool arq_link_connected_now(bool *connected) { if (connected) *connected = false; return true; }
 int arq_buffer_bytes_nowait(void) { return mock_snapshot_valid ? mock_snapshot.tx_backlog_bytes : 0; }
+bool arq_rx_open_nowait(void) { return false; }
 static atomic_int discard_stale_rx_calls;
 void arq_discard_stale_rx(void) { discard_stale_rx_calls++; }
 size_t arq_discard_stale_tx(void) { return 0; }
 
 void arq_set_trx(int trx) { arq_conn.TRX = trx; }
 int  arq_get_trx(void)    { return arq_conn.TRX; }
+
+/* Station ID (#754): the host's CWID as arq.c gets it, and what a bare CWID
+ * is told (arq.c decides it from the setting and MYCALL too). */
+static int  mock_cwid_host = -1;      /* -1: never said */
+static bool mock_station_id_on;
+void arq_station_id_host(bool cwid_on) { mock_cwid_host = cwid_on; }
+
+/* The host's COMPRESSION, as arq.c gets it. */
+static bool mock_compression_host;
+void arq_compression_set_host(bool on) { mock_compression_host = on; }
+bool arq_station_id_query(void) { return mock_station_id_on; }
 
 void arq_conn_get_calls(char *my_call, char *src_addr, char *dst_addr, size_t bufsz)
 {
@@ -142,10 +182,17 @@ atomic_int status_data = 0;
 static uint8_t last_tcp_write_buf[256];
 static size_t last_tcp_write_len = 0;
 static int tcp_write_call_count = 0;
+/* Every control-port write since setUp, for multi-line replies. */
+static char tcp_transcript[2048];
 
 ssize_t tcp_write(int port_type, uint8_t *buffer, size_t tx_size)
 {
     (void)port_type;
+    size_t used = strlen(tcp_transcript);
+    if (used + tx_size < sizeof(tcp_transcript)) {
+        memcpy(tcp_transcript + used, buffer, tx_size);
+        tcp_transcript[used + tx_size] = '\0';
+    }
     if (tx_size < sizeof(last_tcp_write_buf)) {
         memcpy(last_tcp_write_buf, buffer, tx_size);
         last_tcp_write_buf[tx_size] = '\0';
@@ -197,6 +244,9 @@ int modem_tune_start(float dbfs)
 void  modem_tune_stop(void)        { mock_tune_stop_calls++; }
 bool  modem_tune_active(void)      { return false; }
 float modem_tune_level_dbfs(void)  { return mock_tune_level_dbfs; }
+static float mock_drive_db = 1.0f;      /* 1.0: never set */
+static int   mock_drive_calls = 0;
+int modem_set_drive_db(float db) { mock_drive_calls++; mock_drive_db = db; return 0; }
 
 /* ---- modem listen-mode stubs ---- */
 
@@ -272,6 +322,38 @@ void modem_set_busy_reseed_on_hop(bool enabled)
     mock_busy_reseed_set_calls++;
 }
 bool modem_get_busy_reseed_on_hop(void) { return mock_busy_reseed; }
+
+static float mock_busy_threshold = 10.0f;
+static int   mock_busy_threshold_set_calls = 0;
+void modem_set_busy_threshold_db(float threshold_db)
+{
+    mock_busy_threshold = threshold_db;
+    mock_busy_threshold_set_calls++;
+}
+float modem_get_busy_threshold_db(void) { return mock_busy_threshold; }
+
+static float    mock_busy_hysteresis = 3.0f;
+static uint32_t mock_busy_hang       = 1500;
+static int      mock_busy_hyst_hang_set_calls = 0;   /* hysteresis, hang, debounce */
+void modem_set_busy_hysteresis_db(float hysteresis_db)
+{
+    mock_busy_hysteresis = hysteresis_db;
+    mock_busy_hyst_hang_set_calls++;
+}
+float modem_get_busy_hysteresis_db(void) { return mock_busy_hysteresis; }
+void modem_set_busy_hang_ms(uint32_t hang_ms)
+{
+    mock_busy_hang = hang_ms;
+    mock_busy_hyst_hang_set_calls++;
+}
+uint32_t modem_get_busy_hang_ms(void) { return mock_busy_hang; }
+static uint32_t mock_busy_debounce = 300;
+void modem_set_busy_on_debounce_ms(uint32_t on_debounce_ms)
+{
+    mock_busy_debounce = on_debounce_ms;
+    mock_busy_hyst_hang_set_calls++;
+}
+uint32_t modem_get_busy_on_debounce_ms(void) { return mock_busy_debounce; }
 
 /* ---- in-flight frame stub (LISTEN OFF diagnostic) ---- */
 
@@ -391,12 +473,32 @@ arq_info arq_conn = {0};
 
 /* ---- setUp / tearDown ---- */
 
+/* arq_wait_tcp_cmds_handled(): what had happened when MYCALL waited. */
+static int  wait_calls;
+static int  wait_seen_cmds;       /* commands submitted before the wait */
+static int  wait_seen_writes;     /* tcp_write() calls before the wait */
+static int  wait_seen_queued;     /* queued lines before the wait */
+static bool wait_return = true;
+bool arq_wait_tcp_cmds_handled(int timeout_ms)
+{
+    (void)timeout_ms;
+    wait_calls++;
+    wait_seen_cmds   = captured_cmd_count;
+    wait_seen_writes = tcp_write_call_count;
+    wait_seen_queued = queued_line_count;
+    return wait_return;
+}
+
 void setUp(void)
 {
+    wait_calls = wait_seen_cmds = wait_seen_writes = wait_seen_queued = 0;
+    wait_return = true;
     for (int i = 0; i < 8; i++)
         mock_net_status[i] = NET_CONNECTED;
     atomic_store(&host_holds_tnc, false);
     memset(last_tcp_write_buf, 0, sizeof(last_tcp_write_buf));
+    tcp_transcript[0] = '\0';
+    atomic_store(&ctl_client_local, false);
     last_tcp_write_len = 0;
     tcp_write_call_count = 0;
     memset(&captured_cmd, 0, sizeof(captured_cmd));
@@ -434,6 +536,9 @@ void setUp(void)
     mock_tune_start_rc    = 0;
     mock_tune_stop_calls  = 0;
     mock_tune_level_dbfs  = -15.0f;
+    mock_drive_db         = 1.0f;      /* 1.0: never set */
+    mock_drive_calls      = 0;
+    atomic_store(&mycall_cannot_call, false);
 
     /* Listen mode */
     mock_listen_mode_set   = -1;
@@ -450,10 +555,48 @@ void setUp(void)
     mock_busy_detect_set_calls = 0;
     mock_busy_reseed           = false;
     mock_busy_reseed_set_calls = 0;
+    mock_busy_threshold        = 10.0f;
+    mock_busy_threshold_set_calls = 0;
+    mock_busy_hysteresis       = 3.0f;
+    mock_busy_hang             = 1500;
+    mock_busy_debounce         = 300;
+    mock_busy_hyst_hang_set_calls = 0;
     mock_busy_channel_changed_calls = 0;
 }
 
-void tearDown(void) { }
+static char crypto_dir[128];
+
+/* Remove DIR and what the crypto tests put in it (files, one level of
+ * subdirectories): runs must not pile up in /tmp. */
+static void rm_tree(const char *dir)
+{
+    DIR *d = opendir(dir);
+    struct dirent *e;
+    char path[512];
+    struct stat st;
+
+    if (d == NULL)
+        return;
+    while ((e = readdir(d)) != NULL)
+    {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, ".."))
+            continue;
+        snprintf(path, sizeof(path), "%s/%s", dir, e->d_name);
+        if (stat(path, &st) == 0 && S_ISDIR(st.st_mode))
+            rm_tree(path);
+        else
+            remove(path);
+    }
+    closedir(d);
+    rmdir(dir);
+}
+
+void tearDown(void)
+{
+    if (crypto_dir[0])
+        rm_tree(crypto_dir);
+    crypto_dir[0] = '\0';
+}
 
 /* ---- Helpers ---- */
 
@@ -497,9 +640,52 @@ void test_cmd_mycall_registered_follows_ok(void)
     TEST_ASSERT_GREATER_THAN_INT(0, queued_after_tcp_writes);
 }
 
+/* #818: OK and REGISTERED tell the host its callsigns are set, and it may
+ * ask CWID at once, which reads the callsign in the ARQ layer.  So MYCALL
+ * waits for the ARQ command thread after queueing every callsign (the primary
+ * and both secondaries) and before it writes anything. */
+void test_cmd_mycall_waits_for_arq_before_ok(void)
+{
+    char cmd[] = "MYCALL TEST1 SEC1 SEC2";
+    execute_control_command(cmd);
+
+    TEST_ASSERT_EQUAL_INT(1, wait_calls);
+    TEST_ASSERT_EQUAL_INT(3, wait_seen_cmds);
+    TEST_ASSERT_EQUAL_INT(0, wait_seen_writes);
+    TEST_ASSERT_EQUAL_INT(0, wait_seen_queued);
+    assert_ok_response();
+    TEST_ASSERT_EQUAL_STRING("REGISTERED TEST1\r", queued_lines[0]);
+}
+
+/* A command thread that does not answer in time only delays the reply: OK
+ * and REGISTERED still go out, as before #818. */
+void test_cmd_mycall_answers_when_arq_wait_times_out(void)
+{
+    wait_return = false;
+    char cmd[] = "MYCALL TEST1";
+    execute_control_command(cmd);
+
+    TEST_ASSERT_EQUAL_INT(1, wait_calls);
+    assert_ok_response();
+    TEST_ASSERT_EQUAL_INT(1, queued_line_count);
+    TEST_ASSERT_EQUAL_STRING("REGISTERED TEST1\r", queued_lines[0]);
+}
+
+/* A refused MYCALL queued nothing to wait for. */
+void test_cmd_refused_mycall_does_not_wait(void)
+{
+    arq_submit_return = -1;
+    char cmd[] = "MYCALL TEST1";
+    execute_control_command(cmd);
+
+    assert_wrong_response();
+    TEST_ASSERT_EQUAL_INT(0, wait_calls);
+}
+
 /* "REGISTERED <Call>" is per call sign in VARA, and MYCALL can carry
  * secondaries that Mercury will answer for, so each accepted one is
- * acknowledged -- in the order given, primary first. */
+ * acknowledged -- in the order given, primary first.  With [crypto] off no
+ * station status follows: the host sees what it saw before encryption. */
 void test_cmd_mycall_registers_every_callsign(void)
 {
     char cmd[] = "MYCALL TEST1 SEC1 SEC2";
@@ -521,6 +707,7 @@ void test_cmd_mycall_does_not_register_dropped_secondaries(void)
     execute_control_command(cmd);
 
     assert_ok_response();
+    /* the registered ones only (with [crypto] off no station status line) */
     TEST_ASSERT_EQUAL_INT(1 + CALLSIGN_MAX_SECONDARY, queued_line_count);
 }
 
@@ -581,12 +768,26 @@ void test_cmd_public_on(void)
     TEST_ASSERT_TRUE(captured_cmd.flag);
 }
 
+/* VARA's COMPRESSION: OFF and TEXT / FILES (ON) set it, and any other argument
+ * (BPQ32 sends "COMPRESSION 1") is answered OK and changes nothing. */
 void test_cmd_compression(void)
 {
-    char cmd[] = "COMPRESSION TEXT";
-    execute_control_command(cmd);
-
-    assert_ok_response();
+    static const struct { const char *line; int set; } c[] = {
+        { "COMPRESSION OFF", 0 }, { "COMPRESSION TEXT", 1 }, { "COMPRESSION FILES", 1 },
+        { "COMPRESSION ON", 1 }, { "COMPRESSION 1", -1 }, { "COMPRESSION", -1 },
+        { "COMPRESSION OFF NOW", -1 },
+    };
+    for (size_t i = 0; i < sizeof(c) / sizeof(c[0]); i++)
+        for (int was = 0; was <= 1; was++)
+        {
+            char cmd[64];
+            snprintf(cmd, sizeof(cmd), "%s", c[i].line);
+            mock_compression_host = was;
+            tcp_write_call_count = 0;
+            execute_control_command(cmd);
+            assert_ok_response();
+            TEST_ASSERT_EQUAL_MESSAGE(c[i].set < 0 ? was : c[i].set, mock_compression_host, c[i].line);
+        }
     TEST_ASSERT_EQUAL(0, captured_cmd_count);
 }
 
@@ -642,12 +843,392 @@ void test_cmd_cwid_on_off(void)
     TEST_ASSERT_EQUAL(0, captured_cmd_count);
 }
 
+/* CWID ON and OFF reach the ARQ, which decides with [arq] station_id. */
+void test_cmd_cwid_tells_the_arq(void)
+{
+    mock_cwid_host = -1;
+    char on[] = "CWID ON";
+    execute_control_command(on);
+    assert_ok_response();
+    TEST_ASSERT_EQUAL_INT(1, mock_cwid_host);
+
+    tcp_write_call_count = 0;
+    char off[] = "CWID OFF";
+    execute_control_command(off);
+    assert_ok_response();
+    TEST_ASSERT_EQUAL_INT(0, mock_cwid_host);
+}
+
+/* A bare CWID asks whether the ID will be sent: CWID ON or CWID OFF, never
+ * OK (it was WRONG before #754). */
+void test_cmd_bare_cwid_is_the_state(void)
+{
+    mock_station_id_on = true;
+    char q[] = "CWID";
+    execute_control_command(q);
+    TEST_ASSERT_EQUAL(1, tcp_write_call_count);
+    TEST_ASSERT_EQUAL_STRING("CWID ON\r", (char *)last_tcp_write_buf);
+
+    tcp_write_call_count = 0;
+    mock_station_id_on = false;
+    char q2[] = "CWID";
+    execute_control_command(q2);
+    TEST_ASSERT_EQUAL(1, tcp_write_call_count);
+    TEST_ASSERT_EQUAL_STRING("CWID OFF\r", (char *)last_tcp_write_buf);
+    TEST_ASSERT_EQUAL(0, captured_cmd_count);
+}
+
 void test_cmd_cwid_bad_arg_is_wrong(void)
 {
     char cmd[] = "CWID MAYBE";
     execute_control_command(cmd);
 
     assert_wrong_response();
+}
+
+/* Case-sensitive like every other command: "cwid on" was WRONG while
+ * "CWID on" was OK. */
+void test_cmd_cwid_lower_case_arg_is_ok(void)
+{
+    char cmd[] = "CWID on";
+    execute_control_command(cmd);
+
+    assert_ok_response();
+}
+
+/* ---- Callsigns that can go on the air (arith.c's alphabet) */
+
+void test_callsign_encodable(void)
+{
+    /* Long names and any SSID pass. */
+    static const char *good[] = {
+        "A", "N0CALL", "kd0abc", "KD0ABCDE", "HERMES-GW-01", "N0CALL-20",
+        "N0CALL-100", "PU2UIT-10", "ABCDEFGHIJKLMN",             /* 14 */
+    };
+    static const char *bad[] = {
+        "", "N0CALL/P", "N0_CALL", "N0CALL!", "N0.CALL",
+        "ABCDEFGHIJKLMNO",          /* 15: 11 coded bytes, a CALL has 10 */
+    };
+    for (size_t i = 0; i < sizeof(good) / sizeof(good[0]); i++)
+        TEST_ASSERT_TRUE_MESSAGE(callsign_encodable(good[i], CALL_FRAME_MAX_CALLSIGN), good[i]);
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++)
+        TEST_ASSERT_FALSE_MESSAGE(callsign_encodable(bad[i], CALL_FRAME_MAX_CALLSIGN), bad[i]);
+    /* A CQ has 13 bytes for it: 15 characters fit, 16 do not. */
+    TEST_ASSERT_TRUE(callsign_encodable("ABCDEFGHIJKLMNO", CQ_FRAME_MAX_CALLSIGN));
+    TEST_ASSERT_FALSE(callsign_encodable("ABCDEFGHIJKLMNOP", CQ_FRAME_MAX_CALLSIGN));
+}
+
+/* A primary a CALL cannot carry is still taken: such a station can answer
+ * calls (an ACCEPT carries only CRC16s), so refusing it would break a gateway
+ * that works today.  Only the log warns. */
+void test_cmd_mycall_uncodable_primary_still_ok(void)
+{
+    char cmd[] = "MYCALL N0CALL/P SEC1";
+    execute_control_command(cmd);
+
+    assert_ok_response();
+    TEST_ASSERT_EQUAL(2, captured_cmd_count);
+}
+
+/* After a primary a CALL cannot carry, CONNECT is WRONG instead of OK with
+ * nothing sent; a MYCALL with a good primary, sent right before the CONNECT,
+ * makes it OK again. */
+void test_cmd_connect_after_uncodable_mycall(void)
+{
+    char bad[] = "MYCALL ABCDEFGHIJKLMNO";        /* 15: a CALL holds 14 */
+    execute_control_command(bad);
+    assert_ok_response();
+
+    tcp_write_call_count = 0;
+    captured_cmd_count = 0;
+    char c1[] = "CONNECT ABCDEFGHIJKLMNO K1ABC";
+    execute_control_command(c1);
+    assert_wrong_response();
+    TEST_ASSERT_EQUAL(0, captured_cmd_count);
+
+    tcp_write_call_count = 0;
+    char good[] = "MYCALL ABCDEFGHIJKLMN";        /* 14 */
+    execute_control_command(good);
+    assert_ok_response();
+
+    tcp_write_call_count = 0;
+    captured_cmd_count = 0;
+    char c2[] = "CONNECT ABCDEFGHIJKLMN K1ABC";
+    execute_control_command(c2);
+    assert_ok_response();
+    TEST_ASSERT_EQUAL_INT(ARQ_CMD_CONNECT, captured_cmd.type);
+}
+
+/* A MYCALL the ARQ layer refuses changes nothing, the flag included. */
+void test_cmd_refused_mycall_keeps_connect_state(void)
+{
+    arq_submit_return = -1;
+    char bad[] = "MYCALL N0CALL/P";
+    execute_control_command(bad);
+    assert_wrong_response();
+
+    arq_submit_return = 0;
+    tcp_write_call_count = 0;
+    char c[] = "CONNECT A B";
+    execute_control_command(c);
+    assert_ok_response();
+}
+
+/* The line limits split_words enforces: 8 words, 15 characters a word. */
+void test_split_words_limits(void)
+{
+    char w[CMD_MAX_WORDS][ARQ_EVENT_TEXT_MAX];
+    TEST_ASSERT_EQUAL_INT(0, split_words("", w));
+    TEST_ASSERT_EQUAL_INT(2, split_words("  A\t B  ", w));
+    TEST_ASSERT_EQUAL_STRING("B", w[1]);
+    TEST_ASSERT_EQUAL_INT(8, split_words("1 2 3 4 5 6 7 8", w));
+    TEST_ASSERT_EQUAL_INT(-1, split_words("1 2 3 4 5 6 7 8 9", w));
+    TEST_ASSERT_EQUAL_INT(1, split_words("ABCDEFGHIJKLMNO", w));     /* 15 */
+    TEST_ASSERT_EQUAL_INT(-1, split_words("ABCDEFGHIJKLMNOP", w));   /* 16 */
+}
+
+/* Secondaries go on the air only as a CRC16: no alphabet, unchanged. */
+void test_cmd_mycall_secondary_any_characters(void)
+{
+    char cmd[] = "MYCALL TEST1 N0CALL/P";
+    execute_control_command(cmd);
+
+    TEST_ASSERT_EQUAL(2, captured_cmd_count);
+    TEST_ASSERT_EQUAL_INT(ARQ_CMD_ADD_SECONDARY_CALLSIGN, captured_cmd.type);
+    TEST_ASSERT_EQUAL_STRING("N0CALL/P", captured_cmd.arg0);
+}
+
+void test_cmd_mycall_needs_a_word_boundary(void)
+{
+    char cmd[] = "MYCALLTEST1";
+    execute_control_command(cmd);
+
+    assert_wrong_response();
+    TEST_ASSERT_EQUAL(0, captured_cmd_count);
+}
+
+/* A primary longer than 15 characters used to be cut to 15, which named a
+ * different station; it is WRONG now. */
+void test_cmd_mycall_over_15_is_wrong(void)
+{
+    char cmd[] = "MYCALL ABCDEFGHIJKLMNOP";
+    execute_control_command(cmd);
+
+    assert_wrong_response();
+    TEST_ASSERT_EQUAL(0, captured_cmd_count);
+}
+
+void test_cmd_connect_with_ssids(void)
+{
+    char cmd[] = "CONNECT KD0ABC-5 K7XYZ-R";
+    execute_control_command(cmd);
+
+    assert_ok_response();
+    TEST_ASSERT_EQUAL_INT(ARQ_CMD_CONNECT, captured_cmd.type);
+    TEST_ASSERT_EQUAL_STRING("KD0ABC-5", captured_cmd.arg0);
+    TEST_ASSERT_EQUAL_STRING("K7XYZ-R", captured_cmd.arg1);
+}
+
+/* The digipeated form used to be answered OK and connected direct, the path
+ * dropped.  Mercury has no relay: WRONG. */
+void test_cmd_connect_via_is_wrong(void)
+{
+    char one[] = "CONNECT SRC1 DST1 VIA RLY1";
+    execute_control_command(one);
+    assert_wrong_response();
+
+    tcp_write_call_count = 0;
+    char two[] = "CONNECT SRC1 DST1 VIA RLY1 RLY2";
+    execute_control_command(two);
+    assert_wrong_response();
+
+    TEST_ASSERT_EQUAL(0, captured_cmd_count);
+}
+
+/* Long names and any characters still connect: the CALL carries MYCALL's
+ * primary, and the called station goes as a CRC16. */
+void test_cmd_connect_long_and_unusual_calls(void)
+{
+    char cmd[] = "CONNECT HERMES-GW-01 N0CALL/P";
+    execute_control_command(cmd);
+
+    assert_ok_response();
+    TEST_ASSERT_EQUAL_STRING("HERMES-GW-01", captured_cmd.arg0);
+    TEST_ASSERT_EQUAL_STRING("N0CALL/P", captured_cmd.arg1);
+}
+
+void test_cmd_connect_rejects_extra_words_and_long_calls(void)
+{
+    static const char *lines[] = {
+        "CONNECT SRC1 DST1 JUNK",
+        "CONNECT SRC1",
+        "CONNECT",
+        "CONNECT SRC1 ABCDEFGHIJKLMNOP",   /* 16: used to be cut to 15 */
+        "CONNECTX SRC1 DST1",
+    };
+    for (size_t i = 0; i < sizeof(lines) / sizeof(lines[0]); i++)
+    {
+        char cmd[64];
+        snprintf(cmd, sizeof(cmd), "%s", lines[i]);
+        tcp_write_call_count = 0;
+        execute_control_command(cmd);
+        TEST_ASSERT_EQUAL_MESSAGE(1, tcp_write_call_count, lines[i]);
+        TEST_ASSERT_EQUAL_STRING_LEN_MESSAGE("WRONG\r", (char *)last_tcp_write_buf, 6, lines[i]);
+    }
+    TEST_ASSERT_EQUAL(0, captured_cmd_count);
+}
+
+/* The bandwidth stays mandatory,
+ * and what used to be ignored after it is now WRONG. */
+void test_cmd_cqframe_rejects_malformed(void)
+{
+    static const char *lines[] = {
+        "CQFRAME CALL1",
+        "CQFRAME CALL1 2300 JUNK",
+        "CQFRAME CALL1 2300x",
+        "CQFRAME CALL1 1000",
+        "CQFRAME N0CALL/P 2300",           /* cannot be coded into the CQ */
+    };
+    for (size_t i = 0; i < sizeof(lines) / sizeof(lines[0]); i++)
+    {
+        char cmd[64];
+        snprintf(cmd, sizeof(cmd), "%s", lines[i]);
+        tcp_write_call_count = 0;
+        execute_control_command(cmd);
+        TEST_ASSERT_EQUAL_MESSAGE(1, tcp_write_call_count, lines[i]);
+        TEST_ASSERT_EQUAL_STRING_LEN_MESSAGE("WRONG\r", (char *)last_tcp_write_buf, 6, lines[i]);
+    }
+    TEST_ASSERT_EQUAL(0, captured_cmd_count);
+}
+
+/* ---- GATEWAY and DRIVELEVEL */
+
+/* GATEWAY is a no-op, with any argument or none. */
+void test_cmd_gateway(void)
+{
+    static const char *lines[] = {
+        "GATEWAY", "GATEWAY N0CALL", "GATEWAY ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+        "GATEWAY 1 2 3 4 5 6 7 8 9 10",
+    };
+    for (size_t i = 0; i < sizeof(lines) / sizeof(lines[0]); i++)
+    {
+        char cmd[64];
+        snprintf(cmd, sizeof(cmd), "%s", lines[i]);
+        tcp_write_call_count = 0;
+        execute_control_command(cmd);
+        TEST_ASSERT_EQUAL_MESSAGE(1, tcp_write_call_count, lines[i]);
+        TEST_ASSERT_EQUAL_STRING_LEN_MESSAGE("OK\r", (char *)last_tcp_write_buf, 3, lines[i]);
+    }
+    TEST_ASSERT_EQUAL(0, captured_cmd_count);
+}
+
+/* DRIVELEVEL sets the attenuation, rounded to a whole dB, without keying. */
+void test_cmd_drivelevel(void)
+{
+    static const struct { const char *line; float db; } cases[] = {
+        { "DRIVELEVEL -12", -12.0f }, { "DRIVELEVEL -9.5", -10.0f },
+        { "DRIVELEVEL 0", 0.0f },     /* a full slider: the set levels, no more */
+        { "DRIVELEVEL -30.4", -30.0f }, { "DRIVELEVEL 0.4", 0.0f },
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+    {
+        char cmd[64];
+        snprintf(cmd, sizeof(cmd), "%s", cases[i].line);
+        tcp_write_call_count = 0;
+        execute_control_command(cmd);
+        assert_ok_response();
+        TEST_ASSERT_EQUAL_FLOAT_MESSAGE(cases[i].db, mock_drive_db, cases[i].line);
+    }
+    /* attenuation on the tuning carrier, not its level: TUNE's stays */
+    TEST_ASSERT_EQUAL_FLOAT(-15.0f, mock_tune_level_dbfs);
+    TEST_ASSERT_EQUAL(0, mock_tune_start_calls);
+    TEST_ASSERT_EQUAL(0, captured_cmd_count);
+}
+
+/* Anything but one number from -30 to 0 is WRONG and changes nothing. */
+void test_cmd_drivelevel_bad_is_wrong(void)
+{
+    static const char *lines[] = {
+        "DRIVELEVEL", "DRIVELEVEL abc", "DRIVELEVEL 3", "DRIVELEVEL -31",
+        "DRIVELEVEL nan", "DRIVELEVEL -inf", "DRIVELEVEL -5dB", "DRIVELEVEL - 7",
+        "DRIVELEVEL -5 -6",
+    };
+    for (size_t i = 0; i < sizeof(lines) / sizeof(lines[0]); i++)
+    {
+        char cmd[64];
+        snprintf(cmd, sizeof(cmd), "%s", lines[i]);
+        tcp_write_call_count = 0;
+        execute_control_command(cmd);
+        TEST_ASSERT_EQUAL_MESSAGE(1, tcp_write_call_count, lines[i]);
+        TEST_ASSERT_EQUAL_STRING_LEN_MESSAGE("WRONG\r", (char *)last_tcp_write_buf, 6, lines[i]);
+    }
+    TEST_ASSERT_EQUAL(0, mock_drive_calls);
+    TEST_ASSERT_EQUAL(0, mock_tune_start_calls);
+}
+
+/* ---- Whole-word arguments: LISTEN, PUBLIC and CHAT used to decide on the
+ * argument's second letter, and to take any line starting with their name */
+
+void test_cmd_listen_decides_on_the_whole_word(void)
+{
+    static const char *lines[] = {
+        "LISTEN NO",
+        "LISTEN ONX",       /* was LISTEN ON ('N') */
+        "LISTEN AN",        /* was LISTEN ON ('N') */
+        "LISTEN OF",        /* was LISTEN OFF ('F') */
+        "LISTEN ON OFF",
+        "LISTEN",
+        "LISTENING ON",
+    };
+    for (size_t i = 0; i < sizeof(lines) / sizeof(lines[0]); i++)
+    {
+        char cmd[64];
+        snprintf(cmd, sizeof(cmd), "%s", lines[i]);
+        tcp_write_call_count = 0;
+        execute_control_command(cmd);
+        TEST_ASSERT_EQUAL_MESSAGE(1, tcp_write_call_count, lines[i]);
+        TEST_ASSERT_EQUAL_STRING_LEN_MESSAGE("WRONG\r", (char *)last_tcp_write_buf, 6, lines[i]);
+    }
+    TEST_ASSERT_EQUAL(0, captured_cmd_count);
+}
+
+void test_cmd_public_off(void)
+{
+    char cmd[] = "PUBLIC OFF";
+    execute_control_command(cmd);
+
+    assert_ok_response();
+    TEST_ASSERT_EQUAL_INT(ARQ_CMD_SET_PUBLIC, captured_cmd.type);
+    TEST_ASSERT_FALSE(captured_cmd.flag);
+}
+
+void test_cmd_public_bad_arg_is_wrong(void)
+{
+    static const char *lines[] = { "PUBLIC MAYBE", "PUBLIC", "PUBLIC ON ON", "PUBLICON" };
+    for (size_t i = 0; i < sizeof(lines) / sizeof(lines[0]); i++)
+    {
+        char cmd[64];
+        snprintf(cmd, sizeof(cmd), "%s", lines[i]);
+        tcp_write_call_count = 0;
+        execute_control_command(cmd);
+        TEST_ASSERT_EQUAL_MESSAGE(1, tcp_write_call_count, lines[i]);
+        TEST_ASSERT_EQUAL_STRING_LEN_MESSAGE("WRONG\r", (char *)last_tcp_write_buf, 6, lines[i]);
+    }
+    TEST_ASSERT_EQUAL(0, captured_cmd_count);
+}
+
+void test_cmd_chat_off_and_bad_arg(void)
+{
+    char off[] = "CHAT OFF";
+    execute_control_command(off);
+    assert_ok_response();
+    TEST_ASSERT_EQUAL(0, captured_cmd_count);
+
+    tcp_write_call_count = 0;
+    char bad[] = "CHAT MAYBE";
+    execute_control_command(bad);
+    assert_wrong_response();
+    TEST_ASSERT_EQUAL(0, captured_cmd_count);
 }
 
 /* ---- TUNE: the ATU tuning carrier (VARA syntax) ----
@@ -896,6 +1477,174 @@ void test_cmd_busy_switches_reject_bad_input(void)
     TEST_ASSERT_EQUAL_INT(0, mock_busy_reseed_set_calls);
 }
 
+/* ---- BUSYTHRESHOLD: the busy detector's threshold while running ---- */
+
+void test_cmd_busythreshold_set_and_query(void)
+{
+    char query[] = "BUSYTHRESHOLD";
+    execute_control_command(query);
+    TEST_ASSERT_EQUAL(1, tcp_write_call_count);
+    TEST_ASSERT_EQUAL_STRING_LEN("BUSYTHRESHOLD 10\r", (char *)last_tcp_write_buf, 17);
+
+    tcp_write_call_count = 0;
+    char set[] = "BUSYTHRESHOLD 14";
+    execute_control_command(set);
+    assert_ok_response();
+    TEST_ASSERT_EQUAL_FLOAT(14.0f, mock_busy_threshold);
+
+    tcp_write_call_count = 0;
+    execute_control_command(query);
+    TEST_ASSERT_EQUAL_STRING_LEN("BUSYTHRESHOLD 14\r", (char *)last_tcp_write_buf, 17);
+
+    tcp_write_call_count = 0;
+    char low[] = "BUSYTHRESHOLD 9";            /* the lowest over hysteresis 3 */
+    execute_control_command(low);
+    assert_ok_response();
+    tcp_write_call_count = 0;
+    char high[] = "BUSYTHRESHOLD 40";          /* the ini's top end */
+    execute_control_command(high);
+    assert_ok_response();
+    TEST_ASSERT_EQUAL_FLOAT(40.0f, mock_busy_threshold);
+    TEST_ASSERT_EQUAL_INT(3, mock_busy_threshold_set_calls);   /* the queries set nothing */
+}
+
+/* Out of the ini's range, not a whole number, extra words, or the name run
+ * into its argument: WRONG, and the threshold stays. */
+void test_cmd_busythreshold_rejects_bad_input(void)
+{
+    static const char *bad[] = {
+        "BUSYTHRESHOLD 2", "BUSYTHRESHOLD 41", "BUSYTHRESHOLD -5",
+        "BUSYTHRESHOLD 12.5", "BUSYTHRESHOLD 12dB", "BUSYTHRESHOLD HIGH",
+        "BUSYTHRESHOLD 12 14", "BUSYTHRESHOLD12",
+    };
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        char cmd[64];
+        snprintf(cmd, sizeof(cmd), "%s", bad[i]);
+        tcp_write_call_count = 0;
+        execute_control_command(cmd);
+        assert_wrong_response();
+    }
+    TEST_ASSERT_EQUAL_INT(0, mock_busy_threshold_set_calls);
+    TEST_ASSERT_EQUAL_FLOAT(10.0f, mock_busy_threshold);
+}
+
+/* BUSYHYSTERESIS, BUSYHANG and BUSYDEBOUNCE: the same, each in its ini
+ * range, and each leaves the other settings alone. */
+void test_cmd_busy_timing_and_hysteresis_set_and_query(void)
+{
+    char hq[] = "BUSYHYSTERESIS";
+    execute_control_command(hq);
+    TEST_ASSERT_EQUAL_STRING_LEN("BUSYHYSTERESIS 3\r", (char *)last_tcp_write_buf, 17);
+
+    tcp_write_call_count = 0;
+    char hset[] = "BUSYHYSTERESIS 0";          /* 0 is in the ini's range */
+    execute_control_command(hset);
+    assert_ok_response();
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, mock_busy_hysteresis);
+    tcp_write_call_count = 0;
+    char hmax[] = "BUSYHYSTERESIS 4";          /* the most over threshold 10 */
+    execute_control_command(hmax);
+    assert_ok_response();
+    TEST_ASSERT_EQUAL_FLOAT(4.0f, mock_busy_hysteresis);
+
+    tcp_write_call_count = 0;
+    char gq[] = "BUSYHANG";
+    execute_control_command(gq);
+    TEST_ASSERT_EQUAL_STRING_LEN("BUSYHANG 1500\r", (char *)last_tcp_write_buf, 14);
+    tcp_write_call_count = 0;
+    char gset[] = "BUSYHANG 10000";
+    execute_control_command(gset);
+    assert_ok_response();
+    TEST_ASSERT_EQUAL_UINT32(10000, mock_busy_hang);
+    tcp_write_call_count = 0;
+    execute_control_command(gq);
+    TEST_ASSERT_EQUAL_STRING_LEN("BUSYHANG 10000\r", (char *)last_tcp_write_buf, 15);
+
+    tcp_write_call_count = 0;
+    char dq[] = "BUSYDEBOUNCE";
+    execute_control_command(dq);
+    TEST_ASSERT_EQUAL_STRING_LEN("BUSYDEBOUNCE 300\r", (char *)last_tcp_write_buf, 17);
+    tcp_write_call_count = 0;
+    char dset[] = "BUSYDEBOUNCE 5000";
+    execute_control_command(dset);
+    assert_ok_response();
+    TEST_ASSERT_EQUAL_UINT32(5000, mock_busy_debounce);
+    TEST_ASSERT_EQUAL_UINT32(10000, mock_busy_hang);           /* the hang stays */
+
+    TEST_ASSERT_EQUAL_INT(4, mock_busy_hyst_hang_set_calls);   /* the queries set nothing */
+    TEST_ASSERT_EQUAL_INT(0, mock_busy_threshold_set_calls);
+}
+
+void test_cmd_busy_timing_and_hysteresis_reject_bad_input(void)
+{
+    static const char *bad[] = {
+        "BUSYHYSTERESIS 21", "BUSYHYSTERESIS -1", "BUSYHYSTERESIS 1.5",
+        "BUSYHANG 10001", "BUSYHANG -1", "BUSYHANG 1500ms", "BUSYHANG 1 2",
+        "BUSYHANG1500", "BUSYDEBOUNCE 5001", "BUSYDEBOUNCE -1", "BUSYDEBOUNCE 0.3",
+    };
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        char cmd[64];
+        snprintf(cmd, sizeof(cmd), "%s", bad[i]);
+        tcp_write_call_count = 0;
+        execute_control_command(cmd);
+        assert_wrong_response();
+    }
+    TEST_ASSERT_EQUAL_INT(0, mock_busy_hyst_hang_set_calls);
+    TEST_ASSERT_EQUAL_FLOAT(3.0f, mock_busy_hysteresis);
+    TEST_ASSERT_EQUAL_UINT32(1500, mock_busy_hang);
+    TEST_ASSERT_EQUAL_UINT32(300, mock_busy_debounce);
+}
+
+/* BUSYTHRESHOLD and BUSYHYSTERESIS also keep the release level (threshold
+ * less hysteresis) at CFG_BUSY_RELEASE_DB_MIN or more: under it, plain noise
+ * can hold BUSY for good.  Each is checked against the other's current value,
+ * so the order matters: lower the hysteresis before the threshold, raise the
+ * threshold before the hysteresis. */
+void test_cmd_busy_pair_keeps_the_release_level(void)
+{
+    static const char *refused[] = {
+        "BUSYTHRESHOLD 8",      /* 8 - 3 = 5 dB */
+        "BUSYTHRESHOLD 3",      /* in the ini's range, 0 dB */
+        "BUSYHYSTERESIS 5",     /* 10 - 5 = 5 dB */
+        "BUSYHYSTERESIS 20",    /* in the ini's range, -10 dB */
+    };
+    for (size_t i = 0; i < sizeof(refused) / sizeof(refused[0]); i++) {
+        char cmd[64];
+        snprintf(cmd, sizeof(cmd), "%s", refused[i]);
+        tcp_write_call_count = 0;
+        execute_control_command(cmd);
+        assert_wrong_response();
+    }
+    TEST_ASSERT_EQUAL_INT(0, mock_busy_threshold_set_calls);
+    TEST_ASSERT_EQUAL_INT(0, mock_busy_hyst_hang_set_calls);
+    TEST_ASSERT_EQUAL_FLOAT(10.0f, mock_busy_threshold);
+    TEST_ASSERT_EQUAL_FLOAT(3.0f, mock_busy_hysteresis);
+
+    /* Down to 8 / 2: the hysteresis first. */
+    char h2[] = "BUSYHYSTERESIS 2";
+    char t8[] = "BUSYTHRESHOLD 8";
+    tcp_write_call_count = 0;
+    execute_control_command(h2);
+    assert_ok_response();
+    tcp_write_call_count = 0;
+    execute_control_command(t8);
+    assert_ok_response();
+    TEST_ASSERT_EQUAL_FLOAT(8.0f, mock_busy_threshold);
+    TEST_ASSERT_EQUAL_FLOAT(2.0f, mock_busy_hysteresis);
+
+    /* Up to 30 / 20: the threshold first. */
+    char t30[] = "BUSYTHRESHOLD 30";
+    char h20[] = "BUSYHYSTERESIS 20";
+    tcp_write_call_count = 0;
+    execute_control_command(t30);
+    assert_ok_response();
+    tcp_write_call_count = 0;
+    execute_control_command(h20);
+    assert_ok_response();
+    TEST_ASSERT_EQUAL_FLOAT(30.0f, mock_busy_threshold);
+    TEST_ASSERT_EQUAL_FLOAT(20.0f, mock_busy_hysteresis);
+}
+
 /* ---- MONITOR: the passive all-modes decoder (VARA-monitor style) ---- */
 
 void test_cmd_monitor_on(void)
@@ -1126,6 +1875,66 @@ void test_cmd_p2p(void)
     assert_ok_response();
 }
 
+/* Pat sends P2P SESSION before a peer-to-peer CONNECT, without reading the
+ * answer: it is OK, as P2P alone is.  Any other word is WRONG. */
+void test_cmd_p2p_session(void)
+{
+    char cmd[] = "P2P SESSION";
+    execute_control_command(cmd);
+    assert_ok_response();
+
+    tcp_write_call_count = 0;
+    char other[] = "P2P NOW";
+    execute_control_command(other);
+    assert_wrong_response();
+}
+
+/* A command name needs a word boundary after it, for the rest of the parser
+ * too: these used to be read as their head command ("ABORTX" aborted a live
+ * session). */
+void test_cmd_word_boundary_for_the_rest(void)
+{
+    static const char *lines[] = {
+        "ABORTX", "ABORT SESSION", "DISCONNECTX", "DISCONNECT NOW",
+        "VERSIONX", "VERSION 1", "BUFFERX", "BUFFER NOW", "SNX", "BITRATEX",
+        "P2PX", "COMPRESSIONX", "IGNOREKISSDCDX", "BUSYDETECTX", "TUNEX",
+        "MODEX", "BEACONMODEX", "BWF", "CALLINTX", "RETRIESX",
+    };
+    for (size_t i = 0; i < sizeof(lines) / sizeof(lines[0]); i++)
+    {
+        char cmd[64];
+        snprintf(cmd, sizeof(cmd), "%s", lines[i]);
+        tcp_write_call_count = 0;
+        execute_control_command(cmd);
+        TEST_ASSERT_EQUAL_MESSAGE(1, tcp_write_call_count, lines[i]);
+        TEST_ASSERT_EQUAL_STRING_LEN_MESSAGE("WRONG\r", (char *)last_tcp_write_buf, 6, lines[i]);
+    }
+    TEST_ASSERT_EQUAL(0, captured_cmd_count);
+}
+
+/* Words after a valid argument used to be ignored by positional sscanf. */
+void test_cmd_extra_words_after_a_valid_command(void)
+{
+    static const char *lines[] = {
+        "MONITOR ON junk", "TUNE OFF junk", "TUNE -5x", "BW500x",
+        "MODE 7 junk", "BEACONMODE 8 junk", "BUSYDETECT ON junk",
+        "BUSYRESEED OFF junk", "LISTEN OFF junk", "PUBLIC ON junk",
+        "CHAT OFF junk", "CWID ON junk",
+    };
+    for (size_t i = 0; i < sizeof(lines) / sizeof(lines[0]); i++)
+    {
+        char cmd[64];
+        snprintf(cmd, sizeof(cmd), "%s", lines[i]);
+        tcp_write_call_count = 0;
+        execute_control_command(cmd);
+        TEST_ASSERT_EQUAL_MESSAGE(1, tcp_write_call_count, lines[i]);
+        TEST_ASSERT_EQUAL_STRING_LEN_MESSAGE("WRONG\r", (char *)last_tcp_write_buf, 6, lines[i]);
+    }
+    TEST_ASSERT_EQUAL(0, captured_cmd_count);
+    TEST_ASSERT_EQUAL(0, mock_tune_start_calls);
+    TEST_ASSERT_EQUAL(0, mock_tune_stop_calls);
+}
+
 void test_cmd_unknown(void)
 {
     char cmd[] = "FOOBAR";
@@ -1153,6 +1962,58 @@ void test_process_control_bytes_multiline(void)
 
     TEST_ASSERT_EQUAL(1, captured_cmd_count);
     TEST_ASSERT_EQUAL(2, tcp_write_call_count);
+}
+
+/* A host that ends its lines with CR LF: every command runs, the LF is not
+ * the start of the next one (KG9NI 2026-12-06: "\nLISTEN ON" was WRONG). */
+void test_process_control_bytes_crlf(void)
+{
+    char line_buf[TCP_BLOCK_SIZE + 1] = {0};
+    int line_len = 0;
+
+    const uint8_t first[] = "LISTEN ON\r\n";
+    process_control_bytes(line_buf, &line_len, first, (ssize_t)(sizeof(first) - 1));
+    TEST_ASSERT_EQUAL(1, captured_cmd_count);
+    TEST_ASSERT_EQUAL_INT(ARQ_CMD_LISTEN_ON, captured_cmd.type);
+    TEST_ASSERT_EQUAL(1, tcp_write_call_count);
+    TEST_ASSERT_EQUAL_STRING_LEN("OK\r", (char *)last_tcp_write_buf, 3);
+
+    const uint8_t second[] = "LISTEN OFF\r\n";
+    process_control_bytes(line_buf, &line_len, second, (ssize_t)(sizeof(second) - 1));
+    TEST_ASSERT_EQUAL(2, captured_cmd_count);
+    TEST_ASSERT_EQUAL_INT(ARQ_CMD_LISTEN_OFF, captured_cmd.type);
+    TEST_ASSERT_EQUAL(2, tcp_write_call_count);
+    TEST_ASSERT_EQUAL_STRING_LEN("OK\r", (char *)last_tcp_write_buf, 3);
+}
+
+/* CR and LF split across reads, and LF alone as the line end. */
+void test_process_control_bytes_crlf_split_and_lf_only(void)
+{
+    char line_buf[TCP_BLOCK_SIZE + 1] = {0};
+    int line_len = 0;
+
+    const uint8_t a[] = "LISTEN ON\r";
+    const uint8_t b[] = "\nLISTEN OFF\n";
+    process_control_bytes(line_buf, &line_len, a, (ssize_t)(sizeof(a) - 1));
+    process_control_bytes(line_buf, &line_len, b, (ssize_t)(sizeof(b) - 1));
+
+    TEST_ASSERT_EQUAL(2, captured_cmd_count);
+    TEST_ASSERT_EQUAL_INT(ARQ_CMD_LISTEN_OFF, captured_cmd.type);
+    TEST_ASSERT_EQUAL(2, tcp_write_call_count);
+    TEST_ASSERT_EQUAL(0, line_len);
+}
+
+/* Empty lines are no commands: no reply, no WRONG. */
+void test_process_control_bytes_empty_lines_ignored(void)
+{
+    char line_buf[TCP_BLOCK_SIZE + 1] = {0};
+    int line_len = 0;
+
+    const uint8_t data[] = "\r\n\r\r\n\n";
+    process_control_bytes(line_buf, &line_len, data, (ssize_t)(sizeof(data) - 1));
+
+    TEST_ASSERT_EQUAL(0, captured_cmd_count);
+    TEST_ASSERT_EQUAL(0, tcp_write_call_count);
 }
 
 /* ---- Status emitter tests ---- */
@@ -1209,6 +2070,19 @@ void test_tnc_buffer_report_repeats_unchanged_backlog(void)
     TEST_ASSERT_TRUE(tnc_buffer_report_due(1322, 1322, true, 50900, 900));     /* 50 s */
     TEST_ASSERT_FALSE(tnc_buffer_report_due(1322, 1322, false, 90000, 900));   /* no session */
     TEST_ASSERT_FALSE(tnc_buffer_report_due(0, 0, true, 90000, 900));          /* empty */
+}
+
+/* BPQ32 ends a CMS session after about 130 s with no data and no BUFFER above
+ * 0, also while an upload is only stalled (#392): the pulse goes while the
+ * peer's data is on its way, and in no other case. */
+void test_tnc_buffer_pulse_only_for_a_stalled_inbound(void)
+{
+    TEST_ASSERT_FALSE(tnc_buffer_pulse_due(0, true, true, 50899, 900));        /* 49.999 s */
+    TEST_ASSERT_TRUE(tnc_buffer_pulse_due(0, true, true, 50900, 900));         /* 50 s */
+    TEST_ASSERT_FALSE(tnc_buffer_pulse_due(0, true, false, 90000, 900));       /* nothing arriving */
+    TEST_ASSERT_FALSE(tnc_buffer_pulse_due(0, false, true, 90000, 900));       /* no session */
+    TEST_ASSERT_FALSE(tnc_buffer_pulse_due(5, true, true, 90000, 900));        /* BUFFER already above 0 */
+    TEST_ASSERT_FALSE(tnc_buffer_pulse_due(0, true, true, 800, 900));          /* traffic just now */
 }
 
 /* Winlink Express's P2P inactivity DISCONNECT, 300 s after each write of
@@ -1368,9 +2242,12 @@ void test_cmd_version(void)
     TEST_ASSERT_EQUAL(1, tcp_write_call_count);
     /* VarAC's line first and unchanged; then the one Pat waits for: a line
      * starting with "VERSION" (or WRONG), without which its start-up hangs
-     * (#627, #591). */
+     * (#627, #591).  That second line names Mercury, so a host such as
+     * RFMail can tell it from VARA (#721), and keeps "v4.9.0" as its fourth
+     * word: VarAC reads that as VARA's version and refuses below 4.8.8. */
     TEST_ASSERT_EQUAL_STRING("VARA version 4.9.0 registered\r"
-                             "VERSION VARA HF v4.9.0\r",
+                             "VERSION MERCURY HF v4.9.0 (Mercury v"
+                             MERCURY_VERSION ")\r",
                              (char *)last_tcp_write_buf);
     TEST_ASSERT_EQUAL_INT(0, strncmp((char *)last_tcp_write_buf,
                                      "VARA version 4.9.0 registered\r", 30));
@@ -2231,18 +3108,37 @@ void test_bitrate_query_is_always_answered(void)
         "host asked for BITRATE and got nothing: is the reply rate-limited?");
 }
 
+/* The engine may have started successfully with only the ARQ ports.
+ * Hold the wildcard port throughout so a retry cannot win a bind race. */
+void test_bcast_busy_port_identifies_endpoint_and_error(void)
+{
+    int busy = socket(AF_INET, SOCK_STREAM, 0);
+    TEST_ASSERT_TRUE(busy >= 0);
+    struct sockaddr_in addr = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_ANY) };
+    socklen_t len = sizeof(addr);
+    TEST_ASSERT_EQUAL_INT(0, bind(busy, (struct sockaddr *)&addr, sizeof(addr)));
+    TEST_ASSERT_EQUAL_INT(0, getsockname(busy, (struct sockaddr *)&addr, &len));
+    int port = ntohs(addr.sin_port);
+    bcast_error[0] = '\0';
+    mercury_stop = true;  /* do not enter the accept loop even on a regression */
+    tcp_server_thread(&port);
+    mercury_stop = false;
+    close(busy);
+
+    char endpoint[32], code[24];
+    snprintf(endpoint, sizeof(endpoint), "0.0.0.0:%d", port);
+    snprintf(code, sizeof(code), "(%d)", EADDRINUSE);
+    TEST_ASSERT_NOT_NULL(strstr(bcast_error, "bind"));
+    TEST_ASSERT_NOT_NULL(strstr(bcast_error, endpoint));
+    TEST_ASSERT_NOT_NULL(strstr(bcast_error, code));
+}
+
 /* Real loopback sockets, no modem/audio/radio. The process watchdog makes
  * a regression fail instead of leaving the test runner stuck in join. */
 static void broadcast_shutdown_case(int client_mode)
 {
-    int probe = socket(AF_INET, SOCK_STREAM, 0);
-    struct sockaddr_in addr = { .sin_family = AF_INET,
-                               .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
-    socklen_t len = sizeof(addr);
-    TEST_ASSERT_EQUAL_INT(0, bind(probe, (struct sockaddr *)&addr, sizeof(addr)));
-    TEST_ASSERT_EQUAL_INT(0, getsockname(probe, (struct sockaddr *)&addr, &len));
-    int port = ntohs(addr.sin_port);
-    close(probe);
+    int port = 0;
+    shutdown_port = 0;
     mercury_stop = false;
     uint8_t backing[128] = {0};
     if (client_mode == 3)
@@ -2261,28 +3157,30 @@ static void broadcast_shutdown_case(int client_mode)
     pthread_t server;
     alarm(5);
     TEST_ASSERT_EQUAL_INT(0, pthread_create(&server, NULL, tcp_server_thread, &port));
+    for (int i = 0; i < 100 && shutdown_port == 0; ++i)
+        usleep(10000);
+    int bound = atomic_exchange(&shutdown_port, -1);
     int client = -1;
-    if (client_mode)
+    if (client_mode && bound > 0)
     {
-        for (int i = 0; i < 100; ++i)
+        struct sockaddr_in addr = { .sin_family = AF_INET, .sin_port = htons(bound),
+                                    .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+        client = socket(AF_INET, SOCK_STREAM, 0);
+        if (client >= 0 && connect(client, (struct sockaddr *)&addr, sizeof(addr)) < 0)
         {
-            client = socket(AF_INET, SOCK_STREAM, 0);
-            if (connect(client, (struct sockaddr *)&addr, sizeof(addr)) == 0)
-                break;
             close(client);
             client = -1;
-            usleep(10000);
         }
-        TEST_ASSERT_TRUE(client >= 0);
     }
+    bool connected = client >= 0;
     usleep(150000);
-    if (client_mode == 2)
+    if (connected && client_mode == 2)
     {
         close(client);
         client = -1;
         usleep(150000);
     }
-    if (client_mode == 3)
+    if (connected && client_mode == 3)
     {
         while (!race_read_entered) usleep(1000);
         /* EOF lets the server enter its disconnect teardown while read is paused. */
@@ -2295,16 +3193,24 @@ static void broadcast_shutdown_case(int client_mode)
     alarm(0);
     if (client >= 0)
         close(client);
-    TEST_ASSERT_TRUE(monotonic_ms() - start < 1000);
+    uint64_t elapsed = monotonic_ms() - start;
+    size_t remaining = 0;
     if (client_mode == 3)
     {
-        TEST_ASSERT_EQUAL_INT(2, race_reads);   /* the record's length, then its frame */
-        TEST_ASSERT_EQUAL_size_t(0, real_size_buffer(data_rx_buffer_broadcast));
+        remaining = real_size_buffer(data_rx_buffer_broadcast);
         circular_buf_free(data_rx_buffer_broadcast);
         data_rx_buffer_broadcast = NULL;
         race_enabled = false;
     }
     mercury_stop = false;
+    TEST_ASSERT_TRUE_MESSAGE(bound > 0, "broadcast listener not ready");
+    TEST_ASSERT_TRUE_MESSAGE(!client_mode || connected, "broadcast loopback connection failed");
+    TEST_ASSERT_TRUE(elapsed < 1000);
+    if (client_mode == 3)
+    {
+        TEST_ASSERT_EQUAL_INT(2, race_reads);   /* the record's length, then its frame */
+        TEST_ASSERT_EQUAL_size_t(0, remaining);
+    }
 }
 
 void test_bcast_disconnect_during_buffer_read(void) { broadcast_shutdown_case(3); }
@@ -2466,10 +3372,239 @@ void test_host_tnc_release_is_a_client_leaving_once(void)
     TEST_ASSERT_EQUAL_INT(2, captured_cmd_count);
 }
 
+/* CWID ON is the holder's: the host taking the slot starts with it off, and
+ * leaving it takes it away, as a TCP client's arriving and leaving do
+ * (#754 review). */
+void test_host_tnc_cwid_on_is_the_holders(void)
+{
+    mock_net_status[CTL_TCP_PORT] = NET_LISTENING;
+    mock_cwid_host = 1;                      /* left on by the last holder */
+    TEST_ASSERT_EQUAL_INT(0, tnc_host_command("LISTEN ON"));
+    TEST_ASSERT_EQUAL_INT(0, mock_cwid_host);
+    TEST_ASSERT_EQUAL_INT(0, tnc_host_command("CWID ON"));
+    TEST_ASSERT_EQUAL_INT(1, mock_cwid_host);
+    TEST_ASSERT_EQUAL_INT(0, tnc_host_command("LISTEN ON")); /* still holding: kept */
+    TEST_ASSERT_EQUAL_INT(1, mock_cwid_host);
+    tnc_host_release();
+    TEST_ASSERT_EQUAL_INT(0, mock_cwid_host);
+}
+
+/* ---- CRYPTO: keys from the host program (#732) ---- */
+
+static uint8_t crypto_station_pub[32];
+
+/* A station key and an empty peers_dir, with [crypto] off. */
+static void crypto_station(void)
+{
+    char path[256];
+    uint8_t priv[32];
+    FILE *f;
+
+    snprintf(crypto_dir, sizeof(crypto_dir), "/tmp/mercury-tnc-crypto-%d", (int)getpid());
+    mkdir(crypto_dir, 0700);
+    snprintf(path, sizeof(path), "%s/peers", crypto_dir);
+    mkdir(path, 0700);
+    memset(priv, 0x41, sizeof(priv));
+    snprintf(path, sizeof(path), "%s/station.key", crypto_dir);
+    f = fopen(path, "wb");
+    TEST_ASSERT_NOT_NULL(f);
+    fwrite(priv, 1, sizeof(priv), f);
+    fclose(f);
+#if defined(ARQ_HAVE_CRYPTO)   /* noise_kk.c is empty without libsodium */
+    TEST_ASSERT_EQUAL_INT(0, noise_init());
+    TEST_ASSERT_EQUAL_INT(0, noise_pubkey(priv, crypto_station_pub));
+#endif
+
+    char peers[256];
+    snprintf(peers, sizeof(peers), "%s/peers", crypto_dir);
+    TEST_ASSERT_EQUAL_INT(0, arq_crypto_configure(ARQ_CRYPTO_OFF, path, peers));
+}
+
+static void crypto_hex(const uint8_t key[32], char out[65])
+{
+    for (int i = 0; i < 32; i++)
+        snprintf(out + 2 * i, 3, "%02x", key[i]);
+}
+
+static void crypto_line(const char *line)
+{
+    char buf[200];
+    snprintf(buf, sizeof(buf), "%s", line);
+    tcp_transcript[0] = '\0';
+    tcp_write_call_count = 0;
+    execute_control_command(buf);
+}
+
+/* Without libsodium there is nothing to set up: every CRYPTO line is WRONG,
+ * as before the commands existed. */
+void test_crypto_commands_are_wrong_without_a_backend(void)
+{
+    if (arq_crypto_available())
+        TEST_IGNORE_MESSAGE("this build has libsodium");
+    crypto_line("CRYPTO PUBKEY");
+    TEST_ASSERT_EQUAL_STRING("WRONG\r", tcp_transcript);
+    crypto_line("CRYPTO PEER LIST");
+    TEST_ASSERT_EQUAL_STRING("WRONG\r", tcp_transcript);
+}
+
+void test_crypto_pubkey_reports_the_public_key_only(void)
+{
+    char hex[65], want[100];
+
+    if (!arq_crypto_available())
+        TEST_IGNORE_MESSAGE("no libsodium in this build");
+    crypto_station();
+    crypto_hex(crypto_station_pub, hex);
+    snprintf(want, sizeof(want), "CRYPTO PUBKEY %s\r", hex);
+    crypto_line("CRYPTO PUBKEY");                   /* from anywhere */
+    TEST_ASSERT_EQUAL_STRING(want, tcp_transcript);
+
+    TEST_ASSERT_EQUAL_INT(0, arq_crypto_configure(ARQ_CRYPTO_OFF, "/nonexistent/station.key",
+                                                  crypto_dir));
+    crypto_line("CRYPTO PUBKEY");
+    TEST_ASSERT_EQUAL_STRING("CRYPTO NOKEY\r", tcp_transcript);
+
+    crypto_line("CRYPTO PUBKEY X");
+    TEST_ASSERT_EQUAL_STRING("WRONG\r", tcp_transcript);
+    crypto_line("CRYPTO");
+    TEST_ASSERT_EQUAL_STRING("WRONG\r", tcp_transcript);
+}
+
+void test_crypto_peer_add_list_del_from_this_machine(void)
+{
+    char hex[65], line[160], fp[17], want[100];
+    uint8_t pub[32];
+
+    if (!arq_crypto_available())
+        TEST_IGNORE_MESSAGE("no libsodium in this build");
+    crypto_station();
+    atomic_store(&ctl_client_local, true);
+
+    crypto_line("CRYPTO PEER LIST");
+    TEST_ASSERT_EQUAL_STRING("OK\r", tcp_transcript);
+
+    memset(pub, 0x52, sizeof(pub));
+    crypto_hex(pub, hex);
+    snprintf(line, sizeof(line), "CRYPTO PEER ADD py2new %s", hex);
+    crypto_line(line);
+    TEST_ASSERT_EQUAL_STRING("OK\r", tcp_transcript);
+    TEST_ASSERT_TRUE(arq_crypto_peer_key("PY2NEW", pub) == 0);
+
+    arq_crypto_fingerprint(pub, fp);
+    snprintf(want, sizeof(want), "CRYPTO PEER PY2NEW %s\rOK\r", fp);
+    crypto_line("CRYPTO PEER LIST");
+    TEST_ASSERT_EQUAL_STRING(want, tcp_transcript);
+
+    /* another key for the same station is refused, never written over */
+    hex[0] = hex[0] == 'a' ? 'b' : 'a';
+    snprintf(line, sizeof(line), "CRYPTO PEER ADD PY2NEW %s", hex);
+    crypto_line(line);
+    TEST_ASSERT_EQUAL_STRING("WRONG\r", tcp_transcript);
+
+    crypto_line("CRYPTO PEER DEL PY2NEW");
+    TEST_ASSERT_EQUAL_STRING("OK\r", tcp_transcript);
+    TEST_ASSERT_EQUAL_INT(-1, arq_crypto_peer_key("PY2NEW", pub));
+    crypto_line("CRYPTO PEER DEL PY2NEW");
+    TEST_ASSERT_EQUAL_STRING("WRONG\r", tcp_transcript);
+}
+
+void test_crypto_peer_add_refuses_bad_lines(void)
+{
+    char line[200], hex[65];
+    uint8_t pub[32];
+
+    if (!arq_crypto_available())
+        TEST_IGNORE_MESSAGE("no libsodium in this build");
+    crypto_station();
+    atomic_store(&ctl_client_local, true);
+    memset(pub, 0x52, sizeof(pub));
+    crypto_hex(pub, hex);
+
+    const char *bad[] = {
+        "CRYPTO PEER ADD PY2NEW",                                   /* no key */
+        "CRYPTO PEER ADD PY2NEW 0011",                              /* short */
+        "CRYPTO PEER ADD ../station %s",                            /* path */
+        "CRYPTO PEER ADD PY2NEW %s EXTRA",                          /* extra word */
+        "CRYPTO PEER ADD PY2NEW 0000000000000000000000000000000000000000000000000000000000000000",
+        "CRYPTO PEER ADD PY2NEW zz52525252525252525252525252525252525252525252525252525252525252",
+        "CRYPTO PEER DEL",
+        "CRYPTO PEER",
+        "CRYPTO PEERS LIST",
+        "CRYPTO PEER ADD PY2NEWABCDEFGHIJKLMNOPQRST %s",             /* long call */
+        "CRYPTO PEER ADD PY2NEW %s0",                               /* long key */
+    };
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++)
+    {
+        snprintf(line, sizeof(line), bad[i], hex);
+        crypto_line(line);
+        TEST_ASSERT_EQUAL_STRING_MESSAGE("WRONG\r", tcp_transcript, bad[i]);
+    }
+    TEST_ASSERT_EQUAL_INT(-1, arq_crypto_peer_key("PY2NEW", pub));
+}
+
+/* Trusting a key is a security decision on a port with no password: only a
+ * client on this machine, or the host program in this process, may change
+ * the trust list.  Reading it is open to any client. */
+void test_crypto_peer_changes_only_from_this_machine(void)
+{
+    char line[160], hex[65];
+    uint8_t pub[32];
+
+    if (!arq_crypto_available())
+        TEST_IGNORE_MESSAGE("no libsodium in this build");
+    crypto_station();
+    memset(pub, 0x52, sizeof(pub));
+    crypto_hex(pub, hex);
+    snprintf(line, sizeof(line), "CRYPTO PEER ADD PY2NEW %s", hex);
+
+    atomic_store(&ctl_client_local, false);          /* a client on the LAN */
+    crypto_line(line);
+    TEST_ASSERT_EQUAL_STRING("WRONG\r", tcp_transcript);
+    TEST_ASSERT_EQUAL_INT(-1, arq_crypto_peer_key("PY2NEW", pub));
+    crypto_line("CRYPTO PEER LIST");
+    TEST_ASSERT_EQUAL_STRING("OK\r", tcp_transcript);
+
+    /* the host program in this process */
+    mock_net_status[CTL_TCP_PORT] = NET_LISTENING;
+    TEST_ASSERT_EQUAL_INT(0, tnc_host_command(line));
+    TEST_ASSERT_EQUAL_INT(0, arq_crypto_peer_key("PY2NEW", pub));
+    tnc_host_release();
+
+    /* and back on the LAN: no removing it either */
+    mock_net_status[CTL_TCP_PORT] = NET_CONNECTED;
+    crypto_line("CRYPTO PEER DEL PY2NEW");
+    TEST_ASSERT_EQUAL_STRING("WRONG\r", tcp_transcript);
+    TEST_ASSERT_EQUAL_INT(0, arq_crypto_peer_key("PY2NEW", pub));
+    TEST_ASSERT_EQUAL_INT(0, arq_crypto_peer_del("PY2NEW"));
+}
+
+/* The same-machine check reads the address the client came from. */
+void test_crypto_loopback_is_this_machine(void)
+{
+    int lst = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in a;
+    socklen_t al = sizeof(a);
+
+    memset(&a, 0, sizeof(a));
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    TEST_ASSERT_EQUAL_INT(0, bind(lst, (struct sockaddr *)&a, sizeof(a)));
+    TEST_ASSERT_EQUAL_INT(0, listen(lst, 1));
+    TEST_ASSERT_EQUAL_INT(0, getsockname(lst, (struct sockaddr *)&a, &al));
+    int c = socket(AF_INET, SOCK_STREAM, 0);
+    TEST_ASSERT_EQUAL_INT(0, connect(c, (struct sockaddr *)&a, sizeof(a)));
+    int s = accept(lst, NULL, NULL);
+    TEST_ASSERT_TRUE(s >= 0);
+    TEST_ASSERT_TRUE(fd_is_loopback(s));
+    TEST_ASSERT_FALSE(fd_is_loopback(lst));         /* not connected: no peer */
+    close(s); close(c); close(lst);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
     RUN_TEST(test_bcast_disconnect_during_buffer_read);
+    RUN_TEST(test_bcast_busy_port_identifies_endpoint_and_error);
     RUN_TEST(test_bcast_shutdown_no_client);
     RUN_TEST(test_bcast_shutdown_idle_client);
     RUN_TEST(test_bcast_shutdown_disconnected_client);
@@ -2479,6 +3614,9 @@ int main(void)
     RUN_TEST(test_cmd_mycall);
     RUN_TEST(test_cmd_buffer_query_always_answers);
     RUN_TEST(test_cmd_mycall_registered_follows_ok);
+    RUN_TEST(test_cmd_mycall_waits_for_arq_before_ok);
+    RUN_TEST(test_cmd_mycall_answers_when_arq_wait_times_out);
+    RUN_TEST(test_cmd_refused_mycall_does_not_wait);
     RUN_TEST(test_cmd_mycall_registers_every_callsign);
     RUN_TEST(test_cmd_mycall_does_not_register_dropped_secondaries);
     RUN_TEST(test_cmd_listen_on);
@@ -2492,7 +3630,30 @@ int main(void)
     RUN_TEST(test_tnc_send_cleantxbuffer);
     RUN_TEST(test_cmd_winlink_session);
     RUN_TEST(test_cmd_cwid_on_off);
+    RUN_TEST(test_cmd_cwid_tells_the_arq);
+    RUN_TEST(test_cmd_bare_cwid_is_the_state);
     RUN_TEST(test_cmd_cwid_bad_arg_is_wrong);
+    RUN_TEST(test_cmd_cwid_lower_case_arg_is_ok);
+    RUN_TEST(test_callsign_encodable);
+    RUN_TEST(test_cmd_mycall_uncodable_primary_still_ok);
+    RUN_TEST(test_cmd_connect_after_uncodable_mycall);
+    RUN_TEST(test_cmd_refused_mycall_keeps_connect_state);
+    RUN_TEST(test_split_words_limits);
+    RUN_TEST(test_cmd_mycall_secondary_any_characters);
+    RUN_TEST(test_cmd_mycall_needs_a_word_boundary);
+    RUN_TEST(test_cmd_mycall_over_15_is_wrong);
+    RUN_TEST(test_cmd_connect_with_ssids);
+    RUN_TEST(test_cmd_connect_long_and_unusual_calls);
+    RUN_TEST(test_cmd_connect_via_is_wrong);
+    RUN_TEST(test_cmd_connect_rejects_extra_words_and_long_calls);
+    RUN_TEST(test_cmd_cqframe_rejects_malformed);
+    RUN_TEST(test_cmd_gateway);
+    RUN_TEST(test_cmd_drivelevel);
+    RUN_TEST(test_cmd_drivelevel_bad_is_wrong);
+    RUN_TEST(test_cmd_listen_decides_on_the_whole_word);
+    RUN_TEST(test_cmd_public_off);
+    RUN_TEST(test_cmd_public_bad_arg_is_wrong);
+    RUN_TEST(test_cmd_chat_off_and_bad_arg);
     RUN_TEST(test_cmd_tune_on);
     RUN_TEST(test_cmd_tune_on_fractional_level);
     RUN_TEST(test_cmd_tune_off);
@@ -2509,7 +3670,12 @@ int main(void)
     RUN_TEST(test_cmd_beaconmode_sets_reports_and_refuses);
     RUN_TEST(test_cmd_busydetect_on_off_and_query);
     RUN_TEST(test_cmd_busyreseed_on_off_and_query);
+    RUN_TEST(test_cmd_busythreshold_set_and_query);
+    RUN_TEST(test_cmd_busythreshold_rejects_bad_input);
+    RUN_TEST(test_cmd_busy_timing_and_hysteresis_set_and_query);
+    RUN_TEST(test_cmd_busy_timing_and_hysteresis_reject_bad_input);
     RUN_TEST(test_cmd_busy_switches_reject_bad_input);
+    RUN_TEST(test_cmd_busy_pair_keeps_the_release_level);
     RUN_TEST(test_cmd_monitor_on);
     RUN_TEST(test_cmd_monitor_off);
     RUN_TEST(test_cmd_monitor_query_reports_on);
@@ -2533,6 +3699,9 @@ int main(void)
     RUN_TEST(test_cmd_disconnect);
     RUN_TEST(test_cmd_cqframe);
     RUN_TEST(test_cmd_p2p);
+    RUN_TEST(test_cmd_p2p_session);
+    RUN_TEST(test_cmd_word_boundary_for_the_rest);
+    RUN_TEST(test_cmd_extra_words_after_a_valid_command);
     RUN_TEST(test_cmd_unknown);
     RUN_TEST(test_cmd_submit_failure);
     RUN_TEST(test_cmd_abort);
@@ -2547,12 +3716,16 @@ int main(void)
     RUN_TEST(test_cmd_callint_nonnumeric);
     RUN_TEST(test_cmd_callint_negative);
     RUN_TEST(test_process_control_bytes_multiline);
+    RUN_TEST(test_process_control_bytes_crlf);
+    RUN_TEST(test_process_control_bytes_crlf_split_and_lf_only);
+    RUN_TEST(test_process_control_bytes_empty_lines_ignored);
     /* Status emitter tests */
     RUN_TEST(test_tnc_send_disconnected);
     RUN_TEST(test_tnc_send_pending);
     RUN_TEST(test_tnc_send_cancelpending);
     RUN_TEST(test_tnc_send_buffer);
     RUN_TEST(test_tnc_buffer_report_repeats_unchanged_backlog);
+    RUN_TEST(test_tnc_buffer_pulse_only_for_a_stalled_inbound);
     RUN_TEST(test_tnc_send_sn);
     RUN_TEST(test_tnc_send_bitrate);
     RUN_TEST(test_tnc_send_connected);
@@ -2590,8 +3763,15 @@ int main(void)
     RUN_TEST(test_host_tnc_command_busy_while_a_tcp_client_is_attached);
     RUN_TEST(test_host_tnc_command_runs_a_control_line);
     RUN_TEST(test_host_tnc_release_is_a_client_leaving_once);
+    RUN_TEST(test_host_tnc_cwid_on_is_the_holders);
     RUN_TEST(test_tnc_absorb_disconnect_due);
     RUN_TEST(test_cmd_disconnect_not_absorbed_right_after_connected);
     RUN_TEST(test_cmd_disconnect_not_absorbed_without_session);
+    RUN_TEST(test_crypto_commands_are_wrong_without_a_backend);
+    RUN_TEST(test_crypto_pubkey_reports_the_public_key_only);
+    RUN_TEST(test_crypto_peer_add_list_del_from_this_machine);
+    RUN_TEST(test_crypto_peer_add_refuses_bad_lines);
+    RUN_TEST(test_crypto_peer_changes_only_from_this_machine);
+    RUN_TEST(test_crypto_loopback_is_this_machine);
     return UNITY_END();
 }

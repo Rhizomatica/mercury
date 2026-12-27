@@ -417,7 +417,8 @@ int main(int argc, char *argv[])
             else
                 fprintf(stderr,
                         "%s: --path %g,%g,%g,%g rejected: delay_ms must be 0..10000, doppler_hz 0 or\n"
-                        "above about Fs/2^36, gain 0..1, all values finite (see common/watterson.h)\n",
+                        "above about Fs/2^36 (and below Fs/2 with --legacy), gain 0..1, all values finite\n"
+                        "(see common/watterson.h)\n",
                         argv[0], pspec[i].delay_ms, pspec[i].doppler_hz, pspec[i].freq_hz, pspec[i].gain);
             watterson_dispose(&watterson);
             return 1;
@@ -439,6 +440,16 @@ int main(int argc, char *argv[])
             watterson_dispose(&watterson);
             return 1;
         }
+    }
+
+    /* The AWGN level, like everything else, is applied after all options are
+     * parsed, so --No takes effect regardless of its position. */
+    if (watterson_set_noise(&watterson, No) < 0)
+    {
+        fprintf(stderr, "%s: invalid --No %g: must be finite (or <= -160 to disable AWGN) and within float range\n",
+                argv[0], No);
+        watterson_dispose(&watterson);
+        return 1;
     }
 
     /* ---- Open I/O files ---- */
@@ -470,10 +481,6 @@ int main(int argc, char *argv[])
     fprintf(stderr, "watterson: fading seed %u%s\n",
             watterson_get_seed(&watterson),
             getenv("MERCURY_WATTERSON_SEED") ? " (pinned)" : "");
-
-    /* The AWGN level, like everything else, is applied after all options are
-     * parsed, so --No takes effect regardless of its position. */
-    watterson_set_noise(&watterson, No);
 
     /* The carrier offset --freq asks for: the transmitter's frequency error
      * as the receiver sees it.  The model rotates the signal by it, so the

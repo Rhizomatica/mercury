@@ -394,6 +394,96 @@ void test_narrow_filter_reports_the_quiet_edge(void)
     TEST_ASSERT_FLOAT_WITHIN(1.0f, -140.0f, st.quiet_db);
 }
 
+/* ---- The release level on noisy spectra (BUSYTHRESHOLD/BUSYHYSTERESIS) ----
+ * Noise whose 150 Hz bands each wander around the floor (Gaussian in dB, one
+ * value per band, 1.5 dB spread): the loudest band then sits about 4 dB over
+ * the tracked floor, as white noise through modem_stats_get_rx_spectrum() did
+ * in the PR #781 review.  A release level near that is hardly ever reached
+ * for the whole hang, so BUSY, once up, can stay up on noise alone; that is
+ * why the commands refuse a pair under CFG_BUSY_RELEASE_DB_MIN (6 dB). */
+#define BAND_NOISE_SD_DB 1.5
+
+static void fill_band_noise(void)
+{
+    const int lo = BUSY_PASSBAND_LO_HZ * NBINS / (FS / 2);   /* bin 38 */
+    const int band_bins = 19;                                 /* ~150 Hz */
+    fill_noise(-100.0f);
+    for (int b0 = lo; b0 < NBINS; b0 += band_bins) {
+        double g = sqrt(-2.0 * log(urand())) * cos(6.283185307179586 * urand());
+        float v = -100.0f + (float)(BAND_NOISE_SD_DB * g);
+        for (int i = b0; i < b0 + band_bins && i < NBINS; i++)
+            spec[i] = v;
+    }
+}
+
+/* Settle on noise for 20 s, a 3 s tone 25 dB up, then noise: how long after
+ * the tone until BUSY clears (ms), or -1 if not within `limit_ms`.  Also
+ * returns the loudest band's average excess over the floor before the tone. */
+static long clear_after_tone(float threshold_db, float hysteresis_db,
+                             uint64_t seed, uint64_t limit_ms, float *excess_out)
+{
+    cfg.threshold_db  = threshold_db;
+    cfg.hysteresis_db = hysteresis_db;
+    channel_busy_init(&st);
+    rng_state = seed;
+    bool busy = false;
+    double excess = 0.0;
+    int n = 0;
+    uint64_t t = 50;
+    for (; t <= 20000; t += 50) {
+        fill_band_noise();
+        feed(t, &busy);
+        if (t > 5000) { excess += st.peak_db - st.noise_floor_db; n++; }
+    }
+    if (excess_out) *excess_out = (float)(excess / n);
+    for (; t <= 23000; t += 50) {
+        fill_band_noise();
+        add_passband_signal(-75.0f);
+        feed(t, &busy);
+    }
+    TEST_ASSERT_TRUE_MESSAGE(busy, "the tone reads BUSY");
+    const uint64_t end = t;
+    for (; t <= end + limit_ms; t += 50) {
+        fill_band_noise();
+        feed(t, &busy);
+        if (!busy) return (long)(t - end);
+    }
+    return -1;
+}
+
+void test_band_noise_peaks_about_4_db_over_the_floor(void)
+{
+    for (uint64_t seed = 1; seed <= 8; seed++) {
+        float excess = 0.0f;
+        clear_after_tone(10.0f, 3.0f, seed * 7919, 60000, &excess);
+        TEST_ASSERT_FLOAT_WITHIN(1.0f, 4.0f, excess);
+    }
+}
+
+/* At the floor (9 / 3: 6 dB) and at the defaults (10 / 3: 7 dB), BUSY clears
+ * within seconds of the tone on every seed. */
+void test_release_at_the_floor_clears_on_noise(void)
+{
+    for (uint64_t seed = 1; seed <= 8; seed++) {
+        long at_floor = clear_after_tone(9.0f, 3.0f, seed * 7919, 60000, NULL);
+        TEST_ASSERT_TRUE(at_floor >= 1500);    /* never before the hang */
+        TEST_ASSERT_TRUE(at_floor <= 20000);
+        long defaults = clear_after_tone(10.0f, 3.0f, seed * 7919, 60000, NULL);
+        TEST_ASSERT_TRUE(defaults >= 1500);
+        TEST_ASSERT_TRUE(defaults <= 5000);
+    }
+}
+
+/* Under it (7 / 3: 4 dB, and 3 / 3: 0 dB) the same noise holds BUSY for the
+ * two minutes watched, on every seed: the latch the commands now refuse. */
+void test_release_under_the_floor_latches_on_noise(void)
+{
+    for (uint64_t seed = 1; seed <= 8; seed++) {
+        TEST_ASSERT_EQUAL_INT32(-1, clear_after_tone(7.0f, 3.0f, seed * 7919, 120000, NULL));
+        TEST_ASSERT_EQUAL_INT32(-1, clear_after_tone(3.0f, 3.0f, seed * 7919, 120000, NULL));
+    }
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -414,5 +504,8 @@ int main(void)
     RUN_TEST(test_tone_reports_one_band_at_its_frequency);
     RUN_TEST(test_wideband_signal_reports_many_bands);
     RUN_TEST(test_narrow_filter_reports_the_quiet_edge);
+    RUN_TEST(test_band_noise_peaks_about_4_db_over_the_floor);
+    RUN_TEST(test_release_at_the_floor_clears_on_noise);
+    RUN_TEST(test_release_under_the_floor_latches_on_noise);
     return UNITY_END();
 }

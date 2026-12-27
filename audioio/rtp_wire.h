@@ -93,6 +93,48 @@ static inline int rtp_wire_parse(const uint8_t *pkt, size_t len, rtp_wire_hdr *h
     return 0;
 }
 
+/* The receive side's stream state: one sender (SSRC) at a time, and its
+ * timestamps followed, so a lost packet becomes silence instead of shifting
+ * every later sample.  Zero-initialise it before the first packet. */
+typedef struct {
+    bool     have;        /* locked onto a sender                       */
+    uint32_t ssrc;        /* ...this one                                */
+    uint32_t next_ts;     /* the timestamp its next packet should carry */
+    uint64_t last_ms;     /* when its last packet came                  */
+} rtp_wire_rx;
+
+/* Packet h, carrying n samples per channel, arrived at now_ms.  Returns -1
+ * to drop it (another sender while the current one is live, a sender other
+ * than want_ssrc when that is non-zero, or a late or repeated packet);
+ * otherwise how many samples of silence go first, for the packets lost
+ * before it (up to max_gap: a longer jump either way, or a marker, is a
+ * resync and fills nothing -- so a sender restarted with the same SSRC and
+ * lower timestamps is followed, not dropped until they catch up).  *new_stream says it is the first packet of a sender.
+ * A sender silent for switch_ms gives way to another. */
+static inline int32_t rtp_wire_rx_take(rtp_wire_rx *s, const rtp_wire_hdr *h, uint32_t n,
+                                       uint32_t want_ssrc, uint64_t now_ms,
+                                       uint32_t switch_ms, int32_t max_gap, bool *new_stream)
+{
+    *new_stream = false;
+    if (want_ssrc && h->ssrc != want_ssrc)
+        return -1;
+    if (s->have && h->ssrc != s->ssrc && now_ms - s->last_ms < switch_ms)
+        return -1;
+    if (!s->have || h->ssrc != s->ssrc)
+    {
+        s->have = true;
+        s->ssrc = h->ssrc;
+        s->next_ts = h->ts;
+        *new_stream = true;
+    }
+    s->last_ms = now_ms;
+    int32_t gap = (int32_t)(h->ts - s->next_ts);
+    if (gap < 0 && gap >= -max_gap && !h->marker)
+        return -1;                                /* late or repeated */
+    s->next_ts = h->ts + n;
+    return (gap > 0 && gap <= max_gap && !h->marker) ? gap : 0;
+}
+
 /* S16BE wire sample <-> i32 modem-ring sample (i16 << 16). */
 static inline int32_t rtp_wire_s16be_to_ring(const uint8_t *p)
 {

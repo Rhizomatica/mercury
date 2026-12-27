@@ -1,0 +1,88 @@
+Frames delivered of 40 (one frame per burst, bursts 500 ms apart), stock
+freedv_data_raw_tx -> nt_tool carrier -> ch --No N --seed 1 -> nt_tool notch ->
+freedv_data_raw_rx --testframes.  Carrier level in dB re the burst's RMS over its
+active samples, at F0 Hz, drifting DRIFT Hz/s.  One seed, 40 frames a cell: a
+cell is good to about +-2.  No-carrier ceiling (notch off): DATAC17 40 and 40,
+DATAC1 39 and 40.  Written 2026-12-02 against modem/rx_notch.c of this change.
+
+  off = notch off     old = the biquad notch of 684e660d (the PR as reviewed)
+  new = the phase-continuous canceller of this change
+
+Builds: nt_tool_old = nt_tool.c + modem/rx_notch.c of commit 684e660d,
+nt_tool_new = the same with this change's rx_notch.c (see run1.sh for the gcc line);
+'off' runs nt_tool_new with the notch switched off.
+Commands: runjob.sh VARIANT MODE NO CARRIER_DB F0 DRIFT  (-> run1.sh), the job
+list is the cross product printed below; raw lines in results_raw.txt.
+Calibrated noise (ch's SNR3k with no carrier): DATAC17 No -44 = 3.36 dB,
+-46 = 5.36 dB; DATAC1 No -42 = 0.86 dB, -44 = 2.86 dB.  (The snr3k in
+results_raw.txt includes the carrier; ignore it.)
+Carrier-free neutrality: with no carrier the new notch's output file is
+byte-identical to its input (cmp) at all four noise levels, 0 notches engaged.
+
+DATAC17, No -44 (SNR3k 3.36 dB)
+  carrier  F0(Hz)  drift   off  old  new
+   10dB   1234.5      0     0   39   39
+    0dB   1234.5      0     0   40   39
+   10dB   1234.5    0.1     0   37   38
+    0dB   1234.5    0.1     0   39   38
+   10dB   1234.5    0.5     0    0   39
+    0dB   1234.5    0.5     0   35   39
+   10dB   1234.5    1.0     0    0   38
+    0dB   1234.5    1.0     0    5   38
+   10dB     1000      0     0   39   38
+    0dB     1000      0     0   39   38
+   10dB     1500      0     0   37   36
+    0dB     1500      0     0   38   37
+   10dB   2010.3      0     0   38   38
+    0dB   2010.3      0     0   38   38
+
+DATAC17, No -46 (SNR3k 5.36 dB)
+  carrier  F0(Hz)  drift   off  old  new
+   10dB   1234.5      0     0   39   39
+    0dB   1234.5      0     0   40   39
+   10dB   1234.5    0.1     0   39   39
+    0dB   1234.5    0.1     0   39   39
+   10dB   1234.5    0.5     0   13   39
+    0dB   1234.5    0.5     0   39   39
+   10dB   1234.5    1.0     0    0   39
+    0dB   1234.5    1.0     0   39   39
+   10dB     1000      0     0   39   39
+    0dB     1000      0     0   39   39
+   10dB     1500      0     0   39   39
+    0dB     1500      0     0   39   39
+   10dB   2010.3      0     0   39   39
+    0dB   2010.3      0     0   39   39
+
+DATAC1, No -42 (SNR3k 0.86 dB)
+  carrier  F0(Hz)  drift   off  old  new
+   10dB   1234.5      0     0   38   37
+    0dB   1234.5      0     0   37   37
+   10dB   1234.5    0.1     0   36   35
+    0dB   1234.5    0.1     0   37   35
+   10dB   1234.5    0.5     0    1   38
+    0dB   1234.5    0.5     0   37   37
+   10dB   1234.5    1.0     0    0   37
+    0dB   1234.5    1.0     0   19   38
+   10dB     1000      0     0   36   36
+    0dB     1000      0     0   37   37
+   10dB     1500      0     0   34   33
+    0dB     1500      0     0   37   37
+   10dB   2010.3      0     0   37   37
+    0dB   2010.3      0     0   37   37
+
+DATAC1, No -44 (SNR3k 2.86 dB)
+  carrier  F0(Hz)  drift   off  old  new
+   10dB   1234.5      0     0   39   39
+    0dB   1234.5      0     0   39   39
+   10dB   1234.5    0.1     0   39   39
+    0dB   1234.5    0.1     0   39   39
+   10dB   1234.5    0.5     0   19   39
+    0dB   1234.5    0.5     0   39   39
+   10dB   1234.5    1.0     0    0   39
+    0dB   1234.5    1.0     0   38   39
+   10dB     1000      0     0   39   39
+    0dB     1000      0     0   39   39
+   10dB     1500      0     0   39   39
+    0dB     1500      0     0   39   39
+   10dB   2010.3      0     0   39   39
+    0dB   2010.3      0     0   39   39

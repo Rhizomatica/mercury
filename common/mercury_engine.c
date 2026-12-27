@@ -22,16 +22,23 @@
 #include "arq.h"
 #include "arq_events.h"
 #include "arq_protocol.h"
+#include "carousel.h"
 #include "modem.h"
+#include "modem_freedv.h"
+#include "gw_beacon.h"
+#include "station_id.h"
 #include "broadcast.h"
 #include "defines_modem.h"
 #include "audioio/audioio.h"
+#include "audioio/audio_fallback.h"
+#include "audio_rt.h"
 #include "tcp_interfaces.h"
 #include "hermes_log.h"
 #include "radio_io.h"
 #include "cfg_utils.h"
 #include "ui_communication.h"
 #include "mercury_engine.h"
+#include "arq_crypto.h"
 #include "virtual_clock.h"
 #include "message_store.h"
 #include "mercury_version.h"
@@ -50,8 +57,20 @@ static int g_audio_system = -1;
 static ui_ctx_t g_ui_ctx;
 static mercury_config g_mcfg;
 static bool g_initialized = false;
+static bool g_keep_on_radio_fail = false;
+static bool g_radio_init_failed = false;
 static char g_input_dev[512];
 static char g_output_dev[512];
+
+void mercury_engine_set_keep_on_radio_fail(bool keep)
+{
+    g_keep_on_radio_fail = keep;
+}
+
+bool mercury_engine_radio_init_failed(void)
+{
+    return g_radio_init_failed;
+}
 
 static int apply_audio_defaults(int audio_system, char *input_dev, size_t in_size,
                                 char *output_dev, size_t out_size)
@@ -77,6 +96,80 @@ static int apply_audio_defaults(int audio_system, char *input_dev, size_t in_siz
         break;
     }
     return 0;
+}
+
+#define AUDIO_AUTO_PROBE_TIMEOUT_MS 3000
+
+typedef struct {
+    int    rx_input_channel;
+    bool   initialized;
+    bool   fatal_init_err;
+    size_t attempt;
+    size_t total;
+} audio_probe_ctx_t;
+
+static int engine_try_audio_subsystem(int subsys, char *err_buf, size_t err_sz, void *ctx_ptr)
+{
+    audio_probe_ctx_t *p = (audio_probe_ctx_t *)ctx_ptr;
+    size_t idx = p->attempt++;
+    char cap_dev[sizeof(g_input_dev)] = "";
+    char play_dev[sizeof(g_output_dev)] = "";
+    apply_audio_defaults(subsys, cap_dev, sizeof(cap_dev), play_dev, sizeof(play_dev));
+
+    int rc;
+    if (!p->initialized)
+    {
+        rc = audioio_init_internal(cap_dev, play_dev, subsys,
+                                   p->rx_input_channel,
+                                   &g_radio_capture, &g_radio_playback);
+        if (rc != 0)
+        {
+            p->fatal_init_err = true;
+            return -1;
+        }
+        p->initialized = true;
+    }
+    else
+    {
+        rc = audioio_restart(cap_dev, play_dev, subsys, p->rx_input_channel);
+        if (rc != 0)
+        {
+            snprintf(err_buf, err_sz, "restart failed");
+            return -1;
+        }
+    }
+
+    int health = audioio_wait_healthy(AUDIO_AUTO_PROBE_TIMEOUT_MS);
+    if (health == 0)
+    {
+        g_audio_system = subsys;
+        snprintf(g_input_dev, sizeof(g_input_dev), "%s", cap_dev);
+        snprintf(g_output_dev, sizeof(g_output_dev), "%s", play_dev);
+        if (idx > 0)
+            HLOGW("engine", "Default audio subsystem failed; fell back to %s",
+                  cfg_sound_system_name(subsys));
+        else
+            HLOGI("engine", "Audio subsystem %s started",
+                  cfg_sound_system_name(subsys));
+        return 0;
+    }
+
+    if (health == -2)
+    {
+        snprintf(err_buf, err_sz, "timed out after %d ms", AUDIO_AUTO_PROBE_TIMEOUT_MS);
+    }
+    else
+    {
+        /* Match the 256-byte reason buffers in audioio.c so a long
+         * backend reason is not truncated on its way into err_buf. */
+        char why[256] = "";
+        audioio_health_reason(why, sizeof(why));
+        snprintf(err_buf, err_sz, "%s", why[0] ? why : "failed to start");
+    }
+    if (idx + 1 < p->total)
+        HLOGW("engine", "Audio subsystem %s failed (%s); trying next alternative",
+              cfg_sound_system_name(subsys), err_buf);
+    return (health == -2) ? -2 : -1;
 }
 
 /* Payload bit rate of the running modem, in bits/s: the bytes a frame carries
@@ -193,24 +286,54 @@ int mercury_engine_init(const mercury_config *cfg,
     arq_set_retry_stagger_ms(cfg->retry_stagger_ms);
     arq_protocol_set_silence_fallback_s(cfg->silence_fallback_s);
     arq_protocol_set_call_max_s(cfg->call_max_s);
+    arq_protocol_set_call_mfsk500(cfg->call_mfsk500);
+    arq_protocol_set_call_scanning(cfg->call_scanning);
+    arq_protocol_set_answer_bw500(cfg->answer_bw500);
+    car_set_rung7(cfg->rung7);
+    car_set_steady_climb(cfg->steady_climb);
+    car_set_deaf_mfsk_keep(cfg->deaf_mfsk_keep);
     arq_set_tx_mfsk_only(cfg->mfsk_tx_only);
     arq_set_max_keydown_s(cfg->max_keydown_s);
+    {
+        station_id_mode_t sid = STATION_ID_MODE_DEFAULT;
+        (void)station_id_mode_from_name(cfg->station_id, &sid);   /* checked by cfg_read */
+        arq_station_id_configure((int)sid);
+    }
     modem_set_tx_gain(powf(10.0f, cfg->tx_gain_db / 20.0f));
     modem_set_tx_delay_ms(cfg->tx_delay_ms);
+    modem_set_rx_notch(cfg->rx_notch);
+    modem_set_rx_blanker(cfg->rx_blanker);
+    modem_set_diversity(cfg->div_enabled, cfg->div_udp_bind, cfg->div_udp_port,
+                        cfg->div_rate, cfg->div_channels, cfg->div_delay_ms);
+    modem_set_diversity_rtp(!strcmp(cfg->div_input, "rtp"), cfg->div_rtp_group,
+                            cfg->div_rtp_iface, cfg->div_rtp_port, cfg->div_rtp_ssrc);
+    modem_freedv_set_early_stop(cfg->rx_early_stop ? 1 : 0);
+    modem_freedv_set_acq_fold(cfg->rx_acq_fold ? 1 : 0);
+    audio_rt_set_priority(cfg->rt_priority);
     modem_set_busy_cfg((float)cfg->busy_threshold_db,
                        (float)cfg->busy_hysteresis_db,
                        (uint32_t)cfg->busy_on_debounce_ms,
                        (uint32_t)cfg->busy_hang_ms);
     modem_set_busy_detect_enabled(cfg->busy_detect);
     modem_set_busy_reseed_on_hop(cfg->busy_reseed_on_hop);
+    uint64_t beacon_services = 0;
+    bool beacon_services_ok =
+        gw_beacon_services_parse(cfg->beacon_services, &beacon_services) == 0;
+    gw_beacon_configure(cfg->beacon_enabled, cfg->beacon_interval_s,
+                        cfg->beacon_grid, cfg->beacon_frequency_hz,
+                        beacon_services_ok ? beacon_services : 0);
 
     /* ---- pick audio subsystem ---- */
+    bool auto_probe = audio_fallback_should_probe(audio_system,
+                                                  cfg->input_device,
+                                                  cfg->output_device);
     g_audio_system = audio_system;
     if (g_audio_system == -1)
         g_audio_system = audioio_pick_default_subsystem();
 
-    apply_audio_defaults(g_audio_system, g_input_dev, sizeof(g_input_dev),
-                         g_output_dev, sizeof(g_output_dev));
+    if (!auto_probe)
+        apply_audio_defaults(g_audio_system, g_input_dev, sizeof(g_input_dev),
+                             g_output_dev, sizeof(g_output_dev));
 
     /* -x sock is the virtual-clock lockstep bench transport: switch the
      * process time base BEFORE any modem/ARQ thread starts, so every
@@ -230,6 +353,10 @@ int mercury_engine_init(const mercury_config *cfg,
     {
         hermes_log_set_utc(cfg->log_utc);
         hermes_log_set_max_bytes((unsigned long long)cfg->log_max_mb * 1024ULL * 1024ULL);
+        hermes_log_set_daily(cfg->log_daily, cfg->log_keep_days);
+        char build[64];
+        snprintf(build, sizeof(build), "Mercury %s (git %.8s)", MERCURY_VERSION, GIT_HASH);
+        hermes_log_set_build(build);
         hermes_log_level_t min_level = cfg->trace ? HERMES_LOG_LEVEL_TRACE
                                       : verbose ? HERMES_LOG_LEVEL_DEBUG
                                                 : HERMES_LOG_LEVEL_INFO;
@@ -243,7 +370,7 @@ int mercury_engine_init(const mercury_config *cfg,
         HLOGI("engine", "Logger initialised (min_level=%s)",
               cfg->trace ? "TRACE" : verbose ? "DEBUG" : "INFO");
         /* Testers' logs are often all we get: say which build wrote them. */
-        HLOGI("engine", "Mercury %s (git %.8s)", MERCURY_VERSION, GIT_HASH);
+        HLOGI("engine", "%s", build);
     }
     if (log_rc >= 0)
     {
@@ -263,10 +390,41 @@ int mercury_engine_init(const mercury_config *cfg,
             if (cfg->removed_keys & (1u << k))
                 HLOGW("engine", "[arq] %s in the configuration file is no longer "
                                 "used and is ignored; delete it", cfg_removed_key_name(k));
+        /* What the file set, one line a key, and where the daemon differs
+         * from it, now that there is somewhere for it to land.  With no file
+         * to read (a missing one is already said loudly on stderr), only
+         * what startup set: a flag, or the UI.  A run on the built-in
+         * defaults alone logs nothing here. */
+        cfg_log_settings((config_path && access(config_path, R_OK) == 0)
+                             ? config_path : NULL,
+                         cfg);
     }
     else
     {
         fprintf(stderr, "mercury_engine: async logger unavailable\n");
+    }
+
+    /* ---- ARQ payload compression (#506) ----
+     * The host's COMPRESSION command decides (on until it says OFF), unless
+     * the ini says off. */
+    arq_compression_configure(strcmp(cfg->compression_mode, "off") != 0);
+
+    /* ---- ARQ session encryption ----
+     * Before any audio or radio is touched: an operator who configured
+     * encryption and cannot have it (no libsodium, no readable station key)
+     * gets a refusal to start, never a station quietly transmitting clear. */
+    {
+        arq_crypto_mode_t crypto_mode = ARQ_CRYPTO_OFF;
+
+        if (arq_crypto_mode_from_name(cfg->crypto_mode, &crypto_mode) != 0 ||
+            arq_crypto_configure(crypto_mode, cfg->crypto_key_file,
+                                 cfg->crypto_peers_dir) != 0)
+        {
+            fprintf(stderr, "mercury_engine: [crypto] mode = %s cannot be honoured; "
+                            "not starting\n", cfg->crypto_mode);
+            hermes_log_shutdown();
+            return -1;
+        }
     }
 
     /* ---- audio I/O ---- */
@@ -277,27 +435,99 @@ int mercury_engine_init(const mercury_config *cfg,
     audioio_hl2_set(&hl2);
     if (!audioio_rings_external(g_audio_system))
     {
-        HLOGI("engine", "Initialising audio I/O (subsystem=%d)", g_audio_system);
-        if (audioio_init_internal(g_input_dev, g_output_dev, g_audio_system,
-                                  rx_input_channel,
-                                  &g_radio_capture, &g_radio_playback) != 0)
+        int candidates[8];
+        bool probe_failed = false;
+        int n_cand = auto_probe ? audioio_auto_subsystems(candidates, 8) : 0;
+        if (auto_probe && n_cand > 1)
         {
-            fprintf(stderr, "mercury_engine: audio I/O init failed\n");
-            HLOGE("engine", "Audio I/O init failed: the engine is exiting");
-            engine_log_shutdown();
-            return -1;
+            int chosen = g_audio_system;
+            char summary[256] = "";
+            audio_probe_ctx_t pctx = {
+                .rx_input_channel = rx_input_channel,
+                .initialized = false,
+                .fatal_init_err = false,
+                .attempt = 0,
+                .total = (size_t)n_cand,
+            };
+            HLOGI("engine", "Probing local audio subsystems (auto, %d candidates)", n_cand);
+            audioio_set_probing(true);
+            int probe_rc = audio_fallback_select(candidates, n_cand,
+                                                 engine_try_audio_subsystem, &pctx,
+                                                 cfg_sound_system_name,
+                                                 &chosen, summary, sizeof(summary));
+            audioio_set_probing(false);
+            if (probe_rc != 0)
+            {
+                probe_failed = true;
+                if (pctx.fatal_init_err)
+                {
+                    fprintf(stderr, "mercury_engine: audio I/O init failed\n");
+                    HLOGE("engine", "Audio I/O init failed: the engine is exiting");
+                    engine_log_shutdown();
+                    return -1;
+                }
+                g_audio_system = audioio_pick_default_subsystem();
+                g_input_dev[0] = '\0';
+                g_output_dev[0] = '\0';
+                apply_audio_defaults(g_audio_system, g_input_dev, sizeof(g_input_dev),
+                                     g_output_dev, sizeof(g_output_dev));
+                HLOGE("engine", "%s", summary[0] ? summary : "all audio subsystems failed");
+                audioio_abort_failed(summary);
+            }
         }
+        else
+        {
+            if (auto_probe)
+                apply_audio_defaults(g_audio_system, g_input_dev, sizeof(g_input_dev),
+                                     g_output_dev, sizeof(g_output_dev));
+            HLOGI("engine", "Initialising audio I/O (subsystem=%d)", g_audio_system);
+            if (audioio_init_internal(g_input_dev, g_output_dev, g_audio_system,
+                                      rx_input_channel,
+                                      &g_radio_capture, &g_radio_playback) != 0)
+            {
+                fprintf(stderr, "mercury_engine: audio I/O init failed\n");
+                HLOGE("engine", "Audio I/O init failed: the engine is exiting");
+                engine_log_shutdown();
+                return -1;
+            }
+        }
+        /* If startup resolution re-matched a moved device id (or resolved a
+         * friendly name to its native id), propagate the live id to the UI
+         * and g_mcfg so the selector shows the active device and subsequent
+         * Apply/restarts do not send the stale id. */
+        char resolved_cap[sizeof(g_input_dev)] = "";
+        char resolved_play[sizeof(g_output_dev)] = "";
+        audioio_get_resolved_devices(resolved_cap, sizeof(resolved_cap),
+                                     resolved_play, sizeof(resolved_play));
+        /* Not after a failed probe: audioio still holds the last candidate's
+         * devices (e.g. the OSS node resolve_device_string() picked), which
+         * must not be paired with the default subsystem shown in the UI. */
+        if (!probe_failed && g_input_dev[0] != '\0' && resolved_cap[0] != '\0' &&
+            strcmp(resolved_cap, g_input_dev) != 0)
+            snprintf(g_input_dev, sizeof(g_input_dev), "%s", resolved_cap);
+        if (!probe_failed && g_output_dev[0] != '\0' && resolved_play[0] != '\0' &&
+            strcmp(resolved_play, g_output_dev) != 0)
+            snprintf(g_output_dev, sizeof(g_output_dev), "%s", resolved_play);
     }
 
     /* ---- PTT I/O ---- */
+    g_radio_init_failed = false;
     if (radio_io_init(&ptt_config) != 0)
     {
-        fprintf(stderr, "mercury_engine: radio init failed\n");
-        HLOGE("engine", "Radio init failed: the engine is exiting");
-        if (!audioio_rings_external(g_audio_system))
-            audioio_deinit(&g_radio_capture, &g_radio_playback);
-        engine_log_shutdown();
-        return -1;
+        g_radio_init_failed = true;
+        if (!g_keep_on_radio_fail)
+        {
+            fprintf(stderr, "mercury_engine: radio init failed\n");
+            HLOGE("engine", "Radio init failed: the engine is exiting");
+            if (!audioio_rings_external(g_audio_system))
+                audioio_deinit(&g_radio_capture, &g_radio_playback);
+            engine_log_shutdown();
+            return -1;
+        }
+        HLOGW("engine",
+              "Radio init failed (method=%s, device=%s); continuing without PTT/CAT — check Settings -> Radio Config",
+              cfg_ptt_method_name(ptt_config.method),
+              ptt_config.device[0] ? ptt_config.device : "none");
     }
 
     /* ---- modem ---- */
@@ -376,10 +606,22 @@ int mercury_engine_init(const mercury_config *cfg,
     g_mcfg.tls_enabled       = tls_enabled;
     g_mcfg.waterfall_enabled = waterfall_enabled;
     g_mcfg.ptt               = ptt_config;
-    snprintf(g_mcfg.input_device,  sizeof(g_mcfg.input_device),  "%s", g_input_dev);
-    snprintf(g_mcfg.output_device, sizeof(g_mcfg.output_device), "%s", g_output_dev);
+    if (auto_probe)
+    {
+        /* Keep "auto" and unset devices in the persisted config snapshot so an
+         * unrelated save (callsign, PTT, TCP ports) never locks in a one-off
+         * probed or failed backend. */
+        g_mcfg.input_device[0]  = '\0';
+        g_mcfg.output_device[0] = '\0';
+        g_mcfg.sound_system     = -1;
+    }
+    else
+    {
+        snprintf(g_mcfg.input_device,  sizeof(g_mcfg.input_device),  "%s", g_input_dev);
+        snprintf(g_mcfg.output_device, sizeof(g_mcfg.output_device), "%s", g_output_dev);
+        g_mcfg.sound_system = g_audio_system;
+    }
     g_mcfg.capture_channel   = rx_input_channel;
-    g_mcfg.sound_system      = g_audio_system;
     g_mcfg.arq_tcp_base_port = base_tcp_port;
     g_mcfg.broadcast_tcp_port = broadcast_port;
     g_mcfg.verbose           = verbose;
@@ -407,6 +649,27 @@ int mercury_engine_init(const mercury_config *cfg,
     }
 
     g_initialized = true;
+    if (cfg->beacon_grid[0] && !gw_beacon_grid_valid(cfg->beacon_grid))
+        HLOGW("engine", "[beacon] grid '%s' is not a Maidenhead locator: "
+                        "beacons go without one", cfg->beacon_grid);
+    if (!beacon_services_ok)
+        HLOGW("engine", "[beacon] services '%s' has a name Mercury doesn't know "
+                        "(hermes, uucp, nncp, chat, rms, p2p, bbs, other, dtn): beacons say no "
+                        "service", cfg->beacon_services);
+    if (cfg->beacon_enabled)
+    {
+        int iv; char grid[5]; uint32_t hz; uint64_t svc;
+        gw_beacon_get_config(&iv, grid, &hz, &svc);
+        char svc_names[48];
+        gw_beacon_services_format(svc, svc_names, sizeof(svc_names));
+        char freq[40];
+        if (hz) snprintf(freq, sizeof(freq), "%u Hz", (unsigned)hz);
+        else    snprintf(freq, sizeof(freq), "read from the radio");
+        HLOGI("engine", "Gateway beacon on: every %d s +/- 10 %% while listening, "
+                        "grid %s, frequency %s, services %s%s", iv, grid[0] ? grid : "none",
+              freq, svc_names[0] ? svc_names : "not said",
+              strchr(svc_names, ',') ? " (one a beacon, in turn)" : "");
+    }
     HLOGI("engine", "Mercury engine initialised");
     return 0;
 }

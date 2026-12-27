@@ -52,6 +52,7 @@ void ofdm_init_mode(char mode[], struct OFDM_CONFIG *config) {
   config->amp_scale = 245E3;
   config->foff_limiter = false;
   config->EsNodB = 3.0;
+  config->cell_est = 0;
   memset(config->tx_uw, 0, MAX_UW_BITS);
 
   if (strcmp(mode, "700D") == 0) {
@@ -125,6 +126,14 @@ void ofdm_init_mode(char mode[], struct OFDM_CONFIG *config) {
     config->ftwindowwidth = 80;
     config->state_machine = "data";
     config->amp_est_mode = 1;
+    /* A channel estimate per data cell (ofdm.c, cell_pilot_rows) in place
+       of one per carrier held over the frame: receive only, the frames sent
+       are the same.  utils/rung_sweep, 40 bursts a point: the 90 % point
+       0.9 dB lower on white noise, 1.4 on CCIR Good, and 8 on CCIR Poor,
+       where the channel turning between two pilots had left a 92 % floor
+       at any S/N (QAM16C2W 1.1, 1.7 and 6.7).  Over 3 carriers: over 5 it
+       gained 0.7 dB more on white noise and lost 1 on CCIR Poor. */
+    config->cell_est = 1;
     config->tx_bpf_en = true;
     /* The preamble detector's threshold, as DATAC1, DATAC3 and DATAC17: at
        the default 0.30 a fade on the preamble and the postamble lost the
@@ -179,6 +188,10 @@ void ofdm_init_mode(char mode[], struct OFDM_CONFIG *config) {
     config->timing_mx_thresh = 0.10;
     config->codename = "H_16200_9720";
     config->amp_est_mode = 1;
+    /* The per-cell channel estimate, as QAM16C2, over 5 carriers: 2.0 dB
+       lower on white noise, 1.5 on CCIR Good and 2.4 on CCIR Poor (over 3:
+       1.0, 1.0 and 2.0; utils/rung_sweep, 40 bursts a point). */
+    config->cell_est = 2;
     config->nuwbits = 160;
     assert(config->nuwbits <= MAX_UW_BITS);
     config->bad_uw_errors = 57;
@@ -460,6 +473,45 @@ void ofdm_init_mode(char mode[], struct OFDM_CONFIG *config) {
     memcpy(&config->tx_uw[config->nuwbits - sizeof(uw)], uw, sizeof(uw));
     config->tx_bpf_proto = filtP1400S1600;
     config->tx_bpf_proto_n = sizeof(filtP1400S1600) / sizeof(float);
+    /* QAM16C2's drive (2.0) on 44 carriers clipped QAM16C2W harder than
+       QAM16C2 (its amp_scale, 36 carriers': the 44 add ~0.9 dB into the
+       clipper).  Its in-band distortion left a few parity checks unmet at
+       any S/N: every frame ran the decoder to its 100 iterations, ~0.36 s a
+       frame here and ~0.8 s on a Pi 4, where every other mode stops in 1-7;
+       on the bench (2026-11-28) the frame behind a PSKC decoded ~0.8 s after
+       its burst, and the caller scored three such rounds lost just before.
+       Drive 1.8, random frames on white noise, 30 a point: 10-13 iterations
+       at ~18 dB, PAPR 6.4 dB (QAM16C2's 6.5), and the 50 % threshold 10.5
+       dB against 11.5 -- 16.9 dB against the peak, not 17.5.  Only the
+       drive changes: amp_scale stays QAM16C2's, and the drive is what the
+       sweep and the SNR map were fitted for. */
+    if (qam) config->clip_gain1 = 1.8;
+  } else if (strcmp(mode, "qam64c2") == 0 || strcmp(mode, "qam64c2w") == 0) {
+    /* Rung 7, FREEDV_MODE_QAM64C2 / QAM64C2W (31 / 32).  64-QAM on
+       QAM16C2's geometry (36 carriers, BW2300) and QAM16C2W's (44,
+       BW2750): 16 ms symbols, a 4 ms guard, a pilot every 8 symbols, the
+       168-bit unique word (28 symbols).  The DVB-S2 short rate-2/3
+       code, shortened to the packet: np 10 holds 14952 coded bits on 36
+       carriers, 1192-byte payloads in 1.60 s frames; np 8 holds 14616 on
+       44, 1150 bytes in 1.28 s.
+       The LLR scale and the drive were swept at equal peak (utils/rung_sweep,
+       80-100 bursts a point, docs/MODES.md).  An LLR scale of 14 dB: at 18
+       most frames at the threshold ran the decoder to its cap, and 12 and
+       below never reached 90 % on CCIR Good.  A much lighter clip than the
+       16-QAM rungs', and like them a lighter one on 44 carriers (which put
+       ~0.9 dB more into the clipper): drive 1.35 on 36 carriers is 1 dB
+       better on white noise than 1.25, and 1.25 on 44 ties the others with
+       the fewest decodes at the cap. */
+    bool wide = strcmp(mode, "qam64c2w") == 0;
+    ofdm_init_mode(wide ? "qam16c2w" : "qam16c2", config);
+    strcpy(config->mode, mode);
+    config->bps = 6;
+    config->np = wide ? 8 : 10;
+    config->bad_uw_errors = config->nuwbits / 4;
+    config->codename = "H_16200_10800";
+    config->EsNodB = 14;
+    config->clip_gain1 = wide ? 1.25 : 1.35;
+    config->clip_gain2 = 1.0;
   } else if (strcmp(mode, "datan1") == 0 || strcmp(mode, "qam16n1") == 0 ||
              strcmp(mode, "qam16n2") == 0) {
     /* BW500's rungs above DATAC3: DATAC3's 9 carriers (562 Hz), a 4 ms guard
@@ -471,6 +523,7 @@ void ofdm_init_mode(char mode[], struct OFDM_CONFIG *config) {
     bool qam = strcmp(mode, "datan1") != 0;
     ofdm_init_mode(qam ? "qam16c2" : "datac1", config);
     strcpy(config->mode, mode);
+    config->cell_est = 0; /* QAM16C2's per-cell estimate is not measured on 9 carriers */
     config->nc = 9;
     config->np = qam ? 12 : 24;
     config->ns = 8;

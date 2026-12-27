@@ -97,10 +97,28 @@ void ofdm_set_phase_est_bandwidth_mode(struct OFDM *ofdm, int val);
 void ofdm_set_off_est_hz(struct OFDM *, float);
 
 /* Enable/disable the FFT-accelerated burst acquisition search (default on).
- * Both paths compute the same joint timing/frequency argmax; this exists so
- * the two can be compared directly, and so a station can fall back if the
- * fast path is ever suspected.  See est_timing_and_freq_fft() in ofdm.c. */
+ * Both the FFT path and the brute-force fallback compute the same joint
+ * timing/frequency argmax; this exists so the two can be compared directly,
+ * and so a station can fall back if the fast path is ever suspected.
+ * Disabling this also clears the folded-spectrum switch below.  Re-enabling
+ * the FFT search does not re-enable the fold; call ofdm_set_acq_fold_enable()
+ * explicitly to request it again.  The fold setter still refuses to enable
+ * while the FFT search is off.  See est_timing_and_freq_fft() in ofdm.c. */
 void ofdm_set_acq_fft_enable(struct OFDM *, bool);
+/* Enable/disable the folded-spectrum burst acquisition search (default off).
+ * Shares the receive-window forward FFT across preamble and postamble, caches
+ * the template spectra, and folds the product spectrum by the coarse timing
+ * step before a decimated inverse FFT.  When val is true, checks all grid
+ * preconditions (including that every frequency hypothesis lies on a transform
+ * bin: a step of 4 Hz over -50..50 Hz does not, 5 Hz and 10 Hz do) and
+ * allocates only the fold's own inverse transform and buffer
+ * immediately (the stock transforms stay lazy: the first search allocates
+ * them, as without the fold, and if they cannot be allocated then, that
+ * search is declined and the stock code runs), returning true only when the
+ * folded path is usable and enabled (otherwise acq_fold_en stays false and
+ * false is returned).  When val is false, disables the folded path and returns
+ * false. */
+bool ofdm_set_acq_fold_enable(struct OFDM *, bool);
 /* Acquisition tuning: the preamble-correlation acceptance threshold and the
  * unique-word error budget.  Per-mode defaults live in ofdm_mode.c; these
  * exist so bench tools can sweep them (see utils/acq_tuning_sweep.c). */

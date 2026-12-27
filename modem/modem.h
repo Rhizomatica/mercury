@@ -82,6 +82,16 @@ void modem_set_busy_reseed_on_hop(bool enabled);
 bool modem_get_busy_reseed_on_hop(void);
 void modem_set_busy_cfg(float threshold_db, float hysteresis_db,
                         uint32_t on_debounce_ms, uint32_t hang_ms);
+// BUSYTHRESHOLD, BUSYHYSTERESIS, BUSYDEBOUNCE, BUSYHANG: one setting at a time while
+// running; the others stay as modem_set_busy_cfg set them.
+void modem_set_busy_threshold_db(float threshold_db);
+float modem_get_busy_threshold_db(void);
+void modem_set_busy_hysteresis_db(float hysteresis_db);
+float modem_get_busy_hysteresis_db(void);
+void modem_set_busy_on_debounce_ms(uint32_t on_debounce_ms);
+uint32_t modem_get_busy_on_debounce_ms(void);
+void modem_set_busy_hang_ms(uint32_t hang_ms);
+uint32_t modem_get_busy_hang_ms(void);
 /* Latched debounced occupancy state, for an optional TX-initiation gate. */
 bool modem_channel_busy(void);
 
@@ -92,11 +102,45 @@ bool modem_channel_busy(void);
 void  modem_set_tx_gain(float linear);
 float modem_get_tx_gain(void);
 
+/* Host DRIVELEVEL: MODEM_DRIVE_MIN_DB..0 dB of attenuation on everything
+ * keyed: data frames below the TX gain, the tuning carrier below the level
+ * TUNE set.  Returns -1 (and changes nothing) out of range. */
+#define MODEM_DRIVE_MIN_DB (-30.0f)
+int   modem_set_drive_db(float db);
+
 /* TX keying delay (ms, clamped 0..2000) waited after PTT ON before audio is
  * written to the playback device. Default 10ms covers the local radio
  * relay's switch time; raise it for a slower external PTT path. */
 void modem_set_tx_delay_ms(int delay_ms);
 int  modem_get_tx_delay_ms(void);
+
+/* Automatic notch for steady carriers on the captured audio, before every
+ * decoder: a line that stays on one frequency for a second is measured and
+ * removed with a 6 Hz notch, up to four at a time.  false = off (the
+ * default).  Takes effect when the receive thread starts.  MERCURY_NOTCH=1
+ * overrides it. */
+void modem_set_rx_notch(bool on);
+
+/* Impulse noise blanker on the captured audio (modem/rx_blanker.c,
+ * docs/RX-BLANKER-FINDINGS.md), off by default; the decoders get the audio
+ * 25 ms later when on.  Takes effect when the receive thread starts.
+ * MERCURY_NB=1 overrides it. */
+void modem_set_rx_blanker(bool on);
+/* Receive diversity (#532, docs/RX-DIVERSITY.md): decode an extra receiver's
+ * audio -- raw S16LE over UDP, as GQRX sends it -- alongside the main radio,
+ * and deliver whichever copy of a frame decodes first.  delay_ms is how far
+ * behind the main radio that receiver is assumed to be until a frame both
+ * decoded measures it.  Call before the modem starts; enabled = false (the
+ * default) leaves reception exactly as it is. */
+void modem_set_diversity(bool enabled, const char *udp_bind, int udp_port,
+                         int sample_rate, int channels, int delay_ms);
+/* The extra receiver's input: rtp = false keeps the raw UDP input above;
+ * true reads RTP (S16BE, as ka9q-radio sends a channel and -x rtp speaks) from group (multicast
+ * or unicast, numeric or a name) on port, joined on iface ("" = the
+ * system's choice), from ssrc only (0 = the first sender heard).  Before
+ * the RX thread starts, as modem_set_diversity. */
+void modem_set_diversity_rtp(bool rtp, const char *group, const char *iface, int port,
+                             uint32_t ssrc);
 
 // Most recent TX burst peak amplitude in dBFS (0 dBFS = INT32 full-scale,
 // i.e. the clip ceiling).  Measured post-gain but pre-saturation, once per

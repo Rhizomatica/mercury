@@ -18,7 +18,16 @@ What it models:
   silence.  The host hears DISCONNECTED when the session ends; a second
   DISCONNECT or a CONNECT meanwhile ends the drain at once.
 - The callee keys nothing of its own: its DISCONNECT goes in its next slot,
-  and in every slot after that while it is ending.  With no slot it gives up.
+  and in every slot after that while it is ending.  With the caller silent
+  `ARQ_CAR_PEER_QUIET_MS` it gives up (`SGiveUp`, the quiet exit, #745);
+  if no slot has carried its DISCONNECT by then, it keys it once, out of
+  turn on a clear channel, and ends once it is out (`SQuietKey`), as the
+  watchdog's teardown does.  No slot comes from a caller that silent.  The
+  end wait (`ARQ_CAR_END_WAIT_MS`, 180 s from the teardown's start) comes
+  first only if the caller was heard in the teardown's last minute; with
+  abstract time both are a timer that fires once nothing more is coming,
+  so the model keeps one, with its DISCONNECT out or not.  ABORT's and the
+  watchdog's teardowns give up as before.
 - Either end, hearing the peer's DISCONNECT, ends.  A connected end replies
   one guard later.  An ending end replies only if its own had not gone out
   (the crossed case).
@@ -29,9 +38,18 @@ What it models:
   callee whose DISCONNECT is out, waiting only for the answer, takes a CALL
   for it from any callsign: a station calls with another MYCALL per
   application (`CALLS`).
-- Silence ends a connected session.  A caller that has heard the callee's
+- Silence ends a connected session (the lost-peer watchdog), but the path
+  may be one way, so the end tells its peer once, as at ABORT: the caller
+  one DISCONNECT with no retries, the callee in its slot or out of turn on
+  a clear channel; its host hears DISCONNECTED at the end (#648).  A
+  callee whose application hangs up with the caller already quiet
+  (`ARQ_CAR_PEER_QUIET_MS`) tells it the same way, once, out of turn.  A
+  caller that has heard the callee's
   M_END and then hears nothing more, as long as the callee's own drain
   would last, ends it sooner, with one DISCONNECT.
+  A callee that has heard the caller's M_END ack and then nothing for
+  `ARQ_CAR_PEER_QUIET_MS` does likewise, with one DISCONNECT; abstract
+  time makes it `SQuietDisc`'s transition.
 - The caller may call again once it has ended (a deferred CONNECT), up to
   `NS` sessions.  Session ids come from `SIDS`, so consecutive sessions may
   share one, as `(time & 0x7F) | 1` allows.
@@ -60,6 +78,9 @@ Properties:
 - `NoKill`: no end leaves a session on another session's frame.
 - `NoStale`, `NoForeign`: no end leaves on the pattern that answered an
   earlier session's DISCONNECT, nor on another station's.
+- `NoSilentEnd`: no end leaves a session on its lost-peer watchdog alone,
+  nor a callee on its application's hang-up with the caller quiet: it keys
+  its DISCONNECT first, for a peer that may still hear it.
 - `Clean`: on a lossless channel no end ever times out, so every teardown
   is answered.
 - `Mutual` (liveness): once one end has finished a session, eventually
@@ -152,6 +173,16 @@ session: its drain is its own, and when the caller ends on its M_END the
 caller may not have acked its last bytes (not changed here).
 `Mut_mackless.cfg` has the old rule.
 
+The peer's data after a hang-up (2026-12-14): the model's drains wait for
+an end's own last word and for the acks owed either way, never for the
+rest of the peer's data, and `SEndPoll` and `TakesEnd` do not look at what
+the caller still has for the callee.  The code waited for that data too:
+the callee said M_END only once it held all of the caller's, the caller
+ended on it only with nothing of its own left, and either end held its
+DISCONNECT for the peer's whole backlog, unread, up to the drain budget (on
+air, 8-13 Dec 2026, 149 s each).  Now it does as the model does
+(`peer_direction_unread`), so the model is unchanged.
+
 The caller's drain (2026-11-05): the host hangs up, and the caller then holds its
 DISCONNECT to deliver what it has not yet confirmed (`ARQ_TD_DRAINING`), at
 the MFSK floor for up to 148 s.  On air (N3JXB -> VE4KLM, 1.9.22,
@@ -194,6 +225,16 @@ mid-teardown: `notify_session_ended`).  What else the hosts may do:
   comes before the PENDING of the session the CALL opens, so it is no
   session's and is not counted; the session then ends on that DISCONNECT
   with its own.  `Race.cfg` shows the race is reached.
+- Mercury itself, for an encrypted session that must not go on (`[crypto]`,
+  arq.c `crypto_abort`: the peer's key did not match, a record failed its
+  tag, required mode was not met).  It queues the ABORT's event,
+  so on the air it is `MAbort` or `SAbort` (the caller's one DISCONNECT in
+  two copies off the floor), but the host is told only as the session ends,
+  not at once: that pairing is not modelled.  What differs is outside the FSM and this model:
+  the host of a session still in its encryption handshake has not been
+  told CONNECTED, and the called station's, told PENDING, hears
+  CANCELPENDING before that DISCONNECTED (arq.c `cb_notify_disconnected`;
+  Go test `TestMercuryARQWrongKeyEndsTheSession`).
 
 "No notice owed" is `arq_fsm_notice_owed`: no session, and no reply to the
 peer's DISCONNECT still to go.  `arq_session_active()` alone, the first
@@ -328,6 +369,43 @@ its CALL reaches the callee while that one still owes its reply
 channel.  In the sim the CALL also keyed over the reply: both keyed for
 640 ms, and connected after 24.0 s against 13.8 s.
 
+## The callee's linger (`LINGER`, #679)
+
+A callee whose DISCONNECT went unanswered does not go idle at once
+(`arq_fsm.c`, `end_unanswered`, `ARQ_TD_LINGER`).  The caller may simply have
+missed the DISCONNECT, and then polls on in a session the callee has left,
+its polls seeded so that nothing without the seed can read them.  On air
+(K7EK, callee, 2026-11-26 and 27) such callers polled for 70 s and 4 min.
+So the callee keeps the seed 60 s and answers each poll of the session it
+hears, at most twice, with its DISCONNECT again, in that poll's response
+slot (`specs/turns`, `LINGER`).  Only the callee: a caller that ended has
+nobody to poll it.  Not after the watchdog's or a quiet caller's teardown
+(`arq_td_lost`): 120-240 s of silence before it.
+
+In the model: S's state `"linger"`, entered instead of `"idle"` where S's
+one DISCONNECT ends it (`SSlotDisc` and `SAbortKey` after an ABORT, the
+ABORT of a teardown whose DISCONNECT is out, `SGiveUp`), unless the
+watchdog or a quiet caller ended it (`sab = "lost"`).  Its host has had its
+`DISCONNECTED` (`Ends`), `gen` and `sid` stay the session's.  A poll of that
+session is answered with a DISCONNECT; the caller's ACK pattern of the
+session or its DISCONNECT ends the linger, and so does its timer
+(`LingerEnd`, fair).  A CALL is taken as when idle.  `Coming`: a lingering
+callee answers the polls of a caller still connected.  The ABORT hold
+carries on through the linger (`HoldOwed`), as arq.c hands it over
+(`abort_hold_to_linger`), with no `CANCELPENDING` between.  New property
+`NoRevive`: no end is ever back in a session it has left.
+
+The worry in review was resurrection: a linger reopening the session on the
+caller's frame.  `Mut_lingerconnect.cfg` has a linger that does (takes the
+session back up on a poll, as the ACCEPT fallback connects on its first
+frame).  It violates `NoRevive` in 8 states: the callee keys its ABORT's
+DISCONNECT and lingers, the caller polls before that DISCONNECT reaches it,
+and the lingering callee, hearing the poll, is back in the session its host
+was told had ended.
+
+With `LINGER = FALSE` the model is the one above: `sab` then takes the
+same two values as before (`LostSab`).
+
 Results:
 
 - `SessionTeardown.cfg`: the code's rules, lossless, 2 sessions, 2 caller
@@ -335,8 +413,15 @@ Results:
   (178 290 before the caller's owed ack, 56 041 before the host's notice, 41 421 before the
   silence after an M_END, 21 317 before the caller's drain, 10 645 before the callee's owed ack, 4 957 before the
   last word, 2 069 before M_END).
+- `SessionTeardown_oneid.cfg`: `SessionTeardown.cfg` with every session on the
+  very same id (`SIDS = {1}`) -- a repeated id at its worst.  No
+  error, 333 090 distinct states: a DISCONNECT
+  of one session cannot end the next, and none is revived.  (`SIDS = {1, 2}`
+  there already repeated an id; this is the whole pool.)
 - `SessionTeardown_lossy.cfg`: the same with any frame lost.  No error,
-  11 077 245 distinct states (2 568 389 before the caller's owed ack,
+  15 654 605 distinct states (14 024 981 before the callee's quiet exit,
+  #745; 11 077 245 before the watchdog told the peer,
+  #648; 2 568 389 before the caller's owed ack,
   1 373 461 before the silence after an M_END,
   599 881 before the caller's drain, 264 149
   before the owed ack, 124 141 before the last word, 52 041 before M_END).  `Clean` does not apply
@@ -361,17 +446,42 @@ Results:
   only the hold's invariants: no error through 18.1 M distinct
   states at depth 28, 3.3 M still queued (7 workers, stopped after
   15 min); the mutant fails at depth 7.
+- `SessionTeardown_linger.cfg`: `SessionTeardown_abort.cfg` with the
+  callee's linger, and `NoRevive`.  No error,
+  11 842 186 distinct states, depth 48 (7 workers, 59 min).
+  With the callee's quiet exit (#745), `SessionTeardown.cfg`,
+  `SessionTeardown_abort.cfg` and this one give the same 669 778,
+  7 628 010 and 11 842 186 states, no error: lossless, the exit's timer
+  fires only once nothing more is coming, where the end wait's did.
+- `SessionTeardown_linger_lossy.cfg`: the same with any frame lost.
+  Not exhausted: no error through 6.30 M distinct states at depth 21
+  (7 workers, stopped after 30 min), 1.9 M still queued.
+- With `LINGER = FALSE`: `SessionTeardown.cfg` gives the same
+  669 778 distinct states as before, no error.
+- `Mut_lingerconnect.cfg`: lossless, the lingering callee takes its session
+  back up on a poll.  Violates `NoRevive` (8 states, above).
 - `Mut_abortnow.cfg`: lossless, the caller's ABORT with its DISCONNECT out
   ends it at once.  It violates `Clean`: its next CALL is dropped by a
   callee still replying.
 - `Mut_abortsilent.cfg`: lossless, the callee's ABORT ends it without
   keying its DISCONNECT.  It violates `Clean`: the caller is left to its
-  watchdog (#218).
+  watchdog (#218). The runner uses `-lncheck final` for this mutant:
+  a periodic liveness check can find `Mutual` first on a slower run.
+  Checking liveness at the end lets the safety counterexample appear
+  consistently without weakening any property of the normal model.
+- An ABORT while our DISCONNECT is on the air (#665): the model's keydowns are
+  atomic, so its ABORT has always let that keydown finish ("M sends one
+  DISCONNECT ... also when one is already out"), and the code, which cut it
+  since #592, drifted from it; #665 brings the code back.  A second ABORT
+  within 30 s cuts it at once (the operator's stop button): to the model that
+  is one lost keydown, which the lossy configurations cover -- the peer then
+  ends on its own silence, not on the frame.
 - `Mut_ignorepattern.cfg`: the end waiting for the answer to its
   DISCONNECT does not take the pattern.  It violates `Clean`: it retries
   and times out.
 - `ForeignPattern.cfg`: the code's rules, lossy, with another station's
-  patterns heard (`FPAT`).  No error, 65 320 897 distinct states (15 602 153 before the caller's owed
+  patterns heard (`FPAT`).  No error, 93 031 965 distinct states (65 320 897 before the callee's
+  quiet exit, #745; 15 602 153 before the caller's owed
   ack, 8 403 333
   before the silence after an M_END, 3 621 957 before the caller's drain, 1 655 453 before the owed ack): keyed by the
   session, none is taken.  Safety only: unbounded foreign traffic keeps the
@@ -381,7 +491,8 @@ Results:
   end cleared its seed before the reply went out, and in the harness the
   peer, still in the session, never detected it (3 runs of 3).
 - `ForeignEnd.cfg`: the code's rules, lossy, with another station's M_END
-  frames heard (`FEND`).  No error, 54 701 195 distinct states (12 686 499 before the caller's owed
+  frames heard (`FEND`).  No error, 78 833 667 distinct states (54 701 195 before the callee's
+  quiet exit, #745; 12 686 499 before the caller's owed
   ack, 6 850 643
   before the silence after an M_END, 2 956 247 before the caller's drain, 1 370 595 before the owed ack): seeded by its
   session, none is taken.  Safety only, as `ForeignPattern.cfg`.
@@ -405,6 +516,21 @@ Results:
 - `Mut_redialwait.cfg`: lossless, a CONNECT while the caller drains waits
   behind the drain, the old session keying on (the rule before
   2026-11-05).  It violates `Released`.
+- `Mut_lostsilent.cfg`: lossy, the lost-peer watchdog ends the session at
+  once and sends nothing, as before #648.  It violates `NoSilentEnd`: a peer
+  that still hears us is not told, and sits in the session until its own
+  watchdog (on air, 1.9.25 on a one-way path: 214 s more).
+- `Mut_quietsilent.cfg`: lossy, the callee whose application hangs up
+  with the caller quiet ends at once and sends nothing, as before.  It
+  violates `NoSilentEnd`: a caller that still hears it is not told (on
+  air, K7EK -> VE4KLM 2026-11-24: K7EK sent on 128 s, until its watchdog).
+- `Mut_quietheard.cfg`: lossless, the callee's quiet exit taken while its
+  caller is still heard, not only once it is silent.  It violates `Clean`:
+  a teardown the caller was still answering ends on the callee's timer.
+- `Mut_quietunkeyed.cfg`: lossy, the callee's quiet exit with its
+  DISCONNECT not yet out ends it without keying it (what the end wait's
+  give-up did, at 180 s, before #745).  It violates `NoSilentEnd`: a caller
+  that still hears it is not told.
 - `Mut_endsilence.cfg`: lossy, the caller ends on silence without having
   heard an M_END.  It violates `NoCut`: a fade in a live session, the
   callee's application still in it, ends the session.
@@ -414,7 +540,8 @@ Results:
   DISCONNECT goes idle without keying it.  It violates `Clean`: the peer
   retries and times out.
 - `Mut_anypattern.cfg`: a pattern ends an end in any state, not only one
-  whose DISCONNECT is out.  No error, the same 11 077 245 states: as with the
+  whose DISCONNECT is out.  No error, the same states as
+  `SessionTeardown_lossy.cfg` (15 654 605; 11 077 245 before #648): as with the
   session-id check below, frames in order and timers longer than an
   exchange mean no pattern reaches an end that is not waiting for one.
   In the code the rule keeps the carousel's own patterns (not modelled
@@ -500,4 +627,119 @@ Results:
 Not read yet: the frames on their way, the last words and the host's
 notices (`told`, `ToldOnce`), which the sim's callbacks could report.
 
+## The station ID, outside the session (`IdIdle.tla`, `EndId.tla`, #754)
+
+Step 2 of [STATION-ID-PLAN.md](../../datalink_arq/STATION-ID-PLAN.md).  **Not
+in the code yet**; this is the rule the code is to follow.  The ID is a keydown
+of its own, sent only by a station with no session, so `SessionTeardown.tla`
+and `specs/turns` are unchanged.
+
+### `IdIdle.tla`: an ID only with no session
+
+One station, and a channel on which anything may be keyed at any time, so what
+holds does not depend on the peer.  A tick is 500 ms.  The rules:
+
+- An ID is owed when a session ends, and at the host's CONNECT if none is owed
+  yet.  A CONNECT that comes when the station is idle, or during a teardown or a
+  linger, is held until the station has no session and the ID is out or
+  dropped.  The teardown or the linger runs to its end meanwhile, so one ID ends
+  the last session and starts the new call.  A CONNECT while the station
+  answers another's CALL ends the answer at once (the host's hang-up path),
+  then the ID, then the call.
+- A CALL answered with no CONNECT held drops an ID still owed; the ID owed at
+  that session's end covers it.
+- It is keyed only once the ARQ has finished: no retry left, no reply owed, no
+  linger, no ACCEPT fallback.
+- It is keyed after `W` = **5 s** with nothing sensed, never over a signal.
+  Still owed after `Drop`, it is dropped.
+- From a session's end the host is held until the ID is out or dropped.
+
+**Why 5 s of quiet.**  A CALL on MFSK decodes up to 4.5 s after its end.  An ID
+keyed before that is on the air as the session begins, which the rule forbids
+and which delays the ACCEPT.  It is the wait a held CALL already makes
+(`ARQ_CALL_DECODE_WAIT_MS`).
+
+Properties: `OnlyIdle`, an ID is on the air only from a station with no
+session; `NoCarry`, an ID owed from a session is never carried into the next
+one, ours or answered; `NoWaitAnswer`, a CONNECT never waits for another
+station's CALL to be answered; `HostWaits`, the radio is not retuned from a session's end until the
+ID is out or dropped; `NeverOver`, never keyed over a sensed signal; `InTime`,
+out or dropped once `Drop` is reached; `Released` and `Placed` (liveness), the
+host and its CONNECT are let go.
+
+- `IdIdle.cfg`: no error (20 112 distinct states, `Drop` = 10 s; 108 312 with 60 s).
+- `Mut_idearly.cfg`: 3.5 s of quiet.  Violates `OnlyIdle`: the CALL decodes
+  during the ID.  4 s passes, by the tick's rounding.
+- `Mut_idtail.cfg`: keyed before the ARQ has finished.  Violates `OnlyIdle`.
+- `Mut_idcallnow.cfg`: the CONNECT does not wait for the ID.  Violates
+  `NoCarry`: the call starts with the last session's ID still owed.  Without
+  `NoCarry` it violates `OnlyIdle` too, the ID on the air as the call starts.
+- `Mut_idcarry.cfg`: a CONNECT during a teardown or a linger goes to the ARQ at
+  once, as today, and the ID owed is sent after that call.  Violates
+  `NoCarry`.
+- `Mut_idkeep.cfg`: a CALL answered keeps the ID owed from the last session.
+  Violates `NoCarry`.
+- `Mut_idwaitans.cfg`: a CONNECT while answering a CALL is held until the
+  answer ends.  Violates `NoWaitAnswer`.
+- `Mut_idcap.cfg`: after `Drop` it is keyed over the signal, as a station
+  message is (`ARQ_CHANNEL_DEFER_MAX`).  Violates `NeverOver`.
+- `Mut_idnodrop.cfg`: never dropped.  Violates `InTime`.
+- `Mut_idnohold.cfg`: the host is not held.  Violates `HostWaits`.
+- `IdIdle_overlap.cfg`: expected to fail, harmless.  Another station may start
+  during the ID, or too soon before it to be sensed (1 s, an assumption).
+
+Not modelled: a CALL decoded without ever being sensed; a host that sends
+`LISTEN OFF` although held (the plan: the ID is dropped); and a CONNECT in a
+session that is not ending.
+
+### `EndId.tla`: whether the two end-of-session IDs come out clean
+
+Two stations, a tick of 250 ms.  Nothing here can break a session: both ends
+are out of it, or the one still in it is retrying a DISCONNECT that no longer
+matters.  The model only sets the second wait: the **caller** keys its ID 5 s
+after its session ended, the **callee** 8 s after, so it hears the caller's and
+goes 5 s after that.
+
+- `EndId.cfg` (the caller ends the session), `EndId_callee.cfg` (the callee
+  does), `EndId_mfsk.cfg` and `EndId_mfsk500.cfg` (the DISCONNECT on the MFSK
+  floor), each end hearing the other: `NoOverlap` holds.
+- `Mut_idsamewait.cfg`: both wait 5 s.  Violates `NoOverlap`: the IDs cover each
+  other every time.  Swept in `EndId.cfg`, the callee's wait needs 7.5 s.
+- `EndId_retry.cfg`: expected to fail, harmless.  The caller misses the ACK
+  pattern, and the callee's ID meets its DISCONNECT retry.  The callee
+  would not have answered that retry anyway.
+- `EndId_lossy.cfg`: expected to fail, harmless.  After lost frames the two IDs
+  can also meet (`IdsApart`), and either may be garbled.
+
 Give each TLC run its own `-metadir`.
+
+## What is acknowledged after a hang-up: `HangupAck.tla`
+
+An end whose application has hung up stays in the session until its own
+data has drained.  Up to 1.9.29 it went on taking in the peer's blocks,
+dropped the bytes, and acknowledged them: the peer's host saw `BUFFER 0`
+for data nobody had read.  Now it takes in none (`take_pieces`), and its
+polls report a block held out of order, never to be read, as missing
+(`fill_poll`).  What the application did get is still acknowledged.  A
+caller that hears the callee's M_END stops sending (`has_data`): the
+M_END named all that was read, and the caller's repeats took the turns of
+the callee's own last data.
+
+One direction, `N` blocks arriving whole and in any order, reports that may
+be lost or cross the hang-up.  `BufferZero`: `BUFFER 0` in a live session
+means every block was read.  `NoLateAck`: a report keyed after the hang-up
+retires no unread block.  `OldAcked`: it still names every block that was
+read.  `StopSafe`: a sender that stopped knows of all of those.  `Ends`:
+the session's end does not wait for the peer's data (#795).
+
+`Mut_huptake` (the old rule) breaks `BufferZero`, and `Mut_huptakelate`,
+the same rule, `NoLateAck`.  `Mut_hupheld` (blocks held out of order still
+reported) breaks `NoLateAck`, `Mut_hupmute` and `Mut_hupmutestop` (nothing
+reported at all) `OldAcked` and `StopSafe`, `Mut_hupwait` (the DISCONNECT
+waits for the peer's data) `Ends`.
+
+A block above a missing one may be acknowledged before the hang-up and
+never read.  `BUFFER` stays above 0 then: the missing one is never
+acknowledged.  Not modelled: turns, timers, partly received blocks (their
+bytes already read stay unconfirmed), and which end hung up.  A caller that
+hangs up says so only in its last ack, so its callee is not told to stop.

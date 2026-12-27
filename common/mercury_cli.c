@@ -53,14 +53,14 @@ void mercury_cli_print_usage(const char *prog)
     printf(" -k [rx_input_channel]      Capture input channel: left, right, or stereo. Default is left.\n");
     printf(" -i [device]                Radio Capture device id (eg: \"plughw:0,0\").\n");
     printf(" -o [device]                Radio Playback device id (eg: \"plughw:0,0\").\n");
-    printf(" -x [sound_system]          Sets the sound system or IO API to use: alsa, pulse, oss, coreaudio, aaudio, dsound, wasapi, hl2, shm, rtp, null, fifo or sock. Default is alsa on Linux, dsound on Windows.\n");
+    printf(" -x [sound_system]          Sets the sound system or IO API to use: auto, alsa, pulse, oss, coreaudio, aaudio, dsound, wasapi, hl2, shm, rtp, null, fifo or sock. Default is auto (tries available local backends, e.g. alsa, pulse, oss on Linux; wasapi then dsound on Windows).\n");
     printf("                            null, fifo and sock are developer/test backends; fifo uses raw s32le PCM at 8 kHz via -i/-o paths; sock is a framed, virtual-clock lockstep transport (MERCURY_AUDIO_SOCK=<path>).\n");
     printf("                            rtp exchanges the radio signal with hermes-radio-daemon as RTP multicast: -i <rx group>[,iface] (default 239.255.72.1,lo), -o <tx group> (default 239.255.72.2); PTT travels in the TX stream.\n");
     printf("                            hl2 uses a Hermes-Lite 2 on the network as radio and sound card: -i auto (the first that answers a broadcast) or -i <host>[:port]; set its frequency with -F (or [hl2] in the INI).\n");
     printf(" -F [frequency_hz]          Hermes-Lite 2 (-x hl2) dial frequency in Hz, upper sideband. Without one it receives but never transmits.\n");
     printf(" -p [arq_tcp_base_port]     Sets the ARQ TCP base port (control is base_port, data is base_port + 1). Default is 8300.\n");
     printf(" -b [broadcast_tcp_port]    Sets the broadcast TCP port. Default is 8100.\n");
-    printf(" -U [ui_port]               Sets the UI port (WebSocket port). Default is 10000. Requires -G.\n");
+    printf(" -U [ui_port]               Sets the UI port (WebSocket port). Default is 10000; 0 means the default. Requires -G.\n");
     printf(" -W                         Disable waterfall/spectrum data sent to the UI (used to spare CPU). Requires -G.\n");
     printf(" -G                         Enable UI communication (WebSocket server for mercury-qt). Off by default.\n");
     printf(" -T                         Use WSS (WebSocket Secure/TLS) for UI communication. Requires -G. Default uses plain WS (no TLS).\n");
@@ -70,7 +70,7 @@ void mercury_cli_print_usage(const char *prog)
     printf(" -d                         Trace mode. Logs the raw bytes of every decoded connect frame (implies -v).\n");
     printf(" -L <path>                  Write log to file (TIMING level and above). Windows default: logs\\mercury_engine.log beside mercury.exe.\n");
     printf(" -J                         Use JSONL format for log file (requires -L).\n");
-    printf(" -P [ptt_method]            PTT method: none, hamlib, serial, cm108, or hermes_shm.\n");
+    printf(" -P [ptt_method]            PTT method: none, hamlib, serial, cm108, hermes_shm, or gpio.\n");
     printf(" -R [radio_model]           Sets HAMLIB radio model and selects Hamlib PTT.\n");
     printf(" -A [ptt_device]            PTT serial device or HAMLIB device/ip:port endpoint.\n");
 #ifdef HAVE_HERMES_SHM
@@ -89,6 +89,7 @@ void mercury_cli_print_usage(const char *prog)
 #endif
     printf(" -K                         List HAMLIB supported radio models.\n");
     printf(" -Q                         Test PTT: key the configured backend for one second, release it, and exit.\n");
+    printf(" -N                         Keep running when the sound card or radio fails to start (as the GUI does), so another device can be set from the UI; implied by -G. Default: exit with an error after 13 s.\n");
     printf(" -t                         Test TX mode.\n");
     printf(" -r                         Test RX mode.\n");
     printf(" -V                         Print version information and exit.\n");
@@ -128,7 +129,7 @@ int mercury_cli_parse(int argc, char **argv,
         return -1;
 
     const int mode_count = mercury_cli_mode_count();
-    const char *optstring = "hc:s:m:f:H:k:li:o:x:p:b:zvtrL:JP:R:U:A:C:SKWGQTVdF:";
+    const char *optstring = "hc:s:m:f:H:k:li:o:x:p:b:zvtrL:JP:R:U:A:C:SKWGQTVdF:N";
 
     memset(out, 0, sizeof(*out));
     cfg_set_defaults(&out->cfg);
@@ -169,12 +170,12 @@ int mercury_cli_parse(int argc, char **argv,
      * wrong radio.  No file runs on built-in defaults, loudly -- also for -C,
      * since HERMES units pass -C /etc/mercury/mercury.ini and stations
      * without that file have always run that way. */
-    bool cfg_loaded = false, cfg_error = false;
+    bool cfg_error = false;
     if (access(out->cfg_path, R_OK) == 0)
     {
         if (cfg_read(&out->cfg, out->cfg_path)) {
             printf("Loaded configuration from %s\n", out->cfg_path);
-            cfg_loaded = true;
+            out->cfg_loaded = true;
         } else {
             cfg_error = true;   /* reported once the action is known */
         }
@@ -209,9 +210,9 @@ int mercury_cli_parse(int argc, char **argv,
             {
                 char *endptr = NULL;
                 long value = strtol(optarg, &endptr, 10);
-                if (endptr == optarg || *endptr != '\0' || value <= 0 || value > 65535)
+                if (endptr == optarg || *endptr != '\0' || !cfg_port_ok(value, CFG_PORT_UI))
                 {
-                    fprintf(stderr, "Invalid UI port '%s'. Valid range is 1..65535.\n", optarg);
+                    fprintf(stderr, "Invalid UI port '%s'. Valid range is 0..65535, 0 for the default.\n", optarg);
                     return -1;
                 }
                 out->cfg.ui_port = (uint16_t)value;
@@ -222,6 +223,7 @@ int mercury_cli_parse(int argc, char **argv,
             break;
         case 'G':
             out->cfg.ui_enabled = true;
+            out->keep_on_audio_fail = true;   /* -G implies -N (#505) */
             break;
         case 'T':
             out->cfg.tls_enabled = true;
@@ -295,9 +297,9 @@ int mercury_cli_parse(int argc, char **argv,
             {
                 char *endptr = NULL;
                 long value = strtol(optarg, &endptr, 10);
-                if (endptr == optarg || *endptr != '\0' || value <= 0 || value > 65535)
+                if (endptr == optarg || *endptr != '\0' || !cfg_port_ok(value, CFG_PORT_ARQ_BASE))
                 {
-                    fprintf(stderr, "Invalid ARQ TCP base port '%s'. Valid range is 1..65535.\n", optarg);
+                    fprintf(stderr, "Invalid ARQ TCP base port '%s'. Valid range is 1..65534 (the data port is base+1).\n", optarg);
                     return -1;
                 }
                 out->cfg.arq_tcp_base_port = (int)value;
@@ -308,7 +310,7 @@ int mercury_cli_parse(int argc, char **argv,
             {
                 char *endptr = NULL;
                 long value = strtol(optarg, &endptr, 10);
-                if (endptr == optarg || *endptr != '\0' || value <= 0 || value > 65535)
+                if (endptr == optarg || *endptr != '\0' || !cfg_port_ok(value, CFG_PORT_BROADCAST))
                 {
                     fprintf(stderr, "Invalid broadcast TCP port '%s'. Valid range is 1..65535.\n", optarg);
                     return -1;
@@ -392,6 +394,9 @@ int mercury_cli_parse(int argc, char **argv,
         case 'J':
             out->log_file_jsonl = true;
             break;
+        case 'N':
+            out->keep_on_audio_fail = true;
+            break;
         case 'R':
             if (optarg)
             {
@@ -411,7 +416,7 @@ int mercury_cli_parse(int argc, char **argv,
             {
                 if (!cfg_ptt_config_set_method(&out->cfg.ptt, optarg))
                 {
-                    fprintf(stderr, "Invalid PTT method '%s'. Use none, hamlib, serial, cm108, or hermes_shm.\n",
+                    fprintf(stderr, "Invalid PTT method '%s'. Use none, hamlib, serial, cm108, hermes_shm, or gpio.\n",
                             optarg);
                     return -1;
                 }
@@ -419,6 +424,13 @@ int mercury_cli_parse(int argc, char **argv,
                 if (out->cfg.ptt.method == PTT_METHOD_HERMES_SHM)
                 {
                     fprintf(stderr, "Error: HERMES shared-memory PTT is unavailable in this build.\n");
+                    return -1;
+                }
+#endif
+#ifndef HAVE_LIBGPIOD
+                if (out->cfg.ptt.method == PTT_METHOD_GPIO)
+                {
+                    fprintf(stderr, "Error: GPIO PTT is unavailable in this build (needs libgpiod 2.x, Linux).\n");
                     return -1;
                 }
 #endif
@@ -520,7 +532,7 @@ int mercury_cli_parse(int argc, char **argv,
 
     /* Without a configuration the audio devices are the first thing to go
      * wrong, so say which ones will be opened. */
-    if (!cfg_loaded && out->action == MERCURY_CLI_RUN)
+    if (!out->cfg_loaded && out->action == MERCURY_CLI_RUN)
         fprintf(stderr, "  audio: %s, input '%s', output '%s'\n",
                 cfg_sound_system_name(out->cfg.sound_system),
                 out->cfg.input_device[0] ? out->cfg.input_device : "default",
@@ -534,7 +546,7 @@ int mercury_cli_run_ptt_test(const mercury_cli_t *cli)
     if (!cli || cli->action != MERCURY_CLI_TEST_PTT)
         return -1;
 
-    hermes_log_set_utc(cli->cfg.log_utc);
+    hermes_log_set_utc(cli->cfg.log_utc || cli->cfg.log_daily);
     bool log_ready = (hermes_log_init(256) == 0);
     if (log_ready)
         hermes_log_set_level(cli->cfg.trace ? HERMES_LOG_LEVEL_TRACE

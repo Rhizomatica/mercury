@@ -24,6 +24,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <limits.h>
 #include <string.h>
 #include <stdarg.h>
 #include <time.h>
@@ -40,6 +41,7 @@
 #include "ui_status.h"
 
 #include "../datalink_arq/arq.h"
+#include "../datalink_arq/arq_protocol.h"   /* arq_answer_bw500 */
 #include "../data_interfaces/net.h"
 #include "../data_interfaces/tcp_interfaces.h"
 #include "../common/hermes_log.h"
@@ -73,6 +75,43 @@ extern _Atomic bool mercury_stop;
 
 #define UI_LOG_TAG "ui-comm"
 
+/* Escape strings inserted into JSON values. */
+static bool ui_json_escape_string(const char *src, char *dst, size_t cap)
+{
+    static const char hex[] = "0123456789abcdef";
+    size_t out = 0;
+
+    if (!src || !dst || cap == 0) return false;
+
+    for (const unsigned char *p = (const unsigned char *)src; *p; ++p) {
+        unsigned char c = *p;
+        char e[6];
+        size_t n = 1;
+
+        switch (c) {
+        case '"':  e[0] = '\\'; e[1] = '"';  n = 2; break;
+        case '\\': e[0] = '\\'; e[1] = '\\'; n = 2; break;
+        case '\b': e[0] = '\\'; e[1] = 'b'; n = 2; break;
+        case '\f': e[0] = '\\'; e[1] = 'f'; n = 2; break;
+        case '\n': e[0] = '\\'; e[1] = 'n'; n = 2; break;
+        case '\r': e[0] = '\\'; e[1] = 'r'; n = 2; break;
+        case '\t': e[0] = '\\'; e[1] = 't'; n = 2; break;
+        default:
+            if (c < 0x20) {
+                e[0] = '\\'; e[1] = 'u'; e[2] = '0'; e[3] = '0';
+                e[4] = hex[c >> 4]; e[5] = hex[c & 15]; n = 6;
+            } else e[0] = (char)c;
+        }
+
+        if (out + n >= cap) { dst[0] = '\0'; return false; }
+        memcpy(dst + out, e, n);
+        out += n;
+    }
+
+    dst[out] = '\0';
+    return true;
+}
+
 static const char *ui_arq_mode_name(int mode)
 {
     switch (mode)
@@ -88,10 +127,13 @@ static const char *ui_arq_mode_name(int mode)
     case FREEDV_MODE_DATAN1: return "DATAN1";
     case FREEDV_MODE_QAM16N1: return "QAM16N1";
     case FREEDV_MODE_QAM16N2: return "QAM16N2";
+    case FREEDV_MODE_QAM64C2: return "QAM64C2";
+    case FREEDV_MODE_QAM64C2W: return "QAM64C2W";
     case MERCURY_MODE_MFSK: return "MFSK";
     case MERCURY_MODE_MFSK_N32: return "MFSK500";
     case MERCURY_MODE_MFSK_W2:  return "MFSK2K";
     case MERCURY_MODE_PSK3:     return "PSK3";
+    case MERCURY_MODE_PSKC:     return "PSKC";
     default: return "";
     }
 }
@@ -124,13 +166,10 @@ static ui_ctx_t       *g_ui_ctx = NULL;
 static int ui_apply_ptt_config(ui_ctx_t *ctx, const ptt_config_t *config)
 {
     int rc = radio_io_restart(config);
-    if (rc != 0)
-    {
-        HLOGE(UI_LOG_TAG, "PTT restart failed (method=%s device=%s rc=%d)",
-              cfg_ptt_method_name(config->method), config->device, rc);
-        return rc;
-    }
 
+    /* Persist valid settings even if the radio is currently off or unplugged so
+     * the operator does not lose their radio model / port selection on restart.
+     * Invalid inputs were already rejected before calling this helper. */
     pthread_mutex_lock(&ctx->cfg_mutex);
     ctx->cfg.ptt = *config;
     if (ctx->cfg_path[0] && cfg_write(&ctx->cfg, ctx->cfg_path))
@@ -138,6 +177,13 @@ static int ui_apply_ptt_config(ui_ctx_t *ctx, const ptt_config_t *config)
     pthread_mutex_unlock(&ctx->cfg_mutex);
 
     ctx->radio_list_pending = 1;
+    if (rc != 0)
+    {
+        HLOGE(UI_LOG_TAG, "PTT restart failed (method=%s device=%s rc=%d); settings saved for next start",
+              cfg_ptt_method_name(config->method), config->device, rc);
+        return rc;
+    }
+
     HLOGI(UI_LOG_TAG, "PTT restarted (method=%s device=%s)",
           cfg_ptt_method_name(config->method),
           config->device[0] ? config->device : "none");
@@ -181,6 +227,27 @@ int ui_comm_handle_command(ui_ctx_t *ctx, const ws_command_t *cmd)
                                   new_audio_system != current_system);
         bool have_capture = cmd->value[0] != '\0';
         bool have_playback = cmd->value2[0] != '\0';
+
+        /* Refuse to open or persist an unresolved ALSA mismatch placeholder on
+         * the current subsystem.  If the operator switches subsystem while a
+         * client sends the old __unresolved__: placeholder, drop it so the new
+         * subsystem resolves its own default cleanly. */
+        static const char k_unresolved_prefix[] = "__unresolved__:";
+        size_t prefix_len = sizeof(k_unresolved_prefix) - 1;
+        bool cap_has_prefix = have_capture && strncmp(cmd->value, k_unresolved_prefix, prefix_len) == 0;
+        bool play_has_prefix = have_playback && strncmp(cmd->value2, k_unresolved_prefix, prefix_len) == 0;
+        if (!subsystem_changed &&
+            (cap_has_prefix || play_has_prefix ||
+             (!have_capture && audioio_device_unresolved(1)) ||
+             (!have_playback && audioio_device_unresolved(0))))
+        {
+            HLOGW(UI_LOG_TAG, "Refusing to apply unresolved audio device -- select a connected device");
+            return -1;
+        }
+        if (cap_has_prefix)
+            have_capture = false;
+        if (play_has_prefix)
+            have_playback = false;
 
         if (have_capture)
         {
@@ -285,7 +352,9 @@ int ui_comm_handle_command(ui_ctx_t *ctx, const ws_command_t *cmd)
             return -1;
         }
 
-        snprintf(config.device, sizeof(config.device), "%s", cmd->value2);
+        /* GPIO carries its chip in value2; the serial/Hamlib device stays. */
+        if (config.method != PTT_METHOD_GPIO)
+            snprintf(config.device, sizeof(config.device), "%s", cmd->value2);
         if (cmd->value3[0])
             config.hamlib_model = atoi(cmd->value3);
         if (cmd->value4[0])
@@ -293,27 +362,68 @@ int ui_comm_handle_command(ui_ctx_t *ctx, const ws_command_t *cmd)
         if (config.hamlib_serial_speed < 0)
             config.hamlib_serial_speed = 0;
 
-        /* Older clients omit the advanced fields; retain their current
-         * values in that case so applying an unrelated PTT change is safe. */
-        if (cmd->value5[0] &&
-            !cfg_ptt_line_parse(cmd->value5, &config.serial_line)) {
-            HLOGE(UI_LOG_TAG, "Invalid serial PTT line from UI: %s", cmd->value5);
-            return -1;
-        }
-        if (cmd->value6[0] &&
-            !cfg_ptt_invert_parse(cmd->value6, &config.serial_invert_rts,
-                                  &config.serial_invert_dtr)) {
-            HLOGE(UI_LOG_TAG, "Invalid serial PTT inversion from UI: %s", cmd->value6);
-            return -1;
-        }
-        if (cmd->value7[0]) {
-            char *end = NULL;
-            long gpio = strtol(cmd->value7, &end, 10);
-            if (!end || *end != '\0' || gpio < 1 || gpio > 4) {
-                HLOGE(UI_LOG_TAG, "Invalid CM108 GPIO from UI: %s", cmd->value7);
+        /* GPIO PTT reuses the existing WS command fields:
+         *   value2 = gpio chip
+         *   value6 = invert (true/false)
+         *   value7 = BCM GPIO line
+         *
+         * Do not run the serial/CM108 parsers for GPIO: their value7
+         * range is deliberately limited to CM108 GPIO 1..4. */
+        if (config.method == PTT_METHOD_GPIO) {
+            if (cmd->value2[0])
+                snprintf(config.gpio_chip, sizeof(config.gpio_chip), "%s",
+                         cmd->value2);
+
+            if (cmd->value6[0]) {
+                if (strcmp(cmd->value6, "true") == 0 ||
+                    strcmp(cmd->value6, "1") == 0) {
+                    config.gpio_invert = true;
+                } else if (strcmp(cmd->value6, "false") == 0 ||
+                           strcmp(cmd->value6, "0") == 0) {
+                    config.gpio_invert = false;
+                } else {
+                    HLOGE(UI_LOG_TAG, "Invalid GPIO inversion from UI: %s",
+                          cmd->value6);
+                    return -1;
+                }
+            }
+
+            if (cmd->value7[0]) {
+                char *end = NULL;
+                errno = 0;
+                unsigned long gpio = strtoul(cmd->value7, &end, 10);
+                if (cmd->value7[0] == '-' || errno == ERANGE ||
+                    !end || end == cmd->value7 || *end != '\0' ||
+                    gpio > INT_MAX) {
+                    HLOGE(UI_LOG_TAG, "Invalid GPIO line from UI: %s",
+                          cmd->value7);
+                    return -1;
+                }
+                config.gpio_line = (unsigned int)gpio;
+            }
+        } else {
+            /* Older clients omit the advanced fields; retain their current
+             * values in that case so applying an unrelated PTT change is safe. */
+            if (cmd->value5[0] &&
+                !cfg_ptt_line_parse(cmd->value5, &config.serial_line)) {
+                HLOGE(UI_LOG_TAG, "Invalid serial PTT line from UI: %s", cmd->value5);
                 return -1;
             }
-            config.cm108_gpio = (int)gpio;
+            if (cmd->value6[0] &&
+                !cfg_ptt_invert_parse(cmd->value6, &config.serial_invert_rts,
+                                      &config.serial_invert_dtr)) {
+                HLOGE(UI_LOG_TAG, "Invalid serial PTT inversion from UI: %s", cmd->value6);
+                return -1;
+            }
+            if (cmd->value7[0]) {
+                char *end = NULL;
+                long gpio = strtol(cmd->value7, &end, 10);
+                if (!end || *end != '\0' || gpio < 1 || gpio > 4) {
+                    HLOGE(UI_LOG_TAG, "Invalid CM108 GPIO from UI: %s", cmd->value7);
+                    return -1;
+                }
+                config.cm108_gpio = (int)gpio;
+            }
         }
 
         if (config.method == PTT_METHOD_HAMLIB && config.hamlib_model <= 0) {
@@ -330,6 +440,74 @@ int ui_comm_handle_command(ui_ctx_t *ctx, const ws_command_t *cmd)
         bool enable = (strcmp(cmd->value, "off") != 0);
         ui_comm_set_waterfall(enable);
         HLOGI(UI_LOG_TAG, "Waterfall %s by UI command", enable ? "enabled" : "disabled");
+
+    } else if (strcmp(cmd->command, "set_tcp_ports") == 0) {
+        /* The TNC ports (issue #722): value = ARQ base port (control; data is
+         * base + 1), value2 = broadcast port.  Saved to mercury.ini and used
+         * from the next start: the listeners are not moved under a client
+         * that may be connected to them. */
+        char *end1 = NULL, *end2 = NULL;
+        long arq = strtol(cmd->value, &end1, 10);
+        long bc  = strtol(cmd->value2, &end2, 10);
+        if (!cmd->value[0] || *end1 || !cmd->value2[0] || *end2) {
+            HLOGE(UI_LOG_TAG, "set_tcp_ports: ports must be numbers (got \"%s\", \"%s\")",
+                  cmd->value, cmd->value2);
+            return -1;
+        }
+        const char *why = ui_comm_tcp_ports_problem(arq, bc, ctx->ws_port);
+        if (why) {
+            HLOGE(UI_LOG_TAG, "set_tcp_ports: %s", why);
+            return -1;
+        }
+        /* Unlike the live settings, this one does nothing until it is on
+         * disk: an unsaved change must be an error the UI can show, not a
+         * "saved" that the next start contradicts. */
+        pthread_mutex_lock(&ctx->cfg_mutex);
+        int old_arq = ctx->cfg.arq_tcp_base_port;
+        int old_bc  = ctx->cfg.broadcast_tcp_port;
+        ctx->cfg.arq_tcp_base_port  = (int)arq;
+        ctx->cfg.broadcast_tcp_port = (int)bc;
+        bool saved = ctx->cfg_path[0] && cfg_write(&ctx->cfg, ctx->cfg_path);
+        if (!saved) {
+            /* Put them back, so a later save of another setting does not
+             * write ports the operator was told were not saved. */
+            ctx->cfg.arq_tcp_base_port  = old_arq;
+            ctx->cfg.broadcast_tcp_port = old_bc;
+        }
+        pthread_mutex_unlock(&ctx->cfg_mutex);
+        if (!saved) {
+            HLOGE(UI_LOG_TAG, "set_tcp_ports: cannot save to \"%s\"; ports unchanged",
+                  ctx->cfg_path);
+            return -1;
+        }
+        HLOGI(UI_LOG_TAG, "TCP ports saved to %s: ARQ %ld/%ld, broadcast %ld, used from the next start",
+              ctx->cfg_path, arq, arq + 1, bc);
+
+    } else if (strcmp(cmd->command, "set_answer_bw500") == 0) {
+        /* Settings > Connections, "Accept 500 Hz connections" (VARA HF has
+         * the same box): arq:answer_bw500, value "on" or "off".  Live from
+         * the next CALL, and saved to mercury.ini. */
+        bool on;
+        if (strcmp(cmd->value, "on") == 0)
+            on = true;
+        else if (strcmp(cmd->value, "off") == 0)
+            on = false;
+        else {
+            HLOGE(UI_LOG_TAG, "set_answer_bw500: value must be on or off (got \"%s\")", cmd->value);
+            return -1;
+        }
+        arq_protocol_set_answer_bw500(on);
+        HLOGI(UI_LOG_TAG, "500 Hz connections %s by UI command (arq:answer_bw500 = %s)",
+              on ? "accepted" : "refused", on ? "true" : "false");
+        pthread_mutex_lock(&ctx->cfg_mutex);
+        ctx->cfg.answer_bw500 = on;
+        bool saved = ctx->cfg_path[0] && cfg_write(&ctx->cfg, ctx->cfg_path);
+        pthread_mutex_unlock(&ctx->cfg_mutex);
+        if (!saved) {
+            HLOGE(UI_LOG_TAG, "set_answer_bw500: in use now, but not saved to \"%s\"", ctx->cfg_path);
+            return -1;
+        }
+        HLOGI(UI_LOG_TAG, "Config saved to %s", ctx->cfg_path);
 
     } else if (strcmp(cmd->command, "set_tx_gain") == 0) {
         /* value carries the dB string; clamp to plan range and convert to
@@ -389,6 +567,13 @@ int ui_comm_handle_command(ui_ctx_t *ctx, const ws_command_t *cmd)
             HLOGI(UI_LOG_TAG, "Config saved to %s", ctx->cfg_path);
         pthread_mutex_unlock(&ctx->cfg_mutex);
 
+    } else if (strcmp(cmd->command, "refresh_devices") == 0) {
+        /* Re-list the audio devices for every client.  The list is read when
+         * a client connects and after set_audio_config; a device plugged in
+         * later (a Digirig on a Mac, issue #556) showed up only after a
+         * restart.  The UI sends this when the Soundcards dialog opens. */
+        ctx->soundcard_list_pending = 1;
+
     } else {
         HLOGW(UI_LOG_TAG, "Unknown UI command: %s", cmd->command);
         return -1;
@@ -437,14 +622,42 @@ void ui_comm_get_tcp_ports(int *arq_base_port, int *broadcast_port)
 {
     ui_ctx_t *ctx = g_ui_ctx;
     if (!ctx) {
-        if (arq_base_port) *arq_base_port = 8300;
-        if (broadcast_port) *broadcast_port = 8100;
+        if (arq_base_port) *arq_base_port = DEFAULT_ARQ_PORT;
+        if (broadcast_port) *broadcast_port = DEFAULT_BROADCAST_PORT;
+        return;
+    }
+    if (arq_base_port) *arq_base_port = ctx->live_arq_tcp_base_port;
+    if (broadcast_port) *broadcast_port = ctx->live_broadcast_tcp_port;
+}
+
+void ui_comm_get_saved_tcp_ports(int *arq_base_port, int *broadcast_port)
+{
+    ui_ctx_t *ctx = g_ui_ctx;
+    if (!ctx) {
+        if (arq_base_port) *arq_base_port = DEFAULT_ARQ_PORT;
+        if (broadcast_port) *broadcast_port = DEFAULT_BROADCAST_PORT;
         return;
     }
     pthread_mutex_lock(&ctx->cfg_mutex);
     if (arq_base_port) *arq_base_port = ctx->cfg.arq_tcp_base_port;
     if (broadcast_port) *broadcast_port = ctx->cfg.broadcast_tcp_port;
     pthread_mutex_unlock(&ctx->cfg_mutex);
+}
+
+const char *ui_comm_tcp_ports_problem(long arq_base_port, long broadcast_port,
+                                      int ui_port)
+{
+    /* The ranges are cfg_port_ok's, as the file and the -p/-b flags check. */
+    if (!cfg_port_ok(arq_base_port, CFG_PORT_ARQ_BASE))
+        return "the ARQ base port must be 1-65534 (its data port is base + 1)";
+    if (!cfg_port_ok(broadcast_port, CFG_PORT_BROADCAST))
+        return "the broadcast port must be 1-65535";
+    if (broadcast_port == arq_base_port || broadcast_port == arq_base_port + 1)
+        return "the broadcast port must not be the ARQ control or data port";
+    if (ui_port > 0 && (ui_port == arq_base_port || ui_port == arq_base_port + 1 ||
+                        ui_port == broadcast_port))
+        return "the port is already the UI port";
+    return NULL;
 }
 
 // ---------------- UI PUBLISHER THREAD ----------------
@@ -478,9 +691,8 @@ int ui_comm_get_audio_devices(ui_device_kind_t kind, ui_device_t *out, int max,
     }
 
     int cap = (max < 32) ? max : 32;
-    int count = get_soundcard_list(
-        atomic_load_explicit(&ctx->audio_system, memory_order_relaxed),
-        mode, ids, names, cap);
+    int subsys = atomic_load_explicit(&ctx->audio_system, memory_order_relaxed);
+    int count = get_soundcard_list(subsys, mode, ids, names, cap);
     if (count < 0)
         count = 0;
 
@@ -494,10 +706,71 @@ int ui_comm_get_audio_devices(ui_device_kind_t kind, ui_device_t *out, int max,
 
     ui_devices_disambiguate(out, count);
 
+    const char *sel = (kind == UI_DEV_CAPTURE) ? ctx->selected_capture_dev
+                                               : ctx->selected_playback_dev;
+    bool unresolved = audioio_device_unresolved(mode);
     if (selected && sel_len)
-        snprintf(selected, sel_len, "%s",
-                 (kind == UI_DEV_CAPTURE) ? ctx->selected_capture_dev
-                                          : ctx->selected_playback_dev);
+    {
+        if (unresolved && sel[0] != '\0')
+            snprintf(selected, sel_len, "__unresolved__:%.*s",
+                     (int)sel_len - 16, sel);
+        else
+            snprintf(selected, sel_len, "%s", sel);
+    }
+
+    /* Keep a saved device visible when it is absent from enumeration (e.g.
+     * radio powered off or USB codec unplugged) or when an ALSA index was
+     * reused by a different card (unresolved mismatch), so the UI does not
+     * fall back to "default" or highlight the wrong card.  Prefer the saved
+     * friendly name over raw IDs/GUIDs.  Skip subsystems that never enumerate
+     * devices (RTP/FIFO/SOCK/NULL/SHM), where a configured address/path is
+     * valid despite an empty list. */
+    bool enumerates = (subsys != AUDIO_SUBSYSTEM_SHM &&
+                       subsys != AUDIO_SUBSYSTEM_NULL &&
+                       subsys != AUDIO_SUBSYSTEM_FIFO &&
+                       subsys != AUDIO_SUBSYSTEM_SOCK &&
+                       subsys != AUDIO_SUBSYSTEM_RTP);
+    if (enumerates && sel[0] != '\0' && strcmp(sel, "default") != 0 && count < max)
+    {
+        bool found = false;
+        if (!unresolved)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                if (strcmp(out[i].id, sel) == 0)
+                {
+                    found = true;
+                    break;
+                }
+            }
+        }
+        if (!found)
+        {
+            char label[sizeof(out[0].name)] = "";
+            pthread_mutex_lock(&ctx->cfg_mutex);
+            const char *cfg_id = (kind == UI_DEV_CAPTURE) ? ctx->cfg.input_device
+                                                          : ctx->cfg.output_device;
+            const char *cfg_name = (kind == UI_DEV_CAPTURE) ? ctx->cfg.input_device_name
+                                                            : ctx->cfg.output_device_name;
+            if (cfg_name[0] && strcmp(cfg_id, sel) == 0)
+                snprintf(label, sizeof(label), "%.*s", (int)sizeof(label) - 1, cfg_name);
+            pthread_mutex_unlock(&ctx->cfg_mutex);
+
+            if (!label[0])
+                snprintf(label, sizeof(label), "%.*s", (int)sizeof(label) - 1, sel);
+
+            if (unresolved)
+                snprintf(out[count].id, sizeof(out[count].id), "__unresolved__:%.*s",
+                         (int)sizeof(out[count].id) - 16, sel);
+            else
+                snprintf(out[count].id, sizeof(out[count].id), "%.*s",
+                         (int)sizeof(out[count].id) - 1, sel);
+            /* Leave room for " (not connected)" (16 chars + NUL). */
+            snprintf(out[count].name, sizeof(out[count].name), "%.*s (not connected)",
+                     (int)sizeof(out[count].name) - 17, label);
+            count++;
+        }
+    }
 
     free(ids);
     free(names);
@@ -641,8 +914,8 @@ static void ui_gather_status(ui_ctx_t *ctx, ui_status_t *out)
 
     out->bitrate_bps = (int)tnc_get_last_bitrate_bps();
     out->snr_db      = (double)tnc_get_last_snr();
-    /* The carousel reports no dB value for our signal, only the rung the
-     * peer hears us on (peer_hears_mode, below). */
+    /* How the peer hears us: its last report in a carousel session (below),
+     * with the rung it hears us on (peer_hears_mode). */
     out->peer_snr_valid = false;
     out->peer_snr_db    = UI_SNR_UNKNOWN_DB;
 
@@ -662,6 +935,12 @@ static void ui_gather_status(ui_ctx_t *ctx, ui_status_t *out)
         if (snap.in_carousel)
             snprintf(out->peer_hears_mode, sizeof(out->peer_hears_mode), "%s",
                      ui_arq_mode_name(snap.car_peer_mode));
+        if (snap.in_carousel && snap.car_peer_snr_valid)
+        {
+            out->peer_snr_valid  = true;
+            out->peer_snr_db     = (double)snap.car_peer_snr_db;
+            out->peer_snr_age_ms = snap.car_peer_snr_age_ms;
+        }
     }
 
     int ctl_status  = net_get_status(CTL_TCP_PORT);
@@ -676,6 +955,7 @@ static void ui_gather_status(ui_ctx_t *ctx, ui_status_t *out)
                                                       &out->freq_offset_age_ms);
 
     out->waterfall_enabled = ctx->waterfall_enabled ? true : false;
+    out->answer_bw500 = atomic_load(&arq_answer_bw500) != 0;
 
     /* The broadcast plane: listen mode, what holds the modem, the carousel. */
     {
@@ -748,7 +1028,7 @@ void *ui_publisher_thread(void *arg)
     HLOGI(UI_LOG_TAG, "Publisher started - sending status every %dms",
            UI_PUBLISH_INTERVAL_US / 1000);
 
-    while (!mercury_stop)
+    while (!mercury_stop && atomic_load_explicit(&ctx->pub_run, memory_order_acquire))
     {
         /* One gather, published two ways: struct to the embedded UI, JSON to
          * remote clients. */
@@ -805,10 +1085,8 @@ void *ui_publisher_thread(void *arg)
         }
 
         // --- Send capture/playback device lists and input channel when a new UI client connects ---
-        if (ctx->soundcard_list_pending)
+        if (atomic_exchange_explicit(&ctx->soundcard_list_pending, 0, memory_order_acq_rel))
         {
-            ctx->soundcard_list_pending = 0;
-
             /* Same enumerator the embedded UI calls, rendered as JSON.
              * devs[] and the JSON scratch go on the heap: 32 ui_device_t is
              * 16 KB and buf another 18 KB, which is far too much for a thread
@@ -887,10 +1165,8 @@ void *ui_publisher_thread(void *arg)
         }
 
         // --- Send PTT/Hamlib choices at startup and after config changes ---
-        if (ctx->radio_list_pending)
+        if (atomic_exchange_explicit(&ctx->radio_list_pending, 0, memory_order_acq_rel))
         {
-            ctx->radio_list_pending = 0;
-
             /* Same enumerator the embedded UI calls (hamlib's list is long, so
              * this one is heap-allocated), rendered as JSON. */
             const int   max_radios = 513;          /* 512 rigs + "None" */
@@ -907,6 +1183,18 @@ void *ui_publisher_thread(void *arg)
                 char sel[16] = "", dev_path[512] = "", ptt_method[32] = "none";
                 char ptt_line[16] = "rts", ptt_invert[16] = "none";
                 int  serial_speed = 0, cm108_gpio = PTT_CM108_GPIO_DEFAULT;
+                ptt_config_t current_ptt;
+                char gpio_chip_json[PTT_DEVICE_PATH_MAX * 6 + 1];
+                memset(&current_ptt, 0, sizeof(current_ptt));
+                radio_io_get_config(&current_ptt);
+
+                if (!ui_json_escape_string(current_ptt.gpio_chip,
+                                           gpio_chip_json,
+                                           sizeof(gpio_chip_json))) {
+                    HLOGE(UI_LOG_TAG, "Failed to escape GPIO chip path for JSON");
+                    gpio_chip_json[0] = '\0';
+                }
+
                 int  count = ui_comm_get_radio_list(radios, max_radios, sel, sizeof(sel),
                                                     dev_path, sizeof(dev_path), &serial_speed,
                                                     ptt_method, sizeof(ptt_method),
@@ -921,9 +1209,13 @@ void *ui_publisher_thread(void *arg)
                         "{\"type\":\"radio_list\",\"selected\":\"%s\",\"device_path\":\"%s\","
                         "\"serial_speed\":%d,\"ptt_method\":\"%s\","
                         "\"ptt_line\":\"%s\",\"ptt_invert\":\"%s\","
-                        "\"cm108_gpio\":%d,\"list\":[",
+                        "\"cm108_gpio\":%d,"
+                        "\"gpio_chip\":\"%s\",\"gpio_line\":%u,\"gpio_invert\":%s,"
+                        "\"list\":[",
                         sel, dev_path, serial_speed, ptt_method, ptt_line,
-                        ptt_invert, cm108_gpio);
+                        ptt_invert, cm108_gpio,
+                        gpio_chip_json, current_ptt.gpio_line,
+                        current_ptt.gpio_invert ? "true" : "false");
                     for (int i2 = 0; i2 < count && pos < 65536 - 160; i2++)
                         pos += snprintf(buf + pos, 65536 - pos, "%s{\"name\":\"%s\",\"id\":\"%s\"}",
                                         i2 ? "," : "", radios[i2].name, radios[i2].id);
@@ -936,10 +1228,8 @@ void *ui_publisher_thread(void *arg)
         }
 
         // --- Send persisted chat history when a new UI client connects ---
-        if (ctx->history_pending)
+        if (atomic_exchange_explicit(&ctx->history_pending, 0, memory_order_acq_rel))
         {
-            ctx->history_pending = 0;
-
             size_t count = 0, snap_len = 0;
             char *snap = msg_store_snapshot(&count, &snap_len);
             bool owned = (snap != NULL);
@@ -963,7 +1253,10 @@ void *ui_publisher_thread(void *arg)
                 free(snap);
         }
 
-        hermes_usleep(UI_PUBLISH_INTERVAL_US);
+        /* Sleep in slices so ui_comm_shutdown()'s join returns promptly. */
+        for (int s = 0; s < 10 && !mercury_stop &&
+                        atomic_load_explicit(&ctx->pub_run, memory_order_acquire); s++)
+            hermes_usleep(UI_PUBLISH_INTERVAL_US / 10);
     }
 
     HLOGI(UI_LOG_TAG, "Publisher shutting down");
@@ -1093,6 +1386,8 @@ int ui_comm_init(ui_ctx_t *ctx, uint16_t ws_port, bool tls_enabled,
         ctx->cfg = *initial_cfg;
     else
         cfg_set_defaults(&ctx->cfg);
+    ctx->live_arq_tcp_base_port  = ctx->cfg.arq_tcp_base_port;
+    ctx->live_broadcast_tcp_port = ctx->cfg.broadcast_tcp_port;
     if (cfg_path) {
         strncpy(ctx->cfg_path, cfg_path, sizeof(ctx->cfg_path) - 1);
         ctx->cfg_path[sizeof(ctx->cfg_path) - 1] = '\0';
@@ -1112,13 +1407,17 @@ int ui_comm_init(ui_ctx_t *ctx, uint16_t ws_port, bool tls_enabled,
     }
     HLOGI(UI_LOG_TAG, "UI transport ready");
 
-    // Start publisher thread - periodic status broadcaster (via WebSocket)
+    // Start publisher thread - periodic status broadcaster (via WebSocket).
+    // Joinable, not detached: ui_comm_shutdown() joins it so it can never
+    // outlive ctx (a caller may reuse or free ctx right after shutdown).
+    atomic_store_explicit(&ctx->pub_run, true, memory_order_release);
     if (pthread_create(&ctx->pub_tid, NULL, ui_publisher_thread, ctx) != 0) {
+        atomic_store_explicit(&ctx->pub_run, false, memory_order_release);
         HLOGE(UI_LOG_TAG, "pthread_create(pub) failed: %s", strerror(errno));
         ui_transport_shutdown();
         return -1;
     }
-    pthread_detach(ctx->pub_tid);
+    ctx->pub_started = true;
     HLOGI(UI_LOG_TAG, "Publisher thread started");
 
     if (waterfall_enabled) {
@@ -1154,6 +1453,14 @@ void ui_comm_shutdown(ui_ctx_t *ctx)
         ctx->spec_tid = 0;
     }
     pthread_mutex_unlock(&ctx->cfg_mutex);
+
+    // Stop and join the status publisher before the transport goes down: it
+    // broadcasts through the transport and reads ctx on every pass.
+    atomic_store_explicit(&ctx->pub_run, false, memory_order_release);
+    if (ctx->pub_started) {
+        pthread_join(ctx->pub_tid, NULL);
+        ctx->pub_started = false;
+    }
 
     ui_transport_shutdown();
     // NOTE: cfg_mutex is deliberately NOT destroyed.  ui_comm_set_waterfall

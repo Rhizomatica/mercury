@@ -84,6 +84,7 @@ static int mode_from_name(const char *s)
         {"DATAC16", FREEDV_MODE_DATAC16}, {"DATAC15", FREEDV_MODE_DATAC15}, {"DATAC4", FREEDV_MODE_DATAC4},
         {"DATAC3", FREEDV_MODE_DATAC3},   {"DATAC1", FREEDV_MODE_DATAC1},
         {"DATAC17", FREEDV_MODE_DATAC17}, {"QAM16C2", FREEDV_MODE_QAM16C2},
+        {"QAM16C2W", FREEDV_MODE_QAM16C2W}, {"QAM64C2", FREEDV_MODE_QAM64C2}, {"QAM64C2W", FREEDV_MODE_QAM64C2W},
     };
     for (size_t i = 0; i < sizeof(t) / sizeof(t[0]); i++)
         if (!strcmp(s, t[i].n)) return t[i].m;

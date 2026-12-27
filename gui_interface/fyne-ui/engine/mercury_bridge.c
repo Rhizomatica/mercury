@@ -13,6 +13,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#ifndef _WIN32
+#include <sys/stat.h>          /* mkdir: config_template_create */
+#endif
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
 
 #include "cfg_utils.h"
 #include "mercury_engine.h"
@@ -30,6 +36,7 @@
 #include "bcast_file.h"
 #include "bcast_carousel.h"
 #include "bcast_rx_host.h"
+#include "bcast_aead.h"
 
 /* Print the startup version banner (same text the daemon prints), so the UI
  * announces its version on the terminal too.  Resolved here, in a unit the
@@ -38,6 +45,91 @@ void mercury_print_version(void)
 {
     mercury_print_version_banner();
     fflush(stdout);
+}
+
+/* The config file the engine uses, as a full path, and whether it was read.
+ * A relative path names a file in the working directory, which for a UI
+ * started from a desktop menu is not where the user looks. */
+static char g_config_path[1024];
+static bool g_config_loaded;
+static bool g_config_created;   /* the template, made at this start */
+
+static void config_path_absolute(const char *path, char *out, size_t n)
+{
+    out[0] = '\0';
+    if (!path || !path[0])
+        return;
+#ifdef _WIN32
+    if (_fullpath(out, path, n) != NULL)
+        return;
+#else
+    if (path[0] == '/')
+    {
+        snprintf(out, n, "%s", path);
+        return;
+    }
+    char cwd[768];
+    if (getcwd(cwd, sizeof(cwd)) != NULL)
+    {
+        const char *rel = (path[0] == '.' && path[1] == '/') ? path + 2 : path;
+        if (snprintf(out, n, "%s/%s", cwd, rel) < (int)n)
+            return;             /* else too long: the path as given, below */
+    }
+#endif
+    snprintf(out, n, "%s", path);
+}
+
+/* No configuration file anywhere the engine looks: create one, a template
+ * with every setting commented out at its default (cfg_write_template), so
+ * a UI user has a file to find and edit, and the UI's saves go to it from
+ * the first start.  Where: the file the UI asked for (macOS: Application
+ * Support; Windows: next to the .exe; the phones: their own folder) or the
+ * one -C names.  On a desktop POSIX system the UI asks for "mercury.ini" in
+ * the working folder, which for a menu launch is the home folder; there the
+ * file goes where the engine's own search finds it from any folder
+ * ($XDG_CONFIG_HOME/mercury, else ~/.config/mercury).  True when created. */
+static bool config_template_create(int argc, char **argv, const char *cfg_path)
+{
+    bool cli_config = false;
+    for (int i = 1; i < argc && argv && argv[i]; i++)
+        if (!strncmp(argv[i], "-C", 2))
+            cli_config = true;
+
+    char path[1024];
+    snprintf(path, sizeof(path), "%s", cfg_path);
+#if !defined(_WIN32) && !defined(__ANDROID__) && !(defined(__APPLE__) && TARGET_OS_IPHONE)
+    if (!cli_config && !strcmp(cfg_path, "mercury.ini"))
+    {
+        const char *xdg = getenv("XDG_CONFIG_HOME"), *home = getenv("HOME");
+        char dir[900];
+        if (xdg && xdg[0])
+        {
+            /* Set but not there yet: the engine's search looks under it
+             * all the same (cli_find_config), so make it. */
+            snprintf(dir, sizeof(dir), "%s", xdg);
+            (void)mkdir(dir, 0755);
+        }
+        else if (home && home[0])
+        {
+            snprintf(dir, sizeof(dir), "%s/.config", home);
+            (void)mkdir(dir, 0755);
+        }
+        else
+            return false;
+        size_t len = strlen(dir);
+        snprintf(dir + len, sizeof(dir) - len, "/mercury");
+        (void)mkdir(dir, 0755);
+        snprintf(path, sizeof(path), "%s/mercury.ini", dir);
+    }
+#else
+    (void)cli_config;
+#endif
+    if (!cfg_write_template(path))
+        return false;
+    printf("Created configuration file %s (every setting commented out, at its "
+           "built-in default)\n", path);
+    fflush(stdout);
+    return true;
 }
 
 /* ------------------------------------------------------------------ */
@@ -93,6 +185,21 @@ int mercury_init(int argc, char **argv, const char *default_config, const char *
     int rc = mercury_cli_parse(argc, argv,
                                (default_config && default_config[0]) ? default_config : "mercury.ini",
                                &cli);
+    /* No file found: create the template and read it as the daemon would,
+     * so its path is the one the UI saves to. */
+    g_config_created = false;
+    if (rc == 0 && !cli.cfg_loaded && access(cli.cfg_path, F_OK) != 0 &&
+        config_template_create(argc, argv, cli.cfg_path))
+    {
+        g_config_created = true;
+        rc = mercury_cli_parse(argc, argv,
+                               (default_config && default_config[0]) ? default_config : "mercury.ini",
+                               &cli);
+    }
+    /* Before the error return: a file that is there but cannot be read is
+     * the case where the UI most needs to name it. */
+    config_path_absolute(cli.cfg_path, g_config_path, sizeof(g_config_path));
+    g_config_loaded = cli.cfg_loaded;
     if (rc != 0)
         return rc == MERCURY_CLI_CONFIG_ERROR ? MERCURY_INIT_CONFIG_ERROR : -1;
 
@@ -100,9 +207,68 @@ int mercury_init(int argc, char **argv, const char *default_config, const char *
      * daemon-only) and always enables the UI websocket. */
     cli.cfg.ui_enabled = true;
 
+    /* Broadcast files carry the same sealed format as hermes-broadcast
+     * (bcast_aead.h).  Only with [crypto] on: a station without the broadcast
+     * key -- most ARQ-only ones -- keeps sending and receiving files clear. */
+    if (strcmp(cli.cfg.crypto_mode, "off") != 0 && bcast_aead_available())
+    {
+        uint8_t key[BCAST_AEAD_KEYLEN];
+
+        bool required = strcmp(cli.cfg.crypto_mode, "required") == 0;
+        if (bcast_aead_key_load(cli.cfg.crypto_broadcast_key_file, key) == 0)
+            bcast_file_set_key(key, required);
+        else
+        {
+            /* In required mode no file goes or is taken clear (bcast_file.c). */
+            bcast_file_set_key(NULL, required);
+            fprintf(stderr, "mercury: no 32-byte broadcast key at %s; broadcast "
+                            "files %s\n", cli.cfg.crypto_broadcast_key_file,
+                    required ? "are neither sent nor received ([crypto] mode = required)"
+                             : "stay clear");
+        }
+        memset(key, 0, sizeof(key));
+    }
+
     const char *log = cli.log_file_path ? cli.log_file_path : log_path;
-    return mercury_engine_init(&cli.cfg, cli.cfg_path, log, cli.log_file_jsonl,
-                               cli.startup_mode, cli.test_mode);
+    mercury_engine_set_keep_on_radio_fail(true);
+    rc = mercury_engine_init(&cli.cfg, cli.cfg_path, log, cli.log_file_jsonl,
+                             cli.startup_mode, cli.test_mode);
+    if (rc == 0)
+    {
+        /* The "Loaded configuration" line went to stdout before the log was
+         * open, and a UI started from a desktop menu has no terminal. */
+        if (g_config_loaded && g_config_created)
+            HLOGI("engine", "Created configuration file %s: every setting in it "
+                  "is commented out, at its built-in default; edit it, or change "
+                  "settings in the UI", g_config_path);
+        else if (g_config_loaded)
+            HLOGI("engine", "Configuration loaded from %s", g_config_path);
+        else
+            HLOGW("engine", "No configuration file found: running on built-in "
+                  "defaults; settings changed in the UI are saved to %s",
+                  g_config_path);
+    }
+    return rc;
+}
+
+const char *mercury_config_path(void)
+{
+    return g_config_path[0] ? g_config_path : NULL;
+}
+
+int mercury_config_loaded(void)
+{
+    return g_config_loaded ? 1 : 0;
+}
+
+int mercury_config_created(void)
+{
+    return g_config_created ? 1 : 0;
+}
+
+int mercury_radio_ok(void)
+{
+    return mercury_engine_radio_init_failed() ? 0 : 1;
 }
 
 const char *mercury_log_status(void)
@@ -214,6 +380,18 @@ int mercury_ui_get_radio_list(ui_device_t *out, int max,
                                   ptt_invert, (size_t)invert_len, cm108_gpio);
 }
 
+void mercury_ui_get_gpio_ptt(char *chip, int chip_len, int *line, int *invert)
+{
+    ptt_config_t config;
+    radio_io_get_config(&config);
+    if (chip && chip_len > 0)
+        snprintf(chip, (size_t)chip_len, "%s", config.gpio_chip);
+    if (line)
+        *line = (int)config.gpio_line;
+    if (invert)
+        *invert = config.gpio_invert;
+}
+
 int mercury_ui_get_input_channel(void)
 {
     return ui_comm_get_input_channel();
@@ -251,6 +429,11 @@ void mercury_ui_set_waterfall(bool enabled)
 void mercury_ui_get_tcp_ports(int *arq_base_port, int *broadcast_port)
 {
     ui_comm_get_tcp_ports(arq_base_port, broadcast_port);
+}
+
+void mercury_ui_get_saved_tcp_ports(int *arq_base_port, int *broadcast_port)
+{
+    ui_comm_get_saved_tcp_ports(arq_base_port, broadcast_port);
 }
 
 int mercury_ui_get_history(char *out, int out_len)

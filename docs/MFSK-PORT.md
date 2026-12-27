@@ -457,8 +457,13 @@ symbols per 32-bit hash, so it must be rehashed for longer suffixes.
 The dB bought back by the threshold is the whole trade:
 
 - plain 16-symbol pattern, threshold 8/16 — usable to about **−15 dB**, but
-  addresses nobody.  Fine for the in-session connect confirm, which is what
-  ships: the session already exists and the correlator window is bounded.
+  carries no address of its own: no symbol names a station.  Fine inside a
+  session, where the session already exists and the correlator window is
+  bounded, and where since a9f14a2b the tone lists are the session's
+  (`mfsk_session_patterns`, from the CRC seed), so another pair's patterns are
+  not read as ours.  That is what the DISCONNECT reply and the carousel's
+  ACK/BREAK answers use today (the in-session connect confirm that first used
+  it was removed in 6d8d2ccb; see the note below).
 - directed 20-symbol pattern, threshold 18/20 — usable to about **−10.5 dB**,
   i.e. comparable to DATAC16's −9.5 dB, in **800 ms against 3740 ms**.
 
@@ -504,12 +509,28 @@ vs 50 % at −9) — but 17/24 forces only one of eight suffix symbols to match,
 roughly a fifth of random other sessions are accepted.  The detection is only
 competitive when the addressing that makes it safe is given away.
 
-This also explains why the *shipped* 0.64 s connect confirm is fine where an
-ACCEPT is not: the confirm needs no addressing at all (the session already
-exists and the correlator window is bounded), so it runs at threshold 8/16 and
-keeps its ~10 dB margin.  Selectivity is what costs the dB, and only the ACCEPT
-has to pay for it.
+This also explains why the 0.64 s connect confirm (shipped then; removed in
+6d8d2ccb) is fine where an ACCEPT is not: the confirm needs no addressing at
+all (the session already exists and the correlator window is bounded), so it
+runs at threshold 8/16 and keeps its ~10 dB margin.  Selectivity is what
+costs the dB, and only the ACCEPT has to pay for it.
 
 **Verdict: the ACCEPT stays a coded DATAC16 frame.**  Connect optimisation
 stops at the CALL-retry anchor and the pattern confirm (12.8 s → 9.7 s
 bilateral).
+
+> Note (2026-11-27): the pattern connect confirm described above is gone.
+> 6d8d2ccb ("arq: carousel only", 2026-10-10) removed it with the rest of the
+> stop-and-wait plane.  The ACCEPT is now the carousel's first poll, and every
+> seeded frame carries the session in its CRC (`crc_seed`), so no separate
+> confirm step remains.  The 16-symbol pattern at 8/16 lives on in-session, on
+> tone lists derived from the session seed (`mfsk_session_patterns`,
+> a9f14a2b), so another pair's patterns are not read as ours: the ACK that
+> answers a DISCONNECT (`send_disconnect_reply` in `datalink_arq/arq_fsm.c`;
+> `car_stop()` keeps the seed until it is out) and the carousel's ACK/BREAK
+> answers to rounds (`datalink_arq/carousel.c`).  They address by tone list,
+> not by suffix: each session list stays within 3 of 16 symbols of the global
+> ACK, BREAK and hail lists, the preamble, the postamble and the session's
+> other list.  The directed hail
+> (`mfsk_set_hail_target()`, `mfsk_generate_hail_pattern()`) is still not
+> wired into any live path.

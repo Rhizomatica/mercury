@@ -13,7 +13,10 @@
 #include "unity.h"
 #include "carousel_sim.h"
 #include "carousel.h"
+#include "sim_channel.h"
+#include "arq_protocol.h"
 #include "modem_mfsk.h"
+#include "modem_psk.h"
 #include "freedv_api.h"
 
 #include <stdio.h>
@@ -29,7 +32,9 @@ void tearDown(void)
 {
     unsetenv("CAR_CS_DECODABLE"); unsetenv("CAR_CHAT"); unsetenv("CAR_CHAT_REPLY_MS"); unsetenv("CAR_BW");
     unsetenv("CAR_SCRIPT"); unsetenv("CAR_MFSK_TX"); unsetenv("CAR_KBD");
-    unsetenv("CAR_CTL_SNR_OFFSET"); unsetenv("CAR_NOISE");
+    unsetenv("CAR_CTL_SNR_OFFSET"); unsetenv("CAR_NOISE"); unsetenv("CAR_MAX_LEVEL");
+    unsetenv("CAR_RUNG7"); unsetenv("SIM_WAVEFORM");
+    unsetenv("CAR_COMP"); unsetenv("CAR_RANDOM_PAYLOAD"); unsetenv("CAR_PROSE_PAYLOAD"); unsetenv("CAR_MIXED_PAYLOAD");
 }
 
 static void check(uint64_t seed, const char *chan, bool bidir)
@@ -67,6 +72,46 @@ static void test_carousel_oneway_completes_intact(void)
     for (size_t c = 0; c < sizeof(CHANNELS) / sizeof(CHANNELS[0]); c++)
         for (uint64_t seed = 1; seed <= 5; seed++)
             check(seed, CHANNELS[c], false);
+}
+
+/* [arq] rung7 on (off by default, so the suites above run without it): the
+ * whole session still completes intact, both ways, at BW2300 and BW2750
+ * (rung 7 on each).  cliff:25 and cliff:30 read above its 18 dB threshold
+ * and use it (the longest keydown falls from 24.6 to 15.5 s, seed 1);
+ * fade:25:1.0 and fade:15:0.1 fade through it and must back off.  "clean"
+ * reads 12 dB: rung 7 never runs there. */
+/* ...and rung 7 carried frames where the channel holds it, or this is one
+ * more rung-6 run; off (the default), it carries none. */
+static void check_rung7_used(uint64_t seed, const char *chan, bool on)
+{
+    car_sim_result_t r;
+    char what[64];
+    carousel_sim_run(seed, chan, true, LIMIT_MS, &r);
+    snprintf(what, sizeof(what), "seed %llu %s rung7 %s", (unsigned long long)seed, chan, on ? "on" : "off");
+    if (on) TEST_ASSERT_GREATER_THAN_INT_MESSAGE(0, r.rung7_frames, what);
+    else    TEST_ASSERT_EQUAL_INT_MESSAGE(0, r.rung7_frames, what);
+}
+
+static void test_carousel_rung7_on_completes_intact(void)
+{
+    static const char *R7[] = { "cliff:25", "cliff:30", "fade:25:1.0", "fade:15:0.1" };
+    for (uint64_t seed = 1; seed <= 3; seed++)
+        check_rung7_used(seed, "cliff:25", false);
+    setenv("CAR_RUNG7", "1", 1);
+    for (size_t c = 0; c < sizeof(R7) / sizeof(R7[0]); c++)
+        for (uint64_t seed = 1; seed <= 3; seed++) {
+            check(seed, R7[c], true);
+            check(seed, R7[c], false);
+        }
+    for (uint64_t seed = 1; seed <= 3; seed++) {
+        check_rung7_used(seed, "cliff:25", true);
+        check_rung7_used(seed, "cliff:30", true);
+    }
+    setenv("CAR_BW", "2750", 1);
+    for (uint64_t seed = 1; seed <= 3; seed++) {
+        check(seed, "cliff:25", true);
+        check_rung7_used(seed, "cliff:25", true);
+    }
 }
 
 /* A link one way below the control mode: its receiver's control frames go on
@@ -332,6 +377,37 @@ static void test_carousel_unheard_polls_free_their_slots(void)
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, (int)r.slot_hold_ms, what);
 }
 
+/* B's answer to a floor poll of A's, the poll A's answer to a round of B's
+ * it heard, lost and never sensed: B is mid-stream, and continues on one
+ * anchor or the other, so A keeps the poll's continuation slots (m_watch,
+ * CAR_LOG_AFTER_ROUND).  Freed, A's next keydown went into B's continuation when
+ * something else held it past the gap before them (on air, VE4KLM <- K7EK
+ * 2026-11-24 23:51Z and 23:52Z).  Kept, they still leave A the gap: its
+ * re-poll goes there, no longer held than before.  The frames: B's round
+ * (kd 13: frames 17, 18) after A's poll for 2 (kd 12, frame 16). */
+static void test_carousel_lost_answer_after_a_round_keeps_the_slots(void)
+{
+    static const int lost[] = { 17, 18 };
+    static const int unsensed[] = { 13 };
+    car_sim_result_t r;
+    setenv("CAR_SCRIPT", "A40,B2000+2000", 1);
+    carousel_sim_force_losses(NULL, 0);
+    carousel_sim_run(1, "cliff:-8", false, LIMIT_MS, &r);
+    TEST_ASSERT_TRUE(r.intact);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(28, r.keydowns, "the keydown order changed: pick the lost round again (CAR_TRACE=1)");
+    carousel_sim_force_losses(lost, 2);
+    carousel_sim_force_unsensed(unsensed, 1);
+    carousel_sim_run(1, "cliff:-8", false, LIMIT_MS, &r);
+    carousel_sim_force_unsensed(NULL, 0);
+    carousel_sim_force_losses(NULL, -1);
+    unsetenv("CAR_SCRIPT");
+    TEST_ASSERT_TRUE(r.intact);
+    TEST_ASSERT_EQUAL_INT(0, r.kd_overlaps);
+    char what[64];
+    snprintf(what, sizeof(what), "held %llu ms for the kept slots", (unsigned long long)r.slot_hold_ms);
+    TEST_ASSERT_LESS_THAN_UINT64_MESSAGE(2000, r.slot_hold_ms, what);
+}
+
 /* M's own round of one frame, after my "done", lost whole: M asks (REQ)
  * about the one frame it sent.  Scored as the 8 my last poll had asked for,
  * one lost frame took QAM16C2 out at 20 dB (on air at its threshold: NW8L-
@@ -343,6 +419,7 @@ static void test_carousel_req_scores_the_frames_sent(void)
     static const int lost[] = { 11 };
     car_sim_result_t r;
     setenv("CAR_SCRIPT", "A6000,B59+500,A300+3000", 1);
+    setenv("CAR_MAX_LEVEL", "6", 1);   /* the frames scripted before rung 7 */
     carousel_sim_force_losses(NULL, 0);
     carousel_sim_run(1, "cliff:20", false, LIMIT_MS, &r);
     TEST_ASSERT_TRUE(r.intact);
@@ -351,6 +428,7 @@ static void test_carousel_req_scores_the_frames_sent(void)
     carousel_sim_run(1, "cliff:20", false, LIMIT_MS, &r);
     carousel_sim_force_losses(NULL, -1);
     unsetenv("CAR_SCRIPT");
+    unsetenv("CAR_MAX_LEVEL");
     TEST_ASSERT_TRUE(r.intact);
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, r.one_frame_kills, "one lost frame took a rung out");
 }
@@ -366,6 +444,7 @@ static void test_carousel_done_poll_asks_for_nothing(void)
     static const int lost[] = { 12 };
     car_sim_result_t r;
     setenv("CAR_SCRIPT", "A6000,B59+500,A1500+3000", 1);
+    setenv("CAR_MAX_LEVEL", "6", 1);   /* the frames scripted before rung 7 */
     carousel_sim_force_losses(NULL, 0);
     carousel_sim_run(1, "cliff:20", false, LIMIT_MS, &r);
     TEST_ASSERT_TRUE(r.intact);
@@ -374,6 +453,7 @@ static void test_carousel_done_poll_asks_for_nothing(void)
     carousel_sim_run(1, "cliff:20", false, LIMIT_MS, &r);
     carousel_sim_force_losses(NULL, -1);
     unsetenv("CAR_SCRIPT");
+    unsetenv("CAR_MAX_LEVEL");
     TEST_ASSERT_TRUE(r.intact);
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, r.over_scored, "a round scored as more frames than were sent");
 }
@@ -389,6 +469,7 @@ static void test_carousel_short_round_scored_as_sent(void)
     static const int tail[] = { 6 }, both[] = { 2, 6 };
     car_sim_result_t r;
     setenv("CAR_SCRIPT", "A6000,B59+500,A1500+3000", 1);
+    setenv("CAR_MAX_LEVEL", "6", 1);   /* the frames scripted before rung 7 */
     carousel_sim_force_losses(NULL, 0);
     carousel_sim_run(1, "cliff:20", false, LIMIT_MS, &r);
     TEST_ASSERT_TRUE(r.intact);
@@ -402,6 +483,7 @@ static void test_carousel_short_round_scored_as_sent(void)
     carousel_sim_run(1, "cliff:20", false, LIMIT_MS, &r);
     carousel_sim_force_losses(NULL, -1);
     unsetenv("CAR_SCRIPT");
+    unsetenv("CAR_MAX_LEVEL");
     TEST_ASSERT_TRUE(r.intact);
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, r.over_scored, "head and tail lost: scored as more frames than were sent");
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, r.under_scored, "head and tail lost: scored as fewer frames than were sent");
@@ -418,6 +500,7 @@ static void test_carousel_m_scores_a_short_round_as_sent(void)
     static const int lost[] = { 6 };
     car_sim_result_t r;
     setenv("CAR_SCRIPT", "A30,B3000+500", 1);
+    setenv("CAR_MAX_LEVEL", "6", 1);   /* the frames scripted before rung 7 */
     carousel_sim_force_losses(NULL, 0);
     carousel_sim_run(1, "cliff:20", false, LIMIT_MS, &r);
     TEST_ASSERT_TRUE(r.intact);
@@ -426,6 +509,7 @@ static void test_carousel_m_scores_a_short_round_as_sent(void)
     carousel_sim_run(1, "cliff:20", false, LIMIT_MS, &r);
     carousel_sim_force_losses(NULL, -1);
     unsetenv("CAR_SCRIPT");
+    unsetenv("CAR_MAX_LEVEL");
     TEST_ASSERT_TRUE(r.intact);
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, r.over_scored, "scored as more frames than were sent");
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, r.under_scored, "scored as fewer frames than were sent");
@@ -447,35 +531,34 @@ static void test_carousel_round_with_its_poll_scored_as_declared(void)
     TEST_ASSERT_EQUAL_INT_MESSAGE(0, r.under_scored, "scored as fewer frames than were sent");
 }
 
-/* CAR_CTL_SNR_OFFSET: the control frames' estimate reads that much off, and
- * only theirs (#501).  The frames are still decoded and delivered -- the knob
- * is the estimate, not the channel -- so the session still completes, and the
- * data frames' readings do not move.  The default (0) is the channel as it
- * reads: the same run, down to the frame count. */
+/* CAR_CTL_SNR_OFFSET moves DATAC16 only (#501), not PSKC or payload.
+ * Stay below the fast control threshold to measure DATAC16, then check
+ * the switch to PSKC separately. */
 static void test_carousel_ctl_snr_offset_moves_only_the_control_reading(void)
 {
     car_sim_result_t plain, zero, off;
     char what[96];
 
-    carousel_sim_run(3, "cliff:10", false, LIMIT_MS, &plain);
+    carousel_sim_run(3, "cliff:2", false, LIMIT_MS, &plain);
     setenv("CAR_CTL_SNR_OFFSET", "0", 1);
-    carousel_sim_run(3, "cliff:10", false, LIMIT_MS, &zero);
+    carousel_sim_run(3, "cliff:2", false, LIMIT_MS, &zero);
     unsetenv("CAR_CTL_SNR_OFFSET");
-    snprintf(what, sizeof(what), "the offset 0 run differs from the plain one (seed 3 cliff:10)");
+    snprintf(what, sizeof(what), "the offset 0 run differs from the plain one (seed 3 cliff:2)");
     TEST_ASSERT_EQUAL_UINT64_MESSAGE(plain.done_ms, zero.done_ms, what);
     TEST_ASSERT_EQUAL_INT_MESSAGE(plain.frames, zero.frames, what);
     TEST_ASSERT_EQUAL_INT_MESSAGE(plain.keydowns, zero.keydowns, what);
     TEST_ASSERT_EQUAL_INT_MESSAGE(plain.ctl_frames, zero.ctl_frames, what);
     TEST_ASSERT_EQUAL_INT_MESSAGE(plain.data_frames, zero.data_frames, what);
 
-    setenv("CAR_CTL_SNR_OFFSET", "-10", 1);
-    carousel_sim_run(3, "cliff:10", false, LIMIT_MS, &off);
+    setenv("CAR_CTL_SNR_OFFSET", "-2", 1);
+    carousel_sim_run(3, "cliff:2", false, LIMIT_MS, &off);
     unsetenv("CAR_CTL_SNR_OFFSET");
 
-    /* The control frames read ten dB lower than they did ... */
+    /* The control frames read exactly zero ... */
     snprintf(what, sizeof(what), "the control frames read %.2f dB, the data frames %.2f dB",
              off.ctl_snr_db, off.data_snr_db);
-    TEST_ASSERT_FLOAT_WITHIN_MESSAGE(0.5f, (float)(plain.ctl_snr_db - 10.0), (float)off.ctl_snr_db, what);
+    TEST_ASSERT_EQUAL_FLOAT(2.0f, (float)plain.ctl_snr_db);
+    TEST_ASSERT_EQUAL_FLOAT_MESSAGE(0.0f, (float)off.ctl_snr_db, what);
     /* ... and the data frames read what they read. */
     TEST_ASSERT_FLOAT_WITHIN_MESSAGE(0.5f, (float)plain.data_snr_db, (float)off.data_snr_db, what);
     /* The frames are still decoded: the session completes, and what arrives is
@@ -484,6 +567,36 @@ static void test_carousel_ctl_snr_offset_moves_only_the_control_reading(void)
     TEST_ASSERT_NOT_EQUAL_MESSAGE(0, off.done_ms, what);
     TEST_ASSERT_GREATER_THAN_INT_MESSAGE(0, off.ctl_frames, what);
     TEST_ASSERT_GREATER_THAN_INT_MESSAGE(0, off.data_frames, what);
+
+    /* A 0 dB connect reading followed by +10 dB data lets the receiver
+     * move its peer estimate up to PSKC. Losing that seed kept control
+     * on DATAC16 at 0 dB instead. */
+    setenv("CAR_CTL_SNR_OFFSET", "-10", 1);
+    carousel_sim_run(3, "cliff:10", false, LIMIT_MS, &off);
+    unsetenv("CAR_CTL_SNR_OFFSET");
+    TEST_ASSERT_TRUE(off.intact && off.done_ms && off.ctl_frames && off.data_frames);
+    TEST_ASSERT_EQUAL_FLOAT(10.0f, (float)off.ctl_snr_db);
+    TEST_ASSERT_EQUAL_FLOAT(10.0f, (float)off.data_snr_db);
+}
+
+/* A short transfer can finish before its scheduled channel change.
+ * The next run must stay at its own SNR, even past that deadline. */
+static void test_carousel_channel_step_does_not_cross_runs(void)
+{
+    const char *channels[] = { "step:12:8:200", "stepa:12:8:200:2", "ctlloss:12:10:0.9:200" };
+    for (size_t i = 0; i < sizeof(channels) / sizeof(*channels); i++) {
+        car_sim_result_t first, next;
+        carousel_sim_force_losses(NULL, 0);
+        setenv("CAR_SCRIPT", "A40", 1);
+        carousel_sim_run(1, channels[i], false, LIMIT_MS, &first);
+        setenv("CAR_SCRIPT", "A40,B2000+2000", 1);
+        carousel_sim_run(1, "cliff:-8", false, LIMIT_MS, &next);
+        carousel_sim_force_losses(NULL, -1);
+        unsetenv("CAR_SCRIPT");
+        TEST_ASSERT_TRUE_MESSAGE(first.intact && first.done_ms && first.done_ms < 200000, channels[i]);
+        TEST_ASSERT_TRUE_MESSAGE(next.intact && next.done_ms > 200000, channels[i]);
+        TEST_ASSERT_FLOAT_WITHIN_MESSAGE(0.01f, -8.0f, (float)next.data_snr_db, channels[i]);
+    }
 }
 
 /* Below the control mode's cliff the knob takes the frames out, not just the
@@ -612,6 +725,46 @@ static void test_carousel_drop_below_the_control_mode_stays_at_the_floor(void)
     TEST_ASSERT_TRUE_MESSAGE(worst < 105000, what);
 }
 
+/* The same, with A read above the control mode (step:3:-7:30, a line from B,
+ * then a file from A): B asks for the floor, A sends its rounds there and the
+ * first is lost.  B stays: back on the rung before, it heard none of the
+ * rounds A went on with until its own silence (on air, N3JXB-1 -> K7EK,
+ * 24 Dec 2026).  The longest B went without hearing A, over seeds 1-10:
+ * 123 s before, 76 s with this. */
+static void test_carousel_callee_stays_at_the_floor_it_asked_for(void)
+{
+    uint64_t worst = 0;
+    char what[96];
+    setenv("CAR_SCRIPT", "B35,A2276", 1);
+    for (uint64_t seed = 1; seed <= 10; seed++) {
+        car_sim_result_t r;
+        carousel_sim_run(seed, "step:3:-7:30", false, LIMIT_MS, &r);
+        snprintf(what, sizeof(what), "seed %llu", (unsigned long long)seed);
+        TEST_ASSERT_TRUE_MESSAGE(r.intact && r.done_ms, what);
+        if (r.silent_ms[1] > worst) worst = r.silent_ms[1];
+    }
+    unsetenv("CAR_SCRIPT");
+    snprintf(what, sizeof(what), "B's longest silence %llu ms", (unsigned long long)worst);
+    TEST_ASSERT_TRUE_MESSAGE(worst < 100000, what);
+}
+
+/* ...and the round that did not come is still scored lost.  Unscored, the
+ * floor kept a delivery it did not have, and B went on asking for it on a
+ * channel at 0 dB (BW500, cliff:0:0.2, seed 153: 1740 s, against 662 s). */
+static void test_carousel_lost_floor_round_is_scored(void)
+{
+    car_sim_result_t r;
+    char what[96];
+    setenv("CAR_SCRIPT", "B35,A2276", 1);
+    setenv("CAR_BW", "500", 1);
+    carousel_sim_run(153, "cliff:0:0.2", false, LIMIT_MS, &r);
+    unsetenv("CAR_BW");
+    unsetenv("CAR_SCRIPT");
+    snprintf(what, sizeof(what), "done in %llu ms", (unsigned long long)r.done_ms);
+    TEST_ASSERT_TRUE_MESSAGE(r.intact && r.done_ms, what);
+    TEST_ASSERT_TRUE_MESSAGE(r.done_ms < 1000000, what);
+}
+
 /* BUFFER at the floor (car_tx_inflight_unstopped): a block a BREAK said is
  * in comes off the host's count ahead of the poll that retires it -- which on
  * air came minutes later or was lost (VE4KLM -> K7EK, 15 Nov 2026: 753 bytes
@@ -695,15 +848,18 @@ static void test_carousel_piece_size_agrees(void)
 /* The bandwidth table, and the cap clamping the start rungs both ways. */
 static void test_carousel_bandwidth_max_level(void)
 {
-    /* every bandwidth has all seven rungs, each its own modes on top */
-    TEST_ASSERT_EQUAL_INT(CAR_NLEVELS - 1, car_max_level_for_bw(500));
-    TEST_ASSERT_EQUAL_INT(CAR_NLEVELS - 1, car_max_level_for_bw(2300));
-    TEST_ASSERT_EQUAL_INT(CAR_NLEVELS - 1, car_max_level_for_bw(2750));
+    /* BW500 tops out at level 6, BW2300 and BW2750 at 7 (64-QAM); each
+     * bandwidth its own modes on top */
+    TEST_ASSERT_EQUAL_INT(6, car_max_level_for_bw(500));
+    TEST_ASSERT_EQUAL_INT(7, car_max_level_for_bw(2300));
+    TEST_ASSERT_EQUAL_INT(7, car_max_level_for_bw(2750));
     TEST_ASSERT_EQUAL_INT(CAR_NLEVELS - 1, car_max_level_for_bw(0));
-    TEST_ASSERT_EQUAL_INT(FREEDV_MODE_QAM16N2, car_bw_level_mode(500, CAR_NLEVELS - 1));
+    TEST_ASSERT_EQUAL_INT(FREEDV_MODE_QAM16N2, car_bw_level_mode(500, 6));
     TEST_ASSERT_EQUAL_INT(FREEDV_MODE_DATAN1, car_bw_level_mode(500, 4));
     TEST_ASSERT_EQUAL_INT(FREEDV_MODE_DATAC17W, car_bw_level_mode(2750, 5));
-    TEST_ASSERT_EQUAL_INT(FREEDV_MODE_QAM16C2, car_bw_level_mode(2300, CAR_NLEVELS - 1));
+    TEST_ASSERT_EQUAL_INT(FREEDV_MODE_QAM16C2, car_bw_level_mode(2300, 6));
+    TEST_ASSERT_EQUAL_INT(FREEDV_MODE_QAM64C2, car_bw_level_mode(2300, 7));
+    TEST_ASSERT_EQUAL_INT(FREEDV_MODE_QAM64C2W, car_bw_level_mode(2750, 7));
 
     /* a cap still clamps the start rungs both ways */
     car_t *c = calloc(1, sizeof(*c));
@@ -814,7 +970,7 @@ static void kd_check(const char *chan, int seed, bool bidir, const char *who, in
 }
 static void test_carousel_max_keydown(void)
 {
-    static const char *CHAN[] = { "cliff:10", "fade:25:1" };
+    static const char *CHAN[] = { "cliff:10", "fade:15:1" };
     for (int k = 0; k < 2; k++) {
         car_sim_result_t r;
         carousel_sim_run(1, CHAN[k], false, LIMIT_MS, &r);
@@ -830,6 +986,33 @@ static void test_carousel_max_keydown(void)
     /* The lead and tail count too: a poll and two DATAC4 frames under 16 s
      * keyed 16.05 s with them (#449 re-review).  Slow: it need not finish. */
     kd_check("cliff:-5", 8, true, "CAR_KEYDOWN_A", 1, false);
+}
+
+/* DATAC16 lost in the return direction only. At BW500 the short control
+ * frame is too wide, so a good reading of the peer's data must not prevent
+ * the caller from asking for MFSK control (#863). The second case also
+ * stalls if the first strong reading cancels the hold. */
+void test_carousel_bw500_loses_control_at_good_snr(void)
+{
+    static const struct { uint64_t seed; const char *chan; bool bidir; uint64_t limit; } cases[] = {
+        { 1,  "ctlloss:10:8:1.0", true,  1800000 },
+        { 35, "ctlloss:0:0:1",    true,  3600000 },
+        /* Random loss, DATAC16 heard recently: 248 s, 472 s without the extra retries. */
+        { 3,  "awgn:0.25",        false, 360000 },
+    };
+    setenv("CAR_BW", "500", 1);
+    setenv("CAR_COMP", "0", 1);
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        car_sim_result_t r;
+        const char *chan = cases[i].chan;
+        carousel_sim_run(cases[i].seed, chan, cases[i].bidir, cases[i].limit, &r);
+        TEST_ASSERT_TRUE_MESSAGE(r.intact, chan);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(0, r.collisions, chan);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(0, r.overruns, chan);
+        TEST_ASSERT_EQUAL_MESSAGE(CAR_SIM_BYTES, r.a2b, chan);
+        TEST_ASSERT_EQUAL_MESSAGE(cases[i].bidir ? CAR_SIM_BYTES : 0, r.b2a, chan);
+        TEST_ASSERT_NOT_EQUAL_MESSAGE(0, r.done_ms, chan);
+    }
 }
 
 /* A control loss (CAR_DEAF_LOSS) on a link where control is not being lost:
@@ -903,11 +1086,197 @@ static void test_carousel_noise_does_not_hold_the_caller(void)
     unsetenv("CAR_NOISE");
 }
 
+/* #506: payload compression.  With the knob on, the blocks go out
+ * compressed and the bytes come back the same; with a payload that does not
+ * compress, the blocks go out stored (the tag says so) and the bytes still
+ * come back the same.  The compressed run is also the shorter one: fewer
+ * pieces, fewer keydowns. */
+static void test_carousel_comp_round_trip(void)
+{
+    car_sim_result_t plain, comp;
+    char what[96];
+
+    carousel_sim_run(3, "cliff:8", false, LIMIT_MS, &plain);
+    setenv("CAR_COMP", "1", 1);
+    carousel_sim_run(3, "cliff:8", false, LIMIT_MS, &comp);
+    unsetenv("CAR_COMP");
+
+    snprintf(what, sizeof(what), "compressed: a2b %d intact %d done %llu against %llu",
+             (int)comp.a2b, (int)comp.intact, (unsigned long long)comp.done_ms,
+             (unsigned long long)plain.done_ms);
+    TEST_ASSERT_TRUE_MESSAGE(comp.intact, what);
+    TEST_ASSERT_EQUAL_MESSAGE(CAR_SIM_BYTES, comp.a2b, what);
+    /* the compressed session carries the same bytes in less air */
+    TEST_ASSERT_LESS_THAN_UINT64_MESSAGE(plain.done_ms, comp.done_ms, what);
+}
+
+/* #803 review: a compressed block used to reach the application only once it had decoded
+ * whole, so on a weak link (a block is ~60 s of airtime, and a lost piece waits for a
+ * repair round after it) the application heard nothing for as long as a block took: NNCP
+ * hangs up on a link silent for 120 s.  Compressed blocks stream by segment now.  At
+ * cliff:-3 the longest wait the receiving application sees is 14.7 s; with one segment to
+ * a block (CAR_SEG_ROOM 2400) it was 70.3 s on every seed. */
+static void test_carousel_comp_streams_to_the_application(void)
+{
+    car_sim_result_t r;
+    char what[160];
+    setenv("CAR_PROSE_PAYLOAD", "1", 1);
+    setenv("CAR_COMP", "1", 1);
+    for (uint64_t seed = 1; seed <= 3; seed++) {
+        carousel_sim_run(seed, "cliff:-3", false, LIMIT_MS, &r);
+        snprintf(what, sizeof what, "seed %llu: intact %d, a2b %d, the application waited %.1f s",
+                 (unsigned long long)seed, (int)r.intact, (int)r.a2b, r.app_gap_ms[1] / 1000.0);
+        TEST_ASSERT_TRUE_MESSAGE(r.intact, what);
+        TEST_ASSERT_EQUAL_MESSAGE(CAR_SIM_BYTES, r.a2b, what);
+        TEST_ASSERT_LESS_THAN_UINT64_MESSAGE(30000, r.app_gap_ms[1], what);
+    }
+    unsetenv("CAR_COMP");
+    unsetenv("CAR_PROSE_PAYLOAD");
+}
+
+/* The stored fallback: a payload that does not shrink is sent as it came
+ * (tagged 0), and the peer delivers it byte for byte. */
+static void test_carousel_comp_stores_what_does_not_compress(void)
+{
+    car_sim_result_t plain, comp;
+    char what[96];
+
+    setenv("CAR_RANDOM_PAYLOAD", "1", 1);
+    carousel_sim_run(3, "cliff:8", false, LIMIT_MS, &plain);
+    setenv("CAR_COMP", "1", 1);
+    carousel_sim_run(3, "cliff:8", false, LIMIT_MS, &comp);
+    unsetenv("CAR_COMP");
+    unsetenv("CAR_RANDOM_PAYLOAD");
+
+    snprintf(what, sizeof(what), "stored: a2b %d intact %d done %llu against %llu",
+             (int)comp.a2b, (int)comp.intact, (unsigned long long)comp.done_ms,
+             (unsigned long long)plain.done_ms);
+    TEST_ASSERT_TRUE_MESSAGE(comp.intact, what);
+    TEST_ASSERT_EQUAL_MESSAGE(CAR_SIM_BYTES, comp.a2b, what);
+    /* the tag byte per block is the whole cost: not 5 % longer than a session
+     * that never compressed (it was 8 % when a block that did not shrink was cut
+     * short, and when the backlog hint did not see the car's own buffer) */
+    TEST_ASSERT_LESS_THAN_UINT64_MESSAGE(plain.done_ms + plain.done_ms / 20, comp.done_ms, what);
+}
+
+/* On the 500 Hz MFSK floor a session is a few blocks long, and the blocks that
+ * did not shrink used to go out with only the bytes the coder had taken: 443 of
+ * random data in 180 s against 544 with compression off, seed 1.  Every block is
+ * full now, and the tag bytes are all it is behind. */
+static void test_carousel_comp_keeps_up_with_plain_on_the_floor(void)
+{
+    car_sim_result_t plain, comp;
+    char what[96];
+
+    setenv("CAR_RANDOM_PAYLOAD", "1", 1);
+    setenv("CAR_BW", "500", 1);
+    carousel_sim_run(1, "cliff:-12", false, 180000, &plain);
+    setenv("CAR_COMP", "1", 1);
+    carousel_sim_run(1, "cliff:-12", false, 180000, &comp);
+    unsetenv("CAR_COMP");
+    unsetenv("CAR_BW");
+    unsetenv("CAR_RANDOM_PAYLOAD");
+
+    snprintf(what, sizeof(what), "plain a2b %d intact %d, comp a2b %d intact %d",
+             (int)plain.a2b, (int)plain.intact, (int)comp.a2b, (int)comp.intact);
+    TEST_ASSERT_TRUE_MESSAGE(plain.intact && comp.intact, what);
+    TEST_ASSERT_GREATER_OR_EQUAL_MESSAGE(plain.a2b - plain.a2b / 50, comp.a2b, what);
+}
+
+/* Stored blocks between compressed ones: text with an incompressible
+ * stretch in it.  With a model that carries across blocks, the receiver has
+ * to feed what was stored through its own model -- without that every
+ * compressed block after the first stored one decodes wrong (#506). */
+static void test_carousel_comp_mixed_stored_and_compressed(void)
+{
+    static const char *chans[] = { "cliff:8", "nvis" };
+    for (size_t i = 0; i < sizeof chans / sizeof *chans; i++)
+        for (int seed = 1; seed <= 3; seed++)
+        {
+            car_sim_result_t r;
+            char what[96];
+            setenv("CAR_MIXED_PAYLOAD", "1", 1);
+            setenv("CAR_COMP", "1", 1);
+            carousel_sim_run(seed, chans[i], false, LIMIT_MS, &r);
+            unsetenv("CAR_COMP");
+            unsetenv("CAR_MIXED_PAYLOAD");
+            snprintf(what, sizeof(what), "mixed %s seed %d: a2b %d intact %d",
+                     chans[i], seed, (int)r.a2b, (int)r.intact);
+            TEST_ASSERT_TRUE_MESSAGE(r.intact, what);
+            TEST_ASSERT_EQUAL_MESSAGE(CAR_SIM_BYTES, r.a2b, what);
+        }
+}
+
+/* Bulk depth: English-like text fills the buffer when the first block opens,
+ * which is the depth a real transfer runs at.  Two ways that goes wrong, both
+ * seen on the way here: asking one block to carry the compression of the whole
+ * queue (the fit check fails and the transfer goes stored: ~1.0x on a 388 KB
+ * text), and windowing at the stored block's size (a text block left ~40 %
+ * full: ~30 % of the session saved).  The model encodes as many queued bytes
+ * as fill the block, so a compressible payload gets the whole of its ratio:
+ * on this payload more than half the session's air is saved, which the
+ * stored-size window did not reach. */
+static void test_carousel_comp_engages_at_bulk_depth(void)
+{
+    car_sim_result_t plain, comp;
+    char what[96];
+
+    setenv("CAR_PROSE_PAYLOAD", "1", 1);
+    carousel_sim_run(3, "cliff:8", false, LIMIT_MS, &plain);
+    setenv("CAR_COMP", "1", 1);
+    carousel_sim_run(3, "cliff:8", false, LIMIT_MS, &comp);
+    unsetenv("CAR_COMP");
+    unsetenv("CAR_PROSE_PAYLOAD");
+
+    snprintf(what, sizeof(what), "bulk: a2b %d intact %d done %llu against %llu",
+             (int)comp.a2b, (int)comp.intact, (unsigned long long)comp.done_ms,
+             (unsigned long long)plain.done_ms);
+    TEST_ASSERT_TRUE_MESSAGE(comp.intact, what);
+    TEST_ASSERT_EQUAL_MESSAGE(CAR_SIM_BYTES, comp.a2b, what);
+    /* engaged and filling its blocks: over half the session's air saved */
+    TEST_ASSERT_LESS_THAN_UINT64_MESSAGE(plain.done_ms / 2, comp.done_ms, what);
+}
+
+/* The two ends on the air for what the modem really queues (SIM_WAVEFORM),
+ * not for the frame budgets every other test here runs on: those hide a
+ * callee that times its answer by the budget.  Hearing only the start of a
+ * PSK3 round, it added a margin per frame still to come and answered up to
+ * 2.2 s late, outside the slot the caller keeps for it (#865).  Seeds, not
+ * one: which of them lose the end of a long round moves with the ladder. */
+static void test_carousel_answers_in_slot_on_real_burst_lengths(void)
+{
+    static const char *CHAN[] = { "fade:-1", "fade:1", "fade:0:2" };
+    setenv("SIM_WAVEFORM", "1", 1);
+    setenv("CAR_SCRIPT", "A8192,B200", 1);
+    uint32_t psk3 = sim_channel_airtime_ms(MERCURY_MODE_PSK3, 0);
+    int overruns = 0, overlaps = 0, unfinished = 0;
+    char first[48] = "none";
+    for (int k = 0; k < 3; k++)
+        for (uint64_t seed = 1; seed <= 40; seed++) {
+            car_sim_result_t r;
+            carousel_sim_run(seed, CHAN[k], true, LIMIT_MS, &r);
+            if ((r.overruns || r.kd_overlaps || !r.intact || !r.done_ms) && !strcmp(first, "none"))
+                snprintf(first, sizeof(first), "%s seed %d", CHAN[k], (int)seed);
+            overruns += r.overruns;
+            overlaps += r.kd_overlaps;
+            unfinished += !r.intact || !r.done_ms;
+        }
+    unsetenv("CAR_SCRIPT");
+    unsetenv("SIM_WAVEFORM");
+    char what[96];
+    snprintf(what, sizeof(what), "first bad run: %s", first);
+    TEST_ASSERT_EQUAL_UINT32_MESSAGE(arq_protocol_burst_ms(MERCURY_MODE_PSK3), psk3, "the sim ran on the budgets");
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, overruns, what);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, overlaps, what);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, unfinished, what);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
     RUN_TEST(test_carousel_bidir_completes_intact);
     RUN_TEST(test_carousel_oneway_completes_intact);
+    RUN_TEST(test_carousel_rung7_on_completes_intact);
     RUN_TEST(test_carousel_floor_control_plane);
     RUN_TEST(test_carousel_floor_buffer_follows_breaks);
     RUN_TEST(test_carousel_floor_lost_done_moves_to_mfsk);
@@ -927,18 +1296,30 @@ int main(void)
     RUN_TEST(test_carousel_no_reprobe_below_gate);
     RUN_TEST(test_carousel_dark_rounds_drop_the_rung);
     RUN_TEST(test_carousel_unheard_polls_free_their_slots);
+    RUN_TEST(test_carousel_lost_answer_after_a_round_keeps_the_slots);
     RUN_TEST(test_carousel_req_scores_the_frames_sent);
     RUN_TEST(test_carousel_done_poll_asks_for_nothing);
     RUN_TEST(test_carousel_short_round_scored_as_sent);
     RUN_TEST(test_carousel_m_scores_a_short_round_as_sent);
     RUN_TEST(test_carousel_round_with_its_poll_scored_as_declared);
     RUN_TEST(test_carousel_ctl_snr_offset_moves_only_the_control_reading);
+    RUN_TEST(test_carousel_channel_step_does_not_cross_runs);
     RUN_TEST(test_carousel_ctl_snr_offset_below_the_cliff_falls_to_the_floor);
     RUN_TEST(test_carousel_low_control_readings_do_not_hold_the_ladder);
     RUN_TEST(test_carousel_estimate_step_is_not_a_channel_step);
     RUN_TEST(test_carousel_drop_below_the_control_mode_stays_at_the_floor);
+    RUN_TEST(test_carousel_callee_stays_at_the_floor_it_asked_for);
+    RUN_TEST(test_carousel_lost_floor_round_is_scored);
     RUN_TEST(test_carousel_idle_keeps_hearing_the_peer);
+    RUN_TEST(test_carousel_comp_round_trip);
+    RUN_TEST(test_carousel_comp_streams_to_the_application);
+    RUN_TEST(test_carousel_comp_stores_what_does_not_compress);
+    RUN_TEST(test_carousel_comp_keeps_up_with_plain_on_the_floor);
+    RUN_TEST(test_carousel_comp_engages_at_bulk_depth);
+    RUN_TEST(test_carousel_comp_mixed_stored_and_compressed);
+    RUN_TEST(test_carousel_bw500_loses_control_at_good_snr);
     RUN_TEST(test_carousel_bw500_control_loss_does_not_stall);
     RUN_TEST(test_carousel_noise_does_not_hold_the_caller);
+    RUN_TEST(test_carousel_answers_in_slot_on_real_burst_lengths);
     return UNITY_END();
 }

@@ -53,6 +53,7 @@
 #include "fsk.h"
 #include "gp_interleaver.h"
 #include "interldpc.h"
+#include "ldpc_flat.h"
 #include "mpdecode_core.h"
 #include "ofdm_internal.h"
 #include "varicode.h"
@@ -140,6 +141,8 @@ struct freedv *freedv_open_advanced(int mode, struct freedv_advanced *adv) {
        FDV_MODE_ACTIVE(FREEDV_MODE_DATAN1, mode) ||
        FDV_MODE_ACTIVE(FREEDV_MODE_QAM16N1, mode) ||
        FDV_MODE_ACTIVE(FREEDV_MODE_QAM16N2, mode) ||
+       FDV_MODE_ACTIVE(FREEDV_MODE_QAM64C2, mode) ||
+       FDV_MODE_ACTIVE(FREEDV_MODE_QAM64C2W, mode) ||
        FDV_MODE_ACTIVE(FREEDV_MODE_DATA_CUSTOM, mode)) == false)
     return NULL;
 
@@ -190,8 +193,21 @@ struct freedv *freedv_open_advanced(int mode, struct freedv_advanced *adv) {
     freedv_ofdm_data_open(f, NULL);
   if (FDV_MODE_ACTIVE(FREEDV_MODE_QAM16N2, mode))
     freedv_ofdm_data_open(f, NULL);
+  if (FDV_MODE_ACTIVE(FREEDV_MODE_QAM64C2, mode))
+    freedv_ofdm_data_open(f, NULL);
+  if (FDV_MODE_ACTIVE(FREEDV_MODE_QAM64C2W, mode))
+    freedv_ofdm_data_open(f, NULL);
   if (FDV_MODE_ACTIVE(FREEDV_MODE_DATA_CUSTOM, mode))
     freedv_ofdm_data_open(f, adv);
+
+  /* Every LDPC instance decodes with the flat-array decoder and its SIMD
+   * kernels (docs/LDPC-FAST-FINDINGS.md); there is no second decoder.  If it
+   * cannot be built, the open fails rather than running without one. */
+  if (f->ldpc != NULL && !ldpc_flat_attach(f->ldpc)) {
+    fprintf(stderr, "freedv_open: cannot build the LDPC decoder for %s\n", f->ldpc->name);
+    freedv_close(f);
+    return NULL;
+  }
 
   varicode_decode_init(&f->varicode_dec_states, 1);
 
@@ -210,6 +226,9 @@ struct freedv *freedv_open_advanced(int mode, struct freedv_advanced *adv) {
 
 void freedv_close(struct freedv *freedv) {
   assert(freedv != NULL);
+
+  /* the instance's LDPC decoder, built by freedv_open_advanced() */
+  if (freedv->ldpc != NULL) ldpc_flat_detach(freedv->ldpc);
 
   FREE(freedv->tx_payload_bits);
   FREE(freedv->rx_payload_bits);
@@ -285,6 +304,8 @@ void freedv_close(struct freedv *freedv) {
       FDV_MODE_ACTIVE(FREEDV_MODE_DATAN1, freedv->mode) ||
       FDV_MODE_ACTIVE(FREEDV_MODE_QAM16N1, freedv->mode) ||
       FDV_MODE_ACTIVE(FREEDV_MODE_QAM16N2, freedv->mode) ||
+      FDV_MODE_ACTIVE(FREEDV_MODE_QAM64C2, freedv->mode) ||
+      FDV_MODE_ACTIVE(FREEDV_MODE_QAM64C2W, freedv->mode) ||
       FDV_MODE_ACTIVE(FREEDV_MODE_DATA_CUSTOM, freedv->mode)) {
     FREE(freedv->rx_syms);
     FREE(freedv->rx_amps);
@@ -327,6 +348,8 @@ static int is_ofdm_mode(struct freedv *f) {
          FDV_MODE_ACTIVE(FREEDV_MODE_DATAN1, f->mode) ||
          FDV_MODE_ACTIVE(FREEDV_MODE_QAM16N1, f->mode) ||
          FDV_MODE_ACTIVE(FREEDV_MODE_QAM16N2, f->mode) ||
+         FDV_MODE_ACTIVE(FREEDV_MODE_QAM64C2, f->mode) ||
+         FDV_MODE_ACTIVE(FREEDV_MODE_QAM64C2W, f->mode) ||
          FDV_MODE_ACTIVE(FREEDV_MODE_DATA_CUSTOM, f->mode);
 }
 
@@ -346,6 +369,8 @@ static int is_ofdm_data_mode(struct freedv *f) {
          FDV_MODE_ACTIVE(FREEDV_MODE_DATAN1, f->mode) ||
          FDV_MODE_ACTIVE(FREEDV_MODE_QAM16N1, f->mode) ||
          FDV_MODE_ACTIVE(FREEDV_MODE_QAM16N2, f->mode) ||
+         FDV_MODE_ACTIVE(FREEDV_MODE_QAM64C2, f->mode) ||
+         FDV_MODE_ACTIVE(FREEDV_MODE_QAM64C2W, f->mode) ||
          FDV_MODE_ACTIVE(FREEDV_MODE_DATA_CUSTOM, f->mode);
 }
 
@@ -547,6 +572,8 @@ void freedv_rawdatacomptx(struct freedv *f, COMP mod_out[],
       FDV_MODE_ACTIVE(FREEDV_MODE_DATAN1, f->mode) ||
       FDV_MODE_ACTIVE(FREEDV_MODE_QAM16N1, f->mode) ||
       FDV_MODE_ACTIVE(FREEDV_MODE_QAM16N2, f->mode) ||
+      FDV_MODE_ACTIVE(FREEDV_MODE_QAM64C2, f->mode) ||
+      FDV_MODE_ACTIVE(FREEDV_MODE_QAM64C2W, f->mode) ||
       FDV_MODE_ACTIVE(FREEDV_MODE_DATA_CUSTOM, f->mode))
     freedv_comptx_ofdm(f, mod_out);
 
@@ -1157,6 +1184,8 @@ int freedv_rawdatacomprx(struct freedv *f, unsigned char *packed_payload_bits,
       FDV_MODE_ACTIVE(FREEDV_MODE_DATAN1, f->mode) ||
       FDV_MODE_ACTIVE(FREEDV_MODE_QAM16N1, f->mode) ||
       FDV_MODE_ACTIVE(FREEDV_MODE_QAM16N2, f->mode) ||
+      FDV_MODE_ACTIVE(FREEDV_MODE_QAM64C2, f->mode) ||
+      FDV_MODE_ACTIVE(FREEDV_MODE_QAM64C2W, f->mode) ||
       FDV_MODE_ACTIVE(FREEDV_MODE_DATA_CUSTOM, f->mode))
     rx_status = freedv_comp_short_rx_ofdm(f, (void *)demod_in, 0, 1.0f);
   if (FDV_MODE_ACTIVE(FREEDV_MODE_FSK_LDPC, f->mode)) {
@@ -1759,8 +1788,48 @@ float freedv_get_modem_bandwidth_hz(struct freedv *freedv) {
   return (float)c->nc * c->rs;
 }
 
+/* Early termination of LDPC decodes that are going nowhere
+ * (docs/LDPC-EARLY-STOP-FINDINGS.md).  Set it before the instance receives:
+ * the decoder reads the flag at the start of each decode, and acts on it on
+ * DATAC1's code only. */
+void freedv_set_ldpc_early_stop(struct freedv *f, int on) {
+  if (f != NULL && f->ldpc != NULL) f->ldpc->early_stop = on ? 1 : 0;
+}
+
+int freedv_get_ldpc_early_stop(struct freedv *f) {
+  return (f != NULL && f->ldpc != NULL) ? f->ldpc->early_stop : 0;
+}
+
+/* The instance's decoder: the flat-array one with its SIMD kernels, built
+ * at open (docs/LDPC-FAST-FINDINGS.md). */
+const char *freedv_get_ldpc_kernel(struct freedv *f) {
+  if (f == NULL || f->ldpc == NULL || f->ldpc->flat == NULL) return NULL;
+  return ldpc_flat_variant(f->ldpc->flat);
+}
+
+long freedv_get_ldpc_decodes(struct freedv *f) {
+  return (f != NULL && f->ldpc != NULL) ? ldpc_flat_decodes(f->ldpc->flat) : 0;
+}
+
 void freedv_set_acq_fft_enable(struct freedv *f, bool val) {
   if (f != NULL && f->ofdm != NULL) ofdm_set_acq_fft_enable(f->ofdm, val);
+}
+
+int freedv_set_acq_fold_enable(struct freedv *f, int on) {
+  if (f == NULL || f->ofdm == NULL) return 0;
+  return ofdm_set_acq_fold_enable(f->ofdm, on != 0) ? 1 : 0;
+}
+
+int freedv_get_acq_fold_enable(struct freedv *f) {
+  return (f != NULL && f->ofdm != NULL) ? (f->ofdm->acq_fold_en ? 1 : 0) : 0;
+}
+
+unsigned long freedv_get_acq_fold_declined(struct freedv *f) {
+  return (f != NULL && f->ofdm != NULL) ? f->ofdm->acq_fold_declined : 0;
+}
+
+size_t freedv_get_acq_fold_bytes(struct freedv *f) {
+  return (f != NULL && f->ofdm != NULL) ? ofdm_acq_fold_bytes(f->ofdm) : 0;
 }
 
 void freedv_set_timing_mx_thresh(struct freedv *f, float val) {

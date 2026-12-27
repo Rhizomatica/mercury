@@ -21,18 +21,25 @@
 #define MAX_ENCODE_BITS (BUFFER_SIZE * 8)
 #define MAX_PENDING 1024
 
-char symbols[NUM_SYMBOLS] = {
+static const char symbols[NUM_SYMBOLS] = {
     'A','B','C','D','E','F','G','H','I','J','K','L','M',
     'N','O','P','Q','R','S','T','U','V','W','X','Y','Z',
     '0','1','2','3','4','5','6','7','8','9','-',
     '\0'  // EOF symbol
 };
 
-uint64_t cum_freq[NUM_SYMBOLS + 1];
+/* The flat model: cum_freq[i] = i.  A constant table, not one init_model()
+ * fills: the ARQ thread and the monitor decoders (#758) code callsigns at
+ * once, and rewriting a shared table under them is a data race even when
+ * every write stores the same value. */
+static const uint64_t cum_freq[NUM_SYMBOLS + 1] = {
+     0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11, 12,
+    13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+    26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38
+};
 
+/* Kept for its callers; the model is constant, so there is nothing to set. */
 void init_model() {
-    for (int i = 0; i <= NUM_SYMBOLS; i++)
-        cum_freq[i] = i;
 }
 
 int find_index(char c) {

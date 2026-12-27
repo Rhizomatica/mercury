@@ -86,6 +86,8 @@ void tnc_send_cqframe(const char *source_call, int bw_hz);
 void tnc_send_disconnected();
 void tnc_send_buffer(uint32_t bytes);
 void tnc_send_cleantxbuffer(bool dropped_any);
+void tnc_send_idsent(const char *call);
+void tnc_send_idheard(const char *call, int snr_db);
 /* A broadcast chat message from the host program, at the listen mode's frame
  * size: 0, -1 with no broadcast frame size yet, -2 too long for one frame. */
 int broadcast_send_message(const uint8_t *msg, size_t len);
@@ -118,7 +120,15 @@ bool   tnc_rx_reader_attached(void);
  * TNC_BUFFER_REPEAT_MS (50 s)?  (#397) */
 bool tnc_buffer_report_due(int buffered, int last_reported, bool connected,
                            uint64_t now_ms, uint64_t last_sent_ms);
+/* Is a BUFFER 1 pulse due: in a session, nothing of ours to confirm, the
+ * peer's data still on its way, and no data or BUFFER above 0 for
+ * TNC_BUFFER_REPEAT_MS?  It keeps BPQ32's idle timer off a stalled upload
+ * (#392). */
+bool tnc_buffer_pulse_due(int buffered, bool connected, bool rx_open,
+                          uint64_t now_ms, uint64_t last_traffic_ms);
 void tnc_send_registered(const char *callsign);
+void tnc_send_encryption(bool encrypted);
+void tnc_send_crypto_status(void);
 void tnc_send_sn(float snr);
 void tnc_send_busy(bool busy);
 void tnc_send_bitrate(uint32_t speed_level, uint32_t bps);

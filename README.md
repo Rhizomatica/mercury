@@ -14,7 +14,7 @@ and no power grid worth speaking of.
 [Docs](https://rhizomatica.github.io/mercury/) ·
 [Mailing list](https://lists.riseup.net/www/info/hermes-general) ·
 [Google Play (Android)](https://play.google.com/store/apps/details?id=org.rhizomatica.mercury) ·
-[App Store (iPhone, iPad)](https://apps.apple.com/app/mercury-hf-modem/id6822504870)
+[App Store (iPhone, iPad, Mac)](https://apps.apple.com/app/mercury-hf-modem/id6822504870)
 
 **Help wanted: Apple hardware.** We build and test the macOS and iOS apps in a
 macOS virtual machine on an Intel PC, so we have never run the arm64 builds
@@ -30,7 +30,7 @@ waveform, the error correction, the retransmissions and the radio keying, and
 presents the result to your application as an ordinary TCP connection.
 
 - **ARQ data link for point-to-point sessions** — a connect/accept handshake, an erasure-coded "carousel" that the receiver drives (Reed-Solomon blocks, so a lost frame is replaced by any other frame of the block rather than resent), and a controlled disconnect, so a file either arrives intact or you are told it did not.
-- **Adaptive speed** — each direction runs on one of seven rungs of its bandwidth's ladder; at BW2300, from the 32-tone MFSK floor through MFSK2K, DATAC4, DATAC3, DATAC1 and DATAC17 up to QAM16C2 (BW500 and BW2750 ladders: [docs/MODES.md](docs/MODES.md)). It starts on the rung the connect's SNR supports and moves on measured delivery. Control frames ride DATAC16 (and MFSK, or tone patterns, at the floor), so signalling survives when payload cannot.
+- **Adaptive speed** — each direction runs on one of the rungs of its bandwidth's ladder; at BW2300, eight, from the 32-tone MFSK floor through MFSK2K, PSK3, DATAC3, DATAC1, DATAC17 and QAM16C2 up to the 64-QAM QAM64C2, which a station asks for only with `[arq] rung7` on (off by default; it still sends rung 7 to a peer that asks; BW500 and BW2750 ladders: [docs/MODES.md](docs/MODES.md)). It starts on the rung the connect's SNR supports and moves on measured delivery. Control frames ride DATAC16 (and MFSK, or tone patterns, at the floor), so signalling survives when payload cannot.
 - **Broadcast mode** alongside ARQ, with its own framing and TCP ingress port — used for one-to-many traffic and for [Reticulum](#reticulum) mesh networking.
 - **VARA-style TCP TNC interface** on two sockets (control on the base port, data on base+1), speaking `MYCALL`, `LISTEN`, `CONNECT`, `BUFFER`, `SN`, `BITRATE`, `TUNE` (a 1 kHz ATU tuning carrier with a hard 60 s unkey timer) and `MONITOR` (a passive VARA-style monitor that decodes every mode). Existing VARA-aware software can generally talk to Mercury unchanged.
 - **Runs on the audio hardware you have** — `alsa`, `pulse`, `oss`, `coreaudio`, `aaudio`, `dsound`, `wasapi`, `rtp` (to hermes-radio-daemon), `hl2` (a [Hermes-Lite 2](docs/HERMES-LITE-2.md) on the network, with no sound card or CAT), plus `shm`, `null`, `fifo` and `sock` for embedded and test use.
@@ -38,11 +38,24 @@ presents the result to your application as an ordinary TCP connection.
 
 Mercury runs on Linux, Windows and macOS, including Raspberry Pi.
 
-**On-air compatibility.** 1.9.20 and later (the "2.0" architecture) connect
-to each other, but not to 1.9.19 or older in either direction: their connect
-frames have a packet type of their own (and 1.9.18 and 1.9.19 did not connect
-to each other either).  A station with `mfsk_tx_only` set needs 1.9.21 or
-later at the other end.  See
+**On-air compatibility.** 1.9.29 and 1.9.28 connect to each other, and
+to no older release: their connect minor is 0, so they refuse 1.9.21 to
+1.9.27, both ways, and log why; 1.9.20, also minor 0, is not told apart, so
+don't pair one with them.  Nor are two development builds told apart: one
+without rung 7 drops every rung-7 poll from one with `rung7` on, so a ladder
+change lands before 2.0 is released.  1.9.27 connects to 1.9.27 only: it puts a new mode, PSK3, at
+rung 2 (connect minor 3), so it refuses 1.9.26 and older, in either
+direction, and logs why.  1.9.26 and 1.9.25 connect to each other,
+and refuse 1.9.24 and older: their ladders' levels mean other modes.  1.9.20 to 1.9.24 (the "2.0" architecture)
+connect to each other, but not to 1.9.19 or older: their connect frames have
+a packet type of their own (and 1.9.18 and 1.9.19 did not connect to each
+other either).  A station with `mfsk_tx_only` set needs 1.9.21 or later at
+the other end.  See
+[docs/RELEASE-1.9.29.md](docs/RELEASE-1.9.29.md),
+[docs/RELEASE-1.9.28.md](docs/RELEASE-1.9.28.md),
+[docs/RELEASE-1.9.27.md](docs/RELEASE-1.9.27.md),
+[docs/RELEASE-1.9.26.md](docs/RELEASE-1.9.26.md),
+[docs/RELEASE-1.9.25.md](docs/RELEASE-1.9.25.md),
 [docs/RELEASE-1.9.24.md](docs/RELEASE-1.9.24.md),
 [docs/RELEASE-1.9.23.md](docs/RELEASE-1.9.23.md),
 [docs/RELEASE-1.9.22.md](docs/RELEASE-1.9.22.md),
@@ -90,7 +103,7 @@ Options:
  -d                         Trace mode. Logs the raw bytes of every decoded connect frame (implies -v).
  -L <path>                  Write log to file (TIMING level and above). Windows default: logs\mercury_engine.log beside mercury.exe.
  -J                         Use JSONL format for log file (requires -L).
- -P [ptt_method]            PTT method: none, hamlib, serial, cm108, or hermes_shm.
+ -P [ptt_method]            PTT method: none, hamlib, serial, cm108, hermes_shm, or gpio.
  -R [radio_model]           Sets HAMLIB radio model and selects Hamlib PTT.
  -A [ptt_device]            PTT serial device or HAMLIB device/ip:port endpoint.
  -S                         Select HERMES shared-memory PTT (Linux shorthand for -P hermes_shm).
@@ -100,6 +113,7 @@ Options:
                             stops the modem.
  -K                         List HAMLIB supported radio models.
  -Q                         Test PTT: key the configured backend for one second, release it, and exit.
+ -N                         Keep running when the sound card or radio fails to start, so another device can be set from the UI; implied by -G. Default: exit with an error after 13 s.
  -t                         Test TX mode.
  -r                         Test RX mode.
  -V                         Print version information and exit.
@@ -114,14 +128,16 @@ Mode behavior notes:
   affect an ARQ session.  `mercury -l` lists the indices: 0 DATAC1, 1 DATAC3,
   2 DATAC0, 3 DATAC4, 4 DATAC13, 5 DATAC14, 6 FSK_LDPC, 7 DATAC15, 8 DATAC16,
   9 DATAC17, 10 QAM16C2, 11 MFSK, 12 MFSK500, 13 DATAC17W, 14 QAM16C2W,
-  15 DATAN1, 16 QAM16N1, 17 QAM16N2, 18 MFSK2K.
+  15 DATAN1, 16 QAM16N1, 17 QAM16N2, 18 MFSK2K, 19 PSK3, 20 PSKC,
+  21 QAM64C2, 22 QAM64C2W.
 - During an ARQ session, control frames normally use DATAC16, and each direction's
   payload runs on the rungs of the session's bandwidth: at BW2300 MFSK
-  (MFSK500 on the deep floor), MFSK2K, DATAC4, DATAC3, DATAC1, DATAC17, QAM16C2; the BW500 and BW2750
+  (MFSK500 on the deep floor), MFSK2K, PSK3, DATAC3, DATAC1, DATAC17, QAM16C2, QAM64C2; the BW500 and BW2750
   ladders are in [docs/MODES.md](docs/MODES.md).  The start rung comes from
   the SNR measured on the connect; see [docs/CAROUSEL-ARQ.md](docs/CAROUSEL-ARQ.md).
 - VARA `BW500` keeps the link narrow.  The negotiated bandwidth selects one
-  of the three seven-rung payload ladders.
+  of the three payload ladders (seven rungs on BW500, eight on BW2300 and
+  BW2750).
 - `CALL` advertises the local BW token and `ACCEPT` returns the negotiated
   session token. If either side uses `BW500`, the link stays narrow; `BW2750`
   is preserved in `CONNECTED ... BW` only when both peers advertise it.
@@ -133,6 +149,7 @@ PTT control notes:
 - The default method is `none`; Mercury then leaves radio keying to the TCP client.
 - `-P serial -A COM7` (or a POSIX device such as `/dev/ttyUSB0`) keys a serial modem-control line. No baud rate is used. Which line, and whether it is inverted, comes from `[ptt] line` and `[ptt] invert` — RTS non-inverted by default.
 - `-P cm108` keys a GPIO pin on a CM108/CM119-class USB sound chip. The device is auto-detected; `[ptt] cm108_gpio` selects the pin (default 3).
+- `-P gpio` keys a Raspberry Pi GPIO line through libgpiod 2.x (Linux; built in when `pkg-config` finds libgpiod >= 2.0, so Raspberry Pi OS / Debian Trixie with `libgpiod-dev`). `[ptt] gpio_chip`, `gpio_line` (the BCM number, not the header pin: GPIO17 is pin 11) and `gpio_invert` select it. A build without libgpiod refuses `-P gpio` at start.
 - `-R` is the compatible Hamlib shorthand: it selects the model and the `hamlib` PTT method. `-A` supplies its device or `ip:port`, and `-K` lists models.
 - `-S` is the compatible shorthand for `hermes_shm` and is unavailable on Windows builds.
 - `-Q` opens the configured backend, keys it for one second, releases it, and exits without starting the modem or audio devices. For example: `mercury -C mercury.ini -Q`.
@@ -156,7 +173,7 @@ Transmit level and power notes:
 
 1. Install the dependencies:
     ```bash
-    sudo apt-get update && sudo apt-get install build-essential pkg-config libasound2-dev libpulse-dev libhamlib-dev make git
+    sudo apt-get update && sudo apt-get install build-essential pkg-config libasound2-dev libpulse-dev libhamlib-dev libfftw3-dev make git
     ```
 
 2. Clone Mercury GitHub repository:
@@ -188,6 +205,7 @@ Transmit level and power notes:
 | `make` / `make all` | Build the standalone CLI `mercury` binary |
 | `make libmercury_core.a` | Compile all Mercury C objects into a host-arch static library (used by `fyne-ui`) |
 | `make fyne-ui` | Build the single-binary native GUI (`mercury-ui`), embedding the engine via CGo. Requires `make libmercury_core.a` first. **Needs Go** ([setup](#gui-build-prerequisites-go--fyne)). |
+| `make fyne-ui-appimage` | Package the Linux GUI (`mercury-ui`) and its non-system libraries into a portable `Mercury-<version>-<arch>.AppImage` (`x86_64` or `aarch64`). **Needs Go** + ImageMagick (`convert`). |
 | `make libmercury_core_w64.a` | Cross-compile Mercury C objects for Windows x64 (requires `gcc-mingw-w64-x86-64`) |
 | `make fyne-ui-windows` | Cross-compile the single-binary GUI to `mercury-ui.exe`. Depends on `libmercury_core_w64.a`. **Needs Go** ([setup](#gui-build-prerequisites-go--fyne)). |
 | `make windows-installer` | Full Windows installer pipeline: cross-compile engine + GUI, copy DLLs, patch config. Output goes to `windows-installer/`. Requires MinGW + Go. |
@@ -198,6 +216,8 @@ Transmit level and power notes:
 | `make fyne-ui-macos-appstore-pkg` | **Mac App Store build:** the universal `Mercury.app` for macOS 15.0+, sandboxed (`macos/entitlements-appstore.plist`), signed with `MACOS_APPSTORE_IDENTITY` and the profile in `MACOS_APPSTORE_PROFILE`, in an installer package signed with `MACOS_INSTALLER_IDENTITY`, for upload to App Store Connect. |
 | `make test` | Build and run the C unit and simulator tests (`tests/`). |
 | `make integration-test` | Run the Go two-daemon integration tests ([tests/integration](tests/integration/README.md)); `make integration-test-random` uses a fresh channel seed. |
+| `make tla-quick` | Run TLC on the TLA+ models' quick configurations ([specs/tlc.list](specs/tlc.list), a few minutes) and check each result against its README: no error, or the invariant a mutant must break.  Needs java and `tla2tools.jar` (`TLA2TOOLS=...`). |
+| `make tla` | The same for every configuration, the long ones included (hours). `TLA_ONLY=turns/` runs one directory, or any lines of `specs/tlc.list` that contain the text; a configuration that is never exhausted (class `huge`) runs only when `TLA_ONLY` names it exactly. |
 
 ### Build options
 
@@ -210,6 +230,12 @@ Passed on the `make` command line, e.g. `make HAVE_HAMLIB=0`.
 
 Both are auto-detected with `pkg-config` when not set, so the default build
 picks them up if they are installed. Set them to `0` to opt out.
+
+OFDM acquisition uses the single-precision FFTW library when the target
+compiler can link it. Set `FREEDV_FFTW=0` to use the bundled kiss_fft.
+Windows, iOS and Android builds opt in with `FREEDV_FFTW=1`. Point
+`PKG_CONFIG_LIBDIR` at the target's `fftw3f.pc`; use a static FFTW build
+for a self-contained application package.
 
 **If the build fails on `hamlib/rig.h: No such file or directory`** while
 `libhamlib-dev` is installed, the package's headers are missing or broken —
@@ -316,6 +342,21 @@ unsigned, so on first launch Gatekeeper warns — right-click the app →
 workflow). For a quick host-architecture-only build use
 `make fyne-ui-macos-dmg` (also emits `./Mercury.dmg`).
 
+The released app and the vendored Hamlib/libusb need macOS 15.  To build for an
+older macOS (e.g. an Intel Mac on Monterey), rebuild those two libraries first:
+see [Building for an older macOS](docs/MACOS-UNIVERSAL.md#5-building-for-an-older-macos).
+
+### Install via AppImage on Linux
+
+Portable single-file GUI builds (`Mercury-<version>-x86_64.AppImage` for PCs/laptops and `Mercury-<version>-aarch64.AppImage` for 64-bit ARM / Raspberry Pi 3, 4, 5, and Zero 2 W) are built against `glibc 2.31` (Debian 11 Bullseye), so they run on **Raspberry Pi OS 64-bit (Bullseye, Bookworm, and Trixie)**, Debian 11+, Ubuntu 20.04+, Linux Mint 20+, and other modern Linux distributions without compiling or adding repositories:
+
+```bash
+chmod +x Mercury-<version>-x86_64.AppImage
+./Mercury-<version>-x86_64.AppImage
+```
+
+On Raspberry Pi OS 64-bit or other 64-bit ARM systems, replace `x86_64` with `aarch64`. If your distribution does not ship `fusermount` (FUSE), either install your distribution's `fuse3` (or `fuse`) package or run `./Mercury-<version>-<arch>.AppImage --appimage-extract-and-run`. Your configuration is saved to `~/.config/mercury/mercury.ini` and logs to `~/.local/state/mercury/logs`.
+
 ### Install via Debian package on Linux
 
 For now just Debian 13 (Trixie) packages are built, for both arm64 (works on both RaspberryPi OS and Debian) and amd64.
@@ -354,6 +395,13 @@ For now just Debian 13 (Trixie) packages are built, for both arm64 (works on bot
 **Via installer (recommended):** Download the `Mercury_HF_Modem_Setup.exe` from the releases page, run it, and the single-binary GUI (`mercury-ui.exe`) will be installed. The GUI launches the Mercury engine in-process — no separate backend needed. Desktop and Start Menu shortcuts are created automatically.
 
 **Via ZIP:** Download the ZIP package from the releases page, extract it, and run `mercury-ui.exe` for the GUI or `mercury.exe` for the headless CLI.
+
+**Where the configuration is.** On Windows, `mercury.ini` is kept next to the programs, not in your user profile:
+
+- Installer: `C:\Program Files\MercuryHF\mercury.ini` (or `mercury.ini` in the folder you chose during Setup). The Start Menu shortcut **Edit configuration (mercury.ini)** opens it in Notepad. Upgrading keeps your file.
+- ZIP: the package carries `mercury.ini.example`; copy it to `mercury.ini` in the same folder and edit it. Without one, `mercury-ui.exe` creates `mercury.ini` there on its first start, with every setting commented out at its default.
+
+`mercury-ui.exe` reads the `mercury.ini` in its own folder. `mercury.exe` reads the one in the current directory (the **Mercury Console** shortcut starts there), or the file given with `-C`. Logs go to the `logs` folder beside the programs. The `mercury` folder under `%LOCALAPPDATA%` holds only the message history (`messages.jsonl`), not settings.
 
 ### Install on macOS
 
@@ -394,6 +442,14 @@ Then go on from step 3 below.
 Keep Mercury on screen while you use it: it does not run in the background
 yet.  Later releases install over this one, because they are signed with the
 same key.  A build signed with another key has to be uninstalled first.
+
+### Install on macOS
+
+**From the Mac App Store.**  Install
+[Mercury HF Modem](https://apps.apple.com/app/mercury-hf-modem/id6822504870)
+on macOS 15 or later.  It is free, and updates arrive through the App
+Store.  Or download the signed and notarized `.dmg` from the
+[releases page](https://github.com/Rhizomatica/mercury/releases).
 
 ### Install on iOS (technology preview)
 
@@ -514,7 +570,7 @@ pkcon install rpm-build gcc-c++ make hamlib-devel alsa-lib-devel pulseaudio-deve
 Then leave `devel-su` and build as the normal user:
 
 ```bash
-v=1.9.24    # the release to build (1.9.22 and older have no sailfish/)
+v=1.9.27    # the release to build (1.9.22 and older have no sailfish/)
 mkdir -p ~/rpmbuild/SOURCES ~/rpmbuild/SPECS
 curl -fsSL -o ~/rpmbuild/SOURCES/mercury-$v.tar.gz \
     https://github.com/Rhizomatica/mercury/archive/refs/tags/v$v.tar.gz
@@ -546,13 +602,13 @@ built from `packaging/sailfish` in
 
 Mercury reads an INI-format configuration file at startup. Command-line arguments take priority over values from the file.
 
-With `-C <path>` that file is used. Otherwise Mercury takes the first of these that exists (on Windows, only the first):
+With `-C <path>` that file is used. Otherwise Mercury takes the first of these that exists (on Windows, only the first; the GUI, `mercury-ui.exe`, reads `mercury.ini` in its own folder instead, see [Install on Windows](#install-on-windows)):
 
 1. `mercury.ini` in the current working directory
 2. `$XDG_CONFIG_HOME/mercury/mercury.ini`, or `~/.config/mercury/mercury.ini` when `XDG_CONFIG_HOME` is not set
 3. `/etc/mercury/mercury.ini`
 
-A configuration that cannot be read in full (it does not parse, or a setting has an invalid value) stops Mercury with the reason before the modem starts: running on part of a configuration could open the wrong sound device or key the wrong radio. `-h`, `-V`, `-l`, `-z` and `-K` still work. With no configuration file (none found, or the `-C` file does not exist), Mercury runs on its built-in defaults and the command line, and says so, naming the sound system and devices it opens.
+A configuration that cannot be read in full (it does not parse, or a setting has an invalid value) stops Mercury with the reason before the modem starts: running on part of a configuration could open the wrong sound device or key the wrong radio. `-h`, `-V`, `-l`, `-z` and `-K` still work. With no configuration file (none found, or the `-C` file does not exist), Mercury runs on its built-in defaults and the command line, and says so, naming the sound system and devices it opens. The GUI (`mercury-ui`) instead creates one on its first start: on Linux at `~/.config/mercury/mercury.ini` (or under `$XDG_CONFIG_HOME`), elsewhere at the file it reads (next to `mercury-ui.exe` on Windows, in Application Support on macOS), or at the `-C` path. Every setting in it is commented out at its built-in default, so the defaults still follow the version you run; remove the `;` to change one, or change it in the GUI, which then saves every setting with its value. The GUI names the file under Help → Version.
 
 See the included [mercury.ini.example](mercury.ini.example) for all available settings and their default values (the Debian package installs it as `/usr/share/doc/mercury/mercury.ini.example`). Copy it to one of the places above and edit it for your radio, for example:
 
@@ -569,7 +625,7 @@ method = serial
 device = COM7
 ```
 
-Valid methods are `none`, `hamlib`, `serial`, `cm108`, and `hermes_shm` (`serial_rts` is still accepted and means `serial` with `line = rts`). Legacy
+Valid methods are `none`, `hamlib`, `serial`, `cm108`, `hermes_shm`, and `gpio` (`serial_rts` is still accepted and means `serial` with `line = rts`). Legacy
 `radio_model`, `radio_device`, `radio_serial_speed`, and `hamlib_log_level`
 keys are still read and mapped to the equivalent PTT configuration.
 
@@ -584,6 +640,7 @@ keys are still read and mapped to the equivalent PTT configuration.
 | CAT-controlled HF rig | `hamlib` | `hamlib_model`, `device` |
 | sBitx | `hermes_shm` | — (or `-S`) |
 | uBitx (HERMES trx_v1, `ubitx_controller`) | `hermes_shm` | — (or `-S`) |
+| Raspberry Pi GPIO (optocoupler or transistor to the PTT line) | `gpio` | `gpio_chip = /dev/gpiochip0`, `gpio_line = 17` (BCM), `gpio_invert = false` |
 
 The AIOC exposes both a CDC serial port and a CM108-compatible HID endpoint, so
 either method works. `cm108` needs no device path — Mercury finds it — but the
@@ -598,6 +655,11 @@ running as root.
 | macOS | `brew install hidapi` | |
 | Windows | vendored in `radio_io/hidapi-w64` | Built from source with the rest of the tree, like `hamlib-w64`; no prebuilt library needed |
 
+`gpio` opens `/dev/gpiochipN`, which Raspberry Pi OS gives to the `gpio`
+group: run Mercury as a user in that group (`sudo usermod -aG gpio $USER`) or
+as root.  On a Raspberry Pi 5 with a kernel older than 6.6.45 the header is on
+`/dev/gpiochip4`; `gpioinfo` lists the chips and their lines.
+
 `pkg-config` detection is deliberately skipped for the Windows cross-build: it
 would find the *host* hidapi and link something that cannot run on the target.
 
@@ -610,8 +672,10 @@ transmitter, so on a network you don't trust, limit who can reach them with a
 host firewall rather than in Mercury's configuration.
 
 The ports, with their defaults: ARQ control 8300 and data 8301 (`-p`,
-`arq_tcp_base_port`), broadcast 8100 (`-b`) and the UI WebSocket 10000 (`-U`,
-`ui_port`).  This nftables table lets them be reached only from this machine
+`arq_tcp_base_port`), broadcast 8100 (`-b`, `broadcast_tcp_port`) and the UI
+WebSocket 10000 (`-U`, `ui_port`).  The ARQ and broadcast ports can also be set
+in the GUI, under Settings > TCP Ports; they take effect at the next start.
+This nftables table lets them be reached only from this machine
 and one LAN; change `192.168.1.0/24` to yours:
 
 ```
@@ -653,6 +717,7 @@ Rendered HTML: https://rhizomatica.github.io/mercury/
 - Text log lines start with the date and time, `2026-11-02 23:15:57.123`, in local time; `[main] log_utc = true` writes them in UTC with a `Z` (`2026-11-02 23:15:57.123Z`), to line them up with BPQ32's or another station's log.
 - Right after the logger starts, a line names the build: `Mercury 1.9.23 (git 1234abcd)`.
 - The log file is capped at `[main] log_max_mb` (default 20 MB; 0: no cap).  Past it the file moves to `<file>.1`, replacing the one before, and a new file starts, so at most twice the cap is on disk.  Each file has a line naming the other.
+- `[main] log_daily = true` (default: false) keeps a log file per UTC day.  The first line after 0000Z moves the file to the name of the day it holds (`mercury_engine.log` to `mercury_engine-2026-12-13.log`) and starts a new one, whose first line names the build; a file left from an earlier day moves when Mercury starts.  Timestamps are then in UTC, whatever `log_utc` says.  A day past `log_max_mb` goes on in `mercury_engine-2026-12-13.2.log` and so on, so the cap is then per file, not on the total.  The newest `[main] log_keep_days` days (default 30; 0: all) are kept and older ones deleted.
 - TX state transitions are logged with timestamps at INFO level as:
   - `TX enabled (PTT ON)`
   - `TX disabled (PTT OFF)`
@@ -689,6 +754,7 @@ measured thresholds: [docs/MODES.md](docs/MODES.md)):
 | **DATAC17** | 2250 Hz | 1184 B | Intermediate SNR, roughly 2× the goodput of DATAC1 |
 | **QAM16C2** | 2250 Hz | 1183 B | Good channels, roughly 2.9× DATAC1 |
 | **DATAC17W**, **QAM16C2W** | 2750 Hz | 1170 B, 1169 B | BW2750's rungs 5 and 6: DATAC17 and QAM16C2 on 44 carriers |
+| **QAM64C2**, **QAM64C2W** | 2250 Hz, 2750 Hz | 1192 B, 1150 B | Rung 7 of BW2300 and BW2750: 64-QAM on QAM16C2's and QAM16C2W's carriers, 1.5× their rate, for strong channels; asked for only with `[arq] rung7` on (off by default) |
 | **DATAN1**, **QAM16N1**, **QAM16N2** | 562 Hz | 243 B, 179 B, 242 B | BW500's rungs 4-6, on 9 carriers |
 | **MFSK** | 1000 Hz | 98 B | The deepest fringe: non-coherent 32-tone MFSK (50 % frame loss at −11.2 dB on AWGN, DATAC15 −10.3 dB; [measured](docs/MFSK-PORT.md)); the carousel's floor rung, and the carrier of CALLs and tone-pattern ACKs there |
 | **MFSK500** | 500 Hz | 98 B | The same frame in half the bandwidth (~26.2 s): the floor of a BW500 session, and of a wider one whose ACCEPT went on it (the deep floor) |
@@ -750,6 +816,28 @@ This project is sponsored by ARDC.
 Mercury was first written in C++. That original implementation is kept, for
 history, in the [mercuryv1](https://github.com/Rhizomatica/mercury/tree/mercuryv1)
 branch.
+
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io/),
+certificate by [SignPath Foundation](https://signpath.org/).
+
+The Windows programs (`mercury.exe`, `mercury-ui.exe`) and the Windows
+installer attached to each [release](https://github.com/Rhizomatica/mercury/releases)
+are signed this way. Only files that this repository's GitHub Actions
+release workflow builds from its own source are signed, and a maintainer
+approves each signing request. The hamlib and libusb libraries in the zip
+and the installer are upstream builds and are not signed by us.
+
+- Committers and reviewers: [Rhizomatica members](https://github.com/orgs/Rhizomatica/people)
+  with write access to this repository. Every pull request from anyone else
+  is reviewed by one of them before it is merged.
+- Approvers: Rafael Diniz ([@rafael2k](https://github.com/rafael2k)) and
+  Pedro Messetti ([@pedromessetti](https://github.com/pedromessetti)).
+
+Privacy: this program will not transfer any information to other networked
+systems unless specifically requested by the user or the person installing
+or operating it. See the [privacy policy](docs/PRIVACY.md).
 
 ## LICENSE
 

@@ -64,6 +64,12 @@ static volatile sig_atomic_t g_signal_count = 0;
 static volatile sig_atomic_t g_engine_up = 0;
 static volatile sig_atomic_t g_stop_requested = 0;
 
+/* How long after start an audio path that FAILED ends Mercury (#505).
+ * The Hermes-Lite 2 asks for a radio in 4.8 s cycles (4 x 700 ms, then a 2 s
+ * sleep), so its third round ends about 12.4 s in: any radio switched on by
+ * 10 s is found before this. */
+#define AUDIO_START_CHECK_MS 13000
+
 #ifndef _WIN32
 /* A forced exit must never leave the transmitter keyed.
  *
@@ -97,7 +103,6 @@ static volatile sig_atomic_t g_stop_requested = 0;
 
 #define DUPLICATE_WINDOW_MS 1000
 #define FORCED_EXIT_GRACE_S 10
-
 static int                   g_force_exit_pipe[2] = { -1, -1 };
 static struct timespec       g_first_signal_ts;
 static volatile sig_atomic_t g_force_exit_ready = 0;  /* the unkey thread is up */
@@ -307,6 +312,10 @@ int main(int argc, char *argv[])
      * the engine's own startup logs share one destination. */
     hermes_log_set_utc(cli.cfg.log_utc);
     hermes_log_set_max_bytes((unsigned long long)cli.cfg.log_max_mb * 1024ULL * 1024ULL);
+    hermes_log_set_daily(cli.cfg.log_daily, cli.cfg.log_keep_days);
+    char build[64];
+    snprintf(build, sizeof(build), "Mercury %s (git %.8s)", MERCURY_VERSION, GIT_HASH);
+    hermes_log_set_build(build);
     if (hermes_log_init(1024) == 0)
     {
         hermes_log_level_t min_level = cli.cfg.trace ? HERMES_LOG_LEVEL_TRACE
@@ -321,13 +330,14 @@ int main(int argc, char *argv[])
                                 cli.log_file_jsonl);
         HLOGI("main", "Async logger initialized (min_level=%s)",
               cli.cfg.trace ? "TRACE" : cli.cfg.verbose ? "DEBUG" : "INFO");
-        HLOGI("main", "Mercury %s (git %.8s)", MERCURY_VERSION, GIT_HASH);
+        HLOGI("main", "%s", build);
     }
     else
     {
         fprintf(stderr, "Warning: async logger unavailable\n");
     }
 
+    mercury_engine_set_keep_on_radio_fail(cli.keep_on_audio_fail);
     if (mercury_engine_init(&cli.cfg, cli.cfg_path, cli.log_file_path, cli.log_file_jsonl,
                             cli.startup_mode, cli.test_mode) != 0)
     {
@@ -337,10 +347,43 @@ int main(int argc, char *argv[])
     }
 
     g_engine_up = 1;
+    /* From the command line, an audio path that fails to start ends Mercury
+     * with a non-zero exit (#505): otherwise the TNC answers every command
+     * but neither hears nor transmits, and a supervisor sees it healthy.  The
+     * GUI runs the engine in-process, not through here, and keeps running so
+     * the operator can pick another device.  Judged once, at the end of
+     * AUDIO_START_CHECK_MS, unless both paths run before: the Hermes-Lite 2
+     * backend reports FAILED while it goes on looking for a radio being
+     * switched on.  Only a path that FAILED counts: one not up yet (RTP before
+     * the radio streams, the test backends, which report nothing) is not a
+     * failure.  -N keeps it running, as the GUI does, and -G implies it: the
+     * web and Qt interfaces drive this engine and need it alive to set
+     * another device.  The flag only, not ui_enabled in mercury.ini, which the
+     * GUI writes there itself.  Either direction failing is enough: a modem
+     * that cannot transmit cannot answer a call. */
+    int exit_code = 0;
+    /* The first sample is immediate. Count it in addition to the sleeps. */
+    const int service_ms = 500;
+    int audio_checks = cli.keep_on_audio_fail ? 0 : 1 + AUDIO_START_CHECK_MS / service_ms;
     while (!mercury_stop && !g_stop_requested)
     {
+        if (audio_checks > 0)
+        {
+            char why[400];   /* Check both directions and read their reasons under one lock. */
+            if (audioio_capture_health() == AUDIO_HEALTH_RUNNING &&
+                audioio_playback_health() == AUDIO_HEALTH_RUNNING)
+                audio_checks = 0;
+            else if (--audio_checks == 0 && !audioio_health_ok(why, sizeof(why)))
+            {
+                HLOGE("main", "Audio failed to start (%s): exiting.  Set the sound card with -i/-o, "
+                      "or input_device/output_device in mercury.ini (mercury -z lists them); "
+                      "-N keeps Mercury running", why);
+                exit_code = EXIT_FAILURE;
+                break;
+            }
+        }
         radio_io_service();         /* e.g. a PTT OFF lost while rigctld was down */
-        msleep(500);
+        msleep(service_ms);
     }
 
     /* A session up: end it on the air before the watchdog below starts
@@ -360,5 +403,5 @@ int main(int argc, char *argv[])
     mercury_engine_shutdown();
     hermes_log_shutdown();          /* ours: started above, before the engine */
 
-    return 0;
+    return exit_code;
 }

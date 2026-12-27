@@ -26,6 +26,7 @@ typedef struct {
     int      frames;              /* frames and patterns keyed, both ways */
     int      non_mfsk[2];         /* ...frames each station keyed on another mode than MFSK
                                      (control included; CAR_MFSK_TX) */
+    int      rung7_frames;        /* frames keyed on 64-QAM, rung 7 (CAR_RUNG7) */
     int      keydowns;            /* keydowns, both stations */
     int      kd_overlaps;         /* keydowns that started while the peer was on the air */
     int      app_wait_says;       /* the application's data said what it waits for (car_on_app_data) */
@@ -48,6 +49,9 @@ typedef struct {
     const char *failed;           /* a station failed the session (car_failed), or NULL */
     uint64_t air_ms[2];           /* each station on the air */
     uint64_t max_kd_ms[2];        /* each station's longest keydown */
+    uint64_t app_gap_ms[2];       /* each station's application: the longest time between two
+                                     deliveries to it, once it has had its first (NNCP gives up on a
+                                     link silent for 120 s: #803) */
     uint64_t silent_ms[2];        /* each station's longest time hearing nothing of its peer, frame
                                      or pattern, to the end of the run: what the FSM's lost-peer
                                      watchdog counts (240 s ends a session) */

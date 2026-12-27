@@ -54,6 +54,7 @@
  * the 62.5 Hz-spaced one (MERCURY_MODE_MFSK_W2) 1468.75 Hz (188). */
 #define MFSK_FC_PERIOD 1024
 #define MFSK_NCAR     50
+#define MFSK_CS_SLOTS 8                 /* carriers held at once by carrier sense */
 #define MFSK_GI       0.25
 #define MFSK_M        32
 /* Passband amplitude.
@@ -82,8 +83,15 @@
  * +4.0, -1.0, -5.2, -8.0, -10.0, -11.0, -12.0 dB read 1.1..1.4 dB high,
  * linear over the range, frame-to-frame spread ~0.1 dB. */
 #define MFSK_SNR_BIN_TO_3K_DB  (-19.82)
+/* The median of exponentially distributed bin energies over their mean. */
+#define MFSK_SNR_MEDIAN        0.693147180559945
+/* -1.3 with the noise outside the band; the in-band median reads the floor
+ * 0.2-0.4 dB lower from -6 to +5 dB (test_mfsk_modem, white noise), so 0.25
+ * more keeps the floor's readings where they were -- on air they agreed with
+ * DATAC16's (+0.5 to +2.8 dB, K7EK, KG9NI, VE4KLM). */
+#define MFSK_FADE_SEGS         8   /* the eighths a frame's fade is read over */
 #ifndef MFSK_SNR_CAL_DB
-#define MFSK_SNR_CAL_DB        (-1.3)
+#define MFSK_SNR_CAL_DB        (-1.05)
 #endif
 /* Frequency hypotheses in HALF subcarriers (15.625 Hz), spanning +/-3 bins,
  * i.e. about +/-94 Hz of dial error -- well past what a pair of HF radios
@@ -220,7 +228,7 @@ typedef struct {
      * index, -1 for none), sample ratio and dial offset in half subcarriers.
      * Its LLRs are in llr_di and its SNR sums in dm_snr_s/_n. */
     long            dm_key;
-    double          dm_rate, dm_hb, dm_snr_s, dm_snr_n;
+    double          dm_rate, dm_hb, dm_snr_s, dm_snr_n, dm_fade;
     long            pst_tried_abs;  /* furthest postamble whose payload was tried */
     long            pre_fail_abs;   /* where the payload of the last preamble whose
                                      * read failed starts (nominal rate), or -1:
@@ -240,11 +248,17 @@ typedef struct {
                             * -1: lets a burst be tracked without re-correlating
                             * the whole window on every attempt */
     long  carrier_abs;     /* a preamble whose payload is still arriving, or -1 */
+    long  carrier2_abs[MFSK_CS_SLOTS];  /* others, begun inside a burst that is held (#691), or -1 */
+    bool  carrier_judged;  /* the cached carrier was re-correlated once with its whole window in view: the verdict holds */
+    bool  carrier2_judged[MFSK_CS_SLOTS];
+    long  cs_hit_abs[16];  /* the last carrier hits, in input samples, for the tests (a ring: cs_nhits counts them all) */
+    int   cs_nhits;
     long  pre_scan_abs;    /* preamble offsets below this were searched: none, or -1 */
     long  pst_scan_abs;    /* postamble offsets below this were searched: none, or -1 */
     long  carrier_scan_abs;/* carrier sense has searched up to here, or -1 */
     int   last_sync;
     float last_snr;
+    float last_fade;                /* the last frame's in-frame SNR spread (dB) */
 
     /* Carousel session seed, as freedv_set_crc_seed: every frame's CRC16 is
      * XORed with it, so an earlier or foreign session's frames fail. */
@@ -252,6 +266,14 @@ typedef struct {
     int      crc_accept_plain;  /* also accept an unseeded CRC */
     int      rx_seeded;         /* the last frame matched the seed */
 } mfsk_modem_t;
+
+/* Forget every carrier carrier sense holds, and where it had looked to. */
+static void mfsk_cs_forget(mfsk_modem_t *h)
+{
+    h->carrier_abs = h->carrier_scan_abs = -1;
+    h->carrier_judged = false;
+    for (int i = 0; i < MFSK_CS_SLOTS; i++) { h->carrier2_abs[i] = -1; h->carrier2_judged[i] = false; }
+}
 
 /* Windowed-sinc low-pass (matches the harness). */
 static void mklpf_n(double *lpf, double fc, int taps)
@@ -409,7 +431,7 @@ static void *mfsk_be_open(int mode)
     h->anchor_abs = -1;
     h->tried_abs  = -1;
     h->reject_abs = -1;
-    h->carrier_abs = h->carrier_scan_abs = -1;
+    mfsk_cs_forget(h);
     h->pre_scan_abs = h->pst_scan_abs = -1;
     h->rb    = (mfsk_cplx *)calloc((size_t)h->NPAY * MFSK_NCAR, sizeof(mfsk_cplx));
     /* NPAY*bps, not N: mfsk_demod emits one LLR per transmitted bit slot, and
@@ -924,6 +946,29 @@ static int mfsk_frame_crc_ok(mfsk_modem_t *h, const int *bits, uint8_t *bytes_ou
     return 1;
 }
 
+/* The median of n values (sorts them). */
+static int mfsk_cmp_d(const void *a, const void *b)
+{
+    double x = *(const double *)a, y = *(const double *)b;
+    return x < y ? -1 : x > y;
+}
+static double mfsk_median(double *v, int n)
+{
+    if (n <= 0) return 0.0;
+    qsort(v, (size_t)n, sizeof(double), mfsk_cmp_d);
+    return n & 1 ? v[n / 2] : 0.5 * (v[n / 2 - 1] + v[n / 2]);
+}
+
+/* A few parity errors can remain when all info bits are right. But a
+ * completely failed decode can pass CRC16 by chance, especially over
+ * several timing hypotheses. Apply both checks to every attempt. */
+static int mfsk_decode_llrs(mfsk_modem_t *h, uint8_t *bytes_out)
+{
+    int out_bits[MFSK_LDPC_MAXK];
+    return mfsk_ldpc_candidate_ws(h->ldpc, h->code, h->llr_di, out_bits, 50) &&
+           mfsk_frame_crc_ok(h, out_bits, bytes_out);
+}
+
 /* Demod and decode the payload as rd reads it, the dial offset refined about
  * acquisition's.  Leaves the LLRs in llr_di and what it did in dm_*; returns
  * whether the frame passed its CRC (bytes_out filled). */
@@ -933,10 +978,20 @@ static int mfsk_decode_at(mfsk_modem_t *h, long key, const mfsk_read_t *rd, uint
     double hb = mfsk_refine_hb(h, rd, h->freq_hb * rate);
 
     /* SNR: per symbol, the strongest tone bin of each stream (signal + noise)
-     * against the mean of the bins outside every stream's band (noise). */
+     * against the noise in that stream's own band: the median of its other
+     * tones' bins, the strongest's two neighbours left out for its leakage.
+     * The median, as the bins hold exponentially distributed noise energy, is
+     * ln 2 of their mean (MFSK_SNR_MEDIAN); it also leaves out one bin that
+     * a stray carrier or the last symbol's echo lifts.  Until 1.9.27 the noise
+     * was the bins outside every stream's band, which on the 2 kHz geometry
+     * lie below 470 Hz and above 2470 Hz: outside a radio's SSB filter, so the
+     * reading took the filter's skirts (+2.5 dB behind a 300-2700 Hz one) and
+     * any hum (10-15 dB low with mains hum 10 dB over the noise).  On air
+     * MFSK2K read 6.6-7.3 dB over DATAC16 in the same sessions at K7EK and
+     * KG9NI, 12.3 dB under at VE4KLM, where every MFSK2K frame decoded read
+     * -7 to -15 dB and 18 of 21 "below the control mode" came from one. */
     double snr_s = 0.0, snr_n = 0.0;
-    int band_lo = h->m.stream_offsets[0];
-    int band_hi = h->m.stream_offsets[h->m.nStreams - 1] + h->m.M;
+    double seg_s[MFSK_FADE_SEGS] = {0}, seg_n[MFSK_FADE_SEGS] = {0};
     for (int s = 0; s < h->NPAY; s++)
     {
         double complex dep[MFSK_NCAR];
@@ -946,23 +1001,43 @@ static int mfsk_decode_at(mfsk_modem_t *h, long key, const mfsk_read_t *rd, uint
             h->rb[s * MFSK_NCAR + k].re = creal(dep[k]);
             h->rb[s * MFSK_NCAR + k].im = cimag(dep[k]);
         }
-        double nsum = 0.0;
-        int nbins = 0;
-        for (int k = 0; k < MFSK_NCAR; k++)
-            if (k < band_lo || k >= band_hi) { nsum += creal(dep[k] * conj(dep[k])); nbins++; }
-        double nbin = nbins ? nsum / nbins : 0.0;
         for (int st = 0; st < h->m.nStreams; st++)
         {
-            double emax = 0.0;
+            double e[MFSK_NCAR], off[MFSK_NCAR], emax = 0.0;
+            int tmax = 0, n = 0;
             for (int t = 0; t < h->m.M; t++)
             {
                 double complex v = dep[h->m.stream_offsets[st] + t];
-                double e = creal(v * conj(v));
-                if (e > emax) emax = e;
+                e[t] = creal(v * conj(v));
+                if (e[t] > emax) { emax = e[t]; tmax = t; }
             }
+            for (int t = 0; t < h->m.M; t++)
+                if (t < tmax - 1 || t > tmax + 1) off[n++] = e[t];
+            double nbin = mfsk_median(off, n) / MFSK_SNR_MEDIAN;
             snr_s += emax - nbin;
             snr_n += nbin;
+            seg_s[s * MFSK_FADE_SEGS / h->NPAY] += emax - nbin;
+            seg_n[s * MFSK_FADE_SEGS / h->NPAY] += nbin;
         }
+    }
+    /* How the frame's SNR moves within it: the spread (dB, standard
+     * deviation) of its eighths' readings.  Through the real modem (MFSK2K
+     * and the floor, 40 frames a cell, on this in-band noise) white noise
+     * spread 0.09-0.48 dB from +3 dB down to -11 dB, 316 frames of 316 under
+     * 0.6; Watterson poor, moderate and good under 0.6 in 7 frames of 595
+     * (p10 0.63-2.35).  A fade shows inside one frame, where the readings
+     * between frames need several frames to tell (carousel, link_steady). */
+    {
+        double sum = 0.0, sq = 0.0;
+        for (int g = 0; g < MFSK_FADE_SEGS; g++)
+        {
+            double l = seg_n[g] > 0.0 && seg_s[g] > 0.0 ? seg_s[g] / seg_n[g] : 1e-4;
+            double db = 10.0 * log10(l < 1e-4 ? 1e-4 : l);
+            sum += db;
+            sq += db * db;
+        }
+        double m = sum / MFSK_FADE_SEGS;
+        h->dm_fade = sqrt(fmax(0.0, sq / MFSK_FADE_SEGS - m * m));
     }
     mfsk_demod(&h->m, h->rb, h->nb, h->llr);
     for (int t = 0; t < h->nb; t++)
@@ -976,11 +1051,7 @@ static int mfsk_decode_at(mfsk_modem_t *h, long key, const mfsk_read_t *rd, uint
     h->dm_snr_s = snr_s;
     h->dm_snr_n = snr_n;
 
-    /* The CRC decides, not the LDPC's parity check: an unconverged decode
-     * can still carry the right info bits. */
-    int out_bits[MFSK_LDPC_MAXK];   /* not static: decoders run side by side */
-    (void)mfsk_ldpc_decode_ws(h->ldpc, h->code, h->llr_di, out_bits, 50);
-    return mfsk_frame_crc_ok(h, out_bits, bytes_out);
+    return mfsk_decode_llrs(h, bytes_out);
 }
 
 /* A burst with a gap (MFSK_SLIP_MIN): its payload read from the preamble's
@@ -1145,9 +1216,7 @@ static int mfsk_try_payload(mfsk_modem_t *h, int payoff, int ref, int pre_payoff
              * so a growing magnitude changes its behaviour as copies pile up. */
             float inv = 1.0f / (float)h->harq_copies;
             for (int i = 0; i < h->code->N; i++) h->llr_di[i] = h->llr_acc[i] * inv;
-            int out_bits[MFSK_LDPC_MAXK];
-            (void)mfsk_ldpc_decode_ws(h->ldpc, h->code, h->llr_di, out_bits, 50);
-            pass = mfsk_frame_crc_ok(h, out_bits, bytes_out);
+            pass = mfsk_decode_llrs(h, bytes_out);
         }
         if (pass)
         {
@@ -1166,6 +1235,7 @@ static int mfsk_try_payload(mfsk_modem_t *h, int payoff, int ref, int pre_payoff
         double lin = h->dm_snr_n > 0.0 ? h->dm_snr_s / h->dm_snr_n * h->m.nStreams : 0.0;
         if (lin < 1e-4) lin = 1e-4;
         h->last_snr = (float)(10.0 * log10(lin) + h->snr_bin_to_3k_db + MFSK_SNR_CAL_DB);
+        h->last_fade = (float)(h->dm_fade > 0.0 ? h->dm_fade : 0.01);   /* 0 means unknown */
     }
     /* The next burst is read at this one's ratio first.  The offset is
      * reported as it reached us: in the receiver's own samples, of the burst's
@@ -1190,14 +1260,227 @@ static int mfsk_try_payload(mfsk_modem_t *h, int payoff, int ref, int pre_payoff
 #define CS_OVERLAP_SYMB 1
 /* How far back an incremental search starts behind where the last one ended. */
 #define SCAN_OVERLAP_SYMB 2
+/* A burst that fails reads to carrier sense as the head of the next.  A decode
+ * clears the window and the burst with it; a failed one stays in view, and a
+ * preamble match on its last symbols then held sync for a burst's length after
+ * the sender had unkeyed: on air (KG9NI, 2026-11-27 02:44:10Z, K7EK's
+ * two-frame floor round, the second lost) the carousel's turn waited 13.5 s on
+ * it, and K7EK's BBS hung up as the reply went out.  The postamble is the
+ * preamble shifted a quarter of the band, so no dial offset aligns the two
+ * (mfsk.c), but a time offset does: at M=32 the preamble's tones 4 20 12 28
+ * against the postamble's 12 28 20 4, two symbols early, put two of the four
+ * on it; and once the burst's own preamble is resident carrier sense looks
+ * afresh at its last few symbols, where a payload's tones can make the rest of
+ * a match.  So a match from 2P symbols before the failed burst's postamble up
+ * to half a symbol past its start is that burst.  No later: a match starting
+ * after the postamble does overlaps it in one tone at most, and the next
+ * burst's preamble, back to back, starts P symbols on -- at a sample clock
+ * off by c, P - 320 c symbols on, so an edge at P - 1/2 left the next burst
+ * unsensed from 0.2 % off (sim: none of it at -0.3 to -1.5 %), where the
+ * clock search allows 2 % (MFSK_RATE_MAX).  The postamble is where the
+ * failed payload (pre_fail_abs) puts it, at the clock the last decoded burst
+ * measured (h->rate).  Not pst_tried_abs: the same alias, the other way, has
+ * the postamble search place a "postamble" two symbols into the next burst's
+ * preamble (sim: the next burst's carrier sense lost for 88 % of it).
+ * Only the failed burst's tail: a burst can hold another station's preamble
+ * (that overlap is often why it failed), which carrier sense must see. */
+static long mfsk_cs_past_tail(const mfsk_modem_t *h, long at_abs)
+{
+    if (h->pre_fail_abs < 0 && h->anchor_abs < 0)
+        return at_abs;
+    long span = lround((double)h->NPAY * h->Nr * h->rate);
+    long before = 2L * h->P * h->Nr;
+    if (h->pre_fail_abs >= 0)
+    {
+        long pst = h->pre_fail_abs / h->dec + span;   /* full-rate payload start */
+        if (at_abs >= pst - before && at_abs <= pst + h->Nr / 2)
+            at_abs = pst + h->Nr / 2 + 1;
+    }
+    /* Sync can drop before the final clock trial is ready. A new match
+     * two symbols before the predicted postamble then re-arms a whole
+     * burst. Until CRC failure is known, reject only that alias (within
+     * one cyclic prefix), not a whole tail or a carrier still held: the
+     * next station may already be sending. anchor_abs is a preamble
+     * start in receiver samples. */
+    if (!h->last_sync && h->anchor_abs >= 0)
+    {
+        long alias = h->anchor_abs + (long)(h->P - 2) * h->Nr + span;
+        if (at_abs >= alias - h->orx.Ngi && at_abs <= alias + h->orx.Ngi)
+            at_abs = alias + h->orx.Ngi + 1;
+    }
+    return at_abs;
+}
+
+/* Record a carrier hit (input samples) for the tests: the last 16 are kept, in a ring. */
+static void mfsk_cs_hit(mfsk_modem_t *h, long abs_)
+{
+    h->cs_hit_abs[h->cs_nhits % 16] = abs_ * h->dec;
+    h->cs_nhits++;
+}
+
+static void mfsk_cs_add(mfsk_modem_t *h, long pos);
+
+/* For the tests: hold a carrier at an input sample, as a phantom hit inside a lost payload
+ * would be held (it is released again when its window shows no preamble there). */
+void mfsk_carrier_plant(void *ctx, long input_sample)
+{
+    mfsk_modem_t *h = ctx;
+    mfsk_cs_add(h, input_sample / h->dec);
+}
+
+/* The last hits, oldest first: at most 16, and at most `max` (the latest of them). */
+int mfsk_carrier_hits(void *ctx, long *out, int max)
+{
+    const mfsk_modem_t *h = ctx;
+    int have = h->cs_nhits < 16 ? h->cs_nhits : 16;
+    int n = have < max ? have : max;
+    for (int i = 0; i < n; i++) out[i] = h->cs_hit_abs[(h->cs_nhits - n + i) % 16];
+    return n;
+}
+
+/* Is the cached carrier at *abs_p still arriving -- and still there?  A hit INSIDE a lost
+ * burst's payload (320 symbols of waveform present a preamble shape somewhere) arms a
+ * carrier that then outlives the burst by a whole phantom length (sim: 21.1 s past a lost
+ * MFSK500 frame at -4 dB, on the nominal clock too, #691).  The cached position is
+ * re-correlated over a few symbols each side: a real preamble is still there, a phantom's
+ * often is not, and it is released.  Clears *abs_p when the carrier is gone. */
+static int mfsk_cs_alive(mfsk_modem_t *h, long *abs_p, bool *judged, long end_abs, int burst)
+{
+    if (*abs_p < 0) { *judged = false; return 0; }
+    if (*abs_p >= h->b_abs && *abs_p + burst > end_abs && mfsk_cs_past_tail(h, *abs_p) == *abs_p)
+    {
+        /* The verdict is fixed once the whole window is in view (0 flips in 10,023
+         * re-correlations, #802 review): decide it once and hold it, as the cost of
+         * correlating every hypothesis every look was up to 3.7x the simulation's CPU. */
+        if (*judged) return 1;
+        /* The window starts 2 symbols before the hit and no earlier: a preamble-shaped
+         * stretch 2 to 4 symbols before it, common in a lost payload, would be the first
+         * match, land outside the tolerance and release a real burst (#802 review). */
+        const int W = 2;                    /* symbols of margin each side of the hit */
+        long rel = *abs_p - h->b_abs;
+        int wlo = (int)rel - W * h->Nr, whi = (int)rel + (h->P + W) * h->Nr;
+        if (wlo < 0 || whi > h->bf_len)
+            return 1;                        /* cannot look: do not drop a possibly-real burst */
+        for (int hy = 0; hy < h->nhyp; hy++)
+        {
+            double m = 0.0;
+            int o = mfsk_sync_search(h->bf + wlo, whi - wlo, 1, h->preT_hyp[hy], h->preE,
+                                     h->preN, h->Nr, 0, &m);
+            if (o >= 0 && labs((long)o - (long)W * h->Nr) <= 2L * h->Nr)
+            {
+                *judged = true;
+                return 1;
+            }
+        }
+    }
+    *abs_p = -1;
+    *judged = false;
+    return 0;
+}
+
+/* The best preamble from from_abs to the end of the window, over the dial hypotheses:
+ * its offset from from_abs, -1 if none, -2 if too little is in view to look.  With the
+ * peer's dial locked (freq_locked, from a decode until a payload fails its CRC) only that
+ * hypothesis is searched -- also while a burst is held: searching them all there accepted
+ * weak matches (metric 0.09-0.24) on other dials inside a lost payload and held sync for
+ * 10 s at 30 dB (test_mfsk_modem_no_carrier_after_a_lost_frame, case 0), where a real
+ * burst scores 0.5-0.9.  So another station's burst at another dial offset goes unsensed
+ * while the lock stands (#802 review, open). */
+static int mfsk_cs_best(mfsk_modem_t *h, long from_abs)
+{
+    int base = (int)(from_abs - h->b_abs), len = h->bf_len - base, best = -1;
+    if (len < (h->P + 1) * h->Nr)
+        return -2;
+    double best_metric = -1.0;
+    for (int hy = 0; hy < h->nhyp; hy++) {
+        if (h->freq_locked && hy != h->freq_hb - h->hyp_lo) continue;
+        double m = 0.0;
+        int o = mfsk_sync_search(h->bf + base, len, 1, h->preT_hyp[hy], h->preE, h->preN,
+                                 h->Nr, 0, &m);
+        if (o >= 0 && m > best_metric) { best_metric = m; best = o; }
+    }
+    return best;
+}
+
+/* Look again past each excluded tail (one failed and one still settling,
+ * possibly overlapping), from where the next burst's preamble can
+ * start; *from_abs moves there.  The offset from *from_abs, -1 if none (or too little is in
+ * view).  The held and unheld looks both use it: a real preamble later in the same window
+ * than an alias at the lost burst's postamble must not go unexamined (#802 review). */
+static int mfsk_cs_find(mfsk_modem_t *h, long *from_abs)
+{
+    int best = -1;
+    for (int pass = 0; pass < 3; pass++) {
+        best = mfsk_cs_best(h, *from_abs);
+        if (best == -2) { best = -1; break; }
+        if (best < 0) break;
+        long hit = *from_abs + best;
+        long next = mfsk_cs_past_tail(h, hit);
+        if (next == hit) break;
+        *from_abs = next;
+        best = -1;
+    }
+    return best;
+}
+
+/* Hold a carrier found at pos (decimated samples) in a slot of its own: a free one, or
+ * else the one that expires first, so a hit is never dropped unseen (all 8 taken: eight
+ * phantoms in one payload).  A slot's own burst expires in order of where it began. */
+static void mfsk_cs_add(mfsk_modem_t *h, long pos)
+{
+    int slot = -1;
+    for (int i = 0; i < MFSK_CS_SLOTS; i++)
+        if (h->carrier2_abs[i] < 0) { slot = i; break; }
+    if (slot < 0) {
+        slot = 0;
+        for (int i = 1; i < MFSK_CS_SLOTS; i++)
+            if (h->carrier2_abs[i] < h->carrier2_abs[slot]) slot = i;
+    }
+    h->carrier2_abs[slot] = pos;
+    h->carrier2_judged[slot] = false;
+    mfsk_cs_hit(h, pos);
+}
+
 static int mfsk_carrier_sense(mfsk_modem_t *h, int search_len)
 {
     int burst = (h->P + h->NPAY) * h->Nr;
     long end_abs = h->b_abs + h->bf_len;
-    if (h->carrier_abs >= 0) {
-        if (h->carrier_abs >= h->b_abs && h->carrier_abs + burst > end_abs)
-            return 1;                        /* still arriving */
-        h->carrier_abs = -1;                 /* resident or slid out */
+    int held = mfsk_cs_alive(h, &h->carrier_abs, &h->carrier_judged, end_abs, burst);
+    long latest = held ? h->carrier_abs : -1;
+    for (int i = 0; i < MFSK_CS_SLOTS; i++)
+        if (mfsk_cs_alive(h, &h->carrier2_abs[i], &h->carrier2_judged[i], end_abs, burst)) {
+            held = 1;
+            if (h->carrier2_abs[i] > latest) latest = h->carrier2_abs[i];
+        }
+    if (held) {
+        /* A burst is arriving, and another station's preamble can begin inside it: carrier
+         * sense must see that one too (a lost burst is often lost because of it).  Look at
+         * the samples that came since the last look, past the latest preamble known (so a
+         * held burst's own preamble is not found again), and hold what is found in a slot of
+         * its own: a phantom later in the same payload must not push a real burst out.
+         * carrier_scan_abs keeps up, so the holds ending do not re-read what was looked at
+         * and re-accept the expired burst's own preamble. */
+        long from_abs = h->carrier_scan_abs - CS_OVERLAP_SYMB * h->Nr;
+        /* The P + 1 symbols after the latest held carrier are skipped (its own preamble is
+         * not found again).  If that carrier is a phantom, released at its first full-window
+         * look (its verdict is held once), another station's burst that began in that stretch
+         * is still found: carrier_scan_abs keeps P + 2 symbols of lookback behind the
+         * window's end (here and in the unheld look), so the look after the release reads the
+         * stretch again.  With that lookback taken out of both,
+         * test_mfsk_modem_senses_a_burst_just_after_a_released_phantom fails (#802 review,
+         * comment 3); taken out of this one alone, it does not.
+         * A phantom that passes its re-check is another matter: the P + 1 symbols after it
+         * stay skipped for its whole hold, and a burst that begins there is never hit on its
+         * own.  Only the phantom's own hold covers it -- sync stays up over the burst, but for
+         * its last P + 1 symbols or so.  Accepted. */
+        long min_from = latest + (long)(h->P + 1) * h->Nr;
+        if (from_abs < min_from) from_abs = min_from;
+        if (from_abs < h->b_abs) from_abs = h->b_abs;
+        int best = mfsk_cs_find(h, &from_abs);
+        if (best >= 0)
+            mfsk_cs_add(h, from_abs + best);
+        h->carrier_scan_abs = end_abs - (long)(h->P + 2) * h->Nr;
+        return 1;
     }
     /* From where the last look stopped, one symbol back so a preamble that
      * straddled it is seen whole; never below the resident-payload range. */
@@ -1205,23 +1488,15 @@ static int mfsk_carrier_sense(mfsk_modem_t *h, int search_len)
     long from_abs = h->b_abs + (resident_end > 0 ? resident_end : 0);
     if (h->carrier_scan_abs - CS_OVERLAP_SYMB * h->Nr > from_abs)
         from_abs = h->carrier_scan_abs - CS_OVERLAP_SYMB * h->Nr;
-    int base = (int)(from_abs - h->b_abs);
-    int len  = h->bf_len - base;
-    if (len < (h->P + 1) * h->Nr)
-        return 0;
-    int best = -1;
-    double best_metric = -1.0;
-    for (int hy = 0; hy < h->nhyp; hy++) {
-        if (h->freq_locked && hy != h->freq_hb - h->hyp_lo) continue;
-        double m = 0.0;
-        int o = mfsk_sync_search(h->bf + base, len, 1, h->preT_hyp[hy], h->preE,
-                                 h->preN, h->Nr, 0, &m);
-        if (o >= 0 && m > best_metric) { best_metric = m; best = o; }
-    }
-    /* Positions within P symbols of the end cannot be tested yet. */
-    h->carrier_scan_abs = end_abs - (long)(h->P + 2) * h->Nr;
+    int best = mfsk_cs_find(h, &from_abs);
+    /* Positions within P symbols of the end cannot be tested yet.  Only forward: after a
+     * decode carrier_scan_abs sits past the decoded burst's end (mfsk_rx_consume). */
+    if (end_abs - (long)(h->P + 2) * h->Nr > h->carrier_scan_abs)
+        h->carrier_scan_abs = end_abs - (long)(h->P + 2) * h->Nr;
     if (best < 0) return 0;
     h->carrier_abs = from_abs + best;
+    h->carrier_judged = false;
+    mfsk_cs_hit(h, h->carrier_abs);
     return h->carrier_abs + burst > end_abs;
 }
 
@@ -1231,7 +1506,7 @@ static int mfsk_carrier_sense(mfsk_modem_t *h, int search_len)
  * the carrier phase stays tied to the sample. */
 static void mfsk_rx_window_clear(mfsk_modem_t *h)
 {
-    h->carrier_abs = h->carrier_scan_abs = -1;
+    mfsk_cs_forget(h);
     h->pre_scan_abs = h->pst_scan_abs = -1;
     h->n_abs += h->rxlen;
     h->b_abs = h->n_abs / h->dec;           /* rxlen is whole chunks: a multiple of dec */
@@ -1240,6 +1515,64 @@ static void mfsk_rx_window_clear(mfsk_modem_t *h)
     h->tried_abs  = -1;
     h->reject_abs = -1;                     /* next burst searches from the top */
     h->pre_fail_abs = -1;
+}
+
+/* Drop the window's oldest `drop` samples (a multiple of dec), keeping the
+ * derived buffers aligned with the raw one, so the incremental downmix
+ * carries on where it was. */
+static void mfsk_rx_drop(mfsk_modem_t *h, int drop)
+{
+    int bdrop = drop / h->dec;
+    memmove(h->rxbuf, h->rxbuf + drop, (size_t)(h->rxlen - drop) * sizeof(int16_t));
+    /* Keep the derived buffers aligned with the raw one, or the incremental
+     * downmix would recompute the wrong region. */
+    if (h->bb_len > drop)
+        memmove(h->bb, h->bb + drop, (size_t)(h->bb_len - drop) * sizeof(double complex));
+    if (h->bf_len > bdrop)
+        memmove(h->bf, h->bf + bdrop, (size_t)(h->bf_len - bdrop) * sizeof(double complex));
+    if (h->bf8 != h->bf && h->bf8_len > drop)
+        memmove(h->bf8, h->bf8 + drop, (size_t)(h->bf8_len - drop) * sizeof(double complex));
+    h->bb_len = (h->bb_len > drop) ? h->bb_len - drop : 0;
+    h->bf_len = (h->bf_len > bdrop) ? h->bf_len - bdrop : 0;
+    h->bf8_len = h->bf8 == h->bf ? h->bf_len : (h->bf8_len > drop) ? h->bf8_len - drop : 0;
+    h->bf8_lo  = (h->bf8_lo > drop) ? h->bf8_lo - drop : 0;
+    if (h->bf8_lo > h->bf8_len) h->bf8_lo = h->bf8_len;
+    h->n_abs += drop;
+    h->b_abs += bdrop;
+    h->rxlen -= drop;
+}
+
+/* A burst decoded: drop it from the window, and only it.  What came after
+ * it stays: the next burst of a train starts P symbols past its payload, at
+ * the burst's own clock, and a decode can come well after that -- off the
+ * nominal clock the payload is read again once it is in at every ratio
+ * searched (mfsk_pay_ready), up to NPAY x MFSK_RATE_MAX later.  Clearing the
+ * whole window then threw away the next burst's preamble with it, and that
+ * burst failed although it decoded alone (#691: the second of two good
+ * frames, from 0.3 % off on MFSK and on MFSK500).  Up to a symbol before the next
+ * preamble's place is dropped, so the decoded burst's postamble cannot be
+ * taken for a new one. */
+static void mfsk_rx_consume(mfsk_modem_t *h, int pay8, int ref)
+{
+    double st = mfsk_pay_start(h, pay8, ref, h->rate);
+    double end = st + ((double)h->NPAY + h->P) * h->Nofdm * h->rate - h->Nofdm;
+    int drop = end > 0.0 ? (int)end : 0;
+    drop = drop / h->dec * h->dec;
+    /* A frame can decode before its postamble is all in.  The rest of it then arrives after
+     * the window was cleared, and carrier sense took a match on it for a new burst (MFSK500:
+     * sync up to 24 s after a good frame).  So carrier sense starts behind the burst's end,
+     * less an eighth of a symbol of slack for the next burst's preamble. */
+    long past = h->n_abs / h->dec + (long)((end + h->Nofdm) / h->dec) - h->Nr / 8
+              + CS_OVERLAP_SYMB * h->Nr;
+    if (drop >= h->rxlen) { mfsk_rx_window_clear(h); h->carrier_scan_abs = past; return; }
+    mfsk_rx_drop(h, drop);
+    mfsk_cs_forget(h);
+    h->pre_scan_abs = h->pst_scan_abs = -1;
+    h->anchor_abs = -1;
+    h->tried_abs  = -1;
+    h->reject_abs = -1;
+    h->pre_fail_abs = -1;
+    h->carrier_scan_abs = past;
 }
 
 static int mfsk_be_rawdata_rx(void *ctx, uint8_t *bytes_out, const int16_t *demod_in)
@@ -1253,24 +1586,7 @@ static int mfsk_be_rawdata_rx(void *ctx, uint8_t *bytes_out, const int16_t *demo
         int drop = h->rxlen + chunk - h->rxhold;
         /* A whole number of the receiver's samples, so bf keeps its grid. */
         drop = (drop + h->dec - 1) / h->dec * h->dec;
-        int bdrop = drop / h->dec;
-        memmove(h->rxbuf, h->rxbuf + drop, (size_t)(h->rxlen - drop) * sizeof(int16_t));
-        /* Keep the derived buffers aligned with the raw one, or the incremental
-         * downmix would recompute the wrong region. */
-        if (h->bb_len > drop)
-            memmove(h->bb, h->bb + drop, (size_t)(h->bb_len - drop) * sizeof(double complex));
-        if (h->bf_len > bdrop)
-            memmove(h->bf, h->bf + bdrop, (size_t)(h->bf_len - bdrop) * sizeof(double complex));
-        if (h->bf8 != h->bf && h->bf8_len > drop)
-            memmove(h->bf8, h->bf8 + drop, (size_t)(h->bf8_len - drop) * sizeof(double complex));
-        h->bb_len = (h->bb_len > drop) ? h->bb_len - drop : 0;
-        h->bf_len = (h->bf_len > bdrop) ? h->bf_len - bdrop : 0;
-        h->bf8_len = h->bf8 == h->bf ? h->bf_len : (h->bf8_len > drop) ? h->bf8_len - drop : 0;
-        h->bf8_lo  = (h->bf8_lo > drop) ? h->bf8_lo - drop : 0;
-        if (h->bf8_lo > h->bf8_len) h->bf8_lo = h->bf8_len;
-        h->n_abs += drop;
-        h->b_abs += bdrop;
-        h->rxlen -= drop;
+        mfsk_rx_drop(h, drop);
     }
     memcpy(h->rxbuf + h->rxlen, demod_in, (size_t)chunk * sizeof(int16_t));
     h->rxlen += chunk;
@@ -1332,15 +1648,23 @@ static int mfsk_be_rawdata_rx(void *ctx, uint8_t *bytes_out, const int16_t *demo
     {
         /* Resume past a peak we already proved wrong.  The search returns the
          * EARLIEST offset above threshold, so a rejected peak at X means there
-         * is nothing above threshold before X -- restarting after it cannot
-         * skip the real burst, and without this a single false peak is re-found
-         * and re-rejected forever while the true preamble sits behind it. */
+         * is nothing above threshold before X -- restarting after it skips no
+         * real burst (but for one starting less than a symbol behind X, the
+         * same peak in practice), and without this a single false peak is re-found
+         * and re-rejected forever while the true preamble sits behind it.
+         * Two symbols past it, not one: the search refines its candidate by up
+         * to a symbol either way (mfsk_sync_search), and from one symbol past a
+         * real preamble that failed it refined back onto it, every look.  The
+         * check below then threw it away, nothing was searched beyond it, and
+         * the next burst of a train, P symbols past that one's postamble, never
+         * decoded, although it did alone (#691: on MFSK500 at the nominal
+         * clock, on the floor from 0.05 % slow). */
         int start_symb = 0;
         if (h->reject_abs >= 0)
         {
             long rel = h->reject_abs - h->b_abs;
             if (rel < 0) h->reject_abs = -1;                 /* slid out */
-            else start_symb = (int)(rel / h->Nr) + 1;
+            else start_symb = (int)(rel / h->Nr) + 2;
         }
         /* Nor search again what an earlier look already found empty: the
          * window only grows at its end, and a correlation reads only the
@@ -1438,6 +1762,7 @@ static int mfsk_be_rawdata_rx(void *ctx, uint8_t *bytes_out, const int16_t *demo
     int payload_resident = (payoff8 >= 0) && mfsk_pay_ready(h, payoff8, h->P);
     int already_tried = (h->anchor_abs >= 0) && (h->tried_abs == h->anchor_abs);
     int nbytes = 0;
+    int dec_pay8 = payoff8, dec_ref = h->P;   /* the anchor that decoded */
     if (payoff >= 0 && !already_tried)
     {
         nbytes = mfsk_try_payload(h, payoff8, h->P, -1, bytes_out);
@@ -1512,6 +1837,8 @@ static int mfsk_be_rawdata_rx(void *ctx, uint8_t *bytes_out, const int16_t *demo
             {
                 off = poff;
                 nbytes = pn;
+                dec_pay8 = ppayoff8;
+                dec_ref = -h->NPAY;
             }
             else   /* its payload failed, or is not in view: it will not change */
                 h->pst_scan_abs = h->b_abs + (long)poff + (long)(SCAN_OVERLAP_SYMB + 1) * h->Nr;
@@ -1532,8 +1859,13 @@ static int mfsk_be_rawdata_rx(void *ctx, uint8_t *bytes_out, const int16_t *demo
     h->last_sync = nbytes <= 0 && arriving;
     if (nbytes <= 0)
         return 0;
-    mfsk_rx_window_clear(h);                /* burst consumed */
+    mfsk_rx_consume(h, dec_pay8, dec_ref);  /* burst consumed */
     return nbytes;
+}
+
+static float mfsk_be_rx_fade_db(void *ctx)
+{
+    return ((mfsk_modem_t *)ctx)->last_fade;
 }
 
 static void mfsk_be_get_stats(void *ctx, int *sync, float *snr)
@@ -1661,6 +1993,16 @@ bool mfsk_pattern_set_session(uint32_t key)
     atomic_fetch_add(&g_pat_gen, 1);
     return bound;
 }
+
+static _Atomic float g_pat_rx_offset_hz = 0.0f;
+
+void mfsk_pattern_set_rx_offset(float hz)
+{
+    if (!isfinite(hz)) hz = 0.0f;
+    atomic_store(&g_pat_rx_offset_hz, hz);
+}
+
+float mfsk_pattern_rx_offset(void) { return atomic_load(&g_pat_rx_offset_hz); }
 
 int mfsk_pattern_nsymb(void)
 {
@@ -1838,6 +2180,7 @@ const modem_backend_t modem_backend_mfsk = {
     .nin              = mfsk_be_nin,
     .rawdata_rx       = mfsk_be_rawdata_rx,
     .get_stats        = mfsk_be_get_stats,
+    .rx_fade_db       = mfsk_be_rx_fade_db,
     .get_rx_status    = mfsk_be_get_rx_status,
     .harq_reset       = mfsk_be_harq_reset,
     .set_harq         = mfsk_be_set_harq,
@@ -1898,6 +2241,20 @@ int mfsk_pattern_window_events(mfsk_pattern_window_t *w, const int16_t *pcm, int
         w->gen = gen;
     }
 
+    /* The peer off frequency: rotate its baseband back by its offset.  The
+     * downmix mirrors the spectrum (MFSK_FC), so a burst df above nominal
+     * sits at -df here and comes back by e^(+j 2 pi df t).  The detector is
+     * non-coherent, so a new offset may start the rotation at any phase. */
+    float off = atomic_load(&g_pat_rx_offset_hz);
+    if (off != w->rot_hz || (off != 0.0f && w->rot_re == 0.0 && w->rot_im == 0.0))
+    {
+        double ph = 2.0 * M_PI * (double)off / MFSK_FS;
+        w->rot_hz = off;
+        w->rot_re = 1.0; w->rot_im = 0.0;
+        w->rot_dre = cos(ph); w->rot_dim = sin(ph);
+    }
+    bool rotate = off != 0.0f;
+
     /* Downmix and low-pass, one sample at a time: the filter
      * mfsk_pattern_detect() applies to a whole buffer, causal here, so the
      * stream runs MFSK_LPF_TAPS/2 samples late. */
@@ -1905,6 +2262,13 @@ int mfsk_pattern_window_events(mfsk_pattern_window_t *w, const int16_t *pcm, int
     for (int i = 0; i < n; i++)
     {
         double complex x = 2.0 * (double)pcm[i] * fc_phasor_g(G->fcg, w->n++);
+        if (rotate)
+        {
+            x *= w->rot_re + I * w->rot_im;
+            double re = w->rot_re * w->rot_dre - w->rot_im * w->rot_dim;
+            double im = w->rot_re * w->rot_dim + w->rot_im * w->rot_dre;
+            w->rot_re = re; w->rot_im = im;
+        }
         w->hist_re[w->hist_pos] = creal(x);
         w->hist_im[w->hist_pos] = cimag(x);
         double ar = 0.0, ai = 0.0;
@@ -1953,6 +2317,11 @@ int mfsk_pattern_window_events(mfsk_pattern_window_t *w, const int16_t *pcm, int
             w->npend--;
             q--;
         }
+    }
+    if (rotate)
+    {
+        double mag = sqrt(w->rot_re * w->rot_re + w->rot_im * w->rot_im);   /* rounding drift */
+        if (mag > 0.0) { w->rot_re /= mag; w->rot_im /= mag; }
     }
     return nout;
 }

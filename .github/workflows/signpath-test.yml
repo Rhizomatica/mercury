@@ -23,6 +23,12 @@ on:
         required: false
         default: false
         type: boolean
+      signing_policy:
+        description: 'SignPath signing policy: the test certificate, or the release one (waits for approval)'
+        required: false
+        default: test-signing
+        type: choice
+        options: [test-signing, release-signing]
 
 jobs:
   # ---- Build unsigned Windows binaries (GitHub-hosted agent) ----
@@ -68,7 +74,7 @@ jobs:
     name: Sign via SignPath
     needs: build
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 130
     steps:
       - name: Submit signing request
         uses: signpath/github-action-submit-signing-request@v2
@@ -76,7 +82,8 @@ jobs:
           api-token: '${{ secrets.SIGNPATH_API_TOKEN }}'
           organization-id: 'd1c3b645-94b2-48ac-95fa-b72a652f3578'
           project-slug: 'mercury'
-          signing-policy-slug: 'test-signing'
+          signing-policy-slug: '${{ inputs.signing_policy }}'
+          wait-for-completion-timeout-in-seconds: 7200
           artifact-configuration-slug: 'mercury-windows'
           github-artifact-id: '${{ needs.build.outputs.artifact-id }}'
           wait-for-completion: true
@@ -186,7 +193,7 @@ jobs:
     if: ${{ inputs.build_installer }}
     needs: installer
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 130
     steps:
       - name: Submit signing request (installer)
         uses: signpath/github-action-submit-signing-request@v2
@@ -194,7 +201,8 @@ jobs:
           api-token: '${{ secrets.SIGNPATH_API_TOKEN }}'
           organization-id: 'd1c3b645-94b2-48ac-95fa-b72a652f3578'
           project-slug: 'mercury'
-          signing-policy-slug: 'test-signing'
+          signing-policy-slug: '${{ inputs.signing_policy }}'
+          wait-for-completion-timeout-in-seconds: 7200
           artifact-configuration-slug: 'mercury-setup'
           github-artifact-id: '${{ needs.installer.outputs.artifact-id }}'
           wait-for-completion: true

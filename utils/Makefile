@@ -20,13 +20,13 @@ include ../config.mk
 # recipe stays as a guard in case a .d ever reappears.
 
 CFLAGS = $(filter-out -MMD -MP,$(COMMON_CFLAGS)) -Wextra -I../common -I../modem -I../modem/mfsk -I.. -I../modem/freedv
-LDFLAGS = -pthread
+LDFLAGS = -pthread $(FFTW3F_LDFLAGS)
 
 ifeq ($(OS),Windows_NT)
 LDFLAGS += -lws2_32
 endif
 
- OUT = broadcast_test broadcast_diag_tx broadcast_diag_rx watterson_test acquire_vs_decode acq_tuning_sweep qam16_papr_sweep rung_sweep resync_gap_probe burst_train_probe
+ OUT = broadcast_test broadcast_diag_tx broadcast_diag_rx watterson_test acquire_vs_decode acq_tuning_sweep qam16_papr_sweep rung_sweep diversity_sweep resync_gap_probe burst_train_probe psk_sweep psk_file
 
 # CPU-cost instruments.  Linux/macOS only: they time with
 # clock_gettime(CLOCK_PROCESS_CPUTIME_ID), which mingw-w64 does not provide
@@ -34,7 +34,7 @@ endif
 # for profiling the RX path, so there is nothing to gain from porting them to
 # the Windows build -- just exclude them and keep the cross-compile green.
 ifneq ($(OS),Windows_NT)
-OUT += resampler_bench rxcost_bench idle_cpu_probe modem_cpu_probe
+OUT += resampler_bench rxcost_bench idle_cpu_probe modem_cpu_probe ldpc_speed acq_fold_paired
 
 # bcast_file_tool talks to Mercury's broadcast port with BSD sockets
 # (<arpa/inet.h>, <netinet/tcp.h>, unistd read/write), which mingw-w64 does not
@@ -42,6 +42,12 @@ OUT += resampler_bench rxcost_bench idle_cpu_probe modem_cpu_probe
 # driving a broadcast file transfer without the UI, so there is nothing to gain
 # from porting it; the UI on Windows uses the same code in-process over CGo.
 OUT += bcast_file_tool
+endif
+
+# Keys for the optional encryption: only where this build found libsodium
+# (config.mk, ARQ_CRYPTO).
+ifneq ($(findstring ARQ_HAVE_CRYPTO,$(CRYPTO_CFLAGS)),)
+OUT += mercury_keygen
 endif
 
 # Default target
@@ -63,9 +69,12 @@ broadcast_diag_rx: broadcast_diag_rx.c ../datalink_broadcast/kiss.c ../modem/fra
 watterson_test: watterson_test.c ../common/watterson.c ../common/mercury_prng.c
 	$(CC) $(CFLAGS) -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS) -lm
 
+mercury_keygen: mercury_keygen.c
+	$(CC) $(CFLAGS) -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS) $(CRYPTO_LDFLAGS)
+
 # Clean up build artifacts
 clean:
-	rm -f $(OUT) $(addsuffix .exe, $(OUT)) *.d
+	rm -f $(OUT) mercury_keygen $(addsuffix .exe, $(OUT)) *.d
 
 # Run the program
 run: broadcast_test
@@ -108,14 +117,23 @@ qam16_papr_sweep: qam16_papr_sweep.c bench_common.c chanutil.c ../common/watters
 # A shipped mode, or a candidate rung in codec2's custom slot (carriers, modem
 # frames per packet, LDPC code), as a peak-limited transmitter sends it:
 # delivery and goodput against the S/N of a steady carrier at the same peak.
+rung_sweep: rung_sweep.c bench_common.c chanutil.c ../common/watterson.c ../common/mercury_prng.c ../modem/freedv/libfreedvdata.a
+	$(CC) $(CFLAGS) -o $@ $(filter %.c %.a %.o,$^) ../modem/freedv/libfreedvdata.a $(LDFLAGS) -lm
+
+# Selection diversity (discussion #532): every burst through two Watterson
+# channels that differ only in their fading seed, one receiver each; delivery
+# by receiver A, B, and either.
+diversity_sweep: diversity_sweep.c bench_common.c chanutil.c ../common/watterson.c ../common/mercury_prng.c ../modem/freedv/libfreedvdata.a
+	$(CC) $(CFLAGS) -o $@ $(filter %.c %.a %.o,$^) ../modem/freedv/libfreedvdata.a $(LDFLAGS) -lm
+
+# The PSK rungs (modem/psk): psk_sweep, delivery against S/N on the
+# project's Watterson channel; psk_file, known frames to and from raw audio
+# for on-air recordings.
 psk_file: psk_file.c ../modem/psk/mpsk.c ../modem/freedv/libfreedvdata.a
 	$(CC) $(CFLAGS) -I../modem/psk -o $@ $(filter %.c %.a %.o,$^) ../modem/freedv/libfreedvdata.a $(LDFLAGS) -lm
 
 psk_sweep: psk_sweep.c bench_common.c chanutil.c ../common/watterson.c ../common/mercury_prng.c ../modem/psk/mpsk.c ../modem/freedv/libfreedvdata.a
 	$(CC) $(CFLAGS) -I../modem/psk -o $@ $(filter %.c %.a %.o,$^) ../modem/freedv/libfreedvdata.a $(LDFLAGS) -lm
-
-rung_sweep: rung_sweep.c bench_common.c chanutil.c ../common/watterson.c ../common/mercury_prng.c ../modem/freedv/libfreedvdata.a
-	$(CC) $(CFLAGS) -o $@ $(filter %.c %.a %.o,$^) ../modem/freedv/libfreedvdata.a $(LDFLAGS) -lm
 
 # Does the payload decoder hear a data burst that follows a control burst, and
 # where may the control-plane resync (g_payload_resync_req) land?
@@ -137,11 +155,28 @@ rxcost_bench: rxcost_bench.c
 # Idle-listen CPU per acquisition threshold (PR #455 merge condition): noise
 # in, CPU seconds / false syncs / decode attempts out, per audio second so a
 # Pi 4 and a desktop make directly comparable tables.
-idle_cpu_probe: idle_cpu_probe.c bench_common.c ../modem/freedv/libfreedvdata.a
-	$(CC) $(CFLAGS) -o $@ $(filter %.c %.a %.o,$^) ../modem/freedv/libfreedvdata.a $(LDFLAGS) -lm
+# This directory's -Wextra warns about modem_freedv.c intentionally leaving an
+# advanced-open struct field unset; suppress it only for these two rules.
+idle_cpu_probe: idle_cpu_probe.c bench_common.c ../modem/modem_freedv.c ../modem/freedv/libfreedvdata.a
+	$(CC) $(CFLAGS) -Wno-missing-field-initializers -I../modem -I../modem/freedv -o $@ $(filter %.c %.a %.o,$^) ../modem/freedv/libfreedvdata.a $(LDFLAGS) -lm
 
-modem_cpu_probe: modem_cpu_probe.c bench_common.c ../modem/freedv/libfreedvdata.a
-	$(CC) $(CFLAGS) -o $@ $(filter %.c %.a %.o,$^) ../modem/freedv/libfreedvdata.a $(LDFLAGS) -lm
+modem_cpu_probe: modem_cpu_probe.c bench_common.c ../modem/modem_freedv.c ../modem/freedv/libfreedvdata.a
+	$(CC) $(CFLAGS) -Wno-missing-field-initializers -I../modem -I../modem/freedv -o $@ $(filter %.c %.a %.o,$^) ../modem/freedv/libfreedvdata.a $(LDFLAGS) -lm
+
+# CPU per decode of each OFDM LDPC code, failing and converging: the stock
+# decoder against the fast one and each of its kernels (docs/LDPC-FAST-FINDINGS.md)
+ldpc_speed: ldpc_speed.c ../modem/freedv/libfreedvdata.a
+	$(CC) $(CFLAGS) -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS) -lm
+
+# Regenerates modem/freedv/ldpc_phi0_lut.c from phi0.c (not part of the build):
+#   make -C utils gen_phi0_lut && utils/gen_phi0_lut > modem/freedv/ldpc_phi0_lut.c
+gen_phi0_lut: gen_phi0_lut.c ../modem/freedv/phi0.c
+	$(CC) $(CFLAGS) -I../modem/freedv -o $@ $^
+
+# Feeds one generated stream to a fold-off and a fold-on receiver and
+# compares them window by window.
+acq_fold_paired: acq_fold_paired.c ../modem/freedv/libfreedvdata.a
+	$(CC) $(CFLAGS) -I../modem/freedv -o $@ $(filter %.c %.a %.o,$^) ../modem/freedv/libfreedvdata.a $(LDFLAGS) -lm
 
 .PHONY: all clean run
 
@@ -182,9 +217,11 @@ mfsk_puncture_sweep: mfsk_puncture_sweep.c ../modem/mfsk/mfsk_ldpc.c ../modem/mf
 # Broadcast a file to Mercury, or receive one, over the broadcast TCP/KISS port.
 BCAST_RQ_SRC = $(wildcard ../datalink_broadcast/raptorq/lib/*.c) \
                $(wildcard ../datalink_broadcast/raptorq/deps/obl/*.c)
-bcast_file_tool: bcast_file_tool.c ../datalink_broadcast/bcast_file.c $(BCAST_RQ_SRC)
+bcast_file_tool: bcast_file_tool.c ../datalink_broadcast/bcast_file.c \
+                 ../datalink_broadcast/bcast_aead.c $(BCAST_RQ_SRC)
 	$(CC) $(CFLAGS) -I../datalink_broadcast -I../datalink_broadcast/raptorq/include \
-	      -I../datalink_broadcast/raptorq/deps -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS) -lm
+	      -I../datalink_broadcast/raptorq/deps -o $@ $(filter %.c %.a %.o,$^) $(LDFLAGS) \
+	      $(CRYPTO_LDFLAGS) -lm
 
 # Pull in the header dependencies generated by -MMD (see config.mk).  Each tool
 # is compiled+linked in one step, so -MMD writes a .d named after the binary;

@@ -160,6 +160,22 @@ int audioio_available_subsystems(int *subsystems, int max)
     return 0;
 }
 
+int audioio_auto_subsystems(int *subsystems, int max)
+{
+    (void) subsystems; (void) max;
+    return 0;
+}
+
+void audioio_abort_failed(const char *reason)
+{
+    (void) reason;
+}
+
+void audioio_set_probing(bool probing)
+{
+    (void) probing;
+}
+
 int audioio_restart(const char *capture_dev, const char *playback_dev,
                     int audio_subsys, int capture_channel_layout)
 {
@@ -224,6 +240,21 @@ void audioio_set_saved_device_names(const char *capture_name, const char *playba
     (void) capture_name; (void) playback_name;   /* the host's devices */
 }
 
+void audioio_get_resolved_devices(char *capture_out, size_t capture_len,
+                                  char *playback_out, size_t playback_len)
+{
+    if (capture_out && capture_len > 0)
+        capture_out[0] = '\0';
+    if (playback_out && playback_len > 0)
+        playback_out[0] = '\0';
+}
+
+bool audioio_device_unresolved(int mode)
+{
+    (void) mode;
+    return false;
+}
+
 void audioio_set_pulse_keepalive(bool on)
 {
     (void) on;                      /* the host's playback feed */
@@ -250,3 +281,23 @@ int get_soundcard_list(int audio_system, int mode,
     (void) audio_system; (void) mode; (void) ids; (void) dev_names; (void) max_count;
     return 0;
 }
+
+/* Receive diversity's extra receiver (audioio/rx_extra.h): the host program
+ * owns the audio, and has no second stream to hand over yet. */
+#include "rx_extra.h"
+
+int rx_extra_start(const rx_extra_cfg_t *cfg)
+{
+    (void) cfg;
+    HLOGE("rx-extra", "receive diversity is not available when a host program owns the audio");
+    return -1;
+}
+void rx_extra_stop(void) {}
+bool rx_extra_running(void) { return false; }
+int rx_extra_read(int16_t *out, int max, uint64_t *newest_ms)
+{
+    (void) out; (void) max; (void) newest_ms;
+    return 0;
+}
+void rx_extra_discard(void) {}
+uint64_t rx_extra_last_packet_ms(void) { return 0; }

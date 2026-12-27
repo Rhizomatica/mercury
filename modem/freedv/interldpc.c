@@ -141,11 +141,12 @@ void psk_modulate_frame(int bps, COMP tx_symbols[], int codeword[], int n) {
   int bits[bps];
   complex float symb;
 
-  assert((bps == 2) || (bps == 4));
+  assert((bps == 2) || (bps == 4) || (bps == 6));
   for (s = 0, i = 0; i < n; s += bps, i++) {
     for (int b = 0; b < bps; b++) bits[b] = codeword[s + bps - 1 - b] & 0x1;
     if (bps == 2) symb = qpsk_mod(bits);
     if (bps == 4) symb = qam16_mod(bits);
+    if (bps == 6) symb = qam64_mod(bits);
     tx_symbols[i].real = crealf(symb);
     tx_symbols[i].imag = cimagf(symb);
   }
@@ -257,6 +258,7 @@ int count_uncoded_errors(struct LDPC *ldpc, struct OFDM_CONFIG *config,
         codeword_symbols_de[i].real + I * codeword_symbols_de[i].imag;
     if (config->bps == 2) qpsk_demod(s, bits);
     if (config->bps == 4) qam16_demod(s, bits, codeword_amps_de[i]);
+    if (config->bps == 6) qam64_demod(s, bits, codeword_amps_de[i]);
     for (int b = 0; b < config->bps; b++)
       rx_bits_raw[config->bps * i + b] = bits[config->bps - 1 - b];
   }

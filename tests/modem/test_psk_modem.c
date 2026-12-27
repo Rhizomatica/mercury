@@ -1,12 +1,14 @@
 /* PSK modem-backend round trip: a frame through the vtable, its audio fed to
  * the receiver in nin-sized chunks (as the modem's RX funnel does), the exact
- * frame back; the session CRC seed; noise never decodes.
+ * frame back; the session CRC seed; a reset drops a cut frame; noise never
+ * decodes.
  *
  * Copyright (C) 2026 Rhizomatica
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 #include "unity.h"
 #include "modem_psk.h"
+#include "psk/mpsk.h"
 #include "freedv_api.h"
 
 #include <math.h>
@@ -109,6 +111,35 @@ void test_psk_crc_seed(void)
     free(pb);
 }
 
+/* 70 % of a frame, then 2 s of noise: the receiver completes the frame from
+ * the noise (#628 review: cut at 60-95 %, 10 of 10), so a decoder whose
+ * audio breaks off -- a rebind, our own keydown -- must drop what it holds
+ * (modem.c resets it), and after the reset the same audio decodes nothing.
+ * The reset costs the next frame nothing. */
+void test_psk_reset_drops_a_cut_frame(void)
+{
+    uint8_t f[256], got[256];
+    int total, nin = be->nin(ctx);
+    make_frame(f, 0);
+    int16_t *pb = air(f, 300.0, &total);
+    int cut = (3000 + be->n_tx_samples(ctx) * 7 / 10) / nin * nin, nn = 16000;
+    int16_t *noise = malloc(sizeof(int16_t) * (size_t)nn);
+    for (int i = 0; i < nn; i++) noise[i] = (int16_t)lrint(300.0 * gauss());
+
+    TEST_ASSERT_EQUAL_INT(0, feed(pb, cut, got));
+    TEST_ASSERT_EQUAL_INT_MESSAGE(135, feed(noise, nn, got), "a cut frame is completed from what follows");
+    be->unsync(ctx);
+
+    TEST_ASSERT_EQUAL_INT(0, feed(pb, cut, got));
+    be->unsync(ctx);
+    TEST_ASSERT_EQUAL_INT(0, feed(noise, nn, got));
+
+    TEST_ASSERT_EQUAL_INT(135, feed(pb, total, got));
+    TEST_ASSERT_EQUAL_MEMORY(f, got, 135);
+    free(noise);
+    free(pb);
+}
+
 void test_psk_noise_never_decodes(void)
 {
     int total = 8000 * 60;
@@ -119,12 +150,40 @@ void test_psk_noise_never_decodes(void)
     free(pb);
 }
 
+/* Slide each burst by one decimated sample. Keep the receiver running
+ * across bursts so the search also crosses the history ring boundary. */
+void test_psk_all_phases_across_wraps(void)
+{
+    uint8_t f[256], got[256];
+    int nin = be->nin(ctx);
+    uint64_t saved = s_rng;
+    for (int phase = 0; phase < MPSK_RSPS; phase++) {
+        int total, frames = 0;
+        uint16_t seed = (uint16_t)(phase + 1);
+        be->set_crc_seed(ctx, seed, 0);
+        int bytes = make_frame(f, seed);
+        int16_t *pb = air(f, 300.0, &total);
+        for (int off = phase * MPSK_DEC; off + nin <= total; off += nin) {
+            int n = be->rawdata_rx(ctx, got, pb + off);
+            if (n <= 0) continue;
+            TEST_ASSERT_EQUAL_INT(bytes, n);
+            TEST_ASSERT_EQUAL_MEMORY(f, got, (size_t)bytes);
+            frames++;
+        }
+        free(pb);
+        TEST_ASSERT_EQUAL_INT(1, frames);
+    }
+    s_rng = saved;
+}
+
 int main(void)
 {
     UNITY_BEGIN();
     RUN_TEST(test_psk_roundtrip);
     RUN_TEST(test_psk_peak);
     RUN_TEST(test_psk_crc_seed);
+    RUN_TEST(test_psk_reset_drops_a_cut_frame);
+    RUN_TEST(test_psk_all_phases_across_wraps);
     RUN_TEST(test_psk_noise_never_decodes);
     return UNITY_END();
 }

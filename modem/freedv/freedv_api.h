@@ -77,6 +77,9 @@ extern "C" {
 #define FREEDV_MODE_DATAN1 28
 #define FREEDV_MODE_QAM16N1 29
 #define FREEDV_MODE_QAM16N2 30
+// Mercury 2.0: rung 7, 64-QAM on QAM16C2's and QAM16C2W's geometries
+#define FREEDV_MODE_QAM64C2 31
+#define FREEDV_MODE_QAM64C2W 32
 
 // Sample rates used
 #define FREEDV_FS_8000 8000
@@ -189,6 +192,12 @@ extern "C" {
 #if !defined(FREEDV_MODE_QAM16N2_EN)
 #define FREEDV_MODE_QAM16N2_EN FREEDV_MODE_EN_DEFAULT
 #endif
+#if !defined(FREEDV_MODE_QAM64C2_EN)
+#define FREEDV_MODE_QAM64C2_EN FREEDV_MODE_EN_DEFAULT
+#endif
+#if !defined(FREEDV_MODE_QAM64C2W_EN)
+#define FREEDV_MODE_QAM64C2W_EN FREEDV_MODE_EN_DEFAULT
+#endif
 
 #define FDV_MODE_ACTIVE(mode_name, var) \
   ((mode_name##_EN) == 0 ? 0 : (var) == mode_name)
@@ -290,6 +299,10 @@ unsigned short freedv_gen_crc16(unsigned char *bytes, int nbytes);
  * timing/frequency search (default enabled).  Both paths select the same
  * argmax; exposed so the two can be compared and so a station can fall back. */
 void freedv_set_acq_fft_enable(struct freedv *freedv, bool val);
+int freedv_set_acq_fold_enable(struct freedv *freedv, int on);
+int freedv_get_acq_fold_enable(struct freedv *freedv);
+unsigned long freedv_get_acq_fold_declined(struct freedv *freedv);
+size_t freedv_get_acq_fold_bytes(struct freedv *freedv);
 /* Acquisition tuning knobs for bench sweeps (utils/acq_tuning_sweep.c):
  * the preamble-correlation acceptance threshold and the unique-word error
  * budget.  Per-mode defaults are in ofdm_mode.c; changing them at runtime
@@ -433,6 +446,23 @@ int freedv_get_protocol_bits(struct freedv *freedv);
 // dump OFDM modem config
 void freedv_ofdm_print_info(struct freedv *freedv);
 float freedv_get_modem_bandwidth_hz(struct freedv *freedv);
+
+/* Stop an LDPC decode that is going nowhere: once 15 iterations have run,
+ * the count of satisfied parity checks has not improved for 10 and sits
+ * below 70 %, the decode is abandoned instead of running to its iteration
+ * limit.  That limit is where the time of a frame that fails goes.  Applies
+ * to every decode of this instance, but only on DATAC1's code
+ * (H_4096_8192_3d); on any other code the flag changes nothing.  0 = off
+ * (the default): every decode runs as it always has.
+ * docs/LDPC-EARLY-STOP-FINDINGS.md. */
+void freedv_set_ldpc_early_stop(struct freedv *freedv, int on);
+int freedv_get_ldpc_early_stop(struct freedv *freedv);
+/* The instance's LDPC decoder: the flat-array decoder with its SIMD kernels
+ * (docs/LDPC-FAST-FINDINGS.md), built at open.  There is no switch: with an
+ * LDPC mode the instance always decodes with this one. */
+const char *freedv_get_ldpc_kernel(struct freedv *freedv);
+/* Decodes that decoder has run for this instance since it was built. */
+long freedv_get_ldpc_decodes(struct freedv *freedv);
 
 #ifdef __cplusplus
 }

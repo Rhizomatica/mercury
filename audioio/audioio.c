@@ -49,8 +49,10 @@
 #include "resampler.h"
 #include "cap_recover.h"
 #include "play_recover.h"
+#include "device_resolve.h"
 #include "pcm24.h"
 #include "hl2.h"
+#include "audio_rt.h"
 
 /* Must match the definition in common/mercury_engine.c: _Atomic, not
  * volatile.  This global is written from the termination signal handler and
@@ -120,29 +122,52 @@ static pthread_t s_radio_capture;
 static pthread_t s_radio_playback;
 static char s_capture_dev[256];
 static char s_playback_dev[256];
+static _Atomic bool s_capture_unresolved = false;
+static _Atomic bool s_playback_unresolved = false;
+static char s_capture_unresolved_reason[192];
+static char s_playback_unresolved_reason[192];
 static int s_buffers_initialized = 0;
 static volatile bool audio_shutdown_ = false;  // local stop flag for audio threads
+static bool s_threads_started = false;
+
+static void *noop_thread(void *unused)
+{
+    (void) unused;
+    return NULL;
+}
 
 /* Audio path health, reported to the UI so a bad device choice is visible.
- * Deliberately does NOT stop the process: the operator needs mercury alive to
- * pick a different card.  See audioio.h. */
+ * Does not stop the process itself: the GUI needs mercury alive to pick a
+ * different card; the command line's main.c exits on it.  See audioio.h. */
 static pthread_mutex_t s_health_lock = PTHREAD_MUTEX_INITIALIZER;
 static audio_health_t  s_cap_health  = AUDIO_HEALTH_STOPPED;
 static audio_health_t  s_play_health = AUDIO_HEALTH_STOPPED;
-static char            s_health_reason[192];
+/* One reason per direction: a path that comes up must not wipe the other's
+ * failure, and the command line's exit names both when both fail. */
+static char            s_cap_reason[256];
+static char            s_play_reason[256];
 
 /* [audio] pulse_keepalive (audioio_set_pulse_keepalive). */
 static _Atomic bool s_pulse_keepalive = false;
+
+/* Startup auto-probe mode: ALSA opens use SND_PCM_NONBLOCK while true so a
+ * busy exclusive PCM fails immediately instead of blocking pthread_join(). */
+static _Atomic bool s_probing = false;
+
+void audioio_set_probing(bool probing)
+{
+    atomic_store_explicit(&s_probing, probing, memory_order_release);
+}
 
 static void audio_health_set(bool capture, audio_health_t st, const char *reason)
 {
     pthread_mutex_lock(&s_health_lock);
     if (capture) s_cap_health = st; else s_play_health = st;
+    char *r = capture ? s_cap_reason : s_play_reason;
     if (st == AUDIO_HEALTH_FAILED && reason)
-        snprintf(s_health_reason, sizeof(s_health_reason), "%s: %s",
-                 capture ? "capture" : "playback", reason);
+        snprintf(r, sizeof(s_cap_reason), "%s: %.240s", capture ? "capture" : "playback", reason);
     else if (st == AUDIO_HEALTH_RUNNING)
-        s_health_reason[0] = '\0';
+        r[0] = '\0';
     pthread_mutex_unlock(&s_health_lock);
 }
 
@@ -162,11 +187,29 @@ audio_health_t audioio_playback_health(void)
     return v;
 }
 
+/* The failed directions' reasons, "; " between them.  When both directions
+ * failed with the exact same underlying error, emit it once so combined probe
+ * summaries stay concise and avoid truncation.  Caller holds the lock. */
+static void health_reason_locked(char *buf, size_t buflen)
+{
+    const char *c = s_cap_health  == AUDIO_HEALTH_FAILED ? s_cap_reason  : "";
+    const char *p = s_play_health == AUDIO_HEALTH_FAILED ? s_play_reason : "";
+    if (c[0] && p[0]) {
+        const char *cm = strncmp(c, "capture: ", 9) == 0 ? c + 9 : c;
+        const char *pm = strncmp(p, "playback: ", 10) == 0 ? p + 10 : p;
+        if (strcmp(cm, pm) == 0) {
+            snprintf(buf, buflen, "%s", cm);
+            return;
+        }
+    }
+    snprintf(buf, buflen, "%s%s%s", c, c[0] && p[0] ? "; " : "", p);
+}
+
 void audioio_health_reason(char *buf, size_t buflen)
 {
     if (!buf || buflen == 0) return;
     pthread_mutex_lock(&s_health_lock);
-    snprintf(buf, buflen, "%s", s_health_reason);
+    health_reason_locked(buf, buflen);
     pthread_mutex_unlock(&s_health_lock);
 }
 
@@ -175,7 +218,7 @@ bool audioio_health_ok(char *reason, size_t reasonlen)
     pthread_mutex_lock(&s_health_lock);
     bool ok = (s_cap_health != AUDIO_HEALTH_FAILED) &&
               (s_play_health != AUDIO_HEALTH_FAILED);
-    if (reason && reasonlen) snprintf(reason, reasonlen, "%s", s_health_reason);
+    if (reason && reasonlen) health_reason_locked(reason, reasonlen);
     pthread_mutex_unlock(&s_health_lock);
     return ok;
 }
@@ -226,13 +269,21 @@ static int get_soundcard_list_int(int audio_system, int mode,
 struct conf {
     const char *cmd;
     ffaudio_conf buf;
-    uint8_t flags;
+    uint32_t flags;
     uint8_t exclusive;
     uint8_t hwdev;
     uint8_t loopback;
     uint8_t nonblock;
     uint8_t wav;
 };
+
+/* conf.flags must hold every FFAUDIO_O_* bit, including
+ * FFAUDIO_O_NONBLOCK_OPEN (0x0800, bit 11).  A uint8_t field silently
+ * truncated that bit to 0, so the ALSA probe open stayed blocking and a
+ * busy PCM stalled startup in pthread_join; tie the assertion to the
+ * field width so narrowing the field breaks the build here. */
+_Static_assert(sizeof(((struct conf *)0)->flags) * 8 > 11,
+               "conf.flags must hold FFAUDIO_O_NONBLOCK_OPEN (0x0800)");
 
 
 static inline void ffthread_sleep(ffuint msec)
@@ -264,7 +315,8 @@ void audioio_health_reset(void)
     pthread_mutex_lock(&s_health_lock);
     s_cap_health  = AUDIO_HEALTH_STOPPED;
     s_play_health = AUDIO_HEALTH_STOPPED;
-    s_health_reason[0] = '\0';
+    s_cap_reason[0]  = '\0';
+    s_play_reason[0] = '\0';
     pthread_mutex_unlock(&s_health_lock);
 }
 
@@ -297,26 +349,35 @@ static bool pulse_init_already_initialized(const ffaudio_init_conf *aconf)
     return aconf && aconf->error && strcmp(aconf->error, "already initialized") == 0;
 }
 
-static int pulse_shared_init(bool *did_init)
+static int pulse_shared_init_err(bool *did_init, char *errbuf, size_t errsz)
 {
     ffaudio_interface *audio = (ffaudio_interface *) &ffpulse;
     ffaudio_init_conf aconf = {};
     aconf.app_name = "mercury";
     if (did_init)
         *did_init = false;
+    if (errbuf && errsz > 0)
+        errbuf[0] = '\0';
 
     if (audio->init(&aconf) != 0)
     {
         if (pulse_init_already_initialized(&aconf))
             return 0;
-        HLOGE("audio-pulse", "Error initializing PulseAudio: %s",
-              aconf.error ? aconf.error : "unknown");
+        const char *msg = aconf.error ? aconf.error : "unknown";
+        HLOGE("audio-pulse", "Error initializing PulseAudio: %s", msg);
+        if (errbuf && errsz > 0)
+            snprintf(errbuf, errsz, "%s", msg);
         return -1;
     }
 
     if (did_init)
         *did_init = true;
     return 0;
+}
+
+static int pulse_shared_init(bool *did_init)
+{
+    return pulse_shared_init_err(did_init, NULL, 0);
 }
 
 static void pulse_shared_uninit(void)
@@ -348,7 +409,7 @@ int audioio_pick_default_subsystem(void)
 #endif
 }
 
-int audioio_available_subsystems(int *subsystems, int max)
+int audioio_auto_subsystems(int *subsystems, int max)
 {
     int n = 0;
     if (!subsystems || max <= 0)
@@ -372,9 +433,16 @@ int audioio_available_subsystems(int *subsystems, int max)
 #else
     ADD(AUDIO_SUBSYSTEM_ALSA);
 #endif
-    ADD(AUDIO_SUBSYSTEM_HL2);        /* a network radio: every platform */
 #undef ADD
 
+    return n;
+}
+
+int audioio_available_subsystems(int *subsystems, int max)
+{
+    int n = audioio_auto_subsystems(subsystems, max);
+    if (n < max)
+        subsystems[n++] = AUDIO_SUBSYSTEM_HL2;        /* a network radio: every platform */
     return n;
 }
 
@@ -969,6 +1037,7 @@ static const char *sock_resolve_path(void)
 #include <netinet/in.h>
 #include <poll.h>
 
+#include "rtp_sock.h"
 #include "rtp_wire.h"
 
 #define RTP_DEFAULT_RX_GROUP   "239.255.72.1"
@@ -1016,31 +1085,6 @@ static bool rtp_parse_dev(const char *dev, const char *def_group, struct in_addr
             snprintf(iface, ifsz, "%s", comma + 1);
     }
     return inet_pton(AF_INET, buf, group) == 1 && IN_MULTICAST(ntohl(group->s_addr));
-}
-
-/* IPv4 address of iface (lo -> 127.0.0.1).  struct ip_mreq and
- * IP_MULTICAST_IF take the interface by address, which unlike ip_mreqn's
- * ifindex works on Linux, macOS and the BSDs alike. */
-static bool rtp_iface_addr(const char *iface, struct in_addr *addr)
-{
-    struct ifaddrs *ifs = NULL;
-    bool found = false;
-
-    if (!strcmp(iface, "lo") || !strcmp(iface, "lo0"))
-    {
-        addr->s_addr = htonl(INADDR_LOOPBACK);
-        return true;
-    }
-    if (getifaddrs(&ifs) != 0)
-        return false;
-    for (struct ifaddrs *i = ifs; i && !found; i = i->ifa_next)
-        if (i->ifa_addr && i->ifa_addr->sa_family == AF_INET && !strcmp(i->ifa_name, iface))
-        {
-            *addr = ((struct sockaddr_in *) i->ifa_addr)->sin_addr;
-            found = true;
-        }
-    freeifaddrs(ifs);
-    return found;
 }
 
 static int rtp_open_rx(struct in_addr group, const char *iface)
@@ -1178,6 +1222,10 @@ static void *rtp_transport_thread(void *unused)
           rx_s, RTP_WIRE_DATA_PORT, tx_s, RTP_WIRE_DATA_PORT, tx.ssrc, iface);
     audio_health_set(false, AUDIO_HEALTH_RUNNING, NULL);
 
+    /* One TX packet is due every 20 ms, and the loop blocks in poll() each
+     * pass: safe to run SCHED_FIFO (see audio_rt.h). */
+    audio_rt_enter("audio-rtp");
+
     bool     have_src = false, rx_running = false;
     uint32_t src_ssrc = 0, next_ts = 0;
     uint64_t last_rx_ms = 0, next_free_ms = 0, last_log_ms = 0;
@@ -1248,9 +1296,10 @@ static void *rtp_transport_thread(void *unused)
 
         /* Timestamp continuity: late/duplicate packets are dropped, a gap is
          * filled with silence (up to RTP_MAX_GAP_SAMPLES), a jump beyond that
-         * is a resync. */
+         * either way is a resync (a sender restarted with the same SSRC and
+         * lower timestamps would otherwise be dropped until they caught up). */
         int32_t gap = (int32_t)(h.ts - next_ts);
-        if (gap < 0 && !h.marker)
+        if (gap < 0 && gap >= -RTP_MAX_GAP_SAMPLES && !h.marker)
             continue;
         if (gap > 0 && gap <= RTP_MAX_GAP_SAMPLES && !h.marker)
         {
@@ -1387,6 +1436,16 @@ static ffaudio_buf *play_reopen(ffaudio_interface *audio, ffaudio_buf *b,
 
 void *radio_playback_thread(void *device_ptr)
 {
+    if (atomic_load_explicit(&s_playback_unresolved, memory_order_acquire))
+    {
+        const char *reason = s_playback_unresolved_reason[0]
+            ? s_playback_unresolved_reason
+            : "configured audio device no longer matches its saved name; re-select the device";
+        HLOGW("audio-play", "refusing to open mismatched device: %s", reason);
+        audio_health_set(false, AUDIO_HEALTH_FAILED, reason);
+        return NULL;
+    }
+
     ffaudio_interface *audio = NULL;
     struct conf conf = {};
     conf.buf.app_name = "mercury_playback";
@@ -1457,6 +1516,7 @@ void *radio_playback_thread(void *device_ptr)
     {
         HLOGE("audio-playback", "sound system '%s' is not available in this build",
               cfg_sound_system_name(audio_subsystem));
+        audio_health_set(false, AUDIO_HEALTH_FAILED, "sound system not available in this build");
         return NULL;
     }
 
@@ -1468,6 +1528,17 @@ void *radio_playback_thread(void *device_ptr)
      * run.  Non-blocking returns 0 instead, and the loop paces itself. */
     if (audio == (ffaudio_interface *) &ffpulse)
         conf.flags |= FFAUDIO_O_NONBLOCK;
+    /* During startup auto-probe, open ALSA with SND_PCM_NONBLOCK (blocking
+     * mode is restored once opened) so a busy exclusive PCM fails immediately
+     * instead of blocking pthread_join() on fallback.  The bit stays set
+     * for this thread's whole life on purpose: conf is reused by every
+     * recovery reopen below, and a nonblocking reopen fails fast into the
+     * existing backoff loop instead of blocking past the shutdown flags.
+     * The PulseAudio/PipeWire ALSA plugin's own connect is not bounded by
+     * this; that residual stall predates the probe and is not worsened. */
+    if (audio == (ffaudio_interface *) &ffalsa &&
+        atomic_load_explicit(&s_probing, memory_order_acquire))
+        conf.flags |= FFAUDIO_O_NONBLOCK_OPEN;
 #endif
     ffaudio_init_conf aconf = {};
     aconf.app_name = "mercury_playback";
@@ -1536,6 +1607,7 @@ void *radio_playback_thread(void *device_ptr)
         if (aconf.error == NULL || strcmp(aconf.error, "already initialized") != 0)
         {
             HLOGE("audio-play", "Error in audio->init(): %s", aconf.error ? aconf.error : "unknown");
+            audio_health_set(false, AUDIO_HEALTH_FAILED, aconf.error ? aconf.error : "cannot start the sound system");
             goto finish_play;
         }
         // "already initialized" is fine - another thread owns the context
@@ -1738,6 +1810,11 @@ void *radio_playback_thread(void *device_ptr)
     /* Reached only after the device, rate, format and channel checks above:
      * the playback path is fully validated and about to stream. */
     audio_health_set(false, AUDIO_HEALTH_RUNNING, NULL);
+
+    /* From here on this thread only copies, resamples and blocks in
+     * audio->write() or the empty-ring sleep: safe to run SCHED_FIFO, and an
+     * underrun here keys a gap onto the air (see audio_rt.h). */
+    audio_rt_enter("audio-play");
 
     while (!mercury_stop && !audio_shutdown_)
     {
@@ -2012,6 +2089,16 @@ static bool cap_recover_act(int rec, const cap_recover_t *cr, char *cap_id, size
 
 void *radio_capture_thread(void *device_ptr)
 {
+    if (atomic_load_explicit(&s_capture_unresolved, memory_order_acquire))
+    {
+        const char *reason = s_capture_unresolved_reason[0]
+            ? s_capture_unresolved_reason
+            : "configured audio device no longer matches its saved name; re-select the device";
+        HLOGW("audio-cap", "refusing to open mismatched device: %s", reason);
+        audio_health_set(true, AUDIO_HEALTH_FAILED, reason);
+        return NULL;
+    }
+
     ffaudio_interface *audio = NULL;
     struct conf conf = {};
     conf.buf.app_name = "mercury_capture";
@@ -2078,6 +2165,7 @@ void *radio_capture_thread(void *device_ptr)
     {
         HLOGE("audio-capture", "sound system '%s' is not available in this build",
               cfg_sound_system_name(audio_subsystem));
+        audio_health_set(true, AUDIO_HEALTH_FAILED, "sound system not available in this build");
         return NULL;
     }
 
@@ -2088,6 +2176,14 @@ void *radio_capture_thread(void *device_ptr)
      * immediately on no-data, handing control back so the stall watchdog can
      * tear the device down and reopen it. */
     conf.flags = FFAUDIO_CAPTURE | FFAUDIO_O_NONBLOCK;
+#if defined(AUDIOIO_ALSA_PULSE)
+    /* Same probe/reopen rationale as the playback thread: the bit stays
+     * set for the thread's life so stall-recovery reopens also fail fast
+     * into the backoff loop instead of blocking indefinitely. */
+    if (audio == (ffaudio_interface *) &ffalsa &&
+        atomic_load_explicit(&s_probing, memory_order_acquire))
+        conf.flags |= FFAUDIO_O_NONBLOCK_OPEN;
+#endif
     ffaudio_init_conf aconf = {};
     aconf.app_name = "mercury_capture";
 
@@ -2122,6 +2218,7 @@ void *radio_capture_thread(void *device_ptr)
         if (aconf.error == NULL || strcmp(aconf.error, "already initialized") != 0)
         {
             HLOGE("audio-cap", "Error in audio->init(): %s", aconf.error ? aconf.error : "unknown");
+            audio_health_set(true, AUDIO_HEALTH_FAILED, aconf.error ? aconf.error : "cannot start the sound system");
             goto finish_cap;
         }
         // "already initialized" is fine - another thread owns the context
@@ -2302,13 +2399,29 @@ void *radio_capture_thread(void *device_ptr)
     uint32_t diag_reopens       = 0;
     bool     cap_reopened       = false;   /* no samples yet since the last reopen */
     uint64_t cap_heard_ms       = cap_last_data_ms;  /* last samples; reopens leave it */
+    /* What a stall was (#762): the longest this loop went without running
+     * since the last samples.  Near the whole stall, the thread was starved
+     * of CPU; a few ms, it ran and the device delivered nothing. */
+    uint64_t cap_poll_ms        = cap_last_data_ms;
+    uint64_t cap_max_gap_ms     = 0;
 
     /* Reached only after the device, rate and format checks above: the capture
      * path is fully validated and about to stream. */
     audio_health_set(true, AUDIO_HEALTH_RUNNING, NULL);
 
+    /* Every pass of the loop below either reads a period or sleeps
+     * CAP_POLL_MS (the reopen backoff sleeps too): safe to run SCHED_FIFO,
+     * and an overrun here loses RX samples (see audio_rt.h). */
+    audio_rt_enter("audio-cap");
+
     while (!mercury_stop && !audio_shutdown_)
     {
+        {
+            uint64_t now_poll = audioio_monotonic_ms();
+            if (now_poll - cap_poll_ms > cap_max_gap_ms)
+                cap_max_gap_ms = now_poll - cap_poll_ms;
+            cap_poll_ms = now_poll;
+        }
         r = audio->read(b, (const void **)&buffer);
         if (r < 0)
         {
@@ -2333,9 +2446,24 @@ void *radio_capture_thread(void *device_ptr)
                 /* One line per stall until it is called dead, then only with
                  * each lookup: 1380 of them told nothing (K7EK, 2026-11-10). */
                 if (!cap_rec.dead || rec)
+                {
+                    char why[96] = "";
+#if defined(AUDIOIO_ALSA_PULSE)
+                    if (audio == (ffaudio_interface *) &ffalsa)
+                    {
+                        unsigned xruns = 0;
+                        const char *state = "?";
+                        ffalsa_diag(b, &xruns, &state);
+                        snprintf(why, sizeof(why), "; ALSA state %s, %u overrun%s since open",
+                                 state, xruns, xruns == 1 ? "" : "s");
+                    }
+#endif
                     HLOGW("audio-cap",
-                          "capture stalled %llu ms, reopening device (reopen #%u)",
-                          (unsigned long long)(now - cap_last_data_ms), diag_reopens);
+                          "capture stalled %llu ms, reopening device (reopen #%u; "
+                          "longest gap between polls %llu ms%s)",
+                          (unsigned long long)(now - cap_last_data_ms), diag_reopens,
+                          (unsigned long long)cap_max_gap_ms, why);
+                }
                 if (cap_recover_act(rec, &cap_rec, cap_id, sizeof(cap_id), cap_name, &cap_said_where))
                     CAP_USE_ID();
                 audio->free(b);
@@ -2388,6 +2516,8 @@ void *radio_capture_thread(void *device_ptr)
                 }
                 if (rat_down) resamp_rat_reset(rat_down); else resamp_down_reset(&down_rs);
                 cap_last_data_ms = audioio_monotonic_ms();
+                cap_poll_ms = cap_last_data_ms;
+                cap_max_gap_ms = 0;
                 cap_reopened = true;
             }
             ffthread_sleep(CAP_POLL_MS);
@@ -2411,6 +2541,7 @@ void *radio_capture_thread(void *device_ptr)
         }
         cap_last_data_ms = audioio_monotonic_ms();
         cap_heard_ms = cap_last_data_ms;
+        cap_max_gap_ms = 0;
         diag_read_calls++;
         diag_last_read_bytes = r;
 
@@ -2850,10 +2981,30 @@ void audioio_set_saved_device_names(const char *capture_name, const char *playba
     snprintf(s_playback_saved_name, sizeof(s_playback_saved_name), "%s", playback_name ? playback_name : "");
 }
 
-static void resolve_device_string(int audio_subsys, int mode, char *buf, size_t bufsz,
-                                  const char *log_tag, bool pulse_lock_held,
-                                  const char *saved_name)
+void audioio_get_resolved_devices(char *capture_out, size_t capture_len,
+                                  char *playback_out, size_t playback_len)
 {
+    if (capture_out && capture_len > 0)
+        snprintf(capture_out, capture_len, "%s", s_capture_dev);
+    if (playback_out && playback_len > 0)
+        snprintf(playback_out, playback_len, "%s", s_playback_dev);
+}
+
+bool audioio_device_unresolved(int mode)
+{
+    return atomic_load_explicit(mode ? &s_capture_unresolved : &s_playback_unresolved,
+                                memory_order_acquire);
+}
+
+static bool resolve_device_string(int audio_subsys, int mode, char *buf, size_t bufsz,
+                                  const char *log_tag, bool pulse_lock_held,
+                                  const char *saved_name,
+                                  char *unresolved_reason, size_t unresolved_reason_sz)
+{
+    bool ok = true;
+    if (unresolved_reason && unresolved_reason_sz > 0)
+        unresolved_reason[0] = '\0';
+
     /* PulseAudio has no device called "default": the name reaches the server
      * as the stream's target, and a stream that names its target is not
      * routed by the server's memory of where the user moved it (pavucontrol,
@@ -2871,12 +3022,12 @@ static void resolve_device_string(int audio_subsys, int mode, char *buf, size_t 
      * direction. */
     bool want_default = (buf[0] == '\0');
     if (want_default && audio_subsys != AUDIO_SUBSYSTEM_OSS)
-        return;
+        return true;
 
     if (audio_subsys == AUDIO_SUBSYSTEM_SHM || audio_subsys == AUDIO_SUBSYSTEM_NULL ||
         audio_subsys == AUDIO_SUBSYSTEM_FIFO || audio_subsys == AUDIO_SUBSYSTEM_SOCK ||
         audio_subsys == AUDIO_SUBSYSTEM_RTP || audio_subsys == AUDIO_SUBSYSTEM_HL2)
-        return;
+        return true;
 
     /* Heap, not stack: DEVICE_RESOLVE_MAX x AUDIO_DEV_STR_MAX is 16 KB per
      * array, and this runs on secondary threads whose default stack is only
@@ -2887,12 +3038,12 @@ static void resolve_device_string(int audio_subsys, int mode, char *buf, size_t 
     if (!ids || !names) {
         free(ids); free(names);
         HLOGE(log_tag, "out of memory enumerating audio devices");
-        return;
+        return true;
     }
     int n = get_soundcard_list_int(audio_subsys, mode, ids, names, DEVICE_RESOLVE_MAX, pulse_lock_held);
     if (n <= 0) {
         free(ids); free(names);
-        return;
+        return true;
     }
 
     if (want_default) {
@@ -2902,15 +3053,56 @@ static void resolve_device_string(int audio_subsys, int mode, char *buf, size_t 
         goto done;
     }
 
-    bool already_native = false;
+    int native_idx = -1;
     for (int i = 0; i < n; i++) {
         if (strcmp(buf, ids[i]) == 0) {
-            already_native = true;   // already a valid native id
+            native_idx = i;
             break;
         }
     }
-    if (already_native)
+    if (native_idx >= 0) {
+        /* ALSA ids (plughw:X,Y) are positional card indices that another card
+         * can occupy after reboot/replug.  When a saved name is present and
+         * disagrees with the card now at that index, only a unique saved-name
+         * match opens automatically; zero or multiple matches leave buf intact
+         * (never falling back to default) and mark the direction unresolved so
+         * startup refuses to open the wrong card. */
+        if (audio_subsys == AUDIO_SUBSYSTEM_ALSA && saved_name && saved_name[0]) {
+            char resolved_id[AUDIO_DEV_STR_MAX] = "";
+            int hits = 0;
+            audio_resolve_result_t r = audio_resolve_reused_alsa_index(
+                buf, names[native_idx], saved_name,
+                (const char (*)[AUDIO_DEV_STR_MAX])ids,
+                (const char (*)[AUDIO_DEV_STR_MAX])names,
+                n, resolved_id, sizeof(resolved_id), &hits);
+            if (r == AUDIO_RESOLVE_OK) {
+                if (strcmp(resolved_id, buf) != 0) {
+                    HLOGI(log_tag, "ALSA device '%s' is now '%s' instead of '%s'; re-matched to '%s'",
+                          buf, names[native_idx], saved_name, resolved_id);
+                    snprintf(buf, bufsz, "%s", resolved_id);
+                }
+            } else if (r == AUDIO_RESOLVE_MISMATCH_AMBIGUOUS) {
+                HLOGW(log_tag, "ALSA device '%s' is now '%s' instead of '%s', and saved name matches %d devices "
+                               "-- refusing to open; choose the device again",
+                      buf, names[native_idx], saved_name, hits);
+                if (unresolved_reason && unresolved_reason_sz > 0)
+                    snprintf(unresolved_reason, unresolved_reason_sz,
+                             "ALSA %.24s is now '%.36s' instead of '%.36s' (%d matches); re-select device",
+                             buf, names[native_idx], saved_name, hits);
+                ok = false;
+            } else {
+                HLOGW(log_tag, "ALSA device '%s' is now '%s' instead of '%s', and no device matches saved name "
+                               "-- refusing to open; choose the device again",
+                      buf, names[native_idx], saved_name);
+                if (unresolved_reason && unresolved_reason_sz > 0)
+                    snprintf(unresolved_reason, unresolved_reason_sz,
+                             "ALSA %.24s is now '%.36s' instead of '%.36s'; re-select device",
+                             buf, names[native_idx], saved_name);
+                ok = false;
+            }
+        }
         goto done;
+    }
 
     /* Count ALL exact matches rather than stopping at the first: identical
      * display names are common (two of the same USB codec, or a card and its
@@ -2942,16 +3134,20 @@ static void resolve_device_string(int audio_subsys, int mode, char *buf, size_t 
     } else if (matches > 1) {
         HLOGW(log_tag, "device name '%s' is ambiguous (%d matches) -- use an exact id from -z instead", buf, matches);
     } else if (saved_name && saved_name[0] &&
-               (audio_subsys == AUDIO_SUBSYSTEM_WASAPI || audio_subsys == AUDIO_SUBSYSTEM_DSOUND)) {
+               (audio_subsys == AUDIO_SUBSYSTEM_WASAPI ||
+                audio_subsys == AUDIO_SUBSYSTEM_DSOUND ||
+                audio_subsys == AUDIO_SUBSYSTEM_PULSE ||
+                audio_subsys == AUDIO_SUBSYSTEM_ALSA ||
+                audio_subsys == AUDIO_SUBSYSTEM_COREAUDIO)) {
         /* The configured id is gone, but the device it named may not be:
-         * Windows gives a USB codec a new id, under the same name, when it
-         * is re-plugged or re-enumerated, and the engine then started deaf
-         * until the operator chose it again (N3JXB 2026-11-11, K7EK
-         * 2026-11-10).  The name saved with the id finds it -- one exact
-         * match only, so two identical codecs are never guessed between.
-         * Windows only: elsewhere a string absent from the list can be a
-         * valid device (ALSA's hw:/plughw:, OSS nodes), typed by hand, and
-         * a stale saved name must not override it. */
+         * Windows gives a USB codec a new id when re-plugged, and Linux
+         * (ALSA plughw:X,Y / PulseAudio) or macOS CoreAudio can also renumber
+         * or rename a USB codec across ports/boots.  A non-empty saved_name
+         * is only written when the id came from the enumerated list (not typed
+         * by hand), and one exact match is required so two identical codecs
+         * are never guessed between.  Note: like Windows, if the saved radio
+         * is off while another device with the exact same generic name (e.g.
+         * PCM2901 / USB Audio CODEC) is connected alone, this will bind to it. */
         int hit = -1, hits = 0;
         for (int i = 0; i < n; i++)
             if (ffsz_ieq(saved_name, names[i])) {
@@ -2959,9 +3155,14 @@ static void resolve_device_string(int audio_subsys, int mode, char *buf, size_t 
                     hit = i;
                 hits++;
             }
+        bool by_instance = false;
+        if (hits == 0) {
+            hits = audio_match_windows_instances(audio_subsys, saved_name, names, n, &hit);
+            by_instance = hits > 0;
+        }
         if (hits == 1) {
-            HLOGI(log_tag, "device id '%s' is gone; found '%s' by its saved name (new id %s)",
-                  buf, names[hit], ids[hit]);
+            HLOGI(log_tag, "device id '%s' is gone; found '%s' by its saved name%s (new id %s)",
+                  buf, names[hit], by_instance ? " (its instance number changed)" : "", ids[hit]);
             snprintf(buf, bufsz, "%s", ids[hit]);
         } else if (hits > 1)
             HLOGW(log_tag, "device id '%s' is gone, and its saved name '%s' matches %d devices "
@@ -2995,6 +3196,7 @@ static void resolve_device_string(int audio_subsys, int mode, char *buf, size_t 
 done:
     free(ids);
     free(names);
+    return ok;
 }
 
 /* Format "<id> '<name>'" for a resolved native device id, for display in
@@ -3205,8 +3407,13 @@ static int audioio_init_local_buffers(void)
         return -1;
     }
 
-    capture_buffer = circular_buf_init(buffer_cap, SIGNAL_BUFFER_SIZE);
-    playback_buffer = circular_buf_init(buffer_play, SIGNAL_BUFFER_SIZE);
+    /* A priority-inheriting lock only when the audio threads will run
+     * SCHED_FIFO (see common/audio_rt.h); off, the rings are as before. */
+    bool rt = audio_rt_wanted();
+    capture_buffer = rt ? circular_buf_init_rt(buffer_cap, SIGNAL_BUFFER_SIZE)
+                        : circular_buf_init(buffer_cap, SIGNAL_BUFFER_SIZE);
+    playback_buffer = rt ? circular_buf_init_rt(buffer_play, SIGNAL_BUFFER_SIZE)
+                         : circular_buf_init(buffer_play, SIGNAL_BUFFER_SIZE);
     if (!capture_buffer || !playback_buffer)
     {
         if (capture_buffer)
@@ -3248,8 +3455,29 @@ int audioio_init_buffers(void)
         // Named cross-process SHM: the transport to an EXTERNAL signal source
         // (the radio daemon, e.g. sbitx_controller, via -x shm).  Only this
         // backend needs the fixed SHM names.
-        capture_buffer  = circular_buf_init_shm(SIGNAL_BUFFER_SIZE, (char *) SIGNAL_INPUT);
-        playback_buffer = circular_buf_init_shm(SIGNAL_BUFFER_SIZE, (char *) SIGNAL_OUTPUT);
+        // A priority-inheriting lock only when the audio threads will run
+        // SCHED_FIFO (see common/audio_rt.h); off, the rings are as before.
+        cbuf_handle_t (*init_shm)(size_t, char *) =
+            audio_rt_wanted() ? circular_buf_init_shm_rt : circular_buf_init_shm;
+        capture_buffer  = init_shm(SIGNAL_BUFFER_SIZE, (char *) SIGNAL_INPUT);
+        playback_buffer = init_shm(SIGNAL_BUFFER_SIZE, (char *) SIGNAL_OUTPUT);
+        if (!capture_buffer || !playback_buffer)
+        {
+            HLOGE("audio-shm", "failed to initialize SHM audio buffers");
+            if (capture_buffer)
+            {
+                circular_buf_destroy_shm(capture_buffer, SIGNAL_BUFFER_SIZE, (char *) SIGNAL_INPUT);
+                circular_buf_free_shm(capture_buffer);
+                capture_buffer = NULL;
+            }
+            if (playback_buffer)
+            {
+                circular_buf_destroy_shm(playback_buffer, SIGNAL_BUFFER_SIZE, (char *) SIGNAL_OUTPUT);
+                circular_buf_free_shm(playback_buffer);
+                playback_buffer = NULL;
+            }
+            return -1;
+        }
     }
     else
     {
@@ -3314,6 +3542,7 @@ void audioio_deinit_buffers(void)
 int audioio_init_internal(char *capture_dev, char *playback_dev, int audio_subsys, int capture_channel_layout, pthread_t *radio_capture,
                           pthread_t *radio_playback)
 {
+    audioio_health_reset();
     audio_subsystem = audio_subsys;
     if (capture_channel_layout == LEFT ||
         capture_channel_layout == RIGHT ||
@@ -3340,10 +3569,20 @@ int audioio_init_internal(char *capture_dev, char *playback_dev, int audio_subsy
 
     /* The saved names only at start: a restart carries the operator's new
      * choice, which the names (the old one's) do not describe. */
-    resolve_device_string(audio_subsystem, FFAUDIO_DEV_CAPTURE, s_capture_dev, sizeof(s_capture_dev), "audio-cap", false,
-                          s_capture_saved_name);
-    resolve_device_string(audio_subsystem, FFAUDIO_DEV_PLAYBACK, s_playback_dev, sizeof(s_playback_dev), "audio-play", false,
-                          s_playback_saved_name);
+    s_capture_unresolved_reason[0] = '\0';
+    s_playback_unresolved_reason[0] = '\0';
+    bool cap_ok = resolve_device_string(audio_subsystem, FFAUDIO_DEV_CAPTURE,
+                                        s_capture_dev, sizeof(s_capture_dev),
+                                        "audio-cap", false, s_capture_saved_name,
+                                        s_capture_unresolved_reason,
+                                        sizeof(s_capture_unresolved_reason));
+    bool play_ok = resolve_device_string(audio_subsystem, FFAUDIO_DEV_PLAYBACK,
+                                         s_playback_dev, sizeof(s_playback_dev),
+                                         "audio-play", false, s_playback_saved_name,
+                                         s_playback_unresolved_reason,
+                                         sizeof(s_playback_unresolved_reason));
+    atomic_store_explicit(&s_capture_unresolved, !cap_ok, memory_order_release);
+    atomic_store_explicit(&s_playback_unresolved, !play_ok, memory_order_release);
 
     // Create buffers if not already created
     if (audioio_init_buffers() != 0)
@@ -3356,6 +3595,7 @@ int audioio_init_internal(char *capture_dev, char *playback_dev, int audio_subsy
         pthread_create(radio_playback, NULL, fifo_playback_thread, (void *) s_playback_dev);
         s_radio_capture = *radio_capture;
         s_radio_playback = *radio_playback;
+        s_threads_started = true;
         return 0;
     }
 
@@ -3373,6 +3613,7 @@ int audioio_init_internal(char *capture_dev, char *playback_dev, int audio_subsy
         pthread_create(radio_playback, NULL, idle_thread, NULL);
         s_radio_capture = *radio_capture;
         s_radio_playback = *radio_playback;
+        s_threads_started = true;
         return 0;
 #endif
     }
@@ -3387,6 +3628,7 @@ int audioio_init_internal(char *capture_dev, char *playback_dev, int audio_subsy
         pthread_create(radio_playback, NULL, idle_thread, NULL);
         s_radio_capture = *radio_capture;
         s_radio_playback = *radio_playback;
+        s_threads_started = true;
         return 0;
 #endif
     }
@@ -3397,6 +3639,7 @@ int audioio_init_internal(char *capture_dev, char *playback_dev, int audio_subsy
         pthread_create(radio_playback, NULL, idle_thread, NULL);
         s_radio_capture = *radio_capture;
         s_radio_playback = *radio_playback;
+        s_threads_started = true;
         return 0;
     }
 
@@ -3406,6 +3649,7 @@ int audioio_init_internal(char *capture_dev, char *playback_dev, int audio_subsy
         pthread_create(radio_playback, NULL, null_playback_thread, NULL);
         s_radio_capture = *radio_capture;
         s_radio_playback = *radio_playback;
+        s_threads_started = true;
         return 0;
     }
 
@@ -3415,29 +3659,50 @@ int audioio_init_internal(char *capture_dev, char *playback_dev, int audio_subsy
      * here, both threads will see "already initialized" and proceed normally
      * rather than one of them failing and exiting early.
      */
+    bool pulse_init_failed = false;
 #if defined(AUDIOIO_ALSA_PULSE)
     if (audio_subsystem == AUDIO_SUBSYSTEM_PULSE)
     {
-        (void) pulse_shared_init(NULL);
+        char pulse_err[192] = "";
+        if (pulse_shared_init_err(NULL, pulse_err, sizeof(pulse_err)) != 0)
+        {
+            const char *why = pulse_err[0] ? pulse_err : "PulseAudio init failed";
+            audio_health_set(true, AUDIO_HEALTH_FAILED, why);
+            audio_health_set(false, AUDIO_HEALTH_FAILED, why);
+            pulse_init_failed = true;
+        }
     }
 #endif
 
-    pthread_create(radio_capture, NULL, radio_capture_thread, (void *) s_capture_dev);
-    pthread_create(radio_playback, NULL, radio_playback_thread, (void *) s_playback_dev);
+    if (pulse_init_failed)
+    {
+        pthread_create(radio_capture, NULL, noop_thread, NULL);
+        pthread_create(radio_playback, NULL, noop_thread, NULL);
+    }
+    else
+    {
+        pthread_create(radio_capture, NULL, radio_capture_thread, (void *) s_capture_dev);
+        pthread_create(radio_playback, NULL, radio_playback_thread, (void *) s_playback_dev);
+    }
 
     // Keep internal copies of thread handles
     s_radio_capture = *radio_capture;
     s_radio_playback = *radio_playback;
+    s_threads_started = true;
 
     return 0;
 }
 
 static void audioio_stop_threads(void)
 {
+    if (!s_threads_started)
+        return;
+
     audio_shutdown_ = true;
     pthread_join(s_radio_capture, NULL);
     pthread_join(s_radio_playback, NULL);
     audio_shutdown_ = false;
+    s_threads_started = false;
 
     HLOGI("audio-stop", "audioio threads stopped");
 }
@@ -3450,7 +3715,8 @@ int audioio_restart(const char *capture_dev, const char *playback_dev,
     audioio_health_reset();
 
 #if defined(AUDIOIO_ALSA_PULSE)
-    if (audio_subsystem == AUDIO_SUBSYSTEM_PULSE || audio_subsys == AUDIO_SUBSYSTEM_PULSE)
+    bool lock_pulse = (audio_subsystem == AUDIO_SUBSYSTEM_PULSE || audio_subsys == AUDIO_SUBSYSTEM_PULSE);
+    if (lock_pulse)
         pthread_mutex_lock(&s_pulse_lock);
     bool was_pulse = (audio_subsystem == AUDIO_SUBSYSTEM_PULSE);
     if (was_pulse)
@@ -3478,8 +3744,13 @@ int audioio_restart(const char *capture_dev, const char *playback_dev,
         s_playback_dev[sizeof(s_playback_dev) - 1] = '\0';
     }
 
-    resolve_device_string(audio_subsystem, FFAUDIO_DEV_CAPTURE, s_capture_dev, sizeof(s_capture_dev), "audio-cap", true, NULL);
-    resolve_device_string(audio_subsystem, FFAUDIO_DEV_PLAYBACK, s_playback_dev, sizeof(s_playback_dev), "audio-play", true, NULL);
+    atomic_store_explicit(&s_capture_unresolved, false, memory_order_release);
+    atomic_store_explicit(&s_playback_unresolved, false, memory_order_release);
+    s_capture_unresolved_reason[0] = '\0';
+    s_playback_unresolved_reason[0] = '\0';
+
+    resolve_device_string(audio_subsystem, FFAUDIO_DEV_CAPTURE, s_capture_dev, sizeof(s_capture_dev), "audio-cap", true, NULL, NULL, 0);
+    resolve_device_string(audio_subsystem, FFAUDIO_DEV_PLAYBACK, s_playback_dev, sizeof(s_playback_dev), "audio-play", true, NULL, NULL, 0);
 
     // Clear buffers (NEVER destroy/recreate them)
     clear_buffer(capture_buffer);
@@ -3493,11 +3764,12 @@ int audioio_restart(const char *capture_dev, const char *playback_dev,
     if (audio_subsystem == AUDIO_SUBSYSTEM_NULL)
     {
 #if defined(AUDIOIO_ALSA_PULSE)
-        if (was_pulse || audio_subsystem == AUDIO_SUBSYSTEM_PULSE)
+        if (lock_pulse)
             pthread_mutex_unlock(&s_pulse_lock);
 #endif
         pthread_create(&s_radio_capture, NULL, null_capture_thread, NULL);
         pthread_create(&s_radio_playback, NULL, null_playback_thread, NULL);
+        s_threads_started = true;
         HLOGI("audio-restart", "null audio threads restarted");
         return 0;
     }
@@ -3505,12 +3777,13 @@ int audioio_restart(const char *capture_dev, const char *playback_dev,
     if (audio_subsystem == AUDIO_SUBSYSTEM_FIFO)
     {
 #if defined(AUDIOIO_ALSA_PULSE)
-        if (was_pulse || audio_subsystem == AUDIO_SUBSYSTEM_PULSE)
+        if (lock_pulse)
             pthread_mutex_unlock(&s_pulse_lock);
 #endif
         fifo_ignore_sigpipe();
         pthread_create(&s_radio_capture, NULL, fifo_capture_thread, (void *) s_capture_dev);
         pthread_create(&s_radio_playback, NULL, fifo_playback_thread, (void *) s_playback_dev);
+        s_threads_started = true;
         HLOGI("audio-restart", "FIFO audio threads restarted");
         return 0;
     }
@@ -3518,11 +3791,12 @@ int audioio_restart(const char *capture_dev, const char *playback_dev,
     if (audio_subsystem == AUDIO_SUBSYSTEM_HL2)
     {
 #if defined(AUDIOIO_ALSA_PULSE)
-        if (was_pulse || audio_subsystem == AUDIO_SUBSYSTEM_PULSE)
+        if (lock_pulse)
             pthread_mutex_unlock(&s_pulse_lock);
 #endif
         pthread_create(&s_radio_capture, NULL, hl2_transport_thread, (void *) &s_hl2_ctx);
         pthread_create(&s_radio_playback, NULL, idle_thread, NULL);
+        s_threads_started = true;
         HLOGI("audio-restart", "Hermes-Lite 2 transport restarted");
         return 0;
     }
@@ -3531,7 +3805,7 @@ int audioio_restart(const char *capture_dev, const char *playback_dev,
     if (audio_subsystem == AUDIO_SUBSYSTEM_SOCK)
     {
 #if defined(AUDIOIO_ALSA_PULSE)
-        if (was_pulse || audio_subsystem == AUDIO_SUBSYSTEM_PULSE)
+        if (lock_pulse)
             pthread_mutex_unlock(&s_pulse_lock);
 #endif
         if (!sock_resolve_path())
@@ -3539,6 +3813,7 @@ int audioio_restart(const char *capture_dev, const char *playback_dev,
         fifo_ignore_sigpipe();
         pthread_create(&s_radio_capture, NULL, sock_transport_thread, (void *) s_capture_dev);
         pthread_create(&s_radio_playback, NULL, idle_thread, NULL);
+        s_threads_started = true;
         HLOGI("audio-restart", "sock lockstep threads restarted");
         return 0;
     }
@@ -3546,28 +3821,46 @@ int audioio_restart(const char *capture_dev, const char *playback_dev,
     if (audio_subsystem == AUDIO_SUBSYSTEM_RTP)
     {
 #if defined(AUDIOIO_ALSA_PULSE)
-        if (was_pulse || audio_subsystem == AUDIO_SUBSYSTEM_PULSE)
+        if (lock_pulse)
             pthread_mutex_unlock(&s_pulse_lock);
 #endif
         pthread_create(&s_radio_capture, NULL, rtp_transport_thread, NULL);
         pthread_create(&s_radio_playback, NULL, idle_thread, NULL);
+        s_threads_started = true;
         HLOGI("audio-restart", "RTP transport restarted");
         return 0;
     }
 #endif
 
+    bool pulse_init_failed = false;
 #if defined(AUDIOIO_ALSA_PULSE)
     if (audio_subsystem == AUDIO_SUBSYSTEM_PULSE)
     {
-        (void) pulse_shared_init(NULL);
+        char pulse_err[192] = "";
+        if (pulse_shared_init_err(NULL, pulse_err, sizeof(pulse_err)) != 0)
+        {
+            const char *why = pulse_err[0] ? pulse_err : "PulseAudio init failed";
+            audio_health_set(true, AUDIO_HEALTH_FAILED, why);
+            audio_health_set(false, AUDIO_HEALTH_FAILED, why);
+            pulse_init_failed = true;
+        }
     }
 #endif
 
-    pthread_create(&s_radio_capture, NULL, radio_capture_thread, (void *) s_capture_dev);
-    pthread_create(&s_radio_playback, NULL, radio_playback_thread, (void *) s_playback_dev);
+    if (pulse_init_failed)
+    {
+        pthread_create(&s_radio_capture, NULL, noop_thread, NULL);
+        pthread_create(&s_radio_playback, NULL, noop_thread, NULL);
+    }
+    else
+    {
+        pthread_create(&s_radio_capture, NULL, radio_capture_thread, (void *) s_capture_dev);
+        pthread_create(&s_radio_playback, NULL, radio_playback_thread, (void *) s_playback_dev);
+    }
+    s_threads_started = true;
 
 #if defined(AUDIOIO_ALSA_PULSE)
-    if (was_pulse || audio_subsystem == AUDIO_SUBSYSTEM_PULSE)
+    if (lock_pulse)
         pthread_mutex_unlock(&s_pulse_lock);
 #endif
 
@@ -3575,13 +3868,34 @@ int audioio_restart(const char *capture_dev, const char *playback_dev,
     return 0;
 }
 
+void audioio_abort_failed(const char *reason)
+{
+    audioio_stop_threads();
+
+#if defined(AUDIOIO_ALSA_PULSE)
+    if (audio_subsystem == AUDIO_SUBSYSTEM_PULSE)
+    {
+        pthread_mutex_lock(&s_pulse_lock);
+        pulse_shared_uninit();
+        pthread_mutex_unlock(&s_pulse_lock);
+    }
+#endif
+
+    pthread_mutex_lock(&s_health_lock);
+    s_cap_health = AUDIO_HEALTH_FAILED;
+    s_play_health = AUDIO_HEALTH_FAILED;
+    snprintf(s_cap_reason, sizeof(s_cap_reason), "%s",
+             (reason && reason[0]) ? reason : "audio initialization failed");
+    s_play_reason[0] = '\0';
+    pthread_mutex_unlock(&s_health_lock);
+}
+
 int audioio_deinit(pthread_t *radio_capture, pthread_t *radio_playback)
 {
     // The external thread handles may be stale after a restart; use internal statics instead.
     (void) radio_capture;
     (void) radio_playback;
-    pthread_join(s_radio_capture, NULL);
-    pthread_join(s_radio_playback, NULL);
+    audioio_stop_threads();
 
 #if defined(AUDIOIO_ALSA_PULSE)
     if (audio_subsystem == AUDIO_SUBSYSTEM_PULSE)

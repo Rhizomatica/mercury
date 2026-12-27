@@ -45,6 +45,29 @@ What it models:
   required caller (`CReq`) calls only to offer and hangs up on an ACCEPT
   that did not take it; a required callee (`EReq`) answers only a CALL it
   takes.
+- Compression (`car_comp.h`, `compression_negotiate`, #506): the same shape.
+  The offer is a bit of the CALL of its own (byte 13), so two CONNECTs of one
+  id may differ in it (`cZoffer`: the client's `COMPRESSION` command), and the
+  answer is the ACCEPT's byte 8 bit 5, set only when the CALL offered.  The
+  callee compares ids alone: a CALL of the id it is answering gets the first
+  answer, whatever it offers, and the caller ignores an ACCEPT that took an
+  offer it did not make.  A session compresses if both ends took it,
+  encrypted or not (an encrypted one in its records, before they are sealed).
+  `ConnectHandshake_oneid.cfg` gives every CONNECT the same id, offering or
+  not: the two ends always agree (`AgreeZ`).
+- `arq:answer_bw500 = false` (`ENarrowOff`; bandwidth 1 is the 500 Hz
+  token): the callee does not answer a 500 Hz CALL of a session it does not
+  hold (`refuses_narrow`).  Unlike the required callee's refusal, which
+  leaves its state as it was, this one comes after `fsm_connected` or
+  `fsm_accepting` has ended the session the caller left: a connected or
+  answering callee goes back to listening, and an ACCEPT fallback for
+  another session stays.  Nor does it answer a CALL on the 500 Hz MFSK
+  (`CarrierOff`; mutant `Mut_narrowcarrier`).  A wide caller with the
+  setting off ends its call on a 500 Hz ACCEPT, from a callee whose own
+  bandwidth was 500 Hz (`ESlots`), and runs no 500 Hz session it did not
+  ask for (`CallerWide`; mutant `Mut_narrowtake`):
+  `ConnectHandshake_cnarrow.cfg`, and both ends off,
+  `ConnectHandshake_bothnarrow.cfg`.
 
 Not modelled: the carrier (DATAC16 or MFSK: a frame is lost or not;
 ConnectCarrier below has it), the session once up (its turns, rungs and
@@ -76,17 +99,30 @@ Properties:
 - `Agree`: a connected callee and its caller both took the session to be
   encrypted, or both clear.  Otherwise one end waits for a handshake the
   other never sends, and the session fails closed.
+- `AgreeZ`: a connected callee and its caller both took the session to be
+  compressed, or both clear (the callee reads the same offer and answer the
+  caller does, and both leave an encrypted session clear), and a caller is
+  never both encrypted and compressed.
 - `ReqGate`: a required end that is connected is encrypted.
+- `NarrowOff`: a callee with `ENarrowOff` never holds or runs a 500 Hz
+  session.
 - `SameLadder`: a connected caller maps the ladder's levels to the same modes
-  as its callee (`Ladder`: minors 0 and 1 share one; 2 and 3 each have
-  their own).  The wire carries a rung's level, not its mode.  Minor 2
-  (1.9.25) changed what the levels mean (BW2300 rung 1 the 2 kHz MFSK, the
-  BW500 and BW2750 ladders, the deep floor), and minor 3 put PSK3 at rung
-  2.  Each station takes a CALL or ACCEPT only from its lowest minor up
-  (`CMin`, `EMin`: `ARQ_CONNECT_MINOR_MIN`,
-  `arq_protocol_connect_compatible`); 1.9.20-1.9.24 read any minor (0) and
-  1.9.25 any from 2, so an older station still answers a newer CALL, and
-  the newer caller ignores that ACCEPT.
+  as its callee (`Ladder`: 1.9.20-1.9.24 share one; 1.9.25-1.9.26, 1.9.27
+  and 2.0 each have their own).  The wire carries a rung's level, not its
+  mode.  Minor 2 (1.9.25) changed what the levels mean (BW2300 rung 1 the
+  2 kHz MFSK, the BW500 and BW2750 ladders, the deep floor), and minor 3
+  put PSK3 at rung 2 and added the short control frame.  Minor 3 was the
+  last value the two bits hold, and 2.0 wraps to 0.  The model takes each
+  end's release (`CRel`, `ERel`: 20, 24, 26, 27, 200), which fixes its
+  minor, the lowest it takes and its rule.  1.9.x takes a frame from its
+  lowest minor up (1.9.20-1.9.24 any, 1.9.25 from 2, 1.9.27 from 3); 2.0
+  takes the minors from its lowest to its own counted round the wrap, mod 4
+  (`arq_protocol_connect_compatible`): minor 0 only.  An older station that
+  still answers a newer CALL (1.9.21-1.9.24 read any minor) is not taken:
+  the caller ends the call on that ACCEPT (`HearOldAccept`, `RX_ACCEPT_OLD`):
+  calling on, it kept the old callee answering, and a scanning gateway's
+  scanner held (KG9NI -> K7EK, 2026-11-29: 18 such ACCEPTs over three calls,
+  K7EK held 4 to 7 min each).
 
 Results:
 
@@ -98,21 +134,43 @@ Results:
 - `ConnectHandshake_creq.cfg`, `ConnectHandshake_ereq.cfg`: the caller, or
   the callee, required.  No error: 4833 and 4113 distinct states (4833 and
   3313 with two ids; 3009 and 2913 before the stale CALL).
-  (Every configuration above is of two minor-3 stations; the counts are
-  unchanged by the minors.)
-- `ConnectHandshake_oldE.cfg` (a minor-3 caller, a 1.9.25 callee),
-  `ConnectHandshake_old24.cfg` (a minor-3 caller, a 1.9.24 callee) and
-  `ConnectHandshake_oldC.cfg` (a 1.9.25 caller, a minor-3 callee): no
-  error, `Settles` included, 6497, 6497 and 161 distinct states (5569 and
-  97 with two ids; 5105 and 65 before the stale CALL).  They never connect: the old callee answers and
-  the caller gives up, or the new callee never answers.
-- `Mut_mixed.cfg`: a minor-3 station takes any minor.  Violates
-  `SameLadder`: the minor-3 caller connects on the 1.9.25 callee's ACCEPT.
+- `ConnectHandshake_narrow.cfg`: the callee with `answer_bw500 = false`.
+  No error, `NarrowOff` included: 6089 distinct states.
+  (Every configuration above is of two 2.0 stations; the counts are those
+  of two minor-3 stations before the wrap.  With `ENarrowOff` FALSE, as in
+  all but `_narrow`, the counts are those before it.)
+- `ConnectHandshake_oldE.cfg` (a 2.0 caller, a 1.9.27 callee),
+  `ConnectHandshake_old26.cfg` (a 2.0 caller, a 1.9.26 callee),
+  `ConnectHandshake_oldC.cfg` (a 1.9.27 caller, a 2.0 callee) and
+  `ConnectHandshake_oldC24.cfg` (a 1.9.24 caller, a 2.0 callee): no error,
+  `Settles` included, 161 distinct states each.  They never connect: no
+  callee answers.  `ConnectHandshake_old24.cfg` (a 2.0 caller, a 1.9.24
+  callee, which reads any minor): no error, 7649 distinct states; the old
+  callee answers, and the caller ends the call on its ACCEPT.
+- `ConnectHandshake_old20.cfg` and `ConnectHandshake_oldC20.cfg` (2.0 and
+  1.9.20, either end calling): **violate `SameLadder`**, 90 and 96 distinct
+  states.  Both send minor 0 and 1.9.20 reads any minor, so neither can
+  tell the other apart and they connect on different ladders.  This is the
+  risk the wrap takes: 1.9.20 was current for two days (1.9.21 followed on
+  2026-10-24).
+- `Mut_nowindow.cfg`: 2.0 keeps the old rule after the wrap (any minor from
+  its lowest, 0, up).  Violates `SameLadder`: a 1.9.24 caller connects to a
+  2.0 callee.
+- `Mut_mixed.cfg`: a 2.0 station takes any minor.  Violates `SameLadder`:
+  the 2.0 caller connects on the 1.9.27 callee's ACCEPT.
 - `Mut_reanswer.cfg`: a repeated CALL gets a fresh answer to its offer (the
   first port of #306 to 2.0 did this: the callee in its ACCEPT fallback
   answered a repeat anew).  Violates `Agree`: the callee's answer changes
   between two CALLs of the session (its key, or its client's ENCRYPT), and
   the caller decodes an ACCEPT of the old answer still in the air.
+- `Mut_zreanswer.cfg`: a repeated CALL gets a fresh answer to its compression
+  offer (the caller's `COMPRESSION` changed between two CONNECTs of one id, or the
+  callee's `[compression]`).  Violates
+  `AgreeZ`: the caller decodes an ACCEPT of the old answer still in the air.
+- `Mut_zanyaccept.cfg`: the caller takes an ACCEPT that took a compression
+  offer its CONNECT did not make.  Violates `AgreeZ`: the callee answers an
+  earlier CONNECT of the same id, which did offer, and compresses; the caller
+  goes plain.
 - `Mut_anyaccept.cfg`: the caller takes an ACCEPT that took an offer its
   CONNECT did not make (one of an earlier CONNECT of the same id).  No
   error since the offer is the id's low bit: an ACCEPT of the id answered
@@ -136,6 +194,14 @@ Results:
   fails the caller's frames.  `NoHalfConnect` and `Settles` hold -- the
   session still ends with both idle, on the caller's lost-peer watchdog --
   which is why the model needs `NoDeadAnswer` for this mutant.
+- `Mut_narrowinarq.cfg`: the `answer_bw500` check in arq.c, before the
+  FSM, as the code's encryption-required refusal is.  Violates
+  `NoDeafRedial`: a connected or answering callee keeps the session its
+  caller left, and the caller's redial at 500 Hz is lost in silence until
+  the callee's watchdog or ACCEPTs run out.  Why the check is in
+  `fsm_listening` and `fsm_accepting`.
+- `Mut_narrowanswer.cfg`: the callee answers a 500 Hz CALL anyway.
+  Violates `NarrowOff`.
 - `Mut_renonce.cfg`: a repeated CALL gets a fresh nonce.  Violates `NoDoom`.
 - `Mut_remeasure.cfg`: a repeated CALL gets a re-measured start rung (as
   before spec R25).  Violates `NoDoom`.
@@ -145,6 +211,12 @@ Results:
   that a repeated CALL must keep the session's bandwidth, as it keeps the
   nonce and rung: a caller that re-CONNECTs with another bandwidth and, by
   chance, the same session id may decode an older ACCEPT.
+- `Mut_fallbackbw.cfg`: the callee's ACCEPT fallback loses the session
+  bandwidth its ACCEPTs named, as the code did before #658:
+  `cb_notify_cancelpending` zeroed `session_bw` when the retries ran out, so
+  a late connect from the fallback ran at the callee's own bandwidth (a
+  narrower caller's: other rungs and floor).  Violates `NoDoom`.  The model
+  had always kept it (`EFallback` left `eBw` alone); the code had drifted.
 
 ## Trace validation: is the code one of the spec's behaviours?
 
@@ -324,6 +396,31 @@ Results:
   `Connects` failed on a tie with the caller giving up, in the old code too:
   the reason for 0.25 s.  The floor call interval is safe from 21 s up (the
   code's is 24 s).
+- `ScanN`, `arq:call_scanning` (#807), a caller for a callee that scans: every
+  CALL on fast but each 8th, on the floor; 5 and 7 s in turn between them
+  (`IvScan`), the floor's interval before and after a floor CALL.  Off (0)
+  in every other config, whose counts it does not change.  `R` = 16, the
+  code's least; a horizon that takes in the first floor CALL.
+  - `ConnectCarrier_scan.cfg` (every path "any", decoders always on an
+    ACCEPT): `NoOverlap` holds.  `_scan_early`: `Early` holds.
+  - `Mut_scansense.cfg` (not a mutant of the code: `Sense` "any"): violates
+    `NoOverlap`.  This is the price: a floor ACCEPT the decoders miss is
+    keyed over, as before `call_interval_s` (#536).
+  - `ConnectCarrier_scan_floor.cfg` (the floor delivering, `Sense` "any"):
+    `Connects` holds all the same, on the floor CALL.
+  - `Mut_scanrush.cfg` (the CALL before a floor CALL waits `IvScan` too):
+    violates `Connects`, the floor CALL meeting a floor ACCEPT.  In the
+    connect sim (SIM_HD=1, asym:-4:-9) 16 of 40 connected; with the wait, 40.
+  - An MFSK-only caller (`MfskTx` "C") with `ScanN`: every CALL on the floor
+    (`ScanCarriers`), with `Deep` too, where without `ScanN` it rotates to
+    deep.  `ConnectCarrier_scan_cmfsk.cfg` (`Deep`, every path and `Sense`
+    "any"): `NoOverlap` and `FloorOnly` hold, 1159331 states; `_scan_cemfsk`
+    (both ends), 1159331; `_scan_cmfsk_floor` (the floor delivering):
+    `Connects`, 363489.  `Mut_scandeep.cfg` (that rotation kept, as this
+    model had it at first, unlike the code): violates `ScanCarriers`.
+  - An MFSK-only callee: `_scan_emfsk` (`Sense` "always"), `NoOverlap` and
+    `FloorOnly`, 580349; `_scan_emfsk_floor` (`Sense` "any"), `Connects`,
+    291549.
 - `Deep`, a caller wider than 500 Hz (the deep floor): a third carrier,
   `"deep"` (the 500 Hz MFSK, `LD` 108 = 27 s, call interval `IvDeep` 150 =
   37.5 s, the floor's decode allowance), joins the rotation after the fast
@@ -334,7 +431,8 @@ Results:
   deep, and a fast repeat on the floor unless its last ACCEPT went there.
   Every config above has `Deep` FALSE (a 500 Hz caller, or the rotation
   before) and gives the counts above: the model with `Deep` FALSE is the
-  one before.  With `Deep` TRUE:
+  one before, and also a caller wider than 500 Hz with
+  `arq:call_mfsk500 = false` (#654).  With `Deep` TRUE:
   - `ConnectCarrier_deep.cfg` (every path "any", `H` 700 so the rotation
     reaches both deep CALLs): no error, 294649 states; `_deep_sense`
     (`Sense` "any"), `NoOverlap` holds, 588005; `_deep_f4` (`F` = 4, `R` =
@@ -362,9 +460,82 @@ Give each TLC run its own `-metadir`.  The state counts here are TLC
 2026.10.04 (`tlc2.TLC -h` prints the version); another version can count a
 few hundred states differently with the same results.
 
+## The hold for a busy callee (`CallHold`, #677)
+
+    java -cp /opt/TLA+Toolbox/tla2tools.jar tlc2.TLC -workers 4 \
+        -metadir /tmp/tlc-callhold -config CallHold.cfg CallHold.tla
+
+A CALL to a station heard taking another caller waits
+(`call_held_for_rival`, `rival_hold_until`, `arq_protocol_rival_heard`),
+before `call_must_wait`, which ConnectCarrier models for one caller.  The
+hold matters when there are two callers, so this model has them, and the
+callee K is only what they hear of it.
+
+- At t = 0 every caller decoded a third station's CALL to K.  Each CONNECTs
+  at a time of its own, draws its spread `d`, and its first CALL is due at
+  once (TIMER_RETRY keys it).  Every CALL is held until
+  `min(ev + HOLD, start + MAX) + d`, `ev` its latest proof, and then goes
+  through `call_must_wait`: a frame begun `SA` or more ago is heard, and once
+  held, so is `DW` past its end.
+- A caller decodes another's CALL within `DD < DW` of its end, if it did not
+  key over it, whatever its state.  That is a third station's CALL to K,
+  proof from the first of that caller's run of CALLs, not from its repeats.
+  K's own exchanges, one every `KI`, are each proof.  Other stations'
+  frames, one every `NI`, prove nothing: they only hold a CALL in
+  `call_must_wait`.
+- K answers nobody, so the callers keep calling: the harder case.
+  `arq:call_max_s` is 0: a positive one only ends a call sooner.
+
+Steps of about 2 s: a DATAC16 CALL 3.74 s -> `LC` 2; a sync caught 1.5 s
+in -> `SA` 1; the decode wait 5 s -> `DW` 3; the CALL interval 8 s -> `IV`
+4; the spread 30 s -> `SPREAD` 15.  `HOLD` stands for 180 s at 20 (and
+`MAX` for 600 s at 30 in the bounded configs): a hold only has to outlast
+the retries the horizon covers.
+
+Properties:
+
+- `NoOverlap`: two callers whose draws are `SA` or more apart never key at
+  once.  Draws closer than that are what the spread leaves: `SA / SPREAD`
+  of pairs, about one in ten with the code's 1.5 s and 30 s.
+- `Bounded`: at the horizon, a caller still calling has keyed a CALL.  The
+  callee stays busy, and other stations' frames are on the channel.
+
+Results (TLC 2.19 of 2024-08-08; the other counts here are 2026.10.04):
+
+- `CallHold.cfg`: two callers, CONNECTing anywhere in 0 .. 12, `R = 3`,
+  `H = 40`.  No error, 4 411 368 distinct states, depth 59.  Not vacuous:
+  both callers key in it, the later one 2 steps after the first, as the
+  first's CALL ends (before it has decoded it).
+- `Mut_samerelease.cfg`: no spread, the release is the proof's (#677 as
+  opened).  Violates `NoOverlap` at depth 27: both callers key at the hold's
+  end.  The review saw the same on the virtual clock, A and B both at
+  +180.000 s.
+- `CallHold_bounded.cfg`: one caller, K ACCEPTing every 10 (it stays busy),
+  a frame every 8.  No error, 1 376 distinct states.
+- `CallHold_frames.cfg`: K quiet after t = 0, a frame every 8.  No error,
+  1 330 distinct states.
+- `Mut_anyframe.cfg`: the same, with any frame a decoder catches renewing
+  the hold, and no ceiling (#677 as opened).  Violates `Bounded`: no CALL by
+  the horizon.  The review's run was an hour.
+- `Mut_noceiling.cfg`: the proof narrowed, but no ceiling, K busy.
+  Violates `Bounded`.
+
+Not modelled:
+
+- Callers that do not hear each other: nothing in a caller's rules can
+  keep two hidden callers apart.
+- A third station's frame that holds both callers in `call_must_wait`: both
+  then key at its decode bound, apart only by the phase of their 500 ms
+  deferral steps.  That is `call_must_wait`'s own, with or without the
+  hold.
+- The session K starts once it answers: the hold ends 180 s after the
+  ACCEPT that opened it, since its seeded frames are no connect frames.
+
 ## The notice that holds a scanning host while a CALL arrives (`arrival_hold`, #527)
 
-Not modelled: it adds no state to the connect.  LISTENING says `PENDING` when
+Not modelled here: it adds no state to the connect.  It is modelled, with the
+ACCEPT fallback's hold and every other notice a callee gives its host about an
+incoming call, in `specs/notices` (`CalleeNotices`).  LISTENING says `PENDING` when
 a CALL decoder (the control plane's, or the 1 kHz MFSK listener's) has locked
 onto a frame, again every `ARQ_PENDING_HOLD_MS` while the lock lasts, and
 `CANCELPENDING` `ARQ_ARRIVAL_GRACE_MS` after it is gone when the FSM has not

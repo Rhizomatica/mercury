@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -59,6 +60,9 @@ type appState struct {
 	pttInvert        string
 	cm108GPIO        string
 	telemetry        telemetryState
+	// telemetryFresh: a status came from the engine now linked; until
+	// then telemetry is the previous link's, or empty.
+	telemetryFresh   bool
 	history          []HistoryMessage
 	spectrumValues   []float32
 	spectrumRate     int
@@ -78,9 +82,10 @@ var pttMethodLabels = map[string]string{
 	"serial":     "Serial (RTS/DTR)",
 	"cm108":      "CM108 GPIO",
 	"hermes_shm": "HERMES SHM",
+	"gpio":       "GPIO (Raspberry Pi)",
 }
 
-var pttMethodOrder = []string{"none", "hamlib", "serial", "cm108", "hermes_shm"}
+var pttMethodOrder = []string{"none", "hamlib", "serial", "cm108", "hermes_shm", "gpio"}
 
 func pttMethodOptions() []string {
 	options := make([]string, 0, len(pttMethodOrder))
@@ -170,6 +175,10 @@ type telemetryState struct {
 	HL2RxGainDB int
 	HL2TxDrive  int
 	HL2PA       bool
+	// arq:answer_bw500, Settings > Connections; AnswerBW500Known is false
+	// for an engine too old to report it.
+	AnswerBW500      bool
+	AnswerBW500Known bool
 }
 
 type uiBindings struct {
@@ -186,7 +195,11 @@ type uiBindings struct {
 	pttLineSelect    *widget.Select
 	pttInvertSelect  *widget.Select
 	cm108GPIOSelect  *widget.Select
+	gpioChipEntry    *widget.Entry
+	gpioLineEntry    *widget.Entry
+	gpioInvertCheck  *widget.Check
 	txGainLabel      *widget.Label
+	txGainSlider     *widget.Slider
 	txPeakLabel      *widget.Label
 	bitrateLabel     *widget.Label
 	snrLabel         *widget.Label
@@ -269,7 +282,53 @@ func parseStatusMessage(payload []byte) (telemetryState, error) {
 		status.HL2TxDrive = int(toFloat64(hl2["tx_drive"]))
 		status.HL2PA = toBool(hl2["pa"])
 	}
+	if v, ok := raw["answer_bw500"]; ok {
+		status.AnswerBW500 = toBool(v)
+		status.AnswerBW500Known = true
+	}
 	return status, nil
+}
+
+// answerBW500Note explains Settings > Connections' box.
+const answerBW500Note = "Unchecked, CALLs from 500 Hz stations are not answered, and a call of yours " +
+	"at 2300 or 2750 Hz that is answered at 500 Hz ends. 2300 and 2750 Hz connections work as before. " +
+	"A connection your host makes at BW500 still connects at 500 Hz. " +
+	"Takes effect at once, and is saved in mercury.ini ([arq] answer_bw500)."
+
+// answerBW500DialogState says whether Settings > Connections' box can be
+// used, and if not, the note to show in place of answerBW500Note.  fresh: a
+// status came from the engine now linked.  Until one has, an engine too old
+// to report the setting cannot be told from one that has not reported yet.
+func answerBW500DialogState(connected, fresh, known bool) (note string, usable bool) {
+	switch {
+	case !connected:
+		return "Not connected to an engine. Connect first, or wait for the local engine to start.", false
+	case !fresh:
+		return "Waiting for the engine to report its settings. Close this and open it again in a moment.", false
+	case !known:
+		return "This engine does not report the setting: it is older than this window. " +
+			"Set answer_bw500 in the [arq] section of its mercury.ini.", false
+	}
+	return answerBW500Note, true
+}
+
+// errNotConnected: a command had no engine to go to.
+var errNotConnected = errors.New("not connected")
+
+// answerBW500Unsaved: the engine takes "on" and "off" at once, so it refuses
+// one only when it cannot write its mercury.ini.
+const answerBW500Unsaved = "The 500 Hz setting is in use now, but could not be saved in mercury.ini: " +
+	"it will be lost when Mercury restarts."
+
+// answerBW500Failure is what to say when set_answer_bw500 fails, and whether
+// the new setting is in use all the same.  local: the engine is in this
+// process and answers at once; to a remote one, only the sending can fail
+// here (its answer: commandReplyMessage).
+func answerBW500Failure(local bool, err error) (msg string, inUse bool) {
+	if local && !errors.Is(err, errNotConnected) {
+		return answerBW500Unsaved, true
+	}
+	return fmt.Sprintf("The 500 Hz setting was not changed: %v", err), false
 }
 
 // freqOffsetStaleMs is how old an offset may be before it is shown dimmed: by
@@ -458,7 +517,7 @@ func windowPosition(win fyne.Window) (int, int, bool) {
 func main() {
 	// Handle informational CLI actions (-h/-l/-z/-K/-Q/-V) before touching the
 	// GUI, so `mercury-ui -h` prints to the terminal and exits like the daemon.
-	if mercuryInfoCheck(os.Args, filepath.Join(getBaseDir(), "mercury.ini")) {
+	if mercuryInfoCheck(os.Args, infoConfigPath()) {
 		return
 	}
 
@@ -608,11 +667,23 @@ func main() {
 	cm108GPIOSelect := widget.NewSelect([]string{"1", "2", "3", "4"}, func(string) {})
 	cm108GPIOSelect.SetSelected("3")
 	bindings.cm108GPIOSelect = cm108GPIOSelect
+	gpioChipEntry := widget.NewEntry()
+	gpioChipEntry.SetText("/dev/gpiochip0")
+	bindings.gpioChipEntry = gpioChipEntry
+	gpioLineEntry := widget.NewEntry()
+	gpioLineEntry.SetText("17")
+	bindings.gpioLineEntry = gpioLineEntry
+	bindings.gpioInvertCheck = widget.NewCheck("Active low", nil)
 
 	txGainSlider := widget.NewSlider(-20.0, 20.0)
 	txGainSlider.Step = 0.5
 	txGainSlider.SetValue(0)
-	txGainLabel := widget.NewLabel("TX gain: 0.0 dB")
+	// Until the engine has said what gain it runs at (txGainControl), a move
+	// would send a value measured from 0 dB, not from the engine's.
+	txGainSlider.Disable()
+	bindings.txGainSlider = txGainSlider
+	txGain := newTxGainControl()
+	txGainLabel := widget.NewLabel("TX gain: --")
 	bindings.txGainLabel = txGainLabel
 	txPeakLabel := widget.NewLabel("TX peak: --")
 	bindings.txPeakLabel = txPeakLabel
@@ -741,8 +812,30 @@ func main() {
 			})
 		}
 		if uiLog != nil {
-			_, _ = uiLog.WriteString(msg)
+			ts := time.Now().Format("2006-01-02 15:04:05.000 ")
+			_, _ = uiLog.WriteString(formatTimestampedLog(ts, msg))
 		}
+	}
+
+	// A remote engine's answer to a command (CommandReplyEvent).  A refusal is
+	// logged; for set_tcp_ports, whose dialog cannot wait for it, the answer
+	// is also shown.
+	handleCommandReply := func(e CommandReplyEvent) {
+		text, popup := commandReplyMessage(e)
+		if text == "" {
+			return
+		}
+		appendLog(text + "\n")
+		if !popup {
+			return
+		}
+		runOnUI(func() {
+			if e.OK {
+				dialog.ShowInformation("TCP Ports", text, myWindow)
+			} else {
+				dialog.ShowError(errors.New(text), myWindow)
+			}
+		})
 	}
 
 	logDir := getLogDir()
@@ -913,7 +1006,15 @@ func main() {
 				bindings.freqOffsetText.Text, bindings.freqOffsetText.Color = freqOffsetDisplay(telemetry)
 				bindings.freqOffsetText.Refresh()
 			}
-			bindings.txGainLabel.SetText(fmt.Sprintf("TX gain: %.1f dB", telemetry.TXGainDB))
+			// The slider and its label follow the engine's gain, except
+			// while the user is moving the slider (txGainControl).
+			if txGain.engineGain(bindings.txGainSlider.Value, telemetry.TXGainDB) {
+				txGain.setSlider(bindings.txGainSlider.SetValue, telemetry.TXGainDB)
+				bindings.txGainSlider.Enable()
+			}
+			if !txGain.userActive() {
+				bindings.txGainLabel.SetText(fmt.Sprintf("TX gain: %.1f dB", telemetry.TXGainDB))
+			}
 			bindings.txPeakLabel.SetText(fmt.Sprintf("TX peak: %.1f dBFS", telemetry.TXPeakDBFS))
 			if bindings.waterfallCard != nil {
 				if telemetry.Waterfall {
@@ -960,6 +1061,7 @@ func main() {
 		// segfault the app -- the race detector flags every field of it.
 		state.mu.Lock()
 		state.telemetry = status
+		state.telemetryFresh = true
 		haveSpectrum := len(state.spectrumValues) > 0
 		state.mu.Unlock()
 		refreshTelemetry()
@@ -971,10 +1073,7 @@ func main() {
 		// use, otherwise leaves the UI showing a healthy station that hears
 		// nothing -- so surface it as a dialog on the transition to failure.
 		if !status.AudioOk && (!seenStatus || prevAudioOk) {
-			msg := status.AudioError
-			if msg == "" {
-				msg = "The audio device could not be started."
-			}
+			msg := formatAudioError(status.AudioError)
 			runOnUI(func() {
 				dialog.ShowInformation("Audio Device Error", msg, myWindow)
 			})
@@ -1015,6 +1114,7 @@ func main() {
 		state.link = nil
 		state.wsCancel = nil
 		state.wsConnected = false
+		state.telemetryFresh = false
 		state.mu.Unlock()
 		if link != nil {
 			link.Close()
@@ -1077,6 +1177,7 @@ func main() {
 			state.mu.Lock()
 			state.link = link
 			state.wsConnected = true
+			state.telemetryFresh = false
 			ctx := state.wsContext
 			state.mu.Unlock()
 
@@ -1086,6 +1187,7 @@ func main() {
 				state.mu.Lock()
 				state.link = nil
 				state.wsConnected = false
+				state.telemetryFresh = false
 				state.mu.Unlock()
 				runOnUI(func() {
 					connectionButtonState = "connect"
@@ -1126,10 +1228,12 @@ func main() {
 				case DeviceListEvent:
 					switch e.Kind {
 					case DeviceCapture:
+						e.Items = withMissingSelected(e.Items, e.Selected)
 						state.captureItems = e.Items
 						state.captureSelected = e.Selected
 						refreshSelect(bindings.captureSelect, e.Items, e.Selected, true)
 					case DevicePlayback:
+						e.Items = withMissingSelected(e.Items, e.Selected)
 						state.playbackItems = e.Items
 						state.playbackSelected = e.Selected
 						refreshSelect(bindings.playbackSelect, e.Items, e.Selected, true)
@@ -1157,6 +1261,13 @@ func main() {
 						bindings.pttLineSelect.SetSelected(e.PTTLine)
 						bindings.pttInvertSelect.SetSelected(e.PTTInvert)
 						bindings.cm108GPIOSelect.SetSelected(e.CM108GPIO)
+						if e.GPIOChip != "" {
+							bindings.gpioChipEntry.SetText(e.GPIOChip)
+						}
+						if e.GPIOLine != "" {
+							bindings.gpioLineEntry.SetText(e.GPIOLine)
+						}
+						bindings.gpioInvertCheck.SetChecked(e.GPIOInvert == "true")
 					})
 					refreshSelect(bindings.radioSelect, e.Items, e.Selected, false)
 
@@ -1169,6 +1280,9 @@ func main() {
 
 				case LogEvent:
 					appendLog(e.Text)
+
+				case CommandReplyEvent:
+					handleCommandReply(e)
 
 				case HistoryEvent:
 					state.mu.Lock()
@@ -1190,7 +1304,7 @@ func main() {
 		connected := state.wsConnected
 		state.mu.RUnlock()
 		if link == nil || !connected {
-			return fmt.Errorf("not connected")
+			return errNotConnected
 		}
 		return link.Send(Command{Name: command, Value: value, Value2: value2, Value3: value3,
 			Value4: value4, Value5: value5, Value6: value6, Value7: value7})
@@ -1219,8 +1333,19 @@ func main() {
 		}
 	})
 
+	// While the user drags, the label follows their finger.  The value goes
+	// to the engine once, when they let go: OnChanged fires on every 0.5 dB
+	// step, and the engine rewrites mercury.ini on each set_tx_gain.
 	txGainSlider.OnChanged = func(value float64) {
+		if !txGain.userGesture() {
+			return // the engine's own value, set by refreshTelemetry
+		}
 		bindings.txGainLabel.SetText(fmt.Sprintf("TX gain: %.1f dB", value))
+	}
+	txGainSlider.OnChangeEnded = func(value float64) {
+		if !txGain.userGesture() {
+			return // SetValue from refreshTelemetry fires OnChangeEnded too
+		}
 		if err := sendWSCommand("set_tx_gain", fmt.Sprintf("%.2f", value), "", "", "", "", "", ""); err != nil {
 			appendLog(fmt.Sprintf("Failed to send TX gain: %v\n", err))
 		}
@@ -1384,6 +1509,12 @@ func main() {
 	myWindow.SetContent(mainLayout)
 
 	showSoundcardDialog := func() {
+		// Re-read the device lists: they are otherwise read only at connect
+		// and after Apply, so a sound card plugged in after start (issue
+		// #556) was missing until a restart.  An older remote engine does
+		// not know the command; the dialog still opens with what it has.
+		_ = sendWSCommand("refresh_devices", "", "", "", "", "", "", "")
+
 		currentSubsystem, subsystemOptions := func() (string, []string) {
 			state.mu.RLock()
 			link := state.link
@@ -1550,12 +1681,65 @@ func main() {
 			pttLine := bindings.pttLineSelect.Selected
 			pttInvert := bindings.pttInvertSelect.Selected
 			cm108GPIO := bindings.cm108GPIOSelect.Selected
+			if method == "gpio" {
+				// The chip rides in value2, active-low in value6, the BCM
+				// line in value7; the serial/Hamlib device stays as saved.
+				chip := strings.TrimSpace(bindings.gpioChipEntry.Text)
+				line := strings.TrimSpace(bindings.gpioLineEntry.Text)
+				if n, err := strconv.Atoi(line); chip == "" || err != nil || n < 0 {
+					appendLog("Enter the GPIO chip and its BCM line number (17 is header pin 11).\n")
+					return
+				}
+				devPath, pttLine, cm108GPIO = chip, "", line
+				pttInvert = fmt.Sprintf("%t", bindings.gpioInvertCheck.Checked)
+			}
 			if err := sendWSCommand("set_ptt_config", method, devPath, modelID, serialSpeed,
 				pttLine, pttInvert, cm108GPIO); err != nil {
 				appendLog(fmt.Sprintf("Failed to send PTT config: %v\n", err))
 			} else {
 				appendLog(fmt.Sprintf("Sent PTT config: method=%s model=%s path=%s baud=%s line=%s invert=%s gpio=%s\n",
 					method, modelID, devPath, serialSpeed, pttLine, pttInvert, cm108GPIO))
+				if method == "hamlib" {
+					modelName := bindings.radioSelect.Selected
+					for _, it := range state.radioItems {
+						if it.ID == modelID {
+							modelName = it.Name
+							break
+						}
+					}
+					newCap, newPlay, capName, playName, changed := autoSelectAudioForRadio(
+						modelName, state.captureSelected, state.playbackSelected,
+						state.captureItems, state.playbackItems)
+					if changed {
+						if newCap == "" {
+							newCap = "default"
+						}
+						if newPlay == "" {
+							newPlay = "default"
+						}
+						ch := bindings.channelSelect.Selected
+						if ch == "" {
+							ch = "left"
+						}
+						if err := sendWSCommand("set_audio_config", newCap, newPlay, ch, "", "", "", ""); err != nil {
+							appendLog(fmt.Sprintf("Failed to auto-select sound card for %s: %v\n", modelName, err))
+						} else {
+							appendLog(fmt.Sprintf("Auto-selected sound card for %s (capture=%s playback=%s)\n",
+								modelName, newCap, newPlay))
+							label := capName
+							if label == "" {
+								label = playName
+							}
+							if label == "" {
+								label = newCap
+							}
+							dialog.ShowInformation("Sound Card Auto-Selected",
+								fmt.Sprintf("Automatically selected \"%s\" for %s.\nYou can change this anytime in Settings -> Soundcards.",
+									label, modelName),
+								myWindow)
+						}
+					}
+				}
 			}
 		})
 
@@ -1571,6 +1755,10 @@ func main() {
 			widget.NewLabel("Invert Line"), bindings.pttInvertSelect)
 		gpioRow := container.NewGridWithColumns(2,
 			widget.NewLabel("CM108 GPIO"), bindings.cm108GPIOSelect)
+		piGPIORow := container.NewGridWithColumns(2,
+			widget.NewLabel("GPIO Chip"), bindings.gpioChipEntry,
+			widget.NewLabel("GPIO Line (BCM)"), bindings.gpioLineEntry,
+			layout.NewSpacer(), bindings.gpioInvertCheck)
 		previousMethod := pttMethodID(bindings.pttMethodSelect.Selected)
 		// Android: open the radio's USB chip for Hamlib (usb_android.go)
 		usbBox := container.NewVBox()
@@ -1586,6 +1774,7 @@ func main() {
 			lineRow.Hide()
 			invertRow.Hide()
 			gpioRow.Hide()
+			piGPIORow.Hide()
 			usbBox.Hide()
 			switch method {
 			case "hamlib":
@@ -1606,6 +1795,11 @@ func main() {
 				modelRow.Hide()
 				baudRow.Hide()
 				gpioRow.Show()
+			case "gpio":
+				deviceRow.Hide()
+				modelRow.Hide()
+				baudRow.Hide()
+				piGPIORow.Show()
 			default:
 				deviceRow.Hide()
 				modelRow.Hide()
@@ -1624,6 +1818,7 @@ func main() {
 			lineRow,
 			invertRow,
 			gpioRow,
+			piGPIORow,
 			container.NewHBox(layout.NewSpacer(), applyBtn, layout.NewSpacer()),
 		)
 		updateMethodFields(bindings.pttMethodSelect.Selected)
@@ -1696,6 +1891,147 @@ func main() {
 		dialog.ShowCustom("Waterfall", "Close", padded, myWindow)
 	}
 
+	// Settings > Connections: whether 500 Hz sessions are answered
+	// (arq:answer_bw500), one box as in VARA HF's setup.  Live from the next
+	// CALL, and saved to mercury.ini by the engine.
+	showConnectionsDialog := func() {
+		state.mu.RLock()
+		tel := state.telemetry
+		connected := state.link != nil && state.wsConnected
+		fresh := state.telemetryFresh
+		_, local := state.link.(*engineLink)
+		state.mu.RUnlock()
+
+		accept := widget.NewCheck("Accept 500 Hz connections", nil)
+		accept.Checked = tel.AnswerBW500 || !tel.AnswerBW500Known
+		note := widget.NewLabel(answerBW500Note)
+		note.Wrapping = fyne.TextWrapWord
+		if text, ok := answerBW500DialogState(connected, fresh, tel.AnswerBW500Known); !ok {
+			accept.Disable()
+			note.SetText(text)
+		}
+		accept.OnChanged = func(on bool) {
+			val := "on"
+			if !on {
+				val = "off"
+			}
+			if err := sendWSCommand("set_answer_bw500", val, "", "", "", "", "", ""); err != nil {
+				msg, inUse := answerBW500Failure(local, err)
+				appendLog(msg + "\n")
+				dialog.ShowError(errors.New(msg), myWindow)
+				if !inUse {
+					// Back to what the engine still does; not SetChecked,
+					// which would send it.
+					accept.Checked = !on
+					accept.Refresh()
+				}
+				return
+			}
+			if on {
+				appendLog("500 Hz connections accepted.\n")
+			} else {
+				appendLog("500 Hz connections refused.\n")
+			}
+		}
+
+		content := container.NewVBox(accept, widget.NewSeparator(), note)
+		bg := canvas.NewRectangle(color.Transparent)
+		bg.SetMinSize(fyne.NewSize(440, 0))
+		padded := container.NewStack(bg, container.NewPadded(content))
+		dialog.ShowCustom("Connections", "Close", padded, myWindow)
+	}
+
+	// The TNC ports (issue #722): the host-protocol TCP ports that clients
+	// (Pat, BPQ32, ...) reach the modem on.  Saved to mercury.ini and used
+	// from the next start, so two modems on one PC can each have their own.
+	showTCPPortsDialog := func() {
+		state.mu.RLock()
+		link, remote, connected := state.link, state.useRemote, state.wsConnected
+		state.mu.RUnlock()
+
+		arqEntry := widget.NewEntry()
+		bcastEntry := widget.NewEntry()
+		note := widget.NewLabel("")
+		note.Wrapping = fyne.TextWrapWord
+		saveBtn := widget.NewButton("Save", nil)
+
+		eng, isEngine := link.(*engineLink)
+		mode := tcpPortsDialogMode(link != nil && connected, remote, isEngine)
+		switch mode {
+		case tcpPortsLocal:
+			liveARQ, liveBcast := eng.TCPPorts()
+			savedARQ, savedBcast := eng.SavedTCPPorts()
+			arqEntry.SetText(strconv.Itoa(savedARQ))
+			bcastEntry.SetText(strconv.Itoa(savedBcast))
+			msg := fmt.Sprintf("Listening now on ARQ %d (data %d), broadcast %d.",
+				liveARQ, liveARQ+1, liveBcast)
+			if savedARQ != liveARQ || savedBcast != liveBcast {
+				msg += " The saved ports take effect when Mercury restarts."
+			}
+			note.SetText(msg + "\nSaved in " + defaultConfigPath())
+		case tcpPortsRemote:
+			// A remote engine does not report its ports.  Prefilled values
+			// would be saved by a Save pressed only to look, and could move
+			// an engine off the ports its clients use: leave them empty.
+			arqEntry.SetPlaceHolder("e.g. 8300")
+			bcastEntry.SetPlaceHolder("e.g. 8100")
+			note.SetText("The remote engine does not report its ports. Enter both to change them: " +
+				"they are saved in its mercury.ini and used when it restarts.")
+		default:
+			arqEntry.Disable()
+			bcastEntry.Disable()
+			saveBtn.Disable()
+			note.SetText("Not connected to an engine. Connect first, or wait for the local engine to start.")
+		}
+
+		saveBtn.OnTapped = func() {
+			arq, bcast, err := parseTCPPorts(arqEntry.Text, bcastEntry.Text)
+			if err != nil {
+				dialog.ShowError(err, myWindow)
+				return
+			}
+			if err := sendWSCommand("set_tcp_ports", strconv.Itoa(arq), strconv.Itoa(bcast),
+				"", "", "", "", ""); err != nil {
+				appendLog(fmt.Sprintf("Failed to save TCP ports: %v\n", err))
+				if mode == tcpPortsLocal {
+					// The engine refuses a port that is its UI port, and a
+					// mercury.ini it cannot write.
+					dialog.ShowError(fmt.Errorf("the ports were not saved: one of them is the UI port, "+
+						"or mercury.ini cannot be written (%s)", defaultConfigPath()), myWindow)
+				} else {
+					dialog.ShowError(fmt.Errorf("the ports were not sent: %v", err), myWindow)
+				}
+				return
+			}
+			if mode == tcpPortsRemote {
+				// The answer comes back as a CommandReplyEvent
+				// (handleCommandReply), which says whether it was saved.
+				appendLog(fmt.Sprintf("TCP ports sent to the remote engine: ARQ %d (data %d), broadcast %d.\n",
+					arq, arq+1, bcast))
+				return
+			}
+			appendLog(fmt.Sprintf("TCP ports saved: ARQ %d (data %d), broadcast %d. Restart Mercury to use them.\n",
+				arq, arq+1, bcast))
+			dialog.ShowInformation("TCP Ports",
+				fmt.Sprintf("Saved: ARQ %d (data %d), broadcast %d.\nRestart Mercury to use them.", arq, arq+1, bcast),
+				myWindow)
+		}
+
+		content := container.NewVBox(
+			container.NewGridWithColumns(2,
+				widget.NewLabel("ARQ base port (data = base + 1)"), arqEntry,
+				widget.NewLabel("Broadcast port"), bcastEntry,
+			),
+			note,
+			container.NewHBox(layout.NewSpacer(), saveBtn, layout.NewSpacer()),
+		)
+
+		bg := canvas.NewRectangle(color.Transparent)
+		bg.SetMinSize(fyne.NewSize(460, 0))
+		padded := container.NewStack(bg, container.NewPadded(content))
+		dialog.ShowCustom("TCP Ports", "Close", padded, myWindow)
+	}
+
 	showRemoteControlDialog := func() {
 		content := container.NewVBox(
 			engineSelect,
@@ -1715,7 +2051,9 @@ func main() {
 	soundcardsItem := fyne.NewMenuItem("Soundcards", showSoundcardDialog)
 	radioConfigItem := fyne.NewMenuItem("Radio Config", showRadioDialog)
 	waterfallItem := fyne.NewMenuItem("Waterfall", showWaterfallDialog)
-	configMenu := fyne.NewMenu("Settings", soundcardsItem, radioConfigItem, waterfallItem)
+	tcpPortsItem := fyne.NewMenuItem("TCP Ports", showTCPPortsDialog)
+	connectionsItem := fyne.NewMenuItem("Connections", showConnectionsDialog)
+	configMenu := fyne.NewMenu("Settings", soundcardsItem, radioConfigItem, waterfallItem, tcpPortsItem, connectionsItem)
 
 	openExternalURL := func(raw string) {
 		u, err := url.Parse(raw)
@@ -1747,13 +2085,19 @@ func main() {
 		if isEngine {
 			version, gitHash = engLink.Version()
 		}
-		dialog.ShowInformation("Version",
-			fmt.Sprintf("Mercury Version: %s\nGit Commit: %s", version, gitHash), myWindow)
+		text := fmt.Sprintf("Mercury Version: %s\nGit Commit: %s", version, gitHash)
+		if path, loaded := mercuryConfigStatus(); isEngine && path != "" {
+			text += "\n\n" + configStatusText(path, loaded)
+		}
+		dialog.ShowInformation("Version", text, myWindow)
 	}
 
 	versionItem := fyne.NewMenuItem("Version", showVersionDialog)
-	supportItem := fyne.NewMenuItem("Support Us", func() {
+	supportItem := fyne.NewMenuItem("Support Us (PayPal)", func() {
 		openExternalURL("https://www.paypal.com/donate/?hosted_button_id=EKY4LRAH64Z9S")
+	})
+	sponsorItem := fyne.NewMenuItem("Support Us (GitHub Sponsors)", func() {
+		openExternalURL("https://github.com/sponsors/Rhizomatica")
 	})
 	mailingItem := fyne.NewMenuItem("Join our mailing list", func() {
 		openExternalURL("https://lists.riseup.net/www/info/hermes-general")
@@ -1761,7 +2105,7 @@ func main() {
 	submitIssueItem := fyne.NewMenuItem("Submit issue", func() {
 		openExternalURL("https://github.com/Rhizomatica/mercury/issues")
 	})
-	helpMenu := fyne.NewMenu("Help", versionItem, supportItem, mailingItem, submitIssueItem)
+	helpMenu := fyne.NewMenu("Help", versionItem, supportItem, sponsorItem, mailingItem, submitIssueItem)
 
 	logsItem := fyne.NewMenuItem("Open logs directory", openLogsDir)
 	logsMenu := fyne.NewMenu("Logs", logsItem)
@@ -1786,6 +2130,15 @@ func main() {
 		saveWindowGeometry(myWindow, myApp.Preferences())
 		shutdownOnce.Do(func() {
 			go func() {
+				stopModemService()
+				// Outer watchdog: mercuryGoodbye() is bounded at 40 s and the
+				// inner teardown watchdog below gives 5 s for unkeying/joins.
+				// 50 s leaves full margin for normal teardown while ensuring
+				// a wedged goodbye never strands the background process.
+				go func() {
+					time.Sleep(50 * time.Second)
+					os.Exit(0)
+				}()
 				// A session up is ended on the air first (up to 40 s, the
 				// window already closed); the 5 s watchdog below is for the
 				// teardown's joins and must not count it.
@@ -1800,6 +2153,7 @@ func main() {
 				state.link = nil
 				state.wsCancel = nil
 				state.wsConnected = false
+				state.telemetryFresh = false
 				state.mu.Unlock()
 				if link != nil {
 					link.Close()
@@ -1842,7 +2196,7 @@ func main() {
 	go func() {
 		time.Sleep(200 * time.Millisecond)
 
-		defaultConfig := filepath.Join(getBaseDir(), "mercury.ini")
+		defaultConfig := defaultConfigPath()
 
 		logPath := filepath.Join(getLogDir(), "mercury_engine.log")
 		micGranted := ensureMicPermission(appendLog)
@@ -1855,13 +2209,55 @@ func main() {
 			return
 		}
 		appendLog("Mercury engine started — connecting...\n")
+		// Android: keep it running while another app is on screen.
+		if micGranted {
+			startModemService(appendLog)
+		}
 		// Where the engine log went, or why it could not be opened. stderr is
 		// invisible in the windowsgui build, so ui.log carries it instead.
 		if status := mercuryLogStatus(); status != "" {
 			appendLog(status + "\n")
 		}
+		// Which mercury.ini the engine read. Launched from a desktop menu the
+		// working directory is the home folder, so a file kept elsewhere is
+		// silently not read: say so on screen, not only on stdout.
+		//
+		// With no file anywhere, the engine creates one (mercury_bridge.c,
+		// config_template_create): every setting commented out at its
+		// default, so a fresh install has a file to find and edit.  The
+		// dialog is left for when that file could not be written (a
+		// read-only folder): once per save path, not at every start; the
+		// log and Help -> Version keep saying it.  Not on the phones, which keep their own file.
+		// macOS has a writable file now (defaultConfigPath: Application
+		// Support, or a shared ~/.config/mercury/mercury.ini), so it gets
+		// the notice like Linux and Windows.
+		if path, loaded := mercuryConfigStatus(); path != "" {
+			appendLog(configStatusText(path, loaded) + "\n")
+			if mercuryConfigCreated() {
+				appendLog("It was created now, with every setting commented out at its\n" +
+					"built-in default: edit it, or change settings here.\n")
+			}
+			prefs := myApp.Preferences()
+			if !loaded && prefs.String(configNoticePref) != path &&
+				runtime.GOOS != "android" && runtime.GOOS != "ios" {
+				prefs.SetString(configNoticePref, path)
+				runOnUI(func() {
+					dialog.ShowInformation("No configuration file",
+						configStatusText(path, loaded)+"\n\n"+configSearchHint(),
+						myWindow)
+				})
+			}
+		}
 		engineReady.Store(true)
 		connectLink()
+		if !mercuryRadioOK() {
+			appendLog("Configured radio/PTT could not be opened at startup — check Settings -> Radio Config.\n")
+			runOnUI(func() {
+				dialog.ShowInformation("Radio Connection",
+					"Could not connect to the configured radio.\nCheck that your radio is powered on and connected via USB, then open Settings -> Radio Config and press Apply to reconnect.",
+					myWindow)
+			})
+		}
 		if !micGranted {
 			whenMicGranted(func() {
 				// Empty devices keep the engine's; the channel is the one shown.
@@ -1872,6 +2268,7 @@ func main() {
 					}
 				})
 				appendLog("Microphone permission granted: restarting audio\n")
+				startModemService(appendLog)
 				if err := sendWSCommand("set_audio_config", "", "", channel, "", "", "", ""); err != nil {
 					appendLog(fmt.Sprintf("Failed to restart audio: %v\n", err))
 				}
@@ -2219,8 +2616,115 @@ func getBaseDir() string {
 	if runtime.GOOS == "windows" {
 		return getExeDir()
 	}
+	if runtime.GOOS == "darwin" {
+		// "." was the working directory, which in a running Mercury.app is
+		// Contents/Resources (GLFW changes to it at start): the sandboxed App
+		// Store build cannot write there, so the sound card, radio and
+		// callsign were lost at every restart.  The message history already
+		// lives here (common/message_store.c).  In the sandbox the home
+		// directory is the app's container.
+		if home, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(home, "Library", "Application Support", "mercury")
+		}
+	}
 	return "."
 }
+
+// configStatusText says which configuration file the engine runs on.
+// configNoticePref holds the save path the "No configuration file" dialog was
+// last shown for.
+const configNoticePref = "configNoticeShownFor"
+
+func configStatusText(path string, loaded bool) string {
+	if loaded {
+		return "Configuration file: " + path + "\n" +
+			"Settings you change are saved to this file."
+	}
+	return "No configuration file found: running on built-in defaults.\n" +
+		"Settings you change are saved to: " + path
+}
+
+// configSearchHint tells the user how to point the engine at an existing
+// mercury.ini (common/mercury_cli.c: the working directory, then
+// cli_find_config; on Windows the UI passes the file next to the .exe; on
+// macOS, configPathLookup).
+func configSearchHint() string {
+	if runtime.GOOS == "windows" {
+		return "To use an existing file, put it next to mercury-ui.exe,\n" +
+			"or start Mercury with:  mercury-ui.exe -C C:\\path\\to\\mercury.ini"
+	}
+	if runtime.GOOS == "darwin" {
+		// The path above is the one the app reads; in the App Store build
+		// ~ is the app's container, so ~/.config/mercury/ is not the
+		// user's own and only that path is advice that holds for both.
+		return "To use an existing file, copy it to the path above\n" +
+			"and start Mercury again."
+	}
+	// ~/.config/mercury/ first: a menu launch starts in the home folder,
+	// so "the folder you start it from" rarely helps there.
+	return "To use an existing file, put it in ~/.config/mercury/\n" +
+		"(or /etc/mercury/), start Mercury with:\n" +
+		"  mercury-ui -C /path/to/mercury.ini\n" +
+		"or start mercury-ui from a terminal in the file's folder."
+}
+
+// configPathLookup returns the mercury.ini the UI uses when no -C is given,
+// without creating or copying anything.  On macOS: the one in Application
+// Support; else the ~/.config/mercury/mercury.ini that the command-line
+// mercury also reads, so the two keep sharing it; else the Application
+// Support path.  legacy is a mercury.ini an earlier version left in the
+// bundle's Resources, when the result is a file that does not exist yet.
+func configPathLookup() (path, legacy string) {
+	path = filepath.Join(getBaseDir(), "mercury.ini")
+	if runtime.GOOS != "darwin" {
+		return path, ""
+	}
+	if _, err := os.Stat(path); err == nil {
+		return path, ""
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		shared := filepath.Join(home, ".config", "mercury", "mercury.ini")
+		if _, err := os.Stat(shared); err == nil {
+			return shared, ""
+		}
+	}
+	old := filepath.Join(getExeDir(), "..", "Resources", "mercury.ini")
+	if _, err := os.Stat(old); err == nil {
+		return path, old
+	}
+	return path, ""
+}
+
+// infoConfigPath is the config the informational flags (-h, -V, ...) read.
+// It only looks: an info flag must not create folders or copy files.  An old
+// Resources mercury.ini is read where it is, which shows the same settings
+// the GUI would copy from it.
+func infoConfigPath() string {
+	path, legacy := configPathLookup()
+	if legacy != "" {
+		return legacy
+	}
+	return path
+}
+
+// defaultConfigPath is the mercury.ini the UI hands the engine.  On macOS it
+// also creates the Application Support folder and, the first time, seeds
+// the file from an old Resources mercury.ini.
+var defaultConfigPath = sync.OnceValue(func() string {
+	path, legacy := configPathLookup()
+	if runtime.GOOS != "darwin" {
+		return path
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		return path
+	}
+	if legacy != "" {
+		if data, err := os.ReadFile(legacy); err == nil {
+			_ = os.WriteFile(path, data, 0644)
+		}
+	}
+	return path
+})
 
 func getLogDir() string {
 	if runtime.GOOS == "linux" {
@@ -2234,6 +2738,16 @@ func getLogDir() string {
 	}
 	if runtime.GOOS == "windows" {
 		return filepath.Join(getExeDir(), "logs")
+	}
+	if runtime.GOOS == "darwin" {
+		// "." was the working directory, which for an app opened from the
+		// Finder is "/": nothing could be written there and "Open logs
+		// directory" opened nothing (issue #556).  ~/Library/Logs is where
+		// macOS keeps app logs; in the App Store build's sandbox the home
+		// directory is the app's container, which is writable.
+		if home, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(home, "Library", "Logs", "Mercury")
+		}
 	}
 	return "."
 }

@@ -60,6 +60,8 @@ static int mode_of(const char *s)
     if (!strcmp(s, "DATAN1"))   return FREEDV_MODE_DATAN1;
     if (!strcmp(s, "QAM16N1"))  return FREEDV_MODE_QAM16N1;
     if (!strcmp(s, "QAM16N2"))  return FREEDV_MODE_QAM16N2;
+    if (!strcmp(s, "QAM64C2"))  return FREEDV_MODE_QAM64C2;
+    if (!strcmp(s, "QAM64C2W")) return FREEDV_MODE_QAM64C2W;
 #endif
     return -1;
 }

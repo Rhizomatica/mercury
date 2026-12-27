@@ -93,6 +93,11 @@ enum FFAUDIO_OPEN {
 	/** WASAPI will set 'ffaudio_conf.event_h'
 	 and let the user perform the signal-delivering work via signal() */
 	FFAUDIO_O_USER_EVENTS = 0x0400,
+
+	/** Open ALSA PCM with SND_PCM_NONBLOCK so a busy exclusive device fails
+	 immediately with -EBUSY instead of blocking inside snd_pcm_open(),
+	 then restore blocking stream mode once opened. */
+	FFAUDIO_O_NONBLOCK_OPEN = 0x0800,
 };
 
 typedef struct ffaudio_init_conf {
@@ -315,6 +320,8 @@ FF_EXTERN const ffaudio_interface ffwasapi;
 FF_EXTERN const ffaudio_interface ffdsound;
 FF_EXTERN const ffaudio_interface ffcoreaudio;
 FF_EXTERN const ffaudio_interface ffoss;
+/** ALSA only: overruns recovered since open, and the PCM state (mercury #762). */
+FF_EXTERN void ffalsa_diag(ffaudio_buf *b, unsigned *xruns, const char **state);
 
 #ifndef FFAUDIO_INTERFACE_DEFAULT_PTR
 	#define FFAUDIO_INTERFACE_DEFAULT_PTR  NULL

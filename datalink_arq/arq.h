@@ -118,6 +118,7 @@ typedef struct
                           * behind a single preamble                          */
     arq_keydown_t *keydown; /* ARQ_ACTION_TX_KEYDOWN only                     */
     int pattern_kind;       /* arq_pattern_kind_t, ARQ_ACTION_TX_PATTERN only */
+    unsigned cut_gen;       /* cancellation count at enqueue, set by the queue */
 } arq_action_t;
 
 /** @brief Snapshot of current ARQ runtime state for telemetry/decision making. */
@@ -164,6 +165,11 @@ typedef struct
     int car_tx_mode;
     int car_rx_mode;
     int car_peer_mode;
+    /* ...and how the peer last said it hears me, in dB (car_ui_peer_snr),
+     * and how long ago: car_peer_snr_valid false while it has said nothing. */
+    bool  car_peer_snr_valid;
+    float car_peer_snr_db;
+    uint64_t car_peer_snr_age_ms;
 } arq_runtime_snapshot_t;
 
 extern arq_info arq_conn;
@@ -237,6 +243,9 @@ bool arq_link_connected_now(bool *connected);
 /** @brief BUFFER: the application's queue plus the carousel's unconfirmed
  *         bytes, without the session lock (the TCP reactor's figure). */
 int arq_buffer_bytes_nowait(void);
+/** @brief In a session the host has not ended, the peer's data is still on
+ *         its way to us; without the session lock (the TCP reactor). */
+bool arq_rx_open_nowait(void);
 /** A session is up or starting, either way (CALLING, ACCEPTING, CONNECTED,
  *  DISCONNECTING): what stops a broadcast carousel. */
 bool arq_session_active(void);
@@ -278,6 +287,9 @@ int arq_reported_bandwidth_hz(void);
 /* The FSM took a CALL (from_call: the session gets min(ours, its)) or an
  * ACCEPT (the session gets its) advertising bw_hz. */
 void arq_set_session_bw(int bw_hz, bool from_call);
+/* The call the FSM was answering is over without a session (the ACCEPT
+ * fallback ended, or there was none): back to our own bandwidth. */
+void arq_clear_session_bw(void);
 
 /**
  * @brief Queue outbound payload bytes for ARQ transmission.
@@ -332,7 +344,7 @@ bool arq_handle_incoming_connect_frame(uint8_t *data, size_t frame_size, float r
  * from_control: the control decoder produced it; otherwise mode is the
  * payload decoder's. */
 void arq_handle_carousel_frame(const uint8_t *data, size_t frame_size, int mode,
-                               bool from_control, float rx_snr, uint32_t age_ms);
+                               bool from_control, float rx_snr, uint32_t age_ms, float fade_db);
 
 /**
  * @brief Handle incoming compact CQ frame and emit host-side CQFRAME notification.
@@ -350,6 +362,23 @@ bool arq_handle_incoming_cq_frame(uint8_t *data, size_t frame_size);
  */
 void arq_notify_cq_tx_started(void);
 void arq_notify_cq_tx_complete(void);
+
+/* Station ID (#754, datalink_arq/STATION-ID-PLAN.md): one before a call of
+ * ours and one after a session, only from a station with no session.
+ *
+ * arq_station_id_configure: [arq] station_id (a station_id_mode_t).
+ * arq_station_id_host: the host's CWID ON (true) or OFF.
+ * arq_station_id_query: what a bare CWID answers, CWID ON or OFF: whether
+ *   the ID will be sent, the setting, the host's CWID and a MYCALL that fits
+ *   the frame (1-13 characters) together.
+ * arq_notify_station_id_sent: from the modem's TX thread, as the ID's
+ *   keydown ends (sent false: it never keyed).
+ * arq_station_id_heard: another station's ID decoded (IDHEARD). */
+void arq_station_id_configure(int mode);
+void arq_station_id_host(bool cwid_on);
+bool arq_station_id_query(void);
+void arq_notify_station_id_sent(bool sent);
+void arq_station_id_heard(const char *call, float snr);
 
 /**
  * @brief Handle incoming regular ARQ control/data frame.
@@ -421,6 +450,18 @@ bool arq_get_runtime_snapshot(arq_runtime_snapshot_t *snapshot);
 int arq_submit_tcp_cmd(const arq_cmd_msg_t *cmd);
 
 /**
+ * @brief Wait until the ARQ command thread has handled every command put on
+ *        the bus before this call.
+ *
+ * For a control-port reply that must not run ahead of its command's effect:
+ * MYCALL's OK and REGISTERED, after which a host may ask for anything that
+ * reads the callsign (#818).
+ * @param timeout_ms Longest wait, in milliseconds.
+ * @return true when they were all handled; false on timeout or before init.
+ */
+bool arq_wait_tcp_cmds_handled(int timeout_ms);
+
+/**
  * @brief Submit payload bytes from TCP bridge to ARQ.
  * @param data Payload bytes.
  * @param len Payload length in bytes.
@@ -471,5 +512,17 @@ void call_remote();
  * @brief Trigger callee-side accept flow in compatibility path.
  */
 void callee_accept_connection();
+
+/* ---- Payload compression (#506) ----
+ * Configured before arq_init (the engine, next to the crypto backend's
+ * configuration): on (the default) means the host's COMPRESSION command
+ * decides whether this station's CALLs offer it, and that it takes a peer's
+ * offer.  Off, a station sends both bits 0 and ignores them. */
+void arq_compression_configure(bool on);
+bool arq_compression_enabled(void);
+/* The host's COMPRESSION command, from the next CONNECT on: offer it on our
+ * CALLs (TEXT, FILES, ON, and before any command) or not (OFF). */
+void arq_compression_set_host(bool on);
+bool arq_compression_host(void);
 
 #endif

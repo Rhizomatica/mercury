@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Mercury Modem
+GenericName=HF Modem
+Comment=HF radio modem for ARQ and broadcast digital communication
+Exec=mercury-ui
+Icon=org.rhizomatica.mercury
+Terminal=false
+Categories=Network;HamRadio;
+Keywords=HF;radio;modem;FreeDV;ARQ;HERMES;VARA;Winlink;
+StartupNotify=true

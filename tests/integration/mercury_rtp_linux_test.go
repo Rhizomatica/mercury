@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math/rand"
 	"net"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -174,4 +175,61 @@ func TestMercuryARQTransferRTP(t *testing.T) {
 		fail("PTT contract: %v", err)
 	}
 	t.Logf("ARQ transfer over RTP complete: %d bytes", len(payload))
+}
+
+// From the command line, an audio path that fails to start ends Mercury with a
+// non-zero exit and the reason (#505), here an RTP group that is no multicast
+// address.  The GUI runs the engine in-process and keeps running instead.
+func TestMercuryCLIExitsWhenAudioFails(t *testing.T) {
+	// The reason must name the failed direction, even when the other one
+	// came up after it (ALSA's null playback opens; the capture card does not).
+	t.Run("rtp", func(t *testing.T) {
+		cliAudioFail(t, "(capture: bad RTP group", "-x", "rtp", "-i", "notagroup", "-o", "notagroup")
+	})
+	t.Run("alsa-capture", func(t *testing.T) {
+		cliAudioFail(t, "(capture: ", "-x", "alsa", "-i", "nosuchcard", "-o", "null")
+	})
+}
+
+func cliAudioFail(t *testing.T, want string, audio ...string) {
+	repoRoot := mustRepoRoot(t)
+	bin := locateOrBuildMercury(t, repoRoot)
+	port := freePortPair(t)
+	stdout, stderr := tempLogFilesNamed(t, "audiofail")
+	// The GUI saves ui_enabled. Only an explicit -G or -N keeps the CLI alive.
+	ini := filepath.Join(t.TempDir(), "mercury.ini")
+	body := fmt.Sprintf("[main]\nui_enabled = true\nui_port = %d\n", freePort(t))
+	if err := os.WriteFile(ini, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	args := append(append([]string{}, audio...), "-p", fmt.Sprint(port), "-b", fmt.Sprint(port+100),
+		"-C", ini)
+	cmd := exec.Command(bin, args...)
+	cmd.Dir = repoRoot
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+	started := time.Now()
+	if err := startChild(cmd); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	proc := waitForProcess(cmd)
+	select {
+	case <-proc.done:
+		if elapsed := time.Since(started); elapsed < 13*time.Second {
+			t.Fatalf("Mercury exited after %v, before the 13 s audio startup grace period", elapsed)
+		}
+	case <-time.After(30 * time.Second):
+		_ = cmd.Process.Kill()
+		<-proc.done
+		printLogs(t, stdout.Name(), stderr.Name())
+		t.Fatalf("Mercury kept running with no audio")
+	}
+	if proc.err == nil {
+		printLogs(t, stdout.Name(), stderr.Name())
+		t.Fatalf("Mercury exited 0 with no audio")
+	}
+	if !logContains([]string{stdout.Name(), stderr.Name()}, "Audio failed to start "+want, time.Second) {
+		printLogs(t, stdout.Name(), stderr.Name())
+		t.Fatalf("the exit did not say why")
+	}
 }

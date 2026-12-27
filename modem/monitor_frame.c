@@ -23,6 +23,8 @@
 #include "tcp_interfaces.h"
 
 #include "monitor_frame.h"
+#include "gw_beacon.h"
+#include "station_id.h"
 
 const char *mode_name_from_enum(int mode)
 {
@@ -43,11 +45,14 @@ const char *mode_name_from_enum(int mode)
     case FREEDV_MODE_DATAN1: return "DATAN1";
     case FREEDV_MODE_QAM16N1: return "QAM16N1";
     case FREEDV_MODE_QAM16N2: return "QAM16N2";
+    case FREEDV_MODE_QAM64C2: return "QAM64C2";
+    case FREEDV_MODE_QAM64C2W: return "QAM64C2W";
     case FREEDV_MODE_FSK_LDPC: return "FSK_LDPC";
     case MERCURY_MODE_MFSK: return "MFSK";
     case MERCURY_MODE_MFSK_N32: return "MFSK500";
     case MERCURY_MODE_MFSK_W2:  return "MFSK2K";
     case MERCURY_MODE_PSK3:     return "PSK3";
+    case MERCURY_MODE_PSKC:     return "PSKC";
     default: return "UNKNOWN";
     }
 }
@@ -142,10 +147,30 @@ void process_monitor_frame(const uint8_t *data, size_t nbytes_out,
                          detail, snr_est);
         break;
     case PACKET_TYPE_STATION:
-        snprintf(detail, sizeof(detail), "LAYOUT=%u",
-                 (unsigned)frame_header_extension(data[0]));
+    {
+        /* A gateway beacon (layout 2) and a station ID (layout 3) are
+         * Mercury's own: name what they say. */
+        gw_beacon_t gw;
+        char id_call[STATION_ID_CALL_MAX + 1];
+        int n = snprintf(detail, sizeof(detail), "LAYOUT=%u",
+                         (unsigned)frame_header_extension(data[0]));
+        if (frame_header_extension(data[0]) == GW_BEACON_LAYOUT &&
+            gw_beacon_parse(data, payload_nbytes, &gw) == 0 &&
+            n > 0 && (size_t)n + 1 < sizeof(detail))
+        {
+            detail[n] = ' ';
+            gw_beacon_format(&gw, detail + n + 1, sizeof(detail) - (size_t)n - 1);
+        }
+        else if (frame_header_extension(data[0]) == STATION_ID_LAYOUT &&
+                 station_id_parse(data, payload_nbytes, id_call) == 0 &&
+                 n > 0 && (size_t)n + 1 < sizeof(detail))
+        {
+            detail[n] = ' ';
+            station_id_format(id_call, detail + n + 1, sizeof(detail) - (size_t)n - 1);
+        }
         tnc_send_monitor(mode_name, "STATION", detail, snr_est);
         break;
+    }
     default:
         tnc_send_monitor(mode_name, "FRAME", "unknown-type", snr_est);
         break;

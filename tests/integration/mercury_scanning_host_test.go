@@ -36,7 +36,34 @@ import (
 // the PR ran with 120, within which phase 0 never connects without the hold.
 // MERCURY_TEST_BIN_B runs another build as the gateway: an older Mercury
 // does not connect here at phase 0, which is the point.
+//
+// MERCURY_TEST_SCAN_DWELL_S (default 4) is the stay on each channel, and
+// MERCURY_TEST_SCAN_RETRIES (default 40) the caller's RETRIES; 0 is Mercury's
+// own default, what a host that sends none gets.
 func TestScanningHostIsHeldByAnArrivingCall(t *testing.T) {
+	callScanningHost(t, scanCase{channels: 2, dwell: 4, retries: 40})
+}
+
+// The caller with arq:call_scanning on, calling the gateway of #807: BPQ32, 8 s
+// on each of 3 channels, from a host that sends no RETRIES.  At this phase the
+// default's CALLs all miss it: of 9 phases 3 s apart, they connected at 7
+// (7.8-67 s) and call_scanning's at all 9 (7.8-47 s).
+func TestScanningHostIsReachedByAScanningCaller(t *testing.T) {
+	callScanningHost(t, scanCase{ini: "[arq]\ncall_scanning = true\n",
+		channels: 3, dwell: 8, phase: 21})
+}
+
+// A scan and its caller; the environment overrides the numbers.
+type scanCase struct {
+	ini      string  // the caller's mercury.ini; empty: none
+	channels float64 // scanned
+	dwell    float64 // seconds on each
+	phase    float64 // seconds into the scan at the start
+	retries  float64 // the caller's RETRIES; 0: Mercury's default
+}
+
+func callScanningHost(t *testing.T, sc scanCase) {
+	t.Helper()
 	repoRoot := mustRepoRoot(t)
 	binA := locateOrBuildMercury(t, repoRoot)
 	binB := binA
@@ -54,10 +81,11 @@ func TestScanningHostIsHeldByAnArrivingCall(t *testing.T) {
 		}
 		return def
 	}
-	channels := int(envNum("MERCURY_TEST_SCAN_CHANNELS", 2))
-	phase := time.Duration(envNum("MERCURY_TEST_SCAN_PHASE", 0) * float64(time.Second))
+	channels := int(envNum("MERCURY_TEST_SCAN_CHANNELS", sc.channels))
+	phase := time.Duration(envNum("MERCURY_TEST_SCAN_PHASE", sc.phase) * float64(time.Second))
 	limit := time.Duration(envNum("MERCURY_TEST_SCAN_LIMIT_S", 90) * float64(time.Second))
-	const dwell, deaf = 4000 * time.Millisecond, 500 * time.Millisecond
+	dwell := time.Duration(envNum("MERCURY_TEST_SCAN_DWELL_S", sc.dwell) * float64(time.Second))
+	const deaf = 500 * time.Millisecond
 	cycle := time.Duration(channels) * (dwell + deaf)
 
 	dir := t.TempDir()
@@ -74,11 +102,17 @@ func TestScanningHostIsHeldByAnArrivingCall(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	start := func(bin, name, rx, tx string, port int) (*exec.Cmd, *processWait, *os.File, *os.File) {
+	start := func(bin, name, rx, tx, ini string, port int) (*exec.Cmd, *processWait, *os.File, *os.File) {
 		stdout, stderr := tempLogFilesNamed(t, name)
+		iniPath := filepath.Join(t.TempDir(), "mercury.ini") // missing unless written
+		if ini != "" {
+			if err := os.WriteFile(iniPath, []byte(ini), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
 		cmd := exec.CommandContext(ctx, bin, "-x", "fifo", "-i", rx, "-o", tx,
 			"-p", fmt.Sprint(port), "-b", fmt.Sprint(port+100), "-m", "1",
-			"-C", filepath.Join(t.TempDir(), "missing-mercury.ini"))
+			"-C", iniPath)
 		cmd.Dir = repoRoot
 		cmd.Stdout = stdout
 		cmd.Stderr = stderr
@@ -88,9 +122,9 @@ func TestScanningHostIsHeldByAnArrivingCall(t *testing.T) {
 		return cmd, waitForProcess(cmd), stdout, stderr
 	}
 	aPort, bPort := freePortPair(t), freePortPair(t)
-	cmdA, procA, outA, errA := start(binA, "A", aRX, aTX, aPort)
+	cmdA, procA, outA, errA := start(binA, "A", aRX, aTX, sc.ini, aPort)
 	defer func() { _ = stopProcess(t, cmdA, procA, outA.Name(), errA.Name()) }()
-	cmdB, procB, outB, errB := start(binB, "B", bRX, bTX, bPort)
+	cmdB, procB, outB, errB := start(binB, "B", bRX, bTX, "", bPort)
 	defer func() { _ = stopProcess(t, cmdB, procB, outB.Name(), errB.Name()) }()
 	logs := func() {
 		printLogs(t, outA.Name(), errA.Name())
@@ -145,7 +179,7 @@ func TestScanningHostIsHeldByAnArrivingCall(t *testing.T) {
 			}
 		}
 	}
-	setup(connA, rwA, "TESTA", "RETRIES 40")
+	setup(connA, rwA, "TESTA", fmt.Sprintf("RETRIES %.0f", envNum("MERCURY_TEST_SCAN_RETRIES", sc.retries)))
 	setup(connB, rwB, "TESTB", "LISTEN ON")
 	_ = connA.SetDeadline(time.Time{})
 	_ = connB.SetDeadline(time.Time{})

@@ -3,7 +3,7 @@
 ; =====================================================================
 
 #define MyAppName "Mercury HF Modem"
-#define MyAppVersion "1.9.25"
+#define MyAppVersion "1.9.29"
 #define MyAppPublisher "© 2026 Rhizomatica Communications"
 #define MyAppURL "https://github.com/Rhizomatica/mercury"
 #define MyAppExeName "mercury-ui.exe"
@@ -52,6 +52,13 @@ WizardStyle=modern
 PrivilegesRequired=admin
 ChangesEnvironment=yes
 ArchitecturesInstallIn64BitMode=x64
+; Version information of Setup.exe: the same product name and version as
+; mercury.exe and mercury-ui.exe (Makefile win_version_res), which the
+; code-signing service checks.
+VersionInfoVersion={#MyAppVersion}
+VersionInfoProductName={#MyAppName}
+VersionInfoProductVersion={#MyAppVersion}
+VersionInfoCompany=Rhizomatica
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -84,9 +91,14 @@ Source: "mercury-ui.exe"; DestDir: "{app}"; Flags: {#ExeFlags}
 ; getting it wrong leaves them without the tool when they need help.
 Source: "mercury.exe"; DestDir: "{app}"; Flags: {#ExeFlags}
 
+[InstallDelete]
+; The shortcut was "Configure Hardware (mercury.ini)" before it also held the
+; TCP ports (issue #722): remove it so an upgrade does not leave both.
+Type: files; Name: "{group}\Configure Hardware (mercury.ini).lnk"
+
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\mercury.ico"; Comment: "Launch Mercury HF Modem (GUI)"
-Name: "{group}\Configure Hardware (mercury.ini)"; Filename: "notepad.exe"; Parameters: "{app}\mercury.ini"; Comment: "Edit Mercury Audio & PTT Configuration"
+Name: "{group}\Edit configuration (mercury.ini)"; Filename: "notepad.exe"; Parameters: "{app}\mercury.ini"; Comment: "Edit Mercury configuration: audio, PTT, TCP ports"
 ;Name: "{group}\Uninstall {#MyAppName}"; Filename: "{uninstexe}"; Comment: "Uninstall Mercury HF Modem"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\mercury.ico"; Tasks: desktopicon; Comment: "Launch Mercury HF Modem"
 ; --- Advanced ---------------------------------------------------------------

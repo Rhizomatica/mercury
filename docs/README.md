@@ -1,12 +1,12 @@
 # Mercury documentation
 
-Start with the [project README](../README.md) if you are new. This page is the
+Start with the [project README](https://github.com/Rhizomatica/mercury#readme) if you are new. This page is the
 map of everything else.
 
 **Install the app:** [Google Play (Android)](https://play.google.com/store/apps/details?id=org.rhizomatica.mercury) ·
 [App Store (iPhone, iPad)](https://apps.apple.com/app/mercury-hf-modem/id6822504870) ·
 [Releases (Linux, Windows, macOS)](https://github.com/Rhizomatica/mercury/releases) ·
-[Debian packages](../README.md#install-via-debian-package-on-linux).
+[Debian packages](https://github.com/Rhizomatica/mercury#install-via-debian-package-on-linux).
 
 Documentation here falls into three kinds, and it helps to know which you are
 reading: **reference** describes how Mercury behaves today and is kept current;
@@ -18,6 +18,11 @@ having — they are not updated as the code moves on.
 
 | Document | What it covers |
 |---|---|
+| [RELEASE-1.9.29.md](RELEASE-1.9.29.md) | **1.9.29 talks to 1.9.28.** Payload compression, on by default; a station ID before a call and after a session; `call_scanning` for gateways that scan; sessions that end when one side hangs up; 500 Hz sessions that stay inside 500 Hz; `BUFFER 0` only when every byte is acknowledged; less CPU, and Linux AppImages. |
+| [RELEASE-1.9.28.md](RELEASE-1.9.28.md) | **1.9.28 does not talk to 1.9.27 or older.** A gateway beacon, receive diversity from a second receiver, 64-QAM as rung 7 and an impulse noise blanker, all off by default; Raspberry Pi GPIO PTT, and fixes to how sessions end. |
+| [RELEASE-1.9.27.md](RELEASE-1.9.27.md) | **1.9.27 does not talk to 1.9.26 or older.** PSK3 at rung 2 and the short control frame (PSKC): 0.64 of 1.9.26's time on air. Optional session encryption, off by default. No CALL over a busy callee, a lingering callee for a missed DISCONNECT, watchdogs that wait for the floor, MFSK burst trains, and `call_mfsk500 = false` for stations that call scanning gateways. |
+| [RELEASE-1.9.26.md](RELEASE-1.9.26.md) | **1.9.26 talks to 1.9.25.** Fixes from BPQ32, JNOS and Pat field reports: the peer told when a session ends badly, a late connect kept for a scanning host, faster short messages, ACK patterns from an off-frequency peer, `call_mfsk500`, and `DRIVELEVEL` and a stricter TNC parser to check before upgrading. |
+| [RELEASE-1.9.25.md](RELEASE-1.9.25.md) | **1.9.25 does not talk to 1.9.24 or older.** 4 dB more transmit level, a ladder of its own for each bandwidth (the 2 kHz MFSK, BW500 up to QAM16N2, two wider BW2750 rungs), the 500 Hz deep floor, `PENDING` as a CALL starts arriving, and BPQ32 and Pat commands. |
 | [RELEASE-1.9.24.md](RELEASE-1.9.24.md) | **1.9.24 talks to 1.9.23 and back to 1.9.20.** Fixes from BPQ32, LinBPQ, vARIM and Pat field reports: `ABORT` tells the peer once, `DISCONNECTED` at the session's end, one host at a time on the TNC ports, control frames that follow the data to the MFSK floor, the rung estimate from the data frames, rungs no longer dropped for frames never sent, and a Windows sound card found again by name. |
 | [RELEASE-1.9.23.md](RELEASE-1.9.23.md) | **1.9.23 talks to 1.9.22, 1.9.21 and 1.9.20.** Fixes for scanning hosts and teardowns from BPQ32, LinBPQ, JNOS and QTermTCP field reports, `call_max_s` and `log_max_mb`, `RETRIES=n`, the GUI's chat window driving its own engine, busy-detector switches, HERMES beacon frames, and each mode's tolerance to a mistuned carrier, measured. |
 | [RELEASE-1.9.22.md](RELEASE-1.9.22.md) | **1.9.22 talks to 1.9.21 and 1.9.20.** Stations on different bandwidths connect on the MFSK floor, `max_keydown_s` for vARIM, the receiver unsync fix (a crash, and a search of old audio), the unanswered-probe fall-back, `silence_fallback_s` and the fast CALL count, and log dates and UTC. |
@@ -38,6 +43,7 @@ having — they are not updated as the code moves on.
 | [TNC.md](TNC.md) | Every TNC command and async status on the control socket. What you need to drive Mercury from your own software. |
 | [WEBSOCKET_API.md](WEBSOCKET_API.md) | The WebSocket UI API end to end: transport, every command, every event, reply and error, and the binary waterfall frame. |
 | [MODES.md](MODES.md) | All modulation modes by index, where each is used, and measured bandwidth, payload, FEC and delivery rates — including the Mercury-specific DATAC15/16/17, MFSK and QAM16C2. |
+| [GATEWAY-BEACON.md](GATEWAY-BEACON.md) | The opt-in gateway beacon: a 3 s DATAC16 frame with callsign, dial frequency, grid and bandwidth, sent every `[beacon] interval_s` while listening; its settings, schedule and wire layout. |
 | [BROADCAST-WIRE-FORMAT.md](BROADCAST-WIRE-FORMAT.md) | The broadcast plane on the wire: frame layout, RaptorQ symbol sizing, and mode agreement. |
 | [CHANNEL-MODEL.md](CHANNEL-MODEL.md) | The Watterson HF channel simulator as it is today: the Gaussian Doppler spectrum of CCIR 520-2 / ITU-R F.1487, the named presets (`ccir-poor`, `itur-mm`, ...), the legacy Butterworth presets kept for older results, and the validation of every preset: the C unit tests that CI runs, and a dated one-off comparison with MATLAB's channel objects kept as data. |
 | [watterson_model.md](watterson_model.md) | The Watterson simulator's noise axis (how `--No` maps to SNR3k and how that relates to codec2's `ch`), its API, and the double-precision filter state. Its preset table describes the legacy presets; see CHANNEL-MODEL.md for the current model. Not every measurement in these docs used this simulator: `MODES.md` used `ch`. |
@@ -76,6 +82,8 @@ them for reasoning, not for current behaviour.
 | [ACQUISITION-WINDOWS.md](ACQUISITION-WINDOWS.md) | How far off carrier can **each** mode be captured? (±55 Hz for every OFDM mode -- the span is a modem-level constant -- and ±100 Hz for the MFSK floor, so a station 80 Hz off connects on the floor and one 140 Hz off cannot connect at all. Each mode measured at its own operating point, with the published numbers reproduced first. Also the channel model's carrier offset, so the window can be run over a session.) |
 | [CLIPPED-QAM16C2-FINDINGS.md](CLIPPED-QAM16C2-FINDINGS.md) | Does QAM16C2's ~10 dB PAPR cost peak-limited radios the top rung, and does the built-in clipper buy it back? (Yes and yes — drive 2.0/gain2 1.0: PAPR 11.4 -> 6.7 dB, AWGN knee -4.5 dB of radio setting, fading goodput crossover vs DATAC17 ~3 dB earlier; drive 3.0 destroys the mode. Findings-only: the one-line mode change rides the OTA bench.) |
 | [FADE-CLIFF-DECISION.md](FADE-CLIFF-DECISION.md) | Should the S1 fade-cliff fix be merged? Simulation evidence behind the decision. |
+| [RX-BLANKER-FINDINGS.md](RX-BLANKER-FINDINGS.md) | Can an impulse noise blanker in front of the decoders rescue frames on a band with static crashes and clicks? (Clicks 20-40 dB over the floor: yes — DATAC3 near its cliff from 0 to 59-78 of 80 frames, PSKC and MFSK alike, at no cost without impulses. Strong static crashes and dense 120 Hz buzz: not yet. Simulator only; not in the receive path yet.) |
+| [SHORT-CALL-BENCH.md](SHORT-CALL-BENCH.md) | Timing setup, a 30-byte request and reply, and confirmed close separately on a two-radio bench. |
 | [SPEED-REGRESSION-FINDINGS.md](SPEED-REGRESSION-FINDINGS.md) | Why a pre-2.0 build was slower than v1.9.9 on the bench — FEC under fading and gear-shift oscillation, not the guard intervals everyone suspected. |
 | [OTA-PHASE-A-SNR-CALIB.md](OTA-PHASE-A-SNR-CALIB.md) | Why the mode ladder stuck at the bottom: per-mode SNR estimation bias. |
 | [broadcast-length-prefix-root-cause.md](broadcast-length-prefix-root-cause.md) | Why VarAC broadcasts would not decode. |
@@ -89,7 +97,7 @@ them for reasoning, not for current behaviour.
 - **Rendered HTML**: https://rhizomatica.github.io/mercury/
 - **Web interface**: https://rhizomatica.github.io/mercury/app/ (source in [app/](app/))
 - **Configuration**: every setting with its default is in
-  [mercury.ini.example](../mercury.ini.example)
+  [mercury.ini.example](https://github.com/Rhizomatica/mercury/blob/mercuryv2/mercury.ini.example)
 - **Mailing list**: https://lists.riseup.net/www/info/hermes-general
 
 ## A note on the measurements

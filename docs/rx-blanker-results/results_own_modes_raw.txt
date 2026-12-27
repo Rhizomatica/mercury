@@ -1,0 +1,176 @@
+psk3 No=-8 awgn pk=none rate=0 cl=0 per=0 nb=on seed=1 ok=40/40 events 0 clipped 0 blanked 0.00% impulses 1 level_blocks 1
+psk3 No=-8 awgn pk=none rate=0 cl=0 per=0 nb=off seed=2 ok=40/40 events 0 clipped 0 
+psk3 No=-8 awgn pk=20 rate=20 cl=0 per=0 nb=on seed=2 ok=40/40 events 3467 clipped 0 blanked 2.59% impulses 2786 level_blocks 1
+psk3 No=-8 awgn pk=none rate=0 cl=0 per=0 nb=off seed=1 ok=40/40 events 0 clipped 0 
+psk3 No=-8 awgn pk=20 rate=20 cl=0 per=0 nb=on seed=1 ok=40/40 events 3504 clipped 0 blanked 2.63% impulses 2812 level_blocks 1
+psk3 No=-8 awgn pk=none rate=0 cl=0 per=0 nb=on seed=2 ok=40/40 events 0 clipped 0 blanked 0.00% impulses 1 level_blocks 1
+psk3 No=-8 awgn pk=20 rate=20 cl=0 per=0 nb=off seed=1 ok=6/40 events 3504 clipped 0 
+psk3 No=-8 awgn pk=20 rate=20 cl=0 per=0 nb=off seed=2 ok=5/40 events 3467 clipped 0 
+psk3 No=-8 awgn pk=30 rate=20 cl=0 per=0 nb=on seed=1 ok=40/40 events 3504 clipped 681 blanked 5.33% impulses 3300 level_blocks 3
+psk3 No=-8 awgn pk=30 rate=20 cl=0 per=0 nb=on seed=2 ok=39/40 events 3467 clipped 644 blanked 5.29% impulses 3254 level_blocks 1
+psk3 No=-8 awgn pk=40 rate=20 cl=0 per=0 nb=off seed=2 ok=0/40 events 3467 clipped 6685 
+psk3 No=-8 awgn pk=40 rate=20 cl=0 per=0 nb=off seed=1 ok=0/40 events 3504 clipped 6958 
+psk3 No=-8 awgn pk=30 rate=20 cl=0 per=0 nb=off seed=2 ok=0/40 events 3467 clipped 644 
+psk3 No=-8 awgn pk=30 rate=20 cl=0 per=0 nb=off seed=1 ok=0/40 events 3504 clipped 681 
+psk3 No=-8 awgn pk=40 rate=20 cl=0 per=0 nb=on seed=1 ok=37/40 events 3504 clipped 6958 blanked 8.35% impulses 3188 level_blocks 27
+psk3 No=-8 awgn pk=40 rate=20 cl=0 per=0 nb=on seed=2 ok=28/40 events 3467 clipped 6685 blanked 8.29% impulses 3147 level_blocks 24
+psk3 No=-8 awgn pk=20 rate=5 cl=20 per=0 nb=off seed=1 ok=0/40 events 893 clipped 1 
+psk3 No=-8 awgn pk=20 rate=5 cl=20 per=0 nb=off seed=2 ok=0/40 events 880 clipped 1 
+psk3 No=-8 awgn pk=20 rate=5 cl=20 per=0 nb=on seed=1 ok=6/40 events 893 clipped 1 blanked 4.36% impulses 2832 level_blocks 329
+psk3 No=-8 awgn pk=20 rate=5 cl=20 per=0 nb=on seed=2 ok=3/40 events 880 clipped 1 blanked 4.17% impulses 2754 level_blocks 329
+psk3 No=-8 awgn pk=30 rate=5 cl=20 per=0 nb=off seed=1 ok=0/40 events 893 clipped 3634 
+psk3 No=-8 awgn pk=30 rate=5 cl=20 per=0 nb=off seed=2 ok=0/40 events 880 clipped 3763 
+psk3 No=-8 awgn pk=30 rate=5 cl=20 per=0 nb=on seed=1 ok=0/40 events 893 clipped 3634 blanked 4.05% impulses 2556 level_blocks 624
+psk3 No=-8 awgn pk=20 rate=120 cl=0 per=1 nb=off seed=1 ok=0/40 events 20988 clipped 0 
+psk3 No=-8 awgn pk=20 rate=120 cl=0 per=1 nb=off seed=2 ok=0/40 events 20988 clipped 0 
+psk3 No=-8 awgn pk=30 rate=5 cl=20 per=0 nb=on seed=2 ok=0/40 events 880 clipped 3763 blanked 3.90% impulses 2459 level_blocks 622
+psk3 No=-8 awgn pk=30 rate=120 cl=0 per=1 nb=off seed=1 ok=0/40 events 20988 clipped 3845 
+psk3 No=-8 awgn pk=30 rate=120 cl=0 per=1 nb=off seed=2 ok=0/40 events 20988 clipped 3934 
+psk3 No=-12 mpp pk=none rate=0 cl=0 per=0 nb=off seed=1 ok=35/40 events 0 clipped 0 
+psk3 No=-12 mpp pk=none rate=0 cl=0 per=0 nb=off seed=2 ok=35/40 events 0 clipped 0 
+psk3 No=-8 awgn pk=20 rate=120 cl=0 per=1 nb=on seed=1 ok=0/40 events 20988 clipped 0 blanked 13.11% impulses 15726 level_blocks 1
+psk3 No=-8 awgn pk=20 rate=120 cl=0 per=1 nb=on seed=2 ok=0/40 events 20988 clipped 0 blanked 13.15% impulses 15723 level_blocks 1
+psk3 No=-8 awgn pk=30 rate=120 cl=0 per=1 nb=on seed=1 ok=2/40 events 20988 clipped 3845 blanked 27.34% impulses 20987 level_blocks 1
+psk3 No=-12 mpp pk=none rate=0 cl=0 per=0 nb=on seed=1 ok=35/40 events 0 clipped 0 blanked 0.01% impulses 3 level_blocks 6
+psk3 No=-8 awgn pk=30 rate=120 cl=0 per=1 nb=on seed=2 ok=0/40 events 20988 clipped 3934 blanked 27.46% impulses 20987 level_blocks 1
+psk3 No=-12 mpp pk=none rate=0 cl=0 per=0 nb=on seed=2 ok=35/40 events 0 clipped 0 blanked 0.01% impulses 2 level_blocks 7
+psk3 No=-12 mpp pk=20 rate=20 cl=0 per=0 nb=off seed=1 ok=21/40 events 3504 clipped 0 
+psk3 No=-12 mpp pk=20 rate=20 cl=0 per=0 nb=off seed=2 ok=24/40 events 3467 clipped 0 
+psk3 No=-12 mpp pk=20 rate=20 cl=0 per=0 nb=on seed=1 ok=34/40 events 3504 clipped 0 blanked 2.28% impulses 2479 level_blocks 6
+psk3 No=-12 mpp pk=20 rate=20 cl=0 per=0 nb=on seed=2 ok=33/40 events 3467 clipped 0 blanked 2.27% impulses 2469 level_blocks 6
+psk3 No=-12 mpp pk=30 rate=20 cl=0 per=0 nb=on seed=2 ok=32/40 events 3467 clipped 4 blanked 5.02% impulses 3269 level_blocks 7
+psk3 No=-12 mpp pk=30 rate=20 cl=0 per=0 nb=on seed=1 ok=33/40 events 3504 clipped 0 blanked 5.07% impulses 3303 level_blocks 7
+psk3 No=-12 mpp pk=30 rate=20 cl=0 per=0 nb=off seed=1 ok=1/40 events 3504 clipped 0 
+psk3 No=-12 mpp pk=30 rate=20 cl=0 per=0 nb=off seed=2 ok=0/40 events 3467 clipped 4 
+psk3 No=-12 mpp pk=40 rate=20 cl=0 per=0 nb=on seed=1 ok=29/40 events 3504 clipped 2449 blanked 7.92% impulses 3198 level_blocks 34
+psk3 No=-12 mpp pk=40 rate=20 cl=0 per=0 nb=on seed=2 ok=26/40 events 3467 clipped 2442 blanked 7.87% impulses 3167 level_blocks 20
+psk3 No=-12 mpp pk=40 rate=20 cl=0 per=0 nb=off seed=1 ok=0/40 events 3504 clipped 2449 
+psk3 No=-12 mpp pk=40 rate=20 cl=0 per=0 nb=off seed=2 ok=0/40 events 3467 clipped 2442 
+psk3 No=-12 mpp pk=20 rate=5 cl=20 per=0 nb=off seed=1 ok=9/40 events 893 clipped 0 
+psk3 No=-12 mpp pk=20 rate=5 cl=20 per=0 nb=off seed=2 ok=8/40 events 880 clipped 0 
+psk3 No=-12 mpp pk=20 rate=5 cl=20 per=0 nb=on seed=1 ok=22/40 events 893 clipped 0 blanked 4.35% impulses 2905 level_blocks 265
+psk3 No=-12 mpp pk=20 rate=5 cl=20 per=0 nb=on seed=2 ok=20/40 events 880 clipped 0 blanked 4.17% impulses 2781 level_blocks 262
+psk3 No=-12 mpp pk=30 rate=5 cl=20 per=0 nb=off seed=1 ok=0/40 events 893 clipped 287 
+psk3 No=-12 mpp pk=30 rate=5 cl=20 per=0 nb=off seed=2 ok=0/40 events 880 clipped 346 
+psk3 No=-12 mpp pk=30 rate=5 cl=20 per=0 nb=on seed=1 ok=4/40 events 893 clipped 287 blanked 4.32% impulses 2827 level_blocks 599
+psk3 No=-12 mpp pk=30 rate=5 cl=20 per=0 nb=on seed=2 ok=8/40 events 880 clipped 346 blanked 4.26% impulses 2818 level_blocks 599
+psk3 No=-12 mpp pk=20 rate=120 cl=0 per=1 nb=off seed=2 ok=0/40 events 20988 clipped 0 
+psk3 No=-12 mpp pk=20 rate=120 cl=0 per=1 nb=off seed=1 ok=0/40 events 20988 clipped 0 
+psk3 No=-12 mpp pk=20 rate=120 cl=0 per=1 nb=on seed=1 ok=21/40 events 20988 clipped 0 blanked 11.31% impulses 13627 level_blocks 5
+pskc No=-6 awgn pk=none rate=0 cl=0 per=0 nb=off seed=2 ok=40/40 events 0 clipped 0 
+pskc No=-6 awgn pk=none rate=0 cl=0 per=0 nb=off seed=1 ok=40/40 events 0 clipped 0 
+psk3 No=-12 mpp pk=20 rate=120 cl=0 per=1 nb=on seed=2 ok=19/40 events 20988 clipped 0 blanked 11.34% impulses 13737 level_blocks 6
+pskc No=-6 awgn pk=none rate=0 cl=0 per=0 nb=on seed=2 ok=40/40 events 0 clipped 0 blanked 0.01% impulses 1 level_blocks 1
+pskc No=-6 awgn pk=none rate=0 cl=0 per=0 nb=on seed=1 ok=40/40 events 0 clipped 0 blanked 0.01% impulses 1 level_blocks 1
+pskc No=-6 awgn pk=20 rate=20 cl=0 per=0 nb=off seed=1 ok=38/40 events 1572 clipped 0 
+psk3 No=-12 mpp pk=30 rate=120 cl=0 per=1 nb=off seed=1 ok=0/40 events 20988 clipped 0 
+psk3 No=-12 mpp pk=30 rate=120 cl=0 per=1 nb=off seed=2 ok=0/40 events 20988 clipped 0 
+pskc No=-6 awgn pk=20 rate=20 cl=0 per=0 nb=off seed=2 ok=39/40 events 1474 clipped 0 
+pskc No=-6 awgn pk=20 rate=20 cl=0 per=0 nb=on seed=1 ok=40/40 events 1572 clipped 0 blanked 2.76% impulses 1312 level_blocks 1
+pskc No=-6 awgn pk=20 rate=20 cl=0 per=0 nb=on seed=2 ok=40/40 events 1474 clipped 0 blanked 2.58% impulses 1230 level_blocks 1
+pskc No=-6 awgn pk=30 rate=20 cl=0 per=0 nb=on seed=1 ok=40/40 events 1572 clipped 526 blanked 5.43% impulses 1488 level_blocks 1
+pskc No=-6 awgn pk=30 rate=20 cl=0 per=0 nb=on seed=2 ok=40/40 events 1474 clipped 488 blanked 5.12% impulses 1385 level_blocks 1
+pskc No=-6 awgn pk=30 rate=20 cl=0 per=0 nb=off seed=2 ok=8/40 events 1474 clipped 488 
+pskc No=-6 awgn pk=30 rate=20 cl=0 per=0 nb=off seed=1 ok=7/40 events 1572 clipped 526 
+psk3 No=-12 mpp pk=30 rate=120 cl=0 per=1 nb=on seed=1 ok=21/40 events 20988 clipped 0 blanked 25.74% impulses 20949 level_blocks 5
+pskc No=-6 awgn pk=40 rate=20 cl=0 per=0 nb=on seed=1 ok=40/40 events 1572 clipped 3965 blanked 8.56% impulses 1448 level_blocks 14
+psk3 No=-12 mpp pk=30 rate=120 cl=0 per=1 nb=on seed=2 ok=22/40 events 20988 clipped 0 blanked 25.91% impulses 20954 level_blocks 3
+pskc No=-6 awgn pk=40 rate=20 cl=0 per=0 nb=on seed=2 ok=40/40 events 1474 clipped 3760 blanked 8.07% impulses 1342 level_blocks 11
+pskc No=-6 awgn pk=40 rate=20 cl=0 per=0 nb=off seed=1 ok=1/40 events 1572 clipped 3965 
+pskc No=-6 awgn pk=40 rate=20 cl=0 per=0 nb=off seed=2 ok=1/40 events 1474 clipped 3760 
+pskc No=-6 awgn pk=20 rate=5 cl=20 per=0 nb=on seed=1 ok=36/40 events 415 clipped 2 blanked 4.45% impulses 1308 level_blocks 160
+pskc No=-6 awgn pk=20 rate=5 cl=20 per=0 nb=off seed=2 ok=25/40 events 391 clipped 3 
+pskc No=-6 awgn pk=20 rate=5 cl=20 per=0 nb=off seed=1 ok=15/40 events 415 clipped 2 
+pskc No=-6 awgn pk=20 rate=5 cl=20 per=0 nb=on seed=2 ok=37/40 events 391 clipped 3 blanked 4.34% impulses 1248 level_blocks 149
+pskc No=-6 awgn pk=30 rate=5 cl=20 per=0 nb=off seed=1 ok=4/40 events 415 clipped 2858 
+pskc No=-6 awgn pk=30 rate=5 cl=20 per=0 nb=off seed=2 ok=4/40 events 391 clipped 2771 
+pskc No=-6 awgn pk=30 rate=5 cl=20 per=0 nb=on seed=1 ok=15/40 events 415 clipped 2858 blanked 3.62% impulses 915 level_blocks 287
+pskc No=-6 awgn pk=30 rate=5 cl=20 per=0 nb=on seed=2 ok=20/40 events 391 clipped 2771 blanked 3.31% impulses 812 level_blocks 290
+pskc No=-6 awgn pk=20 rate=120 cl=0 per=1 nb=on seed=1 ok=39/40 events 9372 clipped 0 blanked 13.64% impulses 7322 level_blocks 1
+pskc No=-6 awgn pk=20 rate=120 cl=0 per=1 nb=on seed=2 ok=39/40 events 9372 clipped 0 blanked 13.76% impulses 7359 level_blocks 1
+pskc No=-6 awgn pk=20 rate=120 cl=0 per=1 nb=off seed=1 ok=0/40 events 9372 clipped 0 
+pskc No=-6 awgn pk=20 rate=120 cl=0 per=1 nb=off seed=2 ok=0/40 events 9372 clipped 0 
+pskc No=-6 awgn pk=30 rate=120 cl=0 per=1 nb=off seed=1 ok=0/40 events 9372 clipped 3047 
+pskc No=-6 awgn pk=30 rate=120 cl=0 per=1 nb=off seed=2 ok=0/40 events 9372 clipped 3057 
+pskc No=-8 mpp pk=none rate=0 cl=0 per=0 nb=off seed=1 ok=36/40 events 0 clipped 0 
+pskc No=-6 awgn pk=30 rate=120 cl=0 per=1 nb=on seed=2 ok=38/40 events 9372 clipped 3057 blanked 27.90% impulses 9371 level_blocks 1
+pskc No=-6 awgn pk=30 rate=120 cl=0 per=1 nb=on seed=1 ok=40/40 events 9372 clipped 3047 blanked 27.70% impulses 9371 level_blocks 1
+pskc No=-8 mpp pk=none rate=0 cl=0 per=0 nb=off seed=2 ok=37/40 events 0 clipped 0 
+pskc No=-8 mpp pk=none rate=0 cl=0 per=0 nb=on seed=1 ok=36/40 events 0 clipped 0 blanked 0.01% impulses 1 level_blocks 1
+pskc No=-8 mpp pk=none rate=0 cl=0 per=0 nb=on seed=2 ok=37/40 events 0 clipped 0 blanked 0.01% impulses 1 level_blocks 1
+pskc No=-8 mpp pk=20 rate=20 cl=0 per=0 nb=off seed=1 ok=33/40 events 1572 clipped 0 
+pskc No=-8 mpp pk=20 rate=20 cl=0 per=0 nb=off seed=2 ok=29/40 events 1474 clipped 0 
+pskc No=-8 mpp pk=20 rate=20 cl=0 per=0 nb=on seed=1 ok=36/40 events 1572 clipped 0 blanked 2.72% impulses 1278 level_blocks 1
+pskc No=-8 mpp pk=20 rate=20 cl=0 per=0 nb=on seed=2 ok=37/40 events 1474 clipped 0 blanked 2.59% impulses 1208 level_blocks 1
+pskc No=-8 mpp pk=30 rate=20 cl=0 per=0 nb=on seed=1 ok=36/40 events 1572 clipped 311 blanked 5.46% impulses 1492 level_blocks 1
+pskc No=-8 mpp pk=30 rate=20 cl=0 per=0 nb=off seed=1 ok=13/40 events 1572 clipped 311 
+pskc No=-8 mpp pk=30 rate=20 cl=0 per=0 nb=off seed=2 ok=19/40 events 1474 clipped 280 
+pskc No=-8 mpp pk=30 rate=20 cl=0 per=0 nb=on seed=2 ok=37/40 events 1474 clipped 280 blanked 5.16% impulses 1385 level_blocks 1
+pskc No=-8 mpp pk=40 rate=20 cl=0 per=0 nb=on seed=2 ok=35/40 events 1474 clipped 2852 blanked 8.06% impulses 1343 level_blocks 10
+pskc No=-8 mpp pk=40 rate=20 cl=0 per=0 nb=on seed=1 ok=34/40 events 1572 clipped 3103 blanked 8.46% impulses 1452 level_blocks 15
+pskc No=-8 mpp pk=40 rate=20 cl=0 per=0 nb=off seed=1 ok=4/40 events 1572 clipped 3103 
+pskc No=-8 mpp pk=20 rate=5 cl=20 per=0 nb=off seed=1 ok=26/40 events 415 clipped 0 
+pskc No=-8 mpp pk=40 rate=20 cl=0 per=0 nb=off seed=2 ok=6/40 events 1474 clipped 2852 
+pskc No=-8 mpp pk=20 rate=5 cl=20 per=0 nb=off seed=2 ok=24/40 events 391 clipped 1 
+pskc No=-8 mpp pk=20 rate=5 cl=20 per=0 nb=on seed=1 ok=28/40 events 415 clipped 0 blanked 4.49% impulses 1321 level_blocks 160
+pskc No=-8 mpp pk=20 rate=5 cl=20 per=0 nb=on seed=2 ok=31/40 events 391 clipped 1 blanked 3.96% impulses 1212 level_blocks 159
+pskc No=-8 mpp pk=30 rate=5 cl=20 per=0 nb=off seed=1 ok=7/40 events 415 clipped 1697 
+pskc No=-8 mpp pk=30 rate=5 cl=20 per=0 nb=off seed=2 ok=10/40 events 391 clipped 1671 
+pskc No=-8 mpp pk=20 rate=120 cl=0 per=1 nb=off seed=1 ok=5/40 events 9372 clipped 0 
+pskc No=-8 mpp pk=30 rate=5 cl=20 per=0 nb=on seed=1 ok=15/40 events 415 clipped 1697 blanked 4.18% impulses 1152 level_blocks 283
+pskc No=-8 mpp pk=30 rate=5 cl=20 per=0 nb=on seed=2 ok=23/40 events 391 clipped 1671 blanked 3.90% impulses 1075 level_blocks 286
+pskc No=-8 mpp pk=20 rate=120 cl=0 per=1 nb=on seed=1 ok=30/40 events 9372 clipped 0 blanked 13.52% impulses 7151 level_blocks 1
+pskc No=-8 mpp pk=20 rate=120 cl=0 per=1 nb=on seed=2 ok=31/40 events 9372 clipped 0 blanked 13.59% impulses 7182 level_blocks 1
+pskc No=-8 mpp pk=20 rate=120 cl=0 per=1 nb=off seed=2 ok=6/40 events 9372 clipped 0 
+pskc No=-8 mpp pk=30 rate=120 cl=0 per=1 nb=off seed=1 ok=0/40 events 9372 clipped 1725 
+pskc No=-8 mpp pk=30 rate=120 cl=0 per=1 nb=off seed=2 ok=0/40 events 9372 clipped 1745 
+pskc No=-8 mpp pk=30 rate=120 cl=0 per=1 nb=on seed=1 ok=31/40 events 9372 clipped 1725 blanked 27.51% impulses 9371 level_blocks 1
+pskc No=-8 mpp pk=30 rate=120 cl=0 per=1 nb=on seed=2 ok=28/40 events 9372 clipped 1745 blanked 27.72% impulses 9371 level_blocks 1
+mfsk No=0 awgn pk=none rate=0 cl=0 per=0 nb=off seed=1 ok=10/10 events 0 clipped 0 
+mfsk No=0 awgn pk=none rate=0 cl=0 per=0 nb=off seed=2 ok=9/10 events 0 clipped 0 
+mfsk No=0 awgn pk=none rate=0 cl=0 per=0 nb=on seed=1 ok=10/10 events 0 clipped 0 blanked 0.04% impulses 1 level_blocks 1
+mfsk No=0 awgn pk=20 rate=20 cl=0 per=0 nb=on seed=2 ok=8/10 events 364 clipped 0 blanked 1.95% impulses 246 level_blocks 1
+mfsk No=0 awgn pk=none rate=0 cl=0 per=0 nb=on seed=2 ok=9/10 events 0 clipped 0 blanked 0.04% impulses 1 level_blocks 1
+mfsk No=0 awgn pk=20 rate=20 cl=0 per=0 nb=on seed=1 ok=10/10 events 353 clipped 0 blanked 1.90% impulses 238 level_blocks 1
+mfsk No=0 awgn pk=20 rate=20 cl=0 per=0 nb=off seed=2 ok=2/10 events 364 clipped 0 
+mfsk No=0 awgn pk=20 rate=20 cl=0 per=0 nb=off seed=1 ok=2/10 events 353 clipped 0 
+mfsk No=0 awgn pk=30 rate=20 cl=0 per=0 nb=on seed=2 ok=8/10 events 364 clipped 210 blanked 4.77% impulses 350 level_blocks 1
+mfsk No=0 awgn pk=30 rate=20 cl=0 per=0 nb=on seed=1 ok=10/10 events 353 clipped 208 blanked 4.78% impulses 340 level_blocks 1
+mfsk No=0 awgn pk=40 rate=20 cl=0 per=0 nb=off seed=1 ok=0/10 events 353 clipped 1392 
+mfsk No=0 awgn pk=30 rate=20 cl=0 per=0 nb=off seed=1 ok=0/10 events 353 clipped 208 
+mfsk No=0 awgn pk=30 rate=20 cl=0 per=0 nb=off seed=2 ok=0/10 events 364 clipped 210 
+mfsk No=0 awgn pk=40 rate=20 cl=0 per=0 nb=off seed=2 ok=0/10 events 364 clipped 1419 
+mfsk No=0 awgn pk=40 rate=20 cl=0 per=0 nb=on seed=1 ok=9/10 events 353 clipped 1392 blanked 7.48% impulses 331 level_blocks 2
+mfsk No=0 awgn pk=40 rate=20 cl=0 per=0 nb=on seed=2 ok=8/10 events 364 clipped 1419 blanked 7.59% impulses 341 level_blocks 1
+mfsk No=0 awgn pk=30 rate=120 cl=0 per=1 nb=off seed=1 ok=0/10 events 2114 clipped 1257 
+mfsk No=0 awgn pk=30 rate=120 cl=0 per=1 nb=off seed=2 ok=0/10 events 2114 clipped 1290 
+mfsk No=0 awgn pk=30 rate=5 cl=20 per=0 nb=off seed=2 ok=0/10 events 90 clipped 1286 
+mfsk No=0 awgn pk=30 rate=5 cl=20 per=0 nb=on seed=2 ok=3/10 events 90 clipped 1286 blanked 2.59% impulses 122 level_blocks 66
+mfsk No=0 awgn pk=30 rate=120 cl=0 per=1 nb=on seed=1 ok=0/10 events 2114 clipped 1257 blanked 25.99% impulses 2114 level_blocks 1
+mfsk No=-2 mpp pk=none rate=0 cl=0 per=0 nb=off seed=1 ok=10/10 events 0 clipped 0 
+mfsk No=0 awgn pk=30 rate=5 cl=20 per=0 nb=off seed=1 ok=0/10 events 95 clipped 1332 
+mfsk No=-2 mpp pk=none rate=0 cl=0 per=0 nb=off seed=2 ok=10/10 events 0 clipped 0 
+mfsk No=0 awgn pk=30 rate=5 cl=20 per=0 nb=on seed=1 ok=2/10 events 95 clipped 1332 blanked 2.86% impulses 130 level_blocks 66
+mfsk No=0 awgn pk=30 rate=120 cl=0 per=1 nb=on seed=2 ok=0/10 events 2114 clipped 1290 blanked 26.16% impulses 2114 level_blocks 1
+mfsk No=-2 mpp pk=none rate=0 cl=0 per=0 nb=on seed=1 ok=10/10 events 0 clipped 0 blanked 0.04% impulses 1 level_blocks 1
+mfsk No=-2 mpp pk=none rate=0 cl=0 per=0 nb=on seed=2 ok=10/10 events 0 clipped 0 blanked 0.04% impulses 1 level_blocks 1
+mfsk No=-2 mpp pk=20 rate=20 cl=0 per=0 nb=off seed=2 ok=10/10 events 364 clipped 0 
+mfsk No=-2 mpp pk=20 rate=20 cl=0 per=0 nb=off seed=1 ok=10/10 events 353 clipped 0 
+mfsk No=-2 mpp pk=20 rate=20 cl=0 per=0 nb=on seed=1 ok=10/10 events 353 clipped 0 blanked 2.19% impulses 265 level_blocks 1
+mfsk No=-2 mpp pk=20 rate=20 cl=0 per=0 nb=on seed=2 ok=10/10 events 364 clipped 0 blanked 2.32% impulses 277 level_blocks 1
+mfsk No=-2 mpp pk=30 rate=20 cl=0 per=0 nb=on seed=1 ok=10/10 events 353 clipped 185 blanked 5.03% impulses 340 level_blocks 1
+mfsk No=-2 mpp pk=30 rate=20 cl=0 per=0 nb=on seed=2 ok=10/10 events 364 clipped 184 blanked 5.03% impulses 349 level_blocks 1
+mfsk No=-2 mpp pk=40 rate=20 cl=0 per=0 nb=off seed=1 ok=0/10 events 353 clipped 1258 
+mfsk No=-2 mpp pk=40 rate=20 cl=0 per=0 nb=on seed=1 ok=10/10 events 353 clipped 1258 blanked 7.80% impulses 331 level_blocks 2
+mfsk No=-2 mpp pk=30 rate=20 cl=0 per=0 nb=off seed=1 ok=0/10 events 353 clipped 185 
+mfsk No=-2 mpp pk=30 rate=20 cl=0 per=0 nb=off seed=2 ok=1/10 events 364 clipped 184 
+mfsk No=-2 mpp pk=40 rate=20 cl=0 per=0 nb=on seed=2 ok=10/10 events 364 clipped 1274 blanked 8.01% impulses 341 level_blocks 1
+mfsk No=-2 mpp pk=40 rate=20 cl=0 per=0 nb=off seed=2 ok=0/10 events 364 clipped 1274 
+mfsk No=-2 mpp pk=30 rate=120 cl=0 per=1 nb=off seed=2 ok=0/10 events 2114 clipped 1137 
+mfsk No=-2 mpp pk=30 rate=120 cl=0 per=1 nb=off seed=1 ok=0/10 events 2114 clipped 1108 
+mfsk No=-2 mpp pk=30 rate=120 cl=0 per=1 nb=on seed=1 ok=10/10 events 2114 clipped 1108 blanked 26.64% impulses 2114 level_blocks 1
+mfsk No=-2 mpp pk=30 rate=120 cl=0 per=1 nb=on seed=2 ok=10/10 events 2114 clipped 1137 blanked 26.67% impulses 2114 level_blocks 1
+mfsk No=-2 mpp pk=30 rate=5 cl=20 per=0 nb=on seed=2 ok=7/10 events 90 clipped 1098 blanked 2.64% impulses 131 level_blocks 66
+mfsk No=-2 mpp pk=30 rate=5 cl=20 per=0 nb=off seed=1 ok=1/10 events 95 clipped 1131 
+mfsk No=-2 mpp pk=30 rate=5 cl=20 per=0 nb=off seed=2 ok=0/10 events 90 clipped 1098 
+mfsk No=-2 mpp pk=30 rate=5 cl=20 per=0 nb=on seed=1 ok=5/10 events 95 clipped 1131 blanked 3.60% impulses 181 level_blocks 67

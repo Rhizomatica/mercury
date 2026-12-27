@@ -61,6 +61,7 @@ utils/broadcast_test
 # Test binaries
 tests/test_*
 tests/carousel_bench
+tests/car_comp_bench
 tests/carousel_bound
 tests/ab_bench
 tests/conn_bench
@@ -69,6 +70,8 @@ tests/teardown_trace
 tests/idle_drop
 tests/floor_idle
 tests/done_tail
+# Its store, left behind if test_message_store crashes
+mercury_msgstore_test_*
 
 # Bench/scratch artifacts (never commit)
 tap-*.f64
@@ -82,9 +85,12 @@ screen.jpg
 
 # utils build outputs
 utils/watterson_test
+utils/mercury_keygen
 utils/acquire_vs_decode
 utils/resampler_bench
 utils/rxcost_bench
+utils/ldpc_speed
+utils/gen_phi0_lut
 
 # Compiler-generated header dependency files (-MMD)
 *.d
@@ -125,3 +131,13 @@ Mercury-*.aab
 
 # sailfish/build-mercury-ui.sh: development links and pkg-config files
 sailfish/.gl/
+
+# TLC state and output (make tla)
+specs/.tlc/
+*.syso
+
+# Linux AppImage build
+AppDir/
+.appimage-tools/
+Mercury-*.AppImage
+Mercury-*.AppImage.zsync

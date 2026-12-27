@@ -1,0 +1,69 @@
+# Build the Certum SimplySign signer image that release.yml's Windows sign job
+# and certum-login-test.yml run in, and push it to
+# ghcr.io/rhizomatica/mercury/certum-signer.
+#
+# We used to pull reactiveui's prebuilt ghcr.io/reactiveui/certum-signer.
+# Upstream deleted that package, so the image is built here from the vendored
+# .github/docker/certum-signer/Dockerfile (see its header).
+#
+# The consumers pin the image BY DIGEST.  After a build, copy the digest from
+# this run's summary into both workflows' `container.image:` lines; a rebuild
+# alone changes nothing a release runs.
+name: Signer image
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/docker/certum-signer/**
+      - .github/workflows/signer-image.yml
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: signer-image
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build and push certum-signer
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      IMAGE: ghcr.io/rhizomatica/mercury/certum-signer
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .github/docker/certum-signer
+          push: true
+          provenance: false
+          tags: |
+            ${{ env.IMAGE }}:simplysign-2.9.14
+            ${{ env.IMAGE }}:${{ github.sha }}
+
+      - name: Report the digest
+        run: |
+          {
+            echo "### certum-signer pushed"
+            echo
+            echo "Pin this in release.yml and certum-login-test.yml:"
+            echo
+            echo '```'
+            echo "image: ${IMAGE}@${{ steps.build.outputs.digest }}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "${IMAGE}@${{ steps.build.outputs.digest }}"

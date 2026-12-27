@@ -49,6 +49,10 @@ const void     *sim_timing(sim_t *s);
  * talk reads) from acq_ms after the peer keys until it unkeys, unless it is
  * keyed itself; senders also get TX_STARTED.  OFF by default. */
 void            sim_set_carrier_sense(sim_t *s, bool on, uint32_t acq_ms);
+/* With carrier sense on: each keydown that would be sensed goes unsensed
+ * whole with probability p (MFSK: detection isn't guaranteed), its frames
+ * still delivered and decoded as the channel says.  seed: the draws' own. */
+void            sim_set_sense_miss(sim_t *s, double p, uint64_t seed);
 /* Is this endpoint on the air right now? */
 bool            sim_keyed(sim_t *s, sim_endpoint_t *ep);
 
@@ -57,6 +61,10 @@ void            sim_set_per(sim_t *s, double per);
 void            sim_set_rx_snr(sim_t *s, float snr_db);
 /* Coherent fade: cliff-model channel SNR + delivered-frame SNR together. */
 void            sim_set_snr(sim_t *s, double snr_db);
+/* A carrier the endpoint's decoder senses from from_ms and that never ends:
+ * the "busy channel" arm of the ABORT give-up test (a third station keying,
+ * or the busy detector's verdict, from the callee's point of view). */
+void            sim_force_carrier(sim_t *s, int idx, uint64_t from_ms);
 /* ...with its own SNR each way: dir 0 is A sending, dir 1 B. */
 void            sim_set_snr_asym(sim_t *s, double snr_dir0_db, double snr_dir1_db);
 

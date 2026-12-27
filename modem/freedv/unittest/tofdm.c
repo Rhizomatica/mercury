@@ -265,7 +265,10 @@ int main(int argc, char *argv[]) {
 
   /* set up LDPC code */
 
+  /* zeroed: run_ldpc_decoder() reads the fields that are not set below
+   * (flat, early_stop, early_stop_code), and flat is dereferenced when set */
   struct LDPC ldpc;
+  memset(&ldpc, 0, sizeof(ldpc));
 
   ldpc.max_iter = HRA_112_112_MAX_ITER;
   ldpc.dec_type = 0;

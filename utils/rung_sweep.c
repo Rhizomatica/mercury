@@ -7,10 +7,10 @@
  * peak-to-average ratio goes out weaker for the same setting, so its row sits
  * further right; MFSK, one tone at a time, is the axis itself.
  *
- *   rung_sweep <mode> <trials> <lo> <hi> <step> [channel] [seed]
+ *   rung_sweep <mode> <trials> <lo> <hi> <step> [channel] [seed] [channel_seed]
  *
- * <mode> is a shipped mode (datac1, datac3, datac17, qam16c2, ...) or a
- * candidate, built in codec2's custom slot with no change to the modem:
+ * <mode> is a shipped mode (datac1, datac3, datac17, qam16c2, qam64c2, ...)
+ * or a candidate, built in codec2's custom slot with no change to the modem:
  *
  *   x:<carriers>,<np>,<LDPC code>[,<uw bits>]
  *
@@ -23,21 +23,33 @@
  * narrow modes' (amp_scale 300E3, clip_gain1 2.2) on any base; so it is
  * clipped harder or softer than a shipped mode of its width would be.
  *
- * Per point: bursts delivered with their CRC, bursts acquired, the average
- * S/N the bursts had (the usual SNR3k), the S/N the modem reported for them
- * (what the rung ladder reads: a knob that distorts the frames, as the clip
+ * Per point: bursts delivered with their CRC and original payload, bursts
+ * acquired, the average S/N the bursts had (the usual SNR3k), the S/N the
+ * modem reported for them (what the rung ladder reads: a knob that
+ * distorts the frames, as the clip
  * does, shows here as a reading that falls away from the burst's S/N), and
  * the goodput: payload bits over the burst's airtime, times the share
  * delivered.  A candidate's reading is the raw estimate: the per-mode maps
  * (freedv_700.c) key on the mode, and the custom slot has none.
  *
  * Channels: awgn, or a chanutil preset (ccir-poor is MODES.md's MPP).
+ * channel_seed selects the preset's realization independently of the payload
+ * seed. It defaults to 1234 as before, and does not affect the AWGN path.
  *
  * RS_DIAG=1 adds, per point, how the receiver found the bursts: preamble
  * detections, postamble detections, and unique-word failures.  A burst never
  * detected at all is a detector miss; one detected and then dropped is the
  * unique word; one detected, past the unique word (no failure counted) and
  * still not delivered was lost in the decode (a fade over its data symbols).
+ * It also gives the receiver's CPU time per burst (clock(): the demod, the
+ * decode and the search over the burst's noise tail).
+ *
+ * RS_DRIVE=<gain1>[,<gain2>] clips the transmitter at that drive instead of
+ * the mode's own (freedv_set_tx_clip_config, the mode's amp_scale; gain2
+ * defaults to 1.0).  RS_VERBOSE=<n> sets the receiver's freedv verbosity:
+ * at 1 every decoded packet prints a line on stderr with its LDPC
+ * iterations ("iter:"), ahead of the point's row.  RS_ESNO=<dB> sets the
+ * receiver's LLR scale (the mode's EsNodB) instead of the mode's own.
  *
  * Copyright (C) 2026 Rhizomatica
  * SPDX-License-Identifier: GPL-3.0-or-later
@@ -47,6 +59,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "bench_common.h"
 #include "chanutil.h"
@@ -68,9 +81,10 @@ static double seq_noise(void *ctx) { return bench_seq_next((bench_seq *)ctx); }
 
 static struct OFDM_CONFIG custom;
 
-/* x[17|q]:<nc>,<np>,<code>[,<nuw>[,<ns>[,<guard ms>[,<edge pilots>]]]] into codec2's custom
- * slot: on DATAC1's settings (x:), DATAC17's (x17:) or QAM16C2's (xq:, 16-QAM,
- * clipped, its estimator).  ns is the symbols from one pilot to the next
+/* x[17|q|64]:<nc>,<np>,<code>[,<nuw>[,<ns>[,<guard ms>[,<edge pilots>]]]] into codec2's custom
+ * slot: on DATAC1's settings (x:), DATAC17's (x17:), QAM16C2's (xq:, 16-QAM,
+ * clipped, its estimator) or the experimental QAM64C2's (x64:, 64-QAM, its
+ * lighter clip and LLR scale).  ns is the symbols from one pilot to the next
  * (5 in every shipped mode); the guard is the cyclic prefix (6 ms, QAM16C2's
  * 4); edge pilots 0 or 1 (an extra pilot carrier at each end, as QAM16C2
  * has).  Omitted (or 0 for ns and guard): the base mode's. */
@@ -82,6 +96,7 @@ static struct freedv *open_candidate(const char *spec) {
   const char *args = spec + 2;
   if (!strncmp(spec, "x17:", 4)) base = "datac17", args = spec + 4;
   else if (!strncmp(spec, "xq:", 3)) base = "qam16c2", args = spec + 3;
+  else if (!strncmp(spec, "x64:", 4)) base = "qam64c2", args = spec + 4;
   if (sscanf(args, "%d,%d,%63[^,],%d,%d,%f,%d", &nc, &np, code, &nuw, &ns, &guard, &edge) < 3 || nc < 1 || np < 1)
     return NULL;
 
@@ -186,7 +201,7 @@ static int make_burst(struct freedv *tx, short *burst, unsigned char *payload,
 int main(int argc, char **argv) {
   if (argc < 6) {
     fprintf(stderr,
-            "usage: %s <mode | x[17|q]:carriers,np,code[,uwbits[,ns[,guard ms]]]> <trials> <lo> <hi> <step> [channel] [seed]\n"
+            "usage: %s <mode | x[17|q|64]:carriers,np,code[,uwbits[,ns[,guard ms]]]> <trials> <lo> <hi> <step> [channel] [seed] [channel_seed]\n"
             "  the axis is the S/N in 3 kHz of a steady carrier at the transmitter's peak\n"
             "  channel: awgn (default) or a chanutil preset (ccir-poor = MPP)\n",
             argv[0]);
@@ -197,6 +212,7 @@ int main(int argc, char **argv) {
   double lo = atof(argv[3]), hi = atof(argv[4]), step = atof(argv[5]);
   const char *channame = argc > 6 ? argv[6] : "awgn";
   unsigned long long seed = argc > 7 ? strtoull(argv[7], NULL, 10) : 1357911131517ULL;
+  unsigned channel_seed = argc > 8 ? (unsigned)strtoul(argv[8], NULL, 10) : 1234u;
   if (trials <= 0 || step <= 0.0) return 1;
 
   int chan = CHAN_AWGN;
@@ -212,6 +228,21 @@ int main(int argc, char **argv) {
   }
   freedv_set_frames_per_burst(tx, 1);
   freedv_set_frames_per_burst(rx, 1);
+  const char *drive = getenv("RS_DRIVE");
+  if (drive) {
+    float g1 = 0.0f, g2 = 1.0f;
+    if (sscanf(drive, "%f,%f", &g1, &g2) < 1 || g1 <= 0.0f || g2 <= 0.0f) {
+      fprintf(stderr, "RS_DRIVE: want <gain1>[,<gain2>]\n");
+      return 1;
+    }
+    freedv_set_tx_clip_config(tx, true, g1, g2, tx->ofdm->amp_scale);
+    printf("drive %.2f, gain2 %.2f (RS_DRIVE)\n", (double)g1, (double)g2);
+  }
+  if (getenv("RS_VERBOSE")) freedv_set_verbose(rx, atoi(getenv("RS_VERBOSE")));
+  if (getenv("RS_ESNO")) {
+    rx->ofdm->EsNodB = (float)atof(getenv("RS_ESNO"));
+    printf("LLR scale EsNodB %.1f (RS_ESNO)\n", (double)rx->ofdm->EsNodB);
+  }
 
   int nbytes = freedv_get_bits_per_modem_frame(tx) / 8;
   int nburst = freedv_get_n_tx_preamble_modem_samples(tx) + freedv_get_n_tx_modem_samples(tx) +
@@ -255,15 +286,17 @@ int main(int argc, char **argv) {
   printf("  carrier S/N   burst S/N   %s   delivered   acquired   goodput\n",
          modename[0] == 'x' ? "  raw est. " : "modem reads");
 
+  int mismatches = 0;
   for (double s = lo; s <= hi + 0.001; s += step) {
     bench_rng_seed(&rngA, seed + 1);
     bench_rng_seed(&rngB, seed + 2);
     chanutil_t *ch = NULL;
-    if (chan != CHAN_AWGN && !(ch = chanutil_open(chan, (float)(a_tone - s), 1234u))) return 1;
+    if (chan != CHAN_AWGN && !(ch = chanutil_open(chan, (float)(a_tone - s), channel_seed))) return 1;
 
     int delivered = 0, acquired = 0, nest = 0;
     int pre0 = rx->ofdm->pre, post0 = rx->ofdm->post, uwf0 = rx->ofdm->uw_fails;
     double achieved = 0.0;
+    clock_t rx_cpu = 0;
     float est = 0.0f;
     bench_seq tailseq = {0};
     for (int t = 0; t < trials; t++) {
@@ -286,10 +319,23 @@ int main(int argc, char **argv) {
       }
       bench_seq_init(&tailseq, &rngB, nburst + 8192);
       int saw, got;
-      bench_run_burst(rx, noisy, n, nburst, sigma, out, seq_noise, &tailseq, &saw, &got, &est, &nest);
+      float reading = 0.0f;
+      int measured = 0;
+      clock_t c0 = clock();
+      bench_run_burst(rx, noisy, n, nburst, sigma, out, seq_noise, &tailseq, &saw, &got, &reading, &measured);
+      rx_cpu += clock() - c0;
       bench_seq_free(&tailseq);
       acquired += saw ? 1 : 0;
-      delivered += got ? 1 : 0;
+      if (!got) continue;
+      if (memcmp(out, payload, (size_t)(nbytes - 2))) {
+        fprintf(stderr, "%s: payload mismatch at %+g dB, trial %d (seed %llu, channel %s seed %u)\n",
+                modename, s, t + 1, seed, channame, channel_seed);
+        mismatches++;
+        continue;
+      }
+      delivered++;
+      est += reading;
+      nest += measured;
     }
     if (ch) chanutil_close(ch);
     char reads[16] = "    -";
@@ -297,8 +343,9 @@ int main(int argc, char **argv) {
     printf("  %+7.1f     %+7.1f      %7s      %3d/%-3d     %3d/%-3d   %6.0f\n", s, achieved / trials, reads,
            delivered, trials, acquired, trials, rate * delivered / trials);
     if (getenv("RS_DIAG"))
-      printf("      diag: pre %d post %d uw_fails %d\n", rx->ofdm->pre - pre0, rx->ofdm->post - post0,
-             rx->ofdm->uw_fails - uwf0);
+      printf("      diag: pre %d post %d uw_fails %d rx %.1f ms/burst\n", rx->ofdm->pre - pre0,
+             rx->ofdm->post - post0, rx->ofdm->uw_fails - uwf0,
+             1000.0 * (double)rx_cpu / CLOCKS_PER_SEC / trials);
     fflush(stdout);
   }
 
@@ -308,5 +355,5 @@ int main(int argc, char **argv) {
   free(noisy);
   free(payload);
   free(out);
-  return 0;
+  return mismatches != 0;
 }

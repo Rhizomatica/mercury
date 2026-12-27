@@ -31,6 +31,7 @@
 #include <limits.h>
 
 #include "modem.h"
+#include "rx_inflight.h"
 #include "ring_buffer_posix.h"
 #include "framer.h"
 #include "arq.h"
@@ -42,17 +43,26 @@
 #include "../datalink_broadcast/bcast_status.h"
 #include "../datalink_broadcast/kiss.h"     /* MAX_PAYLOAD */
 #include "channel_busy.h"
+#include "rx_notch.h"
+#include "rx_blanker.h"
 #include "tx_pacing.h"
+#include "gw_beacon.h"
+#include "station_id.h"
+#include "radio_io.h"
 #include "freedv_api.h"
 #include "modem_freedv.h"
 #include "modem_mfsk.h"
 #include "modem_psk.h"
+#include "modem_ctl.h"
 #include "mfsk/mfsk.h"          /* NAV header classes */
 #include "fsk.h"
 #include "ldpc_codes.h"
 #include "ofdm_internal.h"
 #include "hermes_log.h"
 #include "virtual_clock.h"
+#include "rx_diversity.h"
+#include "../audioio/rx_extra.h"
+#include "../datalink_arq/carousel.h"   /* car_decode_bound_ms: when a frame is answered */
 
 #include "defines_modem.h"
 
@@ -108,9 +118,11 @@ static pthread_mutex_t modem_pool_lock = PTHREAD_MUTEX_INITIALIZER;
 /* One lock per pool slot, indexed the same way the pool array is.  The pool is
  * a generic slot array now (any backend, not just freedv), so the lock a codec
  * belongs to is found by its context pointer rather than by naming the mode. */
-#define MODEM_POOL_MAX 17   /* the BW2300 ladder, control, floors, the 2.0 BW500/BW2750 rungs,
-                             * MFSK2K and PSK3: 17, full -- the next mode needs this raised (and a
-                             * lock initializer below), or init_mode_pool_locked fails */
+#define MODEM_POOL_MAX 20   /* the BW2300 ladder, control, floors, the 2.0 BW500/BW2750 rungs,
+                             * MFSK2K, PSK3, the short control frame and 64-QAM's two rung-7
+                             * modes: 20, full -- the next mode needs this raised (and a
+                             * lock initializer below), or the build fails on the
+                             * _Static_assert in init_mode_pool_locked */
 static pthread_mutex_t modem_inst_lock[MODEM_POOL_MAX] = {
     PTHREAD_MUTEX_INITIALIZER, PTHREAD_MUTEX_INITIALIZER,
     PTHREAD_MUTEX_INITIALIZER, PTHREAD_MUTEX_INITIALIZER,
@@ -120,7 +132,8 @@ static pthread_mutex_t modem_inst_lock[MODEM_POOL_MAX] = {
     PTHREAD_MUTEX_INITIALIZER, PTHREAD_MUTEX_INITIALIZER,
     PTHREAD_MUTEX_INITIALIZER, PTHREAD_MUTEX_INITIALIZER,
     PTHREAD_MUTEX_INITIALIZER, PTHREAD_MUTEX_INITIALIZER,
-    PTHREAD_MUTEX_INITIALIZER,
+    PTHREAD_MUTEX_INITIALIZER, PTHREAD_MUTEX_INITIALIZER,
+    PTHREAD_MUTEX_INITIALIZER, PTHREAD_MUTEX_INITIALIZER,
 };
 _Static_assert(sizeof(modem_inst_lock) / sizeof(modem_inst_lock[0]) == MODEM_POOL_MAX,
                "one lock per pool slot");
@@ -145,6 +158,14 @@ static _Atomic int    modem_listen_mode    = -1;
  * MONITOR ON/OFF command; the RX thread starts/stops the per-mode monitor
  * decoders on the transition. */
 static _Atomic bool   g_monitor_enabled    = false;
+/* Receive diversity running: the extra receiver's decoders are up, and every
+ * decoded frame goes through the duplicate filter (rx_diversity.h). */
+static _Atomic bool   g_div_active         = false;
+static _Atomic int32_t g_div_logged_delay = INT32_MIN;    /* last delay logged */
+/* Frames the extra receiver decoded first: answered from it, or data only.
+ * Counted, not logged one by one: with the extra receiver near 0 ms that is
+ * about half of all frames (the lines are at DEBUG). */
+static _Atomic uint32_t g_div_first_answered, g_div_first_data;
 
 /* --- Spectrum data for UI waterfall display --- */
 #include "freedv/modem_stats.h"
@@ -176,6 +197,27 @@ float modem_get_tx_gain(void)
     return atomic_load(&g_tx_gain);
 }
 
+/* Host DRIVELEVEL: attenuation, MODEM_DRIVE_MIN_DB..0 dB, on everything the
+ * modem keys -- data frames below the operator's TX gain, the tuning carrier
+ * below the level TUNE set -- so a host can lower the drive but never raise
+ * it past what the operator set.  Not saved: each start is at 0 dB. */
+static _Atomic int   g_drive_milli  = 0;      /* dB * 1000 */
+static _Atomic float g_drive_linear = 1.0f;
+
+int modem_set_drive_db(float db)
+{
+    if (!isfinite(db) || db < MODEM_DRIVE_MIN_DB || db > 0.0f)
+        return -1;
+    atomic_store(&g_drive_milli, (int)lrintf(db * 1000.0f));
+    atomic_store(&g_drive_linear, powf(10.0f, db / 20.0f));
+    return 0;
+}
+
+static float tx_gain_now(void)
+{
+    return atomic_load(&g_tx_gain) * atomic_load(&g_drive_linear);
+}
+
 /* --- TX keying delay (ms), waited after PTT ON before audio is handed to
  * the playback device. Covers the local radio relay's switch time and,
  * beyond that, gives a slow external PTT (host app driving a serial/CAT
@@ -193,6 +235,77 @@ void modem_set_tx_delay_ms(int delay_ms)
 int modem_get_tx_delay_ms(void)
 {
     return atomic_load(&g_tx_delay_ms);
+}
+
+/* Automatic notch for steady carriers on the captured audio
+ * (modem/rx_notch.c, docs/RX-NOTCH-FINDINGS.md): off by default.  Read once,
+ * when the receive thread starts; MERCURY_NOTCH overrides the ini value when
+ * set ("1" switches it on, any other value off). */
+static _Atomic bool g_rx_notch = false;
+
+void modem_set_rx_notch(bool on)
+{
+    atomic_store(&g_rx_notch, on);
+}
+
+/* Receive diversity (#532): the extra receiver's settings, set once before
+ * the RX thread starts (it reads them when it starts). */
+static bool          g_div_enabled = false;
+static rx_extra_cfg_t g_div_input;
+static char          g_div_bind[64];
+static uint32_t      g_div_delay_ms = 300;
+
+void modem_set_diversity(bool enabled, const char *udp_bind, int udp_port,
+                         int sample_rate, int channels, int delay_ms)
+{
+    g_div_enabled = enabled;
+    snprintf(g_div_bind, sizeof(g_div_bind), "%s", udp_bind ? udp_bind : "");
+    g_div_input.bind_addr = g_div_bind;
+    g_div_input.port = udp_port;
+    g_div_input.rate = sample_rate;
+    g_div_input.channels = channels;
+    g_div_delay_ms = delay_ms > 0 ? (uint32_t)delay_ms : 0;
+}
+
+static char g_div_rtp_group[128], g_div_rtp_iface[32];
+
+void modem_set_diversity_rtp(bool rtp, const char *group, const char *iface, int port,
+                             uint32_t ssrc)
+{
+    snprintf(g_div_rtp_group, sizeof(g_div_rtp_group), "%s", group ? group : "");
+    snprintf(g_div_rtp_iface, sizeof(g_div_rtp_iface), "%s", iface ? iface : "");
+    g_div_input.rtp = rtp;
+    g_div_input.rtp_group = g_div_rtp_group;
+    g_div_input.rtp_iface = g_div_rtp_iface;
+    g_div_input.rtp_port = port;
+    g_div_input.rtp_ssrc = ssrc;
+}
+
+static bool rx_notch_setting(void)
+{
+    const char *e = getenv("MERCURY_NOTCH");
+    if (e && *e)
+        return e[0] == '1';
+    return atomic_load(&g_rx_notch);
+}
+
+/* Impulse noise blanker on the captured audio (modem/rx_blanker.c,
+ * docs/RX-BLANKER-FINDINGS.md): off by default.  Read once, when the receive
+ * thread starts; MERCURY_NB overrides the ini value when set ("1" on, any
+ * other value off). */
+static _Atomic bool g_rx_blanker = false;
+
+void modem_set_rx_blanker(bool on)
+{
+    atomic_store(&g_rx_blanker, on);
+}
+
+static bool rx_blanker_setting(void)
+{
+    const char *e = getenv("MERCURY_NB");
+    if (e && *e)
+        return e[0] == '1';
+    return atomic_load(&g_rx_blanker);
 }
 
 float modem_get_tx_peak_dbfs(void)
@@ -229,7 +342,7 @@ float modem_get_tx_peak_dbfs(void)
  * effect within ~one chunk instead of after the whole ring drains. */
 #define MODEM_TUNE_RING_HIGH_BYTES (4800 * (int)sizeof(int32_t))   /* 600 ms */
 
-static void modem_cut_tx(void);   /* ABORT stops the keydown (key_and_play) */
+static void modem_cut_tx(const char *why);   /* a session's end stops its keydown (key_and_play) */
 
 static _Atomic bool     g_tune_active      = false;
 static _Atomic bool     g_tune_stop        = false;
@@ -247,6 +360,15 @@ bool modem_tune_active(void)
 float modem_tune_level_dbfs(void)
 {
     return (float)atomic_load(&g_tune_dbfs_milli) / 1000.0f;
+}
+
+/* The level the carrier is generated at: what TUNE set, lowered by the
+ * host's DRIVELEVEL.  tune_thread reads it for every chunk, so a carrier
+ * already on follows a change within ~100 ms. */
+static float modem_tune_effective_dbfs(void)
+{
+    float eff = (float)(atomic_load(&g_tune_dbfs_milli) + atomic_load(&g_drive_milli)) / 1000.0f;
+    return eff < MODEM_TUNE_MIN_DBFS ? MODEM_TUNE_MIN_DBFS : eff;
 }
 
 static void *tune_thread(void *unused)
@@ -276,7 +398,7 @@ static void *tune_thread(void *unused)
             continue;
         }
 
-        float dbfs = modem_tune_level_dbfs();
+        float dbfs = modem_tune_effective_dbfs();
         double amp = pow(10.0, (double)dbfs / 20.0) * 2147483648.0;
         for (int i = 0; i < MODEM_TUNE_CHUNK_SAMPLES; i++)
         {
@@ -576,6 +698,29 @@ void modem_set_busy_cfg(float threshold_db, float hysteresis_db,
     pthread_mutex_unlock(&g_busy_cfg_lock);
 }
 
+/* One busy setting while running.  The RX worker copies g_busy_cfg at each
+ * classification, so a new value applies from the next one: no restart, and
+ * no new noise floor. */
+#define BUSY_CFG_FIELD(type, field, set, get)              \
+    void set(type v)                                       \
+    {                                                      \
+        pthread_mutex_lock(&g_busy_cfg_lock);              \
+        g_busy_cfg.field = v;                              \
+        pthread_mutex_unlock(&g_busy_cfg_lock);            \
+    }                                                      \
+    type get(void)                                         \
+    {                                                      \
+        pthread_mutex_lock(&g_busy_cfg_lock);              \
+        type v = g_busy_cfg.field;                         \
+        pthread_mutex_unlock(&g_busy_cfg_lock);            \
+        return v;                                          \
+    }
+BUSY_CFG_FIELD(float,    threshold_db,  modem_set_busy_threshold_db,  modem_get_busy_threshold_db)
+BUSY_CFG_FIELD(float,    hysteresis_db, modem_set_busy_hysteresis_db, modem_get_busy_hysteresis_db)
+BUSY_CFG_FIELD(uint32_t, on_debounce_ms, modem_set_busy_on_debounce_ms, modem_get_busy_on_debounce_ms)
+BUSY_CFG_FIELD(uint32_t, hang_ms,       modem_set_busy_hang_ms,       modem_get_busy_hang_ms)
+#undef BUSY_CFG_FIELD
+
 bool modem_channel_busy(void)
 {
     return atomic_load_explicit(&g_channel_busy, memory_order_relaxed);
@@ -605,6 +750,36 @@ static void note_rx_freq_offset(const modem_codec_t *codec)
     uint64_t now = monotonic_ms();
     atomic_store(&g_rx_foff_hz, hz);
     atomic_store(&g_rx_foff_ms, now ? now : 1);
+}
+
+/* Carousel session seed (see arq_modem_set_crc_seed_fn).  While set, HARQ is
+ * off: consecutive carousel frames are different codewords, never copies. */
+static _Atomic bool g_crc_seed_active = false;
+/* The seed itself, and a count of every change: the extra receiver's
+ * decoders are not in the pool modem_apply_crc_seed walks, so each applies
+ * the seed to its own instances when it sees the count move. */
+static _Atomic uint32_t g_crc_seed_value = 0;
+static _Atomic uint32_t g_crc_seed_gen = 0;
+
+/* The peer's offset, for the pattern detectors (mfsk_pattern_set_rx_offset):
+ * from its own MFSK frames only, those that carry the session's seed -- not a
+ * CALL from another station, nor an OFDM frame, which decodes only within the
+ * patterns' own search anyway.  The MFSK decoders search +/-94 Hz at every
+ * geometry; the pattern detector, centred, about 90 at the floor's and 45 at
+ * the 500 Hz floor's (BW500): a link between the two moved data and lost
+ * every ACK and BREAK (N3JXB and KG9NI, 2026-11-23: ~100 Hz apart, 0 of 13
+ * patterns heard).  The offset is in Hz whichever MFSK measured it.  Cleared when a session's seed is set or dropped
+ * (modem_apply_crc_seed).  Caller holds the codec instance's lock. */
+static void note_peer_pattern_offset(const modem_codec_t *codec, int mode, bool seeded)
+{
+    float hz;
+    if (!seeded || !atomic_load(&g_crc_seed_active) || !mercury_mode_is_mfsk(mode) ||
+        !codec->be->get_freq_offset || !codec->be->get_freq_offset(codec->ctx, &hz))
+        return;
+    float was = mfsk_pattern_rx_offset();
+    mfsk_pattern_set_rx_offset(hz);
+    if (fabsf(hz - was) >= 15.0f)
+        HLOGI("modem-rx", "the peer's MFSK arrives %+.0f Hz off: its patterns are looked for there", (double)hz);
 }
 
 bool modem_get_rx_freq_offset(float *hz, uint64_t *age_ms)
@@ -638,6 +813,8 @@ static bool is_supported_split_mode(int mode)
            mode == FREEDV_MODE_DATAN1 ||
            mode == FREEDV_MODE_QAM16N1 ||
            mode == FREEDV_MODE_QAM16N2 ||
+           mode == FREEDV_MODE_QAM64C2 ||
+           mode == FREEDV_MODE_QAM64C2W ||
            mode == MERCURY_MODE_MFSK ||
            mode == MERCURY_MODE_MFSK_N32 ||
            mode == MERCURY_MODE_MFSK_W2 ||
@@ -657,6 +834,8 @@ static bool is_payload_split_mode(int mode)
            mode == FREEDV_MODE_DATAN1 ||
            mode == FREEDV_MODE_QAM16N1 ||
            mode == FREEDV_MODE_QAM16N2 ||
+           mode == FREEDV_MODE_QAM64C2 ||
+           mode == FREEDV_MODE_QAM64C2W ||
            mode == MERCURY_MODE_MFSK ||
            mode == MERCURY_MODE_MFSK_N32 ||
            mode == MERCURY_MODE_MFSK_W2 ||
@@ -673,6 +852,9 @@ static const modem_backend_t *backend_for_mode(int mode)
         return &modem_backend_mfsk;
     if (mercury_mode_is_psk(mode))
         return &modem_backend_psk;
+    /* The control mode's decoder hears the short control frame too. */
+    if (mode == FREEDV_MODE_DATAC16)
+        return &modem_backend_ctl;
     return &modem_backend_freedv;
 }
 
@@ -706,6 +888,11 @@ static int pool_open_mode_locked(int mode, int frames_per_burst, int verbosity)
     return 0;
 }
 
+/* What the pool was opened with: the extra receiver's own instances are
+ * configured the same way, so they decode exactly what the pool's do. */
+static int g_pool_frames_per_burst = 1;
+static int g_pool_verbosity = 0;
+
 static int init_mode_pool_locked(int frames_per_burst, int freedv_verbosity)
 {
     static const int pool_modes[] = {
@@ -716,9 +903,14 @@ static int init_mode_pool_locked(int frames_per_burst, int freedv_verbosity)
         /* the BW2750 and BW500 rungs (car_session_level_mode) */
         FREEDV_MODE_DATAC17W, FREEDV_MODE_QAM16C2W, FREEDV_MODE_DATAN1,
         FREEDV_MODE_QAM16N1, FREEDV_MODE_QAM16N2,
+        FREEDV_MODE_QAM64C2, FREEDV_MODE_QAM64C2W,   /* rung 7 */
         MERCURY_MODE_MFSK_W2,          /* BW2300/BW2750 rung 1 */
         MERCURY_MODE_PSK3,             /* BW2300/BW2750 rung 2 */
+        MERCURY_MODE_PSKC,             /* the short control frame (transmit; the control
+                                        * mode's decoder hears it) */
     };
+    _Static_assert(sizeof(pool_modes) / sizeof(pool_modes[0]) <= MODEM_POOL_MAX,
+                   "pool_modes[] has more modes than MODEM_POOL_MAX slots");
     clear_mode_pool_locked();
     for (size_t i = 0; i < sizeof(pool_modes) / sizeof(pool_modes[0]); i++)
     {
@@ -731,14 +923,82 @@ static int init_mode_pool_locked(int frames_per_burst, int freedv_verbosity)
     return 0;
 }
 
+/* Fill ctx (MODEM_POOL_MAX entries) by iterating the pool: the counts belong
+ * to the pool, not to a counter.  Caller holds modem_pool_lock. */
+static int pool_acq_fold_contexts_locked(void **ctx)
+{
+    int n = 0;
+
+    for (int i = 0; i < modem_mode_pool_n; i++)
+    {
+        const modem_pool_slot_t *s = &modem_mode_pool[i];
+        if (s->codec.be == &modem_backend_freedv)
+            ctx[n++] = s->codec.ctx;
+        else if (s->codec.be == &modem_backend_ctl)
+            ctx[n++] = modem_ctl_freedv_ctx(s->codec.ctx);
+    }
+    return n;
+}
+
 /* Which per-instance lock guards this codec context.  Pool slots are filled
  * once in init_modem and never move, so this needs no lock of its own: the
  * pointers it compares against are stable for the life of the process. */
+/* Instances outside the pool that one RX worker owns -- the MFSK call
+ * listeners' and the monitor decoders' -- each get a lock of their own here.
+ * They used to share modem_inst_lock_other, which a decoder holds across the
+ * demodulation, so all of them ran one at a time: with MONITOR ON that was
+ * ten monitor decoders and the call listener on one core, which fell behind
+ * real time on a Pi Zero 2W, the call listener's ring among those that
+ * overflowed, while the other three cores idled (#753).
+ *
+ * Registered before the owning worker starts and released after it is
+ * joined, so a lookup never races its own entry's registration. */
+#define MODEM_OWN_INST_MAX 32
+static _Atomic(void *)  modem_own_inst_ctx[MODEM_OWN_INST_MAX];
+static pthread_mutex_t  modem_own_inst_lock[MODEM_OWN_INST_MAX];
+static pthread_once_t   modem_own_inst_once = PTHREAD_ONCE_INIT;
+
+static void modem_own_inst_init(void)
+{
+    for (int i = 0; i < MODEM_OWN_INST_MAX; i++)
+        pthread_mutex_init(&modem_own_inst_lock[i], NULL);
+}
+
+/* Give a worker-owned instance its own lock.  With the table full it keeps
+ * the shared one: correct, just not parallel. */
+static void modem_own_inst_register(void *ctx)
+{
+    if (!ctx)
+        return;
+    pthread_once(&modem_own_inst_once, modem_own_inst_init);
+    for (int i = 0; i < MODEM_OWN_INST_MAX; i++)
+    {
+        void *expected = NULL;
+        if (atomic_compare_exchange_strong(&modem_own_inst_ctx[i], &expected, ctx))
+            return;
+    }
+    HLOGW("modem", "no private lock left for a decoder instance: it shares one");
+}
+
+static void modem_own_inst_release(void *ctx)
+{
+    if (!ctx)
+        return;
+    for (int i = 0; i < MODEM_OWN_INST_MAX; i++)
+    {
+        void *expected = ctx;
+        if (atomic_compare_exchange_strong(&modem_own_inst_ctx[i], &expected, NULL))
+            return;
+    }
+}
+
 static pthread_mutex_t *modem_inst_lock_for(void *ctx)
 {
     if (!ctx) return &modem_inst_lock_other;
     for (int i = 0; i < modem_mode_pool_n; i++)
         if (modem_mode_pool[i].codec.ctx == ctx) return &modem_inst_lock[i];
+    for (int i = 0; i < MODEM_OWN_INST_MAX; i++)
+        if (atomic_load(&modem_own_inst_ctx[i]) == ctx) return &modem_own_inst_lock[i];
     return &modem_inst_lock_other;
 }
 
@@ -805,6 +1065,10 @@ static uint32_t bitrate_level_from_payload_mode(int mode)
         return 29;
     case FREEDV_MODE_QAM16N2:
         return 30;
+    case FREEDV_MODE_QAM64C2:
+        return 31;
+    case FREEDV_MODE_QAM64C2W:
+        return 32;
     case MERCURY_MODE_MFSK:
         return 100;
     case MERCURY_MODE_MFSK_N32:
@@ -1003,6 +1267,16 @@ static int beacon_next_mode(void)
     return mode;
 }
 
+/* The next one is Mercury's own gateway beacon (layout 2), not a host's. */
+static bool beacon_next_is_gateway(void)
+{
+    pthread_mutex_lock(&beacon_lock);
+    bool gw = beacon_n > 0 &&
+              frame_header_extension(beacon_q[beacon_head].frame[0]) == GW_BEACON_LAYOUT;
+    pthread_mutex_unlock(&beacon_lock);
+    return gw;
+}
+
 static bool beacon_take(beacon_t *out)
 {
     pthread_mutex_lock(&beacon_lock);
@@ -1015,6 +1289,82 @@ static bool beacon_take(beacon_t *out)
     }
     pthread_mutex_unlock(&beacon_lock);
     return have;
+}
+
+/* --- Gateway beacon ([beacon], discussion #553) ---------------------------
+ * When it is due and Mercury listens for calls with nothing else under way,
+ * queue one layout-2 station message on DATAC16; the station-message path
+ * below then sends it when the channel is clear, as it does a host's. */
+static void gw_beacon_tick(const arq_runtime_snapshot_t *snap, bool arq_tx_queued)
+{
+    static bool warned_call = false;
+
+    if (!gw_beacon_enabled())
+        return;
+    uint64_t now = virtual_clock_enabled() ? time_now_ms() : monotonic_ms();
+    /* An unattended beacon never keys over a heard channel: a Mercury frame
+     * being decoded, or, with [channel] busy_detect on, any signal.  It is
+     * tried again 30-90 s later (gw_beacon_due). */
+    bool idle = snap && snap->listening_for_calls && !arq_tx_queued &&
+                !arq_session_active() && !bcast_carousel_sending() &&
+                beacon_next_mode() < 0 && !arq_channel_heard();
+    if (!gw_beacon_due(now, idle))
+        return;
+
+    gw_beacon_t b;
+    memset(&b, 0, sizeof(b));
+    char call[CALLSIGN_MAX_SIZE];
+    arq_conn_get_calls(call, NULL, NULL, sizeof(call));
+    size_t call_len = strlen(call);
+    if (call_len == 0 || call_len >= sizeof(b.call))
+    {
+        if (!warned_call)
+            HLOGW("modem", "Gateway beacon not sent: callsign '%s' does not fit it "
+                           "(1 to %d characters, A-Z 0-9 - / .)",
+                  call, GW_BEACON_CALL_MAX);
+        warned_call = true;
+        return;
+    }
+    memcpy(b.call, call, call_len + 1);
+
+    uint32_t frequency_hz = 0;
+    gw_beacon_get_config(NULL, b.grid, &frequency_hz, NULL);
+    b.service = gw_beacon_next_service();   /* one a beacon, in turn */
+    if (frequency_hz == 0)
+    {
+        /* No [beacon] frequency_hz: the radio's dial, if Mercury reads it
+         * (CAT through Hamlib, or a radio it tunes itself) and the reading
+         * is recent.  Otherwise the beacon says the frequency is unknown. */
+        uint64_t hz = 0, age_ms = 0;
+        if (radio_io_get_frequency(true, &hz, &age_ms) && hz > 0 &&
+            hz <= UINT32_MAX && age_ms < 300000)
+            frequency_hz = (uint32_t)hz;
+    }
+    b.frequency_hz = frequency_hz;
+    b.bw_hz = arq_get_bw();
+
+    uint8_t frame[GW_BEACON_LEN];
+    if (gw_beacon_build(frame, &b) < 0)
+    {
+        if (!warned_call)
+            HLOGW("modem", "Gateway beacon not sent: callsign '%s' does not fit it "
+                           "(1 to %d characters, A-Z 0-9 - / .)",
+                  call, GW_BEACON_CALL_MAX);
+        warned_call = true;
+        return;
+    }
+    warned_call = false;
+
+    char desc[96];
+    gw_beacon_format(&b, desc, sizeof(desc));
+    int rc = modem_beacon_send(frame, sizeof(frame), FREEDV_MODE_DATAC16);
+    if (rc == 0)
+    {
+        gw_beacon_service_sent(b.service);  /* not queued: it keeps its turn */
+        HLOGI("modem", "Gateway beacon queued: %s", desc);
+    }
+    else
+        HLOGW("modem", "Gateway beacon not queued (%d): %s", rc, desc);
 }
 
 void modem_set_monitor_enabled(bool enabled)
@@ -1126,12 +1476,25 @@ try_shm_connect2:
     
     HLOGI("modem", "Created data buffers for ARQ and BROADCAST datalink, tx/rx paths.");
 
+    g_pool_frames_per_burst = frames_per_burst;
+    g_pool_verbosity = freedv_verbosity;
     pthread_mutex_lock(&modem_pool_lock);
     if (init_mode_pool_locked(frames_per_burst, freedv_verbosity) < 0)
     {
         pthread_mutex_unlock(&modem_pool_lock);
         HLOGE("modem", "Failed to initialize persistent FreeDV pool");
         return -1;
+    }
+    if (modem_freedv_acq_fold_setting())
+    {
+        void *contexts[MODEM_POOL_MAX];
+        char line[256];
+        int n = pool_acq_fold_contexts_locked(contexts);
+        int declined = modem_freedv_acq_fold_log_line(contexts, n, line, sizeof(line));
+        if (declined > 0)
+            HLOGW("modem", "%s", line);
+        else
+            HLOGI("modem", "%s", line);
     }
 
     size_t payload_bytes_per_modem_frame = 0;
@@ -1182,6 +1545,33 @@ try_shm_connect2:
                      i ? "/" : "", mode_name_from_enum(modem_mode_pool[i].mode));
         HLOGI("modem", "Initialized persistent mode pool (%d modes: %s), frames per burst: %d",
               modem_mode_pool_n, names, frames_per_burst);
+    }
+    /* Every LDPC instance decodes with the flat-array decoder and its SIMD
+     * kernels; say which one the modem pool picked. */
+    {
+        const char *kernel = NULL;
+        int instances = 0;
+
+        for (int i = 0; i < modem_mode_pool_n; i++)
+        {
+            modem_codec_t *codec = &modem_mode_pool[i].codec;
+            const char *candidate = NULL;
+
+            if (codec->be == &modem_backend_freedv)
+                candidate = modem_freedv_ldpc_kernel(codec->ctx);
+            else if (codec->be == &modem_backend_ctl)
+                candidate = modem_freedv_ldpc_kernel(modem_ctl_freedv_ctx(codec->ctx));
+            else
+                continue;
+            if (candidate == NULL)
+                continue;
+            instances++;
+            if (kernel == NULL)
+                kernel = candidate;
+        }
+
+        if (kernel != NULL)
+            HLOGI("modem", "LDPC decoder: %s (%d instances)", kernel, instances);
     }
     HLOGI("modem", "Active FreeDV mode at startup: %d (%s), verbosity: %d", mode, mode_name_from_enum(mode), freedv_verbosity);
     HLOGI("modem", "Modem expects sample rate: %d Hz", modem_sample_rate);
@@ -1266,11 +1656,20 @@ int run_tests_tx(generic_modem_t *g_modem)
      * end (send_modulated_data), so leaving here leaves the radio unkeyed. */
     while (!mercury_stop)
     {
+        /* Bytes that look random, as real traffic does (the carousel fills a
+         * frame's spare room the same way).  A frame of zeros puts one symbol
+         * on every carrier: it clips into peaks and reads several dB off on
+         * the SNR estimate, so the maps fitted from these frames
+         * (utils/snr_calib_sweep.sh) would not hold for real data. */
+        uint32_t x = 0x6D2B79F5u * (uint32_t)(counter + 1);
         for (size_t i = 0; i < payload_size; i++)
         {
-            buffer[i] = 0;
+            x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+            buffer[i] = (uint8_t)(x >> 24);
         }
-        buffer[counter % payload_size] = 1;
+        buffer[0] = (uint8_t)(counter >> 8);
+        if (payload_size > 1)
+            buffer[1] = (uint8_t)counter;
         counter++;
 
         send_modulated_data(g_modem, buffer, 1);
@@ -1433,6 +1832,10 @@ static void append_burst_audio(const modem_codec_t *codec, const uint8_t *bytes_
     for (int i = 0; i < frames; i++)
     {
         memcpy(frame_with_crc, &bytes_in[payload_bytes * i], payload_bytes);
+        /* Receive diversity: the extra receiver will hear this frame at full
+         * strength; the filter must know it is ours (rx_diversity.h). */
+        if (atomic_load(&g_div_active))
+            rxdiv_note_tx(frame_with_crc, payload_bytes, monotonic_ms());
         uint16_t crc16 = freedv_gen_crc16(frame_with_crc, payload_bytes) ^ crc_seed;
         frame_with_crc[bytes_per_modem_frame - 2] = crc16 >> 8;
         frame_with_crc[bytes_per_modem_frame - 1] = crc16 & 0xff;
@@ -1449,40 +1852,39 @@ static void append_burst_audio(const modem_codec_t *codec, const uint8_t *bytes_
 
 /* Key the transmitter, play `total_samples` of pre-built audio, unkey.  ARQ's
  * TX_STARTED reports the modem's current mode, so set that first. */
-/* ABORT cuts what the TX worker took before it (arq_modem_cut_tx).  Each cut
- * moves g_tx_cut_gen on; the worker notes the count as it takes each action
- * off the queue (g_tx_taken_gen, its thread only), and what it took before a
- * cut is cut -- on the air, or not keyed at all if the cut came while it was
- * still being built (#592 review: a keydown taken, not yet keyed, played its
- * whole 27 s).  The ABORT's own DISCONNECT is queued after the cut, so it is
- * taken at the new count and plays out whole. */
-static _Atomic unsigned g_tx_cut_gen = 0;
+/* A carousel keydown belongs to the generation in which it was queued.
+ * Sampling only after dequeue misses an ABORT while the worker is asleep
+ * or preempted: the old keydown can then play its whole 27 s. */
+/* Why the last cut was asked for: a string literal, for the log. */
+static _Atomic(const char *) g_tx_cut_why = "session over";
 static unsigned         g_tx_taken_gen = 0;
 /* Only the TX worker's transmissions are cut: another caller of key_and_play
  * (run_tests_tx, -t) never takes an action, and its count would be stale. */
 static pthread_t        g_tx_worker;
 static _Atomic bool     g_tx_worker_known = false;
 
-static void modem_cut_tx(void)
+static void modem_cut_tx(const char *why)
 {
-    atomic_fetch_add(&g_tx_cut_gen, 1);
+    if (why)
+        atomic_store(&g_tx_cut_why, why);
 }
 
 /* The TX worker, as it takes an action (or none) off the queue. */
-static void tx_note_taken(void)
+static void tx_note_taken(const arq_action_t *action)
 {
     if (!atomic_load(&g_tx_worker_known))
     {
         g_tx_worker = pthread_self();
         atomic_store(&g_tx_worker_known, true);
     }
-    g_tx_taken_gen = atomic_load(&g_tx_cut_gen);
+    g_tx_taken_gen = action && action->type == ARQ_ACTION_TX_KEYDOWN
+                   ? action->cut_gen : arq_modem_cut_generation();
 }
 
 static bool tx_cut_asked(void)
 {
     return atomic_load(&g_tx_worker_known) && pthread_equal(pthread_self(), g_tx_worker) &&
-           atomic_load(&g_tx_cut_gen) != g_tx_taken_gen;
+           arq_modem_cut_generation() != g_tx_taken_gen;
 }
 
 /* The cut, if one was asked for: the audio not yet played is dropped, so the
@@ -1495,9 +1897,12 @@ static bool tx_cut_now(void)
     return true;
 }
 
-static void key_and_play(generic_modem_t *g_modem, int32_t *tx_buffer, size_t total_samples,
-                         float peak_fs)
+static void key_and_play(int mode, size_t frame_size, int32_t *tx_buffer,
+                         size_t total_samples, float peak_fs)
 {
+    /* A pattern has no coded frame. Keep its short ACK or BREAK intact,
+     * as before; only a coded keydown participates in TX cancellation. */
+    bool coded = frame_size != 0;
     /* Publish the post-gain, pre-saturation TX peak for the UI meter.
      * peak_fs was accumulated as |fs| inside tx_sample_with_gain before any
      * clamping, so it reflects the true level: at 0 dBFS the signal is right
@@ -1519,7 +1924,7 @@ static void key_and_play(generic_modem_t *g_modem, int32_t *tx_buffer, size_t to
 
     /* === STEP 2: Key transmitter and send pre-generated audio === */
 
-    if (tx_cut_asked())
+    if (coded && tx_cut_asked())
     {
         /* Cut before it keyed: the carousel still waits for its end. */
         HLOGI("modem-tx", "keydown dropped before keying (ABORT)");
@@ -1527,7 +1932,7 @@ static void key_and_play(generic_modem_t *g_modem, int32_t *tx_buffer, size_t to
         return;
     }
     ptt_on();
-    arq_modem_ptt_on(g_modem->mode, g_modem->payload_bytes_per_modem_frame + 2);
+    arq_modem_ptt_on(mode, frame_size);
 
     if (virtual_clock_enabled())
     {
@@ -1551,9 +1956,9 @@ static void key_and_play(generic_modem_t *g_modem, int32_t *tx_buffer, size_t to
                (size_buffer(playback_buffer) > 0 ||
                 time_now_ms() < t0_ms + burst_ms + tail_ms))
         {
-            if (tx_cut_now())
+            if (coded && tx_cut_now())
             {
-                HLOGI("modem-tx", "keydown cut short (ABORT)");
+                HLOGI("modem-tx", "keydown cut short (%s)", atomic_load(&g_tx_cut_why));
                 break;
             }
             uint64_t now = time_now_ms();
@@ -1601,9 +2006,10 @@ static void key_and_play(generic_modem_t *g_modem, int32_t *tx_buffer, size_t to
          * on a HERMES SHM station the radio daemon holds it there. */
         while (waited_us < playback_duration_us && !mercury_stop)
         {
-            if (tx_cut_now())
+            if (coded && tx_cut_now())
             {
-                HLOGI("modem-tx", "keydown cut short (ABORT) %llu of %llu ms in",
+                HLOGI("modem-tx", "keydown cut short (%s) %llu of %llu ms in",
+                      atomic_load(&g_tx_cut_why),
                       (unsigned long long)(waited_us / 1000ULL),
                       (unsigned long long)(playback_duration_us / 1000ULL));
                 break;
@@ -1690,7 +2096,7 @@ int send_modulated_data(generic_modem_t *g_modem, uint8_t *bytes_in, int frames_
     }
 
     size_t total_samples = 0;
-    float tx_gain = atomic_load(&g_tx_gain);
+    float tx_gain = tx_gain_now();
     float peak_fs = 0.0f;  /* pre-saturation peak magnitude across this burst */
 
     for (int i = 0; i < samples_head; i++)
@@ -1701,7 +2107,8 @@ int send_modulated_data(generic_modem_t *g_modem, uint8_t *bytes_in, int frames_
         tx_buffer[total_samples++] = 0;
     pthread_mutex_unlock(ilock);
 
-    key_and_play(g_modem, tx_buffer, total_samples, peak_fs);
+    key_and_play(g_modem->mode, g_modem->payload_bytes_per_modem_frame + 2,
+                 tx_buffer, total_samples, peak_fs);
 
     free(tx_buffer);
     free(mod_out_short);
@@ -1776,7 +2183,7 @@ static int send_modulated_keydown(generic_modem_t *g_modem, const arq_keydown_t 
     }
 
     size_t total = 0;
-    float tx_gain = atomic_load(&g_tx_gain);
+    float tx_gain = tx_gain_now();
     float peak_fs = 0.0f;
     for (int i = 0; i < FREEDV_FS_8000 * TX_HEAD_SILENCE_MS / 1000; i++)
         tx_buffer[total++] = 0;
@@ -1811,7 +2218,8 @@ static int send_modulated_keydown(generic_modem_t *g_modem, const arq_keydown_t 
     }
 
     maybe_switch_modem_mode(g_modem, kd->f[0].mode, RX, true);
-    key_and_play(g_modem, tx_buffer, total, peak_fs);
+    key_and_play(g_modem->mode, g_modem->payload_bytes_per_modem_frame + 2,
+                 tx_buffer, total, peak_fs);
 
     free(tx_buffer);
     free(mod_out_short);
@@ -1821,8 +2229,7 @@ static int send_modulated_keydown(generic_modem_t *g_modem, const arq_keydown_t 
 /* Switch to an action's mode, check its frame size, and read its frames out
  * of the ARQ TX ring into *buf (grown as needed).  0 on success. */
 static int read_action_frames(generic_modem_t *modem, const arq_action_t *action,
-                              bool arq_policy_ready, uint8_t **buf, size_t *cap,
-                              int *frames_out)
+                              uint8_t **buf, size_t *cap, int *frames_out)
 {
     cbuf_handle_t ring = NULL;
     if (action->type == ARQ_ACTION_TX_CONTROL)
@@ -1832,7 +2239,11 @@ static int read_action_frames(generic_modem_t *modem, const arq_action_t *action
     else
         return -1;
 
-    if (action->mode >= 0 && arq_policy_ready)
+    /* Whatever tx_thread's snapshot said: it is taken before the wait for an
+     * action, and an action comes only from a running ARQ.  At startup the
+     * snapshot said "not ready", the mode stayed, and an MFSK CALL went out as
+     * seven raw DATAC16 frames. */
+    if (action->mode >= 0)
         maybe_switch_modem_mode(modem, action->mode, RX, true);
 
     pthread_mutex_lock(&modem_pool_lock);
@@ -1864,14 +2275,10 @@ static int read_action_frames(generic_modem_t *modem, const arq_action_t *action
     return 0;
 }
 
-/* Emit a Welch-Costas MFSK pattern ACK.  Sibling of send_modulated_data:
- * reuses the same head-silence / ptt_on / playback / ptt_off path so the
- * TX_STARTED/TX_COMPLETE events fire identically to a coded frame.  The tone
- * burst is generated at the MFSK passband geometry (8 kHz); the mode argument
- * only names which payload mode the ARQ layer keyed at (for logging). */
-static int send_pattern_ack(generic_modem_t *g_modem, int mode, int pattern_kind)
+/* Play the pattern on the same clock and with the same relay delay
+ * as a coded frame, without changing the modem's current codec. */
+static int send_pattern_ack(int pattern_kind)
 {
-    (void)mode;
     if (atomic_load(&g_tune_active))
     {
         HLOGW("modem", "TX suppressed: tuning carrier active (send TUNE OFF)");
@@ -1891,9 +2298,8 @@ static int send_pattern_ack(generic_modem_t *g_modem, int mode, int pattern_kind
         return -1;
     }
 
-    int samples_head = FREEDV_FS_8000 * 100 / 1000;   /* 100 ms head silence  */
-    int inter_burst  = 200;
-    int samples_tail = FREEDV_FS_8000 * inter_burst / 1000;
+    int samples_head = FREEDV_FS_8000 * TX_HEAD_SILENCE_MS / 1000;
+    int samples_tail = FREEDV_FS_8000 * TX_TAIL_SILENCE_MS / 1000;
     size_t total = (size_t)samples_head + (size_t)n_pat + (size_t)samples_tail;
 
     int32_t *tx_buffer = (int32_t *)malloc(total * sizeof(int32_t));
@@ -1904,7 +2310,7 @@ static int send_pattern_ack(generic_modem_t *g_modem, int mode, int pattern_kind
     }
 
     size_t k = 0;
-    float tx_gain = atomic_load(&g_tx_gain);
+    float tx_gain = tx_gain_now();
     float peak_fs = 0.0f;
     for (int i = 0; i < samples_head; i++) tx_buffer[k++] = 0;
     /* MFSK generator emits int16 passband; scale up to int32 with tx_gain. */
@@ -1913,27 +2319,7 @@ static int send_pattern_ack(generic_modem_t *g_modem, int mode, int pattern_kind
     for (int i = 0; i < samples_tail; i++) tx_buffer[k++] = 0;
     free(pat);
 
-    {
-        float dbfs = -120.0f;
-        if (peak_fs > 0.0f)
-        {
-            float lin = peak_fs / 2147483648.0f;
-            dbfs = 20.0f * log10f(lin);
-            if (dbfs < -120.0f) dbfs = -120.0f;
-        }
-        atomic_store(&g_tx_peak_dbfs, dbfs);
-    }
-
-    ptt_on();
-    arq_modem_ptt_on(MERCURY_MODE_MFSK, 0);
-    usleep(10000);
-    write_buffer(playback_buffer, (uint8_t *)tx_buffer, total * sizeof(int32_t));
-    uint64_t playback_duration_us = ((uint64_t)total * 1000000ULL) / FREEDV_FS_8000;
-    usleep((useconds_t)playback_duration_us);
-    usleep(TAIL_TIME_US);
-    ptt_off();
-    arq_modem_ptt_off();
-
+    key_and_play(MERCURY_MODE_MFSK, 0, tx_buffer, total, peak_fs);
     free(tx_buffer);
     HLOGD("modem-tx", "Pattern ACK sent (%s)",
           pattern_kind == 1 ? "BREAK" : "ACK");
@@ -2092,7 +2478,18 @@ typedef struct {
     size_t bytes_cap;
     int last_sync;      /* previous sync state, for change detection */
     int backlog;        /* samples queued behind the chunk being decoded */
+    /* Receive diversity: which receiver this decoder hears (0 = the main
+     * radio), and the lock of its own instances when it is not the main
+     * radio's (NULL: the pool's per-instance locks, modem_inst_lock_for). */
+    int branch;
+    pthread_mutex_t *own_lock;
 } rx_decoder_state_t;
+
+/* The lock that guards the instance this decoder decodes with. */
+static pthread_mutex_t *rx_state_lock(const rx_decoder_state_t *state)
+{
+    return state->own_lock ? state->own_lock : modem_inst_lock_for(state->codec.ctx);
+}
 
 typedef struct {
     int sync;
@@ -2100,6 +2497,7 @@ typedef struct {
     float snr_est;
     bool snr_valid;
     bool frame_decoded;
+    bool reported;      /* a decoder said its state: without it, sync 0 is no news */
 } rx_metrics_accum_t;
 
 static void rx_metrics_update(rx_metrics_accum_t *metrics, int sync, float snr, int rx_status, bool frame_decoded)
@@ -2107,6 +2505,7 @@ static void rx_metrics_update(rx_metrics_accum_t *metrics, int sync, float snr, 
     if (!metrics)
         return;
 
+    metrics->reported = true;
     if (sync)
         metrics->sync = 1;
     metrics->rx_status |= rx_status;
@@ -2140,15 +2539,16 @@ static int harq_enabled(void)
     return !(e && e[0] == '0');
 }
 
-/* Carousel session seed (see arq_modem_set_crc_seed_fn).  While set, HARQ is
- * off: consecutive carousel frames are different codewords, never copies. */
-static _Atomic bool g_crc_seed_active = false;
 
 static void modem_apply_crc_seed(uint16_t seed)
 {
     atomic_store(&g_crc_seed_active, seed != 0);
-    /* The session's patterns, too: only its peer's ACK/BREAK count. */
+    atomic_store(&g_crc_seed_value, seed);
+    atomic_fetch_add(&g_crc_seed_gen, 1);
+    /* The session's patterns, too: only its peer's ACK/BREAK count -- at
+     * nominal until its first MFSK frame says where it is. */
     mfsk_pattern_set_session(seed);
+    mfsk_pattern_set_rx_offset(0.0f);
     pthread_mutex_lock(&modem_pool_lock);
     for (int i = 0; i < modem_mode_pool_n; i++)
     {
@@ -2207,7 +2607,12 @@ static int rx_decoder_bind_mode(rx_decoder_state_t *state, int mode)
              * here.  UNSYNC also zeroes its rxbuf, which once starved the
              * preamble normaliser (the was_tx regression); it cost no burst
              * in the test, down to one starting at once, and a decoder not
-             * synced is left exactly as it was. */
+             * synced is left exactly as it was.
+             *
+             * PSK never reports a sync, so it always loses what it holds:
+             * 60 % of a frame heard before the decoder left its rung, and
+             * the first 1.5 s of audio after its return completed it, every
+             * time (#628 review), a stale frame taken as fresh. */
             state->demod_count = 0;
 
             /* HARQ Chase soft-combining on the RX decoder.  Every ARQ burst
@@ -2228,7 +2633,7 @@ static int rx_decoder_bind_mode(rx_decoder_state_t *state, int mode)
             float snr_unused;
             if (codec.be->get_stats)
                 codec.be->get_stats(codec.ctx, &held, &snr_unused);
-            if (held && codec.be->unsync)
+            if ((held || mercury_mode_is_psk(mode)) && codec.be->unsync)
                 codec.be->unsync(codec.ctx);
             if (codec.be->harq_reset)
                 codec.be->harq_reset(codec.ctx);
@@ -2293,7 +2698,7 @@ static int rx_decoder_target_chunk_samples(const rx_decoder_state_t *state)
      * lock instead would leave it unsynchronised against
      * send_modulated_data(), which holds the instance lock while modulating on
      * the very same context when TX and this decoder share a mode. */
-    pthread_mutex_t *ilock = modem_inst_lock_for(state->codec.ctx);
+    pthread_mutex_t *ilock = rx_state_lock(state);
     pthread_mutex_lock(ilock);
     nin = state->codec.be->nin(state->codec.ctx);
     pthread_mutex_unlock(ilock);
@@ -2310,7 +2715,8 @@ static void process_received_frame(const uint8_t *data,
                                    float snr_est,
                                    int mode,
                                    bool seeded,
-                                   uint32_t age_ms)
+                                   uint32_t age_ms,
+                                   float fade_db)
 {
     size_t payload_nbytes;
     int frame_type;
@@ -2329,7 +2735,7 @@ static void process_received_frame(const uint8_t *data,
     {
         if (arq_policy_ready)
             arq_handle_carousel_frame(data, payload_nbytes, mode,
-                                      mode == FREEDV_MODE_DATAC16, snr_est, age_ms);
+                                      ARQ_MODE_IS_CONTROL(mode), snr_est, age_ms, fade_db);
         return;
     }
 
@@ -2365,11 +2771,18 @@ static void process_received_frame(const uint8_t *data,
         break;
     }
     case PACKET_TYPE_STATION:
+    {
         /* Whatever the decoder and its size: a beacon describes itself, and
          * the ones on DATAC16 and MFSK are heard by the control decoder and
          * the call listeners, at any listen mode. */
         broadcast_rx_frame((const uint8_t *)data, payload_nbytes, mode, snr_est);
+        /* Another station's ID (#754): IDHEARD to a host that asked. */
+        char id_call[STATION_ID_CALL_MAX + 1];
+        if (frame_header_extension(data[0]) == STATION_ID_LAYOUT &&
+            station_id_parse((const uint8_t *)data, payload_nbytes, id_call) == 0)
+            arq_station_id_heard(id_call, snr_est);
         break;
+    }
     default:
         HLOGW("modem-rx", "Unknown frame type received");
         break;
@@ -2388,12 +2801,15 @@ static void process_received_frame(const uint8_t *data,
  * transmitter is never keyed on account of what is heard here.  Frame parsing
  * and reporting live in monitor_frame.c so the path is unit-testable. */
 
-/* Every mode Mercury puts on the air: control, the payload ladder, DATAC13 and
- * the MFSK floor.  Mirrors the persistent pool (init_mode_pool_locked). */
+/* The BW2300 modes: control, the payload ladder up to 16-QAM, DATAC13 and
+ * the MFSK floor.  A subset of the persistent pool (init_mode_pool_locked):
+ * the BW500 and BW2750 rungs, MFSK2K, PSKC and the 64-QAM rung 7 are not
+ * monitored, as each monitored mode is a decoder of its own. */
 static const int monitor_modes[] = {
     FREEDV_MODE_DATAC16, FREEDV_MODE_DATAC15, FREEDV_MODE_DATAC13,
     FREEDV_MODE_DATAC4,  FREEDV_MODE_DATAC3,  FREEDV_MODE_DATAC1,
     FREEDV_MODE_DATAC17, FREEDV_MODE_QAM16C2, MERCURY_MODE_MFSK,
+    MERCURY_MODE_PSK3,                         /* BW2300/BW2750 rung 2 */
 };
 #define MONITOR_MODE_COUNT (sizeof(monitor_modes) / sizeof(monitor_modes[0]))
 
@@ -2417,6 +2833,152 @@ static void rx_decoder_consume_chunk(rx_decoder_state_t *state,
  * process entirely -- there is no single place down there to tee.
  *
  * Rings are cbuf_handle_t like every other audio path in the tree. */
+
+/* --- Receive diversity: an extra receiver's frame's age ------------------
+ *
+ * An extra receiver's frame is older than its decoder says by that
+ * receiver's delay behind the main radio, and the age is what ARQ times its
+ * answer from: the carousel anchors S's slots on now - age (car_on_frame),
+ * a lingering S its DISCONNECT (car_linger_slot), the callee its ACCEPT's
+ * go-ahead (call_too_late).  A delay estimated wrong moves that answer by
+ * the error.  specs/turns (CarouselTurns, EE/EL) shows the turn rules hold
+ * for an error up to M's guard either way and break at twice it, and the
+ * explorer on carousel.c (tests/sim, CAR_DIV) that any early error keys S
+ * before the slot M keeps for it, while late ones up to 1.3 s (OFDM) stay
+ * inside it.  docs/RX-DIVERSITY.md has the runs.
+ *
+ * So the estimate is the LOWEST of the recent measurements less a margin:
+ * while the delay stays within its recent range the error is never early,
+ * and at most (highest - lowest) + margin late.  A frame is answered on
+ * that estimate only when the bound is within DIV_ANCHOR_EPS_MS, well
+ * inside M's 700 ms guard, and the frame's true age (reported age plus the
+ * bound) is within its mode's decode bound.  Otherwise it goes up as decoded
+ * just too late: its data is taken, it is not answered (the carousel's
+ * rx_late, a late CALL), which every consumer already handles.  It costs
+ * the gain where the delay is unknown -- an extra receiver the main radio
+ * never matches -- and keeps the turn timing what the main radio's is. */
+#define DIV_ANCHOR_MIN_PAIRS RXDIV_ANCHOR_MIN_PAIRS  /* measurements before its frames are timed */
+#define DIV_ANCHOR_MARGIN_MS RXDIV_ANCHOR_MARGIN_MS  /* the estimate this far under the lowest    */
+#define DIV_ANCHOR_EPS_MS    300    /* the most the estimate may be off (late)   */
+
+/* Whether an extra receiver's frame can be answered, and the age it goes up
+ * with (*age_out): its own decoder's age plus the estimate when it can,
+ * past its mode's decode bound when it cannot (data only), with the reason
+ * in *why.  Decided before the duplicate filter sees the frame, which needs
+ * to know (rxdiv_admit_ex: a data-only copy does not swallow the main
+ * radio's). */
+static bool div_frame_age(int branch, int fmode, uint32_t age_ms, uint32_t *age_out,
+                          const char **why)
+{
+    int32_t lo, hi;
+    int n = rxdiv_branch_delay_range(branch, &lo, &hi);
+    /* Signed throughout: an extra receiver can be AHEAD of the main radio
+     * (same-host RTP, or the main path's own latency such as the impulse
+     * blanker's), and taking that as 0 would time its frames early. */
+    int64_t est = (int64_t)lo - DIV_ANCHOR_MARGIN_MS;
+    int64_t err_max = (int64_t)hi - est;          /* spread + margin */
+    int64_t late = (int64_t)age_ms + est;         /* the age it goes up with */
+    int64_t bound = car_decode_bound_ms(fmode);
+    bool timed = n >= DIV_ANCHOR_MIN_PAIRS && err_max <= DIV_ANCHOR_EPS_MS &&
+                 late >= 0 && (int64_t)age_ms + hi <= bound;
+    *why = timed ? NULL
+         : n < DIV_ANCHOR_MIN_PAIRS ? "delay not measured yet"
+         : err_max > DIV_ANCHOR_EPS_MS ? "delay too uncertain"
+         : late < 0 ? "decoded ahead of the main radio"
+         : "too late";
+    *age_out = (uint32_t)(timed || late > bound ? late : bound + 1);
+    return timed;
+}
+
+/* --- Receive diversity: the extra receiver's own decoder instances -------
+ *
+ * The extra receiver's workers mirror the main radio's planes (control,
+ * payload, the two MFSK call listeners) and decode whatever mode their main
+ * counterpart is on, but never with the pool's instances: a codec holds the
+ * frame it is demodulating, and two audio streams through one instance would
+ * corrupt both.  So each such worker keeps its own instances, opened the
+ * first time its plane needs a mode and configured as the pool's are.  Only
+ * that worker touches them, under one lock of its own (not
+ * modem_inst_lock_other, which every monitor and listener instance shares and
+ * would serialise a whole second set of decoders behind it).
+ *
+ * The session's CRC seed and HARQ rules reach them as they reach the pool
+ * (modem_apply_crc_seed), through g_crc_seed_gen. */
+#define DIV_POOL_MAX 24
+typedef struct {
+    int           mode;
+    modem_codec_t codec;
+} div_slot_t;
+
+typedef struct {
+    div_slot_t      slot[DIV_POOL_MAX];
+    int             n;
+    uint32_t        seed_gen;   /* the g_crc_seed_gen last applied */
+    pthread_mutex_t lock;
+} div_pool_t;
+
+/* The session's seed and HARQ, as modem_apply_crc_seed sets them on the
+ * pool.  Caller holds p->lock. */
+static void div_apply_session_locked(div_slot_t *sl, uint16_t seed)
+{
+    const modem_backend_t *be = sl->codec.be;
+    void *ctx = sl->codec.ctx;
+    bool control = sl->mode == FREEDV_MODE_DATAC16;
+    bool plain_ok = control || mercury_mode_is_mfsk(sl->mode);
+    if (be->set_crc_seed)
+        be->set_crc_seed(ctx, seed, plain_ok);
+    if (be->harq_reset)
+        be->harq_reset(ctx);
+    if (be->set_harq)
+        be->set_harq(ctx, !seed && !control && harq_enabled());
+}
+
+/* This worker's instance for `mode`, opened on first use; invalid when the
+ * mode cannot be opened. */
+static modem_codec_t div_pool_get(div_pool_t *p, int mode)
+{
+    uint32_t gen = atomic_load(&g_crc_seed_gen);
+    uint16_t seed = (uint16_t)atomic_load(&g_crc_seed_value);
+    if (gen != p->seed_gen)
+    {
+        pthread_mutex_lock(&p->lock);
+        for (int i = 0; i < p->n; i++)
+            div_apply_session_locked(&p->slot[i], seed);
+        pthread_mutex_unlock(&p->lock);
+        p->seed_gen = gen;
+    }
+    for (int i = 0; i < p->n; i++)
+        if (p->slot[i].mode == mode)
+            return p->slot[i].codec;
+    if (!is_supported_split_mode(mode) || p->n >= DIV_POOL_MAX)
+        return (modem_codec_t){0};
+
+    const modem_backend_t *be = backend_for_mode(mode);
+    void *ctx = be ? be->open(mode) : NULL;
+    if (!ctx)
+    {
+        HLOGW("modem-rx", "extra receiver: could not open %s", mode_name_from_enum(mode));
+        return (modem_codec_t){0};
+    }
+    if (be->configure)
+        be->configure(ctx, g_pool_frames_per_burst, 0);
+    div_slot_t *sl = &p->slot[p->n++];
+    sl->mode = mode;
+    sl->codec.be = be;
+    sl->codec.ctx = ctx;
+    pthread_mutex_lock(&p->lock);
+    div_apply_session_locked(sl, seed);
+    pthread_mutex_unlock(&p->lock);
+    return sl->codec;
+}
+
+static void div_pool_close(div_pool_t *p)
+{
+    for (int i = 0; i < p->n; i++)
+        p->slot[i].codec.be->close(p->slot[i].codec.ctx);
+    p->n = 0;
+}
+
 typedef struct {
     rx_decoder_state_t  state;
     cbuf_handle_t       ring;         /* int16 samples from the dispatcher   */
@@ -2438,6 +3000,9 @@ typedef struct {
      * instead of the ARQ FSM, and this worker never feeds link metrics or
      * bitrate/SRN telemetry. */
     bool                monitor;
+    /* Receive diversity: an extra receiver's worker decodes with its own
+     * instances (div_pool_get) for whatever mode it is set to. */
+    div_pool_t         *div;
     _Atomic bool        running;
     _Atomic bool        flush_req;    /* dispatcher asks: drop what you hold  */
     /* ...and the codec's sync with it: the frame it has part demodulated
@@ -2467,6 +3032,7 @@ static void rx_worker_publish_metrics(rx_worker_t *w, const rx_metrics_accum_t *
         w->metrics.snr_valid = true;
     }
     if (m->frame_decoded) w->metrics.frame_decoded = true;
+    if (m->reported) w->metrics.reported = true;
     pthread_mutex_unlock(&w->mlock);
 }
 
@@ -2482,6 +3048,7 @@ static void rx_metrics_merge(rx_metrics_accum_t *out, const rx_metrics_accum_t *
         out->snr_valid = true;
     }
     if (in->frame_decoded) out->frame_decoded = true;
+    if (in->reported) out->reported = true;
 }
 
 static void rx_worker_take_metrics(rx_worker_t *w, rx_metrics_accum_t *out)
@@ -2495,6 +3062,7 @@ static void rx_worker_take_metrics(rx_worker_t *w, rx_metrics_accum_t *out)
         out->snr_valid = true;
     }
     if (w->metrics.frame_decoded) out->frame_decoded = true;
+    if (w->metrics.reported) out->reported = true;
     memset(&w->metrics, 0, sizeof(w->metrics));
     pthread_mutex_unlock(&w->mlock);
 }
@@ -2510,20 +3078,21 @@ static void rx_worker_take_metrics(rx_worker_t *w, rx_metrics_accum_t *out)
  * next. */
 enum { RX_INFLIGHT_CTRL, RX_INFLIGHT_LISTEN, RX_INFLIGHT_LISTEN_ALT, RX_INFLIGHT_SLOTS };
 static _Atomic uint64_t g_rx_inflight_since_ms[RX_INFLIGHT_SLOTS];
+static _Atomic uint64_t g_rx_inflight_heard_ms[RX_INFLIGHT_SLOTS];   /* its decoder's last report */
 static _Atomic int      g_rx_inflight_mode[RX_INFLIGHT_SLOTS];
 
 static void rx_inflight_note(int slot, int mode, const rx_metrics_accum_t *m, uint64_t now)
 {
-    if (m->sync && !m->frame_decoded)
-    {
-        if (atomic_load(&g_rx_inflight_since_ms[slot]) == 0)
-        {
-            atomic_store(&g_rx_inflight_mode[slot], mode);
-            atomic_store(&g_rx_inflight_since_ms[slot], now);
-        }
-    }
-    else
-        atomic_store(&g_rx_inflight_since_ms[slot], 0);
+    uint64_t since = atomic_load(&g_rx_inflight_since_ms[slot]);
+    uint64_t heard = atomic_load(&g_rx_inflight_heard_ms[slot]);
+    uint64_t next = rx_inflight_next(since, heard, m->reported, m->sync != 0, m->frame_decoded, now);
+    if (m->reported)
+        atomic_store(&g_rx_inflight_heard_ms[slot], now);
+    if (next == since)
+        return;
+    if (!since)
+        atomic_store(&g_rx_inflight_mode[slot], mode);
+    atomic_store(&g_rx_inflight_since_ms[slot], next);
 }
 
 /* A slot locked onto a frame that can hold a scanning host: any but the
@@ -2577,7 +3146,7 @@ static int rx_decoder_bind_own(rx_decoder_state_t *state, modem_codec_t codec, i
     if (modem_codec_valid(&state->codec) && state->codec.ctx != codec.ctx &&
         state->codec.be->unsync)
     {
-        pthread_mutex_t *rl = modem_inst_lock_for(state->codec.ctx);
+        pthread_mutex_t *rl = rx_state_lock(state);
         pthread_mutex_lock(rl);
         state->codec.be->unsync(state->codec.ctx);
         pthread_mutex_unlock(rl);
@@ -2596,12 +3165,19 @@ static void *rx_worker_thread(void *arg)
     {
         if (atomic_load(&w->flush_req))
         {
-            if (atomic_exchange(&w->unsync_req, false) &&
-                modem_codec_valid(&w->state.codec) && w->state.codec.be->unsync)
+            /* A PSK decoder always drops its frame here: it reports no sync
+             * for anything else to drop it by, and the audio after the flush
+             * (our own keydown's end) would complete it as a fresh one. */
+            bool unsync = atomic_exchange(&w->unsync_req, false) ||
+                          mercury_mode_is_psk(w->state.mode);
+            void (*drop)(void *) = !modem_codec_valid(&w->state.codec) ? NULL
+                                 : unsync ? w->state.codec.be->unsync
+                                 : w->state.codec.be->flush;
+            if (drop)
             {
-                pthread_mutex_t *rl = modem_inst_lock_for(w->state.codec.ctx);
+                pthread_mutex_t *rl = rx_state_lock(&w->state);
                 pthread_mutex_lock(rl);
-                w->state.codec.be->unsync(w->state.codec.ctx);
+                drop(w->state.codec.ctx);
                 pthread_mutex_unlock(rl);
             }
             clear_buffer(w->ring);
@@ -2612,7 +3188,24 @@ static void *rx_worker_thread(void *arg)
         int mode = atomic_load(&w->mode);
         modem_codec_t own = mode == MERCURY_MODE_MFSK_N32 && modem_codec_valid(&w->own_narrow)
                           ? w->own_narrow : w->own_codec;
-        int bound = modem_codec_valid(&own)
+        int bound;
+        if (w->div)
+        {
+            /* An extra receiver's plane: its own instance for the mode.  One
+             * it comes back to may hold a failed frame's soft information
+             * from before, which the pool's bind clears; so here too. */
+            own = div_pool_get(w->div, mode);
+            void *was = w->state.codec.ctx;
+            bound = modem_codec_valid(&own) ? rx_decoder_bind_own(&w->state, own, mode) : -1;
+            if (bound == 0 && was != own.ctx && own.be->harq_reset)
+            {
+                pthread_mutex_lock(&w->div->lock);
+                own.be->harq_reset(own.ctx);
+                pthread_mutex_unlock(&w->div->lock);
+            }
+        }
+        else
+            bound = modem_codec_valid(&own)
                   ? rx_decoder_bind_own(&w->state, own, mode)
                   : rx_decoder_bind_mode(&w->state, mode);
         if (bound < 0)
@@ -2649,7 +3242,7 @@ static void *rx_worker_thread(void *arg)
             if (modem_codec_valid(&w->state.codec) && w->state.codec.be->unsync &&
                 !mercury_mode_is_mfsk(w->state.mode) && !mercury_mode_is_psk(w->state.mode))
             {
-                pthread_mutex_t *rl = modem_inst_lock_for(w->state.codec.ctx);
+                pthread_mutex_t *rl = rx_state_lock(&w->state);
                 pthread_mutex_lock(rl);
                 w->state.codec.be->unsync(w->state.codec.ctx);
                 pthread_mutex_unlock(rl);
@@ -2770,7 +3363,7 @@ static void rx_decoder_consume_chunk(rx_decoder_state_t *state,
          * different instances, so they must not exclude each other.
          * state->codec is owned by this decoder (set by rx_decoder_bind_mode
          * from the same thread), so reading it here needs no pool lock. */
-        pthread_mutex_t *ilock = modem_inst_lock_for(state->codec.ctx);
+        pthread_mutex_t *ilock = rx_state_lock(state);
         pthread_mutex_lock(ilock);
         if (!modem_codec_valid(&state->codec))
         {
@@ -2806,7 +3399,13 @@ static void rx_decoder_consume_chunk(rx_decoder_state_t *state,
                           (uint8_t)(nin & 0xff), (uint16_t)c);
         }
         nbytes_out = (size_t)be->rawdata_rx(ctx, state->bytes_out, state->demod_in);
-        if (nbytes_out > 0 && !monitor)
+        /* The mode the frame came on: the control codec decodes two. */
+        int fmode = nbytes_out > 0 && be->rx_mode ? be->rx_mode(ctx) : state->mode;
+        float fade_db = nbytes_out > 0 && be->rx_fade_db ? be->rx_fade_db(ctx) : 0.0f;
+        /* The main radio's frames set the link's telemetry; an extra
+         * receiver's decoders, like the monitors, only deliver frames. */
+        bool main_path = !monitor && state->branch == 0;
+        if (nbytes_out > 0 && main_path)
         {
             publish_link_bitrate(&state->codec, state->mode);
             note_rx_freq_offset(&state->codec);
@@ -2825,6 +3424,8 @@ static void rx_decoder_consume_chunk(rx_decoder_state_t *state,
         rx_status = be->get_rx_status(ctx);
         be->get_stats(ctx, &sync, &snr_est);
         bool seeded = nbytes_out > 0 && be->rx_crc_seeded && be->rx_crc_seeded(ctx);
+        if (nbytes_out > 0 && main_path)
+            note_peer_pattern_offset(&state->codec, state->mode, seeded);
         pthread_mutex_unlock(ilock);
 
         /* Diagnosis: what the decoder actually saw.  sync, the status bits and
@@ -2848,7 +3449,7 @@ static void rx_decoder_consume_chunk(rx_decoder_state_t *state,
              * estimate.  Ask it to drop that sync -- see rx_worker_thread.
              * Monitor decoders are their own instances and must not nudge the
              * live payload plane's sync. */
-            if (state->mode == FREEDV_MODE_DATAC16 && !monitor)
+            if (state->mode == FREEDV_MODE_DATAC16 && main_path)
                 atomic_store(&g_payload_resync_req, true);
 
             /* The audio captured after the frame's last sample and not yet
@@ -2856,24 +3457,93 @@ static void rx_decoder_consume_chunk(rx_decoder_state_t *state,
              * only within its mode's decode bound, docs/CAROUSEL-TURNS.md R4). */
             long behind = (long)state->backlog + state->demod_count + (sample_count - fed);
             uint32_t age_ms = behind > 0 ? (uint32_t)(behind * 1000L / FREEDV_FS_8000) : 0;
-            HLOGD("modem-rx", "Decoded frame mode=%d (%s) bytes=%zu snr=%.2f age=%u ms",
-                  state->mode,
-                  mode_name_from_enum(state->mode),
+            HLOGD("modem-rx", "Decoded frame mode=%d (%s) bytes=%zu snr=%.2f age=%u ms%s",
+                  fmode,
+                  mode_name_from_enum(fmode),
                   nbytes_out,
-                  snr_est, age_ms);
+                  snr_est, age_ms, state->branch ? " (extra receiver)" : "");
+            /* Receive diversity: the first receiver to decode a frame
+             * delivers it; the other's copy is dropped (rx_diversity.h).  An
+             * extra receiver's frame is older than its own decoder says, by
+             * that receiver's delay behind the main radio. */
+            if (!monitor && atomic_load(&g_div_active))
+            {
+                uint64_t end_ms = monotonic_ms() - age_ms;
+                bool own = false, again = false, timed = true;
+                uint32_t div_age = age_ms;
+                const char *why = NULL;
+                if (state->branch)
+                    timed = div_frame_age(state->branch, fmode, age_ms, &div_age, &why);
+                if (!rxdiv_admit_ex(state->branch, state->bytes_out, nbytes_out, fmode, end_ms,
+                                    timed, &own, &again))
+                {
+                    if (own)
+                    {
+                        HLOGD("modem-rx", "%s: our own frame, heard back by the extra receiver: dropped",
+                              mode_name_from_enum(fmode));
+                        goto next_step;
+                    }
+                    if (again)
+                        HLOGD("modem-rx", "%s: the main radio decoded it too, after the extra "
+                              "receiver: dropped (answered from the extra receiver's copy)",
+                              mode_name_from_enum(fmode));
+                    else
+                        HLOGD("modem-rx", "%s: duplicate of a frame the %s receiver delivered",
+                              mode_name_from_enum(fmode), state->branch ? "main" : "extra");
+                    /* A frame both decoded measured the extra receiver's
+                     * delay: say so the first time, and when it moves. */
+                    int32_t d = rxdiv_branch_delay_signed_ms(1);
+                    int32_t was = atomic_load(&g_div_logged_delay);
+                    if (rxdiv_branch_delay_measured(1) &&
+                        (was == INT32_MIN || (d > was ? d - was : was - d) >= 100) &&
+                        atomic_compare_exchange_strong(&g_div_logged_delay, &was, d))
+                        HLOGI("modem-rx", "extra receiver: %d ms %s the main radio "
+                              "(measured on frames both decoded)",
+                              d < 0 ? -d : d, d < 0 ? "ahead of" : "behind");
+                    /* The delay fell below the estimate its frames were timed
+                     * from: until now that estimate was early (rx_diversity.h). */
+                    int32_t dd, dlo;
+                    if (rxdiv_take_delay_drop(1, &dd, &dlo))
+                        HLOGW("modem-rx", "extra receiver: delay fell to %d ms, more than %d ms "
+                              "under the lowest before it (%d ms); a frame answered from it "
+                              "just before may have been timed early (the estimate now follows)",
+                              dd, DIV_ANCHOR_MARGIN_MS, dlo);
+                    goto next_step;
+                }
+                if (again)
+                    HLOGD("modem-rx", "%s: the main radio decoded it too, after the extra "
+                          "receiver: answered from the main radio's copy",
+                          mode_name_from_enum(fmode));
+                else if (state->branch && timed)
+                {
+                    atomic_fetch_add(&g_div_first_answered, 1);
+                    HLOGD("modem-rx", "%s frame from the extra receiver first, snr=%.1f: "
+                          "answered", mode_name_from_enum(fmode), snr_est);
+                }
+                else if (state->branch)
+                {
+                    atomic_fetch_add(&g_div_first_data, 1);
+                    HLOGD("modem-rx", "%s frame from the extra receiver first, snr=%.1f: "
+                          "data only, not answered (%s)", mode_name_from_enum(fmode), snr_est, why);
+                }
+                if (state->branch)
+                    age_ms = div_age;
+            }
             if (monitor)
                 process_monitor_frame(state->bytes_out, nbytes_out,
-                                      state->mode, snr_est);
+                                      fmode, snr_est);
             else
                 process_received_frame(state->bytes_out,
                                        nbytes_out,
                                        state->bytes_cap,
                                        arq_policy_ready,
                                        snr_est,
-                                       state->mode,
+                                       fmode,
                                        seeded,
-                                       age_ms);
+                                       age_ms,
+                                       fade_db);
         }
+next_step:
 
         /* Whole chunk fed and freedv produced nothing and wants no input
          * (nin==0): its internal buffer is drained — done with this chunk. */
@@ -2935,11 +3605,16 @@ void *tx_thread(void *g_modem)
         /* A station message waits out a session or a carousel, without
          * counting as traffic meanwhile: the session's actions are waited for
          * as usual. */
+        gw_beacon_tick(have_arq_snapshot ? &arq_snapshot : NULL, arq_tx_queued);
         int beacon_mode = beacon_next_mode();
         bool beacon_ready = beacon_mode >= 0 && !arq_tx_queued &&
                             !arq_session_active() && !bcast_carousel_sending();
+        /* Application backlog includes bytes in flight, not work this
+         * thread can send. Wait on the action queue so the FSM can wake
+         * us with its next keydown instead of polling after 100 ms. */
         bool local_tx_queued =
-            arq_tx_queued ||
+            (pending_arq_data > 0) ||
+            (pending_arq_control > 0) ||
             (pending_broadcast > 0) ||
             beacon_ready;
         if (arq_policy_ready && arq_snapshot.trx != TX && arq_tx_queued)
@@ -3010,13 +3685,13 @@ void *tx_thread(void *g_modem)
         }
         /* After the wait, not before it: a DISCONNECT queued behind an ABORT
          * that came during the wait is taken at the ABORT's count. */
-        tx_note_taken();
+        tx_note_taken(have_action ? &action : NULL);
 
         if (have_action && action.type == ARQ_ACTION_TX_PATTERN)
         {
             /* Pattern ACK: a self-contained MFSK tone burst.  Emit it directly
              * without touching the codec/mode (it is not a coded frame). */
-            if (send_pattern_ack(modem, action.mode, action.pattern_kind) == 0)
+            if (send_pattern_ack(action.pattern_kind) == 0)
                 sent_from_action = true;
             else
             {
@@ -3031,7 +3706,7 @@ void *tx_thread(void *g_modem)
             int a_frames = 0;
             if (action.type == ARQ_ACTION_MODE_SWITCH)
             {
-                if (action.mode >= 0 && arq_policy_ready)
+                if (action.mode >= 0)
                     maybe_switch_modem_mode(modem, action.mode, RX, true);
                 sent_from_action = true;
             }
@@ -3048,14 +3723,31 @@ void *tx_thread(void *g_modem)
                 free(action.keydown);
                 sent_from_action = true;
             }
-            else if (read_action_frames(modem, &action, arq_policy_ready,
-                                        &data, &data_size, &a_frames) == 0)
+            else if (read_action_frames(modem, &action, &data, &data_size,
+                                        &a_frames) == 0)
             {
-                if (send_modulated_data_with_cq_status(modem, data, a_frames) == 0)
+                /* The ARQ's own station ID (#754): it waits for the end of its
+                 * keydown, to place a call held behind it. */
+                bool station_id = action.type == ARQ_ACTION_TX_CONTROL && a_frames == 1 &&
+                                  frame_header_packet_type(data[0]) == PACKET_TYPE_STATION &&
+                                  frame_header_extension(data[0]) == STATION_ID_LAYOUT;
+                int rc = send_modulated_data_with_cq_status(modem, data, a_frames);
+                if (rc == 0)
                     sent_from_action = true;
                 else
                     HLOGW("modem-tx", "Failed to send queued TX action");
+                if (station_id)
+                    arq_notify_station_id_sent(rc == 0);
             }
+        }
+
+        /* The action may have changed the mode, and the sizes above are the old
+         * one's: what follows would key a frame cut to the wrong size, or read
+         * past the end of data.  Start over with the sizes of the mode now on. */
+        if (have_action)
+        {
+            beacon_wait_since = 0;
+            continue;
         }
 
         cbuf_handle_t arq_tx_buffer = (payload_bytes_per_modem_frame == 14) ? data_tx_buffer_arq_control : data_tx_buffer_arq;
@@ -3083,13 +3775,29 @@ void *tx_thread(void *g_modem)
             {
                 beacon_t b;
                 beacon_wait_since = 0;
-                if (beacon_take(&b) && b.len == payload_bytes_per_modem_frame && b.len <= data_size)
+                /* A host's message goes after ~10 s of a busy channel; the
+                 * gateway beacon is unattended, so it is dropped instead and
+                 * waits for its next turn. */
+                if (heard && beacon_next_is_gateway())
+                {
+                    if (beacon_take(&b))
+                        HLOGI("modem-tx", "Gateway beacon dropped: the channel stayed busy");
+                }
+                else if (beacon_take(&b) && b.len == payload_bytes_per_modem_frame && b.len <= data_size)
                 {
                     memcpy(data, b.frame, b.len);
                     HLOGI("modem-tx", "Sending station message on %s%s",
                           mode_name_from_enum(b.mode), heard ? " (the channel stayed busy)" : "");
                     if (send_modulated_data_with_cq_status(modem, data, 1) < 0)
                         HLOGW("modem-tx", "Failed to send station message");
+                    /* One beacon per station: a host that sends station
+                     * frames (radiod's position beacon) holds ours; a
+                     * station ID (layout 3) does not. */
+                    else if (gw_beacon_frame_holds(b.frame[0]) &&
+                             gw_beacon_host_sent(now) && gw_beacon_enabled())
+                        HLOGI("modem-tx", "A host sends station beacons: gateway beacon held "
+                                          "(until %d h after its last one)",
+                              GW_BEACON_HOST_HOLD_S / 3600);
                 }
                 else
                     HLOGW("modem-tx", "Station message dropped: it no longer fits the %s frame",
@@ -3183,6 +3891,7 @@ static int monitor_workers_start(rx_worker_t *mws, int max)
         }
         w->own_codec.be  = be;
         w->own_codec.ctx = ctx;
+        modem_own_inst_register(ctx);
         w->monitor = true;
         atomic_store(&w->mode, mode);
         atomic_store(&w->policy_ready, false);
@@ -3190,6 +3899,7 @@ static int monitor_workers_start(rx_worker_t *mws, int max)
         if (pthread_create(&w->tid, NULL, rx_worker_thread, w) != 0)
         {
             atomic_store(&w->running, false);
+            modem_own_inst_release(ctx);
             be->close(ctx);
             free(w->ring->buffer);
             circular_buf_free(w->ring);
@@ -3211,7 +3921,10 @@ static void monitor_workers_stop(rx_worker_t *mws, int n)
         pthread_join(w->tid, NULL);
         rx_decoder_dispose(&w->state);
         if (modem_codec_valid(&w->own_codec))
+        {
+            modem_own_inst_release(w->own_codec.ctx);
             w->own_codec.be->close(w->own_codec.ctx);
+        }
         if (w->ring)
         {
             free(w->ring->buffer);
@@ -3221,17 +3934,107 @@ static void monitor_workers_stop(rx_worker_t *mws, int n)
     }
 }
 
+/* --- Receive diversity: the extra receiver's planes ----------------------
+ *
+ * One worker per main plane (control, payload, and the two MFSK call
+ * listeners), fed the extra receiver's audio and set to whatever mode its
+ * main counterpart is on, so the extra receiver hears exactly what the main
+ * radio is listening for.  Twice the main path's decode work, no more.
+ * docs/RX-DIVERSITY.md. */
+enum { DIV_CTRL, DIV_PAY, DIV_LISTEN, DIV_LISTEN_ALT, DIV_PLANES };
+
+/* How long after our own transmission ends the extra receiver's audio is
+ * still ignored, beyond its delay: it hears our TX at full strength, and a
+ * frame of ours decoded there would reach our own ARQ as the peer's. */
+#define DIV_TX_GUARD_MS 500
+#define DIV_READ_MAX      8000     /* samples taken from the input per read  */
+#define DIV_STREAM_LOST_MS 5000    /* no packet this long: say the stream stopped */
+#define DIV_REPORT_MS     600000   /* how it is doing, every ten minutes      */
+
+static int div_workers_start(rx_worker_t *ws, div_pool_t *pools)
+{
+    int ring_bytes = rx_burst_capacity_samples() * (int)sizeof(int16_t);
+    for (int i = 0; i < DIV_PLANES; i++)
+    {
+        rx_worker_t *w = &ws[i];
+        memset(w, 0, sizeof(*w));
+        memset(&pools[i], 0, sizeof(pools[i]));
+        pthread_mutex_init(&pools[i].lock, NULL);
+        pthread_mutex_init(&w->mlock, NULL);
+        uint8_t *mem = (uint8_t *)malloc((size_t)ring_bytes);
+        w->ring = mem ? circular_buf_init(mem, ring_bytes) : NULL;
+        w->div = &pools[i];
+        w->state.branch = 1;
+        w->state.own_lock = &pools[i].lock;
+        pools[i].seed_gen = atomic_load(&g_crc_seed_gen) - 1;   /* apply on first use */
+        atomic_store(&w->mode, i == DIV_CTRL ? ARQ_CONTROL_MODE
+                             : i == DIV_PAY ? FREEDV_MODE_DATAC15
+                             : i == DIV_LISTEN ? MERCURY_MODE_MFSK : MERCURY_MODE_MFSK_N32);
+        atomic_store(&w->running, w->ring != NULL);
+        if (!w->ring || pthread_create(&w->tid, NULL, rx_worker_thread, w) != 0)
+        {
+            atomic_store(&w->running, false);
+            if (w->ring)
+            {
+                free(w->ring->buffer);
+                circular_buf_free(w->ring);
+            }
+            else
+                free(mem);
+            pthread_mutex_destroy(&w->mlock);
+            pthread_mutex_destroy(&pools[i].lock);
+            HLOGE("modem-rx", "extra receiver: could not start its decoders");
+            return i;
+        }
+    }
+    return DIV_PLANES;
+}
+
+static void div_workers_stop(rx_worker_t *ws, div_pool_t *pools, int n)
+{
+    for (int i = 0; i < n; i++)
+    {
+        rx_worker_t *w = &ws[i];
+        atomic_store(&w->running, false);
+        pthread_join(w->tid, NULL);
+        rx_decoder_dispose(&w->state);
+        div_pool_close(&pools[i]);
+        if (w->ring)
+        {
+            free(w->ring->buffer);
+            circular_buf_free(w->ring);
+        }
+        pthread_mutex_destroy(&w->mlock);
+        pthread_mutex_destroy(&pools[i].lock);
+    }
+}
+
+static void div_workers_flush(rx_worker_t *ws, int n, bool unsync)
+{
+    for (int i = 0; i < n; i++)
+    {
+        if (unsync)
+            atomic_store(&ws[i].unsync_req, true);
+        atomic_store(&ws[i].flush_req, true);
+    }
+}
+
 void *rx_thread(void *g_modem)
 {
     generic_modem_t *modem = (generic_modem_t *)g_modem;
     int32_t *capture_i32 = NULL;
     int16_t *capture_i16 = NULL;
+    /* What the decoders get: the notched copy when the notch is on, else
+     * capture_i16 itself.  capture_i16 stays as captured for the channel-busy
+     * detector and the waterfall, which must keep seeing carriers. */
+    int16_t *notched_i16 = NULL;
+    int16_t *blanked_i16 = NULL;   /* the blanker's copy, when on */
     int capture_cap = 0;
     /* One worker per plane.  rx_thread keeps ownership of reading
      * capture_buffer, the flush policy and the spectrum/busy work; the workers
      * only decode. */
     static rx_worker_t w_ctrl, w_pay, w_listen, w_listen_alt;
-    int ctrl_was_sync = 0, pay_was_sync = 0;   /* for preamble edges (arq_note_rx_preamble) */
+    bool ctrl_was_sync = false, pay_was_sync = false;   /* for preamble edges (arq_note_rx_preamble) */
     /* Pattern-ACK window, and whether an ACK was due on the previous chunk
      * (its rising edge resets the window; see the detector below). */
     mfsk_pattern_window_t pat_win = {0};
@@ -3260,6 +4063,25 @@ void *rx_thread(void *g_modem)
         HLOGE("modem-rx", "could not allocate decoder rings; RX disabled");
         return NULL;
     }
+    /* The carrier notch, this thread's own.  Off, rx_notch_new() allocates
+     * nothing and returns NULL, and the notch is never called. */
+    bool notch_wanted = rx_notch_setting();
+    rx_notch_t *notch = rx_notch_new(notch_wanted, 8000);
+    uint64_t notch_engaged_seen = 0, notch_released_seen = 0;
+    if (notch)
+        HLOGI("modem-rx", "carrier notch on");
+    else if (notch_wanted)
+        HLOGE("modem-rx", "carrier notch: cannot allocate its state, running without it");
+    /* The impulse blanker, likewise; it works in place, on its own copy of
+     * the decoders' audio (blanked_i16), so capture_i16 stays raw. */
+    bool blanker_wanted = rx_blanker_setting();
+    rx_blanker_t *blanker = rx_blanker_new(blanker_wanted);
+    uint64_t blanker_logged_at = 0;
+    if (blanker)
+        HLOGI("modem-rx", "impulse blanker on (the decoders hear the audio %d ms late)",
+              RX_BLANKER_DELAY / 8);
+    else if (blanker_wanted)
+        HLOGE("modem-rx", "impulse blanker: cannot allocate its state, running without it");
     atomic_store(&w_ctrl.mode, ARQ_CONTROL_MODE);
     atomic_store(&w_pay.mode,  FREEDV_MODE_DATAC15);
     atomic_store(&w_ctrl.running, true);
@@ -3298,6 +4120,7 @@ void *rx_thread(void *g_modem)
                 be->configure(nctx, 1, 0);
             w->own_narrow.be  = be;
             w->own_narrow.ctx = nctx;
+            modem_own_inst_register(nctx);
         }
         if (ctx)
         {
@@ -3305,6 +4128,7 @@ void *rx_thread(void *g_modem)
                 be->configure(ctx, 1, 0);
             w->own_codec.be  = be;
             w->own_codec.ctx = ctx;
+            modem_own_inst_register(ctx);
             atomic_store(&w->mode, l == 0 ? MERCURY_MODE_MFSK : MERCURY_MODE_MFSK_N32);
             atomic_store(&w->running, true);
             pthread_create(&w->tid, NULL, rx_worker_thread, w);
@@ -3313,6 +4137,41 @@ void *rx_thread(void *g_modem)
             HLOGW("modem-rx", "could not open the MFSK call listener (%s floor); "
                   "MFSK CALLs on it will be heard only during a session",
                   l == 0 ? "own" : "other");
+    }
+    /* Receive diversity: the extra receiver's input and its planes. */
+    rx_worker_t div_workers[DIV_PLANES];
+    div_pool_t  div_pools[DIV_PLANES];
+    int div_count = 0;
+    int16_t *div_buf = NULL;
+    uint64_t div_guard_until = 0;     /* its audio is ignored until then (our TX) */
+    uint64_t div_report_at = 0;
+    bool div_stream_up = false, div_listen_fed = false, div_listen_alt_fed = false;
+    if (g_div_enabled)
+    {
+        rxdiv_reset(g_div_delay_ms);
+        atomic_store(&g_div_logged_delay, INT32_MIN);
+        atomic_store(&g_div_first_answered, 0);
+        atomic_store(&g_div_first_data, 0);
+        div_buf = (int16_t *)malloc(sizeof(int16_t) * DIV_READ_MAX);
+        if (div_buf && rx_extra_start(&g_div_input) == 0)
+        {
+            div_count = div_workers_start(div_workers, div_pools);
+            if (div_count == DIV_PLANES)
+            {
+                atomic_store(&g_div_active, true);
+                div_report_at = monotonic_ms() + DIV_REPORT_MS;
+                HLOGI("modem-rx", "receive diversity ON: decoding the extra receiver alongside "
+                      "the main radio (assumed delay %u ms until measured)", g_div_delay_ms);
+            }
+            else
+            {
+                div_workers_stop(div_workers, div_pools, div_count);
+                div_count = 0;
+                rx_extra_stop();
+            }
+        }
+        if (!div_count)
+            HLOGE("modem-rx", "receive diversity could not start; receiving on the main radio only");
     }
     bool listen_fed = false, listen_alt_fed = false;
     uint32_t listen_spells_seen = 0;
@@ -3368,6 +4227,8 @@ void *rx_thread(void *g_modem)
         {
             // Half-duplex local TX: drain capture at low cost and skip demod work.
             drain_capture_buffer_fast(RX_TX_DRAIN_SAMPLES);
+            if (div_count)
+                rx_extra_discard();   /* the extra receiver hears our own TX */
             was_tx = true;
             continue;
         }
@@ -3413,7 +4274,17 @@ void *rx_thread(void *g_modem)
                 atomic_store(&monitor_workers[t].flush_req, true);
             /* the pattern ring holds audio from before the keydown */
             mfsk_pattern_window_reset(&pat_win);
+            /* so does the blanker's delay line (25 ms), which feeds the
+             * decoders and the pattern window */
+            rx_blanker_flush(blanker);
             ack_due_from = 0;
+            /* The extra receiver is still hearing our TX for its delay. */
+            if (div_count)
+            {
+                rx_extra_discard();
+                div_workers_flush(div_workers, div_count, false);
+                div_guard_until = monotonic_ms() + rxdiv_branch_delay_ms(1) + DIV_TX_GUARD_MS;
+            }
             was_tx = false;
         }
 
@@ -3451,6 +4322,7 @@ void *rx_thread(void *g_modem)
             atomic_store(&w_listen_alt.flush_req, true);
             for (int t = 0; t < monitor_count; t++)
                 atomic_store(&monitor_workers[t].flush_req, true);
+            rx_blanker_flush(blanker);
         }
 
         atomic_store(&w_pay.mode, payload_mode);
@@ -3490,6 +4362,8 @@ void *rx_thread(void *g_modem)
             {
                 atomic_store(&w_listen.flush_req, true);
                 atomic_store(&w_listen_alt.flush_req, true);
+                if (div_count)
+                    div_workers_flush(&div_workers[DIV_LISTEN], 2, false);
             }
             /* ...and when it ended with the radio back to the host, the
              * control and payload decoders too: the DATAC16 CALL decoder kept
@@ -3509,6 +4383,7 @@ void *rx_thread(void *g_modem)
                     atomic_store(&drop[k]->unsync_req, true);
                     atomic_store(&drop[k]->flush_req, true);
                 }
+                div_workers_flush(div_workers, div_count, true);
             }
             listen_spells_seen    = arq_snapshot.listen_spells_ended;
             listen_releases_seen  = arq_snapshot.listen_releases;
@@ -3565,6 +4440,35 @@ void *rx_thread(void *g_modem)
             }
             capture_i32 = new_i32;
             capture_i16 = new_i16;
+            if (notch)
+            {
+                int16_t *new_n = (int16_t *)realloc(notched_i16, sizeof(int16_t) * (size_t)chunk_samples);
+                if (!new_n)
+                {
+                    /* receive on without the notch rather than stop */
+                    HLOGE("modem-rx", "Failed to allocate the notch's output buffer: notch off");
+                    rx_notch_free(notch);
+                    notch = NULL;
+                    free(notched_i16);
+                    notched_i16 = NULL;
+                }
+                else
+                    notched_i16 = new_n;
+            }
+            if (blanker)
+            {
+                int16_t *new_b = (int16_t *)realloc(blanked_i16, sizeof(int16_t) * (size_t)chunk_samples);
+                if (!new_b)
+                {
+                    HLOGE("modem-rx", "Failed to allocate the blanker's buffer: blanker off");
+                    rx_blanker_free(blanker);
+                    blanker = NULL;
+                    free(blanked_i16);
+                    blanked_i16 = NULL;
+                }
+                else
+                    blanked_i16 = new_b;
+            }
             capture_cap = chunk_samples;
         }
 
@@ -3597,6 +4501,47 @@ void *rx_thread(void *g_modem)
         }
         rx_dump_chunk(capture_i16, chunk_samples);
 
+        /* After the dump, so a recording stays raw; before the tee, so every
+         * plane, the monitor decoders and the pattern-ACK detector get the
+         * same audio.  Into its own buffer: capture_i16 stays raw for the
+         * channel-busy detector and the waterfall below (a steady carrier is
+         * someone on the channel; review of upstream PR 703). */
+        int16_t *dec_i16 = capture_i16;
+        if (notch)
+        {
+            rx_notch_process_into(notch, capture_i16, notched_i16, chunk_samples);
+            dec_i16 = notched_i16;
+            if (notch->engaged != notch_engaged_seen || notch->released != notch_released_seen)
+            {
+                float nf[RX_NOTCH_MAX];
+                int nn = rx_notch_active(notch, nf, RX_NOTCH_MAX);
+                char msg[96] = "none";
+                int off = 0;
+                for (int q = 0; q < nn && off < (int)sizeof(msg) - 16; q++)
+                    off += snprintf(msg + off, sizeof(msg) - (size_t)off, "%s%.1f Hz", q ? ", " : "", (double)nf[q]);
+                HLOGD("modem-rx", "carrier notch: %s", msg);
+                notch_engaged_seen = notch->engaged;
+                notch_released_seen = notch->released;
+            }
+        }
+        /* After the notch: a carrier under the impulses would raise the
+         * floor the blanker measures them against. */
+        if (blanker)
+        {
+            memcpy(blanked_i16, dec_i16, sizeof(int16_t) * (size_t)chunk_samples);
+            rx_blanker_process(blanker, blanked_i16, chunk_samples);
+            dec_i16 = blanked_i16;
+            uint64_t now_ms = monotonic_ms();
+            if (now_ms - blanker_logged_at >= 60000)
+            {
+                if (blanker_logged_at)
+                    HLOGD("modem-rx", "impulse blanker: %llu impulses, %.2f %% of the audio blanked so far",
+                          (unsigned long long)blanker->impulses,
+                          blanker->n ? 100.0 * (double)blanker->blanked / (double)blanker->n : 0.0);
+                blanker_logged_at = now_ms;
+            }
+        }
+
         /* Tee the chunk to both planes.  A worker that has fallen behind
          * overflows its own ring: drop there and log, never block the
          * dispatcher (that would let a slow payload decoder starve control,
@@ -3620,7 +4565,7 @@ void *rx_thread(void *g_modem)
                           atomic_load(&tee[t]->mode), d);
                 continue;
             }
-            write_buffer(tee[t]->ring, (uint8_t *)capture_i16, tee_bytes);
+            write_buffer(tee[t]->ring, (uint8_t *)dec_i16, tee_bytes);
         }
 
         /* Tee the same chunk to the monitor decoders (one per mode). */
@@ -3637,7 +4582,87 @@ void *rx_thread(void *g_modem)
                           atomic_load(&w->mode), d);
                 continue;
             }
-            write_buffer(w->ring, (uint8_t *)capture_i16, tee_bytes);
+            write_buffer(w->ring, (uint8_t *)dec_i16, tee_bytes);
+        }
+
+        /* Receive diversity: the extra receiver's audio to its planes, each
+         * on its main counterpart's mode and fed when that one is. */
+        if (div_count)
+        {
+            atomic_store(&div_workers[DIV_CTRL].mode, atomic_load(&w_ctrl.mode));
+            atomic_store(&div_workers[DIV_PAY].mode, payload_mode);
+            atomic_store(&div_workers[DIV_LISTEN].mode, listen_mode);
+            atomic_store(&div_workers[DIV_LISTEN_ALT].mode, alt_mode);
+            for (int t = 0; t < DIV_PLANES; t++)
+                atomic_store(&div_workers[t].policy_ready, arq_policy_ready);
+            if (div_listen_fed && !feed_listen)
+                atomic_store(&div_workers[DIV_LISTEN].flush_req, true);
+            if (div_listen_alt_fed && !feed_listen_alt)
+                atomic_store(&div_workers[DIV_LISTEN_ALT].flush_req, true);
+            div_listen_fed = feed_listen;
+            div_listen_alt_fed = feed_listen_alt;
+            bool feed[DIV_PLANES] = { true, true, feed_listen, feed_listen_alt };
+
+            uint64_t now = monotonic_ms();
+            if (now < div_guard_until)
+                rx_extra_discard();
+            else
+            {
+                int n;
+                while ((n = rx_extra_read(div_buf, DIV_READ_MAX, NULL)) > 0)
+                {
+                    size_t bytes = sizeof(int16_t) * (size_t)n;
+                    for (int t = 0; t < DIV_PLANES; t++)
+                    {
+                        rx_worker_t *w = &div_workers[t];
+                        if (!feed[t])
+                            continue;
+                        if (circular_buf_free_size(w->ring) < bytes)
+                        {
+                            long d = atomic_fetch_add(&w->dropped_samples, n) + n;
+                            if ((d / 8000) != ((d - n) / 8000))
+                                HLOGW("modem-rx", "extra receiver: decoder ring full (mode=%d): "
+                                      "dropped %ld samples so far", atomic_load(&w->mode), d);
+                            continue;
+                        }
+                        write_buffer(w->ring, (uint8_t *)div_buf, bytes);
+                    }
+                }
+            }
+
+            /* Not a link-quality source either: its frames carry their own
+             * SNR, and its decoders' sync must not move ARQ's timing. */
+            rx_metrics_accum_t ignored = {0};
+            for (int t = 0; t < DIV_PLANES; t++)
+                rx_worker_take_metrics(&div_workers[t], &ignored);
+
+            uint64_t last = rx_extra_last_packet_ms();
+            if (!div_stream_up && last && now - last < DIV_STREAM_LOST_MS)
+            {
+                div_stream_up = true;
+                HLOGI("modem-rx", "extra receiver: audio arriving");
+            }
+            else if (div_stream_up && now - last >= DIV_STREAM_LOST_MS)
+            {
+                div_stream_up = false;
+                HLOGW("modem-rx", "extra receiver: no audio for %d s", DIV_STREAM_LOST_MS / 1000);
+            }
+            if (now >= div_report_at)
+            {
+                div_report_at = now + DIV_REPORT_MS;
+                rxdiv_stats_t st;
+                rxdiv_get_stats(&st);
+                if (st.delivered[1] || st.dropped[1] || st.dropped[0])
+                    HLOGI("modem-rx", "receive diversity: %u frames only the extra receiver "
+                          "decoded, %u heard by both; %u came from it first (%u answered "
+                          "from it, %u data only); its delay %d ms (%s)",
+                          st.delivered[1] - st.dropped[0] - st.again[1],
+                          st.dropped[0] + st.dropped[1] + st.again[1],
+                          atomic_load(&g_div_first_answered) + atomic_load(&g_div_first_data),
+                          atomic_load(&g_div_first_answered), atomic_load(&g_div_first_data),
+                          rxdiv_branch_delay_signed_ms(1),
+                          rxdiv_branch_delay_measured(1) ? "measured" : "assumed");
+            }
         }
 
         /* --- Pattern ACK detector (3rd consumer) ---
@@ -3674,7 +4699,7 @@ void *rx_thread(void *g_modem)
         if (pat_armed)
         {
             mfsk_pattern_ev_t pev[8];
-            int npev = mfsk_pattern_window_events(&pat_win, capture_i16, chunk_samples, pev, 8);
+            int npev = mfsk_pattern_window_events(&pat_win, dec_i16, chunk_samples, pev, 8);
             long long pat_now = mfsk_pattern_window_samples(&pat_win);
             int best = -1, best_kind = -1;
             for (int e = 0; e < npev; e++)
@@ -3710,17 +4735,19 @@ void *rx_thread(void *g_modem)
         rx_metrics_merge(&metrics, &m_pay);
         /* A decoder that has just caught a preamble holds the channel busy
          * for one frame of its mode, sync or not (arq_note_rx_preamble). */
+        bool ctrl_caught = rx_preamble_caught(&ctrl_was_sync, m_ctrl.reported, m_ctrl.sync != 0,
+                                              m_ctrl.frame_decoded);
+        bool pay_caught = rx_preamble_caught(&pay_was_sync, m_pay.reported, m_pay.sync != 0,
+                                             m_pay.frame_decoded);
         if (arq_policy_ready)
         {
-            if (m_ctrl.sync && !ctrl_was_sync && !m_ctrl.frame_decoded)
+            if (ctrl_caught)
                 arq_note_rx_preamble(atomic_load(&w_ctrl.mode));
-            if (m_pay.sync && !pay_was_sync && !m_pay.frame_decoded)
+            if (pay_caught)
                 arq_note_rx_preamble(atomic_load(&w_pay.mode));
             if (m_ctrl.frame_decoded || m_pay.frame_decoded)
                 arq_note_rx_frame_done();
         }
-        ctrl_was_sync = m_ctrl.sync;
-        pay_was_sync  = m_pay.sync;
         {
             /* The listener is not a link-quality source: it hears noise while
              * idle.  Drain its metrics so they do not accumulate; they only
@@ -3957,9 +4984,15 @@ void *rx_thread(void *g_modem)
         rx_worker_t *w = l == 0 ? &w_listen : &w_listen_alt;
         rx_decoder_dispose(&w->state);
         if (modem_codec_valid(&w->own_codec))
+        {
+            modem_own_inst_release(w->own_codec.ctx);
             w->own_codec.be->close(w->own_codec.ctx);
+        }
         if (modem_codec_valid(&w->own_narrow))
+        {
+            modem_own_inst_release(w->own_narrow.ctx);
             w->own_narrow.be->close(w->own_narrow.ctx);
+        }
     }
     if (monitor_active)
     {
@@ -3967,6 +5000,24 @@ void *rx_thread(void *g_modem)
         monitor_count = 0;
         monitor_active = false;
     }
+    if (div_count)
+    {
+        atomic_store(&g_div_active, false);
+        div_workers_stop(div_workers, div_pools, div_count);
+        rx_extra_stop();
+        rxdiv_stats_t st;
+        rxdiv_get_stats(&st);
+        HLOGI("modem-rx", "receive diversity: %u frames only the extra receiver decoded, "
+              "%u heard by both, %u by the main radio alone, %u of our own heard back, "
+              "%u delay measurements under the estimate; %u came from it first "
+              "(%u answered from it, %u data only)",
+              st.delivered[1] - st.dropped[0] - st.again[1],
+              st.dropped[0] + st.dropped[1] + st.again[1],
+              st.delivered[0] - st.dropped[1], st.own[1], st.delay_drops[1],
+              atomic_load(&g_div_first_answered) + atomic_load(&g_div_first_data),
+              atomic_load(&g_div_first_answered), atomic_load(&g_div_first_data));
+    }
+    free(div_buf);
     if (w_ctrl.ring) { free(w_ctrl.ring->buffer); circular_buf_free(w_ctrl.ring); }
     if (w_pay.ring)  { free(w_pay.ring->buffer);  circular_buf_free(w_pay.ring);  }
     if (w_listen.ring) { free(w_listen.ring->buffer); circular_buf_free(w_listen.ring); }
@@ -3978,6 +5029,10 @@ void *rx_thread(void *g_modem)
 
     free(capture_i32);
     free(capture_i16);
+    free(notched_i16);
+    rx_notch_free(notch);
+    free(blanked_i16);
+    rx_blanker_free(blanker);
     mfsk_pattern_window_free(&pat_win);
 
     pthread_mutex_lock(&g_spectrum_lock);

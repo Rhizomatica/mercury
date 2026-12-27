@@ -7,8 +7,74 @@
 #include "modem_freedv.h"
 #include "freedv_api.h"
 
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+
 /* ctx is the struct freedv *. */
 #define FDV(ctx) ((struct freedv *)(ctx))
+
+/* Early termination of LDPC decodes that are going nowhere
+ * (docs/LDPC-EARLY-STOP-FINDINGS.md): a frame that fails spends the decoder's
+ * whole iteration limit finding that out.  With this on a DATAC1 decode whose
+ * count of satisfied parity checks has stalled below 70 % is abandoned; the
+ * flag reaches every instance, and the decoder ignores it on the other codes.
+ * OFF unless asked for: audio:rx_early_stop in the ini
+ * (modem_freedv_set_early_stop(), before the instances are opened) or
+ * MERCURY_RX_EARLY_STOP, which wins when set ("1" switches it on, any other
+ * value off).  Both are read here, when an instance is opened, never while
+ * decoding. */
+static atomic_int g_early_stop = 0;
+
+void modem_freedv_set_early_stop(int on)
+{
+    atomic_store(&g_early_stop, on ? 1 : 0);
+}
+
+static int early_stop_setting(void)
+{
+    const char *e = getenv("MERCURY_RX_EARLY_STOP");
+    if (!e || !*e)
+        return atomic_load(&g_early_stop);
+    return e[0] == '1';
+}
+
+/* The instance's decoder (the flat-array one, built at open) for the
+ * startup log: its kernel name, or NULL when the instance has no LDPC. */
+const char *modem_freedv_ldpc_kernel(void *ctx)
+{
+    struct freedv *f = FDV(ctx);
+    return f ? freedv_get_ldpc_kernel(f) : NULL;
+}
+
+/* A cheaper burst acquisition search for the OFDM modes: one transform of
+ * the receive window is shared by preamble and postamble, with cached
+ * template spectra and a shorter inverse transform.  It makes the same
+ * decisions as the stock search except where two coarse candidates are tied
+ * to within floating-point rounding, which is why it is off by default.
+ * Switch it with audio:rx_acq_fold in the ini
+ * (modem_freedv_set_acq_fold(), before the instances are opened) or
+ * MERCURY_RX_ACQ_FOLD, which wins when set ("1" switches it on, any other
+ * value off).  The setting is read when an instance is opened or the modem
+ * starts, never while receiving.  It applies to every OFDM instance opened
+ * through this backend -- the pool, the control backend's instance and
+ * worker-owned instances -- but not to MFSK, PSK or FSK_LDPC.  An instance
+ * whose search grid does not meet the fold's preconditions keeps the stock
+ * search.  See docs/ACQ-FOLD-FINDINGS.md. */
+static atomic_int g_acq_fold = 0;
+
+void modem_freedv_set_acq_fold(int on)
+{
+    atomic_store(&g_acq_fold, on ? 1 : 0);
+}
+
+int modem_freedv_acq_fold_setting(void)
+{
+    const char *e = getenv("MERCURY_RX_ACQ_FOLD");
+    if (!e || !*e)
+        return atomic_load(&g_acq_fold);
+    return e[0] == '1';
+}
 
 static void *fdv_open(int mode)
 {
@@ -18,9 +84,43 @@ static void *fdv_open(int mode)
     {
         char codename[80] = "H_256_768_22";
         struct freedv_advanced adv = {0, 4, 50, 8000, 750, 250, codename};
+        /* no early-stop setting: the rule applies to DATAC1's code only */
         return freedv_open_advanced(mode, &adv);
     }
-    return freedv_open(mode);
+    struct freedv *f = freedv_open(mode);
+    if (f)
+    {
+        freedv_set_ldpc_early_stop(f, early_stop_setting());
+        if (modem_freedv_acq_fold_setting())
+            freedv_set_acq_fold_enable(f, 1);
+    }
+    return f;
+}
+
+int modem_freedv_acq_fold_log_line(void *const *ctx, int n, char *line, size_t len)
+{
+    int enabled = 0, declined = 0;
+    size_t bytes = 0;
+
+    for (int i = 0; i < n; i++)
+    {
+        struct freedv *f = FDV(ctx[i]);
+        if (!f || freedv_get_mode(f) == FREEDV_MODE_FSK_LDPC)
+            continue;
+        if (freedv_get_acq_fold_enable(f))
+        {
+            enabled++;
+            bytes += freedv_get_acq_fold_bytes(f);
+        }
+        else
+            declined++;
+    }
+
+    snprintf(line, len,
+             "acquisition fold on: enabled on %d of %d OFDM receiver instances in the pool, "
+             "%d declined, %zu bytes of heap for it",
+             enabled, enabled + declined, declined, bytes);
+    return declined;
 }
 
 static void fdv_close(void *ctx)                 { if (ctx) freedv_close(FDV(ctx)); }

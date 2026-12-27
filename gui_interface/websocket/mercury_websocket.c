@@ -90,20 +90,14 @@ static void on_ws_message(ws_conn_t *c, const void *data, size_t len,
           cmd.value5, cmd.value6, cmd.value7);
 
     rc = s_on_command(&cmd, s_user);
-    if (rc == 0)
     {
-        const char *ack = "{\"status\":\"ok\"}";
+        /* The reply names the command (ws_json_command_reply), so the UI can
+         * tell the operator which change the engine refused. */
+        char reply[160];
+        int rlen = ws_json_command_reply(reply, sizeof(reply), cmd.command, rc);
 
-        (void) ws_conn_send(c, ack, strlen(ack), true);
-    }
-    else
-    {
-        char err_buf[128];
-        int elen = snprintf(err_buf, sizeof(err_buf),
-                            "{\"status\":\"error\",\"code\":%d}", rc);
-
-        if (elen > 0)
-            (void) ws_conn_send(c, err_buf, (size_t) elen, true);
+        if (rlen > 0)
+            (void) ws_conn_send(c, reply, (size_t) rlen, true);
     }
 }
 

@@ -42,6 +42,7 @@
 #include "interldpc.h"
 #include "ldpc_codes.h"
 #include "mpdecode_core.h"
+#include "ldpc_flat.h"
 #include "octave.h"
 #include "ofdm_internal.h"
 #include "optparse.h"
@@ -356,6 +357,10 @@ int main(int argc, char *argv[]) {
 
   if (ldpc_en) {
     ldpc_codes_setup(&ldpc, ofdm->codename);
+    if (!ldpc_flat_attach(&ldpc)) {
+      fprintf(stderr, "cannot build the LDPC decoder\n");
+      exit(1);
+    }
     ldpc_mode_specific_setup(ofdm, &ldpc);
     Ndatabitsperpacket = ldpc.data_bits_per_frame;
 

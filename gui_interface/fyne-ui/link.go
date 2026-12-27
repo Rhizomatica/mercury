@@ -95,6 +95,9 @@ type RadioListEvent struct {
 	PTTLine     string
 	PTTInvert   string
 	CM108GPIO   string
+	GPIOChip    string // gpio: chip path, BCM line, "true" when active-low
+	GPIOLine    string
+	GPIOInvert  string
 }
 
 // AudioSystemEvent reports the engine's current audio subsystem and the
@@ -115,6 +118,16 @@ type LinkStateEvent struct {
 // say that is not state.
 type LogEvent struct{ Text string }
 
+// CommandReplyEvent is a remote engine's answer to a command this UI sent:
+// {"status":"ok"|"error","code":N,"command":"..."}.  Command is empty from
+// an engine older than the reply naming it.  The in-process engine needs
+// none: its Send returns the error itself.
+type CommandReplyEvent struct {
+	Command string
+	OK      bool
+	Code    int
+}
+
 // HistoryMessage is one persisted chat message as reported by the engine.
 type HistoryMessage struct {
 	Plane string `json:"plane"` // "arq" or "bcast"
@@ -131,14 +144,15 @@ type HistoryEvent struct {
 	Messages []HistoryMessage
 }
 
-func (StatusEvent) isLinkEvent()      {}
-func (SpectrumEvent) isLinkEvent()    {}
-func (DeviceListEvent) isLinkEvent()  {}
-func (RadioListEvent) isLinkEvent()   {}
-func (AudioSystemEvent) isLinkEvent() {}
-func (LinkStateEvent) isLinkEvent()   {}
-func (LogEvent) isLinkEvent()         {}
-func (HistoryEvent) isLinkEvent()     {}
+func (StatusEvent) isLinkEvent()       {}
+func (CommandReplyEvent) isLinkEvent() {}
+func (SpectrumEvent) isLinkEvent()     {}
+func (DeviceListEvent) isLinkEvent()   {}
+func (RadioListEvent) isLinkEvent()    {}
+func (AudioSystemEvent) isLinkEvent()  {}
+func (LinkStateEvent) isLinkEvent()    {}
+func (LogEvent) isLinkEvent()          {}
+func (HistoryEvent) isLinkEvent()      {}
 
 // emit posts an event unless the consumer is gone or lagging. Telemetry is
 // disposable — a dropped spectrum frame costs one waterfall row, whereas
