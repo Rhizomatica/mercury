@@ -358,14 +358,16 @@ EFallback ==
     /\ UNCHANGED <<cSt, cSid, cCalls, cNonce, cLevel, cSessions, cBw, eSid, eNonce, eLevel, sent>>
     /\ UNCHANGED <<eLeft, deaf, cPast>> /\ UNCHANGED cryptoVars
 
-\* The kept seed lapses (ARQ_CAR_PEER_LOST_MS after E's last ACCEPT) -- with
-\* no caller connected on it: C took the ACCEPT before E sent its last, so
-\* its own watchdog (PeerLost) fires first.
-EExpire ==
-    /\ eSt = "fallback" /\ ~(cSt = "connected" /\ cSid = eSid)
+ForgetSeed ==
+    /\ eSt = "fallback"
     /\ eSt' = "listening"
     /\ sent' = {} /\ UNCHANGED <<cSt, cSid, cCalls, cNonce, cLevel, cSessions, cBw, eSid, eNonce, eLevel, eBw>>
     /\ UNCHANGED <<eLeft, deaf, cPast>> /\ UNCHANGED cryptoVars
+
+\* Keep the strict ordering check: a caller still connected on E's seed
+\* must give up first. TraceRecovery.cfg diagnoses the contrary order
+\* separately; it never changes the Next relation checked here.
+EExpire == ~(cSt = "connected" /\ cSid = eSid) /\ ForgetSeed
 
 \* An ACCEPT of C's session reaches a C that gave up: it sends a DISCONNECT.
 StaleAccept ==

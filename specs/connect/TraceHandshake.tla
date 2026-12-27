@@ -45,6 +45,29 @@ TNext == /\ Next
          /\ Furthest
 TSpec == TInit /\ [][TNext]_<<vars, i>>
 
+\* Diagnostic only, after a strict rejection. E drops the seed exactly
+\* 240 s after its last ACCEPT. C remains connected only through recovery
+\* or a slot already owed, then becomes idle without another reception.
+\* The final answer deadline may advance while C is still polling.
+Later(a,b) == IF a > b THEN a ELSE b
+LostAt(t) == Later(Later(t.heard + 240000, t.recovery), t.answer)
+RecoveryExpiry ==
+    /\ i + 2 <= Len(Trace)
+    /\ cSt = "connected" /\ eSt = "fallback" /\ cSid = eSid
+    /\ LET hold == Times[i]
+           drop == Times[i+1]
+           stop == Times[i+2]
+       IN /\ hold.lastTx > 0 /\ hold.lastTx <= hold.at /\ hold.at <= drop.at
+          /\ drop.lastTx = hold.lastTx /\ drop.at = hold.lastTx + 240000
+          /\ drop.heard = hold.heard /\ stop.heard = hold.heard
+          /\ drop.recovery = hold.recovery /\ stop.recovery = hold.recovery
+          /\ drop.at < LostAt(drop) /\ stop.at = LostAt(stop)
+          /\ stop.at >= LostAt(drop)
+          /\ Trace[i+2].cSt = "idle" /\ Trace[i+2].eSt = "listening"
+    /\ ForgetSeed /\ i' = i + 1 /\ ObsP(Trace[i+1]) /\ Furthest
+
+TDiagnose == TNext \/ RecoveryExpiry
+
 \* Violated once the whole trace has been matched.
 TraceNotDone == i < Len(Trace)
 TracePost == PrintT(<<"furthest row", TLCGet(1), "of", Len(Trace)>>)

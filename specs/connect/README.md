@@ -31,8 +31,8 @@ What it models:
 - The callee connects on the caller's first frame only on the rung it named
   and with its nonce (the CRC is seeded).  A caller that gave up and hears an
   ACCEPT sends a DISCONNECT; a connected caller whose callee never answers
-  gives up after its lost-peer watchdog (`PeerLost`).  The callee's kept
-  seed lapses later, as long after its last ACCEPT (`EExpire`): meanwhile
+  gives up after its lost-peer watchdog (`PeerLost`). The strict model
+  requires the callee's seed to lapse later (`EExpire`): meanwhile
   the caller may CONNECT again, and the callee answers from its fallback.
   (The two lapsed in one step before 2026-11-23; trace validation, below,
   found the code doing otherwise.)
@@ -239,7 +239,31 @@ spec iff TLC reaches the last row (`TraceNotDone` violated); otherwise TLC
 prints the furthest row matched, and the row after it is where code and
 spec part.
 
-Results:
+To investigate the specific watchdog-order mismatch in #651:
+
+    TRACE_RECOVERY=1 specs/connect/trace_check.sh 7
+    TRACE_RECOVERY=1 specs/connect/trace_check.sh 233 233 0.75 3 4
+
+The default configuration still uses `Next` and rejects a fallback expiry
+while the caller is connected on that session. The optional second TLC
+run is diagnostic only: a match still prints REJECTED, keeps the trace,
+and exits 1. The `Times` sequence has one entry per observed transition,
+not per dispatch. Its timestamps come from the virtual clock. It records
+the callee's last transmission, the caller's last reception, its recovery
+mark and the latest answer due for a keydown that ended by that mark or
+the ordinary 240 s timeout, whichever is later.
+
+The extra step in `TraceRecovery.cfg` requires the same session, expiry
+exactly 240 s after the recorded ACCEPT, and an outstanding caller
+deadline. The next observed transition must leave both sides idle or
+listening, with unchanged last reception and recovery mark. An answer slot
+may have advanced by then: in seed 233 the recovery mark is 549830 ms but
+the caller waits until 569710 ms. A one-ms early expiry or change in the
+final deadline is not explained by this diagnostic. It checks consistency
+of observed timers, not the implementation of the deadline calculations.
+No change to the protocol or scanner hold follows from a diagnostic match.
+
+Historical results:
 
 - The first run rejected seed 7 (47 % loss, 2 CONNECTs) after row 5 of 10:
   the caller's watchdog fired while the callee was still in its fallback

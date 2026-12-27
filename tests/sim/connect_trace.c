@@ -34,6 +34,8 @@
 #include "sim_core.h"
 #include "arq_fsm.h"
 #include "arq_protocol.h"
+#include "carousel.h"
+#include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -49,6 +51,12 @@ typedef struct {
 } row_t;
 
 static row_t rows[MAX_ROWS];
+/* Timing evidence for TraceRecovery.cfg. Not part of row equality:
+ * an invisible retry or a poll can move a deadline without changing
+ * the state the untimed handshake observes. */
+static struct {
+    uint64_t at, last_tx, heard, recovery, answer;
+} clocks[MAX_ROWS];
 static int   nrows;
 static int   sids[MAX_IDS], nsids;       /* raw session ids, in order seen */
 static int   nonces[MAX_IDS], nnonces;   /* raw nonces, in order seen */
@@ -99,6 +107,15 @@ static void record(sim_t *s, void *ctx)
     if (nrows && !memcmp(&rows[nrows - 1], &r, sizeof(r)))
         return;
     if (nrows == MAX_ROWS) { fprintf(stderr, "trace too long\n"); exit(2); }
+    clocks[nrows].at = sim_clock_now();
+    clocks[nrows].last_tx = b->last_tx_end_ms;
+    clocks[nrows].heard = a->car_last_rx_ms;
+    if (a->car) {
+        uint64_t recovery = car_recover_by_ms(a->car);
+        uint64_t mark = a->car_last_rx_ms + 240000;  /* ARQ_CAR_PEER_LOST_MS */
+        clocks[nrows].recovery = recovery;
+        clocks[nrows].answer = car_answer_due_ms(a->car, recovery > mark ? recovery : mark);
+    }
     rows[nrows++] = r;
 }
 
@@ -157,6 +174,12 @@ int main(int argc, char **argv)
                rows[i].c_st, rows[i].c_sid, rows[i].c_nonce, rows[i].c_level,
                rows[i].e_st, rows[i].e_sid, rows[i].e_nonce, rows[i].e_level,
                i + 1 < nrows ? "," : "");
+    printf(">>\nTimes == <<\n");
+    for (int i = 0; i < nrows; i++)
+        printf("  [at |-> %" PRIu64 ", lastTx |-> %" PRIu64 ", heard |-> %" PRIu64
+               ", recovery |-> %" PRIu64 ", answer |-> %" PRIu64 "]%s\n",
+               clocks[i].at, clocks[i].last_tx, clocks[i].heard, clocks[i].recovery,
+               clocks[i].answer, i + 1 < nrows ? "," : "");
     printf(">>\n====\n");
     sim_destroy(s);
     return 0;
