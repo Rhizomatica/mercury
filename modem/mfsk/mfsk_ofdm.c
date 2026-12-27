@@ -7,7 +7,9 @@
 
 #include "mfsk_ofdm.h"
 
+#include <assert.h>
 #include <math.h>
+#include <pthread.h>
 
 void ofdm_frame_init(ofdm_frame_t *o, int Nfft, int Nc, double gi, int start_shift)
 {
@@ -17,37 +19,85 @@ void ofdm_frame_init(ofdm_frame_t *o, int Nfft, int Nc, double gi, int start_shi
     o->start_shift = start_shift;
 }
 
-/* Recursive radix-2 FFT (decimation-in-time), in place. Direct port of v1's
- * cl_ofdm::_fft (Wickerhauser). n must be a power of two. */
-static void rfft(double complex *v, int n, int inverse)
+/* Every smaller radix-2 stage uses a stride through the same roots.
+ * Share them between the concurrent call listener and payload decoders. */
+enum { FFT_MAX = 1024 };
+static pthread_once_t fft_once = PTHREAD_ONCE_INIT;
+static double complex roots[FFT_MAX / 2];
+static unsigned short reversed[FFT_MAX];
+
+static void init_fft(void)
 {
-    if (n <= 1) return;
-    double complex tmp[1024];        /* Nfft <= 1024 for our modes */
-    double complex *ve = tmp, *vo = tmp + n / 2;
-    for (int k = 0; k < n / 2; k++) { ve[k] = v[2*k]; vo[k] = v[2*k+1]; }
-    rfft(ve, n / 2, inverse);
-    rfft(vo, n / 2, inverse);
-    double s = inverse ? +1.0 : -1.0;
-    for (int m = 0; m < n / 2; m++)
+    /* Reverse ten bits. Smaller transforms look up i * (FFT_MAX/n). */
+    for (int k = 1; k < FFT_MAX; k++)
+        reversed[k] = (reversed[k / 2] >> 1) + (k & 1) * (FFT_MAX / 2);
+    for (int k = 0; k < FFT_MAX / 2; k++)
     {
-        double complex w = cos(2*M_PI*m/(double)n) + s * sin(2*M_PI*m/(double)n) * I;
-        double complex z = w * vo[m];
-        v[m]       = ve[m] + z;
-        v[m + n/2] = ve[m] - z;
+        double angle = 2 * M_PI * k / FFT_MAX;
+        roots[k] = cos(angle) - I * sin(angle);
+    }
+}
+
+/* Same radix-2 butterflies, bottom up. Bit-reversed input replaces the
+ * recursive even/odd copies (a 1024-complex scratch array per level). */
+static void rfft(const double complex *in, double complex *v, int n, int inverse)
+{
+    assert(n > 0 && n <= FFT_MAX && (n & (n - 1)) == 0);
+    if (n == 1) { v[0] = in[0]; return; }
+    pthread_once(&fft_once, init_fft);
+    int stride = FFT_MAX / n, len = 2;
+    if (in == v)
+    {
+        for (int i = 1; i < n; i++)
+        {
+            int j = reversed[i * stride];
+            if (i < j)
+            {
+                double complex t = v[i];
+                v[i] = v[j];
+                v[j] = t;
+            }
+        }
+    }
+    else
+    {
+        /* Adjacent outputs take inputs half a transform apart. Combine
+         * bit reversal and the first (unity root) stage as we copy. */
+        for (int i = 0; i < n; i += 2)
+        {
+            int j = reversed[i * stride];
+            double complex a = in[j], b = in[j + n / 2];
+            v[i] = a + b;
+            v[i + 1] = a - b;
+        }
+        len = 4;
+    }
+
+    for (; len <= n; len *= 2)
+    {
+        int half = len / 2, step = FFT_MAX / len;
+        for (int base = 0; base < n; base += len)
+            for (int m = 0; m < half; m++)
+            {
+                double complex w = roots[m * step];
+                double complex even = v[base + m];
+                double complex odd = (inverse ? conj(w) : w) * v[base + m + half];
+                v[base + m] = even + odd;
+                v[base + m + half] = even - odd;
+            }
     }
 }
 
 void ofdm_fft(const ofdm_frame_t *o, const double complex *in, double complex *out)
 {
-    for (int i = 0; i < o->Nfft; i++) out[i] = in[i];
-    rfft(out, o->Nfft, 0);
-    for (int i = 0; i < o->Nfft; i++) out[i] /= (double)o->Nfft;   /* normalized */
+    rfft(in, out, o->Nfft, 0);
+    const double scale = 1.0 / o->Nfft;   /* exact: power of two */
+    for (int i = 0; i < o->Nfft; i++) out[i] *= scale;
 }
 
 void ofdm_ifft(const ofdm_frame_t *o, const double complex *in, double complex *out)
 {
-    for (int i = 0; i < o->Nfft; i++) out[i] = in[i];
-    rfft(out, o->Nfft, 1);                                          /* unnormalized */
+    rfft(in, out, o->Nfft, 1);                                         /* unnormalized */
 }
 
 void ofdm_zero_padder(const ofdm_frame_t *o, const double complex *in, double complex *out)

@@ -364,6 +364,7 @@ call_scanning = false
 ;   does a call you answer while your own host has set BW500 (a scanner may,
 ;   per channel).
 ; Your own CALLs on the 500 Hz MFSK are call_mfsk500's: set that false too.
+; The GUI's Settings > Connections > "Accept 500 Hz connections" is this setting.
 ; docs/TNC.md, "Not taking 500 Hz sessions".
 answer_bw500 = true
 
@@ -519,6 +520,8 @@ enabled = true
 ;   Linux   ~/.local/state/mercury/messages.jsonl
 ;   macOS   ~/Library/Application Support/mercury/messages.jsonl
 ;   Windows %LOCALAPPDATA%\mercury\messages.jsonl
+; A line damaged by a crash or power loss is moved to a file of the same name
+; with .bad added.
 ;path =
 
 ; Number of recent messages kept in memory (and returned by the HISTORY TNC

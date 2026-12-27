@@ -260,8 +260,11 @@ this does not usually matter.
 
 \*---------------------------------------------------------------------------*/
 
-void quisk_ccfFilter(complex float *inSamples, complex float *outSamples,
-                     int count, struct quisk_cfFilter *filter) {
+/* The filter one sample at a time, as it always was: the reference the faster
+ * path below is checked against (tests/modem/test_quisk_filter.c holds its own
+ * copy), and the path for a filter too long for that one's buffers. */
+static void ccf_filter_ring(complex float *inSamples, complex float *outSamples,
+                            int count, struct quisk_cfFilter *filter) {
   int i, k;
   complex float *ptSample;
   complex float *ptCoef;
@@ -284,5 +287,85 @@ void quisk_ccfFilter(complex float *inSamples, complex float *outSamples,
 
     if (++filter->ptcSamp >= filter->cSamples + filter->nTaps)
       filter->ptcSamp = filter->cSamples;
+  }
+}
+
+/* Outputs computed together, and the history laid out flat.
+ *
+ * The ring buffer's wrap test in the inner loop kept the compiler from doing
+ * more than one multiply-add at a time.  Here a chunk of the input is copied,
+ * after the nTaps-1 samples before it, into two flat arrays (real and
+ * imaginary), and CCF_BLOCK consecutive outputs are accumulated side by side.
+ * Each output still adds its products one tap at a time in the same order
+ * (tap 0 first), with the product written as the complex multiply expands
+ * (re = ar*cr - ai*ci, im = ar*ci + ai*cr), so on a build that does not fuse
+ * multiply-adds every output is bit for bit the one the loop above gives.  The
+ * ring buffer ends up in the state that loop leaves it in, so the two can be
+ * mixed on one filter.  inSamples and outSamples may be the same array. */
+#define CCF_BLOCK 8
+#define CCF_MAX_TAPS 256
+#define CCF_CHUNK 512
+
+void quisk_ccfFilter(complex float *inSamples, complex float *outSamples,
+                     int count, struct quisk_cfFilter *filter) {
+  const int n = filter->nTaps;
+
+  if (n < 1 || n > CCF_MAX_TAPS) {
+    ccf_filter_ring(inSamples, outSamples, count, filter);
+    return;
+  }
+
+  float xr[CCF_MAX_TAPS - 1 + CCF_CHUNK];
+  float xi[CCF_MAX_TAPS - 1 + CCF_CHUNK];
+  const complex float *c = filter->cpxCoefs;
+
+  for (int base = 0; base < count; base += CCF_CHUNK) {
+    const int blk = (count - base < CCF_CHUNK) ? count - base : CCF_CHUNK;
+
+    /* The n-1 samples before this chunk, oldest first: the ring slots behind
+     * the next write position. */
+    const complex float *h = filter->ptcSamp;
+    for (int j = n - 2; j >= 0; j--) {
+      if (--h < filter->cSamples) h = filter->cSamples + n - 1;
+      xr[j] = crealf(*h);
+      xi[j] = cimagf(*h);
+    }
+    for (int j = 0; j < blk; j++) {
+      xr[n - 1 + j] = crealf(inSamples[base + j]);
+      xi[n - 1 + j] = cimagf(inSamples[base + j]);
+    }
+
+    int i = 0;
+    for (; i + CCF_BLOCK <= blk; i += CCF_BLOCK) {
+      float ar[CCF_BLOCK] = {0}, ai[CCF_BLOCK] = {0};
+      for (int k = 0; k < n; k++) {
+        const float cr = crealf(c[k]), ci = cimagf(c[k]);
+        const float *pr = &xr[n - 1 + i - k], *pi = &xi[n - 1 + i - k];
+        for (int j = 0; j < CCF_BLOCK; j++) {
+          ar[j] += pr[j] * cr - pi[j] * ci;
+          ai[j] += pr[j] * ci + pi[j] * cr;
+        }
+      }
+      for (int j = 0; j < CCF_BLOCK; j++)
+        outSamples[base + i + j] = ar[j] + ai[j] * I;
+    }
+    for (; i < blk; i++) {
+      float ar = 0, ai = 0;
+      for (int k = 0; k < n; k++) {
+        const float cr = crealf(c[k]), ci = cimagf(c[k]);
+        const float sr = xr[n - 1 + i - k], si = xi[n - 1 + i - k];
+        ar += sr * cr - si * ci;
+        ai += sr * ci + si * cr;
+      }
+      outSamples[base + i] = ar + ai * I;
+    }
+
+    /* The ring as the one-at-a-time loop leaves it.  The input is read from
+     * the copy: outSamples may have overwritten inSamples. */
+    for (int j = 0; j < blk; j++) {
+      *filter->ptcSamp = xr[n - 1 + j] + xi[n - 1 + j] * I;
+      if (++filter->ptcSamp >= filter->cSamples + n)
+        filter->ptcSamp = filter->cSamples;
+    }
   }
 }

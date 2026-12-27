@@ -47,6 +47,9 @@ func commandReplyMessage(e CommandReplyEvent) (text string, popup bool) {
 	if e.OK {
 		return "", false
 	}
+	if e.Command == "set_answer_bw500" {
+		return answerBW500Unsaved, true
+	}
 	if e.Command == "" {
 		return fmt.Sprintf("The remote engine refused a command (code %d).", e.Code), false
 	}

@@ -1,12 +1,12 @@
 # Mercury documentation
 
-Start with the [project README](../README.md) if you are new. This page is the
+Start with the [project README](https://github.com/Rhizomatica/mercury#readme) if you are new. This page is the
 map of everything else.
 
 **Install the app:** [Google Play (Android)](https://play.google.com/store/apps/details?id=org.rhizomatica.mercury) ·
 [App Store (iPhone, iPad)](https://apps.apple.com/app/mercury-hf-modem/id6822504870) ·
 [Releases (Linux, Windows, macOS)](https://github.com/Rhizomatica/mercury/releases) ·
-[Debian packages](../README.md#install-via-debian-package-on-linux).
+[Debian packages](https://github.com/Rhizomatica/mercury#install-via-debian-package-on-linux).
 
 Documentation here falls into three kinds, and it helps to know which you are
 reading: **reference** describes how Mercury behaves today and is kept current;
@@ -18,6 +18,8 @@ having — they are not updated as the code moves on.
 
 | Document | What it covers |
 |---|---|
+| [RELEASE-1.9.29.md](RELEASE-1.9.29.md) | **1.9.29 talks to 1.9.28.** Payload compression, on by default; a station ID before a call and after a session; `call_scanning` for gateways that scan; sessions that end when one side hangs up; 500 Hz sessions that stay inside 500 Hz; `BUFFER 0` only when every byte is acknowledged; less CPU, and Linux AppImages. |
+| [RELEASE-1.9.28.md](RELEASE-1.9.28.md) | **1.9.28 does not talk to 1.9.27 or older.** A gateway beacon, receive diversity from a second receiver, 64-QAM as rung 7 and an impulse noise blanker, all off by default; Raspberry Pi GPIO PTT, and fixes to how sessions end. |
 | [RELEASE-1.9.27.md](RELEASE-1.9.27.md) | **1.9.27 does not talk to 1.9.26 or older.** PSK3 at rung 2 and the short control frame (PSKC): 0.64 of 1.9.26's time on air. Optional session encryption, off by default. No CALL over a busy callee, a lingering callee for a missed DISCONNECT, watchdogs that wait for the floor, MFSK burst trains, and `call_mfsk500 = false` for stations that call scanning gateways. |
 | [RELEASE-1.9.26.md](RELEASE-1.9.26.md) | **1.9.26 talks to 1.9.25.** Fixes from BPQ32, JNOS and Pat field reports: the peer told when a session ends badly, a late connect kept for a scanning host, faster short messages, ACK patterns from an off-frequency peer, `call_mfsk500`, and `DRIVELEVEL` and a stricter TNC parser to check before upgrading. |
 | [RELEASE-1.9.25.md](RELEASE-1.9.25.md) | **1.9.25 does not talk to 1.9.24 or older.** 4 dB more transmit level, a ladder of its own for each bandwidth (the 2 kHz MFSK, BW500 up to QAM16N2, two wider BW2750 rungs), the 500 Hz deep floor, `PENDING` as a CALL starts arriving, and BPQ32 and Pat commands. |
@@ -81,6 +83,7 @@ them for reasoning, not for current behaviour.
 | [CLIPPED-QAM16C2-FINDINGS.md](CLIPPED-QAM16C2-FINDINGS.md) | Does QAM16C2's ~10 dB PAPR cost peak-limited radios the top rung, and does the built-in clipper buy it back? (Yes and yes — drive 2.0/gain2 1.0: PAPR 11.4 -> 6.7 dB, AWGN knee -4.5 dB of radio setting, fading goodput crossover vs DATAC17 ~3 dB earlier; drive 3.0 destroys the mode. Findings-only: the one-line mode change rides the OTA bench.) |
 | [FADE-CLIFF-DECISION.md](FADE-CLIFF-DECISION.md) | Should the S1 fade-cliff fix be merged? Simulation evidence behind the decision. |
 | [RX-BLANKER-FINDINGS.md](RX-BLANKER-FINDINGS.md) | Can an impulse noise blanker in front of the decoders rescue frames on a band with static crashes and clicks? (Clicks 20-40 dB over the floor: yes — DATAC3 near its cliff from 0 to 59-78 of 80 frames, PSKC and MFSK alike, at no cost without impulses. Strong static crashes and dense 120 Hz buzz: not yet. Simulator only; not in the receive path yet.) |
+| [SHORT-CALL-BENCH.md](SHORT-CALL-BENCH.md) | Timing setup, a 30-byte request and reply, and confirmed close separately on a two-radio bench. |
 | [SPEED-REGRESSION-FINDINGS.md](SPEED-REGRESSION-FINDINGS.md) | Why a pre-2.0 build was slower than v1.9.9 on the bench — FEC under fading and gear-shift oscillation, not the guard intervals everyone suspected. |
 | [OTA-PHASE-A-SNR-CALIB.md](OTA-PHASE-A-SNR-CALIB.md) | Why the mode ladder stuck at the bottom: per-mode SNR estimation bias. |
 | [broadcast-length-prefix-root-cause.md](broadcast-length-prefix-root-cause.md) | Why VarAC broadcasts would not decode. |
@@ -94,7 +97,7 @@ them for reasoning, not for current behaviour.
 - **Rendered HTML**: https://rhizomatica.github.io/mercury/
 - **Web interface**: https://rhizomatica.github.io/mercury/app/ (source in [app/](app/))
 - **Configuration**: every setting with its default is in
-  [mercury.ini.example](../mercury.ini.example)
+  [mercury.ini.example](https://github.com/Rhizomatica/mercury/blob/mercuryv2/mercury.ini.example)
 - **Mailing list**: https://lists.riseup.net/www/info/hermes-general
 
 ## A note on the measurements

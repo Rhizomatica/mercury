@@ -134,7 +134,7 @@ void test_peer_snr_unknown_is_flagged_not_zero(void)
      * cannot render "0.0 dB" as if the far side had reported it. */
     TEST_ASSERT_NOT_NULL(strstr(buf, "\"peer_snr\":-99.9"));
     TEST_ASSERT_NULL(strstr(buf, "\"peer_snr\":0.0"));
-    TEST_ASSERT_NOT_NULL(strstr(buf, "\"peer_snr_age_ms\":null}"));   /* no report, no age */
+    TEST_ASSERT_NOT_NULL(strstr(buf, "\"peer_snr_age_ms\":null,"));   /* no report, no age */
 
     /* and a genuine 0 dB report is NOT flagged unknown */
     st.peer_snr_db    = 0.0;
@@ -181,10 +181,25 @@ void test_status_json_is_byte_exact(void)
         "\"busy\":\"broadcast\","
         "\"broadcast\":{\"state\":\"sending\",\"cycle\":2,\"cycles_total\":5,\"frames_sent\":77},"
         "\"hl2\":null,"
-        "\"peer_snr_age_ms\":2500}";
+        "\"peer_snr_age_ms\":2500,"
+        "\"answer_bw500\":false}";
 
     TEST_ASSERT_EQUAL_STRING(expect, buf);
     TEST_ASSERT_EQUAL_INT((int)strlen(expect), n);
+}
+
+/* arq:answer_bw500 rides at the very end, for Settings > Connections. */
+void test_status_json_carries_answer_bw500(void)
+{
+    ui_status_t st;
+    memset(&st, 0, sizeof(st));
+    char buf[4096];
+    st.answer_bw500 = true;
+    TEST_ASSERT_TRUE(ui_status_to_json(&st, buf, sizeof(buf)) > 0);
+    TEST_ASSERT_NOT_NULL(strstr(buf, ",\"answer_bw500\":true}"));
+    st.answer_bw500 = false;
+    TEST_ASSERT_TRUE(ui_status_to_json(&st, buf, sizeof(buf)) > 0);
+    TEST_ASSERT_NOT_NULL(strstr(buf, ",\"answer_bw500\":false}"));
 }
 
 /* On -x hl2 the radio's settings ride at the end. */
@@ -199,7 +214,7 @@ void test_status_json_carries_hl2_settings(void)
     st.hl2_pa = true;
     TEST_ASSERT_TRUE(ui_status_to_json(&st, buf, sizeof(buf)) > 0);
     const char *tail = "\"hl2\":{\"frequency_hz\":7074000,\"rx_gain_db\":-4,\"tx_drive\":200,\"pa\":true},"
-                       "\"peer_snr_age_ms\":2500}";
+                       "\"peer_snr_age_ms\":2500,\"answer_bw500\":false}";
     TEST_ASSERT_EQUAL_STRING(tail, buf + strlen(buf) - strlen(tail));
 }
 
@@ -311,6 +326,7 @@ int main(void)
     UNITY_BEGIN();
     RUN_TEST(test_status_json_is_byte_exact);
     RUN_TEST(test_status_json_carries_hl2_settings);
+    RUN_TEST(test_status_json_carries_answer_bw500);
     RUN_TEST(test_peer_snr_unknown_is_flagged_not_zero);
     RUN_TEST(test_peer_hears_mode_in_carousel);
     RUN_TEST(test_audio_failure_is_reported);
