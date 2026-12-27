@@ -210,9 +210,42 @@ void test_psk_reset_drops_a_cut_frame(void)
     free(pb);
 }
 
-/* Keep headroom for the noise: at a peak of 4096 and 5400 rms of
- * white noise at 8 kHz, the carrier S/N in 3 kHz is -4.2 dB. */
-void test_psk_weak_seeded_frames(void)
+/* Replay the very same plain frames in and out of a session. Plain
+ * control must remain decodable when seeded. Dropping the seed must
+ * also drop the locked retries, even on a reused modem. */
+static void check_idle_receiver(double noise)
+{
+    uint64_t saved = s_rng;
+    s_rng = 0x123456789ABCDEF0ULL;
+    int extra = 0;
+    for (int i = 0; i < 12; i++) {
+        uint8_t f[256], got[256];
+        int total, bytes = make_frame(f, 0);
+        int16_t *pb = air_at_gain(f, 0.125, noise, &total);
+        int delivered[2];
+        for (int active = 1; active >= 0; active--) {
+            be->unsync(ctx);
+            be->set_crc_seed(ctx, active ? 0x5810 : 0, 1);
+            delivered[active] = feed(pb, total, got);
+            if (delivered[active]) {
+                TEST_ASSERT_EQUAL_INT(bytes, delivered[active]);
+                TEST_ASSERT_EQUAL_MEMORY(f, got, bytes);
+                TEST_ASSERT_FALSE(be->rx_crc_seeded(ctx));
+            }
+        }
+        extra += delivered[1] && !delivered[0];
+        free(pb);
+    }
+    s_rng = saved;
+    TEST_ASSERT_GREATER_THAN_INT(0, extra);
+}
+
+void test_psk_locked_retries_only_in_session(void)
+{
+    check_idle_receiver(3330.0);
+}
+
+static int weak_frames(double gain, double sigma, bool seeded)
 {
     uint8_t f[256], got[256];
     int total, delivered = 0;
@@ -220,15 +253,15 @@ void test_psk_weak_seeded_frames(void)
     s_rng = 0x123456789ABCDEF0ULL;
     for (int i = 0; i < 12; i++) {
         be->unsync(ctx);
-        uint16_t seed = (uint16_t)(0x5810 + i);
+        uint16_t seed = seeded ? (uint16_t)(0x5810 + i) : 0;
         be->set_crc_seed(ctx, seed, 0);
         int bytes = make_frame(f, seed);
-        int16_t *pb = air_at_gain(f, 0.25, 5400.0, &total);
+        int16_t *pb = air_at_gain(f, gain, sigma, &total);
         int n = feed(pb, total, got);
         if (n) {
             TEST_ASSERT_EQUAL_INT(bytes, n);
             TEST_ASSERT_EQUAL_MEMORY(f, got, (size_t)n);
-            TEST_ASSERT_TRUE(be->rx_crc_seeded(ctx));
+            TEST_ASSERT_EQUAL_INT(seeded, be->rx_crc_seeded(ctx));
             if (!delivered) {
                 be->unsync(ctx);
                 be->set_crc_seed(ctx, 0x1234, 0);
@@ -239,8 +272,29 @@ void test_psk_weak_seeded_frames(void)
         free(pb);
     }
     s_rng = saved;
-    printf("# PSK3 weak: %d of 12 delivered\n", delivered);
-    TEST_ASSERT_GREATER_OR_EQUAL_INT(7, delivered);
+    printf("# PSK3 weak (%s): %d of 12 delivered\n", seeded ? "seeded" : "plain", delivered);
+    return delivered;
+}
+
+/* Keep headroom for the noise: at a peak of 4096 and 5400 rms of
+ * white noise at 8 kHz, the carrier S/N in 3 kHz is -4.2 dB. */
+void test_psk_weak_seeded_frames(void)
+{
+    TEST_ASSERT_GREATER_OR_EQUAL_INT(7, weak_frames(0.25, 5400.0, true));
+}
+
+/* The same normal detections still benefit from phase tracking before
+ * there is a session. A standalone mpsk_demod would miss this regression. */
+void test_psk_weak_plain_frames(void)
+{
+    TEST_ASSERT_GREATER_OR_EQUAL_INT(7, weak_frames(0.25, 5400.0, false));
+}
+
+/* 2048 peak, 3330 rms: -6 dB carrier, about -7.4 dB burst.
+ * The marker peak alone often misses these steady frames. */
+void test_psk_coherent_seeded_frames(void)
+{
+    TEST_ASSERT_GREATER_OR_EQUAL_INT(8, weak_frames(0.125, 3330.0, true));
 }
 
 void test_psk_noise_never_decodes(void)
@@ -290,6 +344,9 @@ int main(void)
     RUN_TEST(test_psk_reset_drops_a_cut_frame);
     RUN_TEST(test_psk_all_phases_across_wraps);
     RUN_TEST(test_psk_noise_never_decodes);
+    RUN_TEST(test_psk_locked_retries_only_in_session);
     RUN_TEST(test_psk_weak_seeded_frames);
+    RUN_TEST(test_psk_weak_plain_frames);
+    RUN_TEST(test_psk_coherent_seeded_frames);
     return UNITY_END();
 }
