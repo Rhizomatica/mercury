@@ -2021,6 +2021,91 @@ static void acq_fold_ensure_template(struct OFDM *ofdm,
   cache->valid = true;
 }
 
+/* Reference form of the fold's product, one block at a time: C starts at zero
+ * and each of the tstep blocks is added in turn.  Kept for tstep above the
+ * fast path's limit (the modes use 4). */
+static void acq_fold_product_ref(const float *A, const float *B, float *C,
+                                 int nfft, int nfft_dec, int tstep, int ks) {
+  memset(C, 0, sizeof(float) * 2 * (size_t)nfft_dec);
+  for (int r = 0; r < tstep; r++) {
+    const float *Ab = A + 2 * (size_t)r * (size_t)nfft_dec;
+    int rem = nfft - ks;
+    for (int j = 0; j < nfft_dec; j++) {
+      int bj = (j < rem) ? ks + j : j - rem;
+      float br = B[2 * bj], bi = B[2 * bj + 1];
+      C[2 * j] += Ab[2 * j] * br + Ab[2 * j + 1] * bi;
+      C[2 * j + 1] += Ab[2 * j + 1] * br - Ab[2 * j] * bi;
+    }
+    ks += nfft_dec;
+    if (ks >= nfft) ks -= nfft;
+  }
+}
+
+#define ACQ_FOLD_MAX_BLOCKS 8
+
+/* All blocks at once.  For each bin j the tstep products are added in block
+ * order into registers and stored once, instead of read-modified-written
+ * tstep times as the block-at-a-time loop does.  Each bin therefore sees the
+ * same additions in the same order, starting from +0, so the result is bit
+ * for bit what the block-at-a-time loop gives.  A block's template index runs
+ * ks + j until it wraps at rem, then j - rem, so the bins are cut at the
+ * blocks' wrap points and each stretch reads every block at a fixed offset. */
+static inline __attribute__((always_inline)) void acq_fold_product_all(
+    const float *restrict A, const float *restrict B, float *restrict C,
+    int nfft, int nfft_dec, const int R, int ks0) {
+  int ks[ACQ_FOLD_MAX_BLOCKS], rem[ACQ_FOLD_MAX_BLOCKS];
+  int cut[ACQ_FOLD_MAX_BLOCKS + 2], ncut = 0, k = ks0;
+  cut[ncut++] = 0;
+  for (int r = 0; r < R; r++) {
+    ks[r] = k;
+    rem[r] = nfft - k;
+    if (rem[r] > 0 && rem[r] < nfft_dec) cut[ncut++] = rem[r];
+    k += nfft_dec;
+    if (k >= nfft) k -= nfft;
+  }
+  cut[ncut++] = nfft_dec;
+  for (int a = 1; a < ncut; a++) { /* sort the cut points */
+    int v = cut[a], b = a - 1;
+    while (b >= 0 && cut[b] > v) { cut[b + 1] = cut[b]; b--; }
+    cut[b + 1] = v;
+  }
+  for (int c = 0; c + 1 < ncut; c++) {
+    int s = cut[c], e = cut[c + 1];
+    if (s == e) continue;
+    int off[ACQ_FOLD_MAX_BLOCKS];
+    for (int r = 0; r < R; r++) off[r] = (s < rem[r]) ? ks[r] : -rem[r];
+    for (int j = s; j < e; j++) {
+      float cr = 0.0f, ci = 0.0f;
+      for (int r = 0; r < R; r++) {
+        float ar = A[2 * ((size_t)r * (size_t)nfft_dec + (size_t)j)];
+        float ai = A[2 * ((size_t)r * (size_t)nfft_dec + (size_t)j) + 1];
+        float br = B[2 * (off[r] + j)], bi = B[2 * (off[r] + j) + 1];
+        cr += ar * br + ai * bi;
+        ci += ai * br - ar * bi;
+      }
+      C[2 * j] = cr;
+      C[2 * j + 1] = ci;
+    }
+  }
+}
+
+/* One frequency hypothesis of the folded search: C[j] = sum over the tstep
+ * blocks r of A[r * nfft_dec + j] * conj(B[(j + r * nfft_dec - k0) mod nfft]),
+ * for j < nfft_dec, over interleaved (re, im) floats.  Needs |k0| < nfft,
+ * nfft == tstep * nfft_dec and no overlap between A, B and C.  Exposed for
+ * tests/modem/test_acq_fold_product.c. */
+void ofdm_acq_fold_product(const float *A, const float *B, float *C, int nfft,
+                           int nfft_dec, int tstep, int k0) {
+  int ks = -k0;
+  if (ks < 0) ks += nfft;
+  if (tstep == 4)
+    acq_fold_product_all(A, B, C, nfft, nfft_dec, 4, ks);
+  else if (tstep >= 1 && tstep <= ACQ_FOLD_MAX_BLOCKS)
+    acq_fold_product_all(A, B, C, nfft, nfft_dec, tstep, ks);
+  else
+    acq_fold_product_ref(A, B, C, nfft, nfft_dec, tstep, ks);
+}
+
 static float acq_fold_coarse_one(struct OFDM *ofdm, int *t_est, float *foff_est,
                                  const complex float *rx, int Nrx,
                                  const complex float *known_samples, int Npsam,
@@ -2036,40 +2121,7 @@ static float acq_fold_coarse_one(struct OFDM *ofdm, int *t_est, float *foff_est,
 
   for (float afcoarse = fmin; afcoarse <= fmax; afcoarse += fstep) {
     int k0 = (int)llrint((double)nfft * (double)afcoarse / (double)ofdm->fs);
-    int ks = -k0;
-    if (ks < 0) ks += nfft;
-
-    memset(C_fold, 0, sizeof(kiss_fft_cpx) * (size_t)nfft_dec);
-
-    /* Accumulate C[k] = A[k] * conj(B[(k - k0) mod nfft]) across tstep blocks
-     * of length nfft_dec.  Because |k0| < nfft, ks wraps at most once. */
-    for (int r = 0; r < tstep; r++) {
-      const kiss_fft_cpx *A_blk = A + r * nfft_dec;
-      int rem = nfft - ks;
-      if (rem >= nfft_dec) {
-        const kiss_fft_cpx *B_blk = B + ks;
-        for (int j = 0; j < nfft_dec; j++) {
-          float br = B_blk[j].r, bi = B_blk[j].i;
-          C_fold[j].r += A_blk[j].r * br + A_blk[j].i * bi;
-          C_fold[j].i += A_blk[j].i * br - A_blk[j].r * bi;
-        }
-        ks += nfft_dec;
-        if (ks == nfft) ks = 0;
-      } else {
-        const kiss_fft_cpx *B_hi = B + ks;
-        for (int j = 0; j < rem; j++) {
-          float br = B_hi[j].r, bi = B_hi[j].i;
-          C_fold[j].r += A_blk[j].r * br + A_blk[j].i * bi;
-          C_fold[j].i += A_blk[j].i * br - A_blk[j].r * bi;
-        }
-        for (int j = rem; j < nfft_dec; j++) {
-          float br = B[j - rem].r, bi = B[j - rem].i;
-          C_fold[j].r += A_blk[j].r * br + A_blk[j].i * bi;
-          C_fold[j].i += A_blk[j].i * br - A_blk[j].r * bi;
-        }
-        ks = nfft_dec - rem;
-      }
-    }
+    ofdm_acq_fold_product(&A[0].r, &B[0].r, &C_fold[0].r, nfft, nfft_dec, tstep, k0);
 
     kiss_fft((kiss_fft_cfg)ofdm->acq_fold_inv, C_fold, c_dec);
 
