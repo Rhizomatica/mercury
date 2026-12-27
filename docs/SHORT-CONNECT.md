@@ -1,0 +1,26 @@
+# Short connect frames
+
+Part of [CAROUSEL-SPEC.md](CAROUSEL-SPEC.md), whose S0 and S1 rows are marked
+**[short connect]** where these frames change them.
+
+A CALL or an ACCEPT is 14 bytes, which the MFSK floor pads to its 100-byte
+frame (13.5 s; 27 s at 500 Hz).  `arq:short_connect` sends the caller's
+MFSK CALLs first on two short connect frames: the floors' geometries,
+preambles and patterns, 16 bytes (the frame and its CRC) on a rate-1/5
+640-bit code, 2.4 times shorter.  Through the real modem under Watterson
+poor (30 bursts a point) the 1 kHz one decoded 22/30 at -10 dB SNR3k where
+the floor's frame decoded 2, and the 500 Hz one 21/30 at -14 dB where the
+500 Hz floor's decoded none.  The CALL and ACCEPT frames do not change: the
+carrier is the negotiation.  A callee that does not decode the short frames is
+reached by the floor CALLs after them.
+
+Off by default, and then a station neither sends nor listens for them, so
+both ends need it on.  `arq:call_scanning` comes before it: its CALLs stay on
+the control mode and the floor.
+
+| Change | Where | Risks |
+|---|---|---|
+| Modes 106 (`MERCURY_MODE_MFSK_SC`) and 107 (`_N32_SC`): `mfsk_ldpc_4_20`, 5.44 and 10.88 s bursts; timing rows 5.85 and 11.65 s, payload 14 (the control frame's: no mode is told apart by size but the TX fallback's choice of the control buffer, where connect frames go). | `modem_mfsk.[ch]`, `arq_protocol.c`, `modem.c` (pool) | a long decoder behind a short burst, and the other way: 20/20 each at -6 dB AWGN (`test_mfsk_modem_short_connect_frames`) |
+| Two more call listeners (`w_sc`), opened only with `arq:short_connect` on, at the short frames' two geometries, fed while LISTENING or ACCEPTING, flushed and dropped with the floors'. | `modem.c` | ~0.6 % of a Pi 4 core each while fed |
+| The caller's rotation and its one control-mode CALL (S0), the answer on the CALL's own short frame and the session floor of its geometry (S1); the callee's window after a short ACCEPT is its floor's. | `call_fast_slots`, `arq_call_carrier`, `session_floor_mode`, `accept_rx_window_ms`, `call_must_wait`; TLA+ `specs/connect/ConnectCarrier.tla` (`Short`, `EShort`; `_short`, `_short_narrow`, `_short_cmfsk`, `_shortonly`, `_short_old`; mutants `Mut_scfloor`, `Mut_sciv`) | a weak callee without the short frames is reached later: conn_bench, 60 seeds, cliff:-9 mean connect 80 -> 108 s, fade:-14 connected 56 -> 46.  With both on, off -> on, both ends within 60 s: fade:-6 29 -> 55, fade:-9 3 -> 58, fade:-12 1 -> 31, cliff:-9 1 -> 60; mean connect at fade:-9 84 -> 39 s, cliff:-15 159 -> 85 s; from 0 dB up unchanged.  The sim's fading model gives the short frames only their lower cliff, not the ~3 dB they gained under real fading |
+| After a 1 kHz short frame whose CALL read -11 dB or below, the session's floor is the 500 Hz MFSK, not the 1 kHz one.  The 1 kHz short frame decodes about 2 dB below its floor: through the real modem under Watterson poor (40 bursts a point) 26, 23 and 15 at -10, -11 and -12 dB SNR3k, the 1 kHz floor's frame 6, 0 and 0, the 500 Hz floor's 37, 36 and 29.  Such a session connected and carried nothing.  No wire change: the ACCEPT already reports that reading. | `session_floor_mode`, `ARQ_SC_DEEP_FLOOR_DB`, `accept_rx_window_ms`; `test_short_connect_read_weak_takes_the_deep_floor` | a frame there takes 27 s, not 13.5: on a steady signal at -11 to -13 dB the callee's first data comes at 77 s, not 51 (92 with the setting off).  conn_bench, 600 seeds, first data delivered, before -> after (off): fade:-12 582 -> 600 (599), fade:-13 541 -> 599 (582), fade:-14 472 -> 574 (529), cliff:-14 34 -> 593 (583); -10 dB and up unchanged |
