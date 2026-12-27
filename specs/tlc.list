@@ -157,6 +157,12 @@ notices   Mut_early                        CalleeNotices      LateHeld          
 notices   Mut_keyed                        CalleeNotices      Settled                quick
 notices   Mut_noguard                      CalleeNotices      Settled                quick
 notices   Mut_silent                       CalleeNotices      Settled                quick
+rungs     FirstReq                         FirstReq           ok                     quick
+rungs     Mut_fr_zero                      FirstReq           CountMissing           quick
+rungs     Mut_fr_header                    FirstReq           NoDoubleCharge         quick
+rungs     Mut_fr_always                    FirstReq           NoDoubleCharge         quick
+rungs     Mut_fr_one                       FirstReq           CountMissing           quick
+rungs     Mut_fr_repeat                    FirstReq           CountMissing           quick
 rungs     Alt_reqonly                      RungAgreement      ok                     quick
 rungs     FallbacksAgree                   RungAgreement      ok                     quick
 rungs     FallbacksAgree_Code              RungAgreement      FallbacksAgree         quick
