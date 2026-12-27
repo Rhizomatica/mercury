@@ -185,17 +185,10 @@ hamlib_log_level = 0
 ; TX level independently of the host audio mixer, so other modems sharing
 ; the radio aren't disturbed when you tune Mercury's drive.  Saturation is applied at the
 ; int32 PCM ceiling so any value clips cleanly.
+; Above about 1.4 dB some modes go over full scale and clip: for more power
+; raise the sound card's level or the radio's drive, not this.
 ; Range: -20.0 .. +20.0 (values outside are clamped).
 tx_gain_db = 0.0
-
-; Scale the three-carrier PSK frames by the peak of the waveform between its
-; samples (default: false).  Off, they peak about 2 dB higher than every other
-; mode at the radio: drive set so that they do not overdrive it leaves the
-; other modes 2 dB under full power, the MFSK ones for weak signals too.  On,
-; the modes peak within about 1 dB of each other and PSK goes out about 2 dB
-; lower; set the drive again
-; after changing it.  Transmit only: the peer need not have it.
-tx_psk_true_peak = false
 
 ; TX keying delay in milliseconds (default: 10), waited after PTT ON before
 ; audio is written to the playback device on TX. The default covers the
@@ -388,7 +381,7 @@ rung7 = false
 
 ; On a link that holds steady (white noise, not fading), climb sooner as a
 ; receiver (default: false): off the slowest MFSK rung to the 2 kHz one from
-; an SNR of -8.5 dB as read, and from MFSK to PSK3 3 dB under its threshold.
+; an SNR of -8.5 dB as read, and from MFSK to PSK3 1 dB under its threshold.
 ; Steady is read from how an MFSK frame's SNR moves within it and from frame
 ; to frame.  Receiver only: the peer need not have it.
 steady_climb = false
