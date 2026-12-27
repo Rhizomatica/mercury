@@ -643,7 +643,7 @@ static void phase_llrs(mpsk_t *m, int c)
 
 /* Decode the frame starting at z index T.  1 with frame[] filled and its CRC
  * good (seeded or, if allowed, plain). */
-static int decode_at(mpsk_t *m, int64_t T, uint8_t *frame, float *snr_db, int weak, int allow_retry)
+static int decode_at(mpsk_t *m, int64_t T, uint8_t *frame, float *snr_db, int weak, int allow_lock)
 {
     const mpsk_level_t *l = m->lv;
     const int R = MPSK_RSPS;
@@ -710,7 +710,9 @@ static int decode_at(mpsk_t *m, int64_t T, uint8_t *frame, float *snr_db, int we
         }
     uint8_t *cw = m->cw;
     int pcc = 0;
-    float *post = allow_retry && m->retry ? m->retry->post : NULL;
+    /* Idle control listeners stay differential. Ordinary PSK3 detections
+     * still get the drifting passes even without a session seed. */
+    float *post = m->retry && (allow_lock || !strcmp(l->name, "psk3")) ? m->retry->post : NULL;
     ldpc_flat_decode(m->ldpc.flat, &m->ldpc, cw, llr, &pcc, post);
     if (post && pcc != m->ldpc.NumberParityBits && cabs(r) > 0) {
         /* Bound the extra work on a miss. Keep the original iteration
@@ -727,7 +729,7 @@ static int decode_at(mpsk_t *m, int64_t T, uint8_t *frame, float *snr_db, int we
          * variance in the normalised samples keeps a low marker estimate
          * from making both retries overconfident near the PSKC cliff. */
         double drift_noise = !strcmp(l->name, "pskc") ? 0.45 : s2;
-        int passes = drifting + (m->retry->lock ? 5 : 0);
+        int passes = drifting + (allow_lock && m->retry->lock ? 5 : 0);
         for (int i = 0; i < passes && pcc != retry.NumberParityBits; i++) {
             if (!weak && i == drifting && !phase_lock(m, T, r, g)) break;
             int locked = i >= drifting;
@@ -750,7 +752,7 @@ static int decode_at(mpsk_t *m, int64_t T, uint8_t *frame, float *snr_db, int we
 
 /* One receiver sample (z index j) arrived: its products, and the search at
  * the newest start that fits. */
-static int rx_step(mpsk_t *m, uint8_t *frame, int *found, float *snr_db, int allow_retry)
+static int rx_step(mpsk_t *m, uint8_t *frame, int *found, float *snr_db, int allow_lock)
 {
     const mpsk_level_t *l = m->lv;
     const int R = MPSK_RSPS;
@@ -774,7 +776,7 @@ static int rx_step(mpsk_t *m, uint8_t *frame, int *found, float *snr_db, int all
     }
     double chi = creal(A * conj(A)) / m->np + creal(B * conj(B)) / m->nd;
     if (chi > m->best) { m->best = chi; m->bT = T; }
-    double threshold = allow_retry && m->retry && m->retry->lock ? 10.0 : l->chi_min;
+    double threshold = allow_lock && m->retry && m->retry->lock ? 10.0 : l->chi_min;
     if (m->best < threshold || T < m->bT + RX_LAG) {
         if (m->best < threshold && T > m->bT + RX_LAG) { m->best = -1.0; m->bT = -1; }
         return 0;
@@ -784,7 +786,7 @@ static int rx_step(mpsk_t *m, uint8_t *frame, int *found, float *snr_db, int all
     float estimate = 0;
     int ok = 0;
     for (int tryi = 0; !ok && tryi < 3; tryi++)
-        ok = decode_at(m, m->bT + (tryi == 1 ? -1 : tryi == 2 ? 1 : 0), frame, &estimate, weak, allow_retry);
+        ok = decode_at(m, m->bT + (tryi == 1 ? -1 : tryi == 2 ? 1 : 0), frame, &estimate, weak, allow_lock);
     if (!weak || ok) {
         if (found) *found = 1;
         if (snr_db) *snr_db = estimate;
@@ -795,7 +797,7 @@ static int rx_step(mpsk_t *m, uint8_t *frame, int *found, float *snr_db, int all
     return ok;
 }
 
-static int receive(mpsk_t *m, const int16_t *in, int n, uint8_t *frame, int *found, float *snr_db, int allow_retry)
+static int receive(mpsk_t *m, const int16_t *in, int n, uint8_t *frame, int *found, float *snr_db, int allow_lock)
 {
     const mpsk_level_t *l = m->lv;
     int got = 0;
@@ -829,16 +831,16 @@ static int receive(mpsk_t *m, const int16_t *in, int n, uint8_t *frame, int *fou
             ZI(zr, c, m->zn) = a;
         }
         m->zn++;
-        if (!got && rx_step(m, frame, found, snr_db, allow_retry)) got = 1;
+        if (!got && rx_step(m, frame, found, snr_db, allow_lock)) got = 1;
     }
     return got;
 }
 
 int mpsk_rx(mpsk_t *m, const int16_t *in, int n, uint8_t *frame, int *found, float *snr_db)
 {
-    /* car_seed is nonzero for the session, even while plain control
-     * frames are accepted. Don't spend the idle audio budget retrying
-     * noise. A standalone buffer decode has no live audio deadline. */
+    /* A normal PSK3 detection still gets its two drifting-phase retries.
+     * Reserve the lower threshold and locked passes for a session or an
+     * offline buffer: searching noise at the lower threshold is costly. */
     return receive(m, in, n, frame, found, snr_db, m->seed != 0);
 }
 

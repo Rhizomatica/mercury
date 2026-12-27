@@ -115,9 +115,10 @@ DATAC4 and DATAC3 never pass 60-68 % and ~50 % (`utils/rung_sweep`).  The
 three carriers are offset in time (0, 25 and 55 of a symbol's 80 samples)
 to lower the peaks before the clipping.
 
-Streaming reception uses only the differential pass outside a carousel
-session. The existing session seed enables optional retries, also for
-plain control accepted during a session. Offline buffer decodes (including
+Outside a carousel session, a normal PSK3 detection still gets the two
+drifting-phase retries. The lower PSK3 threshold, frequency-locked passes
+and both PSKC retries require a session seed or an offline buffer.
+Offline decodes (including
 `psk_sweep`) use the full receiver and do not measure idle CPU.
 
 On PSK3 and PSKC, if the differential pass does not satisfy all the parity checks,
