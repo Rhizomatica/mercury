@@ -90,7 +90,7 @@ connect   ConnectHandshake_recovery        ConnectHandshake   ok                
 connect   Mut_revive                       ConnectHandshake   NoRevival              quick
 connect   Mut_stuck                        ConnectHandshake   RecoveryEnds           quick
 connect   Mut_blockredial                  ConnectHandshake   RedialReady            quick
-connect   ConnectHandshake_big             ConnectHandshake   ok                     quick
+connect   ConnectHandshake_big             ConnectHandshake   ok                     long
 connect   ConnectHandshake_creq            ConnectHandshake   ok                     quick
 connect   ConnectHandshake_ereq            ConnectHandshake   ok                     quick
 connect   ConnectHandshake_narrow          ConnectHandshake   ok                     quick

@@ -133,35 +133,32 @@ Properties:
   withholds watchdog fairness during this wait, and `Mut_blockredial`
   refuses the next CONNECT. Each breaks its corresponding property.
 
-Historical results before allowing both expiry orders:
+Results with both expiry orders (TLC 2026.10.05, 36 configurations,
+all with their expected outcome). Counts are distinct states. Runs to
+a counterexample can stop at different counts depending on search order.
 
-- `ConnectHandshake.cfg`: the code's rules.  No error, 12017 distinct
-  states; `ConnectHandshake_big.cfg` (3 CALLs, 3 CONNECTs, 3 nonces): 89929.
-  Four session ids, two for each offer (10609 and 52649 with two ids and
-  the offer apart from the id; 9473 and 34177 before the stale CALL; 1857 and 6421 before encryption;
-  1425 and 4813 before the caller's watchdog could fire first.)
-- `ConnectHandshake_creq.cfg`, `ConnectHandshake_ereq.cfg`: the caller, or
-  the callee, required.  No error: 4833 and 4113 distinct states (4833 and
-  3313 with two ids; 3009 and 2913 before the stale CALL).
-- `ConnectHandshake_narrow.cfg`: the callee with `answer_bw500 = false`.
-  No error, `NarrowOff` included: 6089 distinct states.
-  (Every configuration above is of two 2.0 stations; the counts are those
-  of two minor-3 stations before the wrap.  With `ENarrowOff` FALSE, as in
-  all but `_narrow`, the counts are those before it.)
+- `ConnectHandshake.cfg`: no error, 64,545 states. The larger
+  `ConnectHandshake_big.cfg` (3 CALLs, 3 CONNECTs, 3 nonces) checked
+  534,025 states. It runs in the long suite, not in `make tla-quick`.
+- `ConnectHandshake_recovery.cfg`: 1,945 states, no error. The three
+  negative controls above violate the named properties.
+- `ConnectHandshake_oneid.cfg`: three CONNECTs sharing an id, 8,041 states.
+- `ConnectHandshake_creq.cfg`, `ConnectHandshake_ereq.cfg`: caller or
+  callee required, 26,113 and 21,729 states respectively.
+- `ConnectHandshake_narrow.cfg`, `ConnectHandshake_cnarrow.cfg` and
+  `ConnectHandshake_bothnarrow.cfg`: 500 Hz answering disabled on the
+  callee, caller or both, 32,433, 65,913 and 32,433 states respectively.
 - `ConnectHandshake_oldE.cfg` (a 2.0 caller, a 1.9.27 callee),
   `ConnectHandshake_old26.cfg` (a 2.0 caller, a 1.9.26 callee),
   `ConnectHandshake_oldC.cfg` (a 1.9.27 caller, a 2.0 callee) and
   `ConnectHandshake_oldC24.cfg` (a 1.9.24 caller, a 2.0 callee): no error,
-  `Settles` included, 161 distinct states each.  They never connect: no
-  callee answers.  `ConnectHandshake_old24.cfg` (a 2.0 caller, a 1.9.24
-  callee, which reads any minor): no error, 7649 distinct states; the old
-  callee answers, and the caller ends the call on its ACCEPT.
+  `Settles` included, 321 states each. They never connect: no callee
+  answers. `ConnectHandshake_old24.cfg` (2.0 calling 1.9.24): 38,337 states.
+  The old callee answers, and the caller ends the call on its ACCEPT.
 - `ConnectHandshake_old20.cfg` and `ConnectHandshake_oldC20.cfg` (2.0 and
-  1.9.20, either end calling): **violate `SameLadder`**, 90 and 96 distinct
-  states.  Both send minor 0 and 1.9.20 reads any minor, so neither can
-  tell the other apart and they connect on different ladders.  This is the
-  risk the wrap takes: 1.9.20 was current for two days (1.9.21 followed on
-  2026-10-24).
+  1.9.20, either end calling): **violate `SameLadder`**. Both send minor
+  0 and 1.9.20 reads any minor, so neither can tell the other apart and
+  they connect on different ladders.
 - `Mut_nowindow.cfg`: 2.0 keeps the old rule after the wrap (any minor from
   its lowest, 0, up).  Violates `SameLadder`: a 1.9.24 caller connects to a
   2.0 callee.
@@ -253,6 +250,11 @@ exposed the opposite order. In seed 7, for example, the ACCEPT ends at
 68180 ms, the callee forgets it at 308180 ms and the caller times out at
 402830 ms. The caller has not heard another frame. Neither timer needs
 to be extended; the trace must still match through the caller's timeout.
+
+With both orders modelled, all 250 traces matched through the final
+row (143 distinct inputs after removing the seed comment). 175 ended
+with both connected, 75 with both idle. Matching a failed connection
+means that the model accounted for it, not that it delivered data.
 
 Historical results:
 
