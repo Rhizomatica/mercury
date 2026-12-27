@@ -511,6 +511,10 @@ static const snr_knot_t SNR_MAP_DATAC4[]  = {{12.00f, 12.00f}, {15.05f, 16.20f},
 static const snr_knot_t SNR_MAP_DATAC3[]  = {{-3.10f, -4.00f}, {-2.16f, -2.00f}, {-0.94f, 0.00f}, {0.62f, 2.00f},
                                              {2.20f, 4.00f},   {3.70f, 6.00f},   {5.06f, 8.00f},  {6.18f, 10.00f},
                                              {7.04f, 12.00f},  {7.69f, 14.00f},  {8.07f, 16.00f}, {8.37f, 18.00f}};
+/* DATAC1 without a pilot fit, including the low-memory fallback. */
+static const snr_knot_t SNR_MAP_DATAC1_LEGACY[] = {{2.00f, 2.00f},   {3.09f, 4.00f},   {4.46f, 6.00f},   {5.95f, 8.00f},
+                                             {7.43f, 10.00f},  {8.75f, 12.00f},  {9.90f, 14.00f},  {10.80f, 16.00f},
+                                             {11.46f, 18.00f}, {11.93f, 20.00f}};
 /* DATAC1, cell_est 3: median raw estimates on random white-noise
  * trials at -1..21 dB SNR3k from burst power, 100 bursts per point.
  * The old map overstates margin now that the pilots are cleaner. */
@@ -596,16 +600,38 @@ static const snr_knot_t SNR_PATH_QAM16C2W[] = {
     {14.44f, 16.55f}, {15.04f, 18.55f}, {15.52f, 20.55f}, {15.86f, 22.55f},
     {16.11f, 24.55f}, {16.28f, 26.55f}};
 
-static float freedv_snr_calib(int mode, int cell_est, float snr_raw) {
-  if (cell_est == 3) {
-    if (mode == FREEDV_MODE_QAM16C2) return SNR_MAP(SNR_PATH_QAM16C2, snr_raw);
-    if (mode == FREEDV_MODE_QAM16C2W) return SNR_MAP(SNR_PATH_QAM16C2W, snr_raw);
+/* Flat-channel calibration under-reads when the pilot envelope varies
+ * over the burst. Use normalized amplitude variance (independent of RX
+ * gain) to fade in a bounded correction. On the CCIR sweep the shortfall
+ * grew with S/N. Leave weak frames and flat channels alone. */
+static float datac1_snr(const struct freedv *f, float raw, int n) {
+  if (!f->ofdm->cell_est) return SNR_MAP(SNR_MAP_DATAC1_LEGACY, raw);
+  float snr = SNR_MAP(SNR_MAP_DATAC1, raw);
+  if (snr <= 2.0f) return snr;
+
+  float sum = 0, power = 0;
+  for (int i = 0; i < n; i++) {
+    float a = f->rx_amps[i];
+    sum += a;
+    power += a * a;
   }
-  switch (mode) {
+  if (power <= 0) return snr;
+  float spread = 1.0f - sum * sum / (n * power);
+  float weight = fminf(1.0f, fmaxf(0.0f, (spread - 0.02f) / 0.05f));
+  float correction = fminf(3.0f, 0.25f * (snr - 2.0f));
+  return fminf(SNR_MAP_MAX_DB, snr + weight * correction);
+}
+
+static float freedv_snr_calib(const struct freedv *f, float snr_raw, int nsyms) {
+  if (f->ofdm->cell_est == 3) {
+    if (f->mode == FREEDV_MODE_QAM16C2) return SNR_MAP(SNR_PATH_QAM16C2, snr_raw);
+    if (f->mode == FREEDV_MODE_QAM16C2W) return SNR_MAP(SNR_PATH_QAM16C2W, snr_raw);
+  }
+  switch (f->mode) {
     case FREEDV_MODE_DATAC16: return SNR_MAP(SNR_MAP_DATAC16, 1.045f * snr_raw + 0.29f);
     case FREEDV_MODE_DATAC4:  return SNR_MAP(SNR_MAP_DATAC4,  1.071f * snr_raw + 0.33f);
     case FREEDV_MODE_DATAC3:  return SNR_MAP(SNR_MAP_DATAC3,  snr_raw);
-    case FREEDV_MODE_DATAC1:  return SNR_MAP(SNR_MAP_DATAC1,  snr_raw);
+    case FREEDV_MODE_DATAC1:  return datac1_snr(f, snr_raw, nsyms);
     case FREEDV_MODE_DATAC17: return SNR_MAP(SNR_MAP_DATAC17, snr_raw);
     case FREEDV_MODE_QAM16C2: return SNR_MAP(SNR_MAP_QAM16C2, snr_raw);
     case FREEDV_MODE_DATAC17W: return SNR_MAP(SNR_MAP_DATAC17W, snr_raw);
@@ -907,7 +933,7 @@ int freedv_comp_short_rx_ofdm(struct freedv *f, void *demod_in_8kHz,
       if (ofdm->bps >= 4)
         f->stats.snr_est = ofdm_snr_from_esno(
             ofdm, ofdm_esno_est_dd(ofdm->bps, rx_syms, rx_amps, Nsymsperpacket));
-      f->stats.snr_est = freedv_snr_calib(f->mode, ofdm->cell_est, f->stats.snr_est);
+      f->stats.snr_est = freedv_snr_calib(f, f->stats.snr_est, Nsymsperpacket);
       f->snr_est = f->stats.snr_est;
     } /* complete packet */
 
