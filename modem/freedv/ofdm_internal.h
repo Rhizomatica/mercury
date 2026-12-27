@@ -303,6 +303,7 @@ struct OFDM {
   float acq_fold_coarse_f[2];
   float acq_fold_coarse_mx[2];
   void *acq_fold_inv;         /* kiss_fft_cfg, inverse of length nfft/tstep */
+  void *acq_fold_inv_fftw;    /* fftwf_plan on (C_fold, c_dec), FFTW builds; NULL: use acq_fold_inv */
   void *acq_fold_buf;         /* B_pre, B_post, C_fold, c_dec               */
   int   acq_fold_nfft;
   int   acq_fold_tstep;
