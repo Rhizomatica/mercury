@@ -641,14 +641,18 @@ Results:
 
 The first REQ about M's opening round can reach S when none of the
 round did. `FirstReq.tla` checks the extra losses `s_answer` scores for
-that REQ, before any id is reused. S remembers a round from its data or
-a two-way poll declaring it, as in `s_on_data` and `s_on_ctl`. The model
-does not choose a rung, model later REQs or bound the cost of retries.
+that REQ, and for the same one again when S's answer was lost, before any
+id is reused. S remembers a round from its data or a two-way poll declaring
+it, as in `s_on_data` and `s_on_ctl`, and the opening round once it has
+charged it. The model does not choose a rung, model REQs about later rounds
+or bound the cost of retries.
 
-- `FirstReq.cfg`: 1,728 distinct states. `CountMissing` charges the frame
-  count in the REQ for an unseen round (zero if there was no round).
+- `FirstReq.cfg`: 2,464 distinct states. `CountMissing` charges the frame
+  count in the REQ for an unseen round (zero if there was no round), once
+  over the two REQs.
   `NoDoubleCharge` adds nothing for a round already identified.
 - `Mut_fr_zero` initializes S's remembered id to zero, as before;
-  `Mut_fr_one` counts only one lost frame. Both violate `CountMissing`.
+  `Mut_fr_one` counts only one lost frame; `Mut_fr_repeat` charges the round
+  again on the second REQ. All three violate `CountMissing`.
 - `Mut_fr_always` always charges round zero; `Mut_fr_header` forgets a
   round declared in a poll. Both violate `NoDoubleCharge`.

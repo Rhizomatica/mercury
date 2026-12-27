@@ -4022,6 +4022,11 @@ static void s_answer(car_t *c, uint64_t now, bool req)
             c->round_lv = c->req_lv;
             c->round_seen = 0; c->round_frames = c->req_n;
             rx_score(c, c->req_lv, c->req_n, now);
+            /* The opening round is charged once: M asks about it again only
+             * because my answer was lost.  Charged on every ask, one lost
+             * frame and three lost polls made the starting rung dead (sim,
+             * cliff:6, 8 KB: 111 -> 403 s). */
+            if (c->rx_mk == 0xFF) c->rx_mk = c->req_mk;
         }
     } else {
         rx_measure(c, c->round_lv, now);
