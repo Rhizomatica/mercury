@@ -579,8 +579,11 @@ static const snr_knot_t SNR_MAP_QAM64C2W[] = {{17.70f, 14.40f}, {18.00f, 15.40f}
 static float snr_map(const snr_knot_t *k, int n, float x) {
   if (x <= k[0].x) return x + (k[0].y - k[0].x);
   for (int i = 1; i < n; i++)
-    if (x <= k[i].x)
-      return k[i - 1].y + (x - k[i - 1].x) * (k[i].y - k[i - 1].y) / (k[i].x - k[i - 1].x);
+    if (x <= k[i].x) {
+      float y = k[i - 1].y + (x - k[i - 1].x) * (k[i].y - k[i - 1].y) /
+                              (k[i].x - k[i - 1].x);
+      return y > SNR_MAP_MAX_DB ? SNR_MAP_MAX_DB : y;
+    }
   float slope = (k[n - 1].y - k[n - 2].y) / (k[n - 1].x - k[n - 2].x);
   if (slope > SNR_MAP_MAX_SLOPE) slope = SNR_MAP_MAX_SLOPE;
   float y = k[n - 1].y + (x - k[n - 1].x) * slope;
