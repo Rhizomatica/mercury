@@ -4,7 +4,30 @@
 	android:versionCode="@BUILD@"
 	android:versionName="@VERSION@">
 
+	<!-- Another app may start and stop Mercury (android/ControlActivity.java,
+	     docs/ANDROID-CONTROL.md) once the operator has granted it this.
+	     Android asks: "Allow <the app> to <description>?" -->
+	<permission android:name="org.rhizomatica.mercury.permission.CONTROL"
+		android:label="Start and stop Mercury"
+		android:description="start and stop the Mercury modem"
+		android:protectionLevel="dangerous" />
+
 	<application android:label="Mercury" android:debuggable="@DEBUG@">
+	<!-- Another app's START and STOP.  Before Mercury's own activity: fyne's
+	     tool takes the last one for its own. -->
+	<activity android:name="org.rhizomatica.mercury.ControlActivity"
+		android:label="Mercury"
+		android:configChanges="orientation|keyboardHidden|uiMode|screenSize"
+		android:exported="true"
+		android:permission="org.rhizomatica.mercury.permission.CONTROL"
+		android:theme="@android:style/Theme.Translucent.NoTitleBar">
+		<intent-filter>
+			<action android:name="org.rhizomatica.mercury.action.START" />
+			<action android:name="org.rhizomatica.mercury.action.STOP" />
+			<category android:name="android.intent.category.DEFAULT" />
+		</intent-filter>
+	</activity>
+
 	<activity android:name="org.golang.app.GoNativeActivity"
 		android:label="Mercury"
 		android:configChanges="orientation|keyboardHidden|uiMode|screenSize"

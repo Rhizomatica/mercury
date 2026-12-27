@@ -2130,7 +2130,6 @@ func main() {
 		saveWindowGeometry(myWindow, myApp.Preferences())
 		shutdownOnce.Do(func() {
 			go func() {
-				stopModemService()
 				// Outer watchdog: mercuryGoodbye() is bounded at 40 s and the
 				// inner teardown watchdog below gives 5 s for unkeying/joins.
 				// 50 s leaves full margin for normal teardown while ensuring
@@ -2143,6 +2142,9 @@ func main() {
 				// window already closed); the 5 s watchdog below is for the
 				// teardown's joins and must not count it.
 				mercuryGoodbye()
+				// Only now: without it Android gives Mercury no audio, and
+				// may freeze it, while another app is on screen.
+				stopModemService()
 				go func() {
 					time.Sleep(5 * time.Second)
 					os.Exit(0)
@@ -2168,6 +2170,7 @@ func main() {
 				if uiLog != nil {
 					_ = uiLog.Close()
 				}
+				controlExit()
 				os.Exit(0)
 			}()
 		})
@@ -2198,20 +2201,28 @@ func main() {
 
 		defaultConfig := defaultConfigPath()
 
+		// Android: the request of another app that opened Mercury, if one did.
+		opener := controlOpener()
+
 		logPath := filepath.Join(getLogDir(), "mercury_engine.log")
-		micGranted := ensureMicPermission(appendLog)
+		micGranted := ensureMicPermission(appendLog, opener.calledOff)
+		if opener != nil && !micGranted {
+			opener.failed(errNoMicrophone, shutdown)
+			return
+		}
 		ensureUSBRadio(defaultConfig, appendLog)
 		refreshAndroidAudioDevices()
 		appendLog("Starting Mercury engine...\n")
 		// Forward the process args so the engine's own CLI parser applies them.
-		if err := mercuryStart(defaultConfig, logPath, os.Args); err != nil {
+		if err := mercuryStart(defaultConfig, logPath, opener.args(os.Args)); err != nil {
 			appendLog(fmt.Sprintf("Failed to start Mercury engine: %v\n", err))
+			opener.failed(err, shutdown)
 			return
 		}
 		appendLog("Mercury engine started — connecting...\n")
 		// Android: keep it running while another app is on screen.
 		if micGranted {
-			startModemService(appendLog)
+			startModemService(appendLog, opener == nil)
 		}
 		// Where the engine log went, or why it could not be opened. stderr is
 		// invisible in the windowsgui build, so ui.log carries it instead.
@@ -2250,6 +2261,7 @@ func main() {
 		}
 		engineReady.Store(true)
 		connectLink()
+		go serveControl(opener, shutdown, appendLog)
 		if !mercuryRadioOK() {
 			appendLog("Configured radio/PTT could not be opened at startup — check Settings -> Radio Config.\n")
 			runOnUI(func() {
@@ -2268,7 +2280,7 @@ func main() {
 					}
 				})
 				appendLog("Microphone permission granted: restarting audio\n")
-				startModemService(appendLog)
+				startModemService(appendLog, true)
 				if err := sendWSCommand("set_audio_config", "", "", channel, "", "", "", ""); err != nil {
 					appendLog(fmt.Sprintf("Failed to restart audio: %v\n", err))
 				}

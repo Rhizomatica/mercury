@@ -1,0 +1,108 @@
+--- a/cmd/fyne/internal/mobile/binres/table.go
++++ b/cmd/fyne/internal/mobile/binres/table.go
+@@ -66,6 +66,10 @@
+ 	mipmapVersionSDK        = 4
+ )
+ 
++// manifestStrings are the strings a compiled manifest refers to:
++// @string 0x7f030000 and up, in the table NewMipmapTable makes after it.
++var manifestStrings []string
++
+ // NewMipmapTable returns a resource table initialized for a single xxxhdpi mipmap resource
+ // and the path to write resource data to.
+ func NewMipmapTable(pkgname string) (*Table, string) {
+@@ -97,6 +101,22 @@
+ 	name := "res/mipmap-xxxhdpi-v4/icon.png"
+ 	tbl := &Table{pool: &Pool{}, pkgs: []*Package{pkg}}
+ 	tbl.pool.ref(name)
++
++	if len(manifestStrings) > 0 {
++		str := pkg.typePool.ref("string")
++		typ := &Type{id: uint8(str) + 1}
++		spec := &TypeSpec{id: uint8(str) + 1, types: []*Type{typ}} // 3
++		for i, s := range manifestStrings {
++			key := pkg.keyPool.ref(fmt.Sprintf("manifest_%d", i))
++			val := &Data{Type: DataString, Value: uint32(tbl.pool.ref(s))}
++			typ.indices = append(typ.indices, uint32(i))
++			typ.entries = append(typ.entries, &Entry{key: key, values: []*Value{{data: val}}})
++			spec.entries = append(spec.entries, 0) // no configuration changes it
++		}
++		pkg.specs = append(pkg.specs, spec)
++		pkg.lastPublicType = uint32(len(pkg.typePool.strings))
++		pkg.lastPublicKey = uint32(len(pkg.keyPool.strings))
++	}
+ 	return tbl, name
+ }
+ 
+@@ -179,6 +199,11 @@
+ 			}
+ 		}
+ 	}
++	// Newer than the prepacked table (arsc.go), which cannot be regenerated
++	// from a current SDK: public android: attribute ids never change.
++	if name == "attr/foregroundServiceType" {
++		return TableRef(0x01010599), nil // android.R.attr.foregroundServiceType (API 29)
++	}
+ 	return 0, fmt.Errorf("failed to find table ref by %q", name)
+ }
+ 
+--- a/cmd/fyne/internal/mobile/binres/binres.go
++++ b/cmd/fyne/internal/mobile/binres/binres.go
+@@ -513,7 +513,26 @@
+ 				}
+ 				return a < b
+ 			})
++		}
++		// Ours (a service, a permission, and an activity that needs one) in
++		// ascending resource id order, in which Android reads them: it misses
++		// an attribute that comes after a higher id, an activity's permission
++		// after exported, say.
++		ids := map[string]int{
++			"theme": 0x00, "label": 0x01, "name": 0x03, "permission": 0x06,
++			"protectionLevel": 0x09, "exported": 0x10, "configChanges": 0x1f,
++			"description": 0x20, "stopWithTask": 0x36a, "foregroundServiceType": 0x599,
+ 		}
++		kind := el.Name.Resolve(bxPool)
++		ours := kind == "service" || kind == "permission"
++		for _, attr := range el.attrs {
++			ours = ours || kind == "activity" && attr.Name.Resolve(bxPool) == "permission"
++		}
++		if ours {
++			sort.SliceStable(el.attrs, func(i, j int) bool {
++				return ids[el.attrs[i].Name.Resolve(bxPool)] < ids[el.attrs[j].Name.Resolve(bxPool)]
++			})
++		}
+ 
+ 		for _, child := range el.Children {
+ 			asort(child)
+@@ -664,6 +683,30 @@
+ // If the value was not already present in pool, it is added.
+ func addAttributeNamespace(attr xml.Attr, nattr *Attribute, tbl *Table, pool *Pool) error {
+ 	//revive:disable:add-constant
++	// Flags, as in android.content.pm.ServiceInfo; the prepacked table has no
++	// entry for this attribute (see RefByName).
++	if attr.Name.Local == "foregroundServiceType" {
++		types := map[string]uint32{
++			"dataSync": 0x01, "mediaPlayback": 0x02, "phoneCall": 0x04, "location": 0x08,
++			"connectedDevice": 0x10, "mediaProjection": 0x20, "camera": 0x40, "microphone": 0x80,
++		}
++		nattr.TypedValue.Type = DataIntHex
++		for _, x := range strings.Split(attr.Value, "|") {
++			v, ok := types[x]
++			if !ok {
++				return fmt.Errorf("unknown foregroundServiceType %q", x)
++			}
++			nattr.TypedValue.Value |= v
++		}
++		return nil
++	}
++	// Android takes a description only from a string resource.
++	if attr.Name.Local == "description" && !strings.HasPrefix(attr.Value, "@") {
++		nattr.TypedValue.Type = DataReference
++		nattr.TypedValue.Value = 0x7f030000 + uint32(len(manifestStrings))
++		manifestStrings = append(manifestStrings, attr.Value)
++		return nil
++	}
+ 	// get type spec and value data type
+ 	ref, err := tbl.RefByName("attr/" + attr.Name.Local)
+ 	if err != nil {
