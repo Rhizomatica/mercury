@@ -194,6 +194,75 @@ void test_preamble_acquisition(void)
     TEST_ASSERT_EQUAL_INT(-1, off2);
 }
 
+void test_weak_peak_is_not_a_carrier(void)
+{
+    mfsk_t cfg;
+    ofdm_frame_t o;
+    mfsk_init(&cfg, 32, NC, 1);
+    ofdm_frame_init(&o, 256, NC, 0.25, 0);
+    enum { N = 320, P = 4 };
+    double complex tmpl[P * N], rx[P * N];
+    double energy[P], score;
+    TEST_ASSERT_EQUAL_INT(P, mfsk_sync_build_template(&cfg, &o, tmpl, energy));
+    for (int weak = 0; weak <= 1; weak++)
+    {
+        /* One orthogonal tone per symbol gives a known normalized
+         * correlation: 1 / (1 + a*a), about 0.066 or 0.047. */
+        double a = weak ? 4.5 : 3.75;
+        for (int i = 0; i < P * N; i++)
+            rx[i] = tmpl[i] * (1.0 + a * cexp(I * 2 * M_PI * i / N));
+        TEST_ASSERT_EQUAL_INT(-1, mfsk_sync_search(rx, P * N, 1, tmpl, energy, P, N, 0, &score));
+        TEST_ASSERT_TRUE(fabs(score - 1.0 / (1.0 + a * a)) < 1e-10);
+        TEST_ASSERT_EQUAL_INT(weak ? -1 : 0,
+            mfsk_sync_frame(rx, P * N, 1, tmpl, energy, P, N, 0, true, &score));
+    }
+    /* A good average must not bypass the coarse per-symbol floor:
+     * 1/41 on the first symbol, 1/10 on each of the others. */
+    for (int i = 0; i < P * N; i++)
+    {
+        double a = i < N ? sqrt(40.0) : 3.0;
+        rx[i] = tmpl[i] * (1.0 + a * cexp(I * 2 * M_PI * i / N));
+    }
+    TEST_ASSERT_EQUAL_INT(-1,
+        mfsk_sync_frame(rx, P * N, 1, tmpl, energy, P, N, 0, true, &score));
+}
+
+/* The same samples at stride two use the direct correlation. Compare it
+ * with the overlapping quarter-symbol search, including a rotated tone,
+ * an erased first symbol and a template with no repeated quarters. */
+void test_coarse_timing_matches_strided_search(void)
+{
+    enum { N = 320, P = 4, L = 13 * N };
+    static double complex rx[L], twice[2 * L];
+    double complex tmpl[P * N];
+    double energy[P];
+    mfsk_t cfg;
+    ofdm_frame_t o;
+    mfsk_init(&cfg, 32, NC, 1);
+    ofdm_frame_init(&o, 256, NC, 0.25, 0);
+    for (int trial = 0; trial < 5; trial++)
+    {
+        TEST_ASSERT_EQUAL_INT(P, mfsk_sync_build_template(&cfg, &o, tmpl, energy));
+        int at = 6 * N + (trial % 4) * (N / 4);
+        for (int i = 0; i < P * N; i++)
+            tmpl[i] *= cexp(I * M_PI * (trial - 2) * i / 256);
+        if (trial == 3) tmpl[N / 2] *= -1;
+        for (int i = 0; i < L; i++)
+            rx[i] = 0.02 * cexp(I * 0.017 * i * i);
+        if (trial != 4) memcpy(rx + at, tmpl, sizeof tmpl);
+        if (trial == 2) memset(rx + at, 0, N * sizeof *rx);
+        for (int i = 0; i < L; i++) twice[2 * i] = rx[i];
+
+        double ref, metric;
+        int direct = mfsk_sync_search(twice, 2 * L, 2, tmpl, energy, P, N, 1, &ref);
+        int got = mfsk_sync_search(rx, L, 1, tmpl, energy, P, N, 1, &metric);
+        if (trial == 4) TEST_ASSERT_EQUAL_INT(-1, direct);
+        else TEST_ASSERT_TRUE(direct >= 0);
+        TEST_ASSERT_EQUAL_INT(direct, got < 0 ? -1 : 2 * got);
+        TEST_ASSERT_TRUE(fabs(metric - ref) < 1e-12);
+    }
+}
+
 void test_weak_preamble_acquisition(void)
 {
     /* The acceptance threshold -- not the LDPC -- set the MFSK fringe floor.
@@ -585,6 +654,8 @@ int main(void)
     RUN_TEST(test_ofdm_framing_roundtrip);
     RUN_TEST(test_ofdm_transform_bins);
     RUN_TEST(test_preamble_acquisition);
+    RUN_TEST(test_coarse_timing_matches_strided_search);
+    RUN_TEST(test_weak_peak_is_not_a_carrier);
     RUN_TEST(test_weak_preamble_acquisition);
     RUN_TEST(test_fine_timing_preserves_the_first_maximum);
     RUN_TEST(test_fine_timing_scores_two_streams_and_dropouts_directly);

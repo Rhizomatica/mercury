@@ -39,6 +39,11 @@
 #define MFSK_SYNC_ACCEPT 0.08
 #endif
 
+/* Refined timing only, when the receiver can verify a whole frame. */
+#ifndef MFSK_SYNC_FRAME_ACCEPT
+#define MFSK_SYNC_FRAME_ACCEPT 0.06
+#endif
+
 /* Per-symbol floor, applied as an AND across the preamble: one symbol below it
  * discards the whole candidate.  It must stay well under the accept threshold,
  * because at the fringe individual symbols scatter around the mean and a floor
@@ -148,10 +153,67 @@ int mfsk_sync_build_postamble_template(const mfsk_t *m, const ofdm_frame_t *o,
     return build_tmpl(m, o, 1, tmpl_out, sym_energy_out);
 }
 
-int mfsk_sync_search(const double complex *rx, int rx_len, int interp,
-                     const double complex *tmpl, const double *sym_energy,
-                     int template_nsymb, int Nofdm, int search_start_symb,
-                     double *out_metric)
+/* Consecutive coarse looks overlap by three quarters of a symbol. For
+ * a tone the four quarters of its template only differ by a rotation,
+ * so a look needs just one new quarter dot product. Use this only to
+ * reject a clear miss on symbol zero: the normal search still scores
+ * every possible hit in the original order. */
+typedef struct {
+    double complex rot[4], dot[4];
+    double energy[4];
+} first_symbol_t;
+
+static bool first_symbol_init(first_symbol_t *s, const double complex *t, int step, double energy)
+{
+    if (cabs(t[0]) < 1e-12) return false;
+    s->rot[0] = 1.0;
+    double residual = 0.0;
+    for (int k = 1; k < 4; k++)
+    {
+        s->rot[k] = t[k * step] / t[0];
+        for (int i = 0; i < step; i++)
+        {
+            double complex e = t[k * step + i] - s->rot[k] * t[i];
+            residual += creal(e) * creal(e) + cimag(e) * cimag(e);
+        }
+    }
+    return residual <= energy * 1e-20;
+}
+
+static bool first_symbol_miss(first_symbol_t *s, const double complex *t,
+                              const double complex *r, int step, int look,
+                              double energy, double min_score)
+{
+    for (int k = look ? 3 : 0; k < 4; k++)
+    {
+        double re = 0, im = 0, e = 0;
+        for (int i = 0; i < step; i++)
+        {
+            double x = creal(r[k * step + i]), y = cimag(r[k * step + i]);
+            re += creal(t[i]) * x + cimag(t[i]) * y;
+            im += cimag(t[i]) * x - creal(t[i]) * y;
+            e += x * x + y * y;
+        }
+        s->dot[(look + k) % 4] = re + I * im;
+        s->energy[(look + k) % 4] = e;
+    }
+    double complex z = 0;
+    double sum = 0;
+    for (int k = 0; k < 4; k++)
+    {
+        z += s->rot[k] * s->dot[(look + k) % 4];
+        sum += s->energy[(look + k) % 4];
+    }
+    /* A zero-filled symbol is skipped, not rejected. Leave room for
+     * the template residual and roundoff near either decision. */
+    double d = energy * sum;
+    return d > 1e-29 && creal(z) * creal(z) + cimag(z) * cimag(z) < (min_score - 1e-8) * d;
+}
+
+int mfsk_sync_frame(const double complex *rx, int rx_len, int interp,
+                    const double complex *tmpl, const double *sym_energy,
+                    int template_nsymb, int Nofdm, int search_start_symb,
+                    bool try_weak, double *out_metric)
 {
     int sym_period = Nofdm * interp;
     int buffer_nsymb = rx_len / sym_period;
@@ -170,10 +232,16 @@ int mfsk_sync_search(const double complex *rx, int rx_len, int interp,
     int n_cand = 0;
     double best_p1 = -1.0; int best_p1_pos = -1;
     const double per_sym_floor = floor_thresh;
+    first_symbol_t first;
+    bool reuse = interp == 1 && Nofdm == 4 * p1_step && template_nsymb > 0 &&
+                 p1_end - p1_start >= 2 * sym_period &&
+                 first_symbol_init(&first, tmpl, p1_step, sym_energy[0]);
 
-    for (int base = p1_start; base <= p1_end; base += p1_step)
+    for (int base = p1_start, look = 0; base <= p1_end; base += p1_step, look++)
     {
         if (base + (template_nsymb * Nofdm - 1) * interp >= rx_len) break;
+        if (reuse && first_symbol_miss(&first, tmpl, rx + base, p1_step, look,
+                                       sym_energy[0], per_sym_floor)) continue;
 
         double total = 0.0; int valid = 0; int rejected = 0;
         for (int k = 0; k < template_nsymb && !rejected; k++)
@@ -274,7 +342,21 @@ int mfsk_sync_search(const double complex *rx, int rx_len, int interp,
     }
 
     if (out_metric) *out_metric = best_fine_metric;
-    return (best_fine_metric < accept_thresh) ? -1 : best_fine;
+    /* A complete payload gives us LDPC and CRC checks. Allow one more
+     * timing hypothesis there, above the measured noise peaks. Do not
+     * lower the per-symbol floor or stop either search on a weak peak:
+     * doing so can displace a better candidate in fading. */
+    const double threshold = try_weak ? fmin(accept_thresh, MFSK_SYNC_FRAME_ACCEPT) : accept_thresh;
+    return (best_fine_metric < threshold) ? -1 : best_fine;
+}
+
+int mfsk_sync_search(const double complex *rx, int rx_len, int interp,
+                     const double complex *tmpl, const double *sym_energy,
+                     int template_nsymb, int Nofdm, int search_start_symb,
+                     double *out_metric)
+{
+    return mfsk_sync_frame(rx, rx_len, interp, tmpl, sym_energy, template_nsymb,
+                           Nofdm, search_start_symb, false, out_metric);
 }
 
 /* Pattern detection — port of v1 cl_ofdm::detect_ack_pattern (Phase 1).
