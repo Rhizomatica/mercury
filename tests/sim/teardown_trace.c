@@ -17,7 +17,7 @@
  *          (DISCONNECTING) or "reply" (DISCONNECTED, the reply to the peer's
  *          DISCONNECT still to key: ARQ_TD_REPLYING)
  *   sid    its session id, numbered in order of appearance (0: none yet)
- *   sent   its DISCONNECT is out (ARQ_TD_SENT), while ending (-1: unseen;
+ *   sent   its DISCONNECT is queued or sent, while ending (-1: unseen;
  *          the code resets it as the session ends, the spec keeps it)
  *   mdrain A, while connected: its host's DISCONNECT held for the drain
  *          (ARQ_TD_DRAINING) (-1: unseen)
@@ -82,7 +82,7 @@ static void record(sim_t *s, void *ctx)
     for (int i = 0; i < 2; i++) {
         r.st[i]   = state(e[i]);
         r.sid[i]  = e[i]->session_id ? number(e[i]->session_id) : 0;
-        r.sent[i] = e[i]->conn_state == ARQ_CONN_DISCONNECTING ? e[i]->teardown == ARQ_TD_SENT : -1;
+        r.sent[i] = e[i]->conn_state == ARQ_CONN_DISCONNECTING ? arq_td_sent(e[i]) : -1;
     }
     r.mdrain = e[0]->conn_state == ARQ_CONN_CONNECTED ? e[0]->teardown == ARQ_TD_DRAINING : -1;
     if (nrows && !memcmp(&rows[nrows - 1], &r, sizeof(r)))

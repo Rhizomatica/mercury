@@ -600,11 +600,22 @@ calling again once with 2 sessions.  It writes what this spec sees of each
 end: its state (the callee's ACCEPTING and its ACCEPT fallback are `conn`:
 the connect, one step here, is specs/connect's; DISCONNECTED with the reply
 to the peer's DISCONNECT still to key, `ARQ_TD_REPLYING`, is `reply`), its
-session id, its DISCONNECT out (`ARQ_TD_SENT`, read while ending: the code
-clears it as the session ends, the spec keeps it) and the caller's drain
+session id, and whether a DISCONNECT is queued or sent (`arq_td_sent`,
+read while ending). This includes a watchdog DISCONNECT. Queuing a
+retry does not undo the first transmission (`MRetry`); this observation
+does not measure key-up or completion on air. The trace also records
+the caller's drain
 (`ARQ_TD_DRAINING`, read while connected).  `TraceTeardown.tla` checks it.
 
-Results:
+Current replay: seeds 1-160 all matched. Of the 50 higher-loss traces
+below, 49 matched. `trace_check.sh 201 201 0.5 mabort 2` rejects the
+second session after row 12: S's ACCEPT fallback expires before M's
+watchdog fires. S never entered CONNECTED. This model projects the
+fallback as `conn`, but a connected S cannot simply go idle on silence.
+The handshake model covers this expiry order. It is still a rejection
+here, not a successful teardown.
+
+Historical results:
 
 - The first runs rejected seeds 20 (31 % loss, the caller's ABORT, 2
   sessions) and 36 (36 % loss, the caller hangs up, 2 sessions): the caller
