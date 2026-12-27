@@ -3841,9 +3841,21 @@ static void m_timer(car_t *c, uint64_t now)
     m_decide(c, now);
 }
 
-/* M heard a keydown of S's end at te: decide then (or key, if planned). */
+/* M heard a keydown of S's end at te: decide then (or key, if planned).
+ * A poll still held (for S's slots, a carrier) that has nothing left to ask
+ * is decided again: S has sent the last it had meanwhile, or my application
+ * has hung up.  On air (KG9NI -> K7EK, 2026-12-26 10:18:13Z) one held 98 s
+ * went 0.7 s after K7EK's last bytes and KG9NI's hang-up, which it did not
+ * say, and K7EK answered it with a 13.6 s floor frame.  With S mid-stream the
+ * poll goes as planned: decided again there too, 8 KB both ways took no less
+ * (sim, fade:-5 +11 +-12 s, cliff:-7:0.3 +11 +-25 s). */
 static void m_heard_end(car_t *c, uint64_t te, int mk, bool pat, int slot)
 {
+    if (c->m_state == MS_PLAN && c->plan == KD_POLL &&
+        (peer_direction_done(c) || peer_direction_unread(c))) {
+        car_trace(c, "tx: the poll held has nothing left to ask -- deciding again");
+        c->m_state = MS_WAIT;
+    }
     c->m_heard = true;
     c->m_heard_ever = true;
     m_close_slot(c, te, mk, pat, slot);
