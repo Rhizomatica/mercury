@@ -1165,14 +1165,12 @@ static int open_listener(const char *bind_addr, uint16_t port)
 {
     struct sockaddr_in addr;
     int fd;
-    int one = 1;
 
     fd = (int) socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0)
         return -1;
 
-    (void) setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, (const char *) &one,
-                      sizeof(one));
+    (void) sock_reuse_listen_addr(fd);
 
     memset(&addr, 0, sizeof(addr));
     addr.sin_family = AF_INET;

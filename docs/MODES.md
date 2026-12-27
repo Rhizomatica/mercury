@@ -41,7 +41,7 @@ that index.
 | 17 | QAM16N2 | 242 | 562 | ARQ rung 6 (BW500) |
 | 18 | MFSK2K | 98 | 2000 | ARQ rung 1 (BW2300, BW2750) |
 | 19 | PSK3 | 133 | 1300 | ARQ rung 2 (BW2300, BW2750) |
-| 20 | PSKC | 14 | 1300 | ARQ control to a peer that hears me at 3 dB or more |
+| 20 | PSKC | 14 | 1300 | BW2300/BW2750 ARQ control to a peer that hears me at 3 dB or more |
 | 21 | QAM64C2 | 1192 | 2250 | ARQ rung 7 (BW2300) |
 | 22 | QAM64C2W | 1150 | 2750 | ARQ rung 7 (BW2750) |
 
@@ -244,9 +244,11 @@ close paths can pull the peak of the first one away from its true delay.
 Keep the sequential fit if the two ramps are almost parallel. In addition
 to explaining more than a quarter of the residual energy, the second
 path must explain at least 0.4% of the original pilot energy; later paths
-still need 2%. If the search FFT is unavailable, use the three-carrier
-smoother and its original S/N map. The narrow and 64-QAM modes do not
-use this fit.
+still need 2%. The fitted pilots use a 9 dB soft-decision scale instead
+of 10 dB to avoid overconfidence in deep notches. This does not change
+the reported S/N. If the search FFT is unavailable, use the three-carrier
+smoother, its 10 dB scale and its original S/N map. The narrow and
+64-QAM modes do not use this fit.
 
 **DATAC1: fitting the paths.**  Its 27 pilots per row describe the same
 paths across the band.  Each delayed copy is a phase ramp across carriers.

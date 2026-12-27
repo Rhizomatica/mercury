@@ -478,6 +478,21 @@ void test_qam16_close_paths(void)
     check_echo_meter(FREEDV_MODE_QAM16C2W, 8, -0.5, 13, 8);
 }
 
+/* A strong delayed path leaves deep notches in 16-QAM. Overconfident
+ * LLRs there can cost an otherwise recoverable LDPC word. */
+void test_qam16_two_ms_echo(void)
+{
+    int hits = 0;
+    for (unsigned i = 0; i < 16; i++) {
+        int acquired, delivered;
+        float db = 0;
+        run_path(FREEDV_MODE_QAM16C2, true, 13, 0xD167 + 977u * i,
+                 &acquired, &delivered, &db, 16, pow(10.0, -2.0 / 20));
+        hits += delivered;
+    }
+    TEST_ASSERT_GREATER_OR_EQUAL_INT(10, hits);
+}
+
 void test_qam16_weak_echo_meter(void)
 {
     const int modes[] = { FREEDV_MODE_QAM16C2, FREEDV_MODE_QAM16C2W };
@@ -501,6 +516,7 @@ int main(void)
     RUN_TEST(test_datac17w_pilot_residual);
     RUN_TEST(test_datac17_short_echo_meter);
     RUN_TEST(test_qam16_close_paths);
+    RUN_TEST(test_qam16_two_ms_echo);
     RUN_TEST(test_qam16_weak_echo_meter);
     RUN_TEST(test_unsync_after_a_stale_sync_finds_the_next_burst);
     RUN_TEST(test_unsync_after_a_postamble_sync_finds_the_next_burst);

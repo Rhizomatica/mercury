@@ -311,6 +311,8 @@ struct OFDM *ofdm_create(const struct OFDM_CONFIG *config) {
       ofdm->cell_est = ofdm->cell_est == 4 ? 2 : (ofdm->bps == 4 ? 1 : 0);
       /* Keep the fallback estimator and its original LLR scale together. */
       if (!strcmp(ofdm->mode, "datac1")) ofdm->EsNodB = 3.0f;
+      if (!strcmp(ofdm->mode, "qam16c2") || !strcmp(ofdm->mode, "qam16c2w"))
+        ofdm->EsNodB = 10.0f;
     }
   }
   ofdm->acq_fft_en = true; /* FFT acquisition search on by default */
@@ -1645,6 +1647,32 @@ static void acq_fft_forward_template(struct OFDM *ofdm, kiss_fft_cpx *dst) {
 #endif
 }
 
+/* C[k] = A[k] * conj(B[(k - k0) mod nfft]) for k = 0..nfft-1, over interleaved
+ * (re, im) floats: the product spectrum of one frequency hypothesis.  The
+ * rotation by k0 bins is two contiguous runs, not a modulo per element, so the
+ * compiler can vectorise them; every element is still the same two-product
+ * sums as before, in the same order, so the result is bit for bit unchanged.
+ * A, B and C must not overlap.  Any integer k0 is accepted.  Exposed for
+ * tests/modem/test_acq_rotate_mul.c. */
+void ofdm_acq_rotate_mul(const float *restrict A, const float *restrict B,
+                         float *restrict C, int nfft, int k0) {
+  int s0 = (-k0) % nfft; /* B index for k = 0 */
+  if (s0 < 0) s0 += nfft;
+  const int n1 = nfft - s0; /* k < n1 reads B[s0 + k]; the rest wraps to B[k - n1] */
+  for (int k = 0; k < n1; k++) {
+    float ar = A[2 * k], ai = A[2 * k + 1];
+    float br = B[2 * (s0 + k)], bi = B[2 * (s0 + k) + 1];
+    C[2 * k] = ar * br + ai * bi;
+    C[2 * k + 1] = ai * br - ar * bi;
+  }
+  for (int k = n1; k < nfft; k++) {
+    float ar = A[2 * k], ai = A[2 * k + 1];
+    float br = B[2 * (k - n1)], bi = B[2 * (k - n1) + 1];
+    C[2 * k] = ar * br + ai * bi;
+    C[2 * k + 1] = ai * br - ar * bi;
+  }
+}
+
 static bool est_timing_and_freq_fft(struct OFDM *ofdm, int *t_est,
                                     float *foff_est, float *mx_out,
                                     complex float *rx, int Nrx,
@@ -1693,13 +1721,7 @@ static bool est_timing_and_freq_fft(struct OFDM *ofdm, int *t_est,
   for (float afcoarse = fmin; afcoarse <= fmax; afcoarse += fstep) {
     int k0 = (int)lrint((double)nfft * (double)afcoarse / (double)ofdm->fs);
     /* C = FFT(rx) * conj(FFT(known) rotated by k0) */
-    for (int k = 0; k < nfft; k++) {
-      int ks = (k - k0) % nfft;
-      if (ks < 0) ks += nfft;
-      float br = B[ks].r, bi = B[ks].i;
-      C[k].r = A[k].r * br + A[k].i * bi;
-      C[k].i = A[k].i * br - A[k].r * bi;
-    }
+    ofdm_acq_rotate_mul(&A[0].r, &B[0].r, &C[0].r, nfft, k0);
 #ifdef HAVE_FFTW3F
     fftwf_execute((fftwf_plan)ofdm->acq_inv);
 #else
