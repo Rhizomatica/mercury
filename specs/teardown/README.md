@@ -607,13 +607,33 @@ does not measure key-up or completion on air. The trace also records
 the caller's drain
 (`ARQ_TD_DRAINING`, read while connected).  `TraceTeardown.tla` checks it.
 
-Current replay: seeds 1-160 all matched. Of the 50 higher-loss traces
-below, 49 matched. `trace_check.sh 201 201 0.5 mabort 2` rejects the
-second session after row 12: S's ACCEPT fallback expires before M's
-watchdog fires. S never entered CONNECTED. This model projects the
-fallback as `conn`, but a connected S cannot simply go idle on silence.
-The handshake model covers this expiry order. It is still a rejection
-here, not a successful teardown.
+Every CALL attempt has a comment after the trace with the number of rows
+before the CALL, which ends actually entered CONNECTED, and the number of
+rows before S's fallback expired (zero if it did not). These are not inputs
+to the model. A redial can reuse the same id: count the CALLs, not unique
+ids. S stays with its previous attempt until it accepts the next CALL.
+
+TLC checks the **whole** trace. Exit 0 means strict matches with at least
+one joined session per trace. A failed CALL where neither end joined can
+match too, but is counted separately. Exit 1 means a rejection; 2 means
+a tool or input error. Exit 3 means partial or absent teardown coverage.
+A rejection takes precedence over a partial result. The script keeps
+the full trace for either, including the metadata.
+
+Seeds 1-160 matched. Of the 50 higher-loss traces below, 49 matched.
+Across 342 attempts, both ends joined 315, neither joined 26, and only
+M joined one. In `trace_check.sh 201 201 0.5 mabort 2` S never joined
+the second call. Its ACCEPT fallback expired before M's watchdog fired.
+The handshake model covers that order. Here the fallback projects to
+`conn`, but a connected S cannot simply go idle on silence. TLC **rejects**
+the strict trace after row 12 of 16. The script reports PARTIAL (exit 3):
+only the 9 rows before the second CALL are credited. This requires the
+mismatch exactly at the observed fallback expiry of a final caller-only
+attempt. There is no general exception for going idle.
+
+`sh specs/teardown/test_trace.sh` (Linux/glibc seeds) checks the attempt
+counts and two controls: the first call alone matches, and a forged silent
+end after both joined is rejected after row 4 of 5.
 
 Historical results:
 

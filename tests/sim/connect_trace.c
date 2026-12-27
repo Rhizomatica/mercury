@@ -79,9 +79,9 @@ static const char *e_state(const arq_session_t *s)
     }
 }
 
-static void record(sim_t *s, void *ctx)
+static void record(sim_t *s, const arq_session_t *who, arq_event_id_t event, void *ctx)
 {
-    (void)s; (void)ctx;
+    (void)s; (void)who; (void)event; (void)ctx;
     const arq_session_t *a = sim_endpoint_session(A), *b = sim_endpoint_session(B);
     row_t r = { .c_st = c_state(a), .e_st = e_state(b), .c_nonce = -1, .e_sid = -1, .e_nonce = -1,
                 .c_level = -1, .e_level = -1 };

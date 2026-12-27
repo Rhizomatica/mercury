@@ -73,9 +73,48 @@ static const char *state(const arq_session_t *s)
     }
 }
 
-static void record(sim_t *s, void *ctx)
+/* Observe the real connect before state() folds ACCEPTING and the fallback
+ * into "conn". A redial may reuse an id. Keep S on its previous attempt until
+ * it accepts a CALL, even when M is already calling again with the same id. */
+typedef struct {
+    uint8_t id;
+    int before, expiry;           /* rows before the CALL and the expiry */
+    bool caller, callee;
+} attempt_t;
+static attempt_t attempts[MAX_IDS], *answering;
+static int nattempts;
+static bool in_fallback;
+
+static void observe(const arq_session_t *who, arq_event_id_t event)
+{
+    if (who == sim_endpoint_session(A)) {
+        if (event == ARQ_EV_APP_CONNECT && who->conn_state == ARQ_CONN_CALLING) {
+            if (nattempts == MAX_IDS) { fprintf(stderr, "too many attempts\n"); exit(2); }
+            attempts[nattempts++] = (attempt_t){ .id = who->session_id, .before = nrows };
+        }
+        if (who->conn_state == ARQ_CONN_CONNECTED && nattempts)
+            attempts[nattempts - 1].caller = true;
+        return;
+    }
+    if (event == ARQ_EV_RX_CALL && who->conn_state == ARQ_CONN_ACCEPTING) {
+        answering = NULL;
+        for (int i = nattempts - 1; i >= 0; i--)
+            if (attempts[i].id == who->session_id) { answering = &attempts[i]; break; }
+    }
+    if (answering && who->session_id == answering->id) {
+        if (who->conn_state == ARQ_CONN_CONNECTED)
+            answering->callee = true;
+        if (in_fallback && !who->accept_fallback && event == ARQ_EV_TIMER_RETRY &&
+            who->conn_state == ARQ_CONN_LISTENING && !who->crc_seed)
+            answering->expiry = nrows;
+    }
+    in_fallback = who->accept_fallback;
+}
+
+static void record(sim_t *s, const arq_session_t *who, arq_event_id_t event, void *ctx)
 {
     (void)s; (void)ctx;
+    observe(who, event);
     const arq_session_t *e[2] = { sim_endpoint_session(A), sim_endpoint_session(B) };
     row_t r;
     memset(&r, 0, sizeof(r));
@@ -178,7 +217,15 @@ int main(int argc, char **argv)
                "sent |-> [M |-> %d, S |-> %d], mdrain |-> %d]%s\n",
                rows[i].st[0], rows[i].st[1], rows[i].sid[0], rows[i].sid[1],
                rows[i].sent[0], rows[i].sent[1], rows[i].mdrain, i + 1 < nrows ? "," : "");
-    printf(">>\n====\n");
+    printf(">>\n");
+    /* Metadata only. TLC still checks all rows, with the original session
+     * numbers, including a CALL the callee never joined. */
+    for (int i = 0; i < nattempts; i++) {
+        const attempt_t *a = &attempts[i];
+        printf("\\* attempt %d before %d caller %d callee %d expiry %d\n",
+               i + 1, a->before, a->caller, a->callee, a->expiry);
+    }
+    printf("====\n");
     sim_destroy(s);
     return 0;
 }

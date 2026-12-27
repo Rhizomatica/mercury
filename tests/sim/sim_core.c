@@ -62,7 +62,7 @@ struct sim {
 
     /* Called after every FSM dispatch (sim_set_dispatch_hook): a trace
      * recorder reads both sessions there (connect_trace.c). */
-    void           (*hook)(sim_t *s, void *ctx);
+    sim_dispatch_hook_t hook;
     void            *hook_ctx;
 
     sim_pending_t    pending[SIM_PENDING_MAX];
@@ -376,10 +376,10 @@ static void sim_dispatch(sim_t *s, arq_session_t *sess, const arq_event_t *ev)
 {
     arq_fsm_dispatch(sess, ev);
     if (s->hook)
-        s->hook(s, s->hook_ctx);
+        s->hook(s, sess, ev->id, s->hook_ctx);
 }
 
-void sim_set_dispatch_hook(sim_t *s, void (*hook)(sim_t *s, void *ctx), void *ctx)
+void sim_set_dispatch_hook(sim_t *s, sim_dispatch_hook_t hook, void *ctx)
 {
     s->hook = hook;
     s->hook_ctx = ctx;
