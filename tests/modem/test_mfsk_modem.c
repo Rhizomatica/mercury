@@ -9,6 +9,10 @@
 #include "unity.h"
 #include "modem_mfsk.h"
 #include "freedv_api.h"
+#include "bench_common.h"
+#include "watterson.h"
+#include "mercury_prng.h"
+#include "ht_coeff.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -43,6 +47,65 @@ static int feed_and_decode(int16_t *pb, int total, uint8_t *out)
         if (n > 0) return n;
     }
     return 0;
+}
+
+/* One synthetic burst from a CCIR Good session, seed 1022, -6 dB.
+ * The old receiver returned 70 wrong bytes with a valid seeded CRC16
+ * despite failing 203 of 800 checks. Recreate it without a recording.
+ * Small platform differences may change the bad candidate: dropping
+ * the burst or recovering it exactly are both valid. */
+void test_mfsk_modem_fade_must_not_deliver_a_false_frame(void)
+{
+    enum { LEAD = 1600, TAIL = 16000, AT = 237920 * 8, NS = 104960, SEED = 1022 };
+    static int16_t tx[NS + 8192], samples[LEAD + NS + TAIL];
+    static COMP z[NS];
+    uint8_t frame[100] = {7, 0x32, 0x20, 0x24, 255, 255, 255, 255, 255, 255, 255, 255, 0x41, 0, 0x1d};
+    uint16_t seed = 23740, crc = freedv_gen_crc16(frame, 98) ^ seed;
+    frame[98] = crc >> 8; frame[99] = crc;
+    TEST_ASSERT_EQUAL_INT(800, be->bits_per_frame(ctx));
+    be->configure(ctx, 1, 0);
+    int n = be->preamble_tx(ctx, tx);
+    n += be->rawdata_tx(ctx, tx + n, frame);
+    n += be->postamble_tx(ctx, tx + n);
+    TEST_ASSERT_EQUAL_INT(NS, n);
+
+    /* Advance through the bench's 20 s warmup and to the burst at
+     * 237.920 s. The Hilbert delay is part of the continuous channel. */
+    watterson_t w;
+    TEST_ASSERT_EQUAL_INT(0, watterson_init(&w, 8000));
+    TEST_ASSERT_TRUE(watterson_apply_preset(&w, watterson_preset_find("ccir-good")) >= 0);
+    watterson_set_noise(&w, -200);
+    watterson_seed(&w, SEED * 12345u + 6789u);
+    for (int left = 20 * 8000 + AT; left > 0; left -= 1600) {
+        COMP silence[1600] = {{0}};
+        watterson_process(&w, silence, left > 1600 ? 1600 : left);
+    }
+    memset(z, 0, sizeof(z));
+    for (int i = 0; i < n; ++i)
+        for (int k = 0; k < HT_N && k <= i; ++k) {
+            float x = tx[i - k] * (1.5849 * 0.0498186);
+            z[i].real += x * ht_coeff[k].real;
+            z[i].imag += x * ht_coeff[k].imag;
+        }
+    watterson_process(&w, z, n);
+    watterson_dispose(&w);
+
+    bench_rng noise;
+    bench_rng_seed(&noise, (SEED + 65537ULL) * 123467ULL + AT);
+    double sigma = 32768 * .025 / sqrt(.75) * pow(10, .3);
+    for (int i = 0; i < LEAD + NS + TAIL; ++i) {
+        double s = i < LEAD || i >= LEAD + NS ? 0 : z[i - LEAD].real;
+        double v = s + sigma * bench_rng_gauss(&noise);
+        samples[i] = (int16_t)lrint(fmin(32767, fmax(-32768, v)));
+    }
+    be->set_crc_seed(ctx, seed, 0);
+    be->unsync(ctx);
+    uint8_t out[100];
+    int got = feed_and_decode(samples, LEAD + NS + TAIL, out);
+    if (got) {
+        TEST_ASSERT_EQUAL_INT(100, got);
+        TEST_ASSERT_EQUAL_MEMORY(frame, out, 98);
+    }
 }
 
 void test_mfsk_modem_roundtrip(void)
@@ -1567,6 +1630,78 @@ void test_mfsk_modem_no_carrier_after_a_lost_frame(void)
     }
 }
 
+/* A lost reply can release sync, then catch the postamble as a new
+ * preamble while the decoder is still checking the original burst's
+ * clock range. Here it does so for just 160 ms, below the after_s bound
+ * above, but long enough to make ARQ hold another 13 s. */
+void test_mfsk_modem_lost_tail_does_not_restart_sync(void)
+{
+    mercury_prng_t rng;
+    mercury_prng_seed(&rng, 33150);
+    int fs = be->sample_rate(ctx), nin = be->nin(ctx);
+    int lead = 5 * fs + mercury_prng_u31(&rng) % (4 * nin);
+    uint8_t frame[100], out[100];
+    TEST_ASSERT_EQUAL_INT(sizeof(frame) * 8, be->bits_per_frame(ctx));
+    for (size_t i = 0; i < sizeof(frame) - 2; i++)
+        frame[i] = (uint8_t)(mercury_prng_u31(&rng) >> 23);
+    uint16_t crc = freedv_gen_crc16(frame, sizeof(frame) - 2);
+    frame[sizeof(frame) - 2] = crc >> 8;
+    frame[sizeof(frame) - 1] = (uint8_t)crc;
+
+    int capacity = lead + 2 * be->n_tx_samples(ctx) + 2 * fs;
+    int16_t *audio = calloc((size_t)capacity, sizeof(*audio));
+    TEST_ASSERT_NOT_NULL(audio);
+    int end = lead;
+    end += be->preamble_tx(ctx, audio + end);
+    end += be->rawdata_tx(ctx, audio + end, frame);
+    end += be->postamble_tx(ctx, audio + end);
+
+    /* Erase 4.1-9 s of the burst and add noise at -8 dB in 3 kHz. */
+    double p = 0.0;
+    for (int i = lead; i < end; i++) p += (double)audio[i] * audio[i];
+    double sigma = sqrt(p / (end - lead) * (fs / 2.0) / 3000 * pow(10, 0.8));
+    for (int i = 0; i < end + 2 * fs; i++) {
+        double x = i >= lead + 41 * fs / 10 && i < lead + 9 * fs ? 0.0 : audio[i];
+        double v = 0.1 * (x + sigma * mercury_prng_gaussian(&rng));
+        audio[i] = (int16_t)lrint(fmin(32767, fmax(-32767, v)));
+    }
+
+    int starts = 0, prev = 0, decoded = 0;
+    for (int i = 0; i + nin <= end + 2 * fs; i += nin) {
+        decoded += be->rawdata_rx(ctx, out, audio + i) > 0;
+        int sync = 0;
+        float snr;
+        be->get_stats(ctx, &sync, &snr);
+        if (sync && !prev) starts++;
+        prev = sync;
+    }
+    free(audio);
+    TEST_ASSERT_EQUAL_INT(0, decoded);
+    TEST_ASSERT_EQUAL_INT(1, starts);
+    TEST_ASSERT_FALSE(prev);
+}
+
+/* This station starts inside the last burst's tail, just outside the
+ * two-symbol postamble alias. Rejecting that whole region before CRC
+ * failure lost the preamble and let ARQ's reservation lapse while R
+ * was still sending, even though its payload eventually decoded. */
+void test_mfsk_modem_senses_a_burst_near_an_unsettled_tail(void)
+{
+    static const int bad[] = {1};
+    const double clock = 1.01, at = 25.47;
+    be->close(ctx);
+    ctx = be->open(MERCURY_MODE_MFSK_N32);
+    TEST_ASSERT_NOT_NULL(ctx);
+    train_t r = burst_train_ex(-8.0, bad, 1, 10, 2.0,
+                               (train_opt_t){ .clock = clock, .r_at_s = at, .pat = 10 });
+    TEST_ASSERT_TRUE(r.decoded & 2);
+    long hits[16], start = lround(clock * (5.0 + at) * be->sample_rate(ctx));
+    int n = mfsk_carrier_hits(ctx, hits, 16);
+    for (int i = 0; i < n; i++)
+        if (labs(hits[i] - start) <= be->nin(ctx)) return;
+    TEST_FAIL_MESSAGE("missed the overlapping station's preamble");
+}
+
 /* ...and after a lost burst at a sample clock off by a few tenths of a percent, on MFSK500
  * as well, whose 320-symbol payload hosts preamble-shaped phantoms: a hit inside it armed a
  * carrier that held sync on a quiet channel for up to a phantom's whole length (#691).
@@ -1812,6 +1947,7 @@ int main(void)
 {
     UNITY_BEGIN();
     RUN_TEST(test_mfsk_modem_roundtrip);
+    RUN_TEST(test_mfsk_modem_fade_must_not_deliver_a_false_frame);
     RUN_TEST(test_mfsk_modem_every_geometry);
     RUN_TEST(test_mfsk_modem_reported_bandwidth_matches_emitted_spectrum);
     RUN_TEST(test_mfsk_modem_out_of_band_emission);
@@ -1833,6 +1969,8 @@ int main(void)
     RUN_TEST(test_mfsk_modem_unsync_drops_a_frame_cut_by_a_hop);
     RUN_TEST(test_mfsk_modem_no_carrier_after_a_decoded_frame);
     RUN_TEST(test_mfsk_modem_no_carrier_after_a_lost_frame);
+    RUN_TEST(test_mfsk_modem_lost_tail_does_not_restart_sync);
+    RUN_TEST(test_mfsk_modem_senses_a_burst_near_an_unsettled_tail);
     RUN_TEST(test_mfsk_modem_no_carrier_after_a_lost_frame_off_clock);
     RUN_TEST(test_mfsk_modem_senses_a_burst_inside_a_lost_one);
     RUN_TEST(test_mfsk_modem_senses_a_burst_just_after_a_released_phantom);

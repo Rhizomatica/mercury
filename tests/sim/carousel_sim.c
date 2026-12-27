@@ -754,7 +754,7 @@ void carousel_sim_run(uint64_t seed, const char *chan, bool bidir, uint64_t limi
 {
     trace = getenv("CAR_TRACE") != NULL;
     div_on = getenv("CAR_DIV") && sscanf(getenv("CAR_DIV"), "%lld:%lld", &div_delay_ms, &div_err_ms) == 2;
-    asym = false; step_back = NAN; ctl_step = false;
+    asym = false; step_at_s = -1.0; step_back = NAN; ctl_step = false;
     txend_late_ms = getenv("CAR_TXEND_LATE_MS") ? (uint64_t)atoll(getenv("CAR_TXEND_LATE_MS")) : 0;
     cs_decodable = getenv("CAR_CS_DECODABLE") != NULL;
     noise_from = noise_len = 0;
@@ -817,6 +817,7 @@ void carousel_sim_run(uint64_t seed, const char *chan, bool bidir, uint64_t limi
         station_t *s = &S[i];
         s->id = i;
         car_io_t io = { .keydown = io_keydown, .bind_rx = io_bind_rx, .peer_keyed = io_peer_keyed,
+                        .burst_ms = sim_channel_burst_ms,
                         .tx_read = io_tx_read, .tx_pending = io_tx_pending, .deliver = io_deliver,
                         .pattern = getenv("CAR_NOPATTERN") ? NULL : io_pattern,
                         .trace = io_trace, .ctx = s };

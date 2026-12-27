@@ -78,6 +78,8 @@ typedef enum
                           * its one DISCONNECT, on the control mode, is due */
     ARQ_TD_LOST_QUEUED,  /* the same two phases for the watchdog          */
     ARQ_TD_LOST_SENT,
+    ARQ_TD_TELL_TWICE,   /* DISCONNECTING: a caller ending over encryption; its
+                          * one DISCONNECT, in two copies, is due           */
     ARQ_TD_LINGER,       /* LISTENING, a callee whose DISCONNECT went
                           * unanswered (end_unanswered): the session's seed
                           * is kept ARQ_LINGER_MS from state_enter_ms, and
@@ -182,6 +184,9 @@ typedef struct
     /* APP_DISCONNECT from the host's ABORT: drop what is still in flight and
      * go at once, rather than drain it first as DISCONNECT does (#218). */
     bool     abort;
+    /* With abort, from Mercury itself (arq.c, crypto_abort): the caller's one
+     * DISCONNECT goes in two copies (unretried_disconnect_copies). */
+    bool     tell_twice;
 
     /* Call setup */
     char     remote_call[CALLSIGN_MAX_SIZE];
@@ -310,7 +315,8 @@ typedef struct
 
     /* --- Teardown --- */
     arq_teardown_t teardown;           /* the step reached (arq_teardown_t)   */
-    uint64_t teardown_deadline_ms;     /* when that step gives up: a held
+    uint64_t teardown_deadline_ms;     /* HOLDING: fallback expiry after the
+                                        * host is released. Otherwise a held
                                         * DISCONNECT tears down regardless
                                         * (CONNECTED), the callee ending stops
                                         * waiting for an answer (DISCONNECTING) */
@@ -451,6 +457,7 @@ typedef struct
     void (*send_keydown)(const arq_keydown_t *kd);
     /** Key a pattern (arq_pattern_kind_t) on the air.  Optional. */
     void (*send_pattern)(int pattern_kind);
+    uint32_t (*burst_ms)(int mode);   /* one transmitted burst, without margins */
     void (*set_crc_seed)(uint16_t seed);
     /** The session's MFSK floor (arq_floor_mode), set with its seed: the
      *  geometry patterns are keyed and detected at.  Optional. */

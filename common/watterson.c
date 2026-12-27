@@ -286,6 +286,9 @@ int watterson_add_path(watterson_t *w, float delay_ms, float doppler_hz,
         return -1;
     if (!isfinite(doppler_hz) || doppler_hz < 0.0f)
         return -1;
+    if (w->spectrum == WATTERSON_SPECTRUM_LEGACY &&
+        doppler_hz >= 0.5f * (float)w->sample_rate)
+        return -1;
     if (!isfinite(freq_hz))
         return -1;
     if (!isfinite(gain) || gain < 0.0f || gain > 1.0f)
@@ -508,7 +511,7 @@ int watterson_apply_preset(watterson_t *w, const watterson_preset_t *preset)
     return rc;
 }
 
-void watterson_set_noise(watterson_t *w, float nodb)
+int watterson_set_noise(watterson_t *w, float nodb)
 {
     assert(w != NULL);
 
@@ -516,13 +519,21 @@ void watterson_set_noise(watterson_t *w, float nodb)
     {
         w->awgn_en = 0;
         w->noise_var = 0.0f;
-        return;
+        return 0;
     }
 
-    w->awgn_en = 1;
+    if (!isfinite(nodb))
+        return -1;
+
     /* Same scaling as freedv ch.c for compatibility */
     float No = powf(10.0f, nodb / 10.0f) * 1000000.0f;
-    w->noise_var = (float)w->sample_rate * No;
+    float noise_var = (float)w->sample_rate * No;
+    if (!isfinite(noise_var))
+        return -1;
+
+    w->awgn_en = 1;
+    w->noise_var = noise_var;
+    return 0;
 }
 
 void watterson_reset_meas(watterson_t *w)

@@ -8,6 +8,7 @@
  */
 #include "unity.h"
 #include "modem_psk.h"
+#include "psk/mpsk.h"
 #include "freedv_api.h"
 
 #include <math.h>
@@ -149,6 +150,32 @@ void test_psk_noise_never_decodes(void)
     free(pb);
 }
 
+/* Slide each burst by one decimated sample. Keep the receiver running
+ * across bursts so the search also crosses the history ring boundary. */
+void test_psk_all_phases_across_wraps(void)
+{
+    uint8_t f[256], got[256];
+    int nin = be->nin(ctx);
+    uint64_t saved = s_rng;
+    for (int phase = 0; phase < MPSK_RSPS; phase++) {
+        int total, frames = 0;
+        uint16_t seed = (uint16_t)(phase + 1);
+        be->set_crc_seed(ctx, seed, 0);
+        int bytes = make_frame(f, seed);
+        int16_t *pb = air(f, 300.0, &total);
+        for (int off = phase * MPSK_DEC; off + nin <= total; off += nin) {
+            int n = be->rawdata_rx(ctx, got, pb + off);
+            if (n <= 0) continue;
+            TEST_ASSERT_EQUAL_INT(bytes, n);
+            TEST_ASSERT_EQUAL_MEMORY(f, got, (size_t)bytes);
+            frames++;
+        }
+        free(pb);
+        TEST_ASSERT_EQUAL_INT(1, frames);
+    }
+    s_rng = saved;
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -156,6 +183,7 @@ int main(void)
     RUN_TEST(test_psk_peak);
     RUN_TEST(test_psk_crc_seed);
     RUN_TEST(test_psk_reset_drops_a_cut_frame);
+    RUN_TEST(test_psk_all_phases_across_wraps);
     RUN_TEST(test_psk_noise_never_decodes);
     return UNITY_END();
 }

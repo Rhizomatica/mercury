@@ -591,6 +591,10 @@ static void send_call_accept(arq_session_t *sess, bool is_accept)
          * sends both on MFSK (arq_call_carrier, accept_keys). */
         int mode = is_accept ? (sess->call_rx_mode > 0 ? sess->call_rx_mode : sess->control_mode)
                              : arq_call_carrier(sess);
+        /* PSKC spans 1300 Hz. Both control carriers are heard in
+         * parallel, so a narrow station can still answer on DATAC16. */
+        if (is_accept && mode == ARQ_CONTROL_MODE_FAST && bw_hz == ARQ_BANDWIDTH_NARROW_HZ)
+            mode = sess->call_rx_mode = ARQ_CONTROL_MODE;   /* the connect log names the ACCEPT's carrier */
         if (!is_accept) {
             sess->call_carrier = mode;
             sess->call_sends_done++;
@@ -689,16 +693,24 @@ static void send_disconnect_frame(arq_session_t *sess)
  * the peer's answer to it would key over the second (sim: 650 ms both
  * keyed), losing a caller the answer it waits for.  On the floor it is
  * already about 10 dB deeper, and a second MFSK frame would hold the channel
- * 13.5 s more (26 s at 500 Hz). */
+ * 13.5 s more (26 s at 500 Hz).
+ *
+ * Two as well from a caller ending over encryption (ARQ_TD_TELL_TWICE), off the
+ * floor: no linger tells a callee that missed it, which holds its host on
+ * PENDING, or sits in the session to its watchdog.  Not retried instead: a
+ * callee still in ACCEPTING does not answer a DISCONNECT, so every retry
+ * would go out, 40 s of keying on the floor and 81 s at 500 Hz (#893
+ * review). */
 static int unretried_disconnect_copies(const arq_session_t *sess)
 {
     /* The link has just failed: how well the peer hears us is not known. */
     if (arq_td_lost(sess))
         return 2;
-    if (session_ctl_mode(sess) != sess->control_mode || !sess->car ||
-        !car_peer_hears_ctl_marginal(sess->car))
+    if (session_ctl_mode(sess) != sess->control_mode || !sess->car)
         return 1;
-    return 2;
+    if (sess->teardown == ARQ_TD_TELL_TWICE)
+        return 2;
+    return car_peer_hears_ctl_marginal(sess->car) ? 2 : 1;
 }
 
 /* The air time of a DISCONNECT that is never retried, all its copies. */
@@ -1174,6 +1186,7 @@ static void car_start(arq_session_t *sess, bool is_caller, uint64_t now)
         .tx_read = car_io_tx_read, .tx_read_app = car_io_tx_read_app, .tx_pending = car_io_tx_pending, .deliver = car_io_deliver,
         .tx_confirmed = car_io_tx_confirmed, .ctx = sess,
         .pattern = g_cbs.send_pattern ? car_io_pattern : NULL,
+        .burst_ms = g_cbs.burst_ms,
         .trace = car_io_trace,
         .end = car_io_end,
         .block_key = sess->crc_seed,
@@ -1641,6 +1654,31 @@ static bool channel_provably_clear(const arq_session_t *sess, uint64_t now)
                   ARQ_CHANNEL_GUARD_MS;
 }
 
+/* The callee's out-of-turn DISCONNECT held by a reservation alone (a caught
+ * preamble, a NAV header; no decoder in sync, no busy detector) for longer
+ * than any keydown of the caller's: not the caller.  The carousel's rule for
+ * its own keydowns (defer_if_busy, #607), which the teardown did not have:
+ * each false preamble renews the reservation, and the DISCONNECT was given up
+ * unsent.  On air (KG9NI, 2026-12-20 23:06:28Z, MFSK500) the channel read
+ * busy for 64 s with the caller gone.  The hold counts from the blind bound's
+ * end (channel_provably_clear), not from before it: until then the bound is
+ * what waits, and the caller may still be answering my keydown.
+ *
+ * A live signal during the hold counts towards it: a keydown whose preamble
+ * is caught just after one, and which no decoder then holds, is waited for
+ * less.  Never keyed over while a decoder is in sync, as defer_if_busy.
+ * Restarting the hold there needs state of its own (#846 review). */
+static bool reservation_outlasted(const arq_session_t *sess, uint64_t now)
+{
+    int k = peer_is_transmitting(sess);
+    if (k != CAR_KEYED_PREAMBLE && k != CAR_KEYED_NAV)
+        return false;
+    uint64_t longest = (uint64_t)car_peer_keydown_max_ms(sess->car) + ARQ_CHANNEL_GUARD_MS;
+    /* the first defer is at the hold's start: n of them are n - 1 steps */
+    return (uint64_t)sess->defer_count * ARQ_CHANNEL_DEFER_MS >= longest + ARQ_CHANNEL_DEFER_MS &&
+           (!sess->last_tx_end_ms || now >= sess->last_tx_end_ms + 2 * longest);
+}
+
 static bool abort_teardown(arq_session_t *sess, uint64_t now)
 {
     if (sess->conn_state != ARQ_CONN_DISCONNECTING)
@@ -1673,6 +1711,14 @@ static bool abort_teardown(arq_session_t *sess, uint64_t now)
     HLOGI(LOG_COMP, "ABORT: one DISCONNECT, no retries: in my next slot, or out of turn in %llu ms "
           "on a clear channel", (unsigned long long)(sess->teardown_deadline_ms - now));
     return false;
+}
+
+/* The caller's DISCONNECT, not queued yet, goes in two copies, or not. */
+static void tell_twice(arq_session_t *sess, bool twice)
+{
+    if (sess->conn_state == ARQ_CONN_DISCONNECTING && sess->car && car_is_master(sess->car) &&
+        (sess->teardown == ARQ_TD_NONE || sess->teardown == ARQ_TD_TELL_TWICE))
+        sess->teardown = twice ? ARQ_TD_TELL_TWICE : ARQ_TD_NONE;
 }
 
 /* The caller's DISCONNECT: when it would run into a slot of the callee's,
@@ -1708,7 +1754,42 @@ static bool car_disconnect_must_wait(arq_session_t *sess, const arq_event_t *ev,
  * can go. */
 static bool car_drained(const arq_session_t *sess)
 {
-    return car_is_drained(sess->car) && session_tx_backlog(sess) == 0;
+    /* ...but for bytes queued to a peer whose application has gone. */
+    return car_is_drained(sess->car) &&
+           (session_tx_backlog(sess) == 0 || car_peer_ending(sess->car));
+}
+
+/* The callee's one ACK pattern in answer to the caller's DISCONNECT can be
+ * lost: the caller sends its DISCONNECT again (ARQ_DISCONNECT_RETRY_SLOTS),
+ * and unanswered it ends on its timeout, every byte delivered.  So a callee
+ * back in LISTENING answers a repeat with the same pattern, keyed by the
+ * session's seed: only that caller takes it, and an idle station answers no
+ * pattern (answered with a DISCONNECT frame instead, two stations whose last
+ * sessions had the same id would answer each other for ever:
+ * specs/teardown/RepeatEnd.tla).
+ *
+ * LISTENING's TIMER_RETRY with no ACCEPT fallback and no teardown is the
+ * wait for a repeat: anything the station does next (a CALL, a CONNECT, a
+ * LISTEN OFF) replaces it. */
+static void await_repeat(arq_session_t *sess)
+{
+    sess->deadline_ms    = time_now_ms() + ARQ_LINGER_MS;
+    sess->deadline_event = ARQ_EV_TIMER_RETRY;
+}
+
+static bool awaiting_repeat(const arq_session_t *sess)
+{
+    /* Queued frames are dispatched before a due timer in the same pass. */
+    return sess->deadline_ms != UINT64_MAX && sess->deadline_event == ARQ_EV_TIMER_RETRY &&
+           sess->teardown == ARQ_TD_NONE && !sess->accept_fallback &&
+           time_now_ms() < sess->deadline_ms;
+}
+
+/* A repeat heard: the seed is back, from the guard until the pattern is off
+ * the air. */
+static bool answering_repeat(const arq_session_t *sess)
+{
+    return sess->crc_seed && sess->teardown == ARQ_TD_NONE && !sess->accept_fallback;
 }
 
 static void fsm_disconnected(arq_session_t *sess, const arq_event_t *ev)
@@ -1725,8 +1806,11 @@ static void fsm_disconnected(arq_session_t *sess, const arq_event_t *ev)
         if (sess->teardown == ARQ_TD_NOTIFYING)
         {
             notify_session_ended(sess);
+            bool repeats = sess->crc_seed && !car_is_master(sess->car);
             /* Call fully torn down — restore the pre-call idle status. */
             enter_idle_after_call(sess);
+            if (repeats && sess->conn_state == ARQ_CONN_LISTENING)
+                await_repeat(sess);
         }
         break;
 
@@ -1871,6 +1955,10 @@ static void fsm_listening(arq_session_t *sess, const arq_event_t *ev)
                   "(arq:answer_bw500 is off)", ev->remote_call);
             break;
         }
+        /* A new CALL can replace a pending repeat answer. Until we send
+         * its ACCEPT, no carousel frame can belong to this caller. */
+        if (answering_repeat(sess))
+            car_set_seed(sess, 0);
         snprintf(sess->remote_call, CALLSIGN_MAX_SIZE, "%s", ev->remote_call);
         snprintf(sess->local_call, CALLSIGN_MAX_SIZE, "%s", ev->local_call);
         sess->session_id      = ev->session_id;
@@ -1968,6 +2056,12 @@ static void fsm_listening(arq_session_t *sess, const arq_event_t *ev)
         /* The reply guard after a stale ACCEPT (RX_ACCEPT above) is over, or
          * the slot a lingering caller's keydown left us has opened
          * (linger_heard). */
+        if (answering_repeat(sess))
+        {
+            await_repeat(sess);
+            g_cbs.send_pattern(CAR_PATTERN_ACK);
+            break;
+        }
         sess->deadline_ms    = UINT64_MAX;
         sess->deadline_event = ARQ_EV_TIMER_RETRY;
         send_disconnect_frame(sess);
@@ -1994,6 +2088,12 @@ static void fsm_listening(arq_session_t *sess, const arq_event_t *ev)
                 end_linger(sess, "nothing more from it");
             if (sess->teardown != ARQ_TD_LINGER)
                 sess->deadline_ms = UINT64_MAX;
+        }
+        /* Our answer to a repeat is off the air: plain frames only again. */
+        else if (answering_repeat(sess) && sess->deadline_event == ARQ_EV_TIMER_RETRY)
+        {
+            car_set_seed(sess, 0);
+            await_repeat(sess);
         }
         break;
 
@@ -2028,15 +2128,27 @@ static void fsm_listening(arq_session_t *sess, const arq_event_t *ev)
         }
         if (sess->teardown == ARQ_TD_HOLDING)
         {
-            /* The hold is over and the caller has not come: let the host go
-             * (a scanner hops), but keep hearing the caller until a connected
-             * one would have given up on us.  The hold ended
-             * ARQ_ACCEPT_FALLBACK_HOLD_MS after our last ACCEPT, and the
-             * fallback ends ARQ_CAR_PEER_LOST_MS after it. */
+            /* The host may hop now. A late timer must not extend the
+             * decoder's fallback: both deadlines count from the ACCEPT,
+             * not from the dispatch that releases the host. */
             HLOGI(LOG_COMP, "Nothing from %s in the %d s after our last ACCEPT: the host is released",
                   sess->remote_call, ARQ_ACCEPT_FALLBACK_HOLD_MS / 1000);
+            uint64_t fallback_end = sess->teardown_deadline_ms;
             release_fallback_hold(sess);
-            sess->deadline_ms = time_now_ms() + (ARQ_CAR_PEER_LOST_MS - ARQ_ACCEPT_FALLBACK_HOLD_MS);
+            if (time_now_ms() < fallback_end)
+            {
+                sess->deadline_ms = fallback_end;
+                break;
+            }
+            sess->deadline_ms = UINT64_MAX;
+        }
+        if (!sess->accept_fallback)
+        {
+            /* The wait for a repeat is over; the seed is there only if the
+             * TX_COMPLETE of our answer never came. */
+            sess->deadline_ms = UINT64_MAX;
+            if (sess->crc_seed)
+                car_set_seed(sess, 0);
             break;
         }
         /* The ACCEPT-exhaustion fallback ran out: the caller never came. */
@@ -2069,6 +2181,21 @@ static void fsm_listening(arq_session_t *sess, const arq_event_t *ev)
             HLOGI(LOG_COMP, "DISCONNECT from the caller we answered: no longer waiting for it");
             release_fallback_hold(sess);
             end_accept_fallback(sess);
+            sess->deadline_ms = UINT64_MAX;
+        }
+        /* The caller did not hear our answer (await_repeat). */
+        else if (awaiting_repeat(sess) && ev->session_id == sess->session_id &&
+                 !sess->crc_seed && !sess->tx_active && g_cbs.send_pattern)
+        {
+            HLOGI(LOG_COMP, "%s's DISCONNECT again: it did not hear our answer, sent again",
+                  sess->remote_call);
+            /* Not car_set_seed: the session's bandwidth is cleared by now,
+             * and the pattern goes at the geometry the session had. */
+            sess->crc_seed = car_seed(sess, false);
+            if (g_cbs.set_crc_seed)
+                g_cbs.set_crc_seed(sess->crc_seed);
+            sess->deadline_ms    = time_now_ms() + ARQ_CHANNEL_GUARD_MS;
+            sess->deadline_event = ARQ_EV_TIMER_ACK;
         }
         break;
 
@@ -2081,6 +2208,7 @@ static void fsm_listening(arq_session_t *sess, const arq_event_t *ev)
             HLOGI(LOG_COMP, "The host hung up: no longer waiting for %s", sess->remote_call);
             release_fallback_hold(sess);
             end_accept_fallback(sess);
+            sess->deadline_ms = UINT64_MAX;
         }
         break;
 
@@ -2660,9 +2788,8 @@ static void fsm_accepting(arq_session_t *sess, const arq_event_t *ev)
             {
                 car_set_seed(sess, seed);
                 sess->peer_tx_mode = rx_mode;
-                /* ...but not past the point where a connected caller would
-                 * have given up on us: a seed left set drops every plain
-                 * frame, broadcast included. */
+                /* Bound the time off the broadcast decoder. The caller's
+                 * own recovery and answer deadlines can run longer. */
                 uint64_t fallback_end = last_accept + ARQ_CAR_PEER_LOST_MS;
                 sess->deadline_ms = fallback_end > now ? fallback_end : now;
             }
@@ -2670,6 +2797,7 @@ static void fsm_accepting(arq_session_t *sess, const arq_event_t *ev)
             {
                 /* PENDING goes on every 20 s meanwhile (arq.c, pending_hold);
                  * the TIMER_RETRY at the hold's end releases the host. */
+                sess->teardown_deadline_ms = sess->deadline_ms;
                 sess->deadline_ms = hold_until;
                 HLOGI(LOG_COMP, "ACCEPT retries spent: still holding the host for %s, %d s more",
                       sess->remote_call, (int)((hold_until - now + 999) / 1000));
@@ -2881,8 +3009,14 @@ static void fsm_disconnecting(arq_session_t *sess, const arq_event_t *ev)
                  * caller can't hear it, and with no retries it would be lost.
                  * Held, the slots go on: the caller's keydown is followed by
                  * my slot, which carries it (car_io_end). */
-                if (!sess->tx_active && !peer_is_transmitting(sess) && channel_provably_clear(sess, now))
+                bool outlasted = reservation_outlasted(sess, now);
+                if (!sess->tx_active && (!peer_is_transmitting(sess) || outlasted) &&
+                    channel_provably_clear(sess, now))
                 {
+                    if (outlasted)
+                        HLOGI(LOG_COMP, "DISCONNECT held %u ms, longer than any keydown, by a caught preamble "
+                              "or NAV header alone: not the caller",
+                              (sess->defer_count - 1u) * ARQ_CHANNEL_DEFER_MS);
                     HLOGI(LOG_COMP, "%s: DISCONNECT keyed out of turn on a clear channel",
                           arq_td_lost(sess) ? (strcmp(lost_why(sess), "link lost") ? "Caller silent" : "Link lost") : "ABORT");
                     /* Its copies were timed to be off the air a margin
@@ -2998,8 +3132,12 @@ static void fsm_disconnecting(arq_session_t *sess, const arq_event_t *ev)
             HLOGI(LOG_COMP, "Deferred CONNECT to %s cancelled", sess->pending_connect_call);
             sess->pending_connect_call[0] = '\0';
         }
-        if (ev->abort && abort_teardown(sess, now))
-            return;
+        if (ev->abort)
+        {
+            tell_twice(sess, ev->tell_twice);
+            if (abort_teardown(sess, now))
+                return;
+        }
         break;
 
     case ARQ_EV_APP_STOP_LISTEN:
@@ -3154,8 +3292,8 @@ static bool fsm_connected_carousel(arq_session_t *sess, const arq_event_t *ev)
         }
         if (car_peer_ending(sess->car) && now - sess->car_last_rx_ms >= car_peer_end_wait_ms(sess))
         {
-            /* The callee has all of ours (it says M_END only then) and its
-             * application has hung up: what it still holds is its last word,
+            /* The callee's application has hung up (M_END), so nothing of
+             * ours is owed any more: what it still holds is its last word,
              * lost now as it was at the watchdog, only later.  One DISCONNECT
              * tells it, in case it still hears us; no retries to a peer this
              * quiet. */
@@ -3242,7 +3380,10 @@ static bool fsm_connected_carousel(arq_session_t *sess, const arq_event_t *ev)
             HLOGI(LOG_COMP, "DISCONNECT: nothing left to deliver, ending now");
         car_begin_disconnect(sess, now, false);
         if (ev->abort)
+        {
+            tell_twice(sess, ev->tell_twice);
             abort_teardown(sess, now);
+        }
         return true;
     }
     case ARQ_EV_RX_ACCEPT:
@@ -3258,8 +3399,8 @@ static bool fsm_connected_carousel(arq_session_t *sess, const arq_event_t *ev)
     if (sess->teardown == ARQ_TD_DRAINING && car_drained(sess) && !sess->tx_active &&
         !car_owes_ack(sess->car) && !car_keyed(sess->car))
         car_begin_disconnect(sess, now, false);
-    /* The callee's application has hung up (M_END), and everything is
-     * delivered both ways: the caller ends the session now, its DISCONNECT
+    /* The callee's application has hung up (M_END), and all of its data
+     * is here: the caller ends the session now, its DISCONNECT
      * answered by a pattern.  Left to the callee, the DISCONNECT waited for a
      * poll to give it a slot, and one to acknowledge its last data: below the
      * inline poll, two keydowns more (sim, conn_bench cliff:-5, the callee
