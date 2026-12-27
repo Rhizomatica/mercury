@@ -582,6 +582,40 @@ Two things the model showed:
   Since 2026-10-18 a connected station takes its peer's CALL
   (specs/connect, `NoDeafRedial`).
 
+## One-way return loss (`ReturnFloor.tla`)
+
+M can stop hearing S while S hears every poll and ask from M. The clocks
+then disagree: M has fallen back to MFSK but each decoded request resets
+S's silence timer. The last advertised data mode need not be the floor.
+An MFSK DISCONNECT can reach S only if a decoder is actually there.
+
+The model abstracts a successful connect and the two silence clocks in
+epochs. After a REQ or a poll without a round (`ANC_REQ`, `ANC_POLL`,
+`ANC_DONE`), S's primary listener covers the negotiated floor if the
+payload decoder does not. A new anchor replaces the previous one. The
+model checks both a plain DISCONNECT and a seeded ask, not just the mode.
+It assumes the listener could be opened and the carrier is decodable.
+It does not check worker scheduling, CRC probabilities or slot timing.
+
+If M instead resumes a control-deaf round, S keeps the listener that
+heard its first timely frame through the rest of the round. The next
+preamble can already be in that listener's buffer. Only when the reply
+slot opens does S move its payload decoder to the negotiated floor,
+even if the tail was lost. A reply slot is not M's round. M's final
+ack opens no new slot and leaves the payload decoder on the floor
+for a DISCONNECT, with the extra listener off.
+
+Run `sh specs/tlc.sh quick ReturnFloor` (816 distinct states). Mutants:
+`old` leaves the extra decoder off; `own` uses S's bandwidth even when
+the session is narrower; `plain` cannot hear the seeded ask; `double`
+runs two decoders on the same mode; `zero` treats an uninitialized
+anchor as a poll. `drop` discards a resumed round; `early` switches on
+the first frame; `hold` never switches if the last frame is lost;
+`late`, `reply` and
+`other` switch on a late decode, a reply slot or a wrong-mode frame;
+`end` leaves neither decoder on the floor after the last ack. Each
+violates its named invariant in `tlc.list`.
+
 ## The station ID, outside the session (`IdIdle.tla`, `EndId.tla`, #754)
 
 Step 2 of [STATION-ID-PLAN.md](../../datalink_arq/STATION-ID-PLAN.md).  **Not
