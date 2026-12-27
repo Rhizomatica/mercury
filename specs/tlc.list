@@ -38,6 +38,10 @@ carousel  Spurious_Floor_Big               CarouselBlocks     ok                
 carousel  Stale_Above                      CarouselBlocks     ok                     quick
 carousel  Stale_Above_NoCheck              CarouselBlocks     Integrity              quick
 carousel  Stale_Poll                       CarouselBlocks     RetireSafe             quick
+connect   AcceptFallback                   AcceptFallback     ok                     quick
+connect   Mut_af_relative                  AcceptFallback     Anchored               quick
+connect   Mut_af_skip                      AcceptFallback     ReleaseFirst           quick
+connect   Mut_af_twice                     AcceptFallback     NotifyOnce             quick
 connect   CallHold                         CallHold           ok                     long
 connect   CallHold_bounded                 CallHold           ok                     quick
 connect   CallHold_frames                  CallHold           ok                     quick

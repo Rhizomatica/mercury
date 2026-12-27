@@ -2076,16 +2076,19 @@ static void fsm_listening(arq_session_t *sess, const arq_event_t *ev)
         }
         if (sess->teardown == ARQ_TD_HOLDING)
         {
-            /* The hold is over and the caller has not come: let the host go
-             * (a scanner hops), but keep hearing the caller until a connected
-             * one would have given up on us.  The hold ended
-             * ARQ_ACCEPT_FALLBACK_HOLD_MS after our last ACCEPT, and the
-             * fallback ends ARQ_CAR_PEER_LOST_MS after it. */
+            /* The host may hop now. A late timer must not extend the
+             * decoder's fallback: both deadlines count from the ACCEPT,
+             * not from the dispatch that releases the host. */
             HLOGI(LOG_COMP, "Nothing from %s in the %d s after our last ACCEPT: the host is released",
                   sess->remote_call, ARQ_ACCEPT_FALLBACK_HOLD_MS / 1000);
+            uint64_t fallback_end = sess->teardown_deadline_ms;
             release_fallback_hold(sess);
-            sess->deadline_ms = time_now_ms() + (ARQ_CAR_PEER_LOST_MS - ARQ_ACCEPT_FALLBACK_HOLD_MS);
-            break;
+            if (time_now_ms() < fallback_end)
+            {
+                sess->deadline_ms = fallback_end;
+                break;
+            }
+            sess->deadline_ms = UINT64_MAX;
         }
         /* The ACCEPT-exhaustion fallback ran out: the caller never came. */
         end_accept_fallback(sess);
@@ -2708,9 +2711,8 @@ static void fsm_accepting(arq_session_t *sess, const arq_event_t *ev)
             {
                 car_set_seed(sess, seed);
                 sess->peer_tx_mode = rx_mode;
-                /* ...but not past the point where a connected caller would
-                 * have given up on us: a seed left set drops every plain
-                 * frame, broadcast included. */
+                /* Bound the time off the broadcast decoder. The caller's
+                 * own recovery and answer deadlines can run longer. */
                 uint64_t fallback_end = last_accept + ARQ_CAR_PEER_LOST_MS;
                 sess->deadline_ms = fallback_end > now ? fallback_end : now;
             }
@@ -2718,6 +2720,7 @@ static void fsm_accepting(arq_session_t *sess, const arq_event_t *ev)
             {
                 /* PENDING goes on every 20 s meanwhile (arq.c, pending_hold);
                  * the TIMER_RETRY at the hold's end releases the host. */
+                sess->teardown_deadline_ms = sess->deadline_ms;
                 sess->deadline_ms = hold_until;
                 HLOGI(LOG_COMP, "ACCEPT retries spent: still holding the host for %s, %d s more",
                       sess->remote_call, (int)((hold_until - now + 999) / 1000));

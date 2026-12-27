@@ -312,7 +312,8 @@ typedef struct
 
     /* --- Teardown --- */
     arq_teardown_t teardown;           /* the step reached (arq_teardown_t)   */
-    uint64_t teardown_deadline_ms;     /* when that step gives up: a held
+    uint64_t teardown_deadline_ms;     /* HOLDING: fallback expiry after the
+                                        * host is released. Otherwise a held
                                         * DISCONNECT tears down regardless
                                         * (CONNECTED), the callee ending stops
                                         * waiting for an answer (DISCONNECTING) */

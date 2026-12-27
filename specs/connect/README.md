@@ -477,6 +477,20 @@ Give each TLC run its own `-metadir`.  The state counts here are TLC
 2026.10.04 (`tlc2.TLC -h` prints the version); another version can count a
 few hundred states differently with the same results.
 
+## The two ACCEPT fallback deadlines (`AcceptFallback`, #940)
+
+After a keyed ACCEPT, with no new call or first frame, the host hold
+ends at 90 s and the decoder fallback at 240 s from that same ACCEPT.
+The timer may run late. On dispatch release the host once; if the seed
+has already expired, clear it in that dispatch. Otherwise arm only the
+remainder. This does not require the event loop to run punctually.
+
+`AcceptFallback.cfg` checks both boundaries and representative delays
+with fair dispatch. `Mut_af_relative` adds 150 s to a late release
+(the old code), `Mut_af_skip` expires before releasing the host, and
+`Mut_af_twice` sends another CANCELPENDING on expiry. This models only
+the two timers in LISTENING, not the caller's lost-peer watchdog.
+
 ## The hold for a busy callee (`CallHold`, #677)
 
     java -cp /opt/TLA+Toolbox/tla2tools.jar tlc2.TLC -workers 4 \
