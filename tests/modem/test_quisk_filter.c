@@ -9,8 +9,9 @@
  * write position after each call, so the two can be mixed on one filter.
  *
  * Bit-for-bit on a build that does not fuse multiply-adds (x86-64 as the
- * project builds it).  Where the compiler may fuse them (aarch64, or -mfma)
- * the two functions can round differently in the last place, and the test
+ * project builds it).  Where the compiler may fuse them (aarch64, or -mfma), or
+ * keeps extra precision (i386, on the x87 FPU), the two functions can round
+ * differently in the last place, and the test
  * allows an absolute error of 1e-4 on samples of order one instead.
  *
  * Copyright (C) 2026 Rhizomatica
@@ -26,7 +27,8 @@
 #include "unity.h"
 #include "filter.h"
 
-#if defined(__FMA__) || defined(__aarch64__) || defined(__ARM_FEATURE_FMA)
+#if defined(__FMA__) || defined(__aarch64__) || defined(__ARM_FEATURE_FMA) || \
+    (defined(__FLT_EVAL_METHOD__) && __FLT_EVAL_METHOD__ != 0)   /* x87: i386 keeps extra precision */
 #define EXACT 0
 #else
 #define EXACT 1
