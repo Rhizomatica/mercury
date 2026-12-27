@@ -247,8 +247,11 @@ static void sess_enter_td(arq_session_t *sess, arq_conn_state_t new_state, arq_t
      * while LISTENING. */
     if (new_state == ARQ_CONN_DISCONNECTED || new_state == ARQ_CONN_LISTENING)
     {
-        sess->peer_tx_mode      = sess->initial_payload_mode;
-        sess->local_snr_x10     = ARQ_SNR_X10_UNKNOWN;
+        sess->peer_tx_mode = sess->initial_payload_mode;
+        /* A delayed reply or a lingering retry can still build this
+         * session's DISCONNECT. Clear its reading when that ends. */
+        if (td != ARQ_TD_REPLYING && td != ARQ_TD_LINGER)
+            sess->local_snr_x10 = ARQ_SNR_X10_UNKNOWN;
     }
     /* Nothing is in flight any more -- but BUFFER keeps its count until the
      * host has its DISCONNECTED (enter_idle_after_call), which waits for our
@@ -867,6 +870,8 @@ static void send_disconnect_reply(arq_session_t *sess)
         g_cbs.send_pattern(CAR_PATTERN_ACK);
     else
         send_disconnect_frame(sess);
+    /* A queued CONNECT can follow directly, without another idle state. */
+    sess->local_snr_x10 = ARQ_SNR_X10_UNKNOWN;
 }
 
 /* ======================================================================
@@ -1255,6 +1260,7 @@ static void end_linger(arq_session_t *sess, const char *why)
     if (sess->teardown != ARQ_TD_LINGER)
         return;
     sess->teardown = ARQ_TD_NONE;
+    sess->local_snr_x10 = ARQ_SNR_X10_UNKNOWN;
     HLOGI(LOG_COMP, "No longer listening for %s's polls (%s)", sess->remote_call, why);
     if (sess->crc_seed)
         car_set_seed(sess, 0);
