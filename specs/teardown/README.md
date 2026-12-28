@@ -421,6 +421,21 @@ DISCONNECT and lingers, the caller polls before that DISCONNECT reaches it,
 and the lingering callee, hearing the poll, is back in the session its host
 was told had ended.
 
+`LingerAccept` checks the other use of LISTENING's timer.  An ACCEPT
+with the same session id can reach a caller that stopped calling: give
+it a DISCONNECT after the reply guard.  A lingering callee did not
+send a CALL.  It answers only in the slot a poll left it, even if a
+stale ACCEPT arrives when its timer is free because the linger expired
+under a keyed answer.
+
+One matching stale ACCEPT, two reply slots, no new CALL.  A poll has
+already passed `car_linger_slot` (see turns); sending and keying are
+one step.  `Mut_latekey` sends immediately when the timer is occupied
+(`OnlyInSlot`); `Mut_laterearm` reuses it when it expires under an
+answer (`NoRearm`); `Mut_latecancel` drops a poll's reserved slot
+(`KeepSlot`); `Mut_latedrop` also ignores the caller's late ACCEPT
+(`CallerReply`).  These are safety checks, not bounds on TX completion.
+
 With `LINGER = FALSE` the model is the one above: `sab` then takes the
 same two values as before (`LostSab`).
 

@@ -226,6 +226,11 @@ rxpair    RxPosition_used                  RxPosition         Unused            
 teardown  CopyScope                        CopyScope          ok                     quick
 teardown  Mut_stalecopy                    CopyScope          OneRefusal             quick
 teardown  Mut_activecopy                   CopyScope          KeepRepeat             quick
+teardown  LingerAccept                     LingerAccept       ok                     quick
+teardown  Mut_latekey                      LingerAccept       OnlyInSlot             quick
+teardown  Mut_laterearm                    LingerAccept       NoRearm                quick
+teardown  Mut_latedrop                     LingerAccept       CallerReply            quick
+teardown  Mut_latecancel                   LingerAccept       KeepSlot               quick
 teardown  EndId                            EndId              ok                     quick
 teardown  ShortDisc                        ShortDisc          ok                     quick
 teardown  Mut_sdblind                      ShortDisc          NoOverlap              quick

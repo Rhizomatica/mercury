@@ -4070,6 +4070,56 @@ void test_linger_ends_after_its_time(void)
     TEST_ASSERT_EQUAL_INT(0, fake_send_tx_frame_fake.call_count);
 }
 
+/* The id of a late ACCEPT can match the session we just answered.
+ * We are the callee: only a poll gives us a slot to reply in. */
+void test_stale_accept_does_not_key_during_linger(void)
+{
+    callee_ends_unanswered();
+    uint64_t end = sess.deadline_ms;
+    arq_event_t old = make_event(ARQ_EV_RX_ACCEPT);
+    old.session_id = sess.session_id;
+    arq_fsm_dispatch(&sess, &old);
+    TEST_ASSERT_EQUAL_UINT64(end, sess.deadline_ms);
+    TEST_ASSERT_EQUAL_UINT(0, fake_send_tx_frame_fake.call_count);
+}
+
+void test_stale_accept_leaves_the_linger_poll_slot_alone(void)
+{
+    callee_ends_unanswered();
+    hear_poll(0, false);
+    uint64_t slot = sess.deadline_ms;
+    arq_event_t old = make_event(ARQ_EV_RX_ACCEPT);
+    old.session_id = sess.session_id;
+    arq_fsm_dispatch(&sess, &old);
+    TEST_ASSERT_EQUAL_UINT64(slot, sess.deadline_ms);
+    TEST_ASSERT_EQUAL_UINT(0, fake_send_tx_frame_fake.call_count);
+    slot_opens();
+    TEST_ASSERT_EQUAL_UINT(1, fake_send_tx_frame_fake.call_count);
+    TEST_ASSERT_EQUAL_INT(ARQ_LINGER_REPLIES - 1, sess.tx_retries_left);
+    keydown_ends();
+}
+
+void test_stale_accept_does_not_rearm_an_expired_keyed_linger(void)
+{
+    callee_ends_unanswered();
+    hear_poll(0, false);
+    slot_opens();
+    arq_event_t ev = make_event(ARQ_EV_TX_STARTED);
+    arq_fsm_dispatch(&sess, &ev);
+    mock_set_uptime_ms(sess.deadline_ms);
+    ev = make_event(ARQ_EV_TIMER_RETRY);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_TD_LINGER, sess.teardown);
+    ev = make_event(ARQ_EV_RX_ACCEPT);
+    ev.session_id = sess.session_id;
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_UINT64(UINT64_MAX, sess.deadline_ms);
+    TEST_ASSERT_EQUAL_UINT(1, fake_send_tx_frame_fake.call_count);
+    ev = make_event(ARQ_EV_TX_COMPLETE);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_TD_NONE, sess.teardown);
+}
+
 /* ...but not under an answer still on the air: the linger (and the host it
  * holds) lasts until that DISCONNECT is out. */
 void test_linger_outlasts_its_time_while_an_answer_is_keyed(void)
@@ -5952,6 +6002,9 @@ int main(void)
     RUN_TEST(test_linger_answers_at_most_twice);
     RUN_TEST(test_linger_ends_on_the_callers_ack);
     RUN_TEST(test_linger_ends_after_its_time);
+    RUN_TEST(test_stale_accept_does_not_key_during_linger);
+    RUN_TEST(test_stale_accept_leaves_the_linger_poll_slot_alone);
+    RUN_TEST(test_stale_accept_does_not_rearm_an_expired_keyed_linger);
     RUN_TEST(test_linger_outlasts_its_time_while_an_answer_is_keyed);
     RUN_TEST(test_linger_keyed_at_its_end_waits_for_the_air);
     RUN_TEST(test_linger_ends_at_listen_off);

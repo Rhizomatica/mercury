@@ -2037,6 +2037,11 @@ static void fsm_listening(arq_session_t *sess, const arq_event_t *ev)
     }
 
     case ARQ_EV_RX_ACCEPT:
+        /* Linger belongs to a callee. Even a matching id on a stale
+         * ACCEPT gives it no reply slot and must not rearm the timer
+         * while a last DISCONNECT is still keyed. */
+        if (sess->teardown == ARQ_TD_LINGER)
+            break;
         /* We gave up CALLING (retries exhausted) and returned to LISTENING,
          * but the callee is still retrying ACCEPT from our earlier CALL.
          * We already told the TNC "DISCONNECTED", so we can't reconnect.
