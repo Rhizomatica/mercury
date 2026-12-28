@@ -379,12 +379,102 @@ void test_datac1_at_zero_db(void)
     TEST_ASSERT_FLOAT_WITHIN(0.5f, 0.0f, sum / received);
 }
 
+static void check_qam16_bursts(int mode, float target)
+{
+    int received = 0;
+    float sum = 0.0f;
+    for (unsigned trial = 0; trial < 8; trial++) {
+        int acquired, delivered;
+        float db = 0.0f;
+        run_one(mode, true, target, 0xDADA + 701u * trial,
+                &acquired, &delivered, &db);
+        if (delivered) {
+            received++;
+            sum += db;
+        }
+    }
+    TEST_ASSERT_GREATER_OR_EQUAL_INT(7, received);
+    TEST_ASSERT_FLOAT_WITHIN(0.6f, target, sum / received);
+}
+
+void test_qam16c2_pilot_paths(void)
+{
+    check_qam16_bursts(FREEDV_MODE_QAM16C2, 8.5f);
+    check_qam16_bursts(FREEDV_MODE_QAM16C2, 19.0f);
+}
+
+void test_qam16c2w_pilot_paths(void)
+{
+    check_qam16_bursts(FREEDV_MODE_QAM16C2W, 9.5f);
+    check_qam16_bursts(FREEDV_MODE_QAM16C2W, 19.0f);
+}
+
+/* Two strong, close paths can pull the first delay away from its
+ * true value. A weak path on a good link should not look like noise
+ * and keep the peer below the 18 dB threshold for trying 64-QAM. */
+static void check_qam16_echo(int mode, int delay, double relative_db,
+                             double target, float min_reading)
+{
+    float sum = 0;
+    int hits = 0;
+    for (unsigned i = 0; i < 8; i++) {
+        int acquired, delivered;
+        float db = 0;
+        run_path(mode, true, target, 0xD167 + 977u * i, &acquired,
+                 &delivered, &db, delay, pow(10.0, relative_db / 20));
+        if (delivered) {
+            TEST_ASSERT_LESS_OR_EQUAL_FLOAT(25.0f, db);
+            sum += db;
+            hits++;
+        }
+    }
+    TEST_ASSERT_GREATER_OR_EQUAL_INT(7, hits);
+    TEST_ASSERT_GREATER_THAN_FLOAT(min_reading, sum / hits);
+}
+
+void test_qam16_close_paths(void)
+{
+    check_qam16_echo(FREEDV_MODE_QAM16C2, 8, -0.5, 13, 8);
+    check_qam16_echo(FREEDV_MODE_QAM16C2W, 8, -0.5, 13, 8);
+}
+
+/* A strong delayed path leaves deep notches in 16-QAM. Overconfident
+ * LLRs there can cost an otherwise recoverable LDPC word. */
+void test_qam16_two_ms_echo(void)
+{
+    int hits = 0;
+    for (unsigned i = 0; i < 16; i++) {
+        int acquired, delivered;
+        float db = 0;
+        run_path(FREEDV_MODE_QAM16C2, true, 13, 0xD167 + 977u * i,
+                 &acquired, &delivered, &db, 16, pow(10.0, -2.0 / 20));
+        hits += delivered;
+    }
+    TEST_ASSERT_GREATER_OR_EQUAL_INT(10, hits);
+}
+
+void test_qam16_weak_echo_meter(void)
+{
+    const int modes[] = { FREEDV_MODE_QAM16C2, FREEDV_MODE_QAM16C2W };
+    for (int i = 0; i < 2; i++) {
+        check_qam16_echo(modes[i], 8, -15, 16, 13);
+        check_qam16_echo(modes[i], 8, -15, 24, 18);
+        check_qam16_echo(modes[i], 24, -18, 24, 18);
+        check_qam16_echo(modes[i], 0, 0, 27, 21);
+    }
+}
+
 int main(void)
 {
     UNITY_BEGIN();
     RUN_TEST(test_acq_fft_matches_brute_force);
     RUN_TEST(test_datac1_burst_meter);
     RUN_TEST(test_datac1_at_zero_db);
+    RUN_TEST(test_qam16c2_pilot_paths);
+    RUN_TEST(test_qam16c2w_pilot_paths);
+    RUN_TEST(test_qam16_close_paths);
+    RUN_TEST(test_qam16_two_ms_echo);
+    RUN_TEST(test_qam16_weak_echo_meter);
     RUN_TEST(test_unsync_after_a_stale_sync_finds_the_next_burst);
     RUN_TEST(test_unsync_after_a_postamble_sync_finds_the_next_burst);
     return UNITY_END();
