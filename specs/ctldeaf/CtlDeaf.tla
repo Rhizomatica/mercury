@@ -19,7 +19,8 @@
 (*              #628 review).                                              *)
 (*     "mfsktx" S transmits only MFSK: for good.                          *)
 (*     "loss"   repeated misses while S is heard. Ends after LOSS_HOLD_MS *)
-(*              (Hold ticks of CAR_T_F), or outside BW500 at -3 dB or above.*)
+(*              (Hold ticks of CAR_T_F), outside BW500 at -3 dB or above, *)
+(*              or on the next ask after a silent opening probe.          *)
 (*                                                                         *)
 (*   reqs: asks in a row including the next (capped at 5), fellBack: a   *)
 (*   round unanswered, heard: S decoded within SILENT_MS. Any frame of S *)
@@ -27,9 +28,11 @@
 (*   narrow: BW500. recent: valid DATAC16 control within S_FALLBACK_MS; *)
 (*   expiration is nondeterministic. A strong reading alone says nothing *)
 (*   about that control path when PSKC is unavailable (#863).            *)
-(*   opening: "short" abstracts a complete single-frame request with no *)
-(*   more queued and a peer not reporting deafness. After any frame of S *)
-(*   use "seen" until the end of the session.                             *)
+(*   opening: "short" abstracts a complete single-frame request with no    *)
+(*   more queued and a peer not reporting deafness. "queued" adds a later  *)
+(*   write. After any frame of S use "seen" until the session ends.        *)
+(*   trial: an opening probe still waiting to hear anything from S. The    *)
+(*   model follows asks, not the physical duration of a reply slot.        *)
 (*                                                                         *)
 (* Not modelled: what S does with the report (it only picks the mode of  *)
 (* its control), the reading's arithmetic (the bands stand for it), the  *)
@@ -46,6 +49,8 @@
 (*   NarrowRecovers BW500 also sets LOSS at high SNR on enough misses.  *)
 (*   OpeningRecovers a short opening in the probe band tries the return  *)
 (*                   on ask 3 even if no frame followed ACCEPT.           *)
+(*   OneSlot        no answer to this probe: end LOSS on the next ask. *)
+(*   OtherHolds     an ordinary unanswered ask keeps the hold.           *)
 (*   NarrowHolds    In BW500 only timer expiry may end LOSS (the silence *)
 (*                  rule, not modelled, may make it "snr": still MFSK).   *)
 (*   HardNeedsOfdm  HARD ends only on an OFDM frame (or for MFSK_TX,     *)
@@ -60,6 +65,8 @@
 (* "norecent", even recent DATAC16 decodes buy no extra retries.         *)
 (* "early", wider ladders probe the return one ask too soon.              *)
 (* "noopen", no probe before data arrives; "bulk", any opening probes.  *)
+(* "recheck", a late write cancels this probe; "sticky", a silent      *)
+(* opening holds for the full timer; "all", clear unrelated LOSS too.   *)
 (***************************************************************************)
 EXTENDS Naturals
 
@@ -72,8 +79,8 @@ Deafs  == {"none", "snr", "hard", "mfsktx", "loss"}
 Kinds  == {"ofdm", "datac16", "mfsk", "psk"}
 Ofdm   == {"ofdm", "datac16"}
 
-VARIABLES deaf, band, reqs, fellBack, heard, hold, lastKind, narrow, recent, hadData, opening
-vars == <<deaf, band, reqs, fellBack, heard, hold, lastKind, narrow, recent, hadData, opening>>
+VARIABLES deaf, band, reqs, fellBack, heard, hold, lastKind, narrow, recent, hadData, opening, trial
+vars == <<deaf, band, reqs, fellBack, heard, hold, lastKind, narrow, recent, hadData, opening, trial>>
 
 TypeOK == /\ deaf \in Deafs
           /\ band \in Bands
@@ -81,7 +88,8 @@ TypeOK == /\ deaf \in Deafs
           /\ narrow \in BOOLEAN
           /\ recent \in BOOLEAN
           /\ hadData \in BOOLEAN
-          /\ opening \in {"other", "short", "seen"}
+          /\ opening \in {"other", "short", "queued", "seen"}
+          /\ trial \in BOOLEAN
           /\ (hadData => opening = "seen")
           /\ fellBack \in BOOLEAN
           /\ heard \in BOOLEAN
@@ -112,6 +120,7 @@ Init == /\ deaf \in {"none", "snr", "hard", "mfsktx"}   \* seeded by the connect
         /\ recent = FALSE
         /\ hadData = FALSE
         /\ opening = "other"
+        /\ trial = FALSE
 
 \* A frame of S's: an answer (clears the misses) or anything else.
 Frame(b, k, answer) ==
@@ -120,6 +129,7 @@ Frame(b, k, answer) ==
     /\ recent' = (recent \/ k = "datac16")
     /\ hadData' \in {hadData, TRUE}   \* A payload received since connect.
     /\ opening' = "seen"
+    /\ trial' = FALSE
     /\ heard' = TRUE
     /\ deaf' = OnReading(deaf, b, k)
     /\ hold' = IF OnReading(deaf, b, k) = "loss" THEN hold ELSE 0
@@ -134,28 +144,41 @@ AskUnanswered(ready) ==
     LET r == IF reqs < 5 THEN reqs + 1 ELSE 5
         strong == narrow /\ Mutant # "snrgate" /\
                   (~recent \/ Mutant = "norecent" \/ Missed(r) >= 5)
-        first == (opening = "short" /\ Mutant # "noopen") \/
+        short == opening = "short" \/ (opening = "queued" /\ Mutant # "recheck")
+        first == (short /\ Mutant # "noopen") \/
                  (opening = "other" /\ Mutant = "bulk")
         probe == ~narrow /\ band = "probe" /\ (first \/ (ready /\ hadData)) /\
                  r = (IF Mutant = "early" THEN 2 ELSE 3)
         go == Missed(r) >= 2 /\ deaf = "none" /\ heard /\ (band \notin Clear \/ strong \/ probe)
+        stop == deaf = "loss" /\ (IF Mutant = "all" THEN TRUE ELSE trial /\ Mutant # "sticky")
     IN /\ reqs' = r
-       /\ deaf' = IF go THEN "loss" ELSE deaf
-       /\ hold' = IF go THEN Hold ELSE hold
+       /\ trial' = (go /\ probe /\ first)
+       /\ deaf' = IF go THEN "loss" ELSE IF stop THEN "none" ELSE deaf
+       /\ hold' = IF go THEN Hold ELSE IF stop THEN 0 ELSE hold
        /\ UNCHANGED <<band, fellBack, heard, lastKind, recent, hadData, opening>>
 
 \* A round of mine gone unanswered: the next goes back a rung (fell_back).
 RoundUnanswered ==
+    /\ ~trial    \* No further round while waiting for the opening answer.
+    /\ UNCHANGED trial
     /\ fellBack' = TRUE
     /\ opening' \in IF opening = "seen" THEN {"seen"} ELSE {"short", "other"}
     /\ UNCHANGED <<deaf, band, reqs, heard, hold, lastKind, recent, hadData>>
 
+\* The pending input test belongs to the opening, not to ask 3.
+LateWrite ==
+    /\ opening = "short"
+    /\ opening' = "queued"
+    /\ UNCHANGED <<deaf, band, reqs, fellBack, heard, hold, lastKind, recent, hadData, trial>>
+
 ControlAges ==
+    /\ UNCHANGED trial
     /\ recent' = FALSE
     /\ UNCHANGED <<deaf, band, reqs, fellBack, heard, hold, lastKind, hadData, opening>>
 
 \* SILENT_MS passes with nothing of S's decoded.
 Silence ==
+    /\ UNCHANGED trial
     /\ heard' = FALSE
     /\ recent' = FALSE
     /\ UNCHANGED <<deaf, band, reqs, fellBack, hold, lastKind, hadData, opening>>
@@ -166,6 +189,7 @@ Tick ==
        THEN /\ hold' = hold - 1
             /\ deaf' = IF hold = 1 THEN SnrRule(TRUE, band) ELSE "loss"
        ELSE UNCHANGED <<hold, deaf>>
+    /\ trial' = (trial /\ deaf' = "loss")
     /\ UNCHANGED <<band, reqs, fellBack, heard, lastKind, recent, narrow, hadData, opening>>
 
 Next == /\ UNCHANGED narrow
@@ -173,6 +197,7 @@ Next == /\ UNCHANGED narrow
            \/ \E ready \in BOOLEAN : AskUnanswered(ready)
            \/ RoundUnanswered
            \/ ControlAges
+           \/ LateWrite
            \/ Silence
            \/ Tick
 
@@ -185,11 +210,17 @@ LossNeedsAsks ==
     [][deaf # "loss" /\ deaf' = "loss" =>
         reqs' >= 2 /\ heard /\ (band \notin Clear \/
            IF narrow THEN ~recent \/ reqs' >= 5
-           ELSE band = "probe" /\ reqs' = 3 /\ (hadData \/ opening = "short"))]_vars
+           ELSE band = "probe" /\ reqs' = 3 /\ (hadData \/ opening \in {"short","queued"}))]_vars
 
 OpeningRecovers ==
-    [][~narrow /\ deaf = "none" /\ heard /\ band = "probe" /\ opening = "short" /\
+    [][~narrow /\ deaf = "none" /\ heard /\ band = "probe" /\ opening \in {"short","queued"} /\
        reqs = 2 /\ reqs' = 3 => deaf' = "loss"]_vars
+
+OneSlot ==
+    [][trial /\ reqs = 3 /\ reqs' = 4 => deaf' = "none" /\ hold' = 0]_vars
+
+OtherHolds ==
+    [][~trial /\ deaf = "loss" /\ reqs' > reqs => deaf' = "loss"]_vars
 
 NarrowRecovers ==
     [][narrow /\ deaf = "none" /\ heard /\ band \in Clear /\

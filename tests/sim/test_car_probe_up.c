@@ -79,8 +79,6 @@ void test_return_probe_needs_prior_data_and_three_asks(void)
     TEST_ASSERT_EQUAL_INT(0, car.ctl_deaf);
 }
 
-static size_t pending_byte(void *ctx) { (void)ctx; return 1; }
-
 /* ACCEPT seeded the SNR, but M has decoded no reply since. Give a
  * complete short opening the same third-ask probe as a data exchange. */
 void test_opening_return_probe_needs_one_complete_frame(void)
@@ -95,15 +93,16 @@ void test_opening_return_probe_needs_one_complete_frame(void)
     car.reqs = 2;
     ctl_deaf_on_asks(&car, 30000);
     TEST_ASSERT_EQUAL_INT(0, car.ctl_deaf);
+    car.opening_return = OPEN_SINGLE;
     car.reqs = 3;
     car.sb[0].sent = 1;
     ctl_deaf_on_asks(&car, 30000);
     TEST_ASSERT_EQUAL_INT(0, car.ctl_deaf);
     car.sb[0].sent = 2;
-    car.io.tx_pending = pending_byte;
+    car.opening_return = OPEN_NONE;
     ctl_deaf_on_asks(&car, 30000);
     TEST_ASSERT_EQUAL_INT(0, car.ctl_deaf);
-    car.io.tx_pending = NULL;
+    car.opening_return = OPEN_SINGLE;
     car.last_nf = 2;
     ctl_deaf_on_asks(&car, 30000);
     TEST_ASSERT_EQUAL_INT(0, car.ctl_deaf);
@@ -122,6 +121,95 @@ void test_opening_return_probe_needs_one_complete_frame(void)
 }
 
 static void no_key(void *ctx, const car_frame_t *fr, int n) { (void)ctx; (void)fr; (void)n; }
+
+static size_t opening_left;
+static size_t opening_pending(void *ctx) { (void)ctx; return opening_left; }
+static size_t opening_read(void *ctx, uint8_t *p, size_t max)
+{
+    (void)ctx;
+    size_t n = opening_left < max ? opening_left : max;
+    memset(p, 'A', n);
+    opening_left -= n;
+    return n;
+}
+
+/* A later application write waits for the opening round to be
+ * answered. It cannot change whether that round finished a block. */
+static void opening_asked_again(size_t bytes)
+{
+    car.master = true;
+    car.snr_ms = 0;
+    car.snr_ema = 1.0f;
+    car.io.keydown = no_key;
+    car.io.tx_pending = opening_pending;
+    car.io.tx_read = opening_read;
+    car.tx_level = 2; car.tx_n = 1;
+    opening_left = bytes;
+    TEST_ASSERT_TRUE(send_round(&car, 1));
+    TEST_ASSERT_EQUAL_INT(1, car.last_nf);
+    TEST_ASSERT_EQUAL_INT(1, car.nsb);
+    car.m_kind = KD_REQ;
+    car.reqs = 3;
+}
+
+void test_opening_probe_skips_an_upload_already_in_progress(void)
+{
+    opening_asked_again(8192);
+    TEST_ASSERT_TRUE(opening_left > 0);
+    TEST_ASSERT_EQUAL_INT(OPEN_NONE, car.opening_return);
+    ctl_deaf_on_asks(&car, 45000);
+    TEST_ASSERT_EQUAL_INT(0, car.ctl_deaf);
+}
+
+void test_a_later_write_does_not_cancel_the_opening_probe(void)
+{
+    opening_asked_again(8);
+    TEST_ASSERT_EQUAL_INT(0, opening_left);
+    opening_left = 5;
+    ctl_deaf_on_asks(&car, 45000);
+    TEST_ASSERT_EQUAL_INT(CAR_DEAF_LOSS, car.ctl_deaf);
+    TEST_ASSERT_EQUAL_INT(0, car.peer_ctl_deaf);
+    TEST_ASSERT_EQUAL_INT(5, opening_left);
+}
+
+void test_one_unanswered_opening_probe_costs_one_slow_slot(void)
+{
+    opening_asked_again(8);
+    ctl_deaf_on_asks(&car, 45000);
+    TEST_ASSERT_EQUAL_INT(CAR_DEAF_LOSS, car.ctl_deaf);
+    TEST_ASSERT_TRUE(car.deadline[CAR_T_F] > 45000);
+    car.reqs++;
+    ctl_deaf_on_asks(&car, 67000);
+    TEST_ASSERT_EQUAL_INT(0, car.ctl_deaf);
+    TEST_ASSERT_TRUE(car.deadline[CAR_T_F] == 0);
+    car.reqs++;
+    ctl_deaf_on_asks(&car, 78000);
+    TEST_ASSERT_EQUAL_INT(0, car.ctl_deaf);
+}
+
+void test_opening_probe_keeps_a_silence_fallback(void)
+{
+    opening_asked_again(8);
+    ctl_deaf_on_asks(&car, 45000);
+    TEST_ASSERT_EQUAL_INT(CAR_DEAF_LOSS, car.ctl_deaf);
+    car_on_tx_done(&car, S_FALLBACK_MS + 1);
+    TEST_ASSERT_EQUAL_INT(CAR_DEAF_SNR, car.ctl_deaf);
+    car.reqs++;
+    ctl_deaf_on_asks(&car, 77000);
+    TEST_ASSERT_EQUAL_INT(CAR_DEAF_SNR, car.ctl_deaf);
+    TEST_ASSERT_EQUAL_INT(CAR_DEAF_SNR, car.peer_ctl_deaf);
+}
+
+void test_opening_probe_keeps_a_hard_fallback(void)
+{
+    opening_asked_again(8);
+    ctl_deaf_on_asks(&car, 45000);
+    TEST_ASSERT_EQUAL_INT(CAR_DEAF_LOSS, car.ctl_deaf);
+    car.ctl_deaf = CAR_DEAF_HARD;
+    car.reqs++;
+    ctl_deaf_on_asks(&car, 67000);
+    TEST_ASSERT_EQUAL_INT(CAR_DEAF_HARD, car.ctl_deaf);
+}
 
 static void missed_round(int lv, bool both)
 {
@@ -542,6 +630,11 @@ int main(void)
     RUN_TEST(test_a_delivered_round_still_probes_up);
     RUN_TEST(test_return_probe_needs_prior_data_and_three_asks);
     RUN_TEST(test_opening_return_probe_needs_one_complete_frame);
+    RUN_TEST(test_a_later_write_does_not_cancel_the_opening_probe);
+    RUN_TEST(test_one_unanswered_opening_probe_costs_one_slow_slot);
+    RUN_TEST(test_opening_probe_skips_an_upload_already_in_progress);
+    RUN_TEST(test_opening_probe_keeps_a_silence_fallback);
+    RUN_TEST(test_opening_probe_keeps_a_hard_fallback);
     RUN_TEST(test_repeated_req_scores_the_missing_round_once);
     RUN_TEST(test_req_on_an_unheard_rung_updates_fallback_not_score);
     RUN_TEST(test_req_with_floor_return_keeps_the_loss_score);

@@ -164,6 +164,9 @@ ctldeaf   Mut_noopen                       CtlDeaf            OpeningRecovers   
 ctldeaf   Mut_norecent                     CtlDeaf            LossNeedsAsks          quick
 ctldeaf   Mut_pskclears                    CtlDeaf            HardNeedsOfdm          quick
 ctldeaf   Mut_snrgate                      CtlDeaf            NarrowRecovers         quick
+ctldeaf   Mut_recheck                      CtlDeaf            OpeningRecovers        quick
+ctldeaf   Mut_sticky                       CtlDeaf            OneSlot                quick
+ctldeaf   Mut_otherloss                    CtlDeaf            OtherHolds             quick
 notices   BufferZero                       BufferZero         ok                     quick
 notices   CalleeNotices                    CalleeNotices      ok                     quick
 notices   Mut_bufbare                      BufferZero         NoFalseZero            quick

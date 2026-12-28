@@ -1150,6 +1150,8 @@ static void apply_need(car_t *c, const msg_t *m)
     if (retired && c->io.tx_confirmed) c->io.tx_confirmed(c->io.ctx, retired);
 }
 
+enum { OPEN_NONE, OPEN_SINGLE, OPEN_PROBE };
+
 /* Build a round of at most n frames on level lv, answering poll_id, into
  * fr[].  Returns the frame count (0: nothing to send). */
 static int build_round(car_t *c, int lv, int n, uint32_t poll_id, car_frame_t *fr, int reserve0)
@@ -1287,7 +1289,12 @@ static int build_round(car_t *c, int lv, int n, uint32_t poll_id, car_frame_t *f
     c->nsb = nsb_all;
     if (fb) { car_sblock_t t = c->sb[0]; c->sb[0] = c->sb[fb]; c->sb[fb] = t; }
     for (int i = 0; i < nf; i++) {
-        fr[i].bytes[0] = (uint8_t)((nf - 1 - i) << 4 | (unopened(c) ? 1 : 0) << 3 | (c->tx_slot & 7));
+        bool more = unopened(c);
+        /* Snapshot the opening at the same instant as its unopened bit.
+         * A later host write cannot join this unacknowledged round. */
+        if (!i && c->master)
+            c->opening_return = nf == 1 && lv > 0 && !more && !c->m_heard_ever ? OPEN_SINGLE : OPEN_NONE;
+        fr[i].bytes[0] = (uint8_t)((nf - 1 - i) << 4 | (more ? 1 : 0) << 3 | (c->tx_slot & 7));
         fr[i].bytes[1] = (uint8_t)((poll_id & 0x0F) << 4 | ((c->next_blk_id - 1) & 0x0F));
         if (c->ctl_deaf) fr[i].bytes[FRAME_HDR + SEG_HDR - 1] |= 1;
         if (c->tx_pat_anchor) fr[i].bytes[FRAME_HDR + SEG_HDR - 1] |= 2;
@@ -3584,6 +3591,16 @@ static bool fall_back_unconfirmed(car_t *c)
 #define RECENT_CTL_REQS 5
 static void ctl_deaf_on_asks(car_t *c, uint64_t now)
 {
+    /* Ask 3's slot has ended before we plan another ask. On silence
+     * try the normal reply again; keep any new evidence or fallback. */
+    if (c->opening_return == OPEN_PROBE) {
+        c->opening_return = OPEN_NONE;
+        if (!c->m_heard_ever && !c->snr_ms && !c->peer_data_ms &&
+            c->m_kind == KD_REQ && c->ctl_deaf == CAR_DEAF_LOSS) {
+            c->deadline[CAR_T_F] = 0;
+            c->ctl_deaf = 0;
+        }
+    }
     if (c->reqs < 2 || c->ctl_deaf || !c->io.pattern || now >= c->heard_ms + SILENT_MS)
         return;
     if (!c->snr_valid) return;
@@ -3606,16 +3623,17 @@ static void ctl_deaf_on_asks(car_t *c, uint64_t now)
              * Probe only for a complete one-frame opening, not mid-upload. */
             bool opening = !c->m_heard_ever && !c->snr_ms && !c->peer_data_ms &&
                            c->last_lv > 0 && c->last_nf == 1 && c->nsb == 1 &&
-                           c->sb[0].sent >= c->sb[0].K && !unopened(c);
+                           c->sb[0].sent >= c->sb[0].K && c->opening_return == OPEN_SINGLE;
             /* After data, leave room for S's floor continuation. */
             bool after_data = c->peer_data_ms && (c->rx_data_lv > 0 || peer_direction_done(c));
             if (!opening && !after_data) return;
+            if (opening) c->opening_return = OPEN_PROBE;
         }
     }
     c->ctl_deaf = CAR_DEAF_LOSS;
     arm(c, CAR_T_F, now + LOSS_HOLD_MS);
     car_trace(c, "%d asks unanswered, the peer heard %d s ago: its control does not reach me "
-              "-- control on MFSK for %d s", c->reqs, (int)((now - c->heard_ms) / 1000),
+              "-- control on MFSK for up to %d s", c->reqs, (int)((now - c->heard_ms) / 1000),
               LOSS_HOLD_MS / 1000);
 }
 

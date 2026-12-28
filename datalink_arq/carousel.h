@@ -234,6 +234,7 @@ typedef struct {
     uint64_t plan_not_before;       /* M: an ack-only DONE waits for my application till then */
     int      last_lv, last_nf;      /* my last round, for a REQ */
     uint8_t  last_mk;
+    uint8_t  opening_return;       /* M: eligible opening, then its single slow reply slot */
     bool     idle_poll;             /* my poll on the air only asks whether S has data */
     uint32_t idle_backoff_ms;
     bool     traffic;               /* data moved since I was last idle */
