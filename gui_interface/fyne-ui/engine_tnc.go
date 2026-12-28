@@ -20,6 +20,7 @@ package main
 */
 import "C"
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -84,6 +85,8 @@ func (e *engineTNC) command(line string) error {
 
 // Connect takes the TNC with what client.Client sends when it connects.
 func (e *engineTNC) Connect() error {
+	engineTNCSlot.Lock()
+	defer engineTNCSlot.Unlock()
 	for _, line := range []string{
 		"MYCALL " + e.cfg.MyCallsign, "LISTEN ON", "PUBLIC OFF", "COMPRESSION OFF",
 		fmt.Sprintf("BW%d", e.cfg.BandwidthHz),
@@ -126,9 +129,11 @@ func (e *engineTNC) Disconnect() {
 	}
 	close(done)
 	<-watched
+	engineTNCSlot.Lock()
 	liveEngineTNC.CompareAndSwap(e, nil)
 	engineSetBroadcastFilter(nil)
 	C.mercury_host_tnc_release()
+	engineTNCSlot.Unlock()
 	e.sync.Store(false)
 	e.say("Disconnected from the modem.")
 }
@@ -140,6 +145,38 @@ func (e *engineTNC) say(s string) {
 	case e.log <- s:
 	default:
 	}
+}
+
+// engineTNCSlot is held while something in this program takes the TNC's one
+// client slot or gives it back: the slot is the program's, and the engine
+// cannot tell the chat window from engineTNCSet.
+var engineTNCSlot sync.Mutex
+
+// engineTNCSet sets a callsign ("" for none) and a bandwidth (0 for none) with
+// the TNC's own commands, and gives the slot back.  Both stay for the next
+// client.  Only while nobody uses the TNC: giving the slot back ends a session
+// as a client's leaving does, and a session can be up with no client attached
+// (a station that listens goes on answering calls after its client has left).
+func engineTNCSet(callsign string, bandwidth int) error {
+	engineTNCSlot.Lock()
+	defer engineTNCSlot.Unlock()
+	if engineTNCHeld() {
+		return errors.New("Mercury's chat window is using the modem")
+	}
+	if r := C.mercury_host_busy_reason(); r != nil && C.GoString(r) == "arq" {
+		return errors.New("a session is up: the callsign and the bandwidth cannot be set now")
+	}
+	e := &engineTNC{}
+	defer C.mercury_host_tnc_release()
+	if callsign != "" {
+		if err := e.command("MYCALL " + callsign); err != nil {
+			return err
+		}
+	}
+	if bandwidth != 0 {
+		return e.command(fmt.Sprintf("BW%d", bandwidth))
+	}
+	return nil
 }
 
 // liveEngineTNC is the engineTNC holding the TNC, if any.

@@ -55,7 +55,8 @@ If Mercury isn't running, it comes on screen while its engine starts, then
 goes behind your app again.  The first time, it also asks for the microphone,
 and for the radio's USB device if one is configured.  If it is already running,
 it stays in the background.  The operator can call a start off with the back
-button.
+button.  If the operator refuses the microphone, the START is refused; if it is
+the radio's USB device, Mercury starts without it.
 
 ## STOP
 
@@ -68,7 +69,14 @@ It ends a run that a START began, whichever app sent it.  Mercury that the
 operator opened keeps running, and the STOP is refused.  With a session up,
 Mercury first ends it on the air, which can take up to 40 s, so end the session
 with `DISCONNECT` before you send this.  With Mercury not running there is
-nothing to do, and the result is `RESULT_OK`.
+nothing to do, and the result is `RESULT_OK`.  So it is when Mercury is already
+closing.
+
+A START that comes while Mercury ends its session and closes is refused.  Send
+it again once the TNC port is closed.
+
+Wait for one request's result before you send the next.  While Mercury isn't
+running, Android can hand over two that are sent together in the other order.
 
 ## The result
 
@@ -87,12 +95,19 @@ A START is also refused when
 - an extra is out of range or of the wrong type,
 - Mercury may not use the microphone,
 - Android doesn't let it run in the background,
-- the engine doesn't start (another program has the port, say), or
+- the engine doesn't start (another program has the port, say),
 - it sets a callsign or a bandwidth while a client is connected to the control
-  port, or the chat window is using the modem.  Send START before you connect.
+  port, the chat window is using the modem, or a session is up (Mercury goes on
+  answering calls after a client that sent `LISTEN ON` has left).  Send START
+  before you connect; without the two extras it is not refused for this, or
+- Mercury is closing.
 
 A run that was opened for a START which is then refused or called off is closed
 again.
 
 Once started, Mercury runs until a STOP, or until the operator closes it, even
-if your app ends.  Its notification stays up meanwhile.
+if your app ends.  Its notification stays up meanwhile.  On Android 13 and newer
+it is in the notification drawer only if Mercury was allowed to show
+notifications.  It asks when the operator opens it, not for a START; in an .apk
+with an older target Android asks by itself, which can come during a START.
+Otherwise the run shows only in the system's list of active apps.

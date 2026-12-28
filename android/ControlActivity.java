@@ -19,6 +19,7 @@ package org.rhizomatica.mercury;
 import android.Manifest;
 import android.app.Activity;
 import android.app.ActivityManager;
+import android.app.Application;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -30,6 +31,7 @@ import android.util.Log;
 import android.view.Gravity;
 import android.widget.FrameLayout;
 import android.widget.TextView;
+import java.security.SecureRandom;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -56,9 +58,9 @@ public class ControlActivity extends Activity {
         // This request opened Mercury, which goes back behind the caller.
         boolean opened;
         int tries;              // at opening it (the main thread only)
+        volatile boolean answered;
         // From here on: the main thread only.
         ControlActivity shown;
-        boolean answered;
         String error;
         int tncPort;
     }
@@ -71,6 +73,15 @@ public class ControlActivity extends Activity {
     // opened Mercury is not enough: a prompt left open, say, can hold it up.
     private static boolean mercuryRuns;
 
+    // Tells this process from an earlier one, in which the ids were others'.
+    private static final long process = new SecureRandom().nextLong();
+
+    // Mercury's own activity, watched from the first time a start opens it.
+    private static boolean watched;
+    private static volatile int paused;         // times
+    private static volatile boolean resumed;    // both false before its first time on screen
+    private static volatile boolean covered;
+
     private Request request;
 
     @Override
@@ -79,7 +90,7 @@ public class ControlActivity extends Activity {
         if (saved != null) {
             // Created again (Android had destroyed it under Mercury's
             // screen): the same request.  Unknown after the process ended.
-            request = pending.get(saved.getInt("id"));
+            request = saved.getLong("process") == process ? pending.get(saved.getInt("id")) : null;
             if (request == null) {
                 finish();
                 return;
@@ -88,7 +99,7 @@ public class ControlActivity extends Activity {
             if (request.answered) {
                 deliver();
             } else {
-                showStarting();
+                show(request.start ? "Starting Mercury\u2026" : "Stopping Mercury\u2026");
             }
             return;
         }
@@ -116,8 +127,19 @@ public class ControlActivity extends Activity {
         r.opened = r.start && !mercuryRuns;
         queue.add(r);
         if (r.start) {
-            showStarting();
+            show("Starting Mercury\u2026");
+            return;
         }
+        // A stop is answered at once.  Should it not be, let the operator see
+        // what covers the other app.
+        new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (!isFinishing() && !request.answered) {
+                    show("Stopping Mercury\u2026");
+                }
+            }
+        }, 500);
     }
 
     // Opens Mercury for a start.  Here, not in onCreate: back on screen with
@@ -138,14 +160,55 @@ public class ControlActivity extends Activity {
             return;
         }
         if (++request.tries > 3) {
-            queue.remove(request);
             settle(request, "Mercury did not open", 0);
             return;
+        }
+        if (!watched) {
+            watched = true;
+            getApplication().registerActivityLifecycleCallbacks(watcher);
         }
         Intent open = getPackageManager().getLaunchIntentForPackage(getPackageName());
         open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         startActivity(open);
     }
+
+    private static final Application.ActivityLifecycleCallbacks watcher = new Application.ActivityLifecycleCallbacks() {
+        private boolean mercury(Activity a) {
+            return !(a instanceof ControlActivity);
+        }
+
+        @Override
+        public void onActivityPaused(Activity a) {
+            if (mercury(a)) {
+                resumed = false;
+                paused++;
+                covered = true;
+            }
+        }
+
+        @Override
+        public void onActivityResumed(Activity a) {
+            if (mercury(a)) {
+                covered = false;
+                resumed = true;
+            }
+        }
+
+        @Override
+        public void onActivityCreated(Activity a, Bundle b) {}
+
+        @Override
+        public void onActivityStarted(Activity a) {}
+
+        @Override
+        public void onActivityStopped(Activity a) {}
+
+        @Override
+        public void onActivitySaveInstanceState(Activity a, Bundle b) {}
+
+        @Override
+        public void onActivityDestroyed(Activity a) {}
+    };
 
     // A start that Go has not taken up yet.
     private static boolean starting() {
@@ -194,9 +257,9 @@ public class ControlActivity extends Activity {
         return b == null ? null : b.get(name);
     }
 
-    private void showStarting() {
+    private void show(String text) {
         TextView t = new TextView(this);
-        t.setText("Starting Mercury\u2026");
+        t.setText(text);
         t.setTextSize(18);
         t.setTextColor(Color.WHITE);
         t.setBackgroundColor(0xE0202020);
@@ -213,6 +276,7 @@ public class ControlActivity extends Activity {
         super.onSaveInstanceState(out);
         if (request != null) {
             out.putInt("id", request.id);
+            out.putLong("process", process);
         }
     }
 
@@ -222,13 +286,18 @@ public class ControlActivity extends Activity {
             request.shown = null;
             if (isFinishing()) {
                 pending.remove(request.id);
+                queue.remove(request);
             }
         }
         super.onDestroy();
     }
 
     private static void settle(Request r, String error, int tncPort) {
+        if (r.answered) {
+            return;
+        }
         r.answered = true;
+        queue.remove(r);
         r.error = error;
         r.tncPort = tncPort;
         if (error != null) {
@@ -253,7 +322,7 @@ public class ControlActivity extends Activity {
 
     // ---- For Go, on its own threads ----
 
-    // The next request, "id\nstart|stop\ncallsign\nport\nbandwidth\nopened\ncaller";
+    // The next request, "id\nstart|stop\ncallsign\nport\nbandwidth\ncaller";
     // null when there is none and wait is false.
     public static String next(boolean wait) {
         new Handler(Looper.getMainLooper()).post(new Runnable() {
@@ -264,26 +333,46 @@ public class ControlActivity extends Activity {
         });
         try {
             Request r = wait ? queue.take() : queue.poll();
-            // A start that was called off matters only when no other follows
-            // it: Mercury was then opened for nothing, and Go closes it.
-            while (r != null && !waiting(r.id) && queue.peek() != null && queue.peek().start) {
-                r = queue.poll();
-            }
             return r == null ? null : r.id + "\n" + (r.start ? "start" : "stop") + "\n" + r.callsign
-                    + "\n" + r.port + "\n" + r.bandwidth + "\n" + r.opened + "\n"
+                    + "\n" + r.port + "\n" + r.bandwidth + "\n"
                     + (r.caller == null ? "another app" : r.caller);
         } catch (InterruptedException e) {
             return null;
         }
     }
 
-    // False once the operator has called the request off (went back).
-    public static boolean waiting(int id) {
-        return pending.containsKey(id);
+    // The questions of control_android.go, all of them int name(int).
+
+    // 0 once the request is answered, or the operator has called it off.
+    public static int waiting(int id) {
+        Request r = pending.get(id);
+        return r != null && !r.answered ? 1 : 0;
     }
 
-    public static boolean serviceUp() {
-        return ModemService.foreground;
+    public static int startWaiting(int unused) {
+        for (Request r : pending.values()) {
+            if (r.start && !r.answered) {
+                return 1;
+            }
+        }
+        return 0;
+    }
+
+    public static int serviceUp(int unused) {
+        return ModemService.foreground ? 1 : 0;
+    }
+
+    // A prompt over Mercury pauses it, and it resumes when the prompt is gone,
+    // whether answered, closed, or never shown because of an earlier refusal.
+    // One that is up already counts too (Android asks about notifications by
+    // itself in an app with an older target): the next prompt comes over it,
+    // and does not pause Mercury again.
+    public static int timesPaused(int unused) {
+        return covered ? paused - 1 : paused;
+    }
+
+    public static int backSince(int timesPaused) {
+        return paused > timesPaused && resumed ? 1 : 0;
     }
 
     // Answers a request: error "" for done.  mercury is Mercury's own

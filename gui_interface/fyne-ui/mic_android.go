@@ -107,6 +107,9 @@ func ensureMicPermission(logf func(string), giveUp func() bool) bool {
 			return true
 		}
 	}
+	if micPermission(false) == 0 { // granted just as giveUp said so
+		return true
+	}
 	logf("No microphone permission: Mercury cannot hear the radio (Android Settings > Apps > Mercury > Permissions)\n")
 	return false
 }
