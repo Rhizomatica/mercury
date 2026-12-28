@@ -4021,6 +4021,7 @@ static void s_settle_probe(car_t *c, uint64_t now, bool req)
 
 static void s_answer(car_t *c, uint64_t now, bool req)
 {
+    bool dead_start = false;
     s_settle_probe(c, now, req);
     if (req) {
         /* M's round had no answer from me.  None of it came: score it lost,
@@ -4039,6 +4040,14 @@ static void s_answer(car_t *c, uint64_t now, bool req)
              * frame and three lost polls made the starting rung dead (sim,
              * cliff:6, 8 KB: 111 -> 403 s). */
             if (c->rx_mk == 0xFF) c->rx_mk = c->req_mk;
+            /* Before S decodes its first round, M's REQ says which rung
+             * M will retry if it hears our poll and the next round fails
+             * (m_on_ctl, ok_lv). Arm the usual fallback on a change, so
+             * CAR_T_W can score the probe. Otherwise two dead OFDM rungs
+             * can alternate forever while short control still works. */
+            dead_start = !c->peer_data_ms && c->req_lv > 0 && c->req_lv <= c->max_level &&
+                         level_dead(c, c->req_lv);
+            if (dead_start && c->s_prev_lv < 0) c->s_prev_lv = c->req_lv;
         }
     } else {
         rx_measure(c, c->round_lv, now);
@@ -4047,6 +4056,17 @@ static void s_answer(car_t *c, uint64_t now, bool req)
     rx_trace(c);
     int lv = 0, n = 0;
     int kind = rx_next(c, now, &lv, &n);
+    /* A high SNR with no payload on the initial OFDM rung can be a
+     * Doppler spread. Try a single differential PSK frame before
+     * spending another round on an unproven OFDM mode. */
+    int psk = level_of_mode(MERCURY_MODE_PSK3);
+    if (dead_start && kind == KD_POLL && psk > 0 && lv > psk && c->req_lv > psk && !c->ctl_deaf &&
+        lmode(c, psk) == MERCURY_MODE_PSK3 && !c->rung[psk].rounds &&
+        level_allowed(c, psk)) {
+        car_trace(c, "rx: initial lv=%d dead -- probing PSK3", c->req_lv);
+        lv = psk;
+        n = 1;
+    }
     switch (kind) {
     case KD_DONE:          c->name_lv = s_idle_rung(c, now);
                            send_poll(c, 0, 0, c->anc.mk); break;    /* ack only */
@@ -4368,6 +4388,27 @@ static void note_peer_ctl_deaf(car_t *c, bool deaf)
             car_trace(c, "the peer hears my OFDM: so do I, by the SNR (%.1f dB)", c->snr_ema);
         }
     }
+}
+
+/* A DISCONNECT has no further carousel rounds to measure the link on.
+ * Require reports in both directions within one turn, and the same
+ * headroom we leave when allowing for a short control reply. A report
+ * at time 1 is the connect's, not a reading from the data exchange. */
+bool car_short_disconnect(const car_t *c, uint64_t now)
+{
+    /* A later ABORT or LISTEN OFF can cancel every remaining retry.
+     * If ours is the first notice of the hang-up, it must reach as
+     * deep as before. Only shorten the response to a peer's M_END. */
+    if (!c || !peer_ended(c, c->end_req == CAR_END_WISH) ||
+        c->ladder == LADDER_500 || c->ctl_deaf || ctl_on_floor(c)) return false;
+    if (c->peer_snr_ms <= 1 || now - c->peer_snr_ms > TURN_QUANTUM_MS ||
+        !c->snr_valid || !c->snr_ms || now - c->snr_ms > TURN_QUANTUM_MS) return false;
+    const float line = ARQ_SNR_MIN_CTL_FAST_DB + CTL_FAST_MARGIN_DB;
+    /* As on the rungs (#501), use the data estimate while data is
+     * coming. A sudden fade can cost the ordinary retry. */
+    float db = peer_hears_me_db(c);
+    return c->peer_snr_db >= line && c->snr_ema >= line && c->snr_last >= line &&
+           (isnan(db) || db >= line);
 }
 
 bool car_peer_ctl_deaf(const car_t *c) { return c && ctl_on_floor(c); }
