@@ -347,13 +347,13 @@ original ticket on EAGAIN.  The command worker can post the dial while
 a peer DISCONNECT is already in the loop's detached batch.  The loop
 therefore decides the cutover at dispatch.  Each later write waits
 for that decision; stale writes can leave a full bus without entering
-the ring.  A refused dial to a different peer on a live session must
-not send that peer's bytes to the current station.  Closing the data
-socket cannot clear a pending dial's bytes.
+the ring.  A dial queued before CONNECTED can be refused at dispatch:
+its writes must not reach the winning peer.  Closing the data socket
+cannot clear a pending dial's bytes.
 
 The ring holds one whole write.  Explore one dial at a peer end, two
-dials both deferred before that end completes, or one refused live
-dial.  No incoming CALL, station ID, cancellation or partial write in
+dials both deferred before that end completes, or one dial refused
+at dispatch.  No incoming CALL, station ID or cancellation in
 this model.  NoOld, KeepNew and LivePeer check ownership; Ready checks
 that some step remains possible before completion, not fairness of a
 particular thread.  The eight mutants clear late or on socket reopen,
@@ -378,26 +378,27 @@ worker snapshot, cancel an active reply, or skip the shutdown wakeup.
 No simultaneous new call, loss of TX completion or payload queue in
 this model; see RedialBus for payload ownership.
 
-**DialSelect**: on one live call, two refusals of another station
-interleaved with two selections of the live station. Seven whole
-writes include multiple writes for one choice. Allow the command
-bridge to run ahead, a one-slot bus, a piece held outside the bus,
-an independent writer, a one-slot ring, and an end after the last
-dial. Alternatively, the first refusal was local, with no live
-session. An incoming CALL then opens a fresh queue for the second
-station or leaves that station's queued CONNECT to decide it. No
-handshake or lock implementation here.
+**DialSelect**: four CONNECT attempts alternate between another station
+and the current peer. The host sees CONNECTED after zero to four of
+them. After that notice even a same-peer CONNECT gets WRONG and no
+new ticket (LiveReply). Earlier dials got OK, but a different peer
+can win before dispatch. Those dials' writes must not go to the
+winner. Alternatively, the first refusal was local. An incoming CALL
+then opens a fresh queue for the second station or leaves its queued
+CONNECT to decide it. Closing and redial are covered by RedialBus.
 
-KeepLive forbids discarding a live piece because of a later refusal
-or reselection. OnlyLive excludes rejected or undecided bytes and a
-write after the session ended. Explicitly abandoned writes do not
-owe delivery. Accounted checks the number of outstanding verdicts
-per dial, not the order of the C table. Ready checks that some step
-is enabled before completion, not scheduler fairness. Mutants retire
-earlier live writes, forget old refusals, release only one accepted
-write, leak an abandoned piece, wait on a pending writer, write
-before dispatch, skip the session check once ring space opens,
-or carry the first refusal into an incoming session.
+Seven whole writes share a one-slot bus, a held piece, a writer and a
+one-slot ring. KeepLive protects pending and subsequent writes to the
+live peer. OnlyLive excludes rejected or undecided bytes and a write
+after session end. Explicitly abandoned writes do not owe delivery.
+Accounted checks the number of outstanding verdicts per dial, not the
+order of the C table. Ready checks that some step is enabled before
+completion, not scheduler fairness. No handshake or lock implementation.
+
+Mutants answer OK on a live link, retire earlier live writes, forget
+old refusals, release only one accepted write, leak an abandoned piece,
+wait on a pending writer, write before dispatch, skip the session check
+once ring space opens, or carry a refusal into an incoming session.
 
 **HeldWrites**: cancel a CONNECT held for a station ID. A session
 underneath may still drain. A later CONNECT and its bytes can already

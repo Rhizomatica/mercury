@@ -884,8 +884,9 @@ void test_redial_behind_a_peer_end_not_yet_dispatched(void)
     TEST_ASSERT_EQUAL_MEMORY(next, got, sizeof(next));
 }
 
-/* Ignoring a dial for a different station on a live call must not
- * redirect writes for that dial back to the current station. */
+/* Below the TCP check: these dials already got OK before the host
+ * saw CONNECTED. OLD won the race before dispatch. The writes for
+ * BBB must not reach OLD, even if they arrive after dispatch. */
 void test_rejected_dial_does_not_send_late_bytes_to_the_live_peer(void)
 {
     snprintf(g_sess.remote_call, CALLSIGN_MAX_SIZE, "OLD");
@@ -911,8 +912,8 @@ void test_rejected_dial_does_not_send_late_bytes_to_the_live_peer(void)
     g_sess.remote_call[0] = arq_conn.dst_addr[0] = '\0';
 }
 
-/* A CONNECT to BBB while OLD is up is refused. Repeating CONNECT OLD
- * is not a new session and must not retire OLD's earlier bytes. */
+/* Dispatching the queued dial for BBB refuses it. A queued dial for
+ * OLD is not a new session and must not retire OLD's earlier bytes. */
 static void dispatch_submitted_call(void)
 {
     arq_cmd_msg_t cmd;

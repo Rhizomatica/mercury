@@ -127,7 +127,13 @@ int arq_reported_bandwidth_hz(void)
 
 bool arq_is_link_connected(void) { return false; }
 bool arq_call_in_progress(void) { return false; }
-bool arq_link_connected_now(bool *connected) { if (connected) *connected = false; return true; }
+static bool mock_link_connected, mock_link_busy;
+bool arq_link_connected_now(bool *connected)
+{
+    if (!connected || mock_link_busy) return false;
+    *connected = mock_link_connected;
+    return true;
+}
 int arq_buffer_bytes_nowait(void) { return mock_snapshot_valid ? mock_snapshot.tx_backlog_bytes : 0; }
 bool arq_rx_open_nowait(void) { return false; }
 static atomic_int discard_stale_rx_calls;
@@ -517,6 +523,9 @@ void setUp(void)
     memset(&arq_conn, 0, sizeof(arq_conn));
     mock_bandwidth_hz = 2300;
     mock_inflight = false;
+    mock_link_connected = mock_link_busy = false;
+    atomic_store(&tnc_session_up, false);
+    atomic_store(&tnc_disconnect_passed, false);
 
     /* Broadcast framing state */
     memset(last_write_buffer_data, 0, sizeof(last_write_buffer_data));
@@ -1850,6 +1859,84 @@ void test_cmd_connect(void)
     TEST_ASSERT_EQUAL_INT(ARQ_CMD_CONNECT, captured_cmd.type);
     TEST_ASSERT_EQUAL_STRING("SRC1", captured_cmd.arg0);
     TEST_ASSERT_EQUAL_STRING("DST1", captured_cmd.arg1);
+}
+
+void test_connect_on_a_live_link_is_wrong_even_for_the_same_peer(void)
+{
+    strcpy(arq_conn.src_addr, "SRC1");
+    strcpy(arq_conn.dst_addr, "DST1");
+    mock_link_connected = true;
+    tnc_send_connected();
+
+    char other[] = "CONNECT SRC1 OTHER";
+    execute_control_command(other);
+    assert_wrong_response();
+    TEST_ASSERT_EQUAL_INT(0, captured_cmd_count);
+
+    tcp_write_call_count = 0;
+    char same[] = "CONNECT SRC1 DST1";
+    execute_control_command(same);
+    assert_wrong_response();
+    TEST_ASSERT_EQUAL_INT(0, captured_cmd_count);
+    TEST_ASSERT_EQUAL_STRING("DST1", arq_conn.dst_addr);
+}
+
+void test_connect_while_the_session_lock_is_busy_uses_the_host_notice(void)
+{
+    tnc_send_connected();
+    mock_link_busy = true;
+    char other[] = "CONNECT SRC1 OTHER";
+    execute_control_command(other);
+    assert_wrong_response();
+    TEST_ASSERT_EQUAL_INT(0, captured_cmd_count);
+}
+
+void test_connect_after_a_failed_disconnect_still_sees_the_live_link(void)
+{
+    mock_link_connected = true;
+    tnc_send_connected();
+    tnc_set_absorb_idle_disconnect_s(240);
+    arq_submit_return = -1;
+    char end[] = "DISCONNECT";
+    execute_control_command(end);
+    tnc_set_absorb_idle_disconnect_s(0);
+    assert_wrong_response();
+
+    arq_submit_return = 0;
+    tcp_write_call_count = 0;
+    char other[] = "CONNECT SRC1 OTHER";
+    execute_control_command(other);
+    assert_wrong_response();
+    TEST_ASSERT_EQUAL_INT(1, captured_cmd_count);
+}
+
+void test_connect_behind_an_accepted_end_can_redial_before_the_notice(void)
+{
+    for (int aborting = 0; aborting <= 1; aborting++) {
+        mock_link_connected = true;
+        tnc_send_connected();
+        tcp_write_call_count = 0;
+        char end[] = "DISCONNECT", abort_cmd[] = "ABORT";
+        execute_control_command(aborting ? abort_cmd : end);
+        assert_ok_response();
+
+        tcp_write_call_count = 0;
+        char other[] = "CONNECT SRC1 OTHER";
+        execute_control_command(other);
+        assert_ok_response();
+        TEST_ASSERT_EQUAL_INT(ARQ_CMD_CONNECT, captured_cmd.type);
+        TEST_ASSERT_EQUAL_STRING("OTHER", captured_cmd.arg1);
+    }
+}
+
+void test_connect_during_the_reply_to_a_peer_disconnect_can_redial(void)
+{
+    tnc_send_connected();
+    mock_link_connected = false;  /* already closing, notice after our reply */
+    char other[] = "CONNECT SRC1 OTHER";
+    execute_control_command(other);
+    assert_ok_response();
+    TEST_ASSERT_EQUAL_INT(ARQ_CMD_CONNECT, captured_cmd.type);
 }
 
 void test_cmd_disconnect(void)
@@ -3701,6 +3788,11 @@ int main(void)
     RUN_TEST(test_cmd_retries_trailing_junk);
     RUN_TEST(test_cmd_callint_with_equals);
     RUN_TEST(test_cmd_connect);
+    RUN_TEST(test_connect_on_a_live_link_is_wrong_even_for_the_same_peer);
+    RUN_TEST(test_connect_while_the_session_lock_is_busy_uses_the_host_notice);
+    RUN_TEST(test_connect_after_a_failed_disconnect_still_sees_the_live_link);
+    RUN_TEST(test_connect_behind_an_accepted_end_can_redial_before_the_notice);
+    RUN_TEST(test_connect_during_the_reply_to_a_peer_disconnect_can_redial);
     RUN_TEST(test_cmd_disconnect);
     RUN_TEST(test_cmd_cqframe);
     RUN_TEST(test_cmd_p2p);

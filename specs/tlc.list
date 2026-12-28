@@ -343,6 +343,7 @@ teardown  Mut_relsnapshot                  ReleaseOrder       NoRearm           
 teardown  Mut_relcut                       ReleaseOrder       KeepAir                quick
 teardown  Mut_relsleep                     ReleaseOrder       CanJoin                quick
 teardown  DialSelect                       DialSelect         ok                     quick
+teardown  Mut_dialok                       DialSelect         LiveReply              quick
 teardown  Mut_dialadvance                  DialSelect         KeepLive               quick
 teardown  Mut_dialforget                   DialSelect         OnlyLive               quick
 teardown  Mut_dialone                      DialSelect         KeepLive               quick

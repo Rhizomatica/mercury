@@ -239,7 +239,7 @@ static _Atomic uint64_t tnc_last_data_rx_ms = 0;
 static _Atomic uint64_t tnc_last_disconnect_ms = 0;
 /* CONNECTED told the host, DISCONNECTED not yet. */
 static _Atomic bool tnc_session_up = false;
-/* A DISCONNECT of this session's has gone to the ARQ. */
+/* A DISCONNECT or ABORT of this session has gone to the ARQ. */
 static _Atomic bool tnc_disconnect_passed = false;
 /* A piece of the host's data held back from the ARQ queue, as the reactor
  * last saw before running a control line; false for a line from
@@ -1393,6 +1393,20 @@ static void execute_control_command(char *buffer)
             reply_wrong(received);
             return;
         }
+        /* Refuse the dial before it can claim the next data write, even
+         * for the same peer. The peer may already be closing while its
+         * DISCONNECTED waits for our reply. Never block the reactor to
+         * find out: if the lock is busy, use the host's CONNECTED. */
+        if (atomic_load(&tnc_session_up) && !atomic_load(&tnc_disconnect_passed))
+        {
+            bool connected = true;
+            (void)arq_link_connected_now(&connected);
+            if (connected)
+            {
+                reply_wrong(received);
+                return;
+            }
+        }
         snprintf(cmd.arg0, sizeof(cmd.arg0), "%s", words[1]);
         snprintf(cmd.arg1, sizeof(cmd.arg1), "%s", words[2]);
         if (arq_submit_tcp_cmd(&cmd) == 0)
@@ -1466,12 +1480,14 @@ static void execute_control_command(char *buffer)
                 tcp_write(CTL_TCP_PORT, (uint8_t *)"OK\r", 3);
                 return;
             }
-            atomic_store(&tnc_disconnect_passed, true);
         }
         memset(&cmd, 0, sizeof(cmd));
         cmd.type = ARQ_CMD_DISCONNECT;
         if (arq_submit_tcp_cmd(&cmd) == 0)
+        {
+            atomic_store(&tnc_disconnect_passed, true);
             tcp_write(CTL_TCP_PORT, (uint8_t *)"OK\r", 3);
+        }
         else
             reply_wrong(received);
         return;
@@ -1491,7 +1507,10 @@ static void execute_control_command(char *buffer)
         memset(&cmd, 0, sizeof(cmd));
         cmd.type = ARQ_CMD_ABORT;
         if (arq_submit_tcp_cmd(&cmd) == 0)
+        {
+            atomic_store(&tnc_disconnect_passed, true);
             tcp_write(CTL_TCP_PORT, (uint8_t *)"OK\r", 3);
+        }
         else
             reply_wrong(received);
         return;

@@ -473,12 +473,19 @@ Wait for the `CONNECT` reply before writing for the new call. `OK`
 means that the command is queued, not that the intended station has
 answered; wait for its `CONNECTED` to verify which call is up.
 
-A `CONNECT` to a different station during an active call (not a
-teardown) does not switch peers. Bytes submitted for that ignored
-command are discarded, not sent to the active station. Repeating
-`CONNECT` for the active peer preserves the earlier bytes for that
-peer, not the discarded ones. A redial during teardown replaces the
+During a live call, another `CONNECT` returns `WRONG`, even for the
+same station. The call stays up. Queued bytes and subsequent writes
+still go to the current station. Do not write data intended for a
+different peer after `WRONG`.
+
+A redial during teardown still queues with `OK` and replaces the
 previous call's queued bytes, including data waiting for buffer space.
+A `DISCONNECT` that was absorbed or rejected does not start teardown.
+
+A dial queued with `OK` while idle can still lose a race to an incoming
+call from another station. Mercury discards writes for that dial rather
+than send them to the caller. This is different from a dial rejected
+with `WRONG`, which never enters the command queue.
 
 If no call is up and a dial is refused locally (for example, because a
 required key is missing), its bytes are discarded. A new incoming
