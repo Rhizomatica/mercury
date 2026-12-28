@@ -218,6 +218,8 @@ typedef struct {
     int      nmlog;
     bool     m_keyed;               /* M: keyed at all this session */
     bool     m_heard_ever;          /* M: heard S at all this session */
+    bool     floor_ask;             /* M: my next idle poll goes on the floor (g_first_poll_floor) */
+    bool     accept_on_ctl;         /* M: the ACCEPT came on the control mode, not on MFSK */
     int      m_kind;                /* my keydown on the air, */
     car_mlog_t m_kd;                /* ...its id and the slots it opens, as its log
                                      * entry will hold them (e, done, tg, pat: then) */
@@ -457,6 +459,9 @@ void car_set_steady_climb(bool on); /* rx: climbs on a steady link ([arq] steady
 /* The in-frame SNR spread of the frame car_on_frame is about to take
  * (modem_backend_t.rx_fade_db; 0 unknown). */
 void car_note_fade(car_t *c, int mode, bool control, float fade_db);
+void car_set_first_poll_floor(bool on); /* caller: after an ACCEPT on the control mode, the session's first poll unanswered, the next ones go on the floor until the peer is heard ([arq] first_poll_floor, off) */
+/* The caller, after car_init: the ACCEPT came on this mode. */
+void car_seed_accept_mode(car_t *c, int mode);
 void car_set_deaf_mfsk_keep(bool on); /* a deaf receiver keeps an MFSK rung that delivers ([arq] deaf_mfsk_keep, off) */
 /* Payload compression (#506): on, blocks compress before their check and the
  * peer's decompress after theirs (the negotiation said yes).  Off frees the

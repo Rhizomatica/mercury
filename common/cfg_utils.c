@@ -104,6 +104,7 @@ void cfg_set_defaults(mercury_config *cfg)
     cfg->rung7                       = false;
     cfg->steady_climb                = false;
     cfg->deaf_mfsk_keep              = false;
+    cfg->first_poll_floor            = false;
     cfg->removed_keys                = 0;
     cfg->mfsk_tx_only                = false;
     cfg->max_keydown_s               = 0;
@@ -602,6 +603,8 @@ static bool cfg_read_dict(mercury_config *cfg, dictionary *ini, const char *ini_
     cfg->steady_climb = (bool) iniparser_getboolean(ini, CFG_KEY_ARQ_STEADY_CLIMB, cfg->steady_climb ? 1 : 0);
     cfg->deaf_mfsk_keep = (bool) iniparser_getboolean(ini, CFG_KEY_ARQ_DEAF_MFSK_KEEP,
                                                       cfg->deaf_mfsk_keep ? 1 : 0);
+    cfg->first_poll_floor = (bool) iniparser_getboolean(ini, CFG_KEY_ARQ_FIRST_POLL_FLOOR,
+                                                        cfg->first_poll_floor ? 1 : 0);
 
     cfg->mfsk_tx_only = (bool) iniparser_getboolean(ini, CFG_KEY_ARQ_MFSK_TX_ONLY,
                                                     cfg->mfsk_tx_only ? 1 : 0);
@@ -932,6 +935,7 @@ bool cfg_write(const mercury_config *cfg, const char *ini_path)
     fprintf(f, "rung7 = %s\n", cfg->rung7 ? "true" : "false");
     fprintf(f, "steady_climb = %s\n", cfg->steady_climb ? "true" : "false");
     fprintf(f, "deaf_mfsk_keep = %s\n", cfg->deaf_mfsk_keep ? "true" : "false");
+    fprintf(f, "first_poll_floor = %s\n", cfg->first_poll_floor ? "true" : "false");
     fprintf(f, "mfsk_tx_only = %s\n", cfg->mfsk_tx_only ? "true" : "false");
     fprintf(f, "max_keydown_s = %d\n", cfg->max_keydown_s);
     fprintf(f, "station_id = %s\n", cfg->station_id);
@@ -1142,6 +1146,7 @@ bool cfg_write_template(const char *ini_path)
     X(ARQ_RUNG7,           rung7,                   CFG_BOOL,    CFG_AS_BOOL) \
     X(ARQ_STEADY_CLIMB,    steady_climb,            CFG_BOOL,    CFG_AS_BOOL) \
     X(ARQ_DEAF_MFSK_KEEP,  deaf_mfsk_keep,          CFG_BOOL,    CFG_AS_BOOL) \
+    X(ARQ_FIRST_POLL_FLOOR, first_poll_floor,       CFG_BOOL,    CFG_AS_BOOL) \
     X(ARQ_MFSK_TX_ONLY,    mfsk_tx_only,            CFG_BOOL,    CFG_AS_BOOL) \
     X(ARQ_MAX_KEYDOWN_S,   max_keydown_s,           CFG_INT,     CFG_AS_INT) \
     X(ARQ_STATION_ID,      station_id,              CFG_STR,     CFG_AS_WRITTEN) \

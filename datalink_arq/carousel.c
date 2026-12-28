@@ -556,6 +556,31 @@ static int ctl_mode(const car_t *c)
     if (isnan(db) && c->peer_snr_ms) db = c->peer_snr_db;
     return db >= ARQ_SNR_MIN_CTL_FAST_DB ? ARQ_CONTROL_MODE_FAST : ARQ_CONTROL_MODE;
 }
+/* [arq] first_poll_floor (car_set_first_poll_floor, off).  The callee is
+ * connected only once it hears a frame of the caller's, which with nothing to
+ * send is its first poll: a DATAC16 frame unless the callee is control-deaf,
+ * asked again on DATAC16 23.5 s later.  On, the polls after an unanswered
+ * first one go on the floor until the peer is heard.
+ * HF bench, CCIR poor, -3 dB, the first poll spoiled on purpose, 30 pairs,
+ * off -> on: both ends up in 60 s 26 -> 30, the second poll decoded 24 -> 30.
+ * Sim, 5000 calls a point, not both up in 60 s, off -> on: fade:-4 150 ->
+ * 131, -5 736 -> 657, -6 2233 -> 1990; no change at -3 and above.
+ * A floor frame is 10 s longer: where a second DATAC16 poll would have been
+ * heard the callee is up at 46 s, not 36, so a host that gives up sooner
+ * than that loses by it.
+ * Only after an ACCEPT that came on the control mode.  One on MFSK answers a
+ * later CALL and is itself a slow frame, and the floor poll after it ends
+ * just past 60 s, where hosts give a connect 60 s.
+ * Only where the ACCEPT put my rounds on the floor (tx_level 0): there the
+ * callee's payload decoder waits.  On another rung it would not hear it, for
+ * its listener for CALLs takes no session frame.  Nothing new on the wire:
+ * any callee reads a control frame on the floor (CTL_FLOOR_MARK). */
+static bool g_first_poll_floor = false;
+void car_set_first_poll_floor(bool on) { g_first_poll_floor = on; }
+static bool ask_on_floor(const car_t *c)
+{
+    return c->floor_ask && c->idle_poll && !c->m_heard_ever && c->tx_level == 0;
+}
 /* The mode of my next control frame.  To a control-deaf peer it is the
  * floor, MFSK -- unless I am the caller and its payload decoder is on a rung
  * (s_prev_lv), where it hears no MFSK: then that rung, behind CTL_FLOOR_MARK all the same.  On air
@@ -564,6 +589,7 @@ static int ctl_mode(const car_t *c)
  * KG9NI's data went unheard. */
 static int my_ctl_mode(const car_t *c)
 {
+    if (ask_on_floor(c)) return lmode(c, 0);
     if (!ctl_on_floor(c)) return ctl_mode(c);
     return lmode(c, c->master && c->s_prev_lv > 0 ? c->s_prev_lv : 0);
 }
@@ -696,7 +722,7 @@ static void encode_ctl(const msg_t *m, uint8_t *b)
 static void put_ctl(const car_t *c, car_frame_t *f, const msg_t *m)
 {
     f->gap_ms = 0;
-    if (ctl_on_floor(c)) {
+    if (ctl_on_floor(c) || ask_on_floor(c)) {
         /* A frame fills its mode: the modem refuses anything shorter (on
          * the real modem a 15-byte MFSK control frame never went out). */
         int mode = my_ctl_mode(c), room = mode_payload(mode);
@@ -3721,6 +3747,11 @@ static void m_decide_recv(car_t *c, uint64_t now)
             c->loss_est = 0.5 * c->loss_est + 0.5;
             measure_level(c, c->poll_level, 1, 1.0, now);
         }
+        if (g_first_poll_floor && c->accept_on_ctl && !c->m_heard_ever && c->tx_level == 0 &&
+            c->io.pattern && !ctl_on_floor(c)) {
+            if (!c->floor_ask) car_trace(c, "rx: my first poll went unanswered -- the next goes on the floor");
+            c->floor_ask = true;
+        }
         if (!c->m_heard || (c->round_seen == 0 && !c->peer_has_data)) {
             m_decide_idle(c, now);
             /* Unanswered: the poll or its answer was lost.  Both ends' lost-
@@ -4392,6 +4423,8 @@ void car_seed_ctl_deaf(car_t *c, uint8_t mine, uint8_t peers)
               mine == CAR_DEAF_MFSK_TX ? "only on MFSK (it transmits nothing else):" : mine ? "below" : "above",
               peers == CAR_DEAF_MFSK_TX ? "on MFSK only, for I transmit nothing else: below" : peers ? "below" : "above");
 }
+
+void car_seed_accept_mode(car_t *c, int mode) { c->accept_on_ctl = !mercury_mode_is_mfsk(mode); }
 
 /* Without it the caller's first control frames said "no reading" (it had
  * heard the ACCEPT, which the FSM takes, but no carousel frame), so a callee

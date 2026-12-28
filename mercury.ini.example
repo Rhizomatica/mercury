@@ -390,6 +390,14 @@ steady_climb = false
 ; on that rung.  Receiver only: the peer need not have it.
 deaf_mfsk_keep = false
 
+; As the caller on a weak link, repeat the session's first poll on the MFSK
+; floor when it goes unanswered (default: false), not on the control mode
+; again.  The station called is connected only once it hears that poll, and
+; fades lose it: the floor frame is slower (13.5 s, not 3.7 s) and gets
+; through more often.  Only after an answer to the call on the control mode:
+; one on MFSK comes late already.  Caller only: the peer need not have it.
+first_poll_floor = false
+
 ; Transmit MFSK only (default: false).  For radios that can only transmit FSK
 ; (not PSK/QAM) — the QRP Labs QDX, QRPguys AFSK III and similar — which can
 ; key constant-envelope MFSK but not the OFDM/QAM payload modes.  When set,

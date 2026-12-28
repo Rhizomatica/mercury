@@ -292,6 +292,7 @@ int mercury_engine_init(const mercury_config *cfg,
     car_set_rung7(cfg->rung7);
     car_set_steady_climb(cfg->steady_climb);
     car_set_deaf_mfsk_keep(cfg->deaf_mfsk_keep);
+    car_set_first_poll_floor(cfg->first_poll_floor);
     arq_set_tx_mfsk_only(cfg->mfsk_tx_only);
     arq_set_max_keydown_s(cfg->max_keydown_s);
     {
