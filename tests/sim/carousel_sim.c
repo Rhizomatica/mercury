@@ -754,7 +754,7 @@ void carousel_sim_run(uint64_t seed, const char *chan, bool bidir, uint64_t limi
 {
     trace = getenv("CAR_TRACE") != NULL;
     div_on = getenv("CAR_DIV") && sscanf(getenv("CAR_DIV"), "%lld:%lld", &div_delay_ms, &div_err_ms) == 2;
-    asym = false; step_back = NAN; ctl_step = false;
+    asym = false; step_at_s = -1.0; step_back = NAN; ctl_step = false;
     txend_late_ms = getenv("CAR_TXEND_LATE_MS") ? (uint64_t)atoll(getenv("CAR_TXEND_LATE_MS")) : 0;
     cs_decodable = getenv("CAR_CS_DECODABLE") != NULL;
     noise_from = noise_len = 0;

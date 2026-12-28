@@ -579,6 +579,26 @@ static void test_carousel_ctl_snr_offset_moves_only_the_control_reading(void)
     TEST_ASSERT_EQUAL_FLOAT(10.0f, (float)off.data_snr_db);
 }
 
+/* A short transfer can finish before its scheduled channel change.
+ * The next run must stay at its own SNR, even past that deadline. */
+static void test_carousel_channel_step_does_not_cross_runs(void)
+{
+    const char *channels[] = { "step:12:8:200", "stepa:12:8:200:2", "ctlloss:12:10:0.9:200" };
+    for (size_t i = 0; i < sizeof(channels) / sizeof(*channels); i++) {
+        car_sim_result_t first, next;
+        carousel_sim_force_losses(NULL, 0);
+        setenv("CAR_SCRIPT", "A40", 1);
+        carousel_sim_run(1, channels[i], false, LIMIT_MS, &first);
+        setenv("CAR_SCRIPT", "A40,B2000+2000", 1);
+        carousel_sim_run(1, "cliff:-8", false, LIMIT_MS, &next);
+        carousel_sim_force_losses(NULL, -1);
+        unsetenv("CAR_SCRIPT");
+        TEST_ASSERT_TRUE_MESSAGE(first.intact && first.done_ms && first.done_ms < 200000, channels[i]);
+        TEST_ASSERT_TRUE_MESSAGE(next.intact && next.done_ms > 200000, channels[i]);
+        TEST_ASSERT_FLOAT_WITHIN_MESSAGE(0.01f, -8.0f, (float)next.data_snr_db, channels[i]);
+    }
+}
+
 /* Below the control mode's cliff the knob takes the frames out, not just the
  * reading: at cliff:0 with the control mode reading -10 dB it sits below its
  * -7 dB cliff, the polls mostly stop coming, and the session falls to the
@@ -703,6 +723,46 @@ static void test_carousel_drop_below_the_control_mode_stays_at_the_floor(void)
     unsetenv("CAR_SCRIPT");
     snprintf(what, sizeof(what), "B's longest silence %llu ms", (unsigned long long)worst);
     TEST_ASSERT_TRUE_MESSAGE(worst < 105000, what);
+}
+
+/* The same, with A read above the control mode (step:3:-7:30, a line from B,
+ * then a file from A): B asks for the floor, A sends its rounds there and the
+ * first is lost.  B stays: back on the rung before, it heard none of the
+ * rounds A went on with until its own silence (on air, N3JXB-1 -> K7EK,
+ * 24 Dec 2026).  The longest B went without hearing A, over seeds 1-10:
+ * 123 s before, 76 s with this. */
+static void test_carousel_callee_stays_at_the_floor_it_asked_for(void)
+{
+    uint64_t worst = 0;
+    char what[96];
+    setenv("CAR_SCRIPT", "B35,A2276", 1);
+    for (uint64_t seed = 1; seed <= 10; seed++) {
+        car_sim_result_t r;
+        carousel_sim_run(seed, "step:3:-7:30", false, LIMIT_MS, &r);
+        snprintf(what, sizeof(what), "seed %llu", (unsigned long long)seed);
+        TEST_ASSERT_TRUE_MESSAGE(r.intact && r.done_ms, what);
+        if (r.silent_ms[1] > worst) worst = r.silent_ms[1];
+    }
+    unsetenv("CAR_SCRIPT");
+    snprintf(what, sizeof(what), "B's longest silence %llu ms", (unsigned long long)worst);
+    TEST_ASSERT_TRUE_MESSAGE(worst < 100000, what);
+}
+
+/* ...and the round that did not come is still scored lost.  Unscored, the
+ * floor kept a delivery it did not have, and B went on asking for it on a
+ * channel at 0 dB (BW500, cliff:0:0.2, seed 153: 1740 s, against 662 s). */
+static void test_carousel_lost_floor_round_is_scored(void)
+{
+    car_sim_result_t r;
+    char what[96];
+    setenv("CAR_SCRIPT", "B35,A2276", 1);
+    setenv("CAR_BW", "500", 1);
+    carousel_sim_run(153, "cliff:0:0.2", false, LIMIT_MS, &r);
+    unsetenv("CAR_BW");
+    unsetenv("CAR_SCRIPT");
+    snprintf(what, sizeof(what), "done in %llu ms", (unsigned long long)r.done_ms);
+    TEST_ASSERT_TRUE_MESSAGE(r.intact && r.done_ms, what);
+    TEST_ASSERT_TRUE_MESSAGE(r.done_ms < 1000000, what);
 }
 
 /* BUFFER at the floor (car_tx_inflight_unstopped): a block a BREAK said is
@@ -1264,10 +1324,13 @@ int main(void)
     RUN_TEST(test_carousel_m_scores_a_short_round_as_sent);
     RUN_TEST(test_carousel_round_with_its_poll_scored_as_declared);
     RUN_TEST(test_carousel_ctl_snr_offset_moves_only_the_control_reading);
+    RUN_TEST(test_carousel_channel_step_does_not_cross_runs);
     RUN_TEST(test_carousel_ctl_snr_offset_below_the_cliff_falls_to_the_floor);
     RUN_TEST(test_carousel_low_control_readings_do_not_hold_the_ladder);
     RUN_TEST(test_carousel_estimate_step_is_not_a_channel_step);
     RUN_TEST(test_carousel_drop_below_the_control_mode_stays_at_the_floor);
+    RUN_TEST(test_carousel_callee_stays_at_the_floor_it_asked_for);
+    RUN_TEST(test_carousel_lost_floor_round_is_scored);
     RUN_TEST(test_carousel_idle_keeps_hearing_the_peer);
     RUN_TEST(test_carousel_comp_round_trip);
     RUN_TEST(test_carousel_comp_streams_to_the_application);

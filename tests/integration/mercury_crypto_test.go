@@ -591,10 +591,20 @@ func TestMercuryARQRequiredRefusesAClearPeer(t *testing.T) {
 	if got := sendControlCommand(t, l.connA, l.rwA, "CONNECT TESTA TESTB"); !strings.HasPrefix(got, "OK") {
 		l.failWithLogs("CONNECT -> %q", got)
 	}
+	start := time.Now()
 	seen, ok := awaitLines(t, l.connA, l.rwA, []string{"DISCONNECTED"},
 		[]string{"CONNECTED"}, 4*time.Minute)
 	if !ok {
 		l.failWithLogs("A should disconnect without CONNECTED; saw %q", seen)
+	}
+	// B, with encryption off, is told why A hung up: its host can turn
+	// encryption on and call back.
+	if !logContains(l.logsB, "TESTA's CALL offers encryption; answering in the clear", 10*time.Second) {
+		l.failWithLogs("B did not say the CALL offered encryption")
+	}
+	// The refusal ends as an ABORT does, not after draining the carousel.
+	if !logContains(l.logsA, "ABORT: dropping what the carousel has not delivered", 10*time.Second) {
+		l.failWithLogs("A drained the carousel before hanging up (%s)", time.Since(start))
 	}
 }
 
@@ -825,6 +835,9 @@ func TestMercuryARQWrongKeyEndsTheSession(t *testing.T) {
 	}
 	if !logContains(l.logsB, "authentication failed", 10*time.Second) {
 		l.failWithLogs("B did not log the failed authentication")
+	}
+	if logContains(l.logsB, "DISCONNECT deferred until", 2*time.Second) {
+		l.failWithLogs("B drained before hanging up on the wrong key")
 	}
 }
 

@@ -1,5 +1,16 @@
 # specs/teardown
 
+**ShortDisc** checks an unanswered first PSKC DISCONNECT. The caller still
+reserves the long control reply slot and falls back on retry. ABORT and
+LISTEN OFF can each cancel the retries, so PSKC is only a response to
+the peer's M_END with no data open, never the first notice that this
+session is ending. The reports are the carousel's own estimates, not
+a guarantee of delivery. Either direction can fail the strength test.
+The six mutants forget the reply slot, repeat PSKC, ignore a weak
+estimate, omit the peer end condition or retain a retry after ABORT or
+LISTEN OFF. The model stops after the first retry and does not model
+SNR estimation or the modem action queue.
+
 How a carousel session ends, as `datalink_arq/arq_fsm.c` runs it:
 `car_begin_disconnect`, `fsm_disconnecting`, the `RX_DISCONNECT` and
 `RX_CALL` cases, and the carousel watchdogs (`ARQ_CAR_END_WAIT_MS`,
@@ -31,7 +42,10 @@ What it models:
 - Either end, hearing the peer's DISCONNECT, ends.  A connected end replies
   one guard later.  An ending end replies only if its own had not gone out
   (the crossed case).
-- An ending end that hears its peer CALL again ends and takes the CALL.  A
+- An ending end that hears its peer CALL again ends and takes the CALL, and
+  so does a callee still in the session (connected, or answering) that
+  hears its caller CALL for another session: the caller gave up on it and
+  redials (`fsm_connected`, `fsm_accepting`, `RX_CALL`).  A
   callee whose DISCONNECT is out, waiting only for the answer, takes a CALL
   for it from any callsign: a station calls with another MYCALL per
   application (`CALLS`).
@@ -224,10 +238,10 @@ mid-teardown: `notify_session_ended`).  What else the hosts may do:
   with its own.  `Race.cfg` shows the race is reached.
 - Mercury itself, for an encrypted session that must not go on (`[crypto]`,
   arq.c `crypto_abort`: the peer's key did not match, a record failed its
-  tag, required mode was not met).  It queues the host's own DISCONNECT
-  event, so here it is `MAppDisc` or `SAppDisc`, which either end may take
-  at any time it is connected: the teardown and its one DISCONNECTED are
-  the ones checked above.  What differs is outside the FSM and this model:
+  tag, required mode was not met).  It queues the ABORT's event,
+  so on the air it is `MAbort` or `SAbort` (the caller's one DISCONNECT in
+  two copies off the floor), but the host is told only as the session ends,
+  not at once: that pairing is not modelled.  What differs is outside the FSM and this model:
   the host of a session still in its encryption handshake has not been
   told CONNECTED, and the called station's, told PENDING, hears
   CANCELPENDING before that DISCONNECTED (arq.c `cb_notify_disconnected`;
@@ -297,10 +311,17 @@ on the air (#586).  A DISCONNECT that is never retried, ABORT's (`SAbortKey`,
 back to back in one keydown when it goes on the control mode to a peer
 that last reported hearing that mode below -3 dB
 (`unretried_disconnect_copies`, `car_peer_hears_ctl_marginal`); to any
-other peer, and on the floor, it is one frame.  The model's single lossy
-message stands for both copies: the peer gets the DISCONNECT unless both
-are lost, a lower loss rate for the same message, which the lossy config
-already allows to go either way.  So the model is unchanged.  The timing
+other peer, and on the floor, it is one frame.  Only the current
+session's report counts.  **CopyScope** checks this choice separately:
+a refused narrow answer does not inherit the previous peer's second
+copy, while a caller ending a live session keeps the report through
+teardown.  Its mutants use the retained report unconditionally or only
+while the carousel is still active.
+
+The main model's single lossy message stands for both copies: the
+peer gets the DISCONNECT unless both are lost, a lower loss rate for
+the same message, which the lossy config already allows to go either
+way.  So the model is unchanged.  The timing
 counts both copies: `abort_key_by` and `abort_fallback` use the air time
 of all of them (`unretried_disconnect_air_ms`), so the out-of-turn keydown
 is still off the air a margin before the host's hop, and an out-of-turn
@@ -580,7 +601,80 @@ Two things the model showed:
   ended the session, up to `ARQ_CAR_PEER_LOST_MS` (240 s) after the
   caller's last frame.  A delay, not a safety violation (`Mutual` holds).
   Since 2026-10-18 a connected station takes its peer's CALL
-  (specs/connect, `NoDeafRedial`).
+  (specs/connect, `NoDeafRedial`).  This spec kept the old rule until
+  trace validation (below) caught the code taking the CALL, 2026-11-23.
+
+## Trace validation: is the code one of the spec's behaviours?
+
+    make -C tests teardown_trace
+    TMPDIR=... specs/teardown/trace_check.sh 1 160              # each seed its own
+    TMPDIR=... specs/teardown/trace_check.sh 201 210 0.5 M 2    # 50 % loss, M hangs up, 2 sessions
+
+As specs/connect's (its README has the method): `tests/sim/teardown_trace`
+runs the two real FSMs of the sim through a connect, a few bytes each way
+and a hang-up -- the caller's or the callee's host DISCONNECT, both, or
+either's ABORT -- with every frame lost with a probability, and the caller
+calling again once with 2 sessions.  It writes what this spec sees of each
+end: its state (the callee's ACCEPTING and its ACCEPT fallback are `conn`:
+the connect, one step here, is specs/connect's; DISCONNECTED with the reply
+to the peer's DISCONNECT still to key, `ARQ_TD_REPLYING`, is `reply`), its
+session id, and whether a DISCONNECT is queued or sent (`arq_td_sent`,
+read while ending). This includes a watchdog DISCONNECT. Queuing a
+retry does not undo the first transmission (`MRetry`); this observation
+does not measure key-up or completion on air. The trace also records
+the caller's drain
+(`ARQ_TD_DRAINING`, read while connected).  `TraceTeardown.tla` checks it.
+
+Every CALL attempt has a comment after the trace with the number of rows
+before the CALL, which ends actually entered CONNECTED, and the number of
+rows before S's fallback expired (zero if it did not). These are not inputs
+to the model. A redial can reuse the same id: count the CALLs, not unique
+ids. S stays with its previous attempt until it accepts the next CALL.
+
+TLC checks the **whole** trace. Exit 0 means strict matches with at least
+one joined session per trace. A failed CALL where neither end joined can
+match too, but is counted separately. Exit 1 means a rejection; 2 means
+a tool or input error. Exit 3 means partial or absent teardown coverage.
+A rejection takes precedence over a partial result. The script keeps
+the full trace for either, including the metadata.
+
+Seeds 1-160 matched. Of the 50 higher-loss traces below, 49 matched.
+Across 342 attempts, both ends joined 315, neither joined 26, and only
+M joined one. In `trace_check.sh 201 201 0.5 mabort 2` S never joined
+the second call. Its ACCEPT fallback expired before M's watchdog fired.
+The handshake model covers that order. Here the fallback projects to
+`conn`, but a connected S cannot simply go idle on silence. TLC **rejects**
+the strict trace after row 12 of 16. The script reports PARTIAL (exit 3):
+only the 9 rows before the second CALL are credited. This requires the
+mismatch exactly at the observed fallback expiry of a final caller-only
+attempt. There is no general exception for going idle.
+
+`sh specs/teardown/test_trace.sh` (Linux/glibc seeds) checks the attempt
+counts and two controls: the first call alone matches, and a forged silent
+end after both joined is rejected after row 4 of 5.
+
+Historical results:
+
+- The first runs rejected seeds 20 (31 % loss, the caller's ABORT, 2
+  sessions) and 36 (36 % loss, the caller hangs up, 2 sessions): the caller
+  left a session the callee was still in -- its CALLs or its DISCONNECTs
+  all lost -- and called again, and the callee, still in the old session,
+  took the new CALL.  The code does (`RX_CALL` in `fsm_connected` and
+  `fsm_accepting`, since 2026-10-18); this spec had such a callee drop the
+  CALL.  Added to `Takes`: the callee ends the session (`recall`, its host
+  told as for any end) and answers.  `SessionTeardown.cfg` passes with the
+  same 669 778 states (losslessly the caller never leaves a session the
+  callee is in), and so does every other configuration, with the counts
+  below unchanged: the lossy one (11 077 245) and the ABORT one (7 628 010)
+  among them -- the states were reachable already, the transition was not.
+  Every mutant fails as below; `Race.cfg` and `Foreign.cfg` are violated as
+  they should be.
+- With it, seeds 1-160 (each its own loss 0-39 %, hang-up and 1-2
+  sessions): all 160 accepted; seeds 201-210 at 50 % loss with 2 sessions,
+  for each of M, S, both, M's ABORT and S's ABORT: all 50 accepted.
+
+Not read yet: the frames on their way, the last words and the host's
+notices (`told`, `ToldOnce`), which the sim's callbacks could report.
 
 ## The station ID, outside the session (`IdIdle.tla`, `EndId.tla`, #754)
 
@@ -667,3 +761,72 @@ goes 5 s after that.
   can also meet (`IdsApart`), and either may be garbled.
 
 Give each TLC run its own `-metadir`.
+
+## What is acknowledged after a hang-up: `HangupAck.tla`
+
+An end whose application has hung up stays in the session until its own
+data has drained.  Up to 1.9.29 it went on taking in the peer's blocks,
+dropped the bytes, and acknowledged them: the peer's host saw `BUFFER 0`
+for data nobody had read.  Now it takes in none (`take_pieces`), and its
+polls report a block held out of order, never to be read, as missing
+(`fill_poll`).  What the application did get is still acknowledged.  A
+caller that hears the callee's M_END stops sending (`has_data`): the
+M_END named all that was read, and the caller's repeats took the turns of
+the callee's own last data.
+
+One direction, `N` blocks arriving whole and in any order, reports that may
+be lost or cross the hang-up.  `BufferZero`: `BUFFER 0` in a live session
+means every block was read.  `NoLateAck`: a report keyed after the hang-up
+retires no unread block.  `OldAcked`: it still names every block that was
+read.  `StopSafe`: a sender that stopped knows of all of those.  `Ends`:
+the session's end does not wait for the peer's data (#795).
+
+`Mut_huptake` (the old rule) breaks `BufferZero`, and `Mut_huptakelate`,
+the same rule, `NoLateAck`.  `Mut_hupheld` (blocks held out of order still
+reported) breaks `NoLateAck`, `Mut_hupmute` and `Mut_hupmutestop` (nothing
+reported at all) `OldAcked` and `StopSafe`, `Mut_hupwait` (the DISCONNECT
+waits for the peer's data) `Ends`.
+
+A block above a missing one may be acknowledged before the hang-up and
+never read.  `BUFFER` stays above 0 then: the missing one is never
+acknowledged.  Not modelled: turns, timers, partly received blocks (their
+bytes already read stay unconfirmed), and which end hung up.  A caller that
+hangs up says so only in its last ack, so its callee is not told to stop.
+
+## The caller's DISCONNECT heard again: `RepeatEnd.tla`
+
+The callee answers the caller's DISCONNECT with one ACK pattern and goes
+back to LISTENING.  That pattern lost, the caller sends its DISCONNECT
+again; the callee answers again, for 60 s (`await_repeat`).
+
+Two sessions with the same id on the air, four stations that all hear each
+other, any reception lost.  `Bounded`: a caller's DISCONNECT gets at most
+one answer from each callee, and an answer gets none.  `OwnEnd`: a caller
+ends "answered" only once its own callee has heard it.  `NoFalseAck`: a
+caller still in its session never takes such an answer for the ACK of its
+round.  `Ends`: every caller that hangs up ends.
+
+- `RepeatEnd.cfg`: the code's rule, no error.
+- `RepeatEnd_reached.cfg`: expected to fail (`NeverRepeated`): a caller whose
+  first answer was lost ends answered.  `Mut_repsilent` (the rule before)
+  never reaches it.
+- `Mut_repframe`: the answer is a DISCONNECT frame, and the two callees
+  answer each other for ever (`Bounded`).
+- `Mut_repunkeyed`: the answer is not keyed by its session (`OwnEnd`).
+- `Mut_repanyend`: a repeat is answered whatever ended the session
+  (`NoFalseAck`): the caller may still be in it.
+
+`SessionTeardown.tla` has the answer too, over redials.  Not modelled: time
+(the 60 s and the reply guard).  `NoFalseAck` leaves out a callee that the
+other session's DISCONNECT ended while its own caller went on, which the
+plain CRC allows with or without this rule (`Foreign.cfg`).
+
+### A new CALL, or the end of the wait: `RepeatGuard.tla`
+
+The callee has the old session's seed back from the repeat until its answer
+is out.  A CALL taken meanwhile drops it: ACCEPTING reads a seed as "my
+ACCEPT is out", and a frame then connects (`BeforeConnected`, `FreshCall`;
+`Mut_keepold`).  A repeat queued behind the wait's end is not answered,
+though the event loop handles frames before a timer that is due (`InTime`;
+`Mut_lateanswer`).  `RepeatGuard_reached.cfg` is a witness, expected to fail:
+the new call does connect.

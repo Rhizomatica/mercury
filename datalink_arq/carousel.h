@@ -387,6 +387,8 @@ void car_seed_ctl_deaf(car_t *c, uint8_t mine, uint8_t peers);
  * frame -- the carousel's first, so its first control frame reports one --
  * and the peer's of mine (NAN: unknown; the caller has it from the ACCEPT). */
 void car_seed_snr(car_t *c, float mine, float peers);
+/* A fresh, strong report both ways for the caller's first DISCONNECT. */
+bool car_short_disconnect(const car_t *c, uint64_t now);
 /* The peer hears us below the control mode, as it last reported: our control
  * frames go on MFSK.  The session's own control frames follow the same rule. */
 bool car_peer_ctl_deaf(const car_t *c);
@@ -436,7 +438,7 @@ int  car_ui_peer_mode(const car_t *c);
  * false while it has said nothing. */
 bool car_ui_peer_snr(const car_t *c, float *db, uint64_t *at_ms);
 bool car_is_idle(const car_t *c);
-bool car_is_drained(const car_t *c);   /* delivered both ways (a DISCONNECT may go) */
+bool car_is_drained(const car_t *c);   /* nothing more to deliver, either way: a DISCONNECT may go */
 bool car_rx_verified(const car_t *c);  /* every block heard of has passed its check */
 /* The session can no longer be trusted: a block failed its check, or did not
  * decode.  What it carried may already be partly delivered (the stream runs

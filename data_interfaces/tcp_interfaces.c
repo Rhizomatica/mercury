@@ -380,14 +380,13 @@ static int set_nonblocking(int fd)
 static int open_listener_socket(int port, int port_type, const char *tag)
 {
     int fd;
-    int opt = 1;
     struct sockaddr_in local_addr;
 
     fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0)
         return -1;
 
-    if (setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, (const char *)&opt, sizeof(opt)) < 0)
+    if (sock_reuse_listen_addr(fd) < 0)
     {
         SOCK_CLOSE(fd);
         return -1;
@@ -3000,12 +2999,25 @@ cleanup:
 }
 
 
-// Function to handle TCP server logic
+/* The independent broadcast thread can fail even after the engine has
+ * reported startup. Include the endpoint and capture Winsock's error
+ * before logging or closing the socket. */
+static void broadcast_listener_error(int port, const char *operation)
+{
+    int err = sock_errno();
+#if defined(_WIN32)
+    HLOGE("tcp-bcast", "Broadcast unavailable: %s 0.0.0.0:%d failed (Winsock error %d)",
+          operation, port, err);
+#else
+    HLOGE("tcp-bcast", "Broadcast unavailable: %s 0.0.0.0:%d failed: %s (%d)",
+          operation, port, strerror(err), err);
+#endif
+}
+
 void *tcp_server_thread(void *port_ptr)
 {
     int tcp_port = *((int *)port_ptr);
     int tcp_socket, client_socket;
-    int opt = 1;
     struct sockaddr_in local_addr, client_addr;
     socklen_t client_addr_len = sizeof(client_addr);
 
@@ -3013,13 +3025,13 @@ void *tcp_server_thread(void *port_ptr)
     tcp_socket = socket(AF_INET, SOCK_STREAM, 0);
     if (tcp_socket < 0)
     {
-        HLOGE("tcp-bcast", "Failed to create TCP socket: %s", strerror(errno));
+        broadcast_listener_error(tcp_port, "socket");
         return NULL;
     }
 
-    if (setsockopt(tcp_socket, SOL_SOCKET, SO_REUSEADDR, (const char *)&opt, sizeof(opt)) < 0)
+    if (sock_reuse_listen_addr(tcp_socket) < 0)
     {
-        HLOGE("tcp-bcast", "Failed to set SO_REUSEADDR: %s", strerror(errno));
+        broadcast_listener_error(tcp_port, "SO_REUSEADDR");
         SOCK_CLOSE(tcp_socket);
         return NULL;
     }
@@ -3031,21 +3043,27 @@ void *tcp_server_thread(void *port_ptr)
 
     if (bind(tcp_socket, (struct sockaddr *)&local_addr, sizeof(local_addr)) < 0)
     {
-        HLOGE("tcp-bcast", "Failed to bind TCP socket: %s", strerror(errno));
+        broadcast_listener_error(tcp_port, "bind");
         SOCK_CLOSE(tcp_socket);
         return NULL;
     }
 
     /* The server owns all descriptors; bounded waits avoid cross-thread close
      * races and work with both POSIX and Winsock nonblocking sockets. */
-    if (set_nonblocking(tcp_socket) < 0 || listen(tcp_socket, 1) < 0)
+    if (set_nonblocking(tcp_socket) < 0)
     {
-        HLOGE("tcp-bcast", "Failed to listen on TCP socket: %s", strerror(errno));
+        broadcast_listener_error(tcp_port, "set_nonblocking");
+        SOCK_CLOSE(tcp_socket);
+        return NULL;
+    }
+    if (listen(tcp_socket, 1) < 0)
+    {
+        broadcast_listener_error(tcp_port, "listen");
         SOCK_CLOSE(tcp_socket);
         return NULL;
     }
 
-    HLOGI("tcp-bcast", "Waiting for a client to connect...");
+    HLOGI("tcp-bcast", "Listening on TCP port %d", tcp_port);
 
     while (!mercury_stop)
     {
@@ -3087,6 +3105,7 @@ void *tcp_server_thread(void *port_ptr)
          * queued clients ever matter, refuse a second client here as the
          * control and data ports do. */
 #if defined(SO_NOSIGPIPE)
+        int opt = 1;
         setsockopt(client_socket, SOL_SOCKET, SO_NOSIGPIPE, (const char *)&opt, sizeof(opt));
 #endif
         HLOGI("tcp-bcast", "Client connected.");

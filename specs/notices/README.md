@@ -24,6 +24,9 @@ What it models:
   ACCEPT, while a caller that took it may still come.
 - `aPend` is `arrival_hold`'s own `PENDING`: a decoder locked on a frame
   while LISTENING, before anything has decoded (#527).
+- `keyed`: we answer, still LISTENING, the frame that locked (a caller's
+  repeated DISCONNECT, a stale ACCEPT). The hold lasts until the answer is
+  out.
 - The host's view is `hp`, a `PENDING` not yet ended by a `CANCELPENDING`
   or a `CONNECTED`. `PENDING` may repeat (`pending_hold`, every 20 s).
 - What can happen:
@@ -86,8 +89,11 @@ Mutants (each `.cfg` gives the violated property):
 - `Mut_silent.cfg`: the host's DISCONNECT leaves a held fallback without
   its `CANCELPENDING` (no `release_fallback_hold` on `APP_DISCONNECT`).
   `Settled` is violated.
+- `Mut_keyed.cfg`: `arrival_hold` forgets its `PENDING` as we key an answer
+  in LISTENING (up to 1.9.29 for a stale ACCEPT). No `CANCELPENDING`
+  follows, and `Settled` is violated.
 
-`CalleeNotices.cfg`: no error, 8 distinct states.
+`CalleeNotices.cfg`: no error, 10 distinct states.
 
 ## BufferZero
 

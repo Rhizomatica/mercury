@@ -92,18 +92,13 @@ void encode(struct LDPC *ldpc, unsigned char ibits[], unsigned char pbits[]) {
 /* The linear-log-MAP algorithm */
 
 static float max_star0(float delta1, float delta2) {
-  register float diff;
-
-  diff = delta2 - delta1;
-
-  if (diff > TJIAN)
-    return (delta2);
-  else if (diff < -TJIAN)
-    return (delta1);
-  else if (diff > 0)
-    return (delta2 + AJIAN * (diff - TJIAN));
-  else
-    return (delta1 - AJIAN * (diff + TJIAN));
+  /* The two inner branches give the same triangular correction on
+   * either side of zero. Keep the difference in float and the
+   * correction in double, as in the original approximation. */
+  float diff = delta2 - delta1;
+  float peak = diff > 0 ? delta2 : delta1;
+  double offset = fabsf(diff) - TJIAN;
+  return peak + AJIAN * (offset > 0 ? 0 : offset);
 }
 
 int init_c_v_nodes(struct c_node *c_nodes, int shift, int NumberParityBits,
@@ -472,31 +467,51 @@ void Somap(float bit_likelihood[],    /* number_bits, bps*number_symbols */
   }
 }
 
+/* Somap on four independent symbols. Keep the constellation order
+ * within each lane: max_star0 is not associative. */
+static void map_four(float *llr, const float *metrics, int points, int bps) {
+  float sums[6][2][4];
+  for (int k = 0; k < bps; ++k)
+    for (int i = 0; i < 2; ++i)
+      for (int n = 0; n < 4; ++n) sums[k][i][n] = -1000000;
+  for (int i = 0; i < points; ++i) {
+    for (int k = 0; k < bps; ++k) {
+      float *s = sums[k][(i >> (bps - 1 - k)) & 1];
+      for (int n = 0; n < 4; ++n)
+        s[n] = max_star0(s[n], metrics[n * points + i]);
+    }
+  }
+  for (int k = 0; k < bps; ++k)
+    for (int n = 0; n < 4; ++n) llr[bps * n + k] = sums[k][1][n] - sums[k][0][n];
+}
+
 void symbols_to_llrs(float llr[], COMP rx_psk_symbols[], float rx_amps[],
                      float EsNo, float mean_amp, int bps, int nsyms) {
-  int i;
-  int constellation_points = 1 << bps;
-  size_t symbol_likelihood_size = (size_t)nsyms * constellation_points;
-  size_t bit_likelihood_size = (size_t)nsyms * bps;
-  float *symbol_likelihood = MALLOC(symbol_likelihood_size * sizeof(float));
-  float *bit_likelihood = MALLOC(bit_likelihood_size * sizeof(float));
-
-  COMP *S_matrix;
-  assert(symbol_likelihood != NULL);
-  assert(bit_likelihood != NULL);
-  assert((bps == 2) || (bps == 4) || (bps == 6));
-  if (bps == 2) S_matrix = S_matrix_qpsk;
-  if (bps == 4) S_matrix = S_matrix_qam16;
-  if (bps == 6) S_matrix = S_matrix_qam64;
-
-  Demod2D(symbol_likelihood, rx_psk_symbols, S_matrix, constellation_points,
-          EsNo, rx_amps, mean_amp, nsyms);
-  Somap(bit_likelihood, symbol_likelihood, constellation_points, bps, nsyms);
-  for (i = 0; i < nsyms * bps; i++) {
-    llr[i] = -bit_likelihood[i];
+  COMP *matrix;
+  switch (bps) {
+    case 2: matrix = S_matrix_qpsk; break;
+    case 4: matrix = S_matrix_qam16; break;
+    case 6: matrix = S_matrix_qam64; break;
+    default: assert(0); return;
   }
-  FREE(bit_likelihood);
-  FREE(symbol_likelihood);
+  /* Likelihoods do not depend on other symbols. Bound the metrics
+   * to 1 KiB even for 64-QAM and map straight into the output. */
+  enum { METRICS = 256 };
+  float metrics[METRICS];
+  int points = 1 << bps, batch = METRICS / points;
+  while (nsyms > 0) {
+    int n = nsyms < batch ? nsyms : batch;
+    Demod2D(metrics, rx_psk_symbols, matrix, points, EsNo, rx_amps, mean_amp, n);
+    int j = 0;
+    for (; j + 4 <= n; j += 4)
+      map_four(llr + j * bps, metrics + j * points, points, bps);
+    if (j < n) Somap(llr + j * bps, metrics + j * points, points, bps, n - j);
+    for (int i = 0; i < n * bps; ++i) llr[i] = -llr[i];
+    nsyms -= n;
+    rx_psk_symbols += n;
+    rx_amps += n;
+    llr += n * bps;
+  }
 }
 
 /*
