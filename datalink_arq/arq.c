@@ -2476,12 +2476,26 @@ static void *arq_event_loop_worker(void *arg)
  * Incoming frame handling (called from modem.c worker)
  * ====================================================================== */
 
+/* Use the frame the decoder checked. The current modem seed may
+ * already be a later call's, even before we enqueue the event. */
+static void enqueue_round(arq_event_t *ev, const uint8_t *frame, size_t size)
+{
+    if (!frame || size <= 2 || size - 2 > sizeof(ev->payload))
+        return;
+    ev->payload_len = size - 2;
+    memcpy(ev->payload, frame, ev->payload_len);
+    uint16_t wire = (uint16_t)((frame[size - 2] << 8) | frame[size - 1]);
+    ev->rx_frame_seed = wire ^ freedv_gen_crc16(ev->payload, (int)ev->payload_len);
+    if (!ev->rx_frame_seed)
+        return;
+    ARQ_TRACE(ARQ_TR_RX_FRAME, 0xCA, (uint8_t)(ev->from_control ? 1 : 0), (uint16_t)ev->payload_len);
+    evq_push(ev);
+}
+
 /* A frame that passed the session's seeded CRC: the carousel data plane's. */
 void arq_handle_carousel_frame(const uint8_t *data, size_t frame_size, int mode,
                                bool from_control, float rx_snr, uint32_t age_ms, float fade_db)
 {
-    if (!data || frame_size == 0)
-        return;
     arq_event_t ev = {0};
     ev.id           = ARQ_EV_RX_CAROUSEL;
     ev.mode         = mode;
@@ -2489,10 +2503,7 @@ void arq_handle_carousel_frame(const uint8_t *data, size_t frame_size, int mode,
     ev.rx_snr       = rx_snr;
     ev.rx_age_ms    = age_ms;
     ev.rx_fade_db   = fade_db;
-    ev.payload_len  = frame_size < sizeof(ev.payload) ? frame_size : sizeof(ev.payload);
-    memcpy(ev.payload, data, ev.payload_len);
-    ARQ_TRACE(ARQ_TR_RX_FRAME, 0xCA, (uint8_t)(from_control ? 1 : 0), (uint16_t)frame_size);
-    evq_push(&ev);
+    enqueue_round(&ev, data, frame_size);
 }
 
 /* Dump a connect frame's raw bytes at TRACE level.  A CALL/ACCEPT control
@@ -3222,10 +3233,9 @@ int arq_set_listen_mode(int mode)
 
 void arq_set_active_modem_mode(int mode, size_t frame_size)
 {
-    /* Only record payload_mode for data modes: a control-mode TX switch
-     * (DATAC16) must not overwrite it. */
+    /* Neither the long nor the short control TX changes the payload mode. */
     pthread_mutex_lock(&g_sess_lock);
-    if (mode != g_sess.control_mode)
+    if (mode != g_sess.control_mode && mode != ARQ_CONTROL_MODE_FAST)
         g_sess.payload_mode = mode;
     pthread_mutex_unlock(&g_sess_lock);
     pthread_mutex_lock(&g_conn_lock);

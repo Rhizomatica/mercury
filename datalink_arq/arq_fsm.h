@@ -141,6 +141,7 @@ typedef struct
     /* RX events: the session id, the carrier the frame came on, and the
      * frame itself (RX_CAROUSEL). */
     uint8_t  session_id;
+    uint16_t rx_frame_seed;           /* RX_CAROUSEL: seed matched at decode */
     int      mode;
     uint8_t  payload[1280];           /* >= largest user payload: DATAC17
                                        * carries 1184 - 8 = 1176 bytes      */
