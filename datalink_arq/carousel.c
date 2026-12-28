@@ -3817,6 +3817,14 @@ static void m_decide(car_t *c, uint64_t now)
 static void m_timer(car_t *c, uint64_t now)
 {
     if (c->tx_busy) return;                      /* car_on_tx_done takes over */
+    if (!c->m_keyed && c->m_state == MS_WAIT && now < c->phase_start + GUARD_MS) {
+        /* Sample the ACCEPT's tail even if it ends before we decide.
+         * defer_if_busy() measures the guard from the last busy sample. */
+        (void)peer_keyed(c, now);
+        uint64_t next = now + CARRIER_CHECK_MS, ready = c->phase_start + GUARD_MS;
+        arm(c, CAR_T_M, next < ready ? next : ready);
+        return;
+    }
     if (c->m_state == MS_PLAN) { m_try(c, now); return; }
     if (c->m_state == MS_IDLE) {
         /* Idle: ask whether S has data, for one frame on its rung. */
@@ -4361,7 +4369,7 @@ void car_start_sender(car_t *c, uint64_t now)
     c->m_state = MS_WAIT;
     /* Decide what to send when we may key, not before the application
      * has had a chance to write during the turnaround. */
-    arm(c, CAR_T_M, now + GUARD_MS);
+    arm(c, CAR_T_M, now + CARRIER_CHECK_MS);
 }
 
 /* The callee: it keys only in slots, so it starts by listening -- for the

@@ -332,7 +332,10 @@ later, even if the ACCEPT was not sensed.  This is stronger than not
 overlapping the ACCEPT.  `ConnectCarrier_sense.cfg` checks three
 quarter-second ticks for the code's 700 ms guard.  The model does not
 choose data versus a poll; `test_car_first_keydown_guards_unsensed_accept`
-checks both, including a write halfway through the guard.
+checks both, including a write halfway through the guard. The model
+does not represent a carrier tail after decode. The separate
+`test_carousel_first_turn_keeps_the_sensed_guard` checks that the
+caller samples through the guard and waits from its last busy sample.
 
 Results:
 
