@@ -2047,7 +2047,10 @@ static void acq_fold_product_ref(const float *A, const float *B, float *C,
  * order into registers and stored once, instead of read-modified-written
  * tstep times as the block-at-a-time loop does.  Each bin therefore sees the
  * same additions in the same order, starting from +0, so the result is bit
- * for bit what the block-at-a-time loop gives.  A block's template index runs
+ * for bit what the block-at-a-time loop gives wherever each operation is
+ * rounded to float and not fused (not on i386's x87 unit, and not where the
+ * compiler fuses multiply-adds: there the two can differ in the last place,
+ * and tests/modem/test_acq_fold_product.c allows for it).  A block's template index runs
  * ks + j until it wraps at rem, then j - rem, so the bins are cut at the
  * blocks' wrap points and each stretch reads every block at a fixed offset. */
 static inline __attribute__((always_inline)) void acq_fold_product_all(
@@ -2089,6 +2092,58 @@ static inline __attribute__((always_inline)) void acq_fold_product_all(
   }
 }
 
+/* tstep 4, the case every mode uses.  Of the four blocks, at most one has its
+ * template index wrap inside [0, nfft_dec) (nfft == 4 * nfft_dec, the blocks
+ * start nfft_dec apart), at bin c, so the bins fall in two stretches and in
+ * each of them every block reads at a fixed offset.  Written out with separate
+ * restrict pointers for the four blocks and their template reads, the compiler
+ * can vectorise it; the table-driven loop above it is not vectorised on x86-64
+ * (it was twice as slow there as the original loop).  Per bin the four products
+ * are added in block order starting from +0, as in the original loop (the same
+ * caveat on x87 and fused arithmetic as above). */
+static inline __attribute__((always_inline)) void acq_fold_run4(
+    const float *restrict a0, const float *restrict a1, const float *restrict a2,
+    const float *restrict a3, const float *restrict b0, const float *restrict b1,
+    const float *restrict b2, const float *restrict b3, float *restrict c, int cnt) {
+  for (int j = 0; j < cnt; j++) {
+    float cr = 0.0f, ci = 0.0f;
+    cr += a0[2 * j] * b0[2 * j] + a0[2 * j + 1] * b0[2 * j + 1];
+    ci += a0[2 * j + 1] * b0[2 * j] - a0[2 * j] * b0[2 * j + 1];
+    cr += a1[2 * j] * b1[2 * j] + a1[2 * j + 1] * b1[2 * j + 1];
+    ci += a1[2 * j + 1] * b1[2 * j] - a1[2 * j] * b1[2 * j + 1];
+    cr += a2[2 * j] * b2[2 * j] + a2[2 * j + 1] * b2[2 * j + 1];
+    ci += a2[2 * j + 1] * b2[2 * j] - a2[2 * j] * b2[2 * j + 1];
+    cr += a3[2 * j] * b3[2 * j] + a3[2 * j + 1] * b3[2 * j + 1];
+    ci += a3[2 * j + 1] * b3[2 * j] - a3[2 * j] * b3[2 * j + 1];
+    c[2 * j] = cr;
+    c[2 * j + 1] = ci;
+  }
+}
+
+static void acq_fold_product_4(const float *A, const float *B, float *C,
+                               int nfft, int n, int ks0) {
+  int ks[4], wrap = -1, cut = n;
+  for (int r = 0, k = ks0; r < 4; r++) {
+    ks[r] = k;
+    if (nfft - k < n) { wrap = r; cut = nfft - k; }
+    k += n;
+    if (k >= nfft) k -= nfft;
+  }
+  const size_t N = (size_t)n;
+  /* bins [0, cut): block r reads B[ks[r] + j] */
+  acq_fold_run4(A, A + 2 * N, A + 4 * N, A + 6 * N, B + 2 * (size_t)ks[0],
+                B + 2 * (size_t)ks[1], B + 2 * (size_t)ks[2], B + 2 * (size_t)ks[3], C, cut);
+  if (cut < n) {
+    /* bins [cut, n): the wrapping block reads B[j - cut], the others go on */
+    const size_t c0 = (size_t)cut;
+    const float *b[4];
+    for (int r = 0; r < 4; r++)
+      b[r] = (r == wrap) ? B : B + 2 * ((size_t)ks[r] + c0);
+    acq_fold_run4(A + 2 * c0, A + 2 * (N + c0), A + 2 * (2 * N + c0), A + 2 * (3 * N + c0),
+                  b[0], b[1], b[2], b[3], C + 2 * c0, n - cut);
+  }
+}
+
 /* One frequency hypothesis of the folded search: C[j] = sum over the tstep
  * blocks r of A[r * nfft_dec + j] * conj(B[(j + r * nfft_dec - k0) mod nfft]),
  * for j < nfft_dec, over interleaved (re, im) floats.  Needs |k0| < nfft,
@@ -2098,8 +2153,8 @@ void ofdm_acq_fold_product(const float *A, const float *B, float *C, int nfft,
                            int nfft_dec, int tstep, int k0) {
   int ks = -k0;
   if (ks < 0) ks += nfft;
-  if (tstep == 4)
-    acq_fold_product_all(A, B, C, nfft, nfft_dec, 4, ks);
+  if (tstep == 4 && nfft == 4 * nfft_dec)
+    acq_fold_product_4(A, B, C, nfft, nfft_dec, ks);
   else if (tstep >= 1 && tstep <= ACQ_FOLD_MAX_BLOCKS)
     acq_fold_product_all(A, B, C, nfft, nfft_dec, tstep, ks);
   else

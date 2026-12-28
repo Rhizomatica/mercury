@@ -589,7 +589,7 @@ test_ldpc_one_decoder: modem/test_ldpc_one_decoder.c ../modem/modem_freedv.c $(U
 test_acq_rotate_mul: modem/test_acq_rotate_mul.c $(UNITY_SRC) $(FREEDV_LIB)
 	$(CC) $(CFLAGS) -I../modem/freedv -o $@ modem/test_acq_rotate_mul.c $(UNITY_SRC) $(FREEDV_LIB) $(LDFLAGS) -lm
 
-test_acq_fold_product: modem/test_acq_fold_product.c $(UNITY_SRC) $(FREEDV_LIB)
+test_acq_fold_product: modem/test_acq_fold_product.c modem/fp_exact.h $(UNITY_SRC) $(FREEDV_LIB)
 	$(CC) $(CFLAGS) -I../modem/freedv -o $@ modem/test_acq_fold_product.c $(UNITY_SRC) $(FREEDV_LIB) $(LDFLAGS) -lm
 
 test_tx_bpf: modem/test_tx_bpf.c $(UNITY_SRC) $(FREEDV_LIB)

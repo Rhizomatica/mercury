@@ -7,13 +7,18 @@
  * now adds all the blocks for a bin in registers and stores once.  This test
  * keeps the block-at-a-time loop as ref_fold_product() and requires every
  * output float to be bit for bit equal, for the lengths the modes use, every
- * bin shift the search can ask for, other block counts and small odd sizes,
- * and checks that nothing is written past the end of the output.
+ * bin shift the search can ask for (|shift| < nfft, the documented range),
+ * other block counts and small odd sizes, and checks that nothing is written
+ * past the end of the output.  Where float sums are not rounded to float
+ * after each step (i386's x87 unit) or may be fused (FMA, aarch64), the
+ * results can differ in the last place; the outputs are then compared with a
+ * small relative tolerance and only the guard values stay exact.
  *
  * Copyright (C) 2026 Rhizomatica
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
+#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -21,6 +26,14 @@
 
 #include "unity.h"
 #include "codec2_ofdm.h"
+#include "fp_exact.h"
+
+#if FP_EXACT && !defined(__FMA__) && !defined(__aarch64__) && !defined(__ARM_FEATURE_FMA)
+#define EXACT 1
+#else
+#define EXACT 0
+#endif
+#define TOL 1e-4 /* relative to 1 + |value|; the sums are of order 10 to 100 */
 
 typedef struct { float r, i; } cpx;
 
@@ -87,6 +100,8 @@ static void check(int nfft_dec, int tstep, const int *shifts, int nshift)
         B[i].r = rnd() * 3.0f;  B[i].i = rnd() * 3.0f;
     }
     for (int s = 0; s < nshift; s++) {
+        /* the function's range is |k0| < nfft; beyond it the reference reads before B */
+        if (abs(shifts[s]) >= nfft) continue;
         for (int g = 0; g < GUARD; g++) {
             want[nfft_dec + g].r = got[nfft_dec + g].r = 123.5f;
             want[nfft_dec + g].i = got[nfft_dec + g].i = -77.25f;
@@ -97,7 +112,15 @@ static void check(int nfft_dec, int tstep, const int *shifts, int nshift)
         ofdm_acq_fold_product(&A[0].r, &B[0].r, &got[0].r, nfft, nfft_dec, tstep, shifts[s]);
         char msg[80];
         snprintf(msg, sizeof msg, "nfft %d dec %d tstep %d shift %d", nfft, nfft_dec, tstep, shifts[s]);
+#if EXACT
         TEST_ASSERT_EQUAL_MEMORY_MESSAGE(want, got, (size_t)(nfft_dec + GUARD) * sizeof *want, msg);
+#else
+        for (int j = 0; j < nfft_dec; j++) {
+            TEST_ASSERT_TRUE_MESSAGE(fabs((double)want[j].r - (double)got[j].r) <= TOL * (1.0 + fabs((double)want[j].r)), msg);
+            TEST_ASSERT_TRUE_MESSAGE(fabs((double)want[j].i - (double)got[j].i) <= TOL * (1.0 + fabs((double)want[j].i)), msg);
+        }
+        TEST_ASSERT_EQUAL_MEMORY_MESSAGE(want + nfft_dec, got + nfft_dec, (size_t)GUARD * sizeof *want, msg);
+#endif
     }
     free(A); free(B); free(want); free(got);
 }
