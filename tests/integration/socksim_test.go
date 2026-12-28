@@ -43,6 +43,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -53,6 +54,8 @@ import (
 	"regexp"
 	"strconv"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -68,6 +71,9 @@ type sockStation struct {
 	conn net.Conn
 	rd   []byte
 	wr   []byte
+
+	expectExit atomic.Bool // set by the test just before SIGTERM
+	exited     bool        // only the lockstep goroutine reads or writes this
 }
 
 type sockSim struct {
@@ -213,8 +219,22 @@ func (c *sockChannel) Close() {
 	c.stdout.Close()
 }
 
+// Only a connection close at a block boundary counts as an expected exit.
+func (st *sockStation) left(err error) bool {
+	if !st.expectExit.Load() || !(errors.Is(err, io.EOF) ||
+		errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ECONNRESET)) {
+		return false
+	}
+	fmt.Printf("SOCKSIM %s exited; continuing with silence\n", st.name)
+	st.exited = true
+	return true
+}
+
 // sendSim writes one sim->station frame.
 func (st *sockStation) sendSim(seq, vnowMs uint64, samples []int16) error {
+	if st.exited {
+		return nil
+	}
 	n := uint16(len(samples))
 	total := sockHdrSim + int(n)*2
 	if cap(st.wr) < 4+total {
@@ -228,16 +248,27 @@ func (st *sockStation) sendSim(seq, vnowMs uint64, samples []int16) error {
 	for i, s := range samples {
 		binary.LittleEndian.PutUint16(buf[22+i*2:], uint16(s))
 	}
-	_, err := st.conn.Write(buf)
+	written, err := st.conn.Write(buf)
+	if err != nil && written == 0 && st.left(err) {
+		return nil
+	}
 	return err
 }
 
 // recvStation reads one station->sim frame: the audio it transmitted this
 // block, and whether its PTT was keyed.
 func (st *sockStation) recvStation() (ptt uint8, samples []int16, err error) {
+	// An intentional engine exit removes one transmitter, not the
+	// other receiver's clock. Never forgive a partial station frame.
+	if st.exited {
+		return 0, make([]int16, sockBlockSamples), nil
+	}
 	var lenbuf [4]byte
-	if _, err = io.ReadFull(st.conn, lenbuf[:]); err != nil {
-		return
+	if read, e := io.ReadFull(st.conn, lenbuf[:]); e != nil {
+		if read == 0 && st.left(e) {
+			return 0, make([]int16, sockBlockSamples), nil
+		}
+		return 0, nil, e
 	}
 	total := int(binary.LittleEndian.Uint32(lenbuf[:]))
 	if total < sockHdrSta {
@@ -277,7 +308,8 @@ func startSockSim(ctx context.Context, chBin, pathA, pathB string,
 		return nil, err
 	}
 	simCtx, cancel := context.WithCancel(ctx)
-	s := &sockSim{lnA: lnA, lnB: lnB, cancel: cancel}
+	s := &sockSim{lnA: lnA, lnB: lnB, cancel: cancel,
+		a: &sockStation{name: "A"}, b: &sockStation{name: "B"}}
 
 	fwdCh, err := startSockChannel(simCtx, chBin, fwd)
 	if err != nil {
@@ -312,8 +344,7 @@ func startSockSim(ctx context.Context, chBin, pathA, pathB string,
 		if ra.err != nil || rb.err != nil {
 			return
 		}
-		s.a = &sockStation{name: "A", conn: ra.c}
-		s.b = &sockStation{name: "B", conn: rb.c}
+		s.a.conn, s.b.conn = ra.c, rb.c
 		defer ra.c.Close()
 		defer rb.c.Close()
 		s.run(simCtx)
