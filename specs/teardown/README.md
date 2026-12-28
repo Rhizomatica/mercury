@@ -300,10 +300,17 @@ on the air (#586).  A DISCONNECT that is never retried, ABORT's (`SAbortKey`,
 back to back in one keydown when it goes on the control mode to a peer
 that last reported hearing that mode below -3 dB
 (`unretried_disconnect_copies`, `car_peer_hears_ctl_marginal`); to any
-other peer, and on the floor, it is one frame.  The model's single lossy
-message stands for both copies: the peer gets the DISCONNECT unless both
-are lost, a lower loss rate for the same message, which the lossy config
-already allows to go either way.  So the model is unchanged.  The timing
+other peer, and on the floor, it is one frame.  Only the current
+session's report counts.  **CopyScope** checks this choice separately:
+a refused narrow answer does not inherit the previous peer's second
+copy, while a caller ending a live session keeps the report through
+teardown.  Its mutants use the retained report unconditionally or only
+while the carousel is still active.
+
+The main model's single lossy message stands for both copies: the
+peer gets the DISCONNECT unless both are lost, a lower loss rate for
+the same message, which the lossy config already allows to go either
+way.  So the model is unchanged.  The timing
 counts both copies: `abort_key_by` and `abort_fallback` use the air time
 of all of them (`unretried_disconnect_air_ms`), so the out-of-turn keydown
 is still off the air a margin before the host's hop, and an out-of-turn

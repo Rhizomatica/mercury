@@ -2227,7 +2227,7 @@ void test_disconnect_drops_the_estimate_on_return_to_idle(void)
 }
 
 /* DISCONNECTs a caller keys when it hangs up at once and is never answered. */
-static unsigned unanswered_disconnects(bool tell_twice, bool in_teardown, bool floor)
+static unsigned unanswered_disconnects(bool tell_twice, bool in_teardown, bool floor, float call_db)
 {
     arq_fsm_init(&sess);
     snprintf(arq_conn.my_call_sign, CALLSIGN_MAX_SIZE, "%s", "AAA");
@@ -2241,7 +2241,7 @@ static unsigned unanswered_disconnects(bool tell_twice, bool in_teardown, bool f
     ev = make_event(ARQ_EV_RX_ACCEPT);
     ev.session_id = sess.session_id;
     ev.car_ctl_deaf = floor;                /* it hears us on the MFSK floor only */
-    ev.car_call_snr = floor ? -20.0f : 10.0f;
+    ev.car_call_snr = call_db;
     strncpy(ev.remote_call, "DST1", CALLSIGN_MAX_SIZE);
     arq_fsm_dispatch(&sess, &ev);
     TEST_ASSERT_EQUAL_INT(ARQ_CONN_CONNECTED, sess.conn_state);
@@ -2282,12 +2282,12 @@ void test_a_callers_refusal_over_encryption_goes_in_two_copies(void)
 {
     test_callbacks.send_pattern = no_pattern;       /* the floor needs one */
     arq_fsm_set_callbacks(&test_callbacks);
-    TEST_ASSERT_EQUAL_UINT(2, unanswered_disconnects(true, false, false));
+    TEST_ASSERT_EQUAL_UINT(2, unanswered_disconnects(true, false, false, 10.0f));
     TEST_ASSERT_EQUAL_INT(sess.control_mode, fake_send_tx_frame_fake.arg1_val);
-    TEST_ASSERT_EQUAL_UINT(2, unanswered_disconnects(true, true, false));
-    TEST_ASSERT_EQUAL_UINT(1, unanswered_disconnects(true, false, true));
+    TEST_ASSERT_EQUAL_UINT(2, unanswered_disconnects(true, true, false, 10.0f));
+    TEST_ASSERT_EQUAL_UINT(1, unanswered_disconnects(true, false, true, -20.0f));
     TEST_ASSERT_EQUAL_INT(MERCURY_MODE_MFSK, fake_send_tx_frame_fake.arg1_val);
-    TEST_ASSERT_EQUAL_UINT(1, unanswered_disconnects(false, false, false));
+    TEST_ASSERT_EQUAL_UINT(1, unanswered_disconnects(false, false, false, 10.0f));
     test_callbacks.send_pattern = NULL;
     arq_fsm_set_callbacks(&test_callbacks);
 }
@@ -5614,7 +5614,13 @@ void test_answer_bw500_off_ends_a_wide_call_answered_narrow(void)
         setUp();
         arq_protocol_set_answer_bw500(false);
         bool listen = i < 2;
-        /* an earlier session's floor must not carry the DISCONNECT */
+        /* Two copies for a weak peer in the current session, not for
+         * a subsequent call that never started its own carousel. */
+        int saved_bw = arq_conn.bw;
+        TEST_ASSERT_EQUAL_UINT(2, unanswered_disconnects(false, false, false, -6.0f));
+        arq_conn.bw = saved_bw;
+        TEST_ASSERT_FALSE(sess.car_session);
+        /* The previous floor must not carry the DISCONNECT either. */
         sess.ctl_floor_at_stop = true;
         sess.floor_mode = MERCURY_MODE_MFSK_N32;
         call_answered_at(bws[i % 2], ARQ_BANDWIDTH_NARROW_HZ);

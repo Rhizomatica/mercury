@@ -713,7 +713,9 @@ static int unretried_disconnect_copies(const arq_session_t *sess)
         return 1;
     if (sess->teardown == ARQ_TD_TELL_TWICE)
         return 2;
-    return car_peer_hears_ctl_marginal(sess->car) ? 2 : 1;
+    /* Until the carousel starts, its storage still belongs to the last
+     * session. Its peer's report cannot justify repeating this refusal. */
+    return sess->car_session && car_peer_hears_ctl_marginal(sess->car) ? 2 : 1;
 }
 
 /* The air time of a DISCONNECT that is never retried, all its copies. */
