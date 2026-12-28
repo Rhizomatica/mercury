@@ -4,10 +4,10 @@
 \* DISCONNECT or the reply). Acknowledged tries need no retry.
 EXTENDS Naturals
 CONSTANT Mutant
-VARIABLES phase, eligible, weakCtl, peerDone, budget, left, host, first, txEnd,
+VARIABLES phase, eligible, reports, peerDone, budget, left, host, first, txEnd,
           stagger, peer, delay,
           length, sensed, due, retry, retryMode
-vars == <<phase, eligible, weakCtl, peerDone, budget, left, host, first, txEnd,
+vars == <<phase, eligible, reports, peerDone, budget, left, host, first, txEnd,
           stagger, peer, delay,
           length, sensed, due, retry, retryMode>>
 
@@ -23,7 +23,7 @@ PeerEnd == PeerStart + length
 Init ==
     /\ phase = "ready"
     /\ eligible \in BOOLEAN   \* fresh bilateral reports, wide, not deaf
-    /\ weakCtl \in BOOLEAN    \* last control reading this turn below the limit
+    /\ reports \in {"strong", "weakLocal", "weakPeer"}  \* car_short_disconnect
     /\ peerDone \in BOOLEAN   \* S sent M_END, no peer data open
     /\ budget \in 0..2 /\ left = budget /\ host = "none"
     /\ stagger \in {0, 2000}
@@ -36,13 +36,13 @@ Init ==
 
 Send ==
     /\ phase = "ready"
-    /\ first' = IF eligible /\ budget > 0 /\ (~weakCtl \/ Mutant = "weak")
+    /\ first' = IF eligible /\ budget > 0 /\ (reports = "strong" \/ Mutant = "weak")
                     /\ (peerDone \/ Mutant = "peer")
                 THEN "PSKC" ELSE "DATAC16"
     /\ txEnd' \in (IF first' = "PSKC" THEN {1900,2200} ELSE {4050,4350})
     /\ due' = 8000 + stagger
     /\ phase' = IF budget > 0 THEN "waiting" ELSE "done"
-    /\ UNCHANGED <<eligible, weakCtl, peerDone, budget, left, host, stagger, peer, delay, length, sensed,
+    /\ UNCHANGED <<eligible, reports, peerDone, budget, left, host, stagger, peer, delay, length, sensed,
                    retry, retryMode>>
 
 \* Stop retrying when the host commands it, even after a short try.
@@ -51,14 +51,14 @@ Abort ==
     /\ phase = "waiting" /\ host' = "abort"
     /\ left' = IF first = "PSKC" /\ Mutant = "abort" THEN 1 ELSE 0
     /\ phase' = IF left' = 0 THEN "done" ELSE "waiting"
-    /\ UNCHANGED <<eligible, weakCtl, peerDone, budget, first, txEnd, stagger, peer,
+    /\ UNCHANGED <<eligible, reports, peerDone, budget, first, txEnd, stagger, peer,
                    delay, length, sensed, due, retry, retryMode>>
 
 Release ==
     /\ phase = "waiting" /\ host' = "off"
     /\ left' = IF Mutant = "release" THEN left ELSE 0
     /\ phase' = IF left' = 0 THEN "done" ELSE "waiting"
-    /\ UNCHANGED <<eligible, weakCtl, peerDone, budget, first, txEnd, stagger, peer,
+    /\ UNCHANGED <<eligible, reports, peerDone, budget, first, txEnd, stagger, peer,
                    delay, length, sensed, due, retry, retryMode>>
 
 \* A crossed control can be sent by S even if it missed M. Without
@@ -73,12 +73,12 @@ Retry ==
        IN retry' = Later(clear, logged)
     /\ retryMode' = IF Mutant = "repeat" THEN first ELSE "DATAC16"
     /\ phase' = "done"
-    /\ UNCHANGED <<eligible, weakCtl, peerDone, budget, host, first, txEnd, stagger, peer, delay,
+    /\ UNCHANGED <<eligible, reports, peerDone, budget, host, first, txEnd, stagger, peer, delay,
                    length, sensed, due>>
 
 Next == Send \/ Abort \/ Release \/ Retry \/ (phase = "done" /\ UNCHANGED vars)
 Spec == Init /\ [][Next]_vars
-Spare == first = "PSKC" => eligible /\ budget > 0 /\ ~weakCtl
+Spare == first = "PSKC" => eligible /\ budget > 0 /\ reports = "strong"
 NotFirstNotice == first = "PSKC" => peerDone
 Aborted == host = "abort" => phase = "done" /\ left = 0 /\ retry = 0
 Released == host = "off" => phase = "done" /\ left = 0 /\ retry = 0

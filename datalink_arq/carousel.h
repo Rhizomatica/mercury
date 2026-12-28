@@ -195,8 +195,6 @@ typedef struct {
     float    snr_last;              /* ...and its latest reading */
     uint64_t snr_ms;                /* ...and when it came */
     bool     snr_valid;
-    float    ctl_snr_last;          /* latest control reading, even during data */
-    uint64_t ctl_snr_ms;            /* frame end, not decoder return */
     float    snr_move;              /* how far a data frame's reading moves
                                      * from the one before, smoothed (dB) */
     float    snr_data_last;         /* ...the reading before, */

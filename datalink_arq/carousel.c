@@ -4384,10 +4384,8 @@ bool car_short_disconnect(const car_t *c, uint64_t now)
     if (c->peer_snr_ms <= 1 || now - c->peer_snr_ms > TURN_QUANTUM_MS ||
         !c->snr_valid || !c->snr_ms || now - c->snr_ms > TURN_QUANTUM_MS) return false;
     const float line = ARQ_SNR_MIN_CTL_FAST_DB + CTL_FAST_MARGIN_DB;
-    /* #501 keeps control readings out of the rung estimate during data.
-     * They still say how the short control mode itself is likely to fare. */
-    if (c->ctl_snr_ms && now - c->ctl_snr_ms <= TURN_QUANTUM_MS && c->ctl_snr_last < line)
-        return false;
+    /* As on the rungs (#501), use the data estimate while data is
+     * coming. A sudden fade can cost the ordinary retry. */
     float db = peer_hears_me_db(c);
     return c->peer_snr_db >= line && c->snr_ema >= line && c->snr_last >= line &&
            (isnan(db) || db >= line);
@@ -4454,10 +4452,6 @@ bool car_on_frame(car_t *c, uint64_t now, const uint8_t *bytes, size_t len, int 
     if (c->rx_late) car_trace(c, "rx frame decoded %u ms late: data only", age_ms);
     now = when;
     if (isfinite(snr_db)) {
-        if (control && now >= c->ctl_snr_ms) {
-            c->ctl_snr_last = snr_db;
-            c->ctl_snr_ms = now;
-        }
         float ema = c->snr_valid ? 0.7f * c->snr_ema + 0.3f * snr_db : snr_db;
         /* A control-mode frame's reading, with a data frame of the peer's
          * heard within CTL_READING_DATA_MS, does not move the rung estimate:

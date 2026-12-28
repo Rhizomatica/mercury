@@ -59,15 +59,16 @@ NVIS, unchanged at the weak end, where control stays on DATAC16.
 
 The caller can also answer the callee's M_END with a first DISCONNECT
 on PSKC if it has a retry left and no outstanding data from the peer.
-This needs readings from the data exchange in both directions
-within 30 s, all at least 6 dB, with control off the floor.  It keeps
-the plain CRC, the reply window and the usual guards.  A weak latest
-control reading in this interval rules it out even when that reading
-does not affect the data rungs.  If the short frame goes unanswered
-the retry uses the ordinary control mode.  ABORT and LISTEN OFF still
-cancel further tries: the caller's own hang-up, without M_END from the
-peer, must therefore use the ordinary mode from the start.  The callee,
-a lost session and a one-shot disconnect keep their old modes.
+This needs the carousel's estimates in both directions within 30 s,
+at least 6 dB, with control off the floor.  As for the data rungs
+(#501), a control reading while data is recent does not update the
+local estimate or its age.  A sudden fade can therefore cost a retry.
+The short frame keeps the plain CRC, the reply window and the usual
+guards.  If it goes unanswered the retry uses the ordinary control
+mode.  ABORT and LISTEN OFF still cancel further tries: the caller's
+own hang-up, without M_END from the peer, must therefore use the
+ordinary mode from the start.  The callee, a lost session and a
+one-shot disconnect keep their old modes.
 
 At BW500, PSKC is too wide.  A strong data signal need not mean that
 DATAC16 gets through.  If the callee is still heard but its answers are

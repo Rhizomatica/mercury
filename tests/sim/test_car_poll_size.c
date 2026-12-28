@@ -82,9 +82,9 @@ void test_poll_carries_the_peers_snr_to_the_ui(void)
     TEST_ASSERT_EQUAL_UINT64(0, at);
 }
 
-/* The data reading governs the rungs (#501), but a weak control
- * reading should still veto a PSKC DISCONNECT. */
-void test_short_disconnect_checks_the_latest_control_reading(void)
+/* The short answer follows the same readings as the rungs (#501).
+ * A narrow control frame can read low while the data still gets through. */
+void test_short_disconnect_uses_the_carousel_readings(void)
 {
     car.master = true;
     car.end_req = CAR_END_WISH;
@@ -107,12 +107,17 @@ void test_short_disconnect_checks_the_latest_control_reading(void)
     TEST_ASSERT_EQUAL_UINT64(1000, car.snr_ms);
     TEST_ASSERT_EQUAL_FLOAT(12.0f, car.snr_last);
     TEST_ASSERT_EQUAL_FLOAT(12.0f, car.snr_ema);
-    TEST_ASSERT_FALSE(car_short_disconnect(&car, 26000));
-    car_on_frame(&car, 27000, b, sizeof(b), ARQ_CONTROL_MODE_FAST, true, 9.0f, 0);
-    TEST_ASSERT_TRUE(car_short_disconnect(&car, 27000));
-    /* A delayed observation is older than that recovery. */
-    car_on_frame(&car, 28000, b, sizeof(b), ARQ_CONTROL_MODE, true, 0.0f, 2000);
-    TEST_ASSERT_TRUE(car_short_disconnect(&car, 28000));
+    TEST_ASSERT_TRUE(car_short_disconnect(&car, 26000));
+    /* The controls must not renew the local data reading. */
+    TEST_ASSERT_FALSE(car_short_disconnect(&car, 32000));
+    /* Without recent data the same controls supply the estimate. */
+    car.peer_data_ms = 0;
+    for (int i = 1; i <= 4; i++)
+        car_on_frame(&car, 32000 + 3000 * i, b, sizeof(b), ARQ_CONTROL_MODE, true, 0.0f, 0);
+    TEST_ASSERT_EQUAL_UINT64(44000, car.snr_ms);
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, car.snr_last);
+    TEST_ASSERT_EQUAL_FLOAT(12.0f, car.peer_snr_db);
+    TEST_ASSERT_FALSE(car_short_disconnect(&car, 44000));
 }
 
 /* The caller's seed from the ACCEPT: a 0 dB report is a report, with or
@@ -190,7 +195,7 @@ int main(void)
     RUN_TEST(test_an_answered_banner_is_not_backlog);
     RUN_TEST(test_unretired_data_still_counts_otherwise);
     RUN_TEST(test_poll_carries_the_peers_snr_to_the_ui);
-    RUN_TEST(test_short_disconnect_checks_the_latest_control_reading);
+    RUN_TEST(test_short_disconnect_uses_the_carousel_readings);
     RUN_TEST(test_connect_report_of_0_db_is_kept);
     return UNITY_END();
 }
