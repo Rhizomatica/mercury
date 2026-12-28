@@ -438,6 +438,7 @@ static void fire_pending(sim_t *s, sim_pending_t *p)
         static arq_event_t cev;
         memset(&cev, 0, sizeof(cev));
         cev.id           = ARQ_EV_RX_CAROUSEL;
+        cev.rx_frame_seed = p->seed;
         cev.mode         = p->mode;
         cev.from_control = control;
         cev.rx_listener_seed = listener ? p->seed : 0;
