@@ -2710,7 +2710,7 @@ static void process_received_frame(const uint8_t *data,
     if (seeded)
     {
         if (arq_policy_ready)
-            arq_handle_carousel_frame(data, payload_nbytes, mode,
+            arq_handle_carousel_frame(data, nbytes_out, mode,
                                       ARQ_MODE_IS_CONTROL(mode), snr_est, age_ms, fade_db);
         return;
     }

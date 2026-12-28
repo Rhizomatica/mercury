@@ -184,6 +184,43 @@ static void expect_event(arq_event_id_t id)
     TEST_ASSERT_EQUAL_INT(id, ev.id);
 }
 
+/* The decoder can release its lock under the old answer, then enqueue
+ * only when a different session is current. The event belongs to the
+ * answer that matched the frame, not the one current at enqueue. */
+void test_queue_keeps_the_session_of_the_decoded_round(void)
+{
+    uint8_t frame[10] = { 0x11, 0x22, 0, 0x33, 0x44, 0, 0x55, 0x66 };
+    uint16_t crc = freedv_gen_crc16(frame, 8);
+    uint16_t seed = 0x38B1;
+    frame[8] = (uint8_t)((crc ^ seed) >> 8);
+    frame[9] = (uint8_t)(crc ^ seed);
+    uint16_t saved = g_sess.crc_seed;
+    g_sess.crc_seed = 0x41B2;
+    arq_event_t round = { .id = ARQ_EV_RX_CAROUSEL, .mode = FREEDV_MODE_DATAC16,
+                          .from_control = true };
+    enqueue_round(&round, frame, sizeof(frame));
+    g_sess.crc_seed = saved;
+    arq_event_t ev;
+    pthread_mutex_lock(&g_evq_lock);
+    bool got = evq_pop_locked(&ev);
+    pthread_mutex_unlock(&g_evq_lock);
+    TEST_ASSERT_TRUE(got);
+    TEST_ASSERT_EQUAL_INT(ARQ_EV_RX_CAROUSEL, ev.id);
+    TEST_ASSERT_EQUAL_UINT16(seed, ev.rx_frame_seed);
+    TEST_ASSERT_EQUAL_UINT(8, ev.payload_len);
+    TEST_ASSERT_EQUAL_UINT8_ARRAY(frame, ev.payload, 8);
+
+    /* A plain trailer, an empty payload and an oversized round cannot
+     * become a seeded event or be truncated into a different one. */
+    frame[8] = (uint8_t)(crc >> 8);
+    frame[9] = (uint8_t)crc;
+    enqueue_round(&round, frame, sizeof(frame));
+    enqueue_round(&round, frame, 2);
+    uint8_t large[sizeof(ev.payload) + 3] = {0};
+    enqueue_round(&round, large, sizeof(large));
+    TEST_ASSERT_EQUAL_UINT(0, g_evq_count);
+}
+
 /* A host burst while the event loop is still in a dispatch. Closing the
  * buffered channel lets the real bridge drain it synchronously. */
 void test_payload_burst_leaves_room_for_disconnect(void)
@@ -859,6 +896,7 @@ void test_unanswered_call_does_not_inherit_a_released_bandwidth(void)
 int main(void)
 {
     UNITY_BEGIN();
+    RUN_TEST(test_queue_keeps_the_session_of_the_decoded_round);
     RUN_TEST(test_decoded_zero_db_is_a_sample_for_the_next_average);
     RUN_TEST(test_idle_decoder_does_not_seed_the_next_session);
     RUN_TEST(test_reactor_drains_while_a_delivery_waits_under_the_session_lock);

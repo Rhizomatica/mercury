@@ -495,9 +495,11 @@ the two timers in LISTENING, not the caller's lost-peer watchdog.
 
 A callee that sent an ACCEPT can still hear its caller's first frame
 after returning to LISTENING. Model a CALL and that old first frame
-reaching the reactor in either order. Stop at connection or the guard
-before another ACCEPT. The actual receive event has no station ID:
-it can complete the call only while the matching seed is live.
+reaching the reactor in either order, including a frame queued across
+the next ACCEPT. The round carries no station ID. Its event must name
+the seed it matched at decode, not the one current at enqueue or
+dispatch. A mismatch must neither update last_rx_ms nor prevent the
+first valid round from completing the new call.
 
 Only a repeat of the same session ID, remote callsign **and** dialled
 local callsign may inherit the old answer. An unanswerable late or
@@ -505,13 +507,18 @@ refused CALL leaves a live fallback in place. A fresh, accepted new
 call is pending but cannot be completed by the old frame. If no ACCEPT
 went out, there is no fallback: the session bandwidth was released
 and even the same CALL has to negotiate it again. The two deadlines
-above and the caller's subsequent frames are outside this check.
+above and further traffic after connection are outside this check.
+Seeds are symbolic: a repeat keeps its seed, and different answers
+are assumed to have distinct nonzero seeds. This does not model CRC
+collisions or errors in decoding the radio signal.
 
-`FallbackHandoff.cfg` reaches 160 states. The `Mut_fh_*` cases keep the
+`FallbackHandoff.cfg` reaches 207 states. The `Mut_fh_*` cases keep the
 old seed for every caller (`carry`), compare an incomplete identity
 (`sid`, `station`, `local`), forget the original answer on a repeat
 (`drop`), take over on a late or refused CALL (`late`, `refused`),
-or reuse the released bandwidth of an unanswered CALL (`empty`).
+reuse the released bandwidth of an unanswered CALL (`empty`), accept
+any live seed (`any`), refresh the clock on a stale round (`clock`),
+or block the next valid round after it (`stuck`).
 
 ## The hold for a busy callee (`CallHold`, #677)
 

@@ -878,8 +878,8 @@ static void send_disconnect_reply(arq_session_t *sess)
  * Carousel data plane
  *
  * CONNECTED runs datalink_arq/carousel.c.  The ACCEPT is the carousel's first
- * poll.  Its frames carry the session in their CRC (crc_seed), so a seeded
- * frame reaching the FSM is this session's by construction.
+ * poll.  Its frames carry the session in their CRC (crc_seed). Check the
+ * matched seed again at dispatch: the session can change while queued.
  * ====================================================================== */
 
 
@@ -3615,6 +3615,13 @@ static bool is_session_bound_rx_event(arq_event_id_t id)
 void arq_fsm_dispatch(arq_session_t *sess, const arq_event_t *ev)
 {
     if (!sess || !ev)
+        return;
+
+    /* Unlike a CALL, a round carries no callsigns. A decoder may have
+     * finished it under an earlier ACCEPT, before a new caller took over.
+     * Drop it before changing last_rx_ms or notifying the host. */
+    if (ev->id == ARQ_EV_RX_CAROUSEL &&
+        (!ev->rx_frame_seed || ev->rx_frame_seed != sess->crc_seed))
         return;
 
     /* The application ended the session (DISCONNECT, ABORT, or its TCP client

@@ -114,6 +114,8 @@ static void test_dispatch(arq_session_t *s, arq_event_t *e)
             t.id = ARQ_EV_TIMER_RETRY;
             arq_fsm_dispatch(s, &t);
         }
+        if (!e->rx_frame_seed)
+            e->rx_frame_seed = s->crc_seed;
     }
     if (e->id == ARQ_EV_RX_ACCEPT && e->car_called_crc == 0)
         e->car_called_crc = arq_protocol_callsign_crc16(s->remote_call);
@@ -1260,6 +1262,7 @@ void test_listening_late_first_call_waits_for_the_next(void)
 static void replace_accept_fallback(arq_event_t ev)
 {
     accept_once_then_fall_back();
+    uint16_t old = sess.crc_seed;
     arq_fsm_dispatch(&sess, &ev);
     TEST_ASSERT_EQUAL_INT(ARQ_CONN_ACCEPTING, sess.conn_state);
     TEST_ASSERT_EQUAL_UINT8(ev.session_id, sess.session_id);
@@ -1267,6 +1270,7 @@ static void replace_accept_fallback(arq_event_t ev)
     TEST_ASSERT_EQUAL_STRING(ev.local_call, sess.local_call);
     RESET_FAKE(fake_notify_connected);
     ev = make_event(ARQ_EV_RX_CAROUSEL);
+    ev.rx_frame_seed = old;
     ev.payload_len = 8;
     arq_fsm_dispatch_ends_listening(&sess, &ev);
     TEST_ASSERT_EQUAL_INT(0, fake_notify_connected_fake.call_count);
@@ -1274,6 +1278,17 @@ static void replace_accept_fallback(arq_event_t ev)
     TEST_ASSERT_EQUAL_UINT16(0, sess.crc_seed);
     TEST_ASSERT_EQUAL_INT(1, accepts_after_guard());
     TEST_ASSERT_NOT_EQUAL(0, sess.crc_seed);
+    TEST_ASSERT_NOT_EQUAL(old, sess.crc_seed);
+    /* Another old frame can surface after the new ACCEPT, too. */
+    uint64_t deadline = sess.deadline_ms;
+    uint64_t last = sess.last_rx_ms;
+    mock_set_uptime_ms(80000);
+    arq_fsm_dispatch_ends_listening(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(0, fake_notify_connected_fake.call_count);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_ACCEPTING, sess.conn_state);
+    TEST_ASSERT_EQUAL_UINT64(deadline, sess.deadline_ms);
+    TEST_ASSERT_EQUAL_UINT64(last, sess.last_rx_ms);
+    ev.rx_frame_seed = sess.crc_seed;
     arq_fsm_dispatch_ends_listening(&sess, &ev);
     TEST_ASSERT_EQUAL_INT(ARQ_CONN_CONNECTED, sess.conn_state);
     TEST_ASSERT_EQUAL_INT(1, fake_notify_connected_fake.call_count);
@@ -1328,6 +1343,7 @@ void test_fallback_repeat_keeps_the_first_accept(void)
     TEST_ASSERT_EQUAL_INT(ARQ_CONN_ACCEPTING, sess.conn_state);
     TEST_ASSERT_EQUAL_UINT16(seed, sess.crc_seed);
     ev = make_event(ARQ_EV_RX_CAROUSEL);
+    ev.rx_frame_seed = seed;
     ev.payload_len = 8;
     arq_fsm_dispatch_ends_listening(&sess, &ev);
     TEST_ASSERT_EQUAL_INT(ARQ_CONN_CONNECTED, sess.conn_state);
@@ -1357,6 +1373,7 @@ void test_fallback_keeps_the_answer_across_a_late_call(void)
         ev.session_id++;
     }
     ev = make_event(ARQ_EV_RX_CAROUSEL);
+    ev.rx_frame_seed = seed;
     ev.payload_len = 8;
     arq_fsm_dispatch_ends_listening(&sess, &ev);
     TEST_ASSERT_EQUAL_INT(ARQ_CONN_CONNECTED, sess.conn_state);

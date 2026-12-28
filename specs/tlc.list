@@ -51,6 +51,9 @@ connect   Mut_fh_drop                      FallbackHandoff    KeepOriginal      
 connect   Mut_fh_late                      FallbackHandoff    NoTakeover             quick
 connect   Mut_fh_refused                   FallbackHandoff    NoTakeover             quick
 connect   Mut_fh_empty                     FallbackHandoff    Pending                quick
+connect   Mut_fh_any                       FallbackHandoff    NoHandoff              quick
+connect   Mut_fh_clock                     FallbackHandoff    OldClock               quick
+connect   Mut_fh_stuck                     FallbackHandoff    KeepCurrent            quick
 connect   CallHold                         CallHold           ok                     long
 connect   CallHold_bounded                 CallHold           ok                     quick
 connect   CallHold_frames                  CallHold           ok                     quick
