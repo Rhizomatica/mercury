@@ -624,6 +624,11 @@ the caller is free when the retry interval running ends (or the peer
 answers), and the callee at once.  Its `DISCONNECTED\r` too comes at once
 and is the session's only one.
 
+If the peer has already hung up and our reply is still waiting for its
+slot, `ABORT` or `LISTEN OFF` cancels that reply and any deferred redial.
+A reply already queued for transmission may finish. An ordinary
+`DISCONNECT` cancels the redial but still lets the reply go out.
+
 ---
 
 ### VERSION

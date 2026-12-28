@@ -1335,6 +1335,13 @@ static void handle_cmd(const arq_cmd_msg_t *msg)
         /* The host takes the radio: an ID owed after a session would go on
          * a channel it may have left (STATION-ID-PLAN.md). */
         pthread_mutex_lock(&g_sess_lock);
+        if (g_sess.conn_state == ARQ_CONN_DISCONNECTED && arq_fsm_notice_owed(&g_sess))
+        {
+            /* The reply still holds the old session's end callback.
+             * It must not arm a fresh ID after this release. */
+            g_sid_session = false;
+            sid_cancel_connect("LISTEN OFF");
+        }
         if (g_sid.owed == STATION_ID_OWED_END)
         {
             station_id_unowe(&g_sid, STATION_ID_OWED_END);
@@ -1377,7 +1384,11 @@ static void handle_cmd(const arq_cmd_msg_t *msg)
          * Locks are taken one at a time (never nested), keeping the leaf
          * ordering described at g_conn_lock. */
         pthread_mutex_lock(&g_sess_lock);
+        /* A peer hang-up already shows DISCONNECTED while the reply
+         * waits or is on air. Its end callback has not run yet either. */
         bool tearing_down = (g_sess.conn_state == ARQ_CONN_DISCONNECTING) ||
+                            (g_sess.conn_state == ARQ_CONN_DISCONNECTED &&
+                             arq_fsm_notice_owed(&g_sess)) ||
                             (g_sess.conn_state == ARQ_CONN_CONNECTED &&
                              g_sess.teardown == ARQ_TD_DRAINING);
         /* With the station ID on, held here until the ID is out (sid_tick):
@@ -3141,8 +3152,11 @@ size_t arq_discard_stale_tx(void)
 
         if (!sess_lock_for_reactor())
             break;       /* busy for a second: a session is at work, not idle */
+        /* CONNECT may already own the bytes while it waits for the
+         * previous reply or for our station ID. */
         idle = (g_sess.conn_state == ARQ_CONN_DISCONNECTED ||
-                g_sess.conn_state == ARQ_CONN_LISTENING);
+                g_sess.conn_state == ARQ_CONN_LISTENING) &&
+               !g_sess.pending_connect_call[0] && !g_sid_connect[0];
         if (idle)
         {
             pthread_mutex_lock(&g_app_tx_mtx);

@@ -295,6 +295,13 @@ teardown  SessionTeardown_linger           SessionTeardown    ok                
 teardown  SessionTeardown_linger_lossy     SessionTeardown    ok                     huge
 teardown  SessionTeardown_lossy            SessionTeardown    ok                     long
 teardown  SessionTeardown_oneid            SessionTeardown    ok                     quick
+teardown  ReplyQueue                       ReplyQueue         ok                     quick
+teardown  Mut_guardbytes                   ReplyQueue         NoOld                  quick
+teardown  Mut_airbytes                     ReplyQueue         NoOld                  quick
+teardown  Mut_fsmbytes                     ReplyQueue         KeepNew                quick
+teardown  Mut_idbytes                      ReplyQueue         KeepNew                quick
+teardown  Mut_keylate                      ReplyQueue         NoLate                 quick
+teardown  Mut_rearmid                      ReplyQueue         NoRearm                quick
 teardown  RepeatEnd                        RepeatEnd          ok                     quick
 teardown  RepeatEnd_reached                RepeatEnd          NeverRepeated          quick
 teardown  Mut_repsilent                    RepeatEnd          ok                     quick

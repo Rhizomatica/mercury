@@ -329,6 +329,18 @@ DISCONNECT held for a clear channel past its key-by time goes as one copy.
 The sim tests above, and `test_car_ctl_loss_callee_abort_tells_the_caller`
 and `test_car_ctl_loss_caller_abort_tells_the_callee`, check that.
 
+The host during a peer's hang-up (**ReplyQueue**).  From the peer's
+DISCONNECT until our reply is out the connection state already reads
+DISCONNECTED.  The command bridge must still clear the old queue on a
+redial, before the next call owns it.  Reopening the data socket must
+then keep the new bytes even while the call is deferred or held for a
+station ID.  LISTEN OFF or ABORT cancels an unqueued reply; only LISTEN
+OFF also gives up the channel for the station ID.  A reply already
+queued may finish.  The six mutants miss a flush in either phase, lose
+either kind of held call's bytes, key late, or rearm the ID.  This
+single-redial model starts at command handling and application queue
+writes.  It does not order the separate TCP command and payload buses.
+
 The ABORT hold (#560).  The DISCONNECTED at the ABORT is what BPQ32's port
 takes as the session's end: its scan restarts 15 s later, and at BW500 the
 peer's frame on the air can outlast that (2026-11-13, K7EK's ABORT at

@@ -668,6 +668,97 @@ static void end_arrival(void)
     arq_set_tnc_callbacks(NULL);
 }
 
+/* The peer ended the session. DISCONNECTED is already visible to the
+ * command bridge, but the reply, then the host's notice, are still owed. */
+static void peer_ended(void)
+{
+    static const arq_fsm_callbacks_t cbs = { .send_tx_frame = no_frame, .send_pattern = no_pattern };
+    arq_fsm_set_callbacks(&cbs);
+    arq_fsm_init(&g_sess);
+    g_sess.conn_state = ARQ_CONN_CONNECTED;
+    g_sess.session_id = 5;
+    dispatch(ARQ_EV_RX_DISCONNECT);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_DISCONNECTED, g_sess.conn_state);
+    TEST_ASSERT_EQUAL_INT(ARQ_TD_REPLYING, g_sess.teardown);
+}
+
+static void redial_during_reply(bool keyed)
+{
+    peer_ended();
+    if (keyed)
+    {
+        dispatch(ARQ_EV_TIMER_ACK);
+        dispatch(ARQ_EV_TX_STARTED);
+        TEST_ASSERT_EQUAL_INT(ARQ_TD_NOTIFYING, g_sess.teardown);
+    }
+    uint8_t old[200] = { 1 };
+    TEST_ASSERT_EQUAL_INT(0, write_buffer(g_app_tx_buf, old, sizeof(old)));
+    arq_cmd_msg_t cmd = { .type = ARQ_CMD_CONNECT, .arg0 = "AAA", .arg1 = "BBB" };
+    handle_cmd(&cmd);
+    expect_event(ARQ_EV_APP_CONNECT);
+    size_t left = size_buffer(g_app_tx_buf);
+    end_arrival();
+    TEST_ASSERT_EQUAL_size_t_MESSAGE(0, left, "old bytes would go to the new station");
+}
+
+void test_redial_drops_old_bytes_before_the_peer_reply(void)
+{
+    redial_during_reply(false);
+}
+
+void test_redial_drops_old_bytes_during_the_peer_reply(void)
+{
+    redial_during_reply(true);
+}
+
+void test_data_reopen_keeps_a_queued_redials_bytes(void)
+{
+    peer_ended();
+    snprintf(g_sess.pending_connect_call, CALLSIGN_MAX_SIZE, "BBB");
+    uint8_t next[50] = { 2 };
+    TEST_ASSERT_EQUAL_INT(0, write_buffer(g_app_tx_buf, next, sizeof(next)));
+    size_t dropped = arq_discard_stale_tx();
+    end_arrival();
+    TEST_ASSERT_EQUAL_size_t(0, dropped);
+    TEST_ASSERT_EQUAL_size_t(sizeof(next), size_buffer(g_app_tx_buf));
+    TEST_ASSERT_EQUAL_size_t(sizeof(next), arq_discard_stale_tx()); /* really idle */
+}
+
+/* Even with the reply sent, the session-end callback can still owe an ID.
+ * LISTEN OFF must not leave either that ID or a redial to key after a hop. */
+void test_listen_off_during_peer_reply_releases_the_station_id(void)
+{
+    peer_ended();
+    snprintf(arq_conn.my_call_sign, CALLSIGN_MAX_SIZE, "AAA");
+    atomic_store(&g_sid_mode, STATION_ID_ALWAYS_ON);
+    sid_session_started(false);
+    TEST_ASSERT_TRUE(sid_hold_connect("BBB"));
+    arq_cmd_msg_t cmd = { .type = ARQ_CMD_LISTEN_OFF };
+    handle_cmd(&cmd);
+    expect_event(ARQ_EV_APP_STOP_LISTEN);
+    sid_session_ended();  /* from the old session's delayed callback */
+    bool clear = !g_sid_connect[0] && !atomic_load(&g_sid_holding) &&
+                 g_sid.owed == STATION_ID_OWED_NONE;
+    sid_cancel_connect("test");
+    station_id_unowe(&g_sid, STATION_ID_OWED_END);
+    atomic_store(&g_sid_mode, STATION_ID_ALLOW);
+    end_arrival();
+    TEST_ASSERT_TRUE(clear);
+}
+
+void test_data_reopen_keeps_the_call_held_for_the_station_id(void)
+{
+    g_sess.conn_state = ARQ_CONN_LISTENING;
+    snprintf(g_sid_connect, sizeof(g_sid_connect), "BBB");
+    atomic_store(&g_sid_holding, true);
+    uint8_t next[50] = { 2 };
+    TEST_ASSERT_EQUAL_INT(0, write_buffer(g_app_tx_buf, next, sizeof(next)));
+    size_t dropped = arq_discard_stale_tx();
+    sid_cancel_connect("test");
+    TEST_ASSERT_EQUAL_size_t(0, dropped);
+    TEST_ASSERT_EQUAL_size_t(sizeof(next), arq_discard_stale_tx());
+}
+
 void test_a_repeated_disconnect_answered_releases_the_scanner(void)
 {
     lock_on_a_frame();
@@ -843,6 +934,11 @@ int main(void)
     RUN_TEST(test_late_connect_handshake_sends_pending_again);
     RUN_TEST(test_abort_holds_a_scanner_until_the_disconnect_finishes);
     RUN_TEST(test_abort_hold_is_bounded_even_if_the_tx_worker_stalls);
+    RUN_TEST(test_redial_drops_old_bytes_before_the_peer_reply);
+    RUN_TEST(test_redial_drops_old_bytes_during_the_peer_reply);
+    RUN_TEST(test_data_reopen_keeps_a_queued_redials_bytes);
+    RUN_TEST(test_listen_off_during_peer_reply_releases_the_station_id);
+    RUN_TEST(test_data_reopen_keeps_the_call_held_for_the_station_id);
     RUN_TEST(test_a_repeated_disconnect_answered_releases_the_scanner);
     RUN_TEST(test_a_long_answer_keeps_the_scanner_held);
     RUN_TEST(test_an_answer_that_never_ends_releases_the_scanner);

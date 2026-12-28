@@ -1829,6 +1829,25 @@ static void fsm_disconnected(arq_session_t *sess, const arq_event_t *ev)
         }
         break;
 
+    case ARQ_EV_APP_STOP_LISTEN:
+    case ARQ_EV_APP_DISCONNECT:
+        /* The host may take the radio during the reply guard. Cancel
+         * a redial too, but let a reply already queued finish. A graceful
+         * DISCONNECT still wants the exchange to complete. */
+        if (answering_peer_end(sess))
+        {
+            sess->pending_connect_call[0] = '\0';
+            if (sess->teardown == ARQ_TD_REPLYING &&
+                (ev->id == ARQ_EV_APP_STOP_LISTEN || ev->abort))
+            {
+                HLOGI(LOG_COMP, "%s: dropping the pending DISCONNECT reply",
+                      ev->abort ? "ABORT" : "LISTEN OFF");
+                notify_session_ended(sess);
+                enter_idle_after_call(sess);
+            }
+        }
+        break;
+
     case ARQ_EV_APP_LISTEN:
         /* Still finishing the peer's teardown: the listen intent is recorded
          * (listen_enabled) and enter_idle_after_call() restores LISTENING once
