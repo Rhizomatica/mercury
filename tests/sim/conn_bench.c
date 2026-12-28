@@ -12,7 +12,8 @@
  * it with 16 bytes (a file's acknowledgement), and once A has those A hangs
  * up -- or, with "callee", A answers with 8 bytes and B hangs up once it has
  * them: an application hangs up after its peer's last word, by when its own
- * are acknowledged.  Prints, in seconds of virtual time:
+ * are acknowledged. Idle below means the FSM no longer owes the host
+ * its DISCONNECTED notice. Prints, in seconds of virtual time:
  *   connect=   A's CONNECT to A connected (-1: not in 10 min)
  *   connect_b= ...to B connected
  *   banner=    ...to B's banner delivered to A: what a user waits for
@@ -52,7 +53,10 @@ static const sim_mode_per_t NVIS[] = {
 static arq_conn_state_t st(sim_endpoint_t *ep) { return sim_endpoint_session(ep)->conn_state; }
 static bool idle(sim_endpoint_t *ep)
 {
-    return st(ep) == ARQ_CONN_DISCONNECTED || st(ep) == ARQ_CONN_LISTENING;
+    /* A peer's DISCONNECT enters DISCONNECTED before its reply
+     * has even keyed. The host still waits for the end of that
+     * reply. A later linger, on the other hand, is not host time. */
+    return !arq_fsm_notice_owed(sim_endpoint_session(ep));
 }
 
 int main(int argc, char **argv)
