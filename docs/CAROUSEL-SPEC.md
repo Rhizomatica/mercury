@@ -347,7 +347,7 @@ docs/CAROUSEL-ARQ.md, "Wire formats".
   below the control mode** (1 bit; the rung is then the floor) and the SNR
   it read the CALL at (dB). Reserved bits must be zero. The caller takes it only if session id, its own CRC and the called
   CRC all match. Plain CRC.
-- DISCONNECT: plain CRC, session-id bound (7 bits, F:3929-3937); on MFSK to a peer the carousel last saw as control-deaf (`session_ctl_mode`, F:963-969).
+- DISCONNECT: plain CRC, session-id bound (7 bits, F:3929-3937); on MFSK to a peer the carousel last saw as control-deaf (`session_ctl_mode`, F:963-969). Bytes 8 through 13 of DISCONNECT (zero-based, immediately after the 8-byte header) are reserved: send zero, ignore on receipt. They do not acknowledge data.
 
 ---
 

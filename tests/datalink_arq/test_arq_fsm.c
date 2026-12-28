@@ -2479,6 +2479,18 @@ static void check_disconnect_snr(uint8_t expected)
     TEST_ASSERT_EQUAL_HEX8(expected, sent_call[ARQ_HDR_SNR_IDX]);
 }
 
+void test_disconnect_sends_zero_in_reserved_bytes(void)
+{
+    goto_disconnecting_caller_held();
+    memset(sent_call, 0xff, sizeof(sent_call));
+    fake_send_tx_frame_fake.custom_fake = keep_sent_call;
+    send_our_disconnect();
+    TEST_ASSERT_NOT_EQUAL(0, fake_send_tx_frame_fake.call_count);
+    TEST_ASSERT_EQUAL_HEX8(ARQ_SUBTYPE_DISCONNECT, sent_call[ARQ_HDR_SUBTYPE_IDX]);
+    TEST_ASSERT_GREATER_OR_EQUAL_UINT(14, fake_send_tx_frame_fake.arg2_val);
+    TEST_ASSERT_EACH_EQUAL_UINT8(0, sent_call + 8, 6);
+}
+
 void test_disconnect_reports_measured_zero_db(void)
 {
     goto_disconnecting_caller_held();
@@ -6267,6 +6279,7 @@ int main(void)
     RUN_TEST(test_disconnect_from_connected);
     RUN_TEST(test_connect_during_teardown_is_deferred_not_dropped);
     RUN_TEST(test_crossed_disconnect_is_answered);
+    RUN_TEST(test_disconnect_sends_zero_in_reserved_bytes);
     RUN_TEST(test_disconnect_reports_measured_zero_db);
     RUN_TEST(test_disconnect_without_a_measurement_reports_unknown);
     RUN_TEST(test_disconnect_drops_the_estimate_on_return_to_idle);
