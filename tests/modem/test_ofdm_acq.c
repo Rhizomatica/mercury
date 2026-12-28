@@ -51,7 +51,8 @@ void tearDown(void) { }
 /* One burst (preamble, a frame of random payload with its CRC, postamble) of
  * `mode`, scaled clear of the int16 rail, with noise for `snr_db` (SNR3k)
  * added.  Returns its length; *sigma is the noise's, for the audio around it. */
-static int make_burst(int mode, double snr_db, unsigned seed, short **out, double *sigma)
+static int make_burst(int mode, double snr_db, unsigned seed, short **out, double *sigma,
+                      unsigned char *expected, int delay, double ratio)
 {
     struct freedv *tx = freedv_open(mode);
     TEST_ASSERT_NOT_NULL(tx);
@@ -71,12 +72,22 @@ static int make_burst(int mode, double snr_db, unsigned seed, short **out, doubl
     unsigned short crc = freedv_gen_crc16(payload, nbytes - 2);
     payload[nbytes - 2] = (unsigned char)(crc >> 8);
     payload[nbytes - 1] = (unsigned char)(crc & 0xff);
+    if (expected) memcpy(expected, payload, (size_t)nbytes);
 
     int k = 0;
     k += freedv_rawdatapreambletx(tx, burst + k);
     freedv_rawdatatx(tx, burst + k, payload);
     k += ntx;
     k += freedv_rawdatapostambletx(tx, burst + k);
+
+    /* Mix the echo before measuring burst power. Walk backwards so each
+     * delayed sample still comes from the original waveform. */
+    if (delay > 0) {
+        for (int i = k - 1; i >= 0; i--) {
+            double echo = i >= delay ? ratio * burst[i - delay] : 0;
+            burst[i] = (short)lrint((burst[i] + echo) / (1.0 + ratio));
+        }
+    }
 
     /* Normalise then add noise, so signal+noise cannot clip the int16 rail —
      * clipping would make the two paths differ for a reason unrelated to the
@@ -114,8 +125,8 @@ static short noise_sample(double sigma)
 
 /* Push one noisy burst through a decoder and report what happened.
  * acquired: reached full sync.  delivered: frame out with the CRC intact. */
-static void run_one(int mode, bool fft_en, double snr_db, unsigned seed,
-                    int *acquired, int *delivered)
+static void run_path(int mode, bool fft_en, double snr_db, unsigned seed,
+                     int *acquired, int *delivered, float *snr_est, int delay, double ratio)
 {
     struct freedv *rx = freedv_open(mode);
     TEST_ASSERT_NOT_NULL(rx);
@@ -124,9 +135,12 @@ static void run_one(int mode, bool fft_en, double snr_db, unsigned seed,
 
     short *burst;
     double sigma;
-    int k = make_burst(mode, snr_db, seed, &burst, &sigma);
+    int nbytes = freedv_get_bits_per_modem_frame(rx) / 8;
+    unsigned char expected[nbytes];
+    int k = make_burst(mode, snr_db, seed, &burst, &sigma, expected, delay, ratio);
     int n = k;
-    unsigned char *out = malloc((size_t)freedv_get_bits_per_modem_frame(rx) / 8 + 8);
+    unsigned char *out = malloc((size_t)nbytes + 8);
+    TEST_ASSERT_NOT_NULL(out);
 
     freedv_set_sync(rx, FREEDV_SYNC_UNSYNC);
     int pos = 0, sync = 0, got = 0;
@@ -140,13 +154,25 @@ static void run_one(int mode, bool fft_en, double snr_db, unsigned seed,
         int nb = (int)freedv_rawdatarx(rx, out, chunk);
         int st = freedv_get_rx_status(rx);
         if (st & FREEDV_RX_SYNC) sync = 1;
-        if (nb > 0 && !(st & FREEDV_RX_BIT_ERRORS)) got = 1;
+        if (nb > 0 && !(st & FREEDV_RX_BIT_ERRORS)) {
+            TEST_ASSERT_EQUAL_INT(nbytes, nb);
+            TEST_ASSERT_EQUAL_MEMORY(expected, out, nbytes - 2);
+            int sync_i;
+            if (snr_est) freedv_get_modem_stats(rx, &sync_i, snr_est);
+            got = 1;
+        }
     }
 
     *acquired = sync;
     *delivered = got;
     free(burst); free(out);
     freedv_close(rx);
+}
+
+static void run_one(int mode, bool fft_en, double snr_db, unsigned seed,
+                    int *acquired, int *delivered, float *snr_est)
+{
+    run_path(mode, fft_en, snr_db, seed, acquired, delivered, snr_est, 0, 0);
 }
 
 /* Across modes and down to where acquisition is genuinely failing, the two
@@ -164,8 +190,8 @@ void test_acq_fft_matches_brute_force(void)
             for (unsigned trial = 0; trial < 4; trial++) {
                 unsigned seed = 0x5EED + trial * 977u + s * 31u + m * 7u;
                 int a_fft, d_fft, a_bf, d_bf;
-                run_one(modes[m], true,  snrs[s], seed, &a_fft, &d_fft);
-                run_one(modes[m], false, snrs[s], seed, &a_bf,  &d_bf);
+                run_one(modes[m], true,  snrs[s], seed, &a_fft, &d_fft, NULL);
+                run_one(modes[m], false, snrs[s], seed, &a_bf,  &d_bf, NULL);
 
                 char msg[128];
                 snprintf(msg, sizeof(msg),
@@ -197,8 +223,8 @@ static int stale_then_burst(int mode, unsigned seed, bool unsync, int gap)
     freedv_set_frames_per_burst(rx, 1);
     short *a, *b;
     double sa, sb;
-    int ka = make_burst(mode, 10.0, seed, &a, &sa);
-    int kb = make_burst(mode, 10.0, seed + 1, &b, &sb);
+    int ka = make_burst(mode, 10.0, seed, &a, &sa, NULL, 0, 0);
+    int kb = make_burst(mode, 10.0, seed + 1, &b, &sb, NULL, 0, 0);
     int cut = ka * 3 / 10, tail = FS * 2;
     int total = cut + gap + kb + tail;
     short *audio = malloc(sizeof(short) * (size_t)total);
@@ -262,8 +288,8 @@ static int postamble_unsync_then_burst(int mode, unsigned seed, int gap, int *he
     freedv_set_frames_per_burst(rx, 1);
     short *a, *b;
     double sa, sb;
-    int ka = make_burst(mode, 10.0, seed, &a, &sa);
-    int kb = make_burst(mode, 10.0, seed + 1, &b, &sb);
+    int ka = make_burst(mode, 10.0, seed, &a, &sa, NULL, 0, 0);
+    int kb = make_burst(mode, 10.0, seed + 1, &b, &sb, NULL, 0, 0);
     int skip = freedv_get_n_tx_preamble_modem_samples(rx);
     int la = ka - skip, tail = FS * 6;
     int total = la + gap + kb + tail;
@@ -314,10 +340,51 @@ void test_unsync_after_a_postamble_sync_finds_the_next_burst(void)
     }
 }
 
+/* A 1 ms echo, 2 dB below the direct path, changes the pilot
+ * envelope. Check both this path and flat AWGN at the same S/N. */
+void test_datac1_burst_meter(void)
+{
+    for (int delay = 0; delay <= 8; delay += 8) {
+        float sum = 0;
+        for (unsigned i = 0; i < 6; i++) {
+            int acquired, delivered;
+            float db = 0;
+            run_path(FREEDV_MODE_DATAC1, true, 18.0, 0xD1F1 + 977u * i,
+                     &acquired, &delivered, &db, delay, pow(10.0, -2.0 / 20));
+            TEST_ASSERT_TRUE(delivered);
+            sum += db;
+        }
+        TEST_ASSERT_FLOAT_WITHIN(1.0f, 18.0f, sum / 6);
+    }
+}
+
+/* SNR3k from burst RMS power, not a tone at the same peak. DATAC1's
+ * two-pilot mean heard the preamble here but lost the payload. Check
+ * the SNR delivered with the decoded frame, not the one at first sync. */
+void test_datac1_at_zero_db(void)
+{
+    int received = 0;
+    float sum = 0.0f;
+    for (unsigned trial = 0; trial < 8; trial++) {
+        int acquired, delivered;
+        float db = 0.0f;
+        run_one(FREEDV_MODE_DATAC1, true, 0.0, 0x5EED + 977u * trial,
+                &acquired, &delivered, &db);
+        if (delivered) {
+            received++;
+            sum += db;
+        }
+    }
+    TEST_ASSERT_GREATER_OR_EQUAL_INT(7, received);
+    TEST_ASSERT_FLOAT_WITHIN(0.5f, 0.0f, sum / received);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
     RUN_TEST(test_acq_fft_matches_brute_force);
+    RUN_TEST(test_datac1_burst_meter);
+    RUN_TEST(test_datac1_at_zero_db);
     RUN_TEST(test_unsync_after_a_stale_sync_finds_the_next_burst);
     RUN_TEST(test_unsync_after_a_postamble_sync_finds_the_next_burst);
     return UNITY_END();

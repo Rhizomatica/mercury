@@ -204,12 +204,14 @@ static void bursts_decode(int mode, const double *snrs, int nsnr, int per_snr, i
 
 static void test_datac1_near_cliff(void)
 {
+    /* Fitting paths to the pilots brings all nine old bursts (0.5 to
+     * 2.5 dB) through. Include a point below the new cliff as well. */
 #if defined(__SANITIZE_THREAD__)
-    static const double snr[] = { 0.5, 2.5 }; /* one burst lost, one delivered */
+    static const double snr[] = { -2.0, 2.5 }; /* one burst lost, one delivered */
     bursts_decode(FREEDV_MODE_DATAC1, snr, 2, 1, 1);
 #else
-    static const double snr[] = { 0.5, 1.5, 2.5 };
-    bursts_decode(FREEDV_MODE_DATAC1, snr, 3, 3, 1);
+    static const double snr[] = { 0.5, 1.5, 2.5, -2.0 };
+    bursts_decode(FREEDV_MODE_DATAC1, snr, 4, 3, 1);
 #endif
 }
 

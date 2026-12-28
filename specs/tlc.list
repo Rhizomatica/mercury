@@ -90,7 +90,11 @@ connect   ConnectCarrier_scan_emfsk_floor  ConnectCarrier     ok                
 connect   ConnectCarrier_scan_floor        ConnectCarrier     ok                     quick -deadlock
 connect   ConnectCarrier_sense             ConnectCarrier     ok                     quick -deadlock
 connect   ConnectHandshake                 ConnectHandshake   ok                     quick
-connect   ConnectHandshake_big             ConnectHandshake   ok                     quick
+connect   ConnectHandshake_recovery        ConnectHandshake   ok                     quick
+connect   Mut_revive                       ConnectHandshake   NoRevival              quick
+connect   Mut_stuck                        ConnectHandshake   RecoveryEnds           quick
+connect   Mut_blockredial                  ConnectHandshake   RedialReady            quick
+connect   ConnectHandshake_big             ConnectHandshake   ok                     long
 connect   ConnectHandshake_creq            ConnectHandshake   ok                     quick
 connect   ConnectHandshake_ereq            ConnectHandshake   ok                     quick
 connect   ConnectHandshake_narrow          ConnectHandshake   ok                     quick
@@ -157,6 +161,12 @@ notices   Mut_early                        CalleeNotices      LateHeld          
 notices   Mut_keyed                        CalleeNotices      Settled                quick
 notices   Mut_noguard                      CalleeNotices      Settled                quick
 notices   Mut_silent                       CalleeNotices      Settled                quick
+rungs     FirstReq                         FirstReq           ok                     quick
+rungs     Mut_fr_zero                      FirstReq           CountMissing           quick
+rungs     Mut_fr_header                    FirstReq           NoDoubleCharge         quick
+rungs     Mut_fr_always                    FirstReq           NoDoubleCharge         quick
+rungs     Mut_fr_one                       FirstReq           CountMissing           quick
+rungs     Mut_fr_repeat                    FirstReq           CountMissing           quick
 rungs     Alt_reqonly                      RungAgreement      ok                     quick
 rungs     FallbacksAgree                   RungAgreement      ok                     quick
 rungs     FallbacksAgree_Code              RungAgreement      FallbacksAgree         quick
@@ -206,6 +216,13 @@ rungs     PollRung                         PollRung           ok                
 rungs     PollRung_dark                    PollRung           ok                     quick
 rungs     RungAgreement                    RungAgreement      ok                     quick
 rungs     WastedF_Zero                     RungAgreement      WastedF                quick
+rxpair    Mut_equal                        RxPosition         Captured               quick
+rxpair    Mut_lateack                      RxPosition         Captured               quick
+rxpair    Mut_once                         RxPosition         Captured               quick
+rxpair    Mut_pending                      RxPosition         Captured               quick
+rxpair    Mut_torn                         RxPosition         Captured               quick
+rxpair    RxPosition                       RxPosition         ok                     quick
+rxpair    RxPosition_used                  RxPosition         Unused                 quick
 teardown  EndId                            EndId              ok                     quick
 teardown  EndId_callee                     EndId              ok                     quick
 teardown  EndId_lossy                      EndId              IdsApart               quick
@@ -329,3 +346,7 @@ turns     Mut_reuse                        CarouselTurns      NoOverlap         
 turns     Mut_spentany                     CarouselTurns      NoOverlap              quick
 turns     Mut_researly                     AbortKey           NoOverlapAnswer        quick
 turns     Mut_stalesync                    AbortKey           NoOverlap              quick
+turns     HeldPoll                         HeldPoll           ok                     quick
+turns     Mut_hp_keep                      HeldPoll           NoStalePoll            quick
+turns     Mut_hp_always                    HeldPoll           AsPlanned              quick
+turns     Mut_hp_rest                      HeldPoll           AckGoes                quick

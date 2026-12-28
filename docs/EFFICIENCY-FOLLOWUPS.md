@@ -210,8 +210,13 @@ ACCEPT names the rung the caller's first round goes out on, and the caller
 sends that round without waiting for another control frame.  The 1.9.27 grid
 still measured the connect at 7.8–8.0 s in every cell, which is one CALL and
 one ACCEPT on DATAC16 and the guards between them, so what is left of the ~4 s
-estimate above is not measured: it is an estimate from the residue split, and
-nothing since has measured the connect alone.  Capability bits on the CALL:
+estimate above is not measured: it is an estimate from the residue split.
+The connect alone was re-read on 2026-12-26, on `82c8ee0b`, from the Go
+harness's `CONNECTED after` line in the 16 KB runs of the rung-7 comparison:
+on white noise (12 to 24 dB in 3 kHz, 132 runs) it is 7.8 s in 126 and 7.7 s in
+6, so nothing has moved it since 1.9.27, and against a 57 to 70 s session it
+is 11 to 14 %.  On CCIR Poor (60 runs) it averages 8.56 s, with a worst run of
+30.8 s whose cause was not looked at.  Capability bits on the CALL:
 the encryption offer already rides the CALL's session id, and the
 payload-compression offer (#803, merged 2026-12-19) does; HARQ support and hint
 availability have no bit.  How long the connect takes is a different
@@ -337,9 +342,9 @@ develop, because both live above the protocol layer it measures:
   against the modem gains in the table. It has since been sized and built
   (#506; section H above: the measured ratios, what does not compress, the
   CPU): the offer rides the CALL's session id and the answer an ACCEPT bit,
-  as the encryption's do, and every knob is off by default. It is not costed
-  in the tables because it changes what they measure — bytes per message,
-  not bps.
+  as the encryption's do; it is on by default, and the host's `COMPRESSION OFF`
+  ends it. It is not costed in the tables because it changes what they
+  measure — bytes per message, not bps.
 - **Session reuse across queued messages.** The 4 KB rows run at 40–75 %
   of the 32 KB rows' bps because connect and climb amortize badly over
   short payloads. But the application layer already reuses sessions where
@@ -360,26 +365,48 @@ Not a protocol candidate of the residue above: it shortens what the carousel
 carries, not what a round costs.  The host's `COMPRESSION` command (on until
 it says `OFF`, docs/TNC.md) and the CALL's offer negotiate
 PPMd7 on a session (docs/CAROUSEL-ARQ.md); the numbers behind it, simulator and
-this machine only, nothing on the air.
+this machine, and the integration harness's simulated channel; nothing on the
+air.
 
 **Airtime to deliver 8 KB** (`CAR_PAYLOAD_FILE`, `carousel_bench`, plain
-against compressed with segments, mean over 3 seeds; the sim's `cliff:8` is a
-steady 8 dB link and `nvis` a slow, deep fade):
+against compressed with segments, geometric mean over 20 seeds at `15a5f812`;
+the sim's `cliff:8` is a steady 8 dB link and `nvis` a slow, deep fade):
 
 | payload (first 8 KB of) | `cliff:8` | `nvis` |
 |---|---|---|
-| English technical prose (docs/CAROUSEL-SPEC.md) | -47.5 % | -38.5 % |
-| English technical prose (docs/MODES.md) | -47.5 % | -43.1 % |
-| an x86-64 executable (/usr/bin/ls, 159 KB) | -64.5 % | -48.7 % |
-| gzip data (`gzip -9` of docs/CAROUSEL-SPEC.md) | 0.0 % | -1.2 % (the fade, not the codec: stored blocks carry the same bytes) |
+| English technical prose (docs/CAROUSEL-SPEC.md) | -49.2 % | -42.5 % |
+| English technical prose (docs/MODES.md) | -49.9 % | -49.7 % |
+| an x86-64 executable (/usr/bin/ls, 159 KB) | -65.8 % | -54.9 % |
+| gzip data (`gzip -9` of docs/CAROUSEL-SPEC.md) | 0.0 % | 0.0 % |
 
-Every run's payload came back intact (54 + 24 runs).  The prose saves less than
-its file ratio (2.9 to 3.5 on a whole file) says, because 8 KB is the model's
-warm-up.  Compressed blocks go out in segments (docs/CAROUSEL-ARQ.md) so that
-the application hears them as they arrive; against a flush per block that costs
-0 to 1.6 points of these figures (-47.5 / -40.1 / -47.5 / -44.1 % with one
-segment to a block), and at the longest wait the receiving application sees on
-the sim's `cliff:-3`, 14.7 s against 70.3 s (`app_gap` in `carousel_bench`).
+Every run's payload came back intact.  Read these as "airtime to deliver
+8 KB", not as a ratio, for two reasons.  First, 8 KB is four blocks plain and
+two compressed, so on a steady link the figure moves in whole blocks: fifteen
+8 KB windows of prose and C source, whose coded sizes run from 0.31 to 0.46 of
+the original, all give -49 to -60 % on `cliff:8`.  Second, the start of a file
+is not the file: the first 8 KB of `ls` (an ELF header) gives -66 % and its
+64 KB figure below is lower, and on `nvis` the same fifteen windows range from
+-42.5 to -54.1 %, so the `nvis` column carries about 6 points either way
+from the choice of window.  The ratio is in a longer transfer (64 KB, 10 seeds,
+`CAR_SIM_BYTES=65536`):
+
+| payload (first 64 KB of) | `cliff:8` | `cliff:-3` | for reference: xz -9e |
+|---|---|---|---|
+| docs/CAROUSEL-SPEC.md | -67.1 % | -67.0 % | -64.7 % |
+| /usr/bin/ls | -56.9 % | -57.0 % | -61.1 % |
+| modem/modem.c | -73.7 % | -73.5 % | -71.9 % |
+
+The xz column is not airtime: it is the share an outside compressor saves on
+the same bytes, a check that the sim's airtime follows the data.  Compressed
+blocks go out in segments (docs/CAROUSEL-ARQ.md) so that the application
+hears them as they arrive; against one segment to a block that costs 1.4
+to 1.6 points of time on the 8 KB prose and executable (20 seeds, five
+channels), and at the longest wait the receiving application sees on the
+sim's `cliff:-3`, 14.7 s against 70.3 s on the executable (`app_gap` in
+`carousel_bench`).  The segment size itself (`CAR_SEG_ROOM`)
+was swept from 96 to 2400 (#803): 96 and 128 cost 1.8 to 5.3 points of time
+against 192, and a whole block to a segment gains at most the 1.4 to 1.6
+points above, for a longer wait on weak links.
 
 **What does not compress.**  Anything already compressed, or encrypted by the
 application: a gzip,
@@ -401,10 +428,26 @@ under 0.2 % of one Pi 4 core at its worst.  Memory is the
 cost that does not scale down: two models of 4 MB a compressing session, none
 otherwise (`CAR_COMP_MEM`).
 
+**Short messages** (`CAR_SIM_BYTES` set to the size; the start of
+docs/CAROUSEL-SPEC.md; plain against compressed).  On `cliff:8` nothing changes
+below 800 bytes: the message goes in one frame either way.  On the steady weak
+links (`cliff:-3`, `cliff:-5`, 20 seeds) airtime falls 14 to 39 % from 200
+bytes up.  On `nvis` (100 seeds) the median seed is unchanged up to 400 bytes,
+and single seeds run from 0.25 to 4.6 times plain, so no gain or loss is
+detectable there; at 800 and 1600 bytes the median is 0.77 and 0.82 of plain,
+and 63 and 92 of 100 seeds are shorter.  Through the real modem (the
+integration harness, a payload taken from the middle of the file, SNR3k about
+-2.8 dB, paired seeds): on a steady noise channel the transfer takes 18.5 %
+less time at 800 bytes (7 seeds, 95 % interval -26 to -13) and 25.8 % less
+at 1600 (8 seeds, -34 to -13); on the `itur-mdv` fading channel at 800 bytes
+it is -9 % with an interval of -28 to +14 (12 seeds, and one seed runs from
+87 to 245 s), which shows no effect either way.  One run of 16 with
+compression off did not connect, before any data, and is left out.
+
 **Where it does not help.**  The floor rung gains least (blocks of ~275 bytes:
 the model has little to learn from in a block), and a session of short chat
-lines has too few bytes to warm a model.  Nothing in the sim measured those
-cases separately.
+lines has too few bytes to warm a model.  The floor rung was not measured
+separately.
 
 ## What this does not say
 
@@ -421,12 +464,12 @@ cases separately.
 
 ## Offer
 
-Happy to take any of these as far as wanted: A is prototyped on the branch
-`rung-hint` (#570: `datalink_arq/rung_hint.c`, half-weight seed at session
+Happy to take any of these as far as wanted: A was prototyped on the branch
+`rung-hint` (#570, closed unmerged; the branch is on the author's fork, not
+upstream: `datalink_arq/rung_hint.c`, half-weight seed at session
 start, write at teardown, off by default — `MERCURY_RUNG_MEMORY=1` is the
 switch, sim A/B via `MERCURY_RUNG_HINTS`); D is a connect-FSM change I can
 measure the same way; B needs a design pass with Rafael and Pedro before
-code; C is done (#575); G is #603 (from Pedro's
-`proto/early-slot-release` prototype) — bench time or a review pass is on
-offer there; E and F are letters to
-write, and the efficiency tables are the case to attach.
+code; C is done (#575); G was #603 (closed unmerged; Pedro's
+`proto/early-slot-release` prototype is still on upstream); E and F are
+letters to write, and the efficiency tables are the case to attach.
