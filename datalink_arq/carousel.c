@@ -1768,7 +1768,16 @@ void car_note_fade(car_t *c, int mode, bool control, float fade_db)
  * (modem_psk.c, PSK_TX_PEAK) and MFSK as before.  Through the real modems on
  * white noise, PSK3 after an MFSK2K frame read at -4.5 to -4.0 dB decoded 2 %
  * of the frames, at -4.0 to -3.5 30 %, at -3.5 to -3.0 84 % and at -3.0 to
- * -2.5 95 % (129-216 frames each; before, 100 % from -4.5 up). */
+ * -2.5 95 % (129-216 frames each; before, 100 % from -4.5 up).
+ * On the simulated HF bench (IONOS WGN, 1 KB, 4 runs a cell, medians), from
+ * -3.5 / from -4.5 / steady_climb from -6.0: WGN -1 dB 120 / 107 / 99 s, -2 dB
+ * 127 / 127 / 145 s, -3 dB 127 / 127 / 141 s.  PSK3's first try decoded in 10
+ * runs of 11 at -1 dB and in none of 9 at -2 and -3 dB, 14 to 18 s lost each.
+ * Before, with PSK 2.1 dB louder, on the same bench: at WGN -1 dB the smoothed
+ * MFSK2K reading was -4.6 to -5.1 dB, past the half gate, and PSK3 then decoded
+ * every frame at -1.8 to -3.1; WGN -1/-2/-3 dB, 4 runs each, from the half
+ * gate / the whole gate: 89.5 -> 61.3 s, 112.9 -> 71.0 s, 119.2 -> 85.9 s, PSK3
+ * 107 frames of 107. */
 #define PSK3_CLIMB_DB        0.5f
 #define PSK3_CLIMB_STEADY_DB 1.0f
 
