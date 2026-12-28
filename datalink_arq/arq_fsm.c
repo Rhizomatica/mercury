@@ -398,9 +398,17 @@ int arq_call_carrier(const arq_session_t *sess)
      * the floor's decoded 2. */
     if (atomic_load(&arq_short_connect))
     {
+        /* RETRIES may leave fewer than four MFSK slots. After the first
+         * short CALL keep one ordinary CALL per available floor, in order.
+         * TIMER_RETRY already charged the current CALL. */
+        bool both = floor != MERCURY_MODE_MFSK_N32 && atomic_load(&arq_call_mfsk500);
+        if (n == 1 && sess->tx_retries_left < (both ? 2 : 1))
+            return floor;
+        if (both && n == 2 && !sess->tx_retries_left)
+            return MERCURY_MODE_MFSK_N32;
         /* One carrier at a time: the short frame of my floor's geometry
          * twice, then the floor and the control mode. */
-        if (floor == MERCURY_MODE_MFSK_N32 || !atomic_load(&arq_call_mfsk500))
+        if (!both)
         {
             int s = floor == MERCURY_MODE_MFSK_N32 ? MERCURY_MODE_MFSK_N32_SC : MERCURY_MODE_MFSK_SC;
             const int r[4] = { s, s, floor, mfsk_only ? floor : sess->control_mode };
@@ -1157,13 +1165,27 @@ static uint16_t car_seed(const arq_session_t *sess, bool is_caller)
  * the 500 Hz floor where the callee read the CALL at ARQ_SC_DEEP_FLOOR_DB or
  * below.  The ACCEPT carries that reading to the caller in whole dB: both
  * ends round it the same way and take the same floor. */
+static bool narrow_floor(int carrier, float report)
+{
+    return mercury_mode_mfsk_geom(carrier) == MERCURY_MODE_MFSK_N32 ||
+           (carrier == MERCURY_MODE_MFSK_SC && isfinite(report) && lrintf(report) <= ARQ_SC_DEEP_FLOOR_DB);
+}
+
 static int session_floor_mode(const arq_session_t *sess)
 {
-    if (sess->call_rx_mode == MERCURY_MODE_MFSK_SC && !isnan(sess->car_call_snr) &&
-        lrintf(sess->car_call_snr) <= ARQ_SC_DEEP_FLOOR_DB)
-        return MERCURY_MODE_MFSK_N32;
-    return mercury_mode_mfsk_geom(sess->call_rx_mode) == MERCURY_MODE_MFSK_N32 ? MERCURY_MODE_MFSK_N32
-                                                       : arq_floor_mode(arq_reported_bandwidth_hz());
+    return narrow_floor(sess->call_rx_mode, sess->car_call_snr) ? MERCURY_MODE_MFSK_N32
+                                                                : arq_floor_mode(arq_reported_bandwidth_hz());
+}
+
+/* Only the 1 kHz short ACCEPT selects its floor by this report. For a
+ * repeat keep the original rung, deafness and nonce (R25), but report
+ * the CALL that selected this carrier. A wide-only callee must not
+ * advertise the 500 Hz floor. */
+static float short_call_report(float db)
+{
+    if (!atomic_load(&arq_answer_bw500) && db < ARQ_SC_DEEP_FLOOR_DB + 1)
+        return ARQ_SC_DEEP_FLOOR_DB + 1;
+    return db;
 }
 
 /* A session's seed comes once both ends know its bandwidth (the callee from
@@ -2053,15 +2075,11 @@ static void fsm_listening(arq_session_t *sess, const arq_event_t *ev)
             sess->car_ctl_deaf = ev->tx_mfsk ? CAR_DEAF_MFSK_TX
                                : connect_deaf(ev) || mercury_mode_is_mfsk(ev->mode);
             if (sess->car_ctl_deaf) sess->car_rx_level = 0;
+            sess->car_my_snr = ev->rx_snr;
             sess->car_call_snr = ev->rx_snr;
-            sess->car_my_snr   = ev->rx_snr;
-            /* A station that must stay wide: no 500 Hz floor.  The caller
-             * goes by the reading we report (session_floor_mode), so report
-             * one just above the line. */
-            if (!atomic_load(&arq_answer_bw500) && atomic_load(&arq_short_connect) &&
-                sess->car_call_snr < ARQ_SC_DEEP_FLOOR_DB + 1)
-                sess->car_call_snr = ARQ_SC_DEEP_FLOOR_DB + 1;
         }
+        if (sess->call_rx_mode == MERCURY_MODE_MFSK_SC)
+            sess->car_call_snr = short_call_report(ev->rx_snr);
         sess->car_peer_ctl_deaf = false;
         sess->tx_retries_left = ARQ_ACCEPT_RETRY_SLOTS;
         /* answering a CALL we just heard, unless it is too old: then the
@@ -2439,7 +2457,7 @@ static void fsm_calling(arq_session_t *sess, const arq_event_t *ev)
          * (90 s, #843 review).  From DISCONNECTING, not from idle: BPQ32
          * calls with LISTEN OFF, and the host, told once the DISCONNECT is
          * out, does not retune under it. */
-        if (ev->bw_hz == ARQ_BANDWIDTH_NARROW_HZ &&
+        if ((ev->bw_hz == ARQ_BANDWIDTH_NARROW_HZ || narrow_floor(ev->mode, ev->car_call_snr)) &&
             arq_get_bw() != ARQ_BANDWIDTH_NARROW_HZ && !atomic_load(&arq_answer_bw500))
         {
             HLOGI(LOG_COMP, "CALL: %s answered at 500 Hz -- giving up, not connecting "
@@ -2747,7 +2765,9 @@ static void fsm_accepting(arq_session_t *sess, const arq_event_t *ev)
          * hears none of our ACCEPTs -- a weak return path -- and an answer
          * kept on DATAC16 kept failing the same way (#235).  A repeat on
          * DATAC16 says the same thing, sooner: the floor (accept_carrier). */
-        sess->call_rx_mode      = accept_carrier(sess, ev);
+        sess->call_rx_mode = accept_carrier(sess, ev);
+        if (sess->call_rx_mode == MERCURY_MODE_MFSK_SC)
+            sess->car_call_snr = short_call_report(ev->rx_snr);
         log_accept_carrier(sess, ev);
         sess->accept_tx_pending = accept_keys(sess);   /* answering a CALL we just heard */
         /* And PENDING again.  A scanning host holds its channel for a fixed

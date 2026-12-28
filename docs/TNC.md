@@ -222,7 +222,9 @@ have other places to go.
   `CANCELPENDING`.
 - This station's own CONNECT at `BW2300` or `BW2750` ends with
   `DISCONNECTED` if the station it calls answers at 500 Hz, as one whose
-  scanner is in a `BW500` slot does.  The log says `CALL: <call> answered at
+  scanner is in a `BW500` slot does.  This includes an ACCEPT on a 500 Hz
+  carrier or a 1 kHz short ACCEPT reporting -11 dB or below: either would
+  put the session on the 500 Hz floor.  The log says `CALL: <call> answered at
   500 Hz -- giving up, not connecting`.  One DISCONNECT frees the called
   station and its scanner, and `DISCONNECTED` comes once it is out, about 5 s
   later.
@@ -747,6 +749,16 @@ callee may answer it on the floor (#536), so the first MFSK CALL comes about
 40 s after the first CALL with the default 2 fast CALLs, and about 95 s with
 4 (about 135 s at 500 Hz).
 
+With `arq:short_connect = true` the caller sends only **one** fast CALL
+before MFSK, even with `RETRIES 10` (none with `mfsk_tx_only`).  A wide
+station with both MFSK floors enabled then tries the short 1 kHz and
+500 Hz frames and the ordinary 1 kHz and 500 Hz frames. With just two
+or three MFSK attempts it skips the second short frame to reach the
+ordinary 1 kHz floor, then the ordinary 500 Hz floor if there is room.
+With one floor enabled, its ordinary frame comes second if there are
+only two MFSK attempts. Both stations must enable short frames to use
+them. For scanning gateways use `arq:call_scanning`, which takes priority.
+
 However many CALLs `RETRIES` allows, no new one is keyed after
 `arq:call_max_s` seconds of calling (default 300; 0 = no cap).  `RETRIES 20`
 alone is about 8 minutes on the frequency.
@@ -771,11 +783,12 @@ with `arq:call_max_s = 0` too.  With the default `call_max_s`, a call to a
 station that stays busy can end with no CALL sent, and the host tries
 again later.  The log says `CALL held: ...` and `CALL resumes: ...`.
 
-After the fast CALLs, a caller at BW2300 or BW2750 calls on the 1 kHz MFSK
-floor and then twice on the 500 Hz MFSK (27 s), which reaches about 3 dB
-deeper.  A scanning gateway never catches a 27 s CALL, so a station that
-mostly calls scanning gateways can set `arq:call_mfsk500 = false`: its CALLs
-after the fast ones are then the 1 kHz MFSK and DATAC16 in turn.  See
+With short frames off, after the fast CALLs a caller at BW2300 or BW2750
+calls on the 1 kHz MFSK floor and then twice on the 500 Hz MFSK (27 s),
+which reaches about 3 dB deeper.  A scanning gateway never catches a 27 s
+CALL, so a station that mostly calls scanning gateways can set
+`arq:call_mfsk500 = false`: its CALLs after the fast ones are then the 1 kHz
+MFSK and DATAC16 in turn.  See
 [Calling a scanning gateway](#calling-a-scanning-gateway).
 
 ```

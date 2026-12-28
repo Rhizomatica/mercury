@@ -89,6 +89,7 @@
 (* frames, "sc" (the 1 kHz floor's geometry; at 500 Hz, the 500 Hz one's)  *)
 (* and, Deep, "dsc" (the 500 Hz one's), come first in each turn after the  *)
 (* fast CALLs: Deep, sc, dsc, the floor, deep; else sc, sc, the floor, fast.*)
+(* Fewer slots keep an ordinary floor before a second short frame.        *)
 (* An MFSK-only C has no fast CALLs: the floor where fast would be.  C     *)
 (* listens on a short CALL's carrier, and E answers a short CALL on it.    *)
 (* arq_call_carrier sends one fast CALL then: F is 1 in the _short* ones.  *)
@@ -147,6 +148,7 @@ CONSTANTS LF, LM, LD, TG, DF, DM, DW, SA, IvFast, IvFloor, IvDeep, R, H,
                   \*   "scfloor":    after a short CALL C keeps listening on
                   \*                the floor
                   \*   "sciv":       a short CALL waits the fast interval
+                  \*   "scbudget":   use up a small budget on short frames
 
 VARIABLES t,
           cSt,      \* "calling", "connected", "gaveup"
@@ -189,8 +191,14 @@ DecMax(car) == Dec(car) + (IF Mutant = "lateanswer" THEN IvFast ELSE 0)
 \* With Short, the short frames first in each turn (arq_call_carrier).
 RotDeep  == <<"sc", "dsc", "floor", "deep">>
 RotWide  == <<"sc", "sc", "floor", "fast">>
-ShortCall(n) == IF Deep THEN RotDeep[(n % 4) + 1]
-                ELSE LET c == RotWide[(n % 4) + 1] IN IF CM /\ c = "fast" THEN "floor" ELSE c
+ShortCall(n) ==
+    LET slots == R - (IF CM THEN 0 ELSE F)
+    IN IF Mutant # "scbudget" /\ n = 1 /\ slots <= (IF Deep THEN 3 ELSE 2)
+       THEN "floor"
+       ELSE IF Mutant # "scbudget" /\ Deep /\ n = 2 /\ slots = 3
+       THEN "deep"
+       ELSE IF Deep THEN RotDeep[(n % 4) + 1]
+       ELSE LET c == RotWide[(n % 4) + 1] IN IF CM /\ c = "fast" THEN "floor" ELSE c
 \* ScanN comes before either: its MFSK-only caller stays on the floor, Deep
 \* or not.
 CallCar(i) == IF ScanN > 0 /\ ~(CM /\ Mutant = "scandeep")

@@ -94,6 +94,15 @@ connect   ConnectCarrier_short_narrow      ConnectCarrier     ok                
 connect   ConnectCarrier_short_cmfsk       ConnectCarrier     ok                     quick -deadlock
 connect   ConnectCarrier_shortonly         ConnectCarrier     ok                     quick -deadlock
 connect   ConnectCarrier_short_old         ConnectCarrier     ok                     quick -deadlock
+connect   ConnectCarrier_sc3               ConnectCarrier     ok                     quick -deadlock
+connect   Mut_scbudget3                    ConnectCarrier     Connects               quick -deadlock
+connect   ConnectCarrier_sc4               ConnectCarrier     ok                     quick -deadlock
+connect   Mut_scbudget4                    ConnectCarrier     Connects               quick -deadlock
+connect   ShortFloor                       ShortFloor         ok                     quick
+connect   Mut_scstale                      ShortFloor         Fresh                  quick
+connect   Mut_scwide                       ShortFloor         WideCaller             quick
+connect   Mut_scraw                        ShortFloor         Agreement              quick
+connect   Mut_scunclamp                    ShortFloor         WideAnswer             quick
 connect   Mut_scfloor                      ConnectCarrier     Connects               quick -deadlock
 connect   Mut_sciv                         ConnectCarrier     NoOverlap              quick -deadlock
 connect   ConnectHandshake                 ConnectHandshake   ok                     quick

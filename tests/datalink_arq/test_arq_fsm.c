@@ -1975,6 +1975,7 @@ void test_short_connect_calls_on_the_short_frames_first(void)
     sess.control_mode = CTL;
     TEST_ASSERT_EQUAL_INT(0, atomic_load(&arq_short_connect));   /* off unless asked */
     arq_protocol_set_short_connect(true);
+    sess.tx_retries_left = 6;  /* enough slots to test the full rotation */
     arq_conn.bw = ARQ_BANDWIDTH_FULL_HZ;
     for (int i = 0; i < (int)(sizeof(one) / sizeof(one[0])); i++) {
         sess.call_sends_done = i;
@@ -5769,6 +5770,131 @@ void test_answer_bw500_off_fallback_ignores_a_repeat_on_mfsk500(void)
     TEST_ASSERT_EQUAL_INT(ARQ_CONN_ACCEPTING, sess.conn_state);
 }
 
+/* Turning off 500 Hz answers must cover the floor implicit in an
+ * otherwise wide ACCEPT. A narrow floor must never be selected locally. */
+void test_short_connect_wide_only_rejects_a_deep_floor(void)
+{
+    const int modes[] = { MERCURY_MODE_MFSK_SC, MERCURY_MODE_MFSK_N32_SC, MERCURY_MODE_MFSK_N32 };
+    int saved_bw = arq_conn.bw;
+    for (size_t i = 0; i < sizeof(modes) / sizeof(modes[0]); i++) {
+        setUp();
+        arq_protocol_set_short_connect(true);
+        arq_protocol_set_answer_bw500(false);
+        arq_protocol_set_call_mfsk500(false);
+        arq_conn.bw = ARQ_BANDWIDTH_FULL_HZ;
+        listen_on();
+        arq_event_t ev = make_event(ARQ_EV_APP_CONNECT);
+        strncpy(ev.remote_call, "DST1", CALLSIGN_MAX_SIZE);
+        arq_fsm_dispatch(&sess, &ev);
+        sess.call_carrier = modes[i];
+        RESET_FAKE(fake_send_tx_frame);
+        ev = make_event(ARQ_EV_RX_ACCEPT);
+        ev.session_id = sess.session_id;
+        ev.mode = modes[i];
+        ev.bw_hz = arq_conn.bw;
+        ev.rx_snr = 2.0f;
+        ev.car_call_snr = -12.0f;
+        arq_fsm_dispatch(&sess, &ev);
+        TEST_ASSERT_EQUAL_INT(ARQ_CONN_DISCONNECTING, sess.conn_state);
+        TEST_ASSERT_EQUAL_INT(0, fake_notify_connected_fake.call_count);
+        TEST_ASSERT_EQUAL_INT(0, sess.crc_seed);
+        TEST_ASSERT_EQUAL_INT(MERCURY_MODE_MFSK, sess.floor_mode);
+        TEST_ASSERT_EQUAL_INT(0, sess.tx_retries_left);
+        mock_set_uptime_ms(sess.deadline_ms);
+        ev = make_event(ARQ_EV_TIMER_ACK);
+        arq_fsm_dispatch(&sess, &ev);
+        TEST_ASSERT_EQUAL_INT(1, fake_send_tx_frame_fake.call_count);
+        TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_MODE, fake_send_tx_frame_fake.arg1_val);
+    }
+    arq_conn.bw = saved_bw;
+}
+
+/* When only three or four CALLs fit, do not spend the ordinary
+ * floor's one chance on a second short frame. */
+void test_short_connect_few_retries_keep_the_ordinary_floors(void)
+{
+    uint64_t waits[6];
+    int saved_bw = arq_conn.bw;
+    for (int retries = 2; retries <= 3; retries++) {
+        setUp();
+        arq_protocol_set_short_connect(true);
+        atomic_store(&arq_call_retry_slots, retries);
+        arq_conn.bw = ARQ_BANDWIDTH_FULL_HZ;
+        TEST_ASSERT_EQUAL_INT(retries + 1, run_unanswered_call(waits, 6));
+        TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_MODE, fake_send_tx_frame_fake.arg1_history[0]);
+        TEST_ASSERT_EQUAL_INT(MERCURY_MODE_MFSK_SC, fake_send_tx_frame_fake.arg1_history[1]);
+        TEST_ASSERT_EQUAL_INT(MERCURY_MODE_MFSK, fake_send_tx_frame_fake.arg1_history[2]);
+        if (retries == 3)
+            TEST_ASSERT_EQUAL_INT(MERCURY_MODE_MFSK_N32, fake_send_tx_frame_fake.arg1_history[3]);
+    }
+    arq_conn.bw = saved_bw;
+}
+
+/* A short CALL heard on a repeat can change the floor, not the
+ * negotiated rung or nonce. Round once, as the ACCEPT does. */
+void test_short_connect_repeat_near_the_floor_boundary(void)
+{
+    const struct { float db, wire; bool narrow_ok; int floor; } row[] = {
+        { -10.4f, -10, true,  MERCURY_MODE_MFSK },
+        { -10.5f, -10, true,  MERCURY_MODE_MFSK },
+        { -10.6f, -11, true,  MERCURY_MODE_MFSK_N32 },
+        { -13.0f, -10, false, MERCURY_MODE_MFSK },
+        {  -8.0f,  -8, true,  MERCURY_MODE_MFSK }
+    };
+    for (size_t i = 0; i < sizeof(row) / sizeof(row[0]); ++i) {
+        setUp();
+        arq_protocol_set_short_connect(true);
+        arq_protocol_set_answer_bw500(row[i].narrow_ok);
+        listen_on();
+        arq_event_t ev = bw_call(ARQ_BANDWIDTH_FULL_HZ, MERCURY_MODE_MFSK_SC, 0x42, "W1WID");
+        ev.rx_snr = -13.0f;
+        arq_fsm_dispatch(&sess, &ev);
+        TEST_ASSERT_EQUAL_INT(1, accepts_after_guard());
+        uint16_t seed = sess.crc_seed;
+        ev.rx_snr = row[i].db;
+        arq_fsm_dispatch(&sess, &ev);
+        RESET_FAKE(fake_send_tx_frame);
+        fake_send_tx_frame_fake.custom_fake = keep_sent_call;
+        ev = make_event(ARQ_EV_TIMER_RETRY);
+        arq_fsm_dispatch(&sess, &ev);
+        TEST_ASSERT_EQUAL_INT(1, fake_send_tx_frame_fake.call_count);
+        arq_accept_t acc;
+        TEST_ASSERT_EQUAL_INT(0, arq_protocol_parse_accept(sent_call, sizeof(sent_call), &acc));
+        TEST_ASSERT_EQUAL_FLOAT(row[i].wire, acc.call_snr_db);
+        TEST_ASSERT_EQUAL_INT(row[i].floor, sess.floor_mode);
+        TEST_ASSERT_EQUAL_UINT16(seed, sess.crc_seed);
+    }
+}
+
+/* The callee heard an earlier CALL at -6. Its ACCEPT never got back.
+ * The short CALL at -13 needs the deep floor, even after fallback. */
+void test_short_connect_repeat_uses_the_short_calls_snr(void)
+{
+    for (int fallback = 0; fallback <= 1; fallback++) {
+        setUp();
+        arq_protocol_set_short_connect(true);
+        listen_on();
+        arq_event_t ev = bw_call(ARQ_BANDWIDTH_FULL_HZ, ARQ_CONTROL_MODE, 0x42, "W1WID");
+        ev.rx_snr = -6.0f;
+        arq_fsm_dispatch(&sess, &ev);
+        if (fallback) accept_until_fallback();
+        else TEST_ASSERT_EQUAL_INT(1, accepts_after_guard());
+        uint16_t seed = sess.crc_seed;
+        int level = sess.car_rx_level;
+        int deaf = sess.car_ctl_deaf;
+        ev.mode = MERCURY_MODE_MFSK_SC;
+        ev.rx_snr = -13.0f;
+        arq_fsm_dispatch(&sess, &ev);
+        TEST_ASSERT_EQUAL_INT(1, accepts_after_guard());
+        TEST_ASSERT_EQUAL_INT(MERCURY_MODE_MFSK_SC, fake_send_tx_frame_fake.arg1_val);
+        TEST_ASSERT_EQUAL_FLOAT(-13.0f, sess.car_call_snr);
+        TEST_ASSERT_EQUAL_INT(MERCURY_MODE_MFSK_N32, sess.floor_mode);
+        TEST_ASSERT_EQUAL_INT(level, sess.car_rx_level);
+        TEST_ASSERT_EQUAL_INT(deaf, sess.car_ctl_deaf);
+        TEST_ASSERT_EQUAL_UINT16(seed, sess.crc_seed);
+    }
+}
+
 /* Our own call at own_bw, answered by the callee at accept_bw. */
 static void call_answered_at(int own_bw, int accept_bw)
 {
@@ -6065,6 +6191,10 @@ int main(void)
     RUN_TEST(test_answer_bw500_off_ignores_a_short_call_at_500);
     RUN_TEST(test_answer_bw500_off_no_accept_to_a_repeat_on_mfsk500);
     RUN_TEST(test_answer_bw500_off_fallback_ignores_a_repeat_on_mfsk500);
+    RUN_TEST(test_short_connect_wide_only_rejects_a_deep_floor);
+    RUN_TEST(test_short_connect_few_retries_keep_the_ordinary_floors);
+    RUN_TEST(test_short_connect_repeat_near_the_floor_boundary);
+    RUN_TEST(test_short_connect_repeat_uses_the_short_calls_snr);
     RUN_TEST(test_answer_bw500_off_ends_a_wide_call_answered_narrow);
     RUN_TEST(test_answer_bw500_off_other_calls_connect);
     return UNITY_END();
