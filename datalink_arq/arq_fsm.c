@@ -1924,6 +1924,15 @@ static const char *narrow_words(const arq_event_t *ev)
     return ev->bw_hz == ARQ_BANDWIDTH_NARROW_HZ ? "at 500 Hz" : "on the 500 Hz MFSK";
 }
 
+/* Both callsigns contribute to the carousel's seed (car_seed). A
+ * redial on another one of our callsigns is not a repeat either. */
+static bool same_call(const arq_session_t *sess, const arq_event_t *ev)
+{
+    return ev->session_id == sess->session_id &&
+           strcasecmp(ev->remote_call, sess->remote_call) == 0 &&
+           strcasecmp(ev->local_call, sess->local_call) == 0;
+}
+
 static void fsm_listening(arq_session_t *sess, const arq_event_t *ev)
 {
     switch (ev->id)
@@ -1935,8 +1944,7 @@ static void fsm_listening(arq_session_t *sess, const arq_event_t *ev)
          * the same ACCEPT -- the rung, the deafness and the nonce it named.
          * Ends that read different ACCEPTs would cut different pieces and
          * seed different CRCs (docs/CAROUSEL-ARQ.md, "Wire formats"). */
-        bool same_session = sess->accept_fallback && ev->session_id == sess->session_id &&
-                            strcasecmp(ev->remote_call, sess->remote_call) == 0;
+        bool same_session = sess->accept_fallback && same_call(sess, ev);
         /* arq:answer_bw500 off: a new session at 500 Hz is not answered, and
          * the CALL leaves no trace on the session -- an ACCEPT fallback for
          * another caller goes on as before.  Silence, as for a CALL that
@@ -1963,9 +1971,15 @@ static void fsm_listening(arq_session_t *sess, const arq_event_t *ev)
                   "(arq:answer_bw500 is off)", ev->remote_call);
             break;
         }
-        /* A new CALL can replace a pending repeat answer. Until we send
-         * its ACCEPT, no carousel frame can belong to this caller. */
-        if (answering_repeat(sess))
+        /* A CALL too late to answer cannot replace a live fallback:
+         * keep listening for the first round on the carrier we named. */
+        bool late = call_too_late(sess, ev);
+        if (late && sess->accept_fallback)
+            break;
+        /* A new CALL can replace a pending repeat answer or a fallback.
+         * A frame already decoded on the old seed must not complete the
+         * new call before we have even sent its ACCEPT. */
+        if (answering_repeat(sess) || (sess->accept_fallback && !same_session))
             car_set_seed(sess, 0);
         snprintf(sess->remote_call, CALLSIGN_MAX_SIZE, "%s", ev->remote_call);
         snprintf(sess->local_call, CALLSIGN_MAX_SIZE, "%s", ev->local_call);
@@ -2008,11 +2022,8 @@ static void fsm_listening(arq_session_t *sess, const arq_event_t *ev)
         }
         sess->car_peer_ctl_deaf = false;
         sess->tx_retries_left = ARQ_ACCEPT_RETRY_SLOTS;
-        /* answering a CALL we just heard, unless it is too old: then the
-         * caller's next CALL is answered (pending, the scanner held).
-         * call_too_late first, so its log line is written even when
-         * accept_keys would hold the ACCEPT anyway. */
-        sess->accept_tx_pending = !call_too_late(sess, ev) && accept_keys(sess);
+        /* A late first CALL holds the scanner but waits for a new CALL. */
+        sess->accept_tx_pending = !late && accept_keys(sess);
         /* Off the listen mode: here, not in sess_enter, because LISTENING
          * keeps peer_tx_mode on the broadcast mode.  The carousel binds the
          * decoder to the peer's rung once it runs. */
@@ -2604,7 +2615,7 @@ static void fsm_accepting(arq_session_t *sess, const arq_event_t *ev)
          * way -- a CALL of another session then is a stale frame, and
          * dropping the seed would drop those frames too (the caller's next
          * CALL, outside the window, still gets the switch). */
-        if (ev->session_id != sess->session_id)
+        if (!same_call(sess, ev))
         {
             if (sess->teardown == ARQ_TD_LISTEN_OFF)
             {
@@ -2784,16 +2795,16 @@ static void fsm_accepting(arq_session_t *sess, const arq_event_t *ev)
                 g_cbs.notify_cancelpending();
             sess_enter_td(sess, ARQ_CONN_LISTENING, hold ? ARQ_TD_HOLDING : ARQ_TD_NONE,
                           UINT64_MAX, ARQ_EV_TIMER_RETRY);
-            sess->accept_fallback = true;
-            /* No ACCEPT went out (no seed): nothing can connect from here, and
-             * the CALL's bandwidth goes.  With one, it stays for the session a
-             * late connect starts (cb_notify_cancelpending). */
+            /* No ACCEPT went out (no seed): nothing can connect from here.
+             * Release the bandwidth, and don't mark a fallback: even the
+             * same CALL must negotiate the bandwidth again. */
             if (!seed)
                 arq_clear_session_bw();
             /* Keep hearing the caller's carousel frames: it may be connected
              * already, and its first round is what completes the session. */
             if (seed)
             {
+                sess->accept_fallback = true;
                 car_set_seed(sess, seed);
                 sess->peer_tx_mode = rx_mode;
                 /* Bound the time off the broadcast decoder. The caller's

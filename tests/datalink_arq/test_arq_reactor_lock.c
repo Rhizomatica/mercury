@@ -825,6 +825,37 @@ void test_idle_decoder_does_not_seed_the_next_session(void)
     TEST_ASSERT_EQUAL_INT(60, g_sess.local_snr_x10);
 }
 
+/* A late first CALL can run out of retries without an ACCEPT. After
+ * the callee releases the negotiated width it must negotiate it again,
+ * even for the same caller and session ID. Use arq.c's real bandwidth. */
+void test_unanswered_call_does_not_inherit_a_released_bandwidth(void)
+{
+    static const arq_fsm_callbacks_t none = { 0 };
+    arq_fsm_set_callbacks(&none);
+    arq_fsm_init(&g_sess);
+    arq_conn.bw = ARQ_BANDWIDTH_FULL_HZ;
+    dispatch(ARQ_EV_APP_LISTEN);
+    arq_event_t call = { .id = ARQ_EV_RX_CALL, .session_id = 5,
+        .local_call = "LOCAL1", .remote_call = "REMOTE1",
+        .mode = FREEDV_MODE_DATAC16, .bw_hz = ARQ_BANDWIDTH_NARROW_HZ,
+        .rx_age_ms = UINT32_MAX };
+    arq_fsm_dispatch(&g_sess, &call);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_ACCEPTING, g_sess.conn_state);
+    TEST_ASSERT_EQUAL_INT(ARQ_BANDWIDTH_NARROW_HZ, arq_reported_bandwidth_hz());
+    for (int i = 0; i <= ARQ_ACCEPT_RETRY_SLOTS; i++)
+        dispatch(ARQ_EV_TIMER_RETRY);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_LISTENING, g_sess.conn_state);
+    TEST_ASSERT_EQUAL_UINT16(0, g_sess.crc_seed);
+    TEST_ASSERT_EQUAL_INT(ARQ_BANDWIDTH_FULL_HZ, arq_reported_bandwidth_hz());
+
+    call.rx_age_ms = 0;
+    arq_fsm_dispatch(&g_sess, &call);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_ACCEPTING, g_sess.conn_state);
+    TEST_ASSERT_EQUAL_INT(ARQ_BANDWIDTH_NARROW_HZ, arq_reported_bandwidth_hz());
+    arq_clear_session_bw();
+    arq_fsm_release(&g_sess);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -847,5 +878,6 @@ int main(void)
     RUN_TEST(test_a_long_answer_keeps_the_scanner_held);
     RUN_TEST(test_an_answer_that_never_ends_releases_the_scanner);
     RUN_TEST(test_cq_and_station_id_fill_the_frame_of_their_mode);
+    RUN_TEST(test_unanswered_call_does_not_inherit_a_released_bandwidth);
     return UNITY_END();
 }

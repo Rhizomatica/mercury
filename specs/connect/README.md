@@ -491,6 +491,28 @@ with fair dispatch. `Mut_af_relative` adds 150 s to a late release
 `Mut_af_twice` sends another CANCELPENDING on expiry. This models only
 the two timers in LISTENING, not the caller's lost-peer watchdog.
 
+## A CALL during fallback (`FallbackHandoff`)
+
+A callee that sent an ACCEPT can still hear its caller's first frame
+after returning to LISTENING. Model a CALL and that old first frame
+reaching the reactor in either order. Stop at connection or the guard
+before another ACCEPT. The actual receive event has no station ID:
+it can complete the call only while the matching seed is live.
+
+Only a repeat of the same session ID, remote callsign **and** dialled
+local callsign may inherit the old answer. An unanswerable late or
+refused CALL leaves a live fallback in place. A fresh, accepted new
+call is pending but cannot be completed by the old frame. If no ACCEPT
+went out, there is no fallback: the session bandwidth was released
+and even the same CALL has to negotiate it again. The two deadlines
+above and the caller's subsequent frames are outside this check.
+
+`FallbackHandoff.cfg` reaches 160 states. The `Mut_fh_*` cases keep the
+old seed for every caller (`carry`), compare an incomplete identity
+(`sid`, `station`, `local`), forget the original answer on a repeat
+(`drop`), take over on a late or refused CALL (`late`, `refused`),
+or reuse the released bandwidth of an unanswered CALL (`empty`).
+
 ## The hold for a busy callee (`CallHold`, #677)
 
     java -cp /opt/TLA+Toolbox/tla2tools.jar tlc2.TLC -workers 4 \
