@@ -254,7 +254,6 @@ typedef struct {
     bool  carrier2_judged[MFSK_CS_SLOTS];
     bool  carrier2_cont[MFSK_CS_SLOTS];   /* the continuation test (mfsk_cs_continues) passed: a burst, not a phantom */
     long  cs_gone_start;   /* the last held carrier to expire: where it began, or -1 -- the host of one begun inside it */
-    long  cs_first_start;  /* the earliest carrier held since the window was last cleared: where it began, or -1 -- the noise floor is taken from before it */
     long  cs_hit_abs[16];  /* the last carrier hits, in input samples, for the tests (a ring: cs_nhits counts them all) */
     int   cs_nhits;
     long  pre_scan_abs;    /* preamble offsets below this were searched: none, or -1 */
@@ -278,7 +277,6 @@ static void mfsk_cs_forget(mfsk_modem_t *h)
     h->carrier_judged = false;
     for (int i = 0; i < MFSK_CS_SLOTS; i++) { h->carrier2_abs[i] = -1; h->carrier2_judged[i] = false; h->carrier2_cont[i] = false; }
     h->cs_gone_start = -1;
-    h->cs_first_start = -1;
 }
 
 /* Windowed-sinc low-pass (matches the harness). */
@@ -1448,17 +1446,61 @@ static void mfsk_cs_add(mfsk_modem_t *h, long pos)
     mfsk_cs_hit(h, pos);
 }
 
+/* How much of K symbols' energy sits in each stream's strongest tone bin, read on the bins
+ * of dial hypothesis hy, from bf[from] on, symbol by symbol on x's own grid.  A burst puts
+ * one tone of M per stream and symbol up, so the share is high; noise spreads its energy over
+ * all M bins, and the strongest of M exponentials is H_M / M of the sum on average (H_M the
+ * harmonic number).  A ratio of two energies of the same stretch: a gain control, which
+ * scales both alike, cannot move it, and neither can the level of the audio before.
+ * Returns the share divided by H_M / M (1 for noise), or -1 when the stretch is not in bf. */
+static double mfsk_cs_tone_share(const mfsk_modem_t *h, long from, int K, int hy)
+{
+    if (from < 0 || from + (long)K * h->Nr + h->Nr > h->bf_len)
+        return -1.0;
+    double hb = (double)(h->hyp_lo + hy);
+    double emax_sum = 0.0, etot = 0.0;
+    for (int s = 0; s < K; s++) {
+        double complex sym[MFSK_NFFT_MAX * 2], rmv[MFSK_NFFT_MAX], ff[MFSK_NFFT_MAX], dep[MFSK_NCAR];
+        double ph = -M_PI * hb / (double)h->nfft_r;
+        double complex w = cos(ph) + I * sin(ph), p = 1.0;
+        for (int n = 0; n < h->Nr; n++, p *= w)
+            sym[n] = h->bf[from + (long)s * h->Nr + n] * p;
+        ofdm_gi_remover(&h->orx, sym, rmv);
+        ofdm_fft(&h->orx, rmv, ff);
+        ofdm_zero_depadder(&h->orx, ff, dep);
+        for (int st = 0; st < h->m.nStreams; st++) {
+            double emax = 0.0;
+            for (int t = 0; t < h->m.M; t++) {
+                double complex v = dep[h->m.stream_offsets[st] + t];
+                double e = creal(v * conj(v));
+                etot += e;
+                if (e > emax) emax = e;
+            }
+            emax_sum += emax;
+        }
+    }
+    if (etot <= 0.0)
+        return -1.0;
+    double hm = 0.0;
+    for (int t = 1; t <= h->m.M; t++) hm += 1.0 / t;
+    return (emax_sum / etot) / (hm / (double)h->m.M);
+}
+
 /* The continuation test (#691, #802 follow-up).  A carrier x that began inside another held
  * burst (its host) is still on the air once the host has ended and its postamble has gone by;
  * a phantom -- a preamble-shaped stretch of the host's payload -- is noise there.  Once that
- * stretch is in view, compare its power (CS_CONT_K symbols) with the channel's noise floor
- * from before the host began: at or under CS_CONT_RATIO of it, x was a phantom.
- * 1: x is a burst, 0: a phantom (release it), -1: no verdict -- yet, or at all (no quiet
- * audio before the host, no host known, the burst ends before the stretch).  x stays held
- * on -1: a real burst must not be released for want of evidence.  The hosts are the other held
+ * stretch is in view, read CS_CONT_K of x's symbols on its own grid and compare how much of
+ * their energy sits in each stream's strongest tone bin with what noise gives
+ * (mfsk_cs_tone_share): a burst puts one tone of M up per symbol, noise spreads over all M.
+ * A share under CS_CONT_SHARE times the noise's: x was a phantom.  It is a ratio of two
+ * energies of the same stretch, so a receiver's gain control, which a comparison with the
+ * audio before the host cannot allow for, does not move it.
+ * 1: x is a burst, 0: a phantom (release it), -1: no verdict -- yet, or at all (no host known,
+ * the burst ends before the stretch, the stretch is not in the window).  x stays held on -1:
+ * a real burst must not be released for want of evidence.  The hosts are the other held
  * carriers that began before x, and the last one to expire. */
 #define CS_CONT_K      32      /* symbols of power compared (K=16 at 1.12 released real bursts at -10 dB) */
-#define CS_CONT_RATIO  1.07
+#define CS_CONT_SHARE  1.30    /* tone share over what noise gives (1.0): phantoms read 0.95-1.14 in 92 looks, real bursts 2 and up */
 #define CS_CONT_MARGIN 12      /* symbols past the host's postamble before the stretch begins */
 static int mfsk_cs_continues(const mfsk_modem_t *h, int self, long x, int burst)
 {
@@ -1476,21 +1518,21 @@ static int mfsk_cs_continues(const mfsk_modem_t *h, int self, long x, int burst)
         }
     if (host_start < 0)
         return -1;
-    /* The floor comes from before the EARLIEST burst held since the window was cleared, not
-     * only before the host: after a good frame and two lost ones the host is the second lost
-     * burst, and the audio before it is the first, louder than a weaker R (#820 review). */
-    long ref_end = host_start;
-    if (h->cs_first_start >= 0 && h->cs_first_start < ref_end) ref_end = h->cs_first_start;
     host_end += (long)(h->P + CS_CONT_MARGIN) * h->Nr;
     long n0 = (host_end - x + h->Nr - 1) / h->Nr;       /* symbols into x where the stretch begins */
     if (n0 < h->P) n0 = h->P;
     if (n0 + CS_CONT_K > h->P + h->NPAY)
         return -1;                                       /* x ends before there is a stretch past the host */
-    double ratio;
-    if (!mfsk_cs_power_ratio(h->bf, h->bf_len, x - h->b_abs + n0 * h->Nr, (long)CS_CONT_K * h->Nr,
-                             ref_end - h->b_abs, &ratio))
+    long from = x - h->b_abs + n0 * h->Nr;
+    double share = -1.0;
+    for (int hy = 0; hy < h->nhyp; hy++) {
+        if (h->freq_locked && hy != h->freq_hb - h->hyp_lo) continue;
+        double q = mfsk_cs_tone_share(h, from, CS_CONT_K, hy);
+        if (q > share) share = q;
+    }
+    if (share < 0.0)
         return -1;
-    return ratio >= CS_CONT_RATIO ? 1 : 0;
+    return share >= CS_CONT_SHARE ? 1 : 0;
 }
 
 static int mfsk_carrier_sense(mfsk_modem_t *h, int search_len)
@@ -1498,13 +1540,11 @@ static int mfsk_carrier_sense(mfsk_modem_t *h, int search_len)
     int burst = (h->P + h->NPAY) * h->Nr;
     long end_abs = h->b_abs + h->bf_len;
     long was = h->carrier_abs;
-    if (was >= 0 && (h->cs_first_start < 0 || was < h->cs_first_start)) h->cs_first_start = was;
     int held = mfsk_cs_alive(h, &h->carrier_abs, &h->carrier_judged, end_abs, burst);
     long latest = held ? h->carrier_abs : -1;
     if (!held && was >= 0 && was + burst <= end_abs) h->cs_gone_start = was;
     for (int i = 0; i < MFSK_CS_SLOTS; i++) {
         long was2 = h->carrier2_abs[i];
-        if (was2 >= 0 && (h->cs_first_start < 0 || was2 < h->cs_first_start)) h->cs_first_start = was2;
         if (mfsk_cs_alive(h, &h->carrier2_abs[i], &h->carrier2_judged[i], end_abs, burst)) {
             if (!h->carrier2_cont[i]) {
                 int v = mfsk_cs_continues(h, i, h->carrier2_abs[i], burst);

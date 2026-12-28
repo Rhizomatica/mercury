@@ -1499,8 +1499,56 @@ void test_mfsk_modem_unsync_drops_a_frame_cut_by_a_hop(void)
  * no_pre0: burst 0 is sent without its preamble, so it can only decode on
  * its postamble.  pat > 0: other frame contents, one set per pat. */
 typedef struct { double after_s; double last_held; double r_held; int decoded; } train_t;
-typedef struct { double clock, r_at_s, r_db; int no_pre0; int pat; } train_opt_t;
+typedef struct { double clock, r_at_s, r_db; int no_pre0; int pat; int agc; } train_opt_t;
+#define AGC_NONE  0
+#define AGC_HL2   1   /* audioio/hl2_dsp.c: 20 ms blocks to a constant level, behind a 2950 Hz filter */
+#define AGC_SLOW  2   /* a slow radio: fast attack, 0.5 s hang, 10 dB/s recovery */
 #define TRAIN_MAX 3
+/* The receiver's gain control, applied to the whole recording (signal and noise together, as
+ * the rig does) and then scaled to a fixed level.  AGC_HL2 is the rule in audioio/hl2_dsp.c:
+ * per 20 ms block the gain moves a tenth of the way, in dB, to the level that would give the
+ * target; its audio goes through a 2950 Hz low-pass first.  AGC_SLOW attacks within a block,
+ * holds 0.5 s, then recovers at 10 dB/s. */
+static void rig_agc(double *v, int n, int fs, int kind)
+{
+    const int blk = fs / 50;
+    const double target = 2000.0;
+    if (kind == AGC_HL2) {                       /* 2950 Hz low-pass, 101-tap Hamming-windowed sinc */
+        enum { NT = 101 };
+        double h[NT], hs = 0.0;
+        for (int i = 0; i < NT; i++) {
+            double t = i - (NT - 1) / 2.0, w = 0.54 - 0.46 * cos(2.0 * M_PI * i / (NT - 1));
+            double fc = 2950.0 / fs;
+            h[i] = (t == 0.0 ? 2.0 * fc : sin(2.0 * M_PI * fc * t) / (M_PI * t)) * w;
+            hs += h[i];
+        }
+        double *y = calloc((size_t)n, sizeof *y);
+        for (int k = 0; k < n; k++) {
+            double a = 0.0;
+            for (int i = 0; i < NT && i <= k; i++) a += h[i] * v[k - i];
+            y[k] = a / hs;
+        }
+        memcpy(v, y, (size_t)n * sizeof *v);
+        free(y);
+    }
+    double g = 0.0;
+    int hang = 0;
+    for (int b0 = 0; b0 + blk <= n; b0 += blk) {
+        double sq = 0.0;
+        for (int i = 0; i < blk; i++) sq += v[b0 + i] * v[b0 + i];
+        double rms = sqrt(sq / blk), g0 = g, g1;
+        double want = rms > 1e-9 ? target / rms : g0;
+        if (g0 <= 0.0) g1 = want;
+        else if (kind == AGC_HL2) g1 = g0 * pow(want / g0, 0.1);
+        else if (want < g0) { g1 = want; hang = (int)(0.5 * 50); }
+        else if (hang > 0) { g1 = g0; hang--; }
+        else { g1 = g0 * pow(10.0, 10.0 / 50.0 / 20.0); if (g1 > want) g1 = want; }
+        if (g0 <= 0.0) g0 = g1;
+        for (int i = 0; i < blk; i++)
+            v[b0 + i] *= g0 + (g1 - g0) * (i + 1) / blk;
+        g = g1;
+    }
+}
 static train_t burst_train_ex(double snr_db, const int *bad, int nb, int seed, double trail_s,
                               train_opt_t o)
 {
@@ -1541,8 +1589,10 @@ static train_t burst_train_ex(double snr_db, const int *bad, int nb, int seed, d
     }
     double sigma = sqrt(ps * (fs / 2.0) / (3000.0 * pow(10.0, snr_db / 10.0)));
     int16_t *tx = malloc((size_t)total * 2);
+    for (int k = 0; k < total; k++) x[k] += sigma * gauss();
+    if (o.agc) rig_agc(x, total, fs, o.agc);
     for (int k = 0; k < total; k++) {
-        double v = x[k] + sigma * gauss();
+        double v = x[k];
         tx[k] = (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
     }
     int m = total;
@@ -1794,7 +1844,8 @@ static double burst_len_s(void)
  * floor from before the host; after a good frame the window is cleared, so "before the
  * host" is where the first LOST burst begins, and once the second lost burst has expired
  * that burst is the host: the quiet audio before it is the first lost burst itself, which
- * is louder than R, so R reads as noise and is released (Pedro's review of #820).  Lost =
+ * is louder than R, so a test that compares R's power with that floor reads R as noise and
+ * releases it (Pedro's review of #820); the tone-share test does not use a floor.  Lost =
  * sync over less than 90 % of the rest of R.  R begins at a quarter, half and three
  * quarters of the last burst, 8 seeds each.  One miss a mode is allowed: with R at three
  * quarters, MFSK seed 5 and MFSK500 seed 7 lose R on mercuryv2 as well (R begins inside the
@@ -1833,6 +1884,47 @@ void test_mfsk_modem_keeps_a_burst_inside_the_last_of_three(void)
     }
     be->close(ctx); ctx = be->open(MERCURY_MODE_MFSK);
     TEST_ASSERT_TRUE_MESSAGE(acc[0] == 0, acc);
+}
+
+/* ...and behind an AGC.  The continuation test compares R's power past the host with the
+ * floor from before it, and a gain control changes the gain in between: with the host
+ * loud enough to pull the gain down, the stretch past the host is amplified back up, and
+ * noise there reads as loud as signal plus noise did before.  One lost burst, R inside it
+ * at a quarter, half and three quarters, 8 seeds each (Pedro's review of #820). */
+void test_mfsk_modem_keeps_a_burst_behind_an_agc(void)
+{
+    static const struct { int mode; double snr, r_db; int agc; const char *name; } c[] = {
+        { MERCURY_MODE_MFSK_W2,  5.0, 0.0, AGC_HL2,  "MFSK2K host +5, R +5, HL2" },
+        { MERCURY_MODE_MFSK_W2,  0.0, 0.0, AGC_HL2,  "MFSK2K host 0, R 0, HL2" },
+        { MERCURY_MODE_MFSK_W2, -4.0, 0.0, AGC_HL2,  "MFSK2K host -4, R -4, HL2" },
+        { MERCURY_MODE_MFSK_W2, 10.0, 5.0, AGC_SLOW, "MFSK2K host +10, R +5, slow radio" },
+        { MERCURY_MODE_MFSK,    -4.0, 3.0, AGC_HL2,  "MFSK host -4, R -7, HL2" },
+    };
+    static const int bad[1] = { 1 };
+    static const double frac[3] = { 0.25, 0.5, 0.75 };
+    char msg[200], acc[1024] = "";
+    int total_lost = 0;
+    for (size_t i = 0; i < sizeof c / sizeof c[0]; i++) {
+        int lost = 0, runs = 0;
+        for (int f = 0; f < 3; f++)
+            for (int seed = 0; seed < 8; seed++) {
+                be->close(ctx); ctx = be->open(c[i].mode);
+                double at = frac[f] * burst_len_s();
+                train_t r = burst_train_ex(c[i].snr, bad, 1, seed, 8.0,
+                                           (train_opt_t){ 1.0, at, c[i].r_db, 0, 0, c[i].agc });
+                runs++;
+                if (r.r_held < 0.9) lost++;
+            }
+        if (getenv("MERCURY_REPRO_PRINT"))
+            fprintf(stderr, "  %-36s R lost in %d of %d\n", c[i].name, lost, runs);
+        if (lost) {
+            snprintf(msg, sizeof msg, "%s: R lost in %d of %d; ", c[i].name, lost, runs);
+            strncat(acc, msg, sizeof acc - strlen(acc) - 1);
+        }
+        total_lost += lost;
+    }
+    be->close(ctx); ctx = be->open(MERCURY_MODE_MFSK);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, total_lost, acc);
 }
 
 /* A phantom carrier is released once its window shows no preamble where it was, and the
@@ -2065,6 +2157,7 @@ int main(void)
     RUN_TEST(test_mfsk_modem_holds_a_weak_burst_inside_a_lost_one);
     RUN_TEST(test_mfsk_modem_carrier_on_a_burst_behind_a_lost_one_off_clock);
     RUN_TEST(test_mfsk_modem_keeps_a_burst_inside_the_last_of_three);
+    RUN_TEST(test_mfsk_modem_keeps_a_burst_behind_an_agc);
     RUN_TEST(test_mfsk_modem_decodes_the_burst_behind_another);
     RUN_TEST(test_mfsk_modem_decodes_the_burst_behind_a_postamble_decode);
     RUN_TEST(test_mfsk_pattern_heard_at_the_offset_its_frames_measured);
