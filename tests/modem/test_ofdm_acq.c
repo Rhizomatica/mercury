@@ -469,6 +469,15 @@ void test_datac17_short_echo_meter(void)
     }
 }
 
+/* A 3 ms echo 18 dB down has less than 2% of the direct path's
+ * power. Check the meter near the fit cutoff: an otherwise strong
+ * burst should still clear each bandwidth's line for trying 16-QAM. */
+void test_datac17_weak_echo_meter(void)
+{
+    check_echo_meter(FREEDV_MODE_DATAC17, 24, -18, 19, 11.5f);
+    check_echo_meter(FREEDV_MODE_DATAC17W, 24, -18, 19, 13.5f);
+}
+
 /* Two strong, close paths can pull the first delay away from its
  * true value. A weak path on a good link should not look like noise
  * and keep the peer below the 18 dB threshold for trying 64-QAM. */
@@ -515,6 +524,7 @@ int main(void)
     RUN_TEST(test_datac17_pilot_residual);
     RUN_TEST(test_datac17w_pilot_residual);
     RUN_TEST(test_datac17_short_echo_meter);
+    RUN_TEST(test_datac17_weak_echo_meter);
     RUN_TEST(test_qam16_close_paths);
     RUN_TEST(test_qam16_two_ms_echo);
     RUN_TEST(test_qam16_weak_echo_meter);
