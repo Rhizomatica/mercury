@@ -375,7 +375,10 @@ void test_ldpc_graph_reuse_and_rounding(void)
     const mfsk_ldpc_code_t b = {3, 1, 2, 3, reversed, NULL, "reverse"};
     const mfsk_ldpc_code_t invalid = {3, 1, 2, 3, bad, NULL, "out-of-range"};
     const float llr[] = {0.75f, -0x1p-60f, -1.0f};
-    double_t sum = llr[0] + 0.75 * llr[1];
+    /* Start in the accumulator type. Folding the first two terms as
+     * double before the assignment loses the small term on i386. */
+    double_t sum = llr[0];
+    sum += 0.75 * llr[1];
     sum += 0.75 * llr[2];
     mfsk_ldpc_ws_t *ws = mfsk_ldpc_ws_new();
     TEST_ASSERT_NOT_NULL(ws);
