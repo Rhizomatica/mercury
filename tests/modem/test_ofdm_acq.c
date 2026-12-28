@@ -461,8 +461,24 @@ void test_qam16_three_ms_echo(void)
 {
     const int modes[] = { FREEDV_MODE_QAM16C2, FREEDV_MODE_QAM16C2W };
     for (int i = 0; i < 2; i++) {
-        check_qam16_echo(modes[i], 24, -2, 16, 11.5f);
-        check_qam16_echo(modes[i], 24,  2, 16, 11.5f);
+        for (int echo_db = -2; echo_db <= 2; echo_db += 4) {
+            int hits = 0;
+            float sum = 0;
+            for (unsigned trial = 0; trial < 8; trial++) {
+                int acquired, delivered;
+                float db = 0;
+                run_path(modes[i], true, 16, 0xD167 + 977u * trial, &acquired,
+                         &delivered, &db, 24, pow(10.0, echo_db / 20.0));
+                if (delivered) {
+                    TEST_ASSERT_TRUE(acquired);
+                    TEST_ASSERT_LESS_OR_EQUAL_FLOAT(25.0f, db);
+                    sum += db;
+                    hits++;
+                }
+            }
+            TEST_ASSERT_GREATER_OR_EQUAL_INT(7, hits);
+            TEST_ASSERT_GREATER_THAN_FLOAT(11.5f, sum / hits);
+        }
     }
 }
 
