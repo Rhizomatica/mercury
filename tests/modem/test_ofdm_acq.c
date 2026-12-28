@@ -453,6 +453,19 @@ void test_qam16_two_ms_echo(void)
     TEST_ASSERT_GREATER_OR_EQUAL_INT(10, hits);
 }
 
+/* A 3 ms echo leaves only 1 ms of a 4 ms cyclic prefix shared.
+ * Synchronising to the direct path can put the FFT into the previous
+ * symbol of the echo. Also test a stronger echo: simply starting the
+ * FFT later then cuts into the next symbol of the direct path. */
+void test_qam16_three_ms_echo(void)
+{
+    const int modes[] = { FREEDV_MODE_QAM16C2, FREEDV_MODE_QAM16C2W };
+    for (int i = 0; i < 2; i++) {
+        check_qam16_echo(modes[i], 24, -2, 16, 11.5f);
+        check_qam16_echo(modes[i], 24,  2, 16, 11.5f);
+    }
+}
+
 void test_qam16_weak_echo_meter(void)
 {
     const int modes[] = { FREEDV_MODE_QAM16C2, FREEDV_MODE_QAM16C2W };
@@ -474,6 +487,7 @@ int main(void)
     RUN_TEST(test_qam16c2w_pilot_paths);
     RUN_TEST(test_qam16_close_paths);
     RUN_TEST(test_qam16_two_ms_echo);
+    RUN_TEST(test_qam16_three_ms_echo);
     RUN_TEST(test_qam16_weak_echo_meter);
     RUN_TEST(test_unsync_after_a_stale_sync_finds_the_next_burst);
     RUN_TEST(test_unsync_after_a_postamble_sync_finds_the_next_burst);
