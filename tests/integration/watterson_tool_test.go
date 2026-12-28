@@ -3,6 +3,7 @@ package integration
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"math"
 	"os"
 	"os/exec"
@@ -98,6 +99,45 @@ func TestWattersonToolHelp(t *testing.T) {
 	r = runWatterson(t, bin, nil)
 	if r.exit != 1 || r.stdout != "" || !strings.Contains(r.stderr, "usage:") {
 		t.Fatalf("no arguments: exit %d, stdout %d bytes, stderr %d bytes", r.exit, len(r.stdout), len(r.stderr))
+	}
+}
+
+// The MFSK sweep adds noise near 0 dB/Hz for a weak signal. That can
+// saturate the output even when the channel reports the intended SNR.
+func TestWattersonToolClipGuard(t *testing.T) {
+	bin := wattersonToolBin(t)
+	in := wattersonToneFile(t)
+	out := filepath.Join(t.TempDir(), "out.s16")
+	env := []string{"MERCURY_WATTERSON_SEED=42001"}
+	run := func(args ...string) wattersonRun {
+		return runWatterson(t, bin, env, append([]string{in, out}, args...)...)
+	}
+	snr := func(r wattersonRun) float64 {
+		t.Helper()
+		_, after, ok := strings.Cut(r.stderr, "SNR3k(dB):")
+		var db float64
+		if n, _ := fmt.Sscan(after, &db); !ok || n != 1 || math.IsNaN(db) || math.IsInf(db, 0) {
+			t.Fatalf("no measured SNR: %s", r.stderr)
+		}
+		return db
+	}
+
+	normal := run("--No", "0")
+	if normal.exit != 0 || !strings.Contains(normal.stderr, "WARNING: output clipping") {
+		t.Fatalf("expected clipping with default exit status: %+v", normal)
+	}
+	for _, clipped := range []wattersonRun{
+		run("--No", "0", "--fail-on-clip"),
+		run("--clip", "100", "--fail-on-clip"),
+	} {
+		if clipped.exit == 0 || !strings.Contains(clipped.stderr, "clipped samples") {
+			t.Errorf("expected a rejected measurement: %+v", clipped)
+		}
+	}
+	// Lower both the signal voltage and the noise density by 24 dB.
+	scaled := run("--No", "-24", "--gain", "0.063095734", "--fail-on-clip")
+	if scaled.exit != 0 || math.Abs(snr(normal)-snr(scaled)) > 0.02 {
+		t.Fatalf("lost headroom or changed the channel SNR: %+v", scaled)
 	}
 }
 
