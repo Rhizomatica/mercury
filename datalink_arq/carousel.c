@@ -1938,7 +1938,9 @@ static int choose_level(const car_t *c, uint64_t now)
          * cannot distinguish a lost poll from lost data: its misses may
          * be turns apart, and level_dark handles consecutive silences. */
         int psk = level_of_mode(MERCURY_MODE_PSK3);
-        if (psk >= 0 && best > psk && best <= psk + 2 && c->rung[best].dead_run >= 2 &&
+        /* level_of_mode searches all ladders. BW500 has DATAC4 here. */
+        if (psk >= 0 && lmode(c, psk) == MERCURY_MODE_PSK3 &&
+            best > psk && best <= psk + 2 && c->rung[best].dead_run >= 2 &&
             c->rung[best].sent - c->rung[best].lost < 0.5 &&
             !c->rung[psk].rounds && level_allowed(c, psk))
             return psk;

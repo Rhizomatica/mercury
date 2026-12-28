@@ -59,6 +59,30 @@ void test_two_missed_datac3_frames_try_one_psk3_frame(void)
     TEST_ASSERT_EQUAL_INT(1, poll_size(&car, 2, 10000));
 }
 
+/* Level 2 is DATAC4 on the narrow ladder. Two losses on DATAC3
+ * do not warrant the probe meant for differential PSK3. */
+void test_missed_datac3_frames_do_not_probe_datac4_at_bw500(void)
+{
+    car_set_bandwidth(&car, ARQ_BANDWIDTH_NARROW_HZ, MERCURY_MODE_MFSK_N32);
+    TEST_ASSERT_EQUAL_INT(FREEDV_MODE_DATAC4, lmode(&car, 2));
+    score(3, 0);
+    score(3, 0);
+    TEST_ASSERT_EQUAL_INT(3, best_level(&car, NULL));
+    TEST_ASSERT_EQUAL_INT(3, choose_level(&car, 10000));
+}
+
+/* A wide session can still connect on MFSK_N32. Its level 2
+ * remains PSK3, so test the ladder, not the calling mode. */
+void test_missed_datac3_frames_try_psk3_on_the_deep_wide_ladder(void)
+{
+    car_set_bandwidth(&car, ARQ_BANDWIDTH_TACTICAL_HZ, MERCURY_MODE_MFSK_N32);
+    TEST_ASSERT_EQUAL_INT(MERCURY_MODE_PSK3, lmode(&car, 2));
+    score(3, 0);
+    score(3, 0);
+    TEST_ASSERT_EQUAL_INT(2, choose_level(&car, 10000));
+    TEST_ASSERT_EQUAL_INT(1, poll_size(&car, 2, 10000));
+}
+
 void test_two_missed_datac1_frames_also_try_psk3(void)
 {
     car.snr_ema = car.snr_last = 10.0f;
@@ -467,6 +491,8 @@ int main(void)
     RUN_TEST(test_empty_req_does_not_invent_an_opening_round);
     RUN_TEST(test_a_lost_first_round_does_not_probe_up);
     RUN_TEST(test_two_missed_datac3_frames_try_one_psk3_frame);
+    RUN_TEST(test_missed_datac3_frames_do_not_probe_datac4_at_bw500);
+    RUN_TEST(test_missed_datac3_frames_try_psk3_on_the_deep_wide_ladder);
     RUN_TEST(test_two_missed_datac1_frames_also_try_psk3);
     RUN_TEST(test_two_misses_do_not_bypass_a_recent_delivery);
     RUN_TEST(test_missed_polls_across_turns_do_not_force_psk3);
