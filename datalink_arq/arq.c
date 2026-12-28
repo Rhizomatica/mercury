@@ -92,18 +92,58 @@ static uint8_t         g_app_tx_storage[APP_TX_BUF_SIZE];
 static cbuf_handle_t   g_app_tx_buf;
 static pthread_mutex_t g_app_tx_mtx = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_tx_changed = PTHREAD_COND_INITIALIZER;
-/* Under g_app_tx_mtx. A write must wait for its CONNECT to be handled;
- * it is stale if a later redial has already cleared the queue. */
-static uint64_t g_connect_handled;
-static uint64_t g_connect_floor, g_refused_from;
+/* A reader of the floor and handled ID holds g_app_tx_mtx or
+ * g_submit_mtx; a writer holds both, in that order. */
+static uint64_t g_connect_handled, g_connect_floor;
 
-/* A reader holds either g_app_tx_mtx or g_submit_mtx; a writer holds
- * both, in that order. Pending writes wait for dispatch. A refusal
- * excludes that dial but not preceding writes for the live peer. */
+/* Under g_submit_mtx. A refused dial does not end the live call.
+ * Remember its verdict even if the command bridge handles another
+ * CONNECT before the payload bridge gets to these bytes. One entry
+ * per unresolved write: the bus, its reader, a held TCP piece and a
+ * direct writer. Acceptance releases all entries for that dial;
+ * refusal leaves them until each writer checks or abandons its ID. */
+#define MAX_DIAL_WRITES (ARQ_CH_CAP_TCP_PAYLOAD + 3)
+static uint64_t g_dial_writes[MAX_DIAL_WRITES];
+static size_t g_dial_count;
+static bool g_dial_refused;
+
 static bool tx_retired(uint64_t id)
 {
-    return id < g_connect_floor ||
-           (g_refused_from && id >= g_refused_from && id <= g_connect_handled);
+    if (id < g_connect_floor) return true;
+    if (id > g_connect_handled) return false;
+    if (id == g_connect_handled) return g_dial_refused;
+    for (size_t i = 0; i < g_dial_count; i++)
+        if (g_dial_writes[i] == id) return true;
+    return false;
+}
+
+static bool claim_write(uint64_t id)
+{
+    if (tx_retired(id))
+    {
+        errno = ECANCELED;
+        return false;
+    }
+    if (id > g_connect_handled)
+    {
+        if (g_dial_count == MAX_DIAL_WRITES)
+        {
+            errno = ENOBUFS;
+            return false;
+        }
+        g_dial_writes[g_dial_count++] = id;
+    }
+    return true;
+}
+
+static void release_write(uint64_t id, bool all)
+{
+    for (size_t i = g_dial_count; i > 0; i--)
+    {
+        if (g_dial_writes[i - 1] != id) continue;
+        g_dial_writes[i - 1] = g_dial_writes[--g_dial_count];
+        if (!all) break;
+    }
 }
 
 static void reset_tx_locked(void)
@@ -774,7 +814,7 @@ static void cb_notify_disconnected(bool to_no_client)
      * only surrounds nonblocking sends and never takes other locks. */
     pthread_mutex_lock(&g_submit_mtx);
     g_connect_floor = g_connect_handled + 1;
-    g_refused_from = 0;
+    g_dial_refused = false;
     bool pending_dial = g_connect_sent != g_connect_handled;
     if (!pending_dial)
         g_connect_handled = ++g_connect_sent;
@@ -1264,16 +1304,9 @@ static void finish_connect(uint64_t id, bool refused)
     pthread_mutex_lock(&g_app_tx_mtx);
     pthread_mutex_lock(&g_submit_mtx);
     g_connect_handled = id;
-    if (refused)
-    {
-        if (!g_refused_from)
-            g_refused_from = id;
-    }
-    else if (g_refused_from)
-    {
-        g_connect_floor = id;
-        g_refused_from = 0;
-    }
+    g_dial_refused = refused;
+    if (!refused)
+        release_write(id, true);
     pthread_mutex_unlock(&g_submit_mtx);
     pthread_cond_broadcast(&g_tx_changed);
     pthread_mutex_unlock(&g_app_tx_mtx);
@@ -1646,11 +1679,18 @@ static int queue_app_bytes(const uint8_t *data, size_t len, uint64_t connect_id)
 {
     if (len > APP_TX_BUF_SIZE) return -1;
     pthread_mutex_lock(&g_app_tx_mtx);
-    while (g_initialized && !tx_retired(connect_id) &&
-           (connect_id > g_connect_handled || circular_buf_free_size(g_app_tx_buf) < len))
+    while (g_initialized && connect_id >= g_connect_floor && connect_id > g_connect_handled)
+        pthread_cond_wait(&g_tx_changed, &g_app_tx_mtx);
+    pthread_mutex_lock(&g_submit_mtx);
+    bool retired = tx_retired(connect_id);
+    release_write(connect_id, false);
+    pthread_mutex_unlock(&g_submit_mtx);
+    /* Once accepted, only a session end or redial can retire the write. */
+    while (g_initialized && !retired && connect_id >= g_connect_floor &&
+           circular_buf_free_size(g_app_tx_buf) < len)
         pthread_cond_wait(&g_tx_changed, &g_app_tx_mtx);
     int rc = -1;
-    if (g_initialized && !tx_retired(connect_id))
+    if (g_initialized && !retired && connect_id >= g_connect_floor)
         rc = write_buffer(g_app_tx_buf, (uint8_t *)data, len);
     pthread_mutex_unlock(&g_app_tx_mtx);
     return rc;
@@ -2994,7 +3034,9 @@ int arq_init(size_t frame_size, int mode)
     init_model();
 
 
-    g_connect_sent = g_connect_handled = g_connect_floor = g_refused_from = 0;
+    g_connect_sent = g_connect_handled = g_connect_floor = 0;
+    g_dial_count = 0;
+    g_dial_refused = false;
     g_app_tx_buf = circular_buf_init(g_app_tx_storage, APP_TX_BUF_SIZE);
     if (!g_app_tx_buf)
     {
@@ -3335,10 +3377,12 @@ size_t arq_discard_stale_tx(void)
 
 int arq_queue_data(const uint8_t *data, size_t len)
 {
-    if (!data || len == 0) return -1;
+    if (!data || len == 0 || len > APP_TX_BUF_SIZE || !g_initialized) return -1;
     pthread_mutex_lock(&g_submit_mtx);
     uint64_t connect_id = g_connect_sent;
+    bool valid = claim_write(connect_id);
     pthread_mutex_unlock(&g_submit_mtx);
+    if (!valid) return -1;
     int rc = queue_app_bytes(data, len, connect_id);
     if (rc == 0)
     {
@@ -3540,31 +3584,55 @@ bool arq_wait_tcp_cmds_handled(int timeout_ms)
     return true;
 }
 
+void arq_abandon_tcp_piece(uint64_t *ticket)
+{
+    if (!ticket || *ticket == UINT64_MAX) return;
+    pthread_mutex_lock(&g_submit_mtx);
+    release_write(*ticket, false);
+    *ticket = UINT64_MAX;
+    pthread_mutex_unlock(&g_submit_mtx);
+}
+
 int arq_submit_tcp_payload(const uint8_t *data, size_t len)
 {
     uint64_t ticket = UINT64_MAX;
-    return arq_submit_tcp_piece(data, len, &ticket);
+    int rc = arq_submit_tcp_piece(data, len, &ticket);
+    if (rc != 0)
+        arq_abandon_tcp_piece(&ticket);
+    return rc;
 }
 
 int arq_submit_tcp_piece(const uint8_t *data, size_t len, uint64_t *ticket)
 {
-    if (!data || len == 0 || !g_initialized || !ticket) return -1;
+    if (!data || len == 0 || !g_initialized || !ticket)
+    {
+        errno = EINVAL;
+        return -1;
+    }
 
     pthread_mutex_lock(&g_submit_mtx);
-    bool retry = *ticket != UINT64_MAX;
-    if (!retry)
-        *ticket = g_connect_sent;
-    if (tx_retired(*ticket))
+    if (*ticket == UINT64_MAX)
     {
+        if (!claim_write(g_connect_sent))
+        {
+            pthread_mutex_unlock(&g_submit_mtx);
+            return -1;
+        }
+        *ticket = g_connect_sent;
+    }
+    else if (tx_retired(*ticket))
+    {
+        release_write(*ticket, false);
+        *ticket = UINT64_MAX;
         pthread_mutex_unlock(&g_submit_mtx);
-        if (retry)
-            return 0;    /* release a held piece that no longer has a call */
-        errno = ECANCELED;
-        return -1;
+        return 0;    /* release a held piece that no longer has a call */
     }
     int rc = arq_channel_bus_try_send_payload(&g_bus, data, len, *ticket);
     if (rc == 0)
+    {
+        *ticket = UINT64_MAX;   /* the payload bridge now owns the write */
         atomic_fetch_add(&g_payload_sent, 1);
+    }
     pthread_mutex_unlock(&g_submit_mtx);
     return rc;
 }

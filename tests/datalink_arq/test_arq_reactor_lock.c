@@ -147,7 +147,9 @@ void setUp(void)
 {
     g_evq_head = g_evq_tail = g_evq_count = 0;
 
-    g_connect_sent = g_connect_floor = g_connect_handled = g_refused_from = 0;
+    g_connect_sent = g_connect_floor = g_connect_handled = 0;
+    g_dial_count = 0;
+    g_dial_refused = false;
     atomic_store(&g_payload_sent, 0);
     atomic_store(&g_payload_written, 0);
     data_rx_buffer_arq = circular_buf_init(rx_storage, DATA_RX_BUFFER_SIZE);
@@ -987,6 +989,81 @@ void test_refused_retry_is_not_restored_on_reselection(void)
     held_across_refusal(false);
 }
 
+/* Fill the bus with one unresolved dial. Retrying a held piece or
+ * abandoning a failed send must not use a slot per attempt. Reject
+ * that whole dial, reselect OLD, then drain the bus. */
+void test_refusal_with_a_full_bus_and_abandoned_retries(void)
+{
+    snprintf(g_sess.remote_call, CALLSIGN_MAX_SIZE, "OLD");
+    const arq_cmd_msg_t live = { .type = ARQ_CMD_CONNECT, .arg0 = "AAA", .arg1 = "OLD" };
+    const arq_cmd_msg_t other = { .type = ARQ_CMD_CONNECT, .arg0 = "AAA", .arg1 = "BBB" };
+    const uint8_t stale = 99, fresh = 17;
+    TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_cmd(&other));
+    for (int i = 0; i < ARQ_CH_CAP_TCP_PAYLOAD; i++)
+        TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_payload(&stale, 1));
+    uint64_t ticket = UINT64_MAX;
+    for (int i = 0; i < 2 * ARQ_CH_CAP_TCP_PAYLOAD; i++)
+    {
+        TEST_ASSERT_EQUAL_INT(-1, arq_submit_tcp_piece(&stale, 1, &ticket));
+        TEST_ASSERT_EQUAL_INT(EAGAIN, errno);
+        TEST_ASSERT_EQUAL_UINT64(1, ticket);
+        TEST_ASSERT_EQUAL_INT(-1, arq_submit_tcp_payload(&stale, 1));
+        TEST_ASSERT_EQUAL_INT(EAGAIN, errno);
+        if (i % 3 == 0)
+        {
+            arq_abandon_tcp_piece(&ticket);
+            arq_abandon_tcp_piece(&ticket);
+            TEST_ASSERT_EQUAL_UINT64(UINT64_MAX, ticket);
+        }
+    }
+    TEST_ASSERT_EQUAL_INT(-1, arq_submit_tcp_piece(&stale, 1, &ticket));
+    TEST_ASSERT_EQUAL_INT(EAGAIN, errno);
+    dispatch_submitted_call();
+    TEST_ASSERT_EQUAL_INT(-1, arq_queue_data(&stale, 1));
+    TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_cmd(&live));
+    dispatch_submitted_call();
+    TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_piece(&stale, 1, &ticket));
+    TEST_ASSERT_EQUAL_UINT64(UINT64_MAX, ticket);
+    TEST_ASSERT_EQUAL_INT(0, chan_close(g_bus.tcp_payload));
+    arq_payload_bridge_worker(NULL);
+    TEST_ASSERT_EQUAL_INT(0, arq_queue_data(&fresh, 1));
+    g_sess.remote_call[0] = '\0';
+    TEST_ASSERT_EQUAL_size_t(0, g_dial_count);
+    TEST_ASSERT_EQUAL_UINT(ARQ_CH_CAP_TCP_PAYLOAD, atomic_load(&g_payload_written));
+    TEST_ASSERT_EQUAL_size_t(1, size_buffer(g_app_tx_buf));
+    uint8_t got;
+    TEST_ASSERT_EQUAL_INT(0, read_buffer(g_app_tx_buf, &got, 1));
+    TEST_ASSERT_EQUAL_UINT8(fresh, got);
+}
+
+/* Release every write on approval, not just the first one; a stuck
+ * entry would be mistaken for a rejection after the next CONNECT. */
+void test_approval_preserves_multiple_backlogged_writes_per_dial(void)
+{
+    snprintf(g_sess.remote_call, CALLSIGN_MAX_SIZE, "OLD");
+    const arq_cmd_msg_t live = { .type = ARQ_CMD_CONNECT, .arg0 = "AAA", .arg1 = "OLD" };
+    const arq_cmd_msg_t other = { .type = ARQ_CMD_CONNECT, .arg0 = "AAA", .arg1 = "BBB" };
+    const arq_cmd_msg_t *calls[] = { &live, &other, &other, &live };
+    const uint8_t want[] = { 1, 1, 1, 4, 4, 4 };
+    uint8_t got[sizeof(want)];
+    for (uint8_t i = 0; i < 4; i++)
+    {
+        TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_cmd(calls[i]));
+        uint8_t mark = i + 1;
+        for (int j = 0; j < 3; j++)
+            TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_payload(&mark, 1));
+    }
+    for (int i = 0; i < 4; i++)
+        dispatch_submitted_call();
+    TEST_ASSERT_EQUAL_INT(0, chan_close(g_bus.tcp_payload));
+    arq_payload_bridge_worker(NULL);
+    g_sess.remote_call[0] = '\0';
+    TEST_ASSERT_EQUAL_size_t(0, g_dial_count);
+    TEST_ASSERT_EQUAL_size_t(sizeof(want), size_buffer(g_app_tx_buf));
+    TEST_ASSERT_EQUAL_INT(0, read_buffer(g_app_tx_buf, got, sizeof(got)));
+    TEST_ASSERT_EQUAL_MEMORY(want, got, sizeof(got));
+}
+
 /* Fill all the slots with uncoalescible events, as if the loop were
  * busy with a long dispatch. A CONNECT is a fence, not a hint. */
 static void fill_events_and_dial(bool shutdown)
@@ -1529,6 +1606,8 @@ int main(void)
     RUN_TEST(test_return_to_live_call_with_data_worker_waiting);
     RUN_TEST(test_live_retry_survives_a_refusal_and_reselection);
     RUN_TEST(test_refused_retry_is_not_restored_on_reselection);
+    RUN_TEST(test_refusal_with_a_full_bus_and_abandoned_retries);
+    RUN_TEST(test_approval_preserves_multiple_backlogged_writes_per_dial);
     RUN_TEST(test_redial_waits_for_a_full_event_queue);
     RUN_TEST(test_listen_off_is_not_dropped_behind_a_full_queue);
     RUN_TEST(test_abort_is_not_dropped_behind_a_full_queue);

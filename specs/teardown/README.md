@@ -378,6 +378,23 @@ worker snapshot, cancel an active reply, or skip the shutdown wakeup.
 No simultaneous new call, loss of TX completion or payload queue in
 this model; see RedialBus for payload ownership.
 
+**DialSelect**: on one live call, two refusals of another station
+interleaved with two selections of the live station. Seven whole
+writes include multiple writes for one choice. Allow the command
+bridge to run ahead, a one-slot bus, a piece held outside the bus,
+an independent writer, a one-slot ring, and an end after the last
+dial. No new session, incoming CALL or lock implementation here.
+
+KeepLive forbids discarding a live piece because of a later refusal
+or reselection. OnlyLive excludes rejected or undecided bytes and a
+write after the session ended. Explicitly abandoned writes do not
+owe delivery. Accounted checks the number of outstanding verdicts
+per dial, not the order of the C table. Ready checks that some step
+is enabled before completion, not scheduler fairness. Mutants retire
+earlier live writes, forget old refusals, release only one accepted
+write, leak an abandoned piece, wait on a pending writer, write
+before dispatch, or skip the session check once ring space opens.
+
 The ABORT hold (#560).  The DISCONNECTED at the ABORT is what BPQ32's port
 takes as the session's end: its scan restarts 15 s later, and at BW500 the
 peer's frame on the air can outlast that (2026-11-13, K7EK's ABORT at

@@ -103,6 +103,11 @@ int arq_submit_tcp_piece(const uint8_t *data, size_t len, uint64_t *ticket)
     return 0;
 }
 
+void arq_abandon_tcp_piece(uint64_t *ticket)
+{
+    *ticket = UINT64_MAX;
+}
+
 static arq_runtime_snapshot_t mock_snapshot;
 static bool mock_snapshot_valid = true;
 

@@ -466,6 +466,20 @@ On success, the asynchronous response
 `CONNECTED <sourcecall> <destcall> <bandwidth>\r` is sent on the control port,
 preserving the same call order as the original `CONNECT` command on both peers.
 
+The two TCP streams do not establish an order together. If both are
+readable, Mercury handles data first, so that a last write can precede
+`DISCONNECT`. Finish the previous session's writes before redialling.
+Wait for the `CONNECT` reply before writing for the new call. `OK`
+means that the command is queued, not that the intended station has
+answered; wait for its `CONNECTED` to verify which call is up.
+
+A `CONNECT` to a different station during an active call (not a
+teardown) does not switch peers. Bytes submitted for that ignored
+command are discarded, not sent to the active station. Repeating
+`CONNECT` for the active peer preserves the earlier bytes for that
+peer, not the discarded ones. A redial during teardown replaces the
+previous call's queued bytes, including data waiting for buffer space.
+
 Example:
 ```
 CONNECT AAAA BBBB\r

@@ -256,7 +256,7 @@ static _Atomic bool tnc_host_data_held = false;
  * thread touches it. */
 static uint8_t held_payload[TCP_BLOCK_SIZE];
 static size_t  held_payload_len = 0;
-static uint64_t held_payload_ticket;
+static uint64_t held_payload_ticket = UINT64_MAX;
 
 /* Is a piece of the host's data held back from a full ARQ queue (the data
  * socket unread meanwhile)?  Reactor thread only. */
@@ -2182,6 +2182,7 @@ void *arq_reactor_thread(void *port)
         if (held_payload_len && !arq_call_in_progress() && !flush_held_payload())
         {
             HLOGW("tcp-data", "Failed to queue ARQ data frame(s) (%zu bytes held, no call up)", held_payload_len);
+            arq_abandon_tcp_piece(&held_payload_ticket);
             held_payload_len = 0;
         }
         (void)flush_held_payload();
@@ -2316,7 +2317,10 @@ void *arq_reactor_thread(void *port)
                         held_payload_len = (size_t)n;
                     }
                     else
+                    {
                         HLOGW("tcp-data", "Failed to queue ARQ data frame(s) (%zd bytes, errno %d)", n, errno);
+                        arq_abandon_tcp_piece(&held_payload_ticket);
+                    }
                 }
                 else if (n == 0 || (n < 0 && sock_errno() != SOCK_EAGAIN && sock_errno() != SOCK_EWOULDBLOCK && sock_errno() != SOCK_EINTR))
                 {
@@ -2443,6 +2447,8 @@ void *arq_reactor_thread(void *port)
         }
     }
 
+    arq_abandon_tcp_piece(&held_payload_ticket);
+    held_payload_len = 0;
     tell_host_before_closing();
     close_ctl_client(&ctl_client, &data_client, true);
     close_data_client(&data_client);
