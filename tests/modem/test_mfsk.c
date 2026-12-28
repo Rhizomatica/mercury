@@ -364,6 +364,41 @@ void test_ldpc_encode_decode(void)
     }
 }
 
+void test_ldpc_graph_reuse_and_rounding(void)
+{
+    /* Bit 0 sees -.75 * 2^-60 then -.75. Summing in check order
+     * cancels exactly in double but leaves a negative sum on x87. */
+    static const int rows[] = {0, 1, -1, 0, -1, 2};
+    static const int reversed[] = {0, 2, -1, 0, 1, -1};
+    static const int bad[] = {0, 2, -1, 0, 3, -1};
+    const mfsk_ldpc_code_t a = {3, 1, 2, 3, rows, NULL, "forward"};
+    const mfsk_ldpc_code_t b = {3, 1, 2, 3, reversed, NULL, "reverse"};
+    const mfsk_ldpc_code_t invalid = {3, 1, 2, 3, bad, NULL, "out-of-range"};
+    const float llr[] = {0.75f, -0x1p-60f, -1.0f};
+    double_t sum = llr[0] + 0.75 * llr[1];
+    sum += 0.75 * llr[2];
+    mfsk_ldpc_ws_t *ws = mfsk_ldpc_ws_new();
+    TEST_ASSERT_NOT_NULL(ws);
+    int out = -1;
+    TEST_ASSERT_FALSE(mfsk_ldpc_decode_ws(ws, &a, llr, &out, 1));
+    TEST_ASSERT_EQUAL_INT(sum < 0, out);
+    TEST_ASSERT_FALSE(mfsk_ldpc_decode_ws(ws, &b, llr, &out, 1));
+    TEST_ASSERT_EQUAL_INT(1, out);
+    TEST_ASSERT_FALSE(mfsk_ldpc_decode_ws(ws, &a, llr, &out, 1));
+    TEST_ASSERT_EQUAL_INT(sum < 0, out);
+
+    /* A rejected rebuild must not leave the previous code cached
+     * against partially overwritten edge indices. */
+    out = -1;
+    TEST_ASSERT_FALSE(mfsk_ldpc_decode_ws(ws, &invalid, llr, &out, 1));
+    TEST_ASSERT_EQUAL_INT(-1, out);
+    TEST_ASSERT_FALSE(mfsk_ldpc_decode_ws(ws, &a, llr, &out, 0));
+    TEST_ASSERT_EQUAL_INT(-1, out);
+    TEST_ASSERT_FALSE(mfsk_ldpc_decode_ws(ws, &a, llr, &out, 1));
+    TEST_ASSERT_EQUAL_INT(sum < 0, out);
+    mfsk_ldpc_ws_free(ws);
+}
+
 void test_ldpc_candidate_checks_the_last_iteration_only(void)
 {
     /* A short chain 0--10--11 with bit 1 held positive, and eight
@@ -589,6 +624,7 @@ int main(void)
     RUN_TEST(test_fine_timing_preserves_the_first_maximum);
     RUN_TEST(test_fine_timing_scores_two_streams_and_dropouts_directly);
     RUN_TEST(test_ldpc_encode_decode);
+    RUN_TEST(test_ldpc_graph_reuse_and_rounding);
     RUN_TEST(test_ldpc_candidate_checks_the_last_iteration_only);
     RUN_TEST(test_ldpc_concurrent_decoders);
     RUN_TEST(test_interleaver);

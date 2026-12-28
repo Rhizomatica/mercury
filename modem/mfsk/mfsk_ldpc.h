@@ -41,7 +41,7 @@ void mfsk_ldpc_encode(const mfsk_ldpc_code_t *c, const int *info, int *coded);
  * Returns 1 if all parity checks were satisfied (converged), else 0.
  *
  * A decode writes a workspace (the code's graph and its edge messages, about
- * 570 kB).  A decoder that lives long or may run beside another owns one
+ * 309 kB).  A decoder that lives long or may run beside another owns one
  * (mfsk_ldpc_ws_new) and decodes with mfsk_ldpc_decode_ws; two decodes must
  * never share one at the same time.  mfsk_ldpc_decode uses one per calling
  * thread (freed when the thread exits), for tools and tests. */
