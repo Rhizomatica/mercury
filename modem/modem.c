@@ -2247,8 +2247,8 @@ static int read_action_frames(generic_modem_t *modem, const arq_action_t *action
      * action, and an action comes only from a running ARQ.  At startup the
      * snapshot said "not ready", the mode stayed, and an MFSK CALL went out as
      * seven raw DATAC16 frames. */
-    if (action->mode >= 0)
-        maybe_switch_modem_mode(modem, action->mode, RX, true);
+    if (action->mode >= 0 && maybe_switch_modem_mode(modem, action->mode, RX, true) < 0)
+        return -1;
 
     pthread_mutex_lock(&modem_pool_lock);
     size_t frame_size = modem->payload_bytes_per_modem_frame;
@@ -3719,6 +3719,15 @@ void *tx_thread(void *g_modem)
         cbuf_handle_t arq_tx_buffer = (payload_bytes_per_modem_frame == 14) ? data_tx_buffer_arq_control : data_tx_buffer_arq;
         if (!sent_from_action && size_buffer(arq_tx_buffer) >= required)
         {
+            /* The ring write can precede its action. A 14-byte frame
+             * alone never authorizes PSKC: it may be a DATAC16 retry
+             * following a short DISCONNECT. Re-read sizes after switching. */
+            if (tx_mode == MERCURY_MODE_PSKC)
+            {
+                if (maybe_switch_modem_mode(modem, ARQ_CONTROL_MODE, RX, true) < 0)
+                    usleep(100000);
+                continue;
+            }
             for (int i = 0; i < tx_frames_per_burst; i++)
             {
                 read_buffer(arq_tx_buffer, data + (payload_bytes_per_modem_frame * i), payload_bytes_per_modem_frame);
