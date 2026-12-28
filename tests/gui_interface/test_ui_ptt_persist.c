@@ -25,6 +25,8 @@
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
+#include <stdatomic.h>
+#include <stdbool.h>
 
 #include "unity.h"
 #include "../../datalink_broadcast/bcast_status.h"
@@ -315,6 +317,30 @@ void test_legacy_set_radio_config_is_refused(void)
     mercury_config r = reload();
     TEST_ASSERT_EQUAL_INT(PTT_METHOD_SERIAL, r.ptt.method);
     TEST_ASSERT_EQUAL_STRING("/dev/ttyACM0", r.ptt.device);
+}
+
+/* arq_protocol.c's switch, which ui_communication.c sets. */
+_Atomic int arq_answer_bw500 = 1;
+void arq_protocol_set_answer_bw500(bool on) { atomic_store(&arq_answer_bw500, on ? 1 : 0); }
+
+/* Settings > Connections, "Accept 500 Hz connections": live, and saved. */
+void test_set_answer_bw500_is_live_and_saved(void)
+{
+    TEST_ASSERT_EQUAL_INT(0, send_cmd("set_answer_bw500", "off", "", "", "", "", "", ""));
+    TEST_ASSERT_EQUAL_INT(0, atomic_load(&arq_answer_bw500));
+    TEST_ASSERT_FALSE_MESSAGE(reload().answer_bw500, "refused now, but not saved: back on at restart");
+    TEST_ASSERT_EQUAL_INT(0, send_cmd("set_answer_bw500", "on", "", "", "", "", "", ""));
+    TEST_ASSERT_EQUAL_INT(1, atomic_load(&arq_answer_bw500));
+    TEST_ASSERT_TRUE(reload().answer_bw500);
+}
+
+/* Anything but on or off changes nothing. */
+void test_set_answer_bw500_bad_value_is_refused(void)
+{
+    TEST_ASSERT_EQUAL_INT(0, send_cmd("set_answer_bw500", "off", "", "", "", "", "", ""));
+    TEST_ASSERT_EQUAL_INT(-1, send_cmd("set_answer_bw500", "maybe", "", "", "", "", "", ""));
+    TEST_ASSERT_EQUAL_INT(0, atomic_load(&arq_answer_bw500));
+    TEST_ASSERT_FALSE(reload().answer_bw500);
 }
 
 /* The embedded chat client persists its "My callsign" with set_callsign so it
@@ -723,6 +749,8 @@ int main(void)
     RUN_TEST(test_rejected_set_ptt_config_does_not_touch_the_ini);
     RUN_TEST(test_set_ptt_config_hamlib_saved_even_when_radio_off);
     RUN_TEST(test_legacy_set_radio_config_is_refused);
+    RUN_TEST(test_set_answer_bw500_is_live_and_saved);
+    RUN_TEST(test_set_answer_bw500_bad_value_is_refused);
     RUN_TEST(test_set_callsign_is_saved);
     RUN_TEST(test_set_callsign_clear_is_saved);
     RUN_TEST(test_set_audio_config_saves_the_device_names);

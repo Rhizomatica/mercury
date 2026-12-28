@@ -191,9 +191,50 @@ void test_a_measured_rung_below_keeps_its_round(void)
     TEST_ASSERT_EQUAL_INT(want, poll_n);
 }
 
+/* Only the first PSK3 frame of six decoded. Five 440 ms budget
+ * margins put S outside M's slot even at zero decode latency. */
+void test_round_anchor_counts_samples_not_the_scheduling_margin(void)
+{
+    msg_t m = { .poll_id = 5, .left = 5 };
+    car.io.burst_ms = arq_protocol_burst_ms;
+    car.rx_level = 2;
+    TEST_ASSERT_EQUAL_INT(MERCURY_MODE_PSK3, lmode(&car, 2));
+    s_on_data(&car, T0, &m, 2);
+    uint64_t end = T0 + 5 * (3860 + 100) + TAIL_MS;
+    TEST_ASSERT_EQUAL_UINT64(end + TG_MS, car.deadline[CAR_T_S]);
+    TEST_ASSERT_EQUAL_UINT64(4300, level_air(&car, 2));   /* M's budget unchanged */
+    car.master = true;
+    TEST_ASSERT_EQUAL_UINT64(5 * (4300 + 100), after_frame_ms(&car, 2, 5));
+}
+
+void test_separate_poll_counts_one_chain_gap_then_the_round(void)
+{
+    msg_t m = { .type = M_POLL, .poll_id = 5, .h_n = 3, .h_level = LV };
+    car.io.burst_ms = arq_protocol_burst_ms;
+    s_on_ctl(&car, T0, &m, ARQ_CONTROL_MODE);
+    uint64_t end = T0 + CHAIN_GAP_MS + 3 * 4400 + 2 * 100 + TAIL_MS;
+    TEST_ASSERT_EQUAL_UINT64(end + TG_MS, car.deadline[CAR_T_S]);
+}
+
+void test_inline_poll_counts_only_the_bursts_left(void)
+{
+    msg_t m = { .type = M_POLL, .poll_id = 5, .h_n = 3, .h_level = LV };
+    uint8_t bytes[FRAME_HDR + INLINE_CTL] = { 2 << 4, 5 << 4, CTL_SEG_K1 >> 3,
+                                             (CTL_SEG_K1 & 7) << 5, 0x80 };
+    encode_ctl(&m, bytes + FRAME_HDR + SEG_HDR);
+    car.io.burst_ms = arq_protocol_burst_ms;
+    car_on_frame(&car, T0 + 100, bytes, sizeof(bytes), lmode(&car, LV), false, 6.0f, 100);
+    TEST_ASSERT_EQUAL_INT(ANC_BOTH, car.anc.kind);
+    uint64_t end = T0 + 2 * (4400 + 100) + TAIL_MS;
+    TEST_ASSERT_EQUAL_UINT64(end + TG_MS, car.deadline[CAR_T_S]);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
+    RUN_TEST(test_round_anchor_counts_samples_not_the_scheduling_margin);
+    RUN_TEST(test_separate_poll_counts_one_chain_gap_then_the_round);
+    RUN_TEST(test_inline_poll_counts_only_the_bursts_left);
     RUN_TEST(test_lost_in_the_middle_drops_a_rung);
     RUN_TEST(test_only_the_last_frame_heard_drops_a_rung);
     RUN_TEST(test_only_the_first_frame_heard_drops_a_rung);

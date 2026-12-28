@@ -301,11 +301,22 @@ double sim_channel_next_rand(sim_channel_t *ch)
     return (double)(z >> 11) / (double)(1ULL << 53);
 }
 
+uint32_t sim_channel_burst_ms(int mode)
+{
+    return sim_channel_airtime_ms(mode, 0);
+}
+
 uint32_t sim_channel_airtime_ms(int freedv_mode, size_t frame_size)
 {
     (void)frame_size;
     if (freedv_mode == SIM_MODE_PATTERN)
         return 640;
+    /* By default keep the historical full-budget timing of the fixtures. */
+    const char *wave = getenv("SIM_WAVEFORM");
+    if (wave && atoi(wave)) {
+        uint32_t ms = arq_protocol_burst_ms(freedv_mode);
+        if (ms) return ms;
+    }
     for (int i = 0; i < arq_mode_table_count; i++)
         if (arq_mode_table[i].freedv_mode == freedv_mode)
             return (uint32_t)(arq_mode_table[i].frame_duration_s * 1000.0f + 0.5f);

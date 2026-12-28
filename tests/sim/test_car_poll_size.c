@@ -82,6 +82,44 @@ void test_poll_carries_the_peers_snr_to_the_ui(void)
     TEST_ASSERT_EQUAL_UINT64(0, at);
 }
 
+/* The short answer follows the same readings as the rungs (#501).
+ * A narrow control frame can read low while the data still gets through. */
+void test_short_disconnect_uses_the_carousel_readings(void)
+{
+    car.master = true;
+    car.end_req = CAR_END_WISH;
+    car.peer_hi_known = true;
+    car.peer_hi = (uint8_t)(car.rbase - 1);
+    car.snr_valid = true;
+    car.snr_last = car.snr_ema = 12.0f;
+    car.snr_ms = car.peer_data_ms = 1000;
+    car.peer_snr_ms = 1000;
+    car.peer_snr_db = car.peer_snr_mine = 12.0f;
+    TEST_ASSERT_TRUE(car_short_disconnect(&car, 2000));
+    msg_t m = { .type = M_POLL, .level = 3, .n = 1, .ending = true,
+                .hi = car.peer_hi, .snr_db = 12.0f, .gap = -1 };
+    for (int o = 0; o < CAR_WIN; o++) m.need[o] = FB_UNSEEN;
+    uint8_t b[CAR_POLL_BYTES];
+    encode_ctl(&m, b);
+    for (int i = 1; i <= 4; i++)
+        car_on_frame(&car, 1000 + 3000 * i, b, sizeof(b), ARQ_CONTROL_MODE, true, 0.0f, 0);
+    TEST_ASSERT_EQUAL_UINT64(13000, car.datac16_ms);
+    TEST_ASSERT_EQUAL_UINT64(1000, car.snr_ms);
+    TEST_ASSERT_EQUAL_FLOAT(12.0f, car.snr_last);
+    TEST_ASSERT_EQUAL_FLOAT(12.0f, car.snr_ema);
+    TEST_ASSERT_TRUE(car_short_disconnect(&car, 26000));
+    /* The controls must not renew the local data reading. */
+    TEST_ASSERT_FALSE(car_short_disconnect(&car, 32000));
+    /* Without recent data the same controls supply the estimate. */
+    car.peer_data_ms = 0;
+    for (int i = 1; i <= 4; i++)
+        car_on_frame(&car, 32000 + 3000 * i, b, sizeof(b), ARQ_CONTROL_MODE, true, 0.0f, 0);
+    TEST_ASSERT_EQUAL_UINT64(44000, car.snr_ms);
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, car.snr_last);
+    TEST_ASSERT_EQUAL_FLOAT(12.0f, car.peer_snr_db);
+    TEST_ASSERT_FALSE(car_short_disconnect(&car, 44000));
+}
+
 /* The caller's seed from the ACCEPT: a 0 dB report is a report, with or
  * without a reading of its own (#761 review); NAN is none. */
 void test_connect_report_of_0_db_is_kept(void)
@@ -90,12 +128,18 @@ void test_connect_report_of_0_db_is_kept(void)
     uint64_t at = 99;
     car_seed_snr(&car, NAN, NAN);                     /* no report */
     TEST_ASSERT_FALSE(car_ui_peer_snr(&car, &db, &at));
+    TEST_ASSERT_FALSE(car.snr_valid);
 
     car_seed_snr(&car, NAN, 0.0f);                    /* 0 dB, no reading of mine */
     TEST_ASSERT_TRUE(car_ui_peer_snr(&car, &db, &at));
     TEST_ASSERT_EQUAL_FLOAT(0.0f, db);
     TEST_ASSERT_EQUAL_UINT64(0, at);                  /* the connect's */
     TEST_ASSERT_TRUE(isnan(peer_hears_me_db(&car)));  /* raw until the peer reports again */
+
+    car_seed_snr(&car, 0.0f, -3.0f);
+    TEST_ASSERT_TRUE(car.snr_valid);
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, car.snr_ema);
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, car.peer_snr_mine);
 
     car_seed_snr(&car, 5.0f, -3.0f);                  /* with a reading of mine */
     TEST_ASSERT_TRUE(car_ui_peer_snr(&car, &db, &at));
@@ -151,6 +195,7 @@ int main(void)
     RUN_TEST(test_an_answered_banner_is_not_backlog);
     RUN_TEST(test_unretired_data_still_counts_otherwise);
     RUN_TEST(test_poll_carries_the_peers_snr_to_the_ui);
+    RUN_TEST(test_short_disconnect_uses_the_carousel_readings);
     RUN_TEST(test_connect_report_of_0_db_is_kept);
     return UNITY_END();
 }

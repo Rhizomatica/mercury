@@ -511,9 +511,16 @@ static const snr_knot_t SNR_MAP_DATAC4[]  = {{12.00f, 12.00f}, {15.05f, 16.20f},
 static const snr_knot_t SNR_MAP_DATAC3[]  = {{-3.10f, -4.00f}, {-2.16f, -2.00f}, {-0.94f, 0.00f}, {0.62f, 2.00f},
                                              {2.20f, 4.00f},   {3.70f, 6.00f},   {5.06f, 8.00f},  {6.18f, 10.00f},
                                              {7.04f, 12.00f},  {7.69f, 14.00f},  {8.07f, 16.00f}, {8.37f, 18.00f}};
-static const snr_knot_t SNR_MAP_DATAC1[]  = {{2.00f, 2.00f},   {3.09f, 4.00f},   {4.46f, 6.00f},   {5.95f, 8.00f},
+/* DATAC1 without a pilot fit, including the low-memory fallback. */
+static const snr_knot_t SNR_MAP_DATAC1_LEGACY[] = {{2.00f, 2.00f},   {3.09f, 4.00f},   {4.46f, 6.00f},   {5.95f, 8.00f},
                                              {7.43f, 10.00f},  {8.75f, 12.00f},  {9.90f, 14.00f},  {10.80f, 16.00f},
                                              {11.46f, 18.00f}, {11.93f, 20.00f}};
+/* DATAC1, cell_est 3: median raw estimates on random white-noise
+ * trials at -1..21 dB SNR3k from burst power, 100 bursts per point.
+ * The old map overstates margin now that the pilots are cleaner. */
+static const snr_knot_t SNR_MAP_DATAC1[]  = {{1.66f, -1.00f},  {2.55f, 1.00f},   {3.72f, 3.00f},   {5.10f, 5.00f},
+                                             {6.55f, 7.00f},   {7.96f, 9.00f},   {9.20f, 11.00f},  {10.23f, 13.00f},
+                                             {11.06f, 15.00f}, {11.67f, 17.00f}, {12.12f, 19.00f}, {12.43f, 21.00f}};
 /* DATAC17 on the 2.0 geometry (36 carriers, 4 ms guard, a pilot every 8
  * symbols): the raw estimate against the truth, 40 frames a point on white
  * noise, SNR3k from the modem frames' power.  It flattens past 20 dB
@@ -581,12 +588,34 @@ static float snr_map(const snr_knot_t *k, int n, float x) {
 }
 #define SNR_MAP(t, x) snr_map((t), (int)(sizeof(t) / sizeof((t)[0])), (x))
 
-static float freedv_snr_calib(int mode, float snr_raw) {
-  switch (mode) {
+/* Flat-channel calibration under-reads when the pilot envelope varies
+ * over the burst. Use normalized amplitude variance (independent of RX
+ * gain) to fade in a bounded correction. On the CCIR sweep the shortfall
+ * grew with S/N. Leave weak frames and flat channels alone. */
+static float datac1_snr(const struct freedv *f, float raw, int n) {
+  if (!f->ofdm->cell_est) return SNR_MAP(SNR_MAP_DATAC1_LEGACY, raw);
+  float snr = SNR_MAP(SNR_MAP_DATAC1, raw);
+  if (snr <= 2.0f) return snr;
+
+  float sum = 0, power = 0;
+  for (int i = 0; i < n; i++) {
+    float a = f->rx_amps[i];
+    sum += a;
+    power += a * a;
+  }
+  if (power <= 0) return snr;
+  float spread = 1.0f - sum * sum / (n * power);
+  float weight = fminf(1.0f, fmaxf(0.0f, (spread - 0.02f) / 0.05f));
+  float correction = fminf(3.0f, 0.25f * (snr - 2.0f));
+  return fminf(SNR_MAP_MAX_DB, snr + weight * correction);
+}
+
+static float freedv_snr_calib(const struct freedv *f, float snr_raw, int nsyms) {
+  switch (f->mode) {
     case FREEDV_MODE_DATAC16: return SNR_MAP(SNR_MAP_DATAC16, 1.045f * snr_raw + 0.29f);
     case FREEDV_MODE_DATAC4:  return SNR_MAP(SNR_MAP_DATAC4,  1.071f * snr_raw + 0.33f);
     case FREEDV_MODE_DATAC3:  return SNR_MAP(SNR_MAP_DATAC3,  snr_raw);
-    case FREEDV_MODE_DATAC1:  return SNR_MAP(SNR_MAP_DATAC1,  snr_raw);
+    case FREEDV_MODE_DATAC1:  return datac1_snr(f, snr_raw, nsyms);
     case FREEDV_MODE_DATAC17: return SNR_MAP(SNR_MAP_DATAC17, snr_raw);
     case FREEDV_MODE_QAM16C2: return SNR_MAP(SNR_MAP_QAM16C2, snr_raw);
     case FREEDV_MODE_DATAC17W: return SNR_MAP(SNR_MAP_DATAC17W, snr_raw);
@@ -599,6 +628,14 @@ static float freedv_snr_calib(int mode, float snr_raw) {
     case FREEDV_MODE_DATAC15: return SNR_MAP(SNR_MAP_DATAC15, snr_raw);
     default:                  return snr_raw;
   }
+}
+
+/* Neither the first decode nor a Chase combine can rely on CRC16 alone:
+ * an unconverged DATAC1 frame passed it with 2112/4096 checks satisfied
+ * on a 7 ms echo. A genuine decode can still miss a few parity bits. */
+int freedv_ofdm_data_class(struct freedv *f, uint8_t bits[], int nbits, int checks) {
+  if (!ldpc_data_parity_ok(checks, f->ldpc->NumberParityBits)) return 0;
+  return freedv_crc16_class(f, bits, nbits);
 }
 
 /*
@@ -710,8 +747,19 @@ int freedv_comp_short_rx_ofdm(struct freedv *f, void *demod_in_8kHz,
       int codeword_len = ldpc->CodeLength > Npayloadbitsperpacket
                              ? ldpc->CodeLength : Npayloadbitsperpacket;
       uint8_t decoded_codeword[codeword_len];
+      /* At startup the pilot average still includes its initial zero.
+       * For a ten-frame QAM64C2 burst it reaches only 1 - 0.9^10 of
+       * a constant level. Use this packet's pilot estimates for the
+       * first decode only; keep the ongoing filter and HARQ intact. */
+      float ref_amp = ofdm->mean_amp;
+      if (ofdm->bps >= 4 && *ofdm->data_mode && !freedv_get_ldpc_decodes(f)) {
+        float sum = 0.0f;
+        for (int j = 0; j < Npayloadsymsperpacket; ++j)
+          sum += payload_amps_de[j];
+        if (sum > 0.0f) ref_amp = sum / Npayloadsymsperpacket;
+      }
       symbols_to_llrs(llr, payload_syms_de, payload_amps_de, EsNo,
-                      ofdm->mean_amp, ofdm->bps, Npayloadsymsperpacket);
+                      ref_amp, ofdm->bps, Npayloadsymsperpacket);
       /* Save this-transmission-only LLRs.  HARQ combining is applied BELOW only
        * as a fallback if the single-shot decode fails, so retained soft info
        * can never corrupt a frame that would have decoded on its own. */
@@ -720,7 +768,8 @@ int freedv_comp_short_rx_ofdm(struct freedv *f, void *demod_in_8kHz,
       memcpy(f->rx_payload_bits, decoded_codeword, Ndatabitsperpacket);
 
       if (strlen(ofdm->data_mode)) {
-        int crc_class = freedv_crc16_class(f, f->rx_payload_bits, Ndatabitsperpacket);
+        int crc_class = freedv_ofdm_data_class(f, f->rx_payload_bits,
+                                               Ndatabitsperpacket, parityCheckCount);
         int crc_ok = crc_class != 0;
         /* HARQ Chase combining FALLBACK: only when the single-shot decode
          * failed, add the retained running sum of prior (same-frame) LLRs and
@@ -745,43 +794,24 @@ int freedv_comp_short_rx_ofdm(struct freedv *f, void *demod_in_8kHz,
             llr_comb[i] = (llr_raw[i] + f->harq_llr[i]) * norm;
           ldpc_decode_frame(ldpc, &parityCheckCount, &iter, decoded_codeword,
                             llr_comb);
-          /* Integrity gate on the COMBINED decode — do NOT accept on CRC16
-           * alone.  A Chase combine that has NOT converged still emits a
-           * codeword, and that codeword still has a ~2^-16 chance of passing
-           * CRC16 by itself.  On the single-shot path that stray pass is just a
-           * rare undetected bit-error; on the combine path it is reached on
-           * PURPOSE at the fade cliff (roughly half the combines fail to
-           * converge there by design), and once burst_frames>1 lets the RX
-           * admit more than one DATA frame per session such a forgery parses
-           * in-window and is delivered as new data rather than retransmitted.
-           * A converged LDPC decode satisfies essentially all of its
-           * mother-code parity checks; a non-converged one sits near the ~50%
-           * binomial floor.  So require the parity-check count to clear a wide
-           * margin (90% of NumberParityBits) IN ADDITION to CRC16 before
-           * adopting a combined result.  Deliberately NOT a strict all-checks
-           * gate: at the marginal combining point residual errors can live in
-           * parity bits, so a genuine decode need not reach 100% (measured e.g.
-           * 4094/4096 on the OpenARQ reference) — 90% cleanly separates the
-           * converged and garbage populations.  Single-shot decodes above are
-           * untouched, so clean-channel goodput is unchanged. */
-          if (ldpc_harq_combine_parity_ok(parityCheckCount,
-                                          ldpc->NumberParityBits)) {
-            memcpy(f->rx_payload_bits, decoded_codeword, Ndatabitsperpacket);
-            crc_class = freedv_crc16_class(f, f->rx_payload_bits, Ndatabitsperpacket);
-            crc_ok = crc_class != 0;
-          }
+          crc_class = freedv_ofdm_data_class(f, decoded_codeword,
+                                             Ndatabitsperpacket, parityCheckCount);
+          crc_ok = crc_class != 0;
+          if (crc_ok) memcpy(f->rx_payload_bits, decoded_codeword, Ndatabitsperpacket);
         }
         if (!crc_ok && f->verbose) {
           int bytes_per_frame = (Ndatabitsperpacket + 7) / 8;
           uint8_t rx_bytes[bytes_per_frame];
-          freedv_pack(rx_bytes, f->rx_payload_bits, Ndatabitsperpacket);
+          /* Report the attempt that produced parityCheckCount, even when
+           * the combine failed and did not replace rx_payload_bits. */
+          freedv_pack(rx_bytes, decoded_codeword, Ndatabitsperpacket);
           uint16_t rx_crc16 =
               ((uint16_t)rx_bytes[bytes_per_frame - 2] << 8) |
               rx_bytes[bytes_per_frame - 1];
           uint16_t calc_crc16 =
               freedv_gen_crc16(rx_bytes, bytes_per_frame - 2);
           fprintf(stderr,
-                  "OFDM data CRC fail: mode=%s bytes=%d rx_crc=%04x calc_crc=%04x "
+                  "OFDM data check failed: mode=%s bytes=%d rx_crc=%04x calc_crc=%04x "
                   "pcc=%d/%d iter=%d euw=%d foff=%4.1f\n",
                   ofdm->mode, bytes_per_frame, rx_crc16, calc_crc16,
                   parityCheckCount, ldpc->NumberParityBits, iter, ofdm->uw_errors,
@@ -888,7 +918,7 @@ int freedv_comp_short_rx_ofdm(struct freedv *f, void *demod_in_8kHz,
       if (ofdm->bps >= 4)
         f->stats.snr_est = ofdm_snr_from_esno(
             ofdm, ofdm_esno_est_dd(ofdm->bps, rx_syms, rx_amps, Nsymsperpacket));
-      f->stats.snr_est = freedv_snr_calib(f->mode, f->stats.snr_est);
+      f->stats.snr_est = freedv_snr_calib(f, f->stats.snr_est, Nsymsperpacket);
       f->snr_est = f->stats.snr_est;
     } /* complete packet */
 
