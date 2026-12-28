@@ -345,6 +345,25 @@ void test_steady_climb_on_not_under_the_floor_line(void)
     TEST_ASSERT_EQUAL_INT(0, after_one_steady_floor_frame(true, -9.3f));
 }
 
+/* Two single-frame losses followed by one delivery. The same 0.8
+ * decay can leave sent one ulp lower on i386 (BW500, seed 153). */
+void test_one_delivery_after_losses_earns_a_whole_frame(void)
+{
+    car.rung[1].lost = 1.4400000000000002;
+    car.rung[1].sent = 2.44;
+    TEST_ASSERT_EQUAL_INT(3, level_earned(&car, 1));
+    car.rung[1].sent = 2.4400000000000004;
+    TEST_ASSERT_EQUAL_INT(3, level_earned(&car, 1));
+    car.rung[1].sent = 2.44 - 1e-10;
+    TEST_ASSERT_EQUAL_INT(2, level_earned(&car, 1));
+
+    car.snr_valid = false;  /* one credit per frame rather than two */
+    car.rung[1].sent = 2.44;
+    TEST_ASSERT_EQUAL_INT(2, level_earned(&car, 1));
+    car.rung[1].sent = 2.44 - 1e-10;
+    TEST_ASSERT_EQUAL_INT(1, level_earned(&car, 1));
+}
+
 /* [arq] steady_climb: an MFSK2K probe that came whole on a steady link
  * earns full rounds at once; off, it earns them as before (1 + 2 x got). */
 static int earned_after_a_whole_mfsk2k_probe(bool on)
@@ -430,9 +449,95 @@ void test_steady_climb_full_rounds_not_for_a_marginal_ofdm_rung(void)
     car_set_steady_climb(false);
 }
 
+static void ignore_keydown(void *ctx, const car_frame_t *fr, int n)
+{
+    (void)ctx; (void)fr; (void)n;
+}
+
+static void ask_about_round(uint64_t now, uint32_t poll_id, uint32_t h_id, int n)
+{
+    msg_t req = { .type = M_REQ, .poll_id = poll_id, .h_id = h_id,
+                  .level = 3, .n = n, .has_data = true };
+    car.io.keydown = ignore_keydown;
+    s_on_ctl(&car, now, &req, ARQ_CONTROL_MODE);
+    s_answer(&car, car.anc.eh + TG_MS, true);
+}
+
+static void ask_about_first_round(int n) { ask_about_round(20000, 1, 0, n); }
+
+/* M sent data on its first keydown (id zero). Only the REQ got through. */
+void test_missed_round_zero_counts_the_frames_in_the_req(void)
+{
+    car_start_receiver(&car, 1000);
+    ask_about_first_round(2);
+    TEST_ASSERT_EQUAL_INT(1, car.rung[3].rounds);
+    TEST_ASSERT_EQUAL_INT(2, car.rung[3].dead_run);
+    TEST_ASSERT_EQUAL_INT(3, car.round_lv);
+}
+
+/* The same REQ after S heard round zero means the answer was lost. */
+void test_heard_round_zero_is_not_charged_again(void)
+{
+    car_start_receiver(&car, 1000);
+    msg_t data = { .poll_id = 0 };
+    s_on_data(&car, 10000, &data, 3);
+    TEST_ASSERT_EQUAL_INT(1, car.round_seen);
+    rx_measure(&car, 3, 11000);
+    ask_about_first_round(1);
+    TEST_ASSERT_EQUAL_INT(1, car.rung[3].rounds);
+    TEST_ASSERT_EQUAL_INT(0, car.rung[3].dead_run);
+}
+
+/* A separate poll can identify the round even if every data frame is lost.
+ * It was already charged when S answered the poll. */
+void test_declared_round_zero_is_not_charged_again(void)
+{
+    car_start_receiver(&car, 1000);
+    msg_t poll = { .type = M_POLL, .poll_id = 0, .h_level = 3, .h_n = 1 };
+    s_on_ctl(&car, 5000, &poll, ARQ_CONTROL_MODE);
+    rx_measure(&car, 3, car.anc.eh + TG_MS);
+    ask_about_first_round(1);
+    TEST_ASSERT_EQUAL_INT(1, car.rung[3].rounds);
+    TEST_ASSERT_EQUAL_INT(1, car.rung[3].dead_run);
+}
+
+/* S's answers are lost and M keeps asking about the one round it sent: the
+ * loss is that round's, once, and the starting rung is not dead for it. */
+void test_repeated_reqs_charge_the_opening_round_once(void)
+{
+    car_start_receiver(&car, 1000);
+    for (uint32_t k = 1; k <= DEAD_RUN; k++) ask_about_round(20000 * k, k, 0, 1);
+    TEST_ASSERT_EQUAL_INT(1, car.rung[3].rounds);
+    TEST_ASSERT_EQUAL_INT(1, car.rung[3].dead_run);
+    TEST_ASSERT_FALSE(level_dead(&car, 3));
+}
+
+/* Another round lost after it is another loss. */
+void test_a_second_missed_round_is_charged_too(void)
+{
+    car_start_receiver(&car, 1000);
+    ask_about_round(20000, 1, 0, 1);
+    ask_about_round(60000, 3, 2, 1);
+    TEST_ASSERT_EQUAL_INT(2, car.rung[3].rounds);
+    TEST_ASSERT_EQUAL_INT(2, car.rung[3].dead_run);
+}
+
+void test_empty_req_does_not_invent_an_opening_round(void)
+{
+    car_start_receiver(&car, 1000);
+    ask_about_first_round(0);
+    TEST_ASSERT_EQUAL_INT(0, car.rung[3].rounds);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
+    RUN_TEST(test_missed_round_zero_counts_the_frames_in_the_req);
+    RUN_TEST(test_heard_round_zero_is_not_charged_again);
+    RUN_TEST(test_declared_round_zero_is_not_charged_again);
+    RUN_TEST(test_repeated_reqs_charge_the_opening_round_once);
+    RUN_TEST(test_a_second_missed_round_is_charged_too);
+    RUN_TEST(test_empty_req_does_not_invent_an_opening_round);
     RUN_TEST(test_a_lost_first_round_does_not_probe_up);
     RUN_TEST(test_a_delivered_round_still_probes_up);
     RUN_TEST(test_return_probe_needs_prior_data_and_three_asks);
@@ -456,6 +561,7 @@ int main(void)
     RUN_TEST(test_steady_climb_off_keeps_the_floor_at_minus_8);
     RUN_TEST(test_steady_climb_on_tries_mfsk2k_from_the_floor_at_minus_8);
     RUN_TEST(test_steady_climb_on_not_under_the_floor_line);
+    RUN_TEST(test_one_delivery_after_losses_earns_a_whole_frame);
     RUN_TEST(test_steady_climb_off_a_whole_probe_earns_as_before);
     RUN_TEST(test_steady_climb_on_a_whole_probe_earns_full_rounds);
     RUN_TEST(test_steady_climb_floor_line_on_one_steady_frame);
