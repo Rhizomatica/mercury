@@ -604,6 +604,43 @@ Two things the model showed:
   (specs/connect, `NoDeafRedial`).  This spec kept the old rule until
   trace validation (below) caught the code taking the CALL, 2026-11-23.
 
+## A late ACCEPT while listening (`LingerAccept.tla`)
+
+A caller that gave up its CALL still owes a DISCONNECT to the station
+answering it, one reply guard later. The same session id can also arrive
+at a callee. It has no such reply slot, even if its timer is free because
+the linger expired under a keyed answer. A CALL we take retires the old
+outgoing attempt (`call_sends_done`), even after its fallback ends.
+
+Each turn covers two matching late ACCEPTs and one bearing the wrong
+called CRC. While the caller's answer is queued, a duplicate must not
+schedule another one. The caller keeps TIMER_RETRY at the air deadline
+(`timer = "air"`) across LISTEN OFF and ON. The model's `queued` observes
+the TX worker, not a second FSM clock. A callee uses the same event for
+a different purpose: listening for a repeated DISCONNECT. The caller
+must not take it as such. TX_STARTED hands the hold to `tx_active`. A later
+ACCEPT after completion can mean the callee missed our answer: the
+caller owes another one. `CallerDone` also covers a missed TX_STARTED,
+or the backstop if the send never keys. As for linger, this assumes a
+queued keydown starts within its airtime plus a guard or not at all.
+
+A callee has at most two linger slots. A poll has already passed
+`car_linger_slot` (see turns); a linger answer sends and keys in one
+step here. `TakeCall` skips an incoming call up to its return to plain
+LISTENING. The model omits CRC collisions, station ID, new outgoing
+attempts, unrelated TX and the timing of the backstop.
+
+- `Mut_latekey` answers immediately with an occupied timer;
+  `Mut_laterole` retains the outgoing attempt (`OnlyInSlot`).
+- `Mut_laterearm` reuses a timer that expired under an answer
+  (`NoRearm`); `Mut_latecancel` drops a poll's reserved slot (`KeepSlot`).
+- `Mut_latedrop` also ignores the caller's late ACCEPT (`CallerReply`);
+  `Mut_latetwice` keys on a duplicate during the guard (`OneReply`);
+  `Mut_latepeer` ignores which station was called (`RightPeer`);
+  `Mut_latequeue` rearms before TX_STARTED (`NoRearm`);
+  `Mut_lateforget` treats toggling LISTEN as a queue flush (`KeepQueued`);
+  `Mut_latefree` leaves it queued but frees the timer (`KeepTimer`).
+
 ## Trace validation: is the code one of the spec's behaviours?
 
     make -C tests teardown_trace

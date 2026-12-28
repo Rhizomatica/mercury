@@ -785,6 +785,16 @@ bool arq_fsm_keydown_tells_peer(const arq_session_t *sess)
            (sess->teardown == ARQ_TD_LINGER && sess->tx_retries_left < ARQ_LINGER_REPLIES);
 }
 
+/* An idle caller uses TIMER_RETRY for its queued DISCONNECT; a
+ * callee uses it to hear another DISCONNECT. Taking a CALL clears
+ * call_sends_done before installing any callee timer. */
+static bool late_reply_queued(const arq_session_t *sess)
+{
+    return (sess->conn_state == ARQ_CONN_LISTENING || sess->conn_state == ARQ_CONN_DISCONNECTED) &&
+           sess->teardown == ARQ_TD_NONE && sess->call_sends_done > 0 &&
+           sess->deadline_ms != UINT64_MAX && sess->deadline_event == ARQ_EV_TIMER_RETRY;
+}
+
 bool arq_fsm_finished(const arq_session_t *sess)
 {
     return (sess->conn_state == ARQ_CONN_LISTENING ||
@@ -793,6 +803,7 @@ bool arq_fsm_finished(const arq_session_t *sess)
            /* the DISCONNECT due for a stale ACCEPT (fsm_listening); a
             * TIMER_RETRY left by an ACCEPT fallback already ended is not */
            !(sess->deadline_ms != UINT64_MAX && sess->deadline_event == ARQ_EV_TIMER_ACK) &&
+           (!late_reply_queued(sess) || time_now_ms() >= sess->deadline_ms) &&
            !call_queued(sess);
 }
 
@@ -1783,9 +1794,9 @@ static bool car_drained(const arq_session_t *sess)
  * sessions had the same id would answer each other for ever:
  * specs/teardown/RepeatEnd.tla).
  *
- * LISTENING's TIMER_RETRY with no ACCEPT fallback and no teardown is the
- * wait for a repeat: anything the station does next (a CALL, a CONNECT, a
- * LISTEN OFF) replaces it. */
+ * A callee's TIMER_RETRY with no ACCEPT fallback or teardown waits
+ * for a repeat. A caller's queued answer uses the same timer but
+ * cannot invite a repeat. */
 static void await_repeat(arq_session_t *sess)
 {
     sess->deadline_ms    = time_now_ms() + ARQ_LINGER_MS;
@@ -1795,7 +1806,8 @@ static void await_repeat(arq_session_t *sess)
 static bool awaiting_repeat(const arq_session_t *sess)
 {
     /* Queued frames are dispatched before a due timer in the same pass. */
-    return sess->deadline_ms != UINT64_MAX && sess->deadline_event == ARQ_EV_TIMER_RETRY &&
+    return !sess->call_sends_done && sess->deadline_ms != UINT64_MAX &&
+           sess->deadline_event == ARQ_EV_TIMER_RETRY &&
            sess->teardown == ARQ_TD_NONE && !sess->accept_fallback &&
            time_now_ms() < sess->deadline_ms;
 }
@@ -1835,7 +1847,8 @@ static void fsm_disconnected(arq_session_t *sess, const arq_event_t *ev)
          * our reply is out.  Entering it now would drop the reply's timer. */
         if (answering_peer_end(sess))
             break;
-        sess_enter(sess, ARQ_CONN_LISTENING, UINT64_MAX, ARQ_EV_TIMER_RETRY);
+        sess_enter(sess, ARQ_CONN_LISTENING,
+                   late_reply_queued(sess) ? sess->deadline_ms : UINT64_MAX, ARQ_EV_TIMER_RETRY);
         break;
 
     case ARQ_EV_APP_CONNECT:
@@ -1991,6 +2004,7 @@ static void fsm_listening(arq_session_t *sess, const arq_event_t *ev)
         snprintf(sess->remote_call, CALLSIGN_MAX_SIZE, "%s", ev->remote_call);
         snprintf(sess->local_call, CALLSIGN_MAX_SIZE, "%s", ev->local_call);
         sess->session_id      = ev->session_id;
+        sess->call_sends_done = 0;     /* the id now belongs to an incoming CALL */
         /* a repeat after our ACCEPTs ran out: answered as in ACCEPTING */
         sess->call_rx_mode    = same_session ? accept_carrier(sess, ev) : ev->mode;
         log_accept_carrier(sess, ev);
@@ -2060,21 +2074,18 @@ static void fsm_listening(arq_session_t *sess, const arq_event_t *ev)
          * ACCEPTING, holding its scanning host, until the caller's next CALL
          * (on air, VE4KLM -> K7EK, 2026-11-25 10:36:59Z: JNOS had given up
          * the CONNECT at 60 s, 11 s before K7EK's MFSK ACCEPT decoded).
-         * LISTENING's timer is free unless the ACCEPT fallback holds it;
-         * then the DISCONNECT goes at once, as it always did. */
-        if (ev->session_id == sess->session_id)
+         *
+         * Only for a CALL we sent, and the station we called. A callee
+         * owns no such reply slot, even when its linger timer expired
+         * under a keyed answer. A second decode during a reply guard
+         * must not key an immediate DISCONNECT either. */
+        if (sess->call_sends_done > 0 && !sess->tx_active && sess->deadline_ms == UINT64_MAX &&
+            ev->session_id == sess->session_id &&
+            ev->car_called_crc == arq_protocol_callsign_crc16(sess->remote_call))
         {
-            if (sess->deadline_ms == UINT64_MAX)
-            {
-                HLOGI(LOG_COMP, "Stale ACCEPT in LISTENING — sending DISCONNECT to peer after the reply guard");
-                sess->deadline_ms    = time_now_ms() + ARQ_CHANNEL_GUARD_MS;
-                sess->deadline_event = ARQ_EV_TIMER_ACK;
-            }
-            else
-            {
-                HLOGI(LOG_COMP, "Stale ACCEPT in LISTENING — sending DISCONNECT to peer");
-                send_disconnect_frame(sess);
-            }
+            HLOGI(LOG_COMP, "Stale ACCEPT in LISTENING — sending DISCONNECT to peer after the reply guard");
+            sess->deadline_ms    = time_now_ms() + ARQ_CHANNEL_GUARD_MS;
+            sess->deadline_event = ARQ_EV_TIMER_ACK;
         }
         break;
 
@@ -2088,18 +2099,22 @@ static void fsm_listening(arq_session_t *sess, const arq_event_t *ev)
             g_cbs.send_pattern(CAR_PATTERN_ACK);
             break;
         }
-        sess->deadline_ms    = UINT64_MAX;
         sess->deadline_event = ARQ_EV_TIMER_RETRY;
         send_disconnect_frame(sess);
+        /* Cover the gap before TX_STARTED. Neither a duplicate ACCEPT
+         * nor a station ID may queue on top of this answer. As for the
+         * linger, bound the wait in case no TX event comes. */
+        uint64_t aired = time_now_ms() + car_keydown_ms(session_ctl_mode(sess)) + ARQ_CHANNEL_GUARD_MS;
         if (sess->teardown == ARQ_TD_LINGER)
         {
             /* Its time may be up before TX_STARTED: not before the
              * DISCONNECT has had its air (TIMER_RETRY), so the linger, and
              * the host it holds, outlast it (TX_COMPLETE ends it then). */
-            uint64_t aired = time_now_ms() + car_keydown_ms(session_ctl_mode(sess)) + ARQ_CHANNEL_GUARD_MS;
             sess->tx_retries_left--;
             sess->deadline_ms = linger_end_ms(sess) > aired ? linger_end_ms(sess) : aired;
         }
+        else
+            sess->deadline_ms = aired;
         break;
 
     case ARQ_EV_TX_COMPLETE:
@@ -2133,7 +2148,9 @@ static void fsm_listening(arq_session_t *sess, const arq_event_t *ev)
         release_fallback_hold(sess);   /* as in ACCEPTING: the pending call is gone */
         if (sess->accept_fallback && sess->crc_seed)
             arq_clear_session_bw();    /* ...and its bandwidth with it */
-        sess_enter(sess, ARQ_CONN_DISCONNECTED, UINT64_MAX, ARQ_EV_TIMER_RETRY);
+        /* LISTEN OFF can cancel a guard, not a frame already queued. */
+        sess_enter(sess, ARQ_CONN_DISCONNECTED,
+                   late_reply_queued(sess) ? sess->deadline_ms : UINT64_MAX, ARQ_EV_TIMER_RETRY);
         break;
 
     case ARQ_EV_RX_CAROUSEL:
@@ -3694,6 +3711,8 @@ void arq_fsm_dispatch(arq_session_t *sess, const arq_event_t *ev)
     if (ev->id == ARQ_EV_TX_STARTED || ev->id == ARQ_EV_TX_COMPLETE)
     {
         /* A completion alone is sufficient if TX_STARTED was missed. */
+        if (late_reply_queued(sess))
+            sess->deadline_ms = UINT64_MAX;
         if (sess->teardown == ARQ_TD_QUEUED)
             sess->teardown = ARQ_TD_SENT;
         else if (sess->teardown == ARQ_TD_LOST_QUEUED)
