@@ -8,7 +8,7 @@
 #include "mfsk_ldpc.h"
 
 #include <math.h>
-#include <string.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <pthread.h>
 
@@ -32,8 +32,8 @@ void mfsk_ldpc_encode(const mfsk_ldpc_code_t *c, const int *info, int *coded)
 }
 
 /* --- min-sum belief-propagation decoder --------------------------------- */
-#define MAXEDGE 17000                 /* max P*cwidth over the ladder (5/16) */
-#define MAXVDEG 24
+#define MAXEDGE 17000   /* capacity in non-padding entries */
+_Static_assert(MAXEDGE <= UINT16_MAX && MFSK_LDPC_MAXN <= UINT16_MAX, "LDPC indices fit");
 
 /* Everything a decode writes: the code's Tanner graph (built on first use of
  * that code) and the edge messages.  Each decoder owns one -- they used to be
@@ -44,100 +44,105 @@ void mfsk_ldpc_encode(const mfsk_ldpc_code_t *c, const int *info, int *coded)
 struct mfsk_ldpc_ws
 {
     const mfsk_ldpc_code_t *code;      /* the code the graph below is for */
-    int ne;
-    int ec[MAXEDGE];                   /* edge -> check                   */
-    int ev[MAXEDGE];                   /* edge -> variable                */
-    int vdeg[MFSK_LDPC_MAXN];
-    int vedge[MFSK_LDPC_MAXN][MAXVDEG];
+    uint16_t start[MFSK_LDPC_MAXN + 1]; /* edge range for each check */
+    uint16_t ev[MAXEDGE];               /* edge -> variable */
     double m_vc[MAXEDGE], m_cv[MAXEDGE];
 };
 
 mfsk_ldpc_ws_t *mfsk_ldpc_ws_new(void) { return (mfsk_ldpc_ws_t *)calloc(1, sizeof(mfsk_ldpc_ws_t)); }
 void mfsk_ldpc_ws_free(mfsk_ldpc_ws_t *ws) { free(ws); }
 
-static void build_graph(mfsk_ldpc_ws_t *ws, const mfsk_ldpc_code_t *c)
+static int build_graph(mfsk_ldpc_ws_t *ws, const mfsk_ldpc_code_t *c)
 {
-    ws->ne = 0;
-    memset(ws->vdeg, 0, sizeof(ws->vdeg));
+    ws->code = NULL;
+    if (c->N <= 0 || c->N > MFSK_LDPC_MAXN || c->P <= 0 || c->P > c->N ||
+        c->K != c->N - c->P || c->cwidth <= 0 || c->cwidth > MAXEDGE)
+        return 0;
+    int ne = 0;
     for (int ch = 0; ch < c->P; ch++)
+    {
+        ws->start[ch] = (uint16_t)ne;
         for (int j = 0; j < c->cwidth; j++)
         {
             int v = c->C[ch * c->cwidth + j];
             if (v < 0) continue;
-            int e = ws->ne++;
-            ws->ec[e] = ch; ws->ev[e] = v;
-            if (ws->vdeg[v] < MAXVDEG) ws->vedge[v][ws->vdeg[v]++] = e;
+            if (ne == MAXEDGE || v >= c->N) return 0;
+            ws->ev[ne++] = (uint16_t)v;
         }
+    }
+    ws->start[c->P] = (uint16_t)ne;
     ws->code = c;
+    return 1;
+}
+
+static double clip_message(double x)
+{
+    if (x > 1e3) return 1e3;
+    if (x < -1e3) return -1e3;
+    return x;
 }
 
 static int decode(mfsk_ldpc_ws_t *ws, const mfsk_ldpc_code_t *c, const float *llr,
                   int *info_out, int max_iter, int final_limit)
 {
-    if (ws->code != c) build_graph(ws, c);
+    if (max_iter <= 0) return 0;
+    if (ws->code != c && !build_graph(ws, c)) return 0;
     const double alpha = 0.75;
-    const int ne = ws->ne;
-    const int *ec = ws->ec, *ev = ws->ev;
+    const uint16_t *start = ws->start, *ev = ws->ev;
+    const int ne = start[c->P];
     double *m_vc = ws->m_vc, *m_cv = ws->m_cv;
-    double total[MFSK_LDPC_MAXN];
+    /* Preserve the old per-variable accumulator's evaluation precision
+     * even if each intermediate sum is now stored (notably on x87). */
+    double_t total[MFSK_LDPC_MAXN];
 
-    for (int e = 0; e < ne; e++) { m_vc[e] = llr[ev[e]]; m_cv[e] = 0.0; }
+    for (int e = 0; e < ne; e++) m_vc[e] = llr[ev[e]];
 
     int accepted = 0;
-    for (int it = 0; it < max_iter && !accepted; it++)
+    for (int it = 0; it < max_iter; it++)
     {
-        /* check-node update (normalized min-sum, exclude self) */
-        int e = 0;
-        while (e < ne)
+        for (int v = 0; v < c->N; v++) total[v] = llr[v];
+        for (int ch = 0; ch < c->P; ch++)
         {
-            int ch = ec[e], e0 = e;
-            double sign = 1.0, min1 = 1e300, min2 = 1e300;
-            while (e < ne && ec[e] == ch)
+            /* Normalized min-sum: all edges use one of two magnitudes. */
+            int first = start[ch], end = start[ch + 1], neg = 0;
+            double min1 = 1e300, min2 = 1e300;
+            for (int e = first; e < end; e++)
             {
                 double a = fabs(m_vc[e]);
-                if (m_vc[e] < 0) sign = -sign;
-                if (a < min1) { min2 = min1; min1 = a; }
-                else if (a < min2) min2 = a;
-                e++;
+                neg ^= m_vc[e] < 0;
+                /* Insert the larger of a and the old minimum into
+                 * second place, including ties for the minimum. */
+                double larger = a < min1 ? min1 : a;
+                min1 = a < min1 ? a : min1;
+                min2 = larger < min2 ? larger : min2;
             }
-            for (int k = e0; k < e; k++)
+            double scale = neg ? -alpha : alpha;
+            double common = clip_message(scale * min1);
+            double other = clip_message(scale * min2);
+            for (int e = first; e < end; e++)
             {
-                double a = fabs(m_vc[k]);
-                double s = (m_vc[k] < 0) ? -sign : sign;
-                double mag = (a <= min1) ? min2 : min1;
-                double v = alpha * s * mag;
-                if (v > 1e3) v = 1e3; else if (v < -1e3) v = -1e3;
-                m_cv[k] = v;
-            }
-        }
-        /* variable-node update */
-        for (int v = 0; v < c->N; v++)
-        {
-            double sum = llr[v];
-            for (int i = 0; i < ws->vdeg[v]; i++) sum += m_cv[ws->vedge[v][i]];
-            total[v] = sum;
-            for (int i = 0; i < ws->vdeg[v]; i++)
-            {
-                double t = sum - m_cv[ws->vedge[v][i]];
-                if (t > 1e3) t = 1e3; else if (t < -1e3) t = -1e3;
-                m_vc[ws->vedge[v][i]] = t;
+                double v = fabs(m_vc[e]) <= min1 ? other : common;
+                m_cv[e] = m_vc[e] < 0 ? -v : v;
+                /* The inverted lists used to visit each variable's edges
+                 * in this same check order. Do not update m_vc yet. */
+                total[ev[e]] += m_cv[e];
             }
         }
         /* Never stop early on a partial result. Only the last iteration
          * can admit a near-codeword for the modem's separate CRC check. */
         int limit = it + 1 == max_iter ? final_limit : 0;
-        int bad = 0, ee = 0;
-        while (ee < ne)
+        int bad = 0;
+        for (int ch = 0; ch < c->P; ch++)
         {
-            int ch = ec[ee], par = 0;
-            while (ee < ne && ec[ee] == ch)
-            {
-                if (total[ev[ee]] < 0) par ^= 1;
-                ee++;
-            }
+            int par = 0;
+            for (int e = start[ch]; e < start[ch + 1]; e++)
+                par ^= total[ev[e]] < 0;
             if (par && ++bad > limit) break;
         }
-        if (bad <= limit) accepted = 1;
+        accepted = bad <= limit;
+        if (accepted || it + 1 == max_iter) break;
+        for (int e = 0; e < ne; e++)
+            m_vc[e] = clip_message(total[ev[e]] - m_cv[e]);
     }
 
     for (int i = 0; i < c->K; i++)
