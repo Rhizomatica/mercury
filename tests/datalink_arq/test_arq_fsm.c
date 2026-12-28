@@ -3486,6 +3486,63 @@ void test_linger_answers_a_callers_poll_in_its_slot(void)
     TEST_ASSERT_EQUAL_INT(ARQ_EV_TIMER_RETRY, sess.deadline_event);
 }
 
+static uint8_t sent_receipt[CAR_RECEIPT_BYTES];
+
+static bool receipts_enabled(void) { return true; }
+
+static void capture_receipt(int type, int mode, size_t len, const uint8_t *frame, int left)
+{
+    (void)mode;
+    (void)left;
+    TEST_ASSERT_EQUAL_INT(PACKET_TYPE_ARQ_CONTROL, type);
+    TEST_ASSERT_TRUE(len >= ARQ_FRAME_HDR_SIZE + CAR_RECEIPT_BYTES);
+    memcpy(sent_receipt, frame + ARQ_FRAME_HDR_SIZE, sizeof sent_receipt);
+}
+
+/* The callee sent a DISCONNECT, not an ABORT. Once the caller has
+ * gone quiet, a later poll can still need that same DISCONNECT. */
+void test_linger_repeats_receipt_only_in_the_poll_slot(void)
+{
+    goto_connected_callee();
+    arq_fsm_callbacks_t cbs = test_callbacks;
+    cbs.allow_disc_receipt = receipts_enabled;
+    arq_fsm_set_callbacks(&cbs);
+    fake_send_tx_frame_fake.custom_fake = capture_receipt;
+
+    /* Stand in for a checked block; test_carousel_sim covers delivery. */
+    sess.car->rx_blocks = 1;
+    memcpy(sess.car->rx_check, "done", sizeof sess.car->rx_check);
+    uint8_t receipt[CAR_RECEIPT_BYTES], empty[CAR_RECEIPT_BYTES] = {0};
+    TEST_ASSERT_TRUE(car_write_receipt(sess.car, receipt));
+    arq_event_t ev = make_event(ARQ_EV_APP_DISCONNECT);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_DISCONNECTING, sess.conn_state);
+    hear_poll(0, false);
+    ev = make_event(ARQ_EV_TIMER_CAROUSEL);
+    for (int i = 0; i < 50 && !arq_td_sent(&sess); i++) {
+        mock_set_uptime_ms(time_now_ms() + 100);
+        arq_fsm_dispatch(&sess, &ev);
+    }
+    TEST_ASSERT_TRUE(arq_td_sent(&sess));
+    TEST_ASSERT_EQUAL_MEMORY(receipt, sent_receipt, sizeof receipt);
+    keydown_ends();
+    mock_set_uptime_ms(sess.teardown_deadline_ms);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_TD_LINGER, sess.teardown);
+    TEST_ASSERT_FALSE(sess.car_session);
+
+    /* A stale ACCEPT with the same id is not a poll of this session. */
+    ev = make_event(ARQ_EV_RX_ACCEPT);
+    ev.session_id = sess.session_id;
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_MEMORY(empty, sent_receipt, sizeof empty);
+    keydown_ends();
+    hear_poll(0, false);
+    slot_opens();
+    TEST_ASSERT_EQUAL_MEMORY(receipt, sent_receipt, sizeof receipt);
+    keydown_ends();
+}
+
 /* At the floor the caller's round is two MFSK frames.  Answered at the
  * first, the DISCONNECT (13.5 s) went over the second; only the frame that
  * ends the keydown is answered, on the floor where the caller said it hears
@@ -5258,6 +5315,7 @@ int main(void)
     RUN_TEST(test_disconnect_drain_timeout_forces_teardown);
     /* Timeout tests */
     RUN_TEST(test_linger_answers_a_callers_poll_in_its_slot);
+    RUN_TEST(test_linger_repeats_receipt_only_in_the_poll_slot);
     RUN_TEST(test_linger_answers_only_the_end_of_a_keydown);
     RUN_TEST(test_linger_answers_only_where_it_fits);
     RUN_TEST(test_linger_does_not_answer_a_late_frame_or_an_end_ack);

@@ -237,6 +237,11 @@ teardown  Mut_rearm                        SessionTeardown    Released          
 teardown  Mut_receiptlate                  FinalReceipt       NoFalseAck             quick
 teardown  Mut_receiptplain                 FinalReceipt       NoFalseAck             quick
 teardown  Mut_receiptwrap                  FinalReceipt       NoFalseAck             quick
+teardown  Mut_receipterase                 FinalReceipt       Recovers               quick
+teardown  Mut_receiptrefresh               FinalReceipt       NoFalseAck             quick
+teardown  Mut_receiptabort                 FinalReceipt       NoAfterAbort           quick
+teardown  Mut_receiptforget                FinalReceipt       Recovers               quick
+teardown  Mut_receiptstale                 FinalReceipt       NoFalseAck             quick
 teardown  Mut_redialwait                   SessionTeardown    Released               quick
 teardown  Mut_samecall                     SessionTeardown    Answered               quick
 teardown  Mut_skipreply                    SessionTeardown    Clean                  quick

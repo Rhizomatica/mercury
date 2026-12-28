@@ -380,7 +380,17 @@ The model samples ordinals 1 and 257 (same low id), 4095 and 4096.
 release.  `Recovers` checks that an eligible current receipt works.
 `Mut_receiptplain` trusts a legacy DISCONNECT, `Mut_receiptwrap` compares
 only the low id, and `Mut_receiptlate` includes late data; each violates
-`NoFalseAck`.  This abstracts the block check as a match or mismatch;
+`NoFalseAck`.  A repeated host hang-up (including control socket close)
+keeps the first snapshot; ABORT instead clears it before transmission.
+`Mut_receipterase` loses a valid receipt on repeat (`Recovers`),
+`Mut_receiptrefresh` can acknowledge a late block (`NoFalseAck`), and
+`Mut_receiptabort` retains the unsent receipt (`NoAfterAbort`).
+After the original DISCONNECT also goes unheard, `Linger` keeps the
+snapshot for the callee's reply to a poll (`Mut_receiptforget` breaks
+`Recovers`). A reply to a stale ACCEPT with the same session id still
+carries no receipt (`Mut_receiptstale` breaks `NoFalseAck`).
+
+This abstracts the block check as a match or mismatch;
 it does not model collisions of check values, authentication, timers or
 the probability of receiving a frame.  Run `sh specs/tlc.sh quick FinalReceipt`.
 

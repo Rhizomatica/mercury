@@ -646,7 +646,7 @@ static int session_ctl_mode(const arq_session_t *sess)
 /* The session's DISCONNECT: the one control frame a session sends outside
  * the carousel (plain CRC, so a peer that has dropped the seed still hears
  * it).  copies: that many back to back, in one keydown. */
-static void send_disconnect_frames(arq_session_t *sess, int copies)
+static void send_disconnect_control(arq_session_t *sess, int copies, bool for_session)
 {
     uint8_t frame[INT_BUFFER_SIZE];
     uint8_t snr_raw = 0;
@@ -657,13 +657,18 @@ static void send_disconnect_frames(arq_session_t *sess, int copies)
         return;
     _Static_assert(ARQ_FRAME_HDR_SIZE + CAR_RECEIPT_BYTES == ARQ_CONTROL_FRAME_SIZE,
                    "the receipt must fit a control frame");
-    if (sess->car_session && sess->disc_receipt[0] && !arq_td_lost(sess) &&
+    if (for_session && sess->disc_receipt[0] && !arq_td_lost(sess) &&
         !car_failed(sess->car) && g_cbs.allow_disc_receipt && g_cbs.allow_disc_receipt()) {
         memcpy(frame + n, sess->disc_receipt, CAR_RECEIPT_BYTES);
         n += CAR_RECEIPT_BYTES;
     }
     for (int i = copies - 1; i >= 0; i--)
         send_frame(PACKET_TYPE_ARQ_CONTROL, session_ctl_mode(sess), (size_t)n, frame, i);
+}
+
+static void send_disconnect_frames(arq_session_t *sess, int copies)
+{
+    send_disconnect_control(sess, copies, sess->car_session);
 }
 
 static void send_disconnect_frame(arq_session_t *sess)
@@ -1972,7 +1977,9 @@ static void fsm_listening(arq_session_t *sess, const arq_event_t *ev)
          * (linger_heard). */
         sess->deadline_ms    = UINT64_MAX;
         sess->deadline_event = ARQ_EV_TIMER_RETRY;
-        send_disconnect_frame(sess);
+        /* car_stop has cleared car_session. Only the lingering poll
+         * slot belongs to that session, not a stale ACCEPT. */
+        send_disconnect_control(sess, 1, sess->teardown == ARQ_TD_LINGER);
         if (sess->teardown == ARQ_TD_LINGER)
         {
             /* Its time may be up before TX_STARTED: not before the
@@ -3470,11 +3477,13 @@ void arq_fsm_dispatch(arq_session_t *sess, const arq_event_t *ev)
      * went away): whatever the air side still does, nothing more is delivered
      * to it.  See deliver_rx_checked(). */
     if (ev->id == ARQ_EV_APP_DISCONNECT) {
-        /* Never acknowledge bytes that arrive after the host has left,
-         * even if the carousel keeps receiving while our own queue drains. */
-        if (ev->abort || sess->host_released)
+        /* A control socket close can repeat a normal DISCONNECT. Keep
+         * its original receipt: neither erase it nor acknowledge bytes
+         * that arrived while draining after the host had left. */
+        if (ev->abort)
             memset(sess->disc_receipt, 0, sizeof(sess->disc_receipt));
-        else if (sess->conn_state == ARQ_CONN_CONNECTED && sess->car_active &&
+        else if (!sess->host_released && sess->conn_state == ARQ_CONN_CONNECTED &&
+                 sess->car_active &&
                  g_cbs.deliver_rx_data && g_cbs.allow_disc_receipt && g_cbs.allow_disc_receipt())
             car_write_receipt(sess->car, sess->disc_receipt);
         sess->host_released = true;

@@ -164,8 +164,13 @@ station's patterns -- every station once sent the same two -- do not count.
 DISCONNECT that follows it gets through.  In a plain session a host's
 normal hangup freezes a receipt for the last complete block delivered
 in order before that hangup.  It goes in the DISCONNECT's six padding
-bytes (layout in `arq_protocol.h`); the ordinary ACK is still sent.  The
-receipt means delivery to the modem's receive path, not that an application
+bytes (layout in `arq_protocol.h`).  This does not replace the ordinary
+ACK.  A repeated host DISCONNECT (including a control socket close)
+can end the drain early but keeps that first snapshot.  ABORT clears it.
+If the callee lingers, a reply in the caller's poll slot can repeat
+the receipt; a reply to a stale ACCEPT cannot.
+
+The receipt means delivery to the modem's receive path, not that an application
 read the data.  A partial block, a failed session or a receive drop cannot
 produce a receipt for the affected data.  Sessions using encryption do not
 send or accept receipts.

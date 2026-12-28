@@ -2378,9 +2378,10 @@ static void last_block(sim_t *s, sim_endpoint_t *src, sim_endpoint_t *dst)
 
 void test_car_disconnect_recovers_lost_final_ack(void)
 {
-    for (int scenario = 0; scenario < 4; scenario++) {
+    for (int scenario = 0; scenario < 6; scenario++) {
         bool caller = scenario & 1;
-        bool legacy = scenario >= 2;
+        bool legacy = scenario / 2 == 1;
+        bool repeat = scenario / 2 == 2;
         sim_t *s = idle_session(1, 10.0);
         sim_endpoint_t *src = caller ? sim_b(s) : sim_a(s);
         sim_endpoint_t *dst = caller ? sim_a(s) : sim_b(s);
@@ -2392,6 +2393,10 @@ void test_car_disconnect_recovers_lost_final_ack(void)
         sim_inject(s, dst, &disc);
         for (int i = 0; i < 6000 && !sim_keyed(s, dst); i++) sim_run_until_idle(s, 10);
         TEST_ASSERT_TRUE(sim_keyed(s, dst));
+        /* A host can close its control socket after DISCONNECT while
+         * that ACK is on the air. This must not erase the snapshot. */
+        if (repeat)
+            sim_inject(s, dst, &disc);
         for (int i = 0; i < 6000 && sim_keyed(s, dst); i++) sim_run_until_idle(s, 10);
         TEST_ASSERT_FALSE(sim_keyed(s, dst));
         sim_set_per(s, 0.0);
@@ -2444,12 +2449,44 @@ void test_car_receipt_only_confirms_the_matching_block(void)
     sim_destroy(s);
 }
 
+void test_car_repeated_disconnect_before_ack(void)
+{
+    for (int caller = 0; caller <= 1; caller++) {
+        sim_t *s = idle_session(1, 10.0);
+        sim_endpoint_t *src = caller ? sim_b(s) : sim_a(s);
+        sim_endpoint_t *dst = caller ? sim_a(s) : sim_b(s);
+        last_block(s, src, dst);
+        car_t *tx = sim_endpoint_session(src)->car;
+        arq_event_t disc = { .id = ARQ_EV_APP_DISCONNECT };
+        sim_inject(s, dst, &disc);
+        sim_run_until_idle(s, 20);
+        TEST_ASSERT_FALSE(sim_keyed(s, dst));
+        sim_inject(s, dst, &disc);
+        for (int i = 0; i < 6000 && state(src) == ARQ_CONN_CONNECTED; i++)
+            sim_run_until_idle(s, 10);
+        TEST_ASSERT_EQUAL_INT(ARQ_CONN_DISCONNECTED, state(src));
+        TEST_ASSERT_EQUAL_size_t(0, car_tx_inflight(tx));
+        TEST_ASSERT_EQUAL_INT(0, sim_collisions(s));
+        sim_destroy(s);
+    }
+}
+
 void test_car_abort_omits_receipt(void)
 {
     sim_t *s = idle_session(1, 10.0);
     last_block(s, sim_a(s), sim_b(s));
     arq_event_t abort_ev = { .id = ARQ_EV_APP_DISCONNECT, .abort = true };
     sim_inject(s, sim_b(s), &abort_ev);
+    TEST_ASSERT_EQUAL_UINT8(0, sim_endpoint_session(sim_b(s))->disc_receipt[0]);
+    sim_destroy(s);
+
+    s = idle_session(1, 10.0);
+    last_block(s, sim_a(s), sim_b(s));
+    arq_event_t disc = { .id = ARQ_EV_APP_DISCONNECT };
+    sim_inject(s, sim_b(s), &disc);
+    TEST_ASSERT_NOT_EQUAL(0, sim_endpoint_session(sim_b(s))->disc_receipt[0]);
+    sim_inject(s, sim_b(s), &abort_ev);
+    sim_inject(s, sim_b(s), &disc);
     TEST_ASSERT_EQUAL_UINT8(0, sim_endpoint_session(sim_b(s))->disc_receipt[0]);
     sim_destroy(s);
 }
@@ -2486,6 +2523,7 @@ int main(void)
     RUN_TEST(test_car_caller_hangup_acks_last_bytes);
     RUN_TEST(test_car_disconnect_recovers_lost_final_ack);
     RUN_TEST(test_car_receipt_only_confirms_the_matching_block);
+    RUN_TEST(test_car_repeated_disconnect_before_ack);
     RUN_TEST(test_car_abort_omits_receipt);
     RUN_TEST(test_car_caller_hangup_at_floor_survives_second_disconnect);
     RUN_TEST(test_car_caller_hangup_mid_stream_ends_soon);
