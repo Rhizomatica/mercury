@@ -480,7 +480,9 @@ different peer after `WRONG`.
 
 A redial during teardown still queues with `OK` and replaces the
 previous call's queued bytes, including data waiting for buffer space.
-A `DISCONNECT` that was absorbed or rejected does not start teardown.
+A closing control client or a local host releasing its slot also
+queues a disconnect. An absorbed or rejected disconnect does not
+start teardown.
 
 A dial queued with `OK` while idle can still lose a race to an incoming
 call from another station. Mercury discards writes for that dial rather

@@ -1939,6 +1939,60 @@ void test_connect_during_the_reply_to_a_peer_disconnect_can_redial(void)
     TEST_ASSERT_EQUAL_INT(ARQ_CMD_CONNECT, captured_cmd.type);
 }
 
+/* The control client going away also starts a drain. A replacement
+ * can call before the session worker or the end notice catches up. */
+static void dial_after_client_left(bool local, bool accepted)
+{
+    mock_link_connected = true;
+    tnc_send_connected();
+    arq_submit_return = accepted ? 0 : -1;
+    if (local) {
+        atomic_store(&host_holds_tnc, true);
+        tnc_host_release();
+    } else {
+        int pair[2], data = -1;
+        TEST_ASSERT_EQUAL_INT(0, socketpair(AF_UNIX, SOCK_STREAM, 0, pair));
+        close_ctl_client(&pair[0], &data, true);
+        close(pair[1]);
+    }
+    TEST_ASSERT_EQUAL_INT(ARQ_CMD_CLIENT_DISCONNECT, captured_cmd.type);
+
+    arq_submit_return = 0;
+    tcp_write_call_count = 0;
+    char other[] = "CONNECT SRC1 OTHER";
+    execute_control_command(other);
+    if (accepted) {
+        assert_ok_response();
+        TEST_ASSERT_EQUAL_INT(ARQ_CMD_CONNECT, captured_cmd.type);
+    } else {
+        assert_wrong_response();
+        TEST_ASSERT_EQUAL_INT(1, captured_cmd_count);
+    }
+}
+
+void test_redial_after_tcp_client_left(void) { dial_after_client_left(false, true); }
+void test_redial_after_host_release(void) { dial_after_client_left(true, true); }
+void test_no_redial_after_failed_client_disconnect(void) { dial_after_client_left(false, false); }
+
+void test_no_redial_after_an_absorbed_disconnect(void)
+{
+    mock_link_connected = true;
+    tnc_send_connected();
+    tnc_set_absorb_idle_disconnect_s(240);
+    atomic_store(&tnc_host_data_held, true);
+    char end[] = "DISCONNECT";
+    execute_control_command(end);
+    atomic_store(&tnc_host_data_held, false);
+    tnc_set_absorb_idle_disconnect_s(0);
+    assert_ok_response();
+
+    tcp_write_call_count = 0;
+    char other[] = "CONNECT SRC1 OTHER";
+    execute_control_command(other);
+    assert_wrong_response();
+    TEST_ASSERT_EQUAL_INT(0, captured_cmd_count);
+}
+
 void test_cmd_disconnect(void)
 {
     char cmd[] = "DISCONNECT";
@@ -3793,6 +3847,10 @@ int main(void)
     RUN_TEST(test_connect_after_a_failed_disconnect_still_sees_the_live_link);
     RUN_TEST(test_connect_behind_an_accepted_end_can_redial_before_the_notice);
     RUN_TEST(test_connect_during_the_reply_to_a_peer_disconnect_can_redial);
+    RUN_TEST(test_redial_after_tcp_client_left);
+    RUN_TEST(test_redial_after_host_release);
+    RUN_TEST(test_no_redial_after_failed_client_disconnect);
+    RUN_TEST(test_no_redial_after_an_absorbed_disconnect);
     RUN_TEST(test_cmd_disconnect);
     RUN_TEST(test_cmd_cqframe);
     RUN_TEST(test_cmd_p2p);

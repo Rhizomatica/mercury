@@ -239,7 +239,7 @@ static _Atomic uint64_t tnc_last_data_rx_ms = 0;
 static _Atomic uint64_t tnc_last_disconnect_ms = 0;
 /* CONNECTED told the host, DISCONNECTED not yet. */
 static _Atomic bool tnc_session_up = false;
-/* A DISCONNECT or ABORT of this session has gone to the ARQ. */
+/* A hangup or client release has gone to the ARQ for this session. */
 static _Atomic bool tnc_disconnect_passed = false;
 /* A piece of the host's data held back from the ARQ queue, as the reactor
  * last saw before running a control line; false for a line from
@@ -712,6 +712,17 @@ static bool crypto_command(const char *args, const char *received)
     if (rc != 0)
         return false;
     tcp_write(CTL_TCP_PORT, (uint8_t *)"OK\r", 3);
+    return true;
+}
+
+/* Explicit hangups and a departing client take the same queue.
+ * Only a command accepted by the ARQ lets a redial pass CONNECTED. */
+static bool submit_disconnect(arq_cmd_type_t type)
+{
+    arq_cmd_msg_t cmd = { .type = type };
+    if (arq_submit_tcp_cmd(&cmd) != 0)
+        return false;
+    atomic_store(&tnc_disconnect_passed, true);
     return true;
 }
 
@@ -1481,13 +1492,8 @@ static void execute_control_command(char *buffer)
                 return;
             }
         }
-        memset(&cmd, 0, sizeof(cmd));
-        cmd.type = ARQ_CMD_DISCONNECT;
-        if (arq_submit_tcp_cmd(&cmd) == 0)
-        {
-            atomic_store(&tnc_disconnect_passed, true);
+        if (submit_disconnect(ARQ_CMD_DISCONNECT))
             tcp_write(CTL_TCP_PORT, (uint8_t *)"OK\r", 3);
-        }
         else
             reply_wrong(received);
         return;
@@ -1504,13 +1510,8 @@ static void execute_control_command(char *buffer)
             reply_wrong(received);
             return;
         }
-        memset(&cmd, 0, sizeof(cmd));
-        cmd.type = ARQ_CMD_ABORT;
-        if (arq_submit_tcp_cmd(&cmd) == 0)
-        {
-            atomic_store(&tnc_disconnect_passed, true);
+        if (submit_disconnect(ARQ_CMD_ABORT))
             tcp_write(CTL_TCP_PORT, (uint8_t *)"OK\r", 3);
-        }
         else
             reply_wrong(received);
         return;
@@ -1972,12 +1973,7 @@ static void close_ctl_client(int *ctl_client_fd, int *data_client_fd, bool notif
     HLOGI("tcp-ctl", "Control client disconnected");
 
     if (notify_arq)
-    {
-        arq_cmd_msg_t cmd;
-        memset(&cmd, 0, sizeof(cmd));
-        cmd.type = ARQ_CMD_CLIENT_DISCONNECT;
-        (void)arq_submit_tcp_cmd(&cmd);
-    }
+        (void)submit_disconnect(ARQ_CMD_CLIENT_DISCONNECT);
 
     close_data_client(data_client_fd);
 }
@@ -2003,10 +1999,7 @@ static bool host_release_tnc(void)
     arq_compression_set_host(true);
     arq_station_id_host(false);
     modem_set_monitor_enabled(false);
-    arq_cmd_msg_t cmd;
-    memset(&cmd, 0, sizeof(cmd));
-    cmd.type = ARQ_CMD_CLIENT_DISCONNECT;
-    (void)arq_submit_tcp_cmd(&cmd);
+    (void)submit_disconnect(ARQ_CMD_CLIENT_DISCONNECT);
     return true;
 }
 
