@@ -59,6 +59,62 @@ static inline double norm2(double complex z)
     return creal(z) * creal(z) + cimag(z) * cimag(z);
 }
 
+/* Coarse looks overlap by three quarters. For the first tone, correlate
+ * each quarter of the input once. Only use the estimate to reject clear
+ * misses; every possible candidate is still scored directly. */
+typedef struct {
+    double complex weight[4], dot[4];
+    double energy[4];
+    unsigned count;
+} coarse_t;
+
+static int coarse_init(coarse_t *c, const double complex *tmpl, double energy, int n)
+{
+    if (n < 32 || n > 640 || n % 4 || !(energy > 0) || !(cabs(tmpl[0]) > 1e-12))
+        return 0;
+    int q = n / 4;
+    c->weight[0] = 1;
+    double err = 0;
+    for (int j = 1; j < 4; j++) {
+        c->weight[j] = tmpl[j * q] / tmpl[0];
+        if (!(cabs(c->weight[j]) < 2)) return 0;
+        for (int i = 0; i < q; i++)
+            err += norm2(tmpl[j * q + i] - c->weight[j] * tmpl[i]);
+    }
+    c->count = 0;
+    return err <= 1e-20 * energy;
+}
+
+static int coarse_miss(coarse_t *c, const double complex *rx, const double complex *tmpl,
+                       double energy, int step, double floor_thresh)
+{
+    for (int j = c->count ? 3 : 0; j < 4; j++) {
+        const double complex *r = rx + j * step;
+        double re = 0, im = 0, e = 0;
+        for (int i = 0; i < step; i++) {
+            double a = creal(tmpl[i]), b = cimag(tmpl[i]);
+            double x = creal(r[i]), y = cimag(r[i]);
+            re += a * x + b * y;
+            im += b * x - a * y;
+            e += x * x + y * y;
+        }
+        int k = c->count++ & 3;
+        c->dot[k] = re + I * im;
+        c->energy[k] = e;
+    }
+    double complex dot = 0;
+    double e = 0;
+    for (int j = 0; j < 4; j++) {
+        int k = (c->count + (unsigned)j) & 3;
+        dot += c->weight[j] * c->dot[k];
+        e += c->energy[k];
+    }
+    /* Leave room for rounding and the 1e-10 relative template error.
+     * With no energy the first symbol doesn't veto a position. */
+    double denom = energy * e;
+    return denom > 1e-26 && norm2(dot) < (floor_thresh - 1e-6) * denom;
+}
+
 static double fine_screen(const double complex *rx, const double complex *tmpl,
                           const double *energy, int symbols, int n, int looks, double *score)
 {
@@ -170,10 +226,27 @@ int mfsk_sync_search(const double complex *rx, int rx_len, int interp,
     int n_cand = 0;
     double best_p1 = -1.0; int best_p1_pos = -1;
     const double per_sym_floor = floor_thresh;
+    /* Lost audio may be entirely zero. A search without a single
+     * energized symbol cannot pass; do not skip a partial dropout. */
+    if (interp == 1 && p1_start <= p1_end && p1_start < rx_len && rx[p1_start] == 0) {
+        int i = p1_start + 1;
+        while (i < rx_len && rx[i] == 0) i++;
+        if (i == rx_len) {
+            if (out_metric) *out_metric = -1;
+            return -1;
+        }
+    }
+
+    coarse_t quarters;
+    int screen = interp == 1 && P1_OVERSAMPLE == 4 && template_nsymb > 0 &&
+                 p1_end - p1_start >= 2 * sym_period &&
+                 coarse_init(&quarters, tmpl, sym_energy[0], Nofdm);
 
     for (int base = p1_start; base <= p1_end; base += p1_step)
     {
         if (base + (template_nsymb * Nofdm - 1) * interp >= rx_len) break;
+        if (screen && coarse_miss(&quarters, rx + base, tmpl, sym_energy[0], p1_step, per_sym_floor))
+            continue;
 
         double total = 0.0; int valid = 0; int rejected = 0;
         for (int k = 0; k < template_nsymb && !rejected; k++)

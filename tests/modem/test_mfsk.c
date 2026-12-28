@@ -328,6 +328,52 @@ void test_fine_timing_scores_two_streams_and_dropouts_directly(void)
     }
 }
 
+/* Every other sample of twice is the same input. interp=2 takes the
+ * direct path, without either timing screen. A leading erased symbol
+ * changes the divisor; a zero suffix must not reuse a previous dot. */
+void test_coarse_looks_match_direct_search(void)
+{
+    enum { P = 4, MAX = 640, L = 10 * MAX };
+    static double complex rx[L], twice[2 * L], tmpl[P * MAX];
+    double energy[P];
+    for (int n = 160; n <= MAX; n *= 2)
+    {
+        int start = n * 4 + 3 * n / 4;
+        for (int t = 0; t < 7; t++)
+        {
+            for (int k = 0; k < P; k++)
+            {
+                energy[k] = n;
+                for (int i = 0; i < n; i++)
+                    tmpl[k*n+i] = cexp(I * M_PI * (7 + 4*k) * i / n);
+            }
+            if (t == 6) tmpl[n-1] *= -1;  /* not four rotated quarters */
+            for (int i = 0; i < 10*n; i++)
+                rx[i] = 0.003 * cexp(I * 0.037 * i * i);
+            memcpy(rx + start, tmpl, P * n * sizeof(*rx));
+            if (t == 0) memset(rx + n, 0, 9 * n * sizeof(*rx));
+            if (t == 1) memset(rx + start, 0, n * sizeof(*rx));
+            if (t == 2) for (int i = 0; i < 10*n; i++) rx[i] *= 1e-16;
+            if (t == 3 || t == 4)
+            {
+                /* A known first-symbol score just either side of the
+                 * default 0.08/3 gate: the alternating sign is orthogonal. */
+                double f = 0.08/3 + (t == 3 ? -1e-8 : 1e-8);
+                for (int i = 0; i < n; i++)
+                    rx[start+i] *= sqrt(f) + (i % 2 ? -1 : 1) * sqrt(1-f);
+            }
+            for (int i = 0; i < 10*n; i++) twice[2*i] = rx[i];
+            double ref, metric;
+            int direct = mfsk_sync_search(twice, 20*n, 2, tmpl, energy, P, n, 1, &ref);
+            int got = mfsk_sync_search(rx, 10*n, 1, tmpl, energy, P, n, 1, &metric);
+            if (!t) TEST_ASSERT_EQUAL_INT(-1, direct);
+            if (t == 1 || t >= 5) TEST_ASSERT_TRUE(direct >= 0);
+            TEST_ASSERT_EQUAL_INT(direct, got < 0 ? -1 : 2*got);
+            TEST_ASSERT_TRUE(fabs(metric - ref) < 1e-12);
+        }
+    }
+}
+
 void test_ldpc_encode_decode(void)
 {
     /* For every rate in the ladder: encoder produces valid codewords (H*c=0)
@@ -588,6 +634,7 @@ int main(void)
     RUN_TEST(test_weak_preamble_acquisition);
     RUN_TEST(test_fine_timing_preserves_the_first_maximum);
     RUN_TEST(test_fine_timing_scores_two_streams_and_dropouts_directly);
+    RUN_TEST(test_coarse_looks_match_direct_search);
     RUN_TEST(test_ldpc_encode_decode);
     RUN_TEST(test_ldpc_candidate_checks_the_last_iteration_only);
     RUN_TEST(test_ldpc_concurrent_decoders);
