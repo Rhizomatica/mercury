@@ -5828,7 +5828,17 @@ void test_accept_fallback_checks_the_queued_listener_seed(void)
     TEST_ASSERT_EQUAL_UINT64(deadline, sess.deadline_ms);
     TEST_ASSERT_EQUAL_UINT64(last, sess.last_rx_ms);
     TEST_ASSERT_EQUAL_INT(0, fake_notify_connected_fake.call_count);
+    /* A current listener cannot make an old decoded frame current. */
     round.rx_listener_seed = seed;
+    round.rx_frame_seed = seed == 1 ? 2 : 1;
+    arq_fsm_dispatch(&sess, &round);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_LISTENING, sess.conn_state);
+    TEST_ASSERT_TRUE(sess.accept_fallback);
+    TEST_ASSERT_EQUAL_UINT64(deadline, sess.deadline_ms);
+    TEST_ASSERT_EQUAL_UINT64(last, sess.last_rx_ms);
+    TEST_ASSERT_EQUAL_INT(0, fake_notify_connected_fake.call_count);
+
+    round.rx_frame_seed = seed;
     arq_fsm_dispatch(&sess, &round);
     TEST_ASSERT_EQUAL_INT(ARQ_CONN_CONNECTED, sess.conn_state);
     TEST_ASSERT_EQUAL_INT(1, fake_notify_connected_fake.call_count);
