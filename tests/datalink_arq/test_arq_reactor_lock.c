@@ -872,6 +872,121 @@ void test_rejected_dial_does_not_send_late_bytes_to_the_live_peer(void)
     g_sess.remote_call[0] = arq_conn.dst_addr[0] = '\0';
 }
 
+/* A CONNECT to BBB while OLD is up is refused. Repeating CONNECT OLD
+ * is not a new session and must not retire OLD's earlier bytes. */
+static void dispatch_submitted_call(void)
+{
+    arq_cmd_msg_t cmd;
+    TEST_ASSERT_EQUAL_INT(0, arq_channel_bus_recv_cmd(&g_bus, &cmd));
+    handle_cmd(&cmd);
+    take_connect();
+}
+
+static void live_call_again(bool data_first)
+{
+    snprintf(g_sess.remote_call, CALLSIGN_MAX_SIZE, "OLD");
+    snprintf(arq_conn.dst_addr, CALLSIGN_MAX_SIZE, "OLD");
+    const arq_cmd_msg_t live = { .type = ARQ_CMD_CONNECT, .arg0 = "AAA", .arg1 = "OLD" };
+    const arq_cmd_msg_t other = { .type = ARQ_CMD_CONNECT, .arg0 = "AAA", .arg1 = "BBB" };
+    const uint8_t prior = 1, refused = 99;
+    TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_payload(&prior, 1));
+    for (uint8_t i = 2; i <= 4; i++) {
+        TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_cmd(&other));
+        TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_payload(&refused, 1));
+        TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_cmd(&live));
+        TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_payload(&i, 1));
+    }
+
+    pthread_t writer;
+    size_t pending = 0;
+    if (data_first) {
+        TEST_ASSERT_EQUAL_INT(0, pthread_create(&writer, NULL, arq_payload_bridge_worker, NULL));
+        uint64_t until = mono_ms() + 5000;
+        while (chan_size(g_bus.tcp_payload) > 5 && mono_ms() < until)
+            pause_ms(1);
+        pending = chan_size(g_bus.tcp_payload);
+    }
+    for (int i = 0; i < 6; i++)
+        dispatch_submitted_call();
+    TEST_ASSERT_EQUAL_INT(0, chan_close(g_bus.tcp_payload));
+    if (data_first)
+        pthread_join(writer, NULL);
+    else
+        arq_payload_bridge_worker(NULL);
+
+    bool kept = strcmp(arq_conn.dst_addr, "OLD") == 0;
+    g_sess.remote_call[0] = arq_conn.dst_addr[0] = '\0';
+    TEST_ASSERT_TRUE(kept);
+    if (data_first) TEST_ASSERT_EQUAL_size_t(5, pending);
+    TEST_ASSERT_EQUAL_UINT(7, atomic_load(&g_payload_written));
+    const uint8_t expected[] = { 1, 2, 3, 4 };
+    uint8_t got[sizeof(expected)];
+    TEST_ASSERT_EQUAL_size_t(sizeof(expected), size_buffer(g_app_tx_buf));
+    TEST_ASSERT_EQUAL_INT(0, read_buffer(g_app_tx_buf, got, sizeof(got)));
+    TEST_ASSERT_EQUAL_MEMORY(expected, got, sizeof(got));
+}
+
+void test_return_to_live_call_preserves_writes_on_the_bus(void)
+{
+    live_call_again(false);
+}
+
+void test_return_to_live_call_with_data_worker_waiting(void)
+{
+    live_call_again(true);
+}
+
+/* The one piece held by the reactor can predate the refusal, or
+ * belong to the refused dial itself. Resuming OLD cannot retag it. */
+static void held_across_refusal(bool for_live)
+{
+    snprintf(g_sess.remote_call, CALLSIGN_MAX_SIZE, "OLD");
+    snprintf(arq_conn.dst_addr, CALLSIGN_MAX_SIZE, "OLD");
+    const arq_cmd_msg_t live = { .type = ARQ_CMD_CONNECT, .arg0 = "AAA", .arg1 = "OLD" };
+    const arq_cmd_msg_t other = { .type = ARQ_CMD_CONNECT, .arg0 = "AAA", .arg1 = "BBB" };
+    uint8_t expected[ARQ_CH_CAP_TCP_PAYLOAD + 1], got[sizeof(expected)];
+    memset(expected, 1, sizeof(expected));
+    expected[ARQ_CH_CAP_TCP_PAYLOAD] = 2;
+    for (int i = 0; i < ARQ_CH_CAP_TCP_PAYLOAD; i++)
+        TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_payload(expected, 1));
+    if (!for_live)
+        TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_cmd(&other));
+    uint8_t last = for_live ? 2 : 99;
+    uint64_t ticket = UINT64_MAX;
+    TEST_ASSERT_EQUAL_INT(-1, arq_submit_tcp_piece(&last, 1, &ticket));
+    TEST_ASSERT_EQUAL_INT(EAGAIN, errno);
+    if (for_live)
+        TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_cmd(&other));
+    TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_cmd(&live));
+    dispatch_submitted_call();
+    dispatch_submitted_call();
+
+    pthread_t writer;
+    TEST_ASSERT_EQUAL_INT(0, pthread_create(&writer, NULL, arq_payload_bridge_worker, NULL));
+    uint64_t until = mono_ms() + 5000;
+    while (atomic_load(&g_payload_written) < ARQ_CH_CAP_TCP_PAYLOAD && mono_ms() < until)
+        pause_ms(1);
+    int rc = arq_submit_tcp_piece(&last, 1, &ticket);
+    chan_close(g_bus.tcp_payload);
+    pthread_join(writer, NULL);
+    g_sess.remote_call[0] = arq_conn.dst_addr[0] = '\0';
+    TEST_ASSERT_EQUAL_INT(0, rc);
+    size_t n = ARQ_CH_CAP_TCP_PAYLOAD + for_live;
+    TEST_ASSERT_EQUAL_size_t(n, size_buffer(g_app_tx_buf));
+    TEST_ASSERT_EQUAL_INT(0, read_buffer(g_app_tx_buf, got, n));
+    TEST_ASSERT_EQUAL_MEMORY(expected, got, n);
+}
+
+void test_live_retry_survives_a_refusal_and_reselection(void)
+{
+    held_across_refusal(true);
+}
+
+void test_refused_retry_is_not_restored_on_reselection(void)
+{
+    held_across_refusal(false);
+}
+
 /* Fill all the slots with uncoalescible events, as if the loop were
  * busy with a long dispatch. A CONNECT is a fence, not a hint. */
 static void fill_events_and_dial(bool shutdown)
@@ -1410,6 +1525,10 @@ int main(void)
     RUN_TEST(test_redial_drops_only_pre_connect_bytes_still_on_the_payload_bus);
     RUN_TEST(test_redial_records_only_new_lines_against_the_new_peer);
     RUN_TEST(test_rejected_dial_does_not_send_late_bytes_to_the_live_peer);
+    RUN_TEST(test_return_to_live_call_preserves_writes_on_the_bus);
+    RUN_TEST(test_return_to_live_call_with_data_worker_waiting);
+    RUN_TEST(test_live_retry_survives_a_refusal_and_reselection);
+    RUN_TEST(test_refused_retry_is_not_restored_on_reselection);
     RUN_TEST(test_redial_waits_for_a_full_event_queue);
     RUN_TEST(test_listen_off_is_not_dropped_behind_a_full_queue);
     RUN_TEST(test_abort_is_not_dropped_behind_a_full_queue);
