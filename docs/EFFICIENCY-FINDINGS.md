@@ -23,8 +23,9 @@ the whole airtime grid rerun on 2026-12-19 on the `v1.9.28` tag (`c336566a`,
 #794, #795 and #809 came in between; EFFICIENCY-FOLLOWUPS lists what each did);
 §2's first table is still `237481e7`'s.  §2 also has the grid at `a15858a1`
 (2026-12-25), where one change, #930, moves 8 of the 18 cells, and §3 has a
-re-capture on the same date.  §1's throughput grid was not rerun after 1.9.27,
-so it describes the builds named there.  #785 (short messages climb off the
+re-capture on the same date.  §1's throughput grid was rerun on 2026-12-28 on
+`mercuryv2` at `1b37e021`, the freeze candidate ("At `1b37e021`"), and so was
+the airtime grid, with the connect bench, in §2.  #785 (short messages climb off the
 MFSK floor) merged on 2026-12-15 and was reverted the same day, so it is in no
 table here.**
 Three instruments: the integration harness
@@ -174,6 +175,63 @@ What it says:
   on Poor.  Below 20 dB Mercury is ahead on every channel, 1.5-5.6x.
 - **Short messages still pay the session's fixed cost**: 4 KB runs at
   0.41-0.61 of the 32 KB rate at the same SNR (0.40-0.75 before).
+
+### At `1b37e021` (2026-12-28): the freeze candidate
+
+The same driver, grid and seeds as 1.9.27 (72 cells, one x86 host, the
+caller sent `COMPRESSION OFF`), on `mercuryv2` at `1b37e021` (the tip on
+2026-12-28, the merge of #858).  All 72 cells
+passed; the connect took 7.7-7.8 s in every one.  Raw rows:
+`docs/channel-figures/throughput_1b37e021.csv`.  bps is as above (8 x payload
+over wall minus connect, mean of seeds 1 and 2); the 4 KB cells are in the
+csv.
+
+**Compression has to be off for this comparison.**  Since #803 it is on by
+default (the host's `COMPRESSION` command decides, and it is on until the host
+says `OFF`), and the harness sends a repeating string, which compresses to a few
+frames.  The same grid with the default, in
+`throughput_1b37e021_compression_default.csv`, finished a 32 KB transfer in
+about 24 s (an impossible 16 kbps) and says nothing about the link.  Set
+`MERCURY_TEST_HOST_CMD_A="COMPRESSION OFF"` (or `MERCURY_TEST_PAYLOAD_RANDOM=1`)
+for a link rate.
+
+| arm | No | SNR3k | size | 1.9.27 bps | `1b37e021` bps | ratio | VARA bps | `1b37e021`/VARA |
+|---|---|---|---|---|---|---|---|---|
+| awgn | -20 | 5.2 | 32768 | 1274 | 1309 | 1.03 | 310 (5 dB) | 4.22 |
+| awgn | -24 | 9.2 | 32768 | 2053 | 2120 | 1.03 | 710 (10 dB) | 2.99 |
+| awgn | -28 | 13.2 | 32768 | 2200 | 2218 | 1.01 | 1510 (15 dB) | 1.47 |
+| awgn | -32 | 17.2 | 32768 | 2208 | 2218 | 1.00 | 1510 (15 dB) | 1.47 |
+| awgn | -36 | 21.2 | 32768 | 2190 | 2217 | 1.01 | 3150 (20 dB) | 0.70 |
+| awgn | -40 | 25.2 | 32768 | 2191 | 2199 | 1.00 | 4990 (25 dB) | 0.44 |
+| ccir-good | -20 | 5.2 | 32768 | 893 | 1199 | 1.34 | 170 (5 dB) | 7.05 |
+| ccir-good | -24 | 9.2 | 32768 | 1186 | 1367 | 1.15 | 400 (10 dB) | 3.42 |
+| ccir-good | -28 | 13.2 | 32768 | 2146 | 2155 | 1.00 | 870 (15 dB) | 2.48 |
+| ccir-good | -32 | 17.2 | 32768 | 2164 | 2171 | 1.00 | 870 (15 dB) | 2.50 |
+| ccir-good | -36 | 21.2 | 32768 | 2190 | 2199 | 1.00 | 1570 (20 dB) | 1.40 |
+| ccir-good | -40 | 25.2 | 32768 | 2181 | 2199 | 1.01 | 2590 (25 dB) | 0.85 |
+| ccir-poor | -20 | 5.2 | 32768 | 1129 | 1216 | 1.08 | 200 (5 dB) | 6.08 |
+| ccir-poor | -24 | 9.2 | 32768 | 1064 | 1328 | 1.25 | 490 (10 dB) | 2.71 |
+| ccir-poor | -28 | 13.2 | 32768 | 1549 | 1925 | 1.24 | 950 (15 dB) | 2.03 |
+| ccir-poor | -32 | 17.2 | 32768 | 1410 | 1955 | 1.39 | 950 (15 dB) | 2.06 |
+| ccir-poor | -36 | 21.2 | 32768 | 1766 | 1935 | 1.10 | 1450 (20 dB) | 1.33 |
+| ccir-poor | -40 | 25.2 | 32768 | 1628 | 1883 | 1.16 | 2330 (25 dB) | 0.81 |
+
+What it says:
+
+- **No cell is slower than 1.9.27 at 32 KB**: 1.00-1.39x, median 1.03x.  The
+  gains are on CCIR Poor from 9 to 25 dB (1.10-1.39x) and on CCIR Good at 5 and
+  9 dB (1.34x, 1.15x); everywhere else (AWGN, CCIR Good from 13 dB, CCIR Poor
+  at 5 dB) the two builds are within 8 %.
+- **4 KB is mixed**: median 1.04x over the 18 cells, up to 1.57x (AWGN at 5 dB),
+  and three cells 2-6 % slower (CCIR Poor at 9 dB 0.98x, AWGN at 13 dB 0.96x and at
+  21 dB 0.94x).  Two seeds a cell: differences of a few percent are inside what
+  the fixed seeds can hide.
+- **The ceiling has not moved**: from 13 dB up a 32 KB transfer stops at about
+  2.2 kbps on AWGN and CCIR Good, 1.9 on CCIR Poor.  `[arq] rung7` (64-QAM) is
+  off by default and is not in this grid.  Against VARA's 2020 figures Mercury
+  is ahead at every SNR to 17 dB (1.47-7.05x), and behind above 20 dB on AWGN
+  (0.70x at 21 dB, 0.44x at 25 dB) and at 25 dB on the other two (0.85x Good,
+  0.81x Poor).
 
 ## 2. Where the airtime goes (carousel simulator)
 
@@ -414,6 +472,33 @@ here differs from the PR's "file exchange" and the figures do not line up
 this section hold: the control share, the floor residual and the sparse rows
 are unchanged.
 
+### At `1b37e021` (2026-12-28): the grid and the connect bench
+
+The same grid and drivers (180 runs, all intact) on `mercuryv2` at `1b37e021`,
+after the merges since `a15858a1`.  Raw rows: `efficiency_airtime_1b37e021.csv`.
+Compared run for run with `a15858a1` (seeds 1-10, 180 of 180 rows common):
+14 of the 18 cells are identical.  The four that differ are all bulk or
+`nvis` rows, in session time and total air together:
+
+| cell | seeds identical | session time | total air |
+|---|---|---|---|
+| `nvis` bulk | 3 of 10 | -4.9 % | -3.3 % |
+| `fade:8:0.5` bulk | 8 of 10 | -1.1 % | -1.2 % |
+| `fade:3:0.5` bulk | 8 of 10 | +1.3 % | +1.3 % |
+| `nvis` sparse | 6 of 10 | +0.1 % | -0.4 % |
+
+(geometric mean over the seeds; ten seeds, so the small figures carry the same
+caution as the 0e0ada31 comparison above.)  I did not look for which merge does
+it.
+
+`tests/conn_bench` (connect and hang-up, seeds 1-8, one row a seed): the
+caller is connected at 8.5 s on every channel and the callee at 10.5 s, except
+12.4 s at `fade:0:0.5`; the hang-up takes 12.0 s (13.8-13.9 s at `fade:0:0.5`);
+no unconfirmed bytes and no collisions in any run.  `nvis` is the exception:
+the connect took 20.3 or 30.0 s in some seeds (callee 22.3 or 32.0 s), and the hang-up 22.5 s in
+some.  The fixed cost of a session on a clean channel is therefore still about
+20 s of connect and hang-up.
+
 ## 3. CPU (utils/modem_cpu_probe, utils/idle_cpu_probe)
 
 Method: x86 (this bench box), one core, `CLOCK_PROCESS_CPUTIME_ID`.
@@ -567,8 +652,14 @@ utils/idle_cpu_probe DATAC16 120                    # one listening row
 cd tests/integration && MERCURY_CH_ENGINE=watterson \
   MERCURY_CH_FADING=ccir-poor MERCURY_CH_NO=-24 \
   MERCURY_TEST_PAYLOAD_B=32768 MERCURY_TEST_SEED=1 \
+  MERCURY_TEST_HOST_CMD_A="COMPRESSION OFF" \
   go test -run 'TestMercuryARQTransfer$' -v -count=1
 ```
+
+`MERCURY_TEST_HOST_CMD_A="COMPRESSION OFF"` matters since #803: compression
+is on by default and the harness's payload is a repeating string, so without it
+the transfer is a few frames and the rate is not the link's.  Rows from before
+1.9.28 (the 1.9.27 grid and earlier) were taken without compression.
 
 The sweep drivers are checked in next to the rows they produced:
 `throughput_sweep.sh` (one channel's grid column, calling
