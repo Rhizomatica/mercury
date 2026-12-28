@@ -223,6 +223,9 @@ rxpair    Mut_pending                      RxPosition         Captured          
 rxpair    Mut_torn                         RxPosition         Captured               quick
 rxpair    RxPosition                       RxPosition         ok                     quick
 rxpair    RxPosition_used                  RxPosition         Unused                 quick
+teardown  CopyScope                        CopyScope          ok                     quick
+teardown  Mut_stalecopy                    CopyScope          OneRefusal             quick
+teardown  Mut_activecopy                   CopyScope          KeepRepeat             quick
 teardown  EndId                            EndId              ok                     quick
 teardown  EndId_callee                     EndId              ok                     quick
 teardown  EndId_lossy                      EndId              IdsApart               quick
