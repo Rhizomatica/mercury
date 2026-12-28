@@ -39,15 +39,15 @@
 #endif
 
 static int buffered_chan_init(chan_t* chan, size_t capacity);
-static int buffered_chan_send(chan_t* chan, void* data);
-static int buffered_chan_recv(chan_t* chan, void** data);
+static int buffered_chan_send(chan_t* chan, void* data, int block);
+static int buffered_chan_recv(chan_t* chan, void** data, int block);
 
 static int unbuffered_chan_init(chan_t* chan);
-static int unbuffered_chan_send(chan_t* chan, void* data);
-static int unbuffered_chan_recv(chan_t* chan, void** data);
+static int unbuffered_chan_send(chan_t* chan, void* data, int block);
+static int unbuffered_chan_recv(chan_t* chan, void** data, int block);
 
-static int chan_can_recv(chan_t* chan);
-static int chan_can_send(chan_t* chan);
+static int chan_try_recv(chan_t* chan, void** data);
+static int chan_try_send(chan_t* chan, void* data);
 static int chan_is_buffered(chan_t* chan);
 
 void current_utc_time(struct timespec *ts) {
@@ -226,8 +226,8 @@ int chan_send(chan_t* chan, void* data)
     }
 
     return chan_is_buffered(chan) ?
-        buffered_chan_send(chan, data) :
-        unbuffered_chan_send(chan, data);
+        buffered_chan_send(chan, data, 1) :
+        unbuffered_chan_send(chan, data, 1);
 }
 
 // Receives a value from the channel. This will block until there is data to
@@ -236,11 +236,15 @@ int chan_send(chan_t* chan, void* data)
 int chan_recv(chan_t* chan, void** data)
 {
     return chan_is_buffered(chan) ?
-        buffered_chan_recv(chan, data) :
-        unbuffered_chan_recv(chan, data);
+        buffered_chan_recv(chan, data, 1) :
+        unbuffered_chan_recv(chan, data, 1);
 }
 
-static int buffered_chan_send(chan_t* chan, void* data)
+// The four operations below take a block flag.  With it clear they never wait
+// for the other side to turn up: when the operation cannot proceed they return
+// -1 with errno set to EAGAIN.  The check and the operation are one step under
+// m_mu, so no other thread can get in between (chan_select relies on it).
+static int buffered_chan_send(chan_t* chan, void* data, int block)
 {
     pthread_mutex_lock(&chan->m_mu);
     while (chan->queue->size == chan->queue->capacity)
@@ -249,6 +253,13 @@ static int buffered_chan_send(chan_t* chan, void* data)
         {
             pthread_mutex_unlock(&chan->m_mu);
             errno = EPIPE;
+            return -1;
+        }
+
+        if (!block)
+        {
+            pthread_mutex_unlock(&chan->m_mu);
+            errno = EAGAIN;
             return -1;
         }
 
@@ -277,7 +288,7 @@ static int buffered_chan_send(chan_t* chan, void* data)
     return success;
 }
 
-static int buffered_chan_recv(chan_t* chan, void** data)
+static int buffered_chan_recv(chan_t* chan, void** data, int block)
 {
     pthread_mutex_lock(&chan->m_mu);
     while (chan->queue->size == 0)
@@ -286,6 +297,13 @@ static int buffered_chan_recv(chan_t* chan, void** data)
         {
             pthread_mutex_unlock(&chan->m_mu);
             errno = EPIPE;
+            return -1;
+        }
+
+        if (!block)
+        {
+            pthread_mutex_unlock(&chan->m_mu);
+            errno = EAGAIN;
             return -1;
         }
 
@@ -311,9 +329,19 @@ static int buffered_chan_recv(chan_t* chan, void** data)
     return 0;
 }
 
-static int unbuffered_chan_send(chan_t* chan, void* data)
+static int unbuffered_chan_send(chan_t* chan, void* data, int block)
 {
-    pthread_mutex_lock(&chan->w_mu);
+    // A sender holds w_mu until its value is taken, so when not blocking a
+    // held w_mu means that another sender is ahead of this one.
+    if (block)
+    {
+        pthread_mutex_lock(&chan->w_mu);
+    }
+    else if (pthread_mutex_trylock(&chan->w_mu) != 0)
+    {
+        errno = EAGAIN;
+        return -1;
+    }
     pthread_mutex_lock(&chan->m_mu);
 
     if (chan->closed)
@@ -321,6 +349,14 @@ static int unbuffered_chan_send(chan_t* chan, void* data)
         pthread_mutex_unlock(&chan->m_mu);
         pthread_mutex_unlock(&chan->w_mu);
         errno = EPIPE;
+        return -1;
+    }
+
+    if (!block && chan->r_waiting == 0)
+    {
+        pthread_mutex_unlock(&chan->m_mu);
+        pthread_mutex_unlock(&chan->w_mu);
+        errno = EAGAIN;
         return -1;
     }
 
@@ -333,7 +369,8 @@ static int unbuffered_chan_send(chan_t* chan, void* data)
         pthread_cond_signal(&chan->r_cond);
     }
 
-    // Block until reader consumed chan->data or channel closes.
+    // Block until reader consumed chan->data or channel closes.  When not
+    // blocking, a reader is already waiting, so this lasts until it wakes up.
     while (!chan->closed && chan->w_waiting > 0)
         pthread_cond_wait(&chan->w_cond, &chan->m_mu);
 
@@ -352,12 +389,18 @@ static int unbuffered_chan_send(chan_t* chan, void* data)
     return 0;
 }
 
-static int unbuffered_chan_recv(chan_t* chan, void** data)
+static int unbuffered_chan_recv(chan_t* chan, void** data, int block)
 {
-    pthread_mutex_lock(&chan->r_mu);
+    // A blocked receiver holds r_mu while it waits, so do not take it when not
+    // blocking.  m_mu alone guards the hand-over: a receiver woken for a value
+    // that was taken here finds w_waiting at 0 and waits again.
+    if (block)
+    {
+        pthread_mutex_lock(&chan->r_mu);
+    }
     pthread_mutex_lock(&chan->m_mu);
 
-    while (!chan->closed && !chan->w_waiting)
+    while (block && !chan->closed && !chan->w_waiting)
     {
         // Block until writer has set chan->data.
         chan->r_waiting++;
@@ -365,25 +408,38 @@ static int unbuffered_chan_recv(chan_t* chan, void** data)
         chan->r_waiting--;
     }
 
+    int err = 0;
     if (chan->closed)
     {
-        pthread_mutex_unlock(&chan->m_mu);
-        pthread_mutex_unlock(&chan->r_mu);
-        errno = EPIPE;
-        return -1;
+        err = EPIPE;
     }
-
-    if (data)
+    else if (!chan->w_waiting)
     {
-        *data = chan->data;
+        err = EAGAIN;
     }
-    chan->w_waiting--;
+    else
+    {
+        if (data)
+        {
+            *data = chan->data;
+        }
+        chan->w_waiting--;
 
-    // Signal waiting writer.
-    pthread_cond_signal(&chan->w_cond);
+        // Signal waiting writer.
+        pthread_cond_signal(&chan->w_cond);
+    }
 
     pthread_mutex_unlock(&chan->m_mu);
-    pthread_mutex_unlock(&chan->r_mu);
+    if (block)
+    {
+        pthread_mutex_unlock(&chan->r_mu);
+    }
+
+    if (err)
+    {
+        errno = err;
+        return -1;
+    }
     return 0;
 }
 
@@ -430,38 +486,17 @@ int chan_select(chan_t* recv_chans[], int recv_count, void** recv_out,
     int count = 0;
     int i;
 
-    // Determine receive candidates.
     for (i = 0; i < recv_count; i++)
     {
-        chan_t* chan = recv_chans[i];
-        if (chan_can_recv(chan))
-        {
-            select_op_t op;
-            op.recv = 1;
-            op.chan = chan;
-            op.index = i;
-            candidates[count++] = op;
-        }
+        select_op_t op = { .recv = 1, .chan = recv_chans[i], .index = i };
+        candidates[count++] = op;
     }
 
-    // Determine send candidates.
     for (i = 0; i < send_count; i++)
     {
-        chan_t* chan = send_chans[i];
-        if (chan_can_send(chan))
-        {
-            select_op_t op;
-            op.recv = 0;
-            op.chan = chan;
-            op.msg_in = send_msgs[i];
-            op.index = i + recv_count;
-            candidates[count++] = op;
-        }
-    }
-    
-    if (count == 0)
-    {
-        return -1;
+        select_op_t op = { .recv = 0, .chan = send_chans[i],
+                           .msg_in = send_msgs[i], .index = i + recv_count };
+        candidates[count++] = op;
     }
 
     // Seed per-call PRNG using current time + thread id.
@@ -470,52 +505,40 @@ int chan_select(chan_t* recv_chans[], int recv_count, void** recv_out,
     current_utc_time(&ts);
     seed = (unsigned int)(ts.tv_nsec ^ (unsigned long)pthread_self());
 
-    // Select candidate and perform operation.
-    select_op_t select = candidates[seed % count];
-    if (select.recv && chan_recv(select.chan, recv_out) != 0)
+    // Try the candidates in random order until one proceeds.  Whether one is
+    // ready is only known by trying it: a check made beforehand can be out of
+    // date by the time of the operation, which would then wait or fail.
+    while (count > 0)
     {
-        return -1;
-    }
-    else if (!select.recv && chan_send(select.chan, select.msg_in) != 0)
-    {
-        return -1;
+        int pick = (int)(seed % (unsigned int)count);
+        seed /= (unsigned int)count;
+
+        select_op_t op = candidates[pick];
+        int rc = op.recv ? chan_try_recv(op.chan, recv_out)
+                         : chan_try_send(op.chan, op.msg_in);
+        if (rc == 0)
+        {
+            return op.index;
+        }
+
+        candidates[pick] = candidates[--count];
     }
 
-    return select.index;
+    return -1;
 }
 
-static int chan_can_recv(chan_t* chan)
+static int chan_try_recv(chan_t* chan, void** data)
 {
-    if (chan_is_buffered(chan))
-    {
-        return chan_size(chan) > 0;
-    }
-
-    pthread_mutex_lock(&chan->m_mu);
-    int sender = !chan->closed && chan->w_waiting > 0;
-    pthread_mutex_unlock(&chan->m_mu);
-    return sender;
+    return chan_is_buffered(chan) ?
+        buffered_chan_recv(chan, data, 0) :
+        unbuffered_chan_recv(chan, data, 0);
 }
 
-static int chan_can_send(chan_t* chan)
+static int chan_try_send(chan_t* chan, void* data)
 {
-    int send;
-    if (chan_is_buffered(chan))
-    {
-        // Can send if buffered channel is open and not full.
-        pthread_mutex_lock(&chan->m_mu);
-        send = !chan->closed && chan->queue->size < chan->queue->capacity;
-        pthread_mutex_unlock(&chan->m_mu);
-    }
-    else
-    {
-        // Can send if unbuffered channel is open and has a receiver.
-        pthread_mutex_lock(&chan->m_mu);
-        send = !chan->closed && chan->r_waiting > 0;
-        pthread_mutex_unlock(&chan->m_mu);
-    }
-
-    return send;
+    return chan_is_buffered(chan) ?
+        buffered_chan_send(chan, data, 0) :
+        unbuffered_chan_send(chan, data, 0);
 }
 
 static int chan_is_buffered(chan_t* chan)
