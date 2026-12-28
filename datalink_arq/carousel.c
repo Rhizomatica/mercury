@@ -4370,6 +4370,27 @@ static void note_peer_ctl_deaf(car_t *c, bool deaf)
     }
 }
 
+/* A DISCONNECT has no further carousel rounds to measure the link on.
+ * Require reports in both directions within one turn, and the same
+ * headroom we leave when allowing for a short control reply. A report
+ * at time 1 is the connect's, not a reading from the data exchange. */
+bool car_short_disconnect(const car_t *c, uint64_t now)
+{
+    /* A later ABORT or LISTEN OFF can cancel every remaining retry.
+     * If ours is the first notice of the hang-up, it must reach as
+     * deep as before. Only shorten the response to a peer's M_END. */
+    if (!c || !peer_ended(c, c->end_req == CAR_END_WISH) ||
+        c->ladder == LADDER_500 || c->ctl_deaf || ctl_on_floor(c)) return false;
+    if (c->peer_snr_ms <= 1 || now - c->peer_snr_ms > TURN_QUANTUM_MS ||
+        !c->snr_valid || !c->snr_ms || now - c->snr_ms > TURN_QUANTUM_MS) return false;
+    const float line = ARQ_SNR_MIN_CTL_FAST_DB + CTL_FAST_MARGIN_DB;
+    /* As on the rungs (#501), use the data estimate while data is
+     * coming. A sudden fade can cost the ordinary retry. */
+    float db = peer_hears_me_db(c);
+    return c->peer_snr_db >= line && c->snr_ema >= line && c->snr_last >= line &&
+           (isnan(db) || db >= line);
+}
+
 bool car_peer_ctl_deaf(const car_t *c) { return c && ctl_on_floor(c); }
 
 /* The peer hears my control mode, but not by much: how it last said it hears

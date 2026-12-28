@@ -227,6 +227,13 @@ teardown  CopyScope                        CopyScope          ok                
 teardown  Mut_stalecopy                    CopyScope          OneRefusal             quick
 teardown  Mut_activecopy                   CopyScope          KeepRepeat             quick
 teardown  EndId                            EndId              ok                     quick
+teardown  ShortDisc                        ShortDisc          ok                     quick
+teardown  Mut_sdblind                      ShortDisc          NoOverlap              quick
+teardown  Mut_sdrepeat                     ShortDisc          Fallback               quick
+teardown  Mut_sdweak                       ShortDisc          Spare                  quick
+teardown  Mut_sdpeer                       ShortDisc          NotFirstNotice         quick
+teardown  Mut_sdabort                      ShortDisc          Aborted                quick
+teardown  Mut_sdrelease                    ShortDisc          Released               quick
 teardown  EndId_callee                     EndId              ok                     quick
 teardown  EndId_lossy                      EndId              IdsApart               quick
 teardown  EndId_mfsk                       EndId              ok                     quick

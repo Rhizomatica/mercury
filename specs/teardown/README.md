@@ -1,5 +1,16 @@
 # specs/teardown
 
+**ShortDisc** checks an unanswered first PSKC DISCONNECT. The caller still
+reserves the long control reply slot and falls back on retry. ABORT and
+LISTEN OFF can each cancel the retries, so PSKC is only a response to
+the peer's M_END with no data open, never the first notice that this
+session is ending. The reports are the carousel's own estimates, not
+a guarantee of delivery. Either direction can fail the strength test.
+The six mutants forget the reply slot, repeat PSKC, ignore a weak
+estimate, omit the peer end condition or retain a retry after ABORT or
+LISTEN OFF. The model stops after the first retry and does not model
+SNR estimation or the modem action queue.
+
 How a carousel session ends, as `datalink_arq/arq_fsm.c` runs it:
 `car_begin_disconnect`, `fsm_disconnecting`, the `RX_DISCONNECT` and
 `RX_CALL` cases, and the carousel watchdogs (`ARQ_CAR_END_WAIT_MS`,
