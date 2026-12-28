@@ -66,6 +66,7 @@ static const char *USAGE_HEAD =
     "                         before the channel (default 0 Hz)\n"
     "  --No dBHz              AWGN noise density in dB/Hz (default -100)\n"
     "  --clip int16           Hilbert clipper magnitude (default 32767)\n"
+    "  --fail-on-clip         Exit nonzero after writing if the Hilbert or output clipper fired\n"
     "  --ssbfilt 0|1          SSB bandwidth filter (default 1 on)\n"
     "  --complexout           Output complex int16 IQ (default real int16)\n"
     "\n"
@@ -191,7 +192,7 @@ int main(int argc, char *argv[])
     int                       legacy      = 0;
     path_spec_t               pspec[WATTERSON_MAX_PATHS];
     int                       npspec      = 0;
-    int                       list_presets = 0, want_help = 0;
+    int                       list_presets = 0, want_help = 0, fail_on_clip = 0;
 
     /* ---- Defaults ---- */
 
@@ -210,6 +211,7 @@ int main(int argc, char *argv[])
         {
             {"complexout",   no_argument,       0, 'o'},
             {"clip",         required_argument, 0, 'c'},
+            {"fail-on-clip", no_argument,       0, 'C'},
             {"freq",         required_argument, 0, 'f'},
             {"Fs",           required_argument, 0, 'r'},
             {"gain",         required_argument, 0, 'g'},
@@ -321,6 +323,9 @@ int main(int argc, char *argv[])
                     preset      = pr;
                     preset_word = pr->name;
                 }
+                break;
+            case 'C':
+                fail_on_clip = 1;
                 break;
             case 'L':
                 legacy = 1;
@@ -694,5 +699,11 @@ int main(int argc, char *argv[])
     fclose(fout);
     watterson_dispose(&watterson);
 
+    if (fail_on_clip && (nclipped || noutclipped))
+    {
+        fprintf(stderr, "watterson_test: clipped samples (Hilbert %d, output %d)\n",
+                nclipped, noutclipped);
+        return 1;
+    }
     return 0;
 }
