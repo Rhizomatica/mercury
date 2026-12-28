@@ -180,6 +180,11 @@ rungs     Mut_fr_header                    FirstReq           NoDoubleCharge    
 rungs     Mut_fr_always                    FirstReq           NoDoubleCharge         quick
 rungs     Mut_fr_one                       FirstReq           CountMissing           quick
 rungs     Mut_fr_repeat                    FirstReq           CountMissing           quick
+rungs     ProbeScore                       ProbeScore         ok                     quick
+rungs     Mut_probe_early                  ProbeScore         Untried                quick
+rungs     Mut_probe_twice                  ProbeScore         Once                   quick
+rungs     Mut_probe_empty                  ProbeScore         Missing                quick
+rungs     Mut_probe_drop                   ProbeScore         Once                   quick
 rungs     Alt_reqonly                      RungAgreement      ok                     quick
 rungs     FallbacksAgree                   RungAgreement      ok                     quick
 rungs     FallbacksAgree_Code              RungAgreement      FallbacksAgree         quick

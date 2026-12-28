@@ -4006,8 +4006,8 @@ static int s_idle_rung(car_t *c, uint64_t now)
  * round, which s_answer scores itself.  On air (sBitx bench, 12 dB,
  * 2026-11-25) a DATAC16 poll asking for DATAC17 went unheard, DATAC17 scored
  * 0 of 1 and was never asked again, and 8 KB went on DATAC1 in 30 s rounds:
- * 218 s where the next run took 76.  Not held unscored either way, nor on a
- * rung near its threshold: there the probe is mostly of a rung the channel
+ * 218 s where the next run took 76.  Not held unscored either way, nor on an
+ * OFDM rung near threshold: there the probe is mostly of a rung the channel
  * does not carry, and asking it again cost an exchange (sim, cliff:12 one way
  * +24 % unscored; QAM16C2 at 12 dB, ctlloss:12:12:0.1 seed 14, +23 s). */
 static void s_settle_probe(car_t *c, uint64_t now, bool req)
@@ -4762,6 +4762,21 @@ void car_on_app_data(car_t *c, uint64_t now)
     if (!c->nsb) car_trace(c, "tx: my application's data waits for %s", app_wait_why(c));
 }
 
+/* Wait for M's next keydown before scoring an untried rung. Usually
+ * only with SNR to spare. Also for the first single PSK3 probe up from
+ * MFSK2K at its threshold: losing the poll alone can otherwise keep the
+ * rest of a file on MFSK2K. A REQ naming a lost PSK3 frame scores it
+ * itself; don't charge it here as well. BW500 has another ladder. */
+static bool hold_probe_score(const car_t *c)
+{
+    int lv = c->poll_level;
+    if (c->rung[lv].rounds || c->rung[lv].probe_at) return false;
+    if (!level_marginal(c, lv)) return true;
+    return c->s_prev_lv == 1 && lv == 2 && asked_n(c) == 1 &&
+           lmode(c, 1) == MERCURY_MODE_MFSK_W2 && lmode(c, lv) == MERCURY_MODE_PSK3 &&
+           c->snr_ema >= ARQ_SNR_MIN_PSK3_DB;
+}
+
 void car_on_time(car_t *c, uint64_t now)
 {
     for (;;) {
@@ -4800,13 +4815,8 @@ void car_on_time(car_t *c, uint64_t now)
                 bool stay = c->poll_level == 0 && c->io.pattern;
                 if (stay) car_trace(c, "rx: no round on the floor -- staying there");
                 else car_trace(c, "rx: no round on lv=%d -- back to lv=%d", c->poll_level, c->s_prev_lv);
-                /* On a rung never tried, that the SNR gives room to spare,
-                 * the score waits for what M sends next (s_settle_probe): my
-                 * poll may be what was lost, and one lost frame there scores
-                 * the rung at half its rate for the rest of the session.
-                 * probe_at marks it held (it is 0 until a rung is measured). */
-                if (!c->rung[c->poll_level].rounds && !c->rung[c->poll_level].probe_at &&
-                    !level_marginal(c, c->poll_level)) {
+                /* s_settle_probe resolves this at the next answer. */
+                if (hold_probe_score(c)) {
                     c->rung[c->poll_level].probe_at = now ? now : 1;   /* 0 would read as unmeasured */
                 } else {
                     c->round_seen = 0; c->round_frames = asked_n(c);
