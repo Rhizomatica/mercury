@@ -202,6 +202,7 @@ struct OFDM {
   complex float *pilot_samples;
   complex float *rxbuf;
   complex float *pilots;
+  const complex float *cell_pilots; /* RX reference in the pilots allocation */
   complex float **rx_sym;
   complex float *rx_np;
   complex float *tx_uw_syms;
