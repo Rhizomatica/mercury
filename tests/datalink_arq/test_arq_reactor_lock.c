@@ -1493,28 +1493,48 @@ void test_client_exit_cannot_feed_the_held_call_into_an_old_drain(void)
     TEST_ASSERT_EQUAL_INT(0, idle);
 }
 
-void test_abort_held_call_retires_bus_writes_without_losing_the_next_dial(void)
+/* ABORT is how an idle host empties the queue before another call.
+ * The command and its successor can pass the bytes on the other bus. */
+static void abort_before_call(bool held, bool dial)
 {
-    hold_dial_for_id(false);
     uint8_t tx[256], control[256];
     data_tx_buffer_arq = circular_buf_init(tx, sizeof(tx));
     data_tx_buffer_arq_control = circular_buf_init(control, sizeof(control));
-    const uint8_t old = 20, fresh = 21;
+    const uint8_t old = 84, fresh = 85;
     const arq_cmd_msg_t stop = { .type = ARQ_CMD_ABORT };
-    const arq_cmd_msg_t dial = { .type = ARQ_CMD_CONNECT, .arg0 = "AAA", .arg1 = "CCC" };
+    const arq_cmd_msg_t call = { .type = ARQ_CMD_CONNECT, .arg0 = "AAA", .arg1 = "CCC" };
+    if (held)
+        hold_dial_for_id(false);
+    else
+    {
+        arq_fsm_init(&g_sess);
+        snprintf(arq_conn.my_call_sign, CALLSIGN_MAX_SIZE, "AAA");
+        atomic_store(&g_sid_mode, STATION_ID_ALWAYS_ON);
+        TEST_ASSERT_EQUAL_INT(0, arq_queue_data(&old, 1));
+        expect_event(ARQ_EV_APP_DATA_READY);
+    }
     TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_payload(&old, 1));
     TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_cmd(&stop));
-    TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_cmd(&dial));
-    TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_payload(&fresh, 1));
+    if (dial)
+    {
+        TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_cmd(&call));
+        TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_payload(&fresh, 1));
+    }
+
     arq_cmd_msg_t cancel;
     TEST_ASSERT_EQUAL_INT(0, arq_channel_bus_recv_cmd(&g_bus, &cancel));
     handle_cmd(&cancel);
     expect_event(ARQ_EV_APP_DISCONNECT);
-    dispatch_submitted_call();
-    TEST_ASSERT_EQUAL_STRING("CCC", g_sid_connect);
+    if (dial)
+    {
+        dispatch_submitted_call();
+        TEST_ASSERT_EQUAL_STRING("CCC", g_sid_connect);
+    }
+    else
+        TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_payload(&fresh, 1));
+
     TEST_ASSERT_EQUAL_INT(0, chan_close(g_bus.tcp_payload));
     arq_payload_bridge_worker(NULL);
-
     size_t left = size_buffer(g_app_tx_buf);
     uint8_t got = 0;
     if (left)
@@ -1527,6 +1547,21 @@ void test_abort_held_call_retires_bus_writes_without_losing_the_next_dial(void)
     TEST_ASSERT_EQUAL_UINT(2, atomic_load(&g_payload_written));
     TEST_ASSERT_EQUAL_size_t(1, left);
     TEST_ASSERT_EQUAL_UINT8(fresh, got);
+}
+
+void test_abort_held_call_retires_bus_writes_without_losing_the_next_dial(void)
+{
+    abort_before_call(true, true);
+}
+
+void test_idle_abort_empties_the_bus_before_idle_writes_resume(void)
+{
+    abort_before_call(false, false);
+}
+
+void test_idle_abort_preserves_the_next_dial_not_an_earlier_idle_write(void)
+{
+    abort_before_call(false, true);
 }
 
 /* The held dial fills the ring, the bus, then the reactor's retry slot.
@@ -1784,6 +1819,8 @@ int main(void)
     RUN_TEST(test_hangup_drops_the_held_calls_bytes_before_the_next_session);
     RUN_TEST(test_client_exit_cannot_feed_the_held_call_into_an_old_drain);
     RUN_TEST(test_abort_held_call_retires_bus_writes_without_losing_the_next_dial);
+    RUN_TEST(test_idle_abort_empties_the_bus_before_idle_writes_resume);
+    RUN_TEST(test_idle_abort_preserves_the_next_dial_not_an_earlier_idle_write);
     RUN_TEST(test_cancel_held_call_releases_a_full_ring_bus_and_retry);
     RUN_TEST(test_a_repeated_disconnect_answered_releases_the_scanner);
     RUN_TEST(test_a_long_answer_keeps_the_scanner_held);

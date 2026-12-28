@@ -404,7 +404,9 @@ but wait for that dial to be taken (WaitDial). Ready checks enabled
 steps, not fairness. Mutants keep ring or bus bytes, start an idle
 generation during a drain or not at all, skip the next dial, or
 clear its bytes on the previous end. No refusal, incoming call or
-channel timing is modelled here.
+channel timing is modelled here. The no-drain Stop and Prequeue
+case also covers an idle ABORT: "first" is the prequeued generation,
+not a call that must already have reached the FSM.
 
 The ABORT hold (#560).  The DISCONNECTED at the ABORT is what BPQ32's port
 takes as the session's end: its scan restarts 15 s later, and at BW500 the

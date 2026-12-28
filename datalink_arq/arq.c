@@ -775,6 +775,14 @@ static bool retire_tx_locked(bool idle)
     return pending_dial;
 }
 
+/* Under g_sess_lock. There may be no session and no end callback. */
+static void retire_host_writes(void)
+{
+    pthread_mutex_lock(&g_app_tx_mtx);
+    retire_tx_locked(!arq_fsm_notice_owed(&g_sess));
+    pthread_mutex_unlock(&g_app_tx_mtx);
+}
+
 static void cb_notify_disconnected(bool to_no_client)
 {
     (void)to_no_client;
@@ -1567,7 +1575,10 @@ static void handle_cmd(const arq_cmd_msg_t *msg)
          * DISCONNECT frames, when JNOS had already moved on. */
         clear_connection_data();
         pthread_mutex_lock(&g_sess_lock);
-        sid_cancel_connect("ABORT");
+        /* A clear alone cannot catch bytes on the other bus or a
+         * writer just woken by the clear. Fence those out too. */
+        if (!sid_cancel_connect("ABORT"))
+            retire_host_writes();
         pthread_mutex_unlock(&g_sess_lock);
         if (notice_owed())
         {
@@ -2484,9 +2495,7 @@ static bool sid_cancel_connect(const char *why)
     HLOGI(LOG_COMP, "%s: the CONNECT to %s held for the station ID is cancelled", why, g_sid_connect);
     /* No FSM session may ever have existed for this CONNECT. Retire
      * its ring, held and in-transit bytes before releasing the hold. */
-    pthread_mutex_lock(&g_app_tx_mtx);
-    retire_tx_locked(!arq_fsm_notice_owed(&g_sess));
-    pthread_mutex_unlock(&g_app_tx_mtx);
+    retire_host_writes();
     g_sid_connect[0] = '\0';
     atomic_store(&g_sid_holding, false);
     station_id_unowe(&g_sid, STATION_ID_OWED_CALL);
