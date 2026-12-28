@@ -118,6 +118,7 @@ typedef struct
                           * behind a single preamble                          */
     arq_keydown_t *keydown; /* ARQ_ACTION_TX_KEYDOWN only                     */
     int pattern_kind;       /* arq_pattern_kind_t, ARQ_ACTION_TX_PATTERN only */
+    unsigned cut_gen;       /* cancellation count at enqueue, set by the queue */
 } arq_action_t;
 
 /** @brief Snapshot of current ARQ runtime state for telemetry/decision making. */
@@ -339,7 +340,8 @@ void arq_set_active_modem_mode(int mode, size_t frame_size);
  */
 bool arq_handle_incoming_connect_frame(uint8_t *data, size_t frame_size, float rx_snr, int mode,
                                        uint32_t age_ms);
-/* A frame that passed the session's seeded CRC (carousel data plane).
+/* A decoded carousel frame, including its two-byte seeded CRC trailer.
+ * Only for frames the decoder already validated as seeded.
  * from_control: the control decoder produced it; otherwise mode is the
  * payload decoder's. */
 void arq_handle_carousel_frame(const uint8_t *data, size_t frame_size, int mode,

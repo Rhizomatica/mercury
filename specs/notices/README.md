@@ -24,6 +24,9 @@ What it models:
   ACCEPT, while a caller that took it may still come.
 - `aPend` is `arrival_hold`'s own `PENDING`: a decoder locked on a frame
   while LISTENING, before anything has decoded (#527).
+- `keyed`: we answer, still LISTENING, the frame that locked (a caller's
+  repeated DISCONNECT, a stale ACCEPT). The hold lasts until the answer is
+  out.
 - The host's view is `hp`, a `PENDING` not yet ended by a `CANCELPENDING`
   or a `CONNECTED`. `PENDING` may repeat (`pending_hold`, every 20 s).
 - What can happen:
@@ -86,8 +89,11 @@ Mutants (each `.cfg` gives the violated property):
 - `Mut_silent.cfg`: the host's DISCONNECT leaves a held fallback without
   its `CANCELPENDING` (no `release_fallback_hold` on `APP_DISCONNECT`).
   `Settled` is violated.
+- `Mut_keyed.cfg`: `arrival_hold` forgets its `PENDING` as we key an answer
+  in LISTENING (up to 1.9.29 for a stale ACCEPT). No `CANCELPENDING`
+  follows, and `Settled` is violated.
 
-`CalleeNotices.cfg`: no error, 8 distinct states.
+`CalleeNotices.cfg`: no error, 10 distinct states.
 
 ## BufferZero
 
@@ -99,7 +105,9 @@ the steps the TCP reactor can see from its own thread:
   (`arq_buffer_bytes_nowait`);
 - bytes moving from the queue to the carousel (`session_tx_read`);
 - the peer's DISCONNECT, our reply, then the notice (`ARQ_TD_REPLYING`,
-  `notify_session_ended`), and the ends that go straight to the notice.
+  `notify_session_ended`), and the ends that go straight to the notice;
+- an encrypted session failing (`crypto_abort`): its queue is dropped at
+  once, and the notice comes only after the teardown.
 
     java -cp /opt/TLA+Toolbox/tla2tools.jar tlc2.TLC -workers 2 \
         -metadir /tmp/tlc-notices -config BufferZero.cfg BufferZero.tla
@@ -115,3 +123,5 @@ still ending, where the host itself lets its bytes go.
 | `Mut_bufbare` | violates `NoFalseZero`: bytes leave the queue with the published count still 0 (up to 1.9.28) |
 | `Mut_bufifqueued` | violates `NoFalseZero`: the notice raises the count only if bytes are queued, and the host writes one more |
 | `Mut_buforder` | violates `NoFalseZero`: the reactor reads the published count first |
+| `Mut_buffailed` | violates `NoFalseZero`: an encrypted session fails, and its queue is dropped with the count at 0 |
+| `Mut_bufunheld` | violates `NoFalseZero`: the count is raised as the session fails, and the next exact count undoes it |
