@@ -1,6 +1,8 @@
 /* Connect and disconnect times over the two-FSM sim (2.0 plan, P2).
  *
- *   conn_bench <seed> <channel> [callee]
+ *   conn_bench <seed> <channel> [callee|during|after]
+ *   during, after: caller hangs up during or just after its final ack.
+ *   Requires SIM_CS (for TX_STARTED); timed=0 if that point was missed.
  *   channel := cliff:<snr_db> | asym:<fwd_db>:<ret_db> | fade:<snr_db>[:<doppler_hz>] | nvis
  *
  * asym: A's frames (the CALLs) at fwd_db, B's (the ACCEPTs) at ret_db.
@@ -58,10 +60,19 @@ static bool idle(sim_endpoint_t *ep)
 
 int main(int argc, char **argv)
 {
-    if (argc < 3) { fprintf(stderr, "usage: %s <seed> <channel> [callee]\n", argv[0]); return 1; }
+    if (argc < 3 || argc > 4) {
+        fprintf(stderr, "usage: %s <seed> <channel> [callee|during|after]\n", argv[0]);
+        return 1;
+    }
     uint64_t seed = (uint64_t)atoll(argv[1]);
     const char *ch = argv[2];
     bool callee_ends = argc > 3 && !strcmp(argv[3], "callee");
+    bool during = argc > 3 && !strcmp(argv[3], "during");
+    bool after = argc > 3 && !strcmp(argv[3], "after");
+    if (argc > 3 && !callee_ends && (!(during || after) || !getenv("SIM_CS"))) {
+        fprintf(stderr, "expected callee, or during/after with SIM_CS set\n");
+        return 1;
+    }
 
     sim_channel_cfg_t cfg = { .seed = seed, .per = 0.0, .guard_ms = 150 };
     sim_t *s = sim_create(&cfg, "A0AAA", "B0BBB");
@@ -124,8 +135,9 @@ int main(int argc, char **argv)
     double c_a = ta ? (ta - t0) / 1000.0 : -1, c_b = tb ? (tb - t0) / 1000.0 : -1,
            c_bn = tbn ? (tbn - t0) / 1000.0 : -1;
     if (!(ta && tb && tbn)) {
-        printf("seed=%llu chan=%s connect=%.1f connect_b=%.1f banner=%.1f disc=-1 disc_x=-1 coll=%d intact=0\n",
-               (unsigned long long)seed, ch, c_a, c_b, c_bn, sim_collisions(s));
+        printf("seed=%llu chan=%s connect=%.1f connect_b=%.1f banner=%.1f disc=-1 disc_x=-1 coll=%d intact=0%s\n",
+               (unsigned long long)seed, ch, c_a, c_b, c_bn, sim_collisions(s),
+               during || after ? " timed=0 wait=-1.0" : "");
         sim_destroy(s); return 0;
     }
 
@@ -156,6 +168,26 @@ int main(int argc, char **argv)
                   sim_endpoint_delivered(sim_b(s), rx, sizeof(rx)) == sizeof(blob) + (callee_ends ? sizeof(bye) : 0) &&
                   !memcmp(rx, blob, sizeof(blob)) && (!callee_ends || !memcmp(rx + sizeof(blob), bye, sizeof(bye)));
 
+    uint64_t delivered = sim_clock_now();
+    bool timed = false;
+    if ((during || after) && intact && st(sim_a(s)) == ARQ_CONN_CONNECTED) {
+        const arq_session_t *a = sim_endpoint_session(sim_a(s));
+        /* Wait for the caller to acknowledge the last bytes, not just
+         * any earlier keydown. Bound the wait even on a failed link. */
+        bool owed = a->car && car_owes_ack(a->car);
+        while (owed && st(sim_a(s)) == ARQ_CONN_CONNECTED &&
+               sim_clock_now() - delivered < LIMIT_MS && car_owes_ack(a->car))
+            if (!sim_run_until_idle(s, 100)) break;
+        timed = owed && st(sim_a(s)) == ARQ_CONN_CONNECTED && !car_owes_ack(a->car) &&
+                a->tx_active && sim_keyed(s, sim_a(s));
+        if (after && timed) {
+            while (a->tx_active && sim_clock_now() - delivered < LIMIT_MS)
+                if (!sim_run_until_idle(s, 100)) break;
+            timed = st(sim_a(s)) == ARQ_CONN_CONNECTED && !a->tx_active &&
+                    a->last_tx_end_ms > delivered && sim_clock_now() - a->last_tx_end_ms < 100;
+        }
+    }
+
     sim_endpoint_t *x = callee_ends ? sim_b(s) : sim_a(s);
     arq_event_t disc = { .id = ARQ_EV_APP_DISCONNECT };
     uint64_t t2 = sim_clock_now();
@@ -178,6 +210,8 @@ int main(int argc, char **argv)
            (unsigned long long)seed, ch, c_a, c_b, c_bn,
            tboth ? (tboth - t2) / 1000.0 : -1.0, tx ? (tx - t2) / 1000.0 : -1.0, unconf, sim_collisions(s));
     printf(" intact=%d", intact);
+    if (during || after)
+        printf(" timed=%d wait=%.1f", timed, (t2 - delivered) / 1000.0);
     if (mt) printf(" nonmfsk=%d/%d rx=%zu/%zu", sim_non_mfsk_frames(s, sim_a(s)), sim_non_mfsk_frames(s, sim_b(s)),
                    sim_endpoint_delivered(sim_a(s), rx, sizeof(rx)), sim_endpoint_delivered(sim_b(s), rx, sizeof(rx)));
     printf("\n");

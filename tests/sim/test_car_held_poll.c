@@ -20,7 +20,17 @@ static uint64_t air_from, air_to;    /* a signal on the air: sensed, not decoded
 static int keydowns;                 /* the caller's, so far */
 static int decided_again;
 
-static void io_keydown(void *ctx, const car_frame_t *frames, int n) { (void)ctx; (void)frames; (void)n; keydowns++; }
+static bool sent_end;
+
+static void io_keydown(void *ctx, const car_frame_t *frames, int n)
+{
+    (void)ctx;
+    keydowns++;
+    msg_t m;
+    sent_end = n == 1 && floor_marked(frames[0].bytes, frames[0].len, false) &&
+               decode_ctl(&car, frames[0].bytes + 1, frames[0].len - 1, &m) &&
+               m.type == M_POLL && m.ending && m.n == 0;
+}
 static void io_bind_rx(void *ctx, int mode) { (void)ctx; (void)mode; }
 static void io_pattern(void *ctx, int kind) { (void)ctx; (void)kind; keydowns++; }
 static int io_peer_keyed(void *ctx) { (void)ctx; return now_ms >= air_from && now_ms < air_to ? CAR_KEYED_SYNC : 0; }
@@ -120,6 +130,7 @@ void test_held_poll_goes_when_nothing_comes(void)
 {
     TEST_ASSERT_TRUE(run_to(now_ms + 200000));
     TEST_ASSERT_EQUAL_INT(KD_POLL, car.m_kind);
+    TEST_ASSERT_FALSE(sent_end);
     TEST_ASSERT_EQUAL_INT(0, decided_again);
 }
 
@@ -138,7 +149,8 @@ void test_hang_up_is_told_in_place_of_the_held_poll(void)
     hear_status();
     car_wish_end(&car);
     TEST_ASSERT_TRUE(run_to(now_ms + 5000));
-    TEST_ASSERT_EQUAL_INT(KD_DONE, car.m_kind);
+    TEST_ASSERT_EQUAL_INT(KD_END, car.m_kind);
+    TEST_ASSERT_TRUE(sent_end);
     TEST_ASSERT_FALSE(car_owes_ack(&car));
 }
 
@@ -167,7 +179,8 @@ void test_hang_up_drops_the_held_poll_of_a_peer_with_more(void)
     car_wish_end(&car);
     hear_a_frame(true);
     TEST_ASSERT_TRUE(run_to(now_ms + 5000));
-    TEST_ASSERT_EQUAL_INT(KD_DONE, car.m_kind);
+    TEST_ASSERT_EQUAL_INT(KD_END, car.m_kind);
+    TEST_ASSERT_TRUE(sent_end);
 }
 
 int main(void)

@@ -5,6 +5,25 @@ callee's response slot only if the callee stays silent. An ordinary DONE
 still needs its unsensed tail margin. Each assumption has a collision
 mutant in the quick suite.
 
+Compare the two sides of the decision in the two-FSM simulator:
+
+    make -C tests conn_bench
+    SIM_HD=1 SIM_CS=250 tests/conn_bench 3 cliff:-10
+    SIM_HD=1 SIM_CS=250 tests/conn_bench 3 cliff:-10 during
+    SIM_HD=1 SIM_CS=250 tests/conn_bench 3 cliff:-10 after
+
+The default caller hangs up on delivery, before the ack is sent. With
+`during` it hangs up while that ack is keyed; with `after`, just after
+unkeying. Count the latter two only for `timed=1`. Compare `disc` from
+the hang-up, or `wait + disc` from delivery. Check `intact`, `unconf`,
+collisions and whether both ends actually finished.
+
+A hang-up during an ordinary DONE can now take longer. The reply slot
+was already offered. At the floor, waiting it out can also put the
+DISCONNECT into the next continuation slot of an earlier poll, which
+must be avoided too. The model checks the first slot, not the size of
+this delay. A missed carrier indication cannot revoke either slot.
+
 The turn rules of `docs/CAROUSEL-TURNS.md`, timed: who may key and when, so
 that the two stations never transmit together, under any loss.
 
