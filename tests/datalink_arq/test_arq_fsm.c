@@ -114,6 +114,8 @@ static void test_dispatch(arq_session_t *s, arq_event_t *e)
             t.id = ARQ_EV_TIMER_RETRY;
             arq_fsm_dispatch(s, &t);
         }
+        if (!e->rx_frame_seed)
+            e->rx_frame_seed = s->crc_seed;
     }
     if (e->id == ARQ_EV_RX_ACCEPT && e->car_called_crc == 0)
         e->car_called_crc = arq_protocol_callsign_crc16(s->remote_call);
@@ -1251,6 +1253,130 @@ void test_listening_late_first_call_waits_for_the_next(void)
     ev = call_ev(FREEDV_MODE_DATAC16, 0);
     arq_fsm_dispatch(&sess, &ev);
     TEST_ASSERT_EQUAL_INT(1, accepts_after_guard());
+}
+
+/* A decoded frame from the old caller can be queued behind the new
+ * CALL. A carousel event carries no station ID: before the new ACCEPT,
+ * there cannot be a frame that completes the new session. Use the
+ * reactor's dispatch: test_dispatch would send an ACCEPT for us. */
+static void replace_accept_fallback(arq_event_t ev)
+{
+    accept_once_then_fall_back();
+    uint16_t old = sess.crc_seed;
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_ACCEPTING, sess.conn_state);
+    TEST_ASSERT_EQUAL_UINT8(ev.session_id, sess.session_id);
+    TEST_ASSERT_EQUAL_STRING(ev.remote_call, sess.remote_call);
+    TEST_ASSERT_EQUAL_STRING(ev.local_call, sess.local_call);
+    RESET_FAKE(fake_notify_connected);
+    ev = make_event(ARQ_EV_RX_CAROUSEL);
+    ev.rx_frame_seed = old;
+    ev.payload_len = 8;
+    arq_fsm_dispatch_ends_listening(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(0, fake_notify_connected_fake.call_count);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_ACCEPTING, sess.conn_state);
+    TEST_ASSERT_EQUAL_UINT16(0, sess.crc_seed);
+    TEST_ASSERT_EQUAL_INT(1, accepts_after_guard());
+    TEST_ASSERT_NOT_EQUAL(0, sess.crc_seed);
+    TEST_ASSERT_NOT_EQUAL(old, sess.crc_seed);
+    /* Another old frame can surface after the new ACCEPT, too. */
+    uint64_t deadline = sess.deadline_ms;
+    uint64_t last = sess.last_rx_ms;
+    mock_set_uptime_ms(80000);
+    arq_fsm_dispatch_ends_listening(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(0, fake_notify_connected_fake.call_count);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_ACCEPTING, sess.conn_state);
+    TEST_ASSERT_EQUAL_UINT64(deadline, sess.deadline_ms);
+    TEST_ASSERT_EQUAL_UINT64(last, sess.last_rx_ms);
+    ev.rx_frame_seed = sess.crc_seed;
+    arq_fsm_dispatch_ends_listening(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_CONNECTED, sess.conn_state);
+    TEST_ASSERT_EQUAL_INT(1, fake_notify_connected_fake.call_count);
+    TEST_ASSERT_EQUAL_STRING(sess.remote_call, fake_notify_connected_fake.arg0_val);
+}
+
+void test_fallback_new_caller_waits_for_its_own_accept(void)
+{
+    arq_event_t ev = call_ev(FREEDV_MODE_DATAC16, 0);
+    strncpy(ev.remote_call, "OTHER1", CALLSIGN_MAX_SIZE);
+    replace_accept_fallback(ev);
+}
+
+void test_fallback_redial_waits_for_its_own_accept(void)
+{
+    arq_event_t ev = call_ev(FREEDV_MODE_DATAC16, 0);
+    ev.session_id++;
+    replace_accept_fallback(ev);
+}
+
+void test_fallback_new_local_call_waits_for_its_own_accept(void)
+{
+    arq_event_t ev = call_ev(FREEDV_MODE_DATAC16, 0);
+    strncpy(ev.local_call, "KO0OOO-2", CALLSIGN_MAX_SIZE);
+    replace_accept_fallback(ev);
+}
+
+void test_accepting_redial_on_a_different_local_call_is_not_a_repeat(void)
+{
+    enter_accepting();
+    TEST_ASSERT_EQUAL_INT(1, accepts_after_guard());
+    arq_event_t ev = call_ev(FREEDV_MODE_DATAC16, 0);
+    strncpy(ev.local_call, "KO0OOO-2", CALLSIGN_MAX_SIZE);
+    /* While the original ACCEPT can be answered, keep it. */
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(0, accepts_after_guard());
+    /* Outside that window, answer the station it actually called. */
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_STRING(ev.local_call, sess.local_call);
+    TEST_ASSERT_EQUAL_UINT16(0, sess.crc_seed);
+    TEST_ASSERT_EQUAL_INT(1, accepts_after_guard());
+}
+
+/* A repeat of the very same call is different: that caller can have
+ * heard the first ACCEPT and its first round can complete the session. */
+void test_fallback_repeat_keeps_the_first_accept(void)
+{
+    accept_once_then_fall_back();
+    uint16_t seed = sess.crc_seed;
+    arq_event_t ev = call_ev(FREEDV_MODE_DATAC16, 0);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_ACCEPTING, sess.conn_state);
+    TEST_ASSERT_EQUAL_UINT16(seed, sess.crc_seed);
+    ev = make_event(ARQ_EV_RX_CAROUSEL);
+    ev.rx_frame_seed = seed;
+    ev.payload_len = 8;
+    arq_fsm_dispatch_ends_listening(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_CONNECTED, sess.conn_state);
+}
+
+/* A CALL decoded too late earns no ACCEPT. It must not move the
+ * fallback to a carrier or caller we never answered. */
+void test_fallback_keeps_the_answer_across_a_late_call(void)
+{
+    accept_once_then_fall_back();
+    int carrier = sess.call_rx_mode;
+    int rx = sess.peer_tx_mode;
+    uint16_t seed = sess.crc_seed;
+    uint64_t deadline = sess.deadline_ms;
+    unsigned pending = fake_notify_pending_fake.call_count;
+    arq_event_t ev = call_ev(MERCURY_MODE_MFSK_N32, UINT32_MAX);
+    for (int i = 0; i < 2; i++) {
+        arq_fsm_dispatch(&sess, &ev);
+        TEST_ASSERT_EQUAL_INT(carrier, sess.call_rx_mode);
+        TEST_ASSERT_EQUAL_INT(rx, sess.peer_tx_mode);
+        TEST_ASSERT_EQUAL_INT(ARQ_CONN_LISTENING, sess.conn_state);
+        TEST_ASSERT_TRUE(sess.accept_fallback);
+        TEST_ASSERT_EQUAL_UINT16(seed, sess.crc_seed);
+        TEST_ASSERT_EQUAL_UINT8(0x42, sess.session_id);
+        TEST_ASSERT_EQUAL_UINT64(deadline, sess.deadline_ms);
+        TEST_ASSERT_EQUAL_INT(pending, fake_notify_pending_fake.call_count);
+        ev.session_id++;
+    }
+    ev = make_event(ARQ_EV_RX_CAROUSEL);
+    ev.rx_frame_seed = seed;
+    ev.payload_len = 8;
+    arq_fsm_dispatch_ends_listening(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_CONNECTED, sess.conn_state);
 }
 
 /* Connection-setup slots must stay short by default so a failed connect and
@@ -6012,6 +6138,12 @@ int main(void)
     RUN_TEST(test_accepting_call_decoded_too_late_is_not_answered);
     RUN_TEST(test_accepting_call_within_the_decode_bound_is_answered);
     RUN_TEST(test_listening_late_first_call_waits_for_the_next);
+    RUN_TEST(test_fallback_new_caller_waits_for_its_own_accept);
+    RUN_TEST(test_fallback_redial_waits_for_its_own_accept);
+    RUN_TEST(test_fallback_new_local_call_waits_for_its_own_accept);
+    RUN_TEST(test_accepting_redial_on_a_different_local_call_is_not_a_repeat);
+    RUN_TEST(test_fallback_repeat_keeps_the_first_accept);
+    RUN_TEST(test_fallback_keeps_the_answer_across_a_late_call);
     RUN_TEST(test_default_call_accept_slots_are_short);
     RUN_TEST(test_retries_scale_fast_call_slots);
     RUN_TEST(test_stop_listen);
