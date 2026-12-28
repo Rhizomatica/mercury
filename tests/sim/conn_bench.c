@@ -17,6 +17,7 @@
  *   connect_b= ...to B connected
  *   banner=    ...to B's banner delivered to A: what a user waits for
  *   disc=      the hang-up to both ends idle (-1: not in 10 min)
+ *   total=     CONNECT to both ends idle after the banner (not proof of delivery)
  *   disc_x=    ...to the end that hung up idle
  *   unconf=    bytes the other end still held unconfirmed as it left the
  *              session: what its "Peer ended the session: N bytes of ours
@@ -25,6 +26,7 @@
  *
  * CALL_MFSK500=0: the caller's arq:call_mfsk500 off (no 500 Hz MFSK CALLs).
  * CALL_SCANNING=1: the caller's arq:call_scanning on (quick control-mode CALLs).
+ * START_MFSK2K=1: both receivers' arq:start_mfsk2k on.
  */
 #include "sim_clock.h"
 #include "sim_channel.h"
@@ -94,6 +96,7 @@ int main(int argc, char **argv)
     /* CALL_MFSK500=0: the caller's arq:call_mfsk500 off */
     if (getenv("CALL_MFSK500")) arq_protocol_set_call_mfsk500(atoi(getenv("CALL_MFSK500")) != 0);
     if (getenv("CALL_SCANNING")) arq_protocol_set_call_scanning(atoi(getenv("CALL_SCANNING")) != 0);
+    if (getenv("START_MFSK2K")) arq_protocol_set_start_mfsk2k(atoi(getenv("START_MFSK2K")) != 0);
     /* SIM_MFSK_TX=A, B or AB: that station transmits only MFSK */
     const char *mt = getenv("SIM_MFSK_TX");
     sim_endpoint_set_mfsk_tx(sim_a(s), mt && strchr(mt, 'A'));
@@ -169,7 +172,7 @@ int main(int argc, char **argv)
            tboth ? (tboth - t2) / 1000.0 : -1.0, tx ? (tx - t2) / 1000.0 : -1.0, unconf, sim_collisions(s));
     if (mt) printf(" nonmfsk=%d/%d rx=%zu/%zu", sim_non_mfsk_frames(s, sim_a(s)), sim_non_mfsk_frames(s, sim_b(s)),
                    sim_endpoint_delivered(sim_a(s), rx, sizeof(rx)), sim_endpoint_delivered(sim_b(s), rx, sizeof(rx)));
-    printf("\n");
+    printf(" total=%.1f\n", tboth ? (tboth - t0) / 1000.0 : -1.0);
     sim_destroy(s);
     return 0;
 }

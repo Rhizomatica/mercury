@@ -97,6 +97,7 @@
 #define CFG_KEY_ARQ_CALL_SCANNING             "arq:call_scanning"
 #define CFG_KEY_ARQ_ANSWER_BW500              "arq:answer_bw500"
 #define CFG_KEY_ARQ_RUNG7                     "arq:rung7"
+#define CFG_KEY_ARQ_START_MFSK2K              "arq:start_mfsk2k"
 #define CFG_KEY_ARQ_STEADY_CLIMB              "arq:steady_climb"
 #define CFG_KEY_ARQ_DEAF_MFSK_KEEP            "arq:deaf_mfsk_keep"
 #define CFG_KEY_ARQ_MFSK_TX_ONLY              "arq:mfsk_tx_only"
@@ -235,6 +236,8 @@ typedef struct {
     bool     rung7;                     /* ARQ: ask for rung 7 (64-QAM) when
                                          * receiving.  Default false; a peer
                                          * that asks is still sent it.       */
+    bool     start_mfsk2k;              /* ARQ: opt in to a wide MFSK2K start
+                                         * on a control-mode connect.        */
     bool     steady_climb;              /* ARQ: on a steady link, climb sooner
                                          * (floor to MFSK2K from -8.5 dB as
                                          * read, MFSK to PSK3 within the
