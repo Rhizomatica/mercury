@@ -1,58 +1,93 @@
 ----------------------------- MODULE LingerAccept -----------------------------
-\* fsm_listening: one matching stale ACCEPT and up to two lingering
-\* replies. A poll stands for a frame that passed car_linger_slot.
-\* Collapse the TX queue and TX_STARTED into the send action.
+\* fsm_listening: one session id, up to two matching late ACCEPTs,
+\* one with a different called CRC, and at most two linger replies.
+\* A poll passed car_linger_slot. A caller's answer can wait in the queue.
 EXTENDS Naturals
 CONSTANT Mutant
-VARIABLES role, live, timer, keyed, stale, polls, replies
-vars == <<role, live, timer, keyed, stale, polls, replies>>
+VARIABLES role, sentCall, live, timer, keyed, queued, stale, wrong, polls, replies
+vars == <<role, sentCall, live, timer, keyed, queued, stale, wrong, polls, replies>>
 
 Init ==
     /\ role \in {"caller", "callee"} /\ live = TRUE
+    /\ sentCall = (role = "caller")
     /\ timer = (IF role = "callee" THEN "end" ELSE "none")
-    /\ keyed = FALSE /\ stale = FALSE /\ polls = 0 /\ replies = 0
+    /\ keyed = FALSE /\ queued = FALSE /\ stale = 0 /\ wrong = FALSE /\ polls = 0 /\ replies = 0
 
-\* A caller gave up and returned to plain LISTENING. Its ACCEPT
-\* still needs a DISCONNECT after the reply guard. A lingering
-\* callee owns no such CALL, even when the session id matches.
-LateAccept ==
-    /\ live /\ ~stale /\ stale' = TRUE
-    /\ LET answer == IF role = "caller" THEN Mutant # "drop"
-                     ELSE IF timer = "none" THEN Mutant = "rearm"
-                     ELSE Mutant = "immediate"
+\* After taking an incoming call and leaving its fallback, the id can be
+\* the same and the timer free. It is not the outgoing attempt any more.
+TakeCall ==
+    /\ live /\ role = "caller" /\ stale = 0 /\ ~wrong
+    /\ role' = "retired" /\ sentCall' = (Mutant = "retain")
+    /\ UNCHANGED <<live, timer, keyed, queued, stale, wrong, polls, replies>>
+
+LateAccept(matches) ==
+    /\ live /\ IF matches THEN stale < 2 ELSE ~wrong
+    /\ stale' = IF matches THEN stale + 1 ELSE stale
+    /\ wrong' = (wrong \/ ~matches)
+    /\ LET ours == sentCall /\ (matches \/ Mutant = "peer")
+           free == ~keyed /\ (~queued \/ Mutant = "queue") /\ timer = "none"
+           arm == (ours /\ free /\ Mutant # "drop") \/
+                  (Mutant = "rearm" /\ role = "callee" /\ keyed /\ timer = "none")
+           send == timer # "none" /\ (Mutant = "immediate" \/
+                                      (Mutant = "twice" /\ ours /\ timer = "guard"))
        IN /\ timer' = IF Mutant = "cancel" /\ timer = "guard" THEN "end"
-                      ELSE IF answer /\ timer = "none" THEN "guard" ELSE timer
-          /\ replies' = IF answer /\ timer # "none" THEN replies + 1 ELSE replies
-    /\ UNCHANGED <<role, live, keyed, polls>>
+                      ELSE IF arm THEN "guard" ELSE timer
+          /\ replies' = IF send THEN replies + 1 ELSE replies
+    /\ UNCHANGED <<role, sentCall, live, keyed, queued, polls>>
 
 Poll ==
     /\ live /\ role = "callee" /\ timer = "end" /\ ~keyed /\ polls < 2
     /\ polls' = polls + 1 /\ timer' = "guard"
-    /\ UNCHANGED <<role, live, keyed, stale, replies>>
+    /\ UNCHANGED <<role, sentCall, live, keyed, queued, stale, wrong, replies>>
 
 Guard ==
     /\ live /\ timer = "guard"
-    /\ replies' = replies + 1 /\ keyed' = TRUE
+    /\ replies' = replies + 1
+    /\ queued' = (role = "caller") /\ keyed' = (role = "callee")
     /\ timer' = IF role = "callee" THEN "end" ELSE "none"
-    /\ UNCHANGED <<role, live, stale, polls>>
+    /\ UNCHANGED <<role, sentCall, live, stale, wrong, polls>>
 
 Expire ==
     /\ live /\ timer = "end"
     /\ live' = keyed /\ timer' = "none"
-    /\ UNCHANGED <<role, keyed, stale, polls, replies>>
+    /\ UNCHANGED <<role, sentCall, keyed, queued, stale, wrong, polls, replies>>
+
+\* LISTEN OFF and ON can change the connection state but cannot
+\* withdraw a frame already given to the TX queue.
+ListenToggle ==
+    /\ live /\ role = "caller" /\ queued
+    /\ queued' = (Mutant # "forget")
+    /\ UNCHANGED <<role, sentCall, live, timer, keyed, stale, wrong, polls, replies>>
+
+TxStarted ==
+    /\ live /\ queued /\ keyed' = TRUE /\ queued' = FALSE
+    /\ UNCHANGED <<role, sentCall, live, timer, stale, wrong, polls, replies>>
+
+\* TX_COMPLETE (also without TX_STARTED), or the queue backstop
+\* if the send never keys. A later ACCEPT may need another answer.
+CallerDone ==
+    /\ live /\ role = "caller" /\ (keyed \/ queued)
+    /\ queued' = FALSE /\ keyed' = FALSE
+    /\ replies' = 0 /\ stale' = 0 /\ wrong' = FALSE
+    /\ UNCHANGED <<role, sentCall, live, timer, polls>>
 
 TxComplete ==
-    /\ live /\ keyed /\ keyed' = FALSE
+    /\ live /\ role = "callee" /\ keyed /\ keyed' = FALSE
     /\ live' = (timer = "end" /\ replies < 2)
     /\ timer' = IF live' THEN "end" ELSE "none"
-    /\ UNCHANGED <<role, stale, polls, replies>>
+    /\ UNCHANGED <<role, sentCall, queued, stale, wrong, polls, replies>>
 
-Next == LateAccept \/ Poll \/ Guard \/ Expire \/ TxComplete \/ (~live /\ UNCHANGED vars)
+Next == TakeCall \/ LateAccept(TRUE) \/ LateAccept(FALSE)
+        \/ Poll \/ Guard \/ Expire \/ ListenToggle \/ TxStarted \/ CallerDone \/ TxComplete
+        \/ ((~live \/ role = "retired") /\ UNCHANGED vars)
 Spec == Init /\ [][Next]_vars
 
-OnlyInSlot == role = "callee" =>
-                 replies + (IF timer = "guard" THEN 1 ELSE 0) <= polls
-NoRearm == keyed => timer # "guard"
+Due == IF timer = "guard" THEN 1 ELSE 0
+OnlyInSlot == role # "caller" => replies + Due <= polls
+NoRearm == (keyed \/ queued) => timer # "guard"
 KeepSlot == role = "callee" /\ polls > replies => live /\ timer = "guard"
-CallerReply == role = "caller" /\ stale => timer = "guard" \/ replies = 1
+CallerReply == role = "caller" /\ stale > 0 => timer = "guard" \/ replies = 1
+OneReply == role = "caller" => replies + Due <= 1
+KeepQueued == role = "caller" /\ replies = 1 => queued \/ keyed
+RightPeer == role = "caller" /\ stale = 0 => replies + Due = 0
 =============================================================================

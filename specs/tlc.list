@@ -231,6 +231,11 @@ teardown  Mut_latekey                      LingerAccept       OnlyInSlot        
 teardown  Mut_laterearm                    LingerAccept       NoRearm                quick
 teardown  Mut_latedrop                     LingerAccept       CallerReply            quick
 teardown  Mut_latecancel                   LingerAccept       KeepSlot               quick
+teardown  Mut_laterole                     LingerAccept       OnlyInSlot             quick
+teardown  Mut_latetwice                    LingerAccept       OneReply               quick
+teardown  Mut_latepeer                     LingerAccept       RightPeer              quick
+teardown  Mut_latequeue                    LingerAccept       NoRearm                quick
+teardown  Mut_lateforget                   LingerAccept       KeepQueued             quick
 teardown  EndId                            EndId              ok                     quick
 teardown  ShortDisc                        ShortDisc          ok                     quick
 teardown  Mut_sdblind                      ShortDisc          NoOverlap              quick
