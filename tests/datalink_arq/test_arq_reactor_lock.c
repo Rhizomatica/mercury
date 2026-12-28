@@ -927,6 +927,61 @@ static void fill_events_and_dial(bool shutdown)
     end_arrival();
 }
 
+/* A peer's end is pending when the host releases the radio. Keep
+ * the command worker behind the full event queue, not the TCP reader. */
+static void release_behind_full_queue(bool aborting)
+{
+    peer_ended();
+    uint8_t tx[256], control[256];
+    data_tx_buffer_arq = circular_buf_init(tx, sizeof(tx));
+    data_tx_buffer_arq_control = circular_buf_init(control, sizeof(control));
+    arq_event_t tick = { .id = ARQ_EV_TIMER_RETRY };
+    for (int i = 0; i < ARQ_EV_QUEUE_CAP; i++)
+        TEST_ASSERT_TRUE(evq_push(&tick));
+    const arq_cmd_msg_t release = { .type = aborting ? ARQ_CMD_ABORT : ARQ_CMD_LISTEN_OFF };
+    TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_cmd(&release));
+    chan_close(g_bus.tcp_cmd);
+    pthread_t commands;
+    g_running = true;
+    TEST_ASSERT_EQUAL_INT(0, pthread_create(&commands, NULL, arq_cmd_bridge_worker, NULL));
+
+    uint64_t until = mono_ms() + 5000;
+    while (chan_size(g_bus.tcp_cmd) && mono_ms() < until)
+        pause_ms(1);
+    /* A nonblocking enqueue would already count this command as handled. */
+    until = mono_ms() + 50;
+    while (!atomic_load(&g_cmd_handled) && mono_ms() < until)
+        pause_ms(1);
+    pthread_mutex_lock(&g_evq_lock);
+    while (evq_pop_locked(&tick))
+        ;
+    pthread_cond_signal(&g_evq_room);
+    pthread_mutex_unlock(&g_evq_lock);
+    pthread_join(commands, NULL);
+    g_running = false;
+    bool got = evq_pop_locked(&tick);  /* worker joined, no other users */
+    g_host_told = false;
+    circular_buf_free(data_tx_buffer_arq);
+    circular_buf_free(data_tx_buffer_arq_control);
+    data_tx_buffer_arq = data_tx_buffer_arq_control = NULL;
+    end_arrival();
+
+    TEST_ASSERT_EQUAL_UINT(1, atomic_load(&g_cmd_handled));
+    TEST_ASSERT_TRUE(got);
+    TEST_ASSERT_EQUAL_INT(aborting ? ARQ_EV_APP_DISCONNECT : ARQ_EV_APP_STOP_LISTEN, tick.id);
+    TEST_ASSERT_EQUAL_INT(aborting, tick.abort);
+}
+
+void test_listen_off_is_not_dropped_behind_a_full_queue(void)
+{
+    release_behind_full_queue(false);
+}
+
+void test_abort_is_not_dropped_behind_a_full_queue(void)
+{
+    release_behind_full_queue(true);
+}
+
 void test_redial_waits_for_a_full_event_queue(void)
 {
     fill_events_and_dial(false);
@@ -1133,6 +1188,35 @@ void test_listen_off_during_peer_reply_releases_the_station_id(void)
     TEST_ASSERT_TRUE(clear);
 }
 
+/* LISTEN OFF sees CONNECTED in handle_cmd, but the peer's DISCONNECT
+ * is already ahead of it. The ID becomes due only at event dispatch. */
+void test_listen_off_behind_a_detached_disconnect_drops_the_id(void)
+{
+    static const arq_fsm_callbacks_t cbs = { .send_tx_frame = no_frame, .send_pattern = no_pattern };
+    arq_fsm_set_callbacks(&cbs);
+    arq_fsm_init(&g_sess);
+    g_sess.conn_state = ARQ_CONN_CONNECTED;
+    g_sess.session_id = 5;
+    snprintf(arq_conn.my_call_sign, CALLSIGN_MAX_SIZE, "AAA");
+    atomic_store(&g_sid_mode, STATION_ID_ALWAYS_ON);
+    sid_session_started(false);
+
+    arq_event_t first = { .id = ARQ_EV_RX_DISCONNECT, .session_id = 5 }, second;
+    arq_cmd_msg_t off = { .type = ARQ_CMD_LISTEN_OFF };
+    handle_cmd(&off);
+    TEST_ASSERT_TRUE(evq_pop_locked(&second));
+    TEST_ASSERT_EQUAL_INT(ARQ_EV_APP_STOP_LISTEN, second.id);
+    dispatch_queued(&first);
+    TEST_ASSERT_EQUAL_INT(ARQ_TD_REPLYING, g_sess.teardown);
+    dispatch_queued(&second);
+    sid_session_ended();  /* delayed end callback */
+    bool clear = g_sid.owed == STATION_ID_OWED_NONE;
+    station_id_unowe(&g_sid, STATION_ID_OWED_END);
+    atomic_store(&g_sid_mode, STATION_ID_ALLOW);
+    end_arrival();
+    TEST_ASSERT_TRUE(clear);
+}
+
 void test_data_reopen_keeps_the_call_held_for_the_station_id(void)
 {
     g_sess.conn_state = ARQ_CONN_LISTENING;
@@ -1327,6 +1411,8 @@ int main(void)
     RUN_TEST(test_redial_records_only_new_lines_against_the_new_peer);
     RUN_TEST(test_rejected_dial_does_not_send_late_bytes_to_the_live_peer);
     RUN_TEST(test_redial_waits_for_a_full_event_queue);
+    RUN_TEST(test_listen_off_is_not_dropped_behind_a_full_queue);
+    RUN_TEST(test_abort_is_not_dropped_behind_a_full_queue);
     RUN_TEST(test_shutdown_with_an_outstanding_dial_and_a_full_event_queue);
     RUN_TEST(test_redial_behind_a_peer_end_not_yet_dispatched);
     RUN_TEST(test_completion_ahead_of_queued_connect_keeps_the_new_bytes);
@@ -1340,6 +1426,7 @@ int main(void)
     RUN_TEST(test_shutdown_releases_a_payload_waiting_for_space);
     RUN_TEST(test_data_reopen_keeps_a_queued_redials_bytes);
     RUN_TEST(test_listen_off_during_peer_reply_releases_the_station_id);
+    RUN_TEST(test_listen_off_behind_a_detached_disconnect_drops_the_id);
     RUN_TEST(test_data_reopen_keeps_the_call_held_for_the_station_id);
     RUN_TEST(test_a_repeated_disconnect_answered_releases_the_scanner);
     RUN_TEST(test_a_long_answer_keeps_the_scanner_held);

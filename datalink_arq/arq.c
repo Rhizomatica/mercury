@@ -239,7 +239,7 @@ static _Atomic bool g_initialized;
  * Event queue helpers
  * ====================================================================== */
 
-static bool evq_push(const arq_event_t *ev)
+static bool evq_enqueue(const arq_event_t *ev, bool command)
 {
     pthread_mutex_lock(&g_evq_lock);
     /* DATA_READY carries no bytes: the bridge has already written them
@@ -251,9 +251,10 @@ static bool evq_push(const arq_event_t *ev)
         pthread_mutex_unlock(&g_evq_lock);
         return true;
     }
-    /* A dial fences the payload bus. Only the command worker posts it,
-     * without the session lock; don't lose it when the event queue fills. */
-    while (ev->id == ARQ_EV_APP_CONNECT && g_running && g_evq_count == ARQ_EV_QUEUE_CAP)
+    /* Only the command worker can wait for room: it holds no locks
+     * needed by the consumer. Preserve LISTEN OFF and ABORT as well as
+     * CONNECT. Even a DISCONNECT may be a callback from the loop itself. */
+    while (command && g_running && g_evq_count == ARQ_EV_QUEUE_CAP)
         pthread_cond_wait(&g_evq_room, &g_evq_lock);
     bool room = g_evq_count < ARQ_EV_QUEUE_CAP;
     if (room)
@@ -270,6 +271,11 @@ static bool evq_push(const arq_event_t *ev)
     }
     pthread_mutex_unlock(&g_evq_lock);
     return room;
+}
+
+static bool evq_push(const arq_event_t *ev)
+{
+    return evq_enqueue(ev, false);
 }
 
 /* Wake the event loop without queueing an event.  Called by the -x sock
@@ -1273,6 +1279,24 @@ static void finish_connect(uint64_t id, bool refused)
     pthread_mutex_unlock(&g_app_tx_mtx);
 }
 
+/* Under g_sess_lock. Check again in the event loop: a peer's end
+ * ahead of LISTEN OFF may still be in the detached batch. */
+static void sid_release_for_listen_off(void)
+{
+    if (g_sess.conn_state == ARQ_CONN_DISCONNECTED && arq_fsm_notice_owed(&g_sess))
+    {
+        /* The reply still holds the old session's end callback.
+         * It must not arm a fresh ID after this release. */
+        g_sid_session = false;
+        sid_cancel_connect("LISTEN OFF");
+    }
+    if (g_sid.owed == STATION_ID_OWED_END)
+    {
+        station_id_unowe(&g_sid, STATION_ID_OWED_END);
+        HLOGI(LOG_COMP, "Station ID dropped: LISTEN OFF, the host has the radio");
+    }
+}
+
 static void handle_cmd(const arq_cmd_msg_t *msg)
 {
     arq_event_t ev = {0};
@@ -1401,18 +1425,7 @@ static void handle_cmd(const arq_cmd_msg_t *msg)
         /* The host takes the radio: an ID owed after a session would go on
          * a channel it may have left (STATION-ID-PLAN.md). */
         pthread_mutex_lock(&g_sess_lock);
-        if (g_sess.conn_state == ARQ_CONN_DISCONNECTED && arq_fsm_notice_owed(&g_sess))
-        {
-            /* The reply still holds the old session's end callback.
-             * It must not arm a fresh ID after this release. */
-            g_sid_session = false;
-            sid_cancel_connect("LISTEN OFF");
-        }
-        if (g_sid.owed == STATION_ID_OWED_END)
-        {
-            station_id_unowe(&g_sid, STATION_ID_OWED_END);
-            HLOGI(LOG_COMP, "Station ID dropped: LISTEN OFF, the host has the radio");
-        }
+        sid_release_for_listen_off();
         pthread_mutex_unlock(&g_sess_lock);
         ev.id = ARQ_EV_APP_STOP_LISTEN;
         break;
@@ -1431,7 +1444,7 @@ static void handle_cmd(const arq_cmd_msg_t *msg)
         ev.connect_id = msg->connect_id;
         snprintf(ev.local_call, CALLSIGN_MAX_SIZE, "%s", msg->arg0);
         snprintf(ev.remote_call, CALLSIGN_MAX_SIZE, "%s", msg->arg1);
-        if (!evq_push(&ev))
+        if (!evq_enqueue(&ev, true))
             finish_connect(msg->connect_id, true);
         return;
     }
@@ -1598,7 +1611,7 @@ static void handle_cmd(const arq_cmd_msg_t *msg)
         return;
     }
 
-    evq_push(&ev);
+    evq_enqueue(&ev, true);
 }
 
 static void *arq_cmd_bridge_worker(void *arg)
@@ -2528,6 +2541,18 @@ void arq_station_id_heard(const char *call, float snr)
         arq_tnc_send_idheard(call, (int)lroundf(snr));
 }
 
+/* A detached event, in queue order. Under g_sess_lock. */
+static void dispatch_queued(const arq_event_t *ev)
+{
+    arrival_note_rival(ev);
+    if (ev->id == ARQ_EV_APP_STOP_LISTEN)
+        sid_release_for_listen_off();
+    if (ev->id == ARQ_EV_APP_CONNECT)
+        dispatch_connect(ev);
+    else
+        count_listen_end(arq_fsm_dispatch_ends_listening(&g_sess, ev));
+}
+
 static void *arq_event_loop_worker(void *arg)
 {
     (void)arg;
@@ -2565,13 +2590,7 @@ static void *arq_event_loop_worker(void *arg)
 
         pthread_mutex_lock(&g_sess_lock);
         for (size_t i = 0; i < n; i++)
-        {
-            arrival_note_rival(&events[i]);
-            if (events[i].id == ARQ_EV_APP_CONNECT)
-                dispatch_connect(&events[i]);
-            else
-                count_listen_end(arq_fsm_dispatch_ends_listening(&g_sess, &events[i]));
-        }
+            dispatch_queued(&events[i]);
         sid_end_answer();
 
         /* Fire deadline */

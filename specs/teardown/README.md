@@ -362,6 +362,22 @@ space while holding a lock, flush on a stale snapshot, or write for
 a refused dial.  The C reactor tests also exercise event-queue pressure,
 shutdown and the message store.
 
+**ReleaseOrder**: one host ABORT or LISTEN OFF behind a peer
+DISCONNECT. The last occupied entry represents a full queue, with a
+separate detached event. A command may wait for room outside the
+session lock. A callback from the loop itself may not. A reply
+timer can win before dispatch. Cancel the reply still in its guard
+(NoLate), not one already queued (KeepAir). LISTEN OFF must not leave
+a station ID to send, even if the worker saw CONNECTED (NoRearm).
+
+Kept checks for a lost command, CanJoin for a worker left asleep on
+shutdown. Ready requires some progress possible without shutting down;
+no scheduling fairness or bound on latency. Mutants drop a command,
+wait with a lock, wait in a callback, leave the guard armed, trust the
+worker snapshot, cancel an active reply, or skip the shutdown wakeup.
+No simultaneous new call, loss of TX completion or payload queue in
+this model; see RedialBus for payload ownership.
+
 The ABORT hold (#560).  The DISCONNECTED at the ABORT is what BPQ32's port
 takes as the session's end: its scan restarts 15 s later, and at BW500 the
 peer's frame on the air can outlast that (2026-11-13, K7EK's ABORT at

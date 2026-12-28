@@ -311,6 +311,14 @@ teardown  Mut_busearly                     RedialBus          KeepNew           
 teardown  Mut_busblock                     RedialBus          Ready                  quick
 teardown  Mut_bussnap                      RedialBus          NoOld                  quick
 teardown  Mut_busrefuse                    RedialBus          LivePeer               quick
+teardown  ReleaseOrder                     ReleaseOrder       ok                     quick
+teardown  Mut_reldrop                      ReleaseOrder       Kept                   quick
+teardown  Mut_rellock                      ReleaseOrder       Ready                  quick
+teardown  Mut_relloop                      ReleaseOrder       Ready                  quick
+teardown  Mut_rellate                      ReleaseOrder       NoLate                 quick
+teardown  Mut_relsnapshot                  ReleaseOrder       NoRearm                quick
+teardown  Mut_relcut                       ReleaseOrder       KeepAir                quick
+teardown  Mut_relsleep                     ReleaseOrder       CanJoin                quick
 teardown  RepeatEnd                        RepeatEnd          ok                     quick
 teardown  RepeatEnd_reached                RepeatEnd          NeverRepeated          quick
 teardown  Mut_repsilent                    RepeatEnd          ok                     quick
