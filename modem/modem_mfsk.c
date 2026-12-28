@@ -254,6 +254,7 @@ typedef struct {
     bool  carrier2_judged[MFSK_CS_SLOTS];
     bool  carrier2_cont[MFSK_CS_SLOTS];   /* the continuation test (mfsk_cs_continues) passed: a burst, not a phantom */
     long  cs_gone_start;   /* the last held carrier to expire: where it began, or -1 -- the host of one begun inside it */
+    long  cs_first_start;  /* the earliest carrier held since the window was last cleared: where it began, or -1 -- the noise floor is taken from before it */
     long  cs_hit_abs[16];  /* the last carrier hits, in input samples, for the tests (a ring: cs_nhits counts them all) */
     int   cs_nhits;
     long  pre_scan_abs;    /* preamble offsets below this were searched: none, or -1 */
@@ -277,6 +278,7 @@ static void mfsk_cs_forget(mfsk_modem_t *h)
     h->carrier_judged = false;
     for (int i = 0; i < MFSK_CS_SLOTS; i++) { h->carrier2_abs[i] = -1; h->carrier2_judged[i] = false; h->carrier2_cont[i] = false; }
     h->cs_gone_start = -1;
+    h->cs_first_start = -1;
 }
 
 /* Windowed-sinc low-pass (matches the harness). */
@@ -1474,6 +1476,11 @@ static int mfsk_cs_continues(const mfsk_modem_t *h, int self, long x, int burst)
         }
     if (host_start < 0)
         return -1;
+    /* The floor comes from before the EARLIEST burst held since the window was cleared, not
+     * only before the host: after a good frame and two lost ones the host is the second lost
+     * burst, and the audio before it is the first, louder than a weaker R (#820 review). */
+    long ref_end = host_start;
+    if (h->cs_first_start >= 0 && h->cs_first_start < ref_end) ref_end = h->cs_first_start;
     host_end += (long)(h->P + CS_CONT_MARGIN) * h->Nr;
     long n0 = (host_end - x + h->Nr - 1) / h->Nr;       /* symbols into x where the stretch begins */
     if (n0 < h->P) n0 = h->P;
@@ -1481,7 +1488,7 @@ static int mfsk_cs_continues(const mfsk_modem_t *h, int self, long x, int burst)
         return -1;                                       /* x ends before there is a stretch past the host */
     double ratio;
     if (!mfsk_cs_power_ratio(h->bf, h->bf_len, x - h->b_abs + n0 * h->Nr, (long)CS_CONT_K * h->Nr,
-                             host_start - h->b_abs, &ratio))
+                             ref_end - h->b_abs, &ratio))
         return -1;
     return ratio >= CS_CONT_RATIO ? 1 : 0;
 }
@@ -1491,11 +1498,13 @@ static int mfsk_carrier_sense(mfsk_modem_t *h, int search_len)
     int burst = (h->P + h->NPAY) * h->Nr;
     long end_abs = h->b_abs + h->bf_len;
     long was = h->carrier_abs;
+    if (was >= 0 && (h->cs_first_start < 0 || was < h->cs_first_start)) h->cs_first_start = was;
     int held = mfsk_cs_alive(h, &h->carrier_abs, &h->carrier_judged, end_abs, burst);
     long latest = held ? h->carrier_abs : -1;
     if (!held && was >= 0 && was + burst <= end_abs) h->cs_gone_start = was;
     for (int i = 0; i < MFSK_CS_SLOTS; i++) {
         long was2 = h->carrier2_abs[i];
+        if (was2 >= 0 && (h->cs_first_start < 0 || was2 < h->cs_first_start)) h->cs_first_start = was2;
         if (mfsk_cs_alive(h, &h->carrier2_abs[i], &h->carrier2_judged[i], end_abs, burst)) {
             if (!h->carrier2_cont[i]) {
                 int v = mfsk_cs_continues(h, i, h->carrier2_abs[i], burst);

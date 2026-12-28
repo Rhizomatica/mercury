@@ -1776,6 +1776,65 @@ void test_mfsk_modem_senses_a_burst_inside_a_lost_one(void)
     TEST_ASSERT_TRUE_MESSAGE(acc[0] == 0, acc);
 }
 
+/* How long one burst of the open mode is on the air, in seconds. */
+static double burst_len_s(void)
+{
+    int cap = be->n_tx_samples(ctx) * 2 + 40000;
+    int16_t *b = calloc(cap, 2);
+    int n = be->preamble_tx(ctx, b);
+    n += be->n_tx_samples(ctx);
+    n += be->postamble_tx(ctx, b);
+    free(b);
+    return (double)n / be->sample_rate(ctx);
+}
+
+/* Another station's burst R that begins inside the LAST burst of a longer train -- a good
+ * frame, then two lost -- and is a little weaker than the train: it is on the air and must
+ * stay sensed.  The continuation test compares R's power past the host with the noise
+ * floor from before the host; after a good frame the window is cleared, so "before the
+ * host" is where the first LOST burst begins, and once the second lost burst has expired
+ * that burst is the host: the quiet audio before it is the first lost burst itself, which
+ * is louder than R, so R reads as noise and is released (Pedro's review of #820).  Lost =
+ * sync over less than 90 % of the rest of R.  R begins at a quarter, half and three
+ * quarters of the last burst, 8 seeds each.  One miss a mode is allowed: with R at three
+ * quarters, MFSK seed 5 and MFSK500 seed 7 lose R on mercuryv2 as well (R begins inside the
+ * host's postamble).  MERCURY_REPRO_PRINT=1 prints each miss and the count per cell. */
+void test_mfsk_modem_keeps_a_burst_inside_the_last_of_three(void)
+{
+    static const struct { int mode; double snr; const char *name; } c[] = {
+        { MERCURY_MODE_MFSK,     0.0, "MFSK" },
+        { MERCURY_MODE_MFSK_N32, 0.0, "MFSK500" },
+        { MERCURY_MODE_MFSK_W2,  3.0, "MFSK2K" },
+    };
+    static const int bad[3] = { 0, 1, 1 };
+    static const double frac[3] = { 0.25, 0.5, 0.75 };
+    char msg[160], acc[480] = "";
+    for (size_t i = 0; i < sizeof c / sizeof c[0]; i++) {
+        be->close(ctx); ctx = be->open(c[i].mode);
+        double blen = burst_len_s();
+        int lost = 0, runs = 0;
+        for (int f = 0; f < 3; f++)
+            for (int seed = 0; seed < 8; seed++) {
+                be->close(ctx); ctx = be->open(c[i].mode);
+                double at = (2.0 + frac[f]) * blen;
+                train_t r = burst_train_ex(c[i].snr, bad, 3, seed, 8.0, (train_opt_t){ 1.0, at, 3.0 });
+                runs++;
+                if (r.r_held < 0.9) {
+                    lost++;
+                    if (getenv("MERCURY_REPRO_PRINT")) fprintf(stderr, "    lost: %s at %.2f, seed %d, held %.2f\n", c[i].name, frac[f], seed, r.r_held);
+                }
+            }
+        if (getenv("MERCURY_REPRO_PRINT"))
+            fprintf(stderr, "  %-8s host %+.0f dB, R 3 dB weaker: R lost in %d of %d\n", c[i].name, c[i].snr, lost, runs);
+        if (lost > 1) {
+            snprintf(msg, sizeof msg, "%s: R lost in %d of %d; ", c[i].name, lost, runs);
+            strncat(acc, msg, sizeof acc - strlen(acc) - 1);
+        }
+    }
+    be->close(ctx); ctx = be->open(MERCURY_MODE_MFSK);
+    TEST_ASSERT_TRUE_MESSAGE(acc[0] == 0, acc);
+}
+
 /* A phantom carrier is released once its window shows no preamble where it was, and the
  * held look skips the P + 1 symbols after a held carrier, so another station's burst that
  * began 1 to P symbols after the phantom was never looked for: sensed only if it began
@@ -2005,6 +2064,7 @@ int main(void)
     RUN_TEST(test_mfsk_modem_carrier_on_a_burst_inside_a_lost_one);
     RUN_TEST(test_mfsk_modem_holds_a_weak_burst_inside_a_lost_one);
     RUN_TEST(test_mfsk_modem_carrier_on_a_burst_behind_a_lost_one_off_clock);
+    RUN_TEST(test_mfsk_modem_keeps_a_burst_inside_the_last_of_three);
     RUN_TEST(test_mfsk_modem_decodes_the_burst_behind_another);
     RUN_TEST(test_mfsk_modem_decodes_the_burst_behind_a_postamble_decode);
     RUN_TEST(test_mfsk_pattern_heard_at_the_offset_its_frames_measured);
