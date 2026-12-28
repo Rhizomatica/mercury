@@ -92,9 +92,10 @@ static uint8_t         g_app_tx_storage[APP_TX_BUF_SIZE];
 static cbuf_handle_t   g_app_tx_buf;
 static pthread_mutex_t g_app_tx_mtx = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_tx_changed = PTHREAD_COND_INITIALIZER;
-/* A reader of the floor and handled ID holds g_app_tx_mtx or
+/* A reader of the floor, handled ID or refusal holds g_app_tx_mtx or
  * g_submit_mtx; a writer holds both, in that order. */
 static uint64_t g_connect_handled, g_connect_floor;
+static bool g_dial_refused;
 
 /* Under g_submit_mtx. A refused dial does not end the live call.
  * Remember its verdict even if the command bridge handles another
@@ -105,7 +106,6 @@ static uint64_t g_connect_handled, g_connect_floor;
 #define MAX_DIAL_WRITES (ARQ_CH_CAP_TCP_PAYLOAD + 3)
 static uint64_t g_dial_writes[MAX_DIAL_WRITES];
 static size_t g_dial_count;
-static bool g_dial_refused;
 
 static bool tx_retired(uint64_t id)
 {
@@ -657,9 +657,21 @@ static void rx_abort_tick(void)
         rx_end_session_for_no_reader();
 }
 
+static bool retire_tx_locked(bool idle);
+
 static void cb_notify_connected(const char *remote_call, const char *local_call,
                                 bool we_called)
 {
+    if (!we_called)
+    {
+        /* A CONNECT refused before dispatch has no session-end callback.
+         * Keep rejecting its writes until this new call, then give the
+         * caller a fresh queue. A later CONNECT may already own it. */
+        pthread_mutex_lock(&g_app_tx_mtx);
+        if (g_dial_refused)
+            retire_tx_locked(true);
+        pthread_mutex_unlock(&g_app_tx_mtx);
+    }
     pthread_mutex_lock(&g_conn_lock);
     /* The side comes from the FSM.  It used to be inferred from src_addr (set
      * meant "we called"), but an incoming CALL handled just before a queued

@@ -480,6 +480,10 @@ command are discarded, not sent to the active station. Repeating
 peer, not the discarded ones. A redial during teardown replaces the
 previous call's queued bytes, including data waiting for buffer space.
 
+If no call is up and a dial is refused locally (for example, because a
+required key is missing), its bytes are discarded. A new incoming
+connection accepts fresh data without requiring an outbound `CONNECT`.
+
 Example:
 ```
 CONNECT AAAA BBBB\r

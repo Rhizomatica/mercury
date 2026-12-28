@@ -1725,6 +1725,33 @@ static void write_key(const char *path, const uint8_t *k)
     fclose(f);
     chmod(path, 0600);
 }
+
+typedef struct {
+    char dir[32], key[64], peers[64], pub[96];
+} test_keys_t;
+
+static void configure_peera(test_keys_t *k, arq_crypto_mode_t mode)
+{
+    uint8_t mine[32], peer_priv[32], peer_pub[32];
+    TEST_ASSERT_NOT_NULL(mkdtemp(k->dir));
+    TEST_ASSERT_TRUE(sodium_init() >= 0);
+    randombytes_buf(mine, sizeof(mine));
+    randombytes_buf(peer_priv, sizeof(peer_priv));
+    TEST_ASSERT_EQUAL_INT(0, crypto_scalarmult_base(peer_pub, peer_priv));
+    snprintf(k->key, sizeof(k->key), "%s/station.key", k->dir);
+    snprintf(k->peers, sizeof(k->peers), "%s/peers", k->dir);
+    snprintf(k->pub, sizeof(k->pub), "%s/PEERA.pub", k->peers);
+    write_key(k->key, mine);
+    TEST_ASSERT_EQUAL_INT(0, mkdir(k->peers, 0700));
+    write_key(k->pub, peer_pub);
+    TEST_ASSERT_EQUAL_INT(0, arq_crypto_configure(mode, k->key, k->peers));
+}
+
+static void remove_peera(const test_keys_t *k)
+{
+    TEST_ASSERT_EQUAL_INT(0, arq_crypto_configure(ARQ_CRYPTO_OFF, NULL, NULL));
+    remove(k->pub); rmdir(k->peers); remove(k->key); rmdir(k->dir);
+}
 #endif
 
 void test_late_connect_handshake_sends_pending_again(void)
@@ -1732,21 +1759,8 @@ void test_late_connect_handshake_sends_pending_again(void)
 #if !defined(ARQ_HAVE_CRYPTO)
     TEST_IGNORE_MESSAGE("built without libsodium");
 #else
-    char dir[] = "crypto_late_XXXXXX", key[64], peers[64], pub[96];
-    uint8_t mine[32], peer_priv[32], peer_pub[32];
-
-    TEST_ASSERT_NOT_NULL(mkdtemp(dir));
-    TEST_ASSERT_TRUE(sodium_init() >= 0);
-    randombytes_buf(mine, sizeof(mine));
-    randombytes_buf(peer_priv, sizeof(peer_priv));
-    TEST_ASSERT_EQUAL_INT(0, crypto_scalarmult_base(peer_pub, peer_priv));
-    snprintf(key, sizeof(key), "%s/station.key", dir);
-    snprintf(peers, sizeof(peers), "%s/peers", dir);
-    snprintf(pub, sizeof(pub), "%s/PEERA.pub", peers);
-    write_key(key, mine);
-    TEST_ASSERT_EQUAL_INT(0, mkdir(peers, 0700));
-    write_key(pub, peer_pub);
-    TEST_ASSERT_EQUAL_INT(0, arq_crypto_configure(ARQ_CRYPTO_OPTIONAL, key, peers));
+    test_keys_t keys = { .dir = "crypto_late_XXXXXX" };
+    configure_peera(&keys, ARQ_CRYPTO_OPTIONAL);
 
     arq_set_tnc_callbacks(&count_tnc);
     pending_sent = 0;
@@ -1774,8 +1788,7 @@ void test_late_connect_handshake_sends_pending_again(void)
     g_neg.valid = false;
     g_pending_ms = 0;
     arq_set_tnc_callbacks(NULL);
-    TEST_ASSERT_EQUAL_INT(0, arq_crypto_configure(ARQ_CRYPTO_OFF, NULL, NULL));
-    remove(pub); rmdir(peers); remove(key); rmdir(dir);
+    remove_peera(&keys);
 #endif
 }
 
@@ -1837,10 +1850,123 @@ void test_unanswered_call_does_not_inherit_a_released_bandwidth(void)
     arq_fsm_release(&g_sess);
 }
 
+/* A dial rejected locally has no session-end callback. A new caller
+ * must not inherit the rejection, or any of the rejected dial's data. */
+static void incoming_after_refusal(bool pending)
+{
+#if !defined(ARQ_HAVE_CRYPTO)
+    (void)pending;
+    TEST_IGNORE_MESSAGE("built without libsodium");
+#else
+    test_keys_t keys = { .dir = "crypto_ref_XXXXXX" };
+    configure_peera(&keys, ARQ_CRYPTO_REQUIRED);
+
+    arq_fsm_init(&g_sess);
+    g_sess.conn_state = ARQ_CONN_LISTENING;
+    const uint8_t stale = 99, fresh = 1;
+    TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_payload(&stale, 1));
+    const arq_cmd_msg_t dial = { .type = ARQ_CMD_CONNECT, .arg0 = "MYSTA", .arg1 = "NOKEY" };
+    TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_cmd(&dial));
+    TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_payload(&stale, 1));
+    arq_cmd_msg_t cmd;
+    TEST_ASSERT_EQUAL_INT(0, arq_channel_bus_recv_cmd(&g_bus, &cmd));
+    handle_cmd(&cmd);
+    bool refused = g_dial_refused && !g_evq_count;
+    int late = arq_submit_tcp_payload(&stale, 1);
+
+    if (pending)
+    {
+        const arq_cmd_msg_t next = { .type = ARQ_CMD_CONNECT, .arg0 = "MYSTA", .arg1 = "PEERA" };
+        TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_cmd(&next));
+        TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_payload(&fresh, 1));
+    }
+    g_sess.conn_state = ARQ_CONN_CONNECTED;
+    snprintf(g_sess.remote_call, CALLSIGN_MAX_SIZE, "PEERA");
+    g_neg.session_id = g_sess.session_id;
+    g_neg.valid = g_neg.offer = g_neg.accept = true;
+    g_neg.caller = false;
+    cb_notify_connected("PEERA", "MYSTA", false);
+    if (pending)
+    {
+        TEST_ASSERT_TRUE(g_connect_sent > g_connect_handled);
+        dispatch_submitted_call();
+    }
+    int rc = arq_submit_tcp_payload(&fresh, 1);
+    TEST_ASSERT_EQUAL_INT(0, chan_close(g_bus.tcp_payload));
+    arq_payload_bridge_worker(NULL);
+
+    arq_xs_end(&g_xs);
+    g_neg.valid = false;
+    g_pending_ms = 0;
+    g_sid_session = false;
+    arq_conn.src_addr[0] = arq_conn.dst_addr[0] = '\0';
+    arq_fsm_release(&g_sess);
+    remove_peera(&keys);
+    TEST_ASSERT_TRUE(refused);
+    TEST_ASSERT_EQUAL_INT(-1, late);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, rc, "host data lost on the incoming call");
+    TEST_ASSERT_EQUAL_size_t(0, g_dial_count);
+    const uint8_t want[] = { fresh, fresh };
+    uint8_t got[sizeof(want)];
+    size_t n = pending ? 2 : 1;
+    TEST_ASSERT_EQUAL_size_t(n, size_buffer(g_app_tx_buf));
+    TEST_ASSERT_EQUAL_INT(0, read_buffer(g_app_tx_buf, got, n));
+    TEST_ASSERT_EQUAL_MEMORY(want, got, n);
+#endif
+}
+
+void test_incoming_call_after_a_crypto_refused_dial_keeps_host_data(void)
+{
+    incoming_after_refusal(false);
+}
+
+void test_incoming_call_leaves_a_later_dial_for_dispatch(void)
+{
+    incoming_after_refusal(true);
+}
+
+/* The host may fill the payload bus immediately after CONNECT gets OK.
+ * Hold the command worker and the FSM in turn, without relying on a
+ * particular scheduler or the size of the kernel's TCP buffers. */
+void test_full_payload_bus_during_a_queued_connect_is_backpressure(void)
+{
+    arq_fsm_init(&g_sess);
+    g_sess.conn_state = ARQ_CONN_LISTENING;
+    arq_cmd_msg_t cmd = { .type = ARQ_CMD_CLIENT_CONNECT }, sent;
+    TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_cmd(&cmd));
+    TEST_ASSERT_FALSE(arq_call_in_progress());
+    TEST_ASSERT_EQUAL_INT(0, arq_channel_bus_recv_cmd(&g_bus, &sent));
+
+    atomic_fetch_add(&g_cmd_handled, 1);
+    cmd = (arq_cmd_msg_t){ .type = ARQ_CMD_CONNECT, .arg0 = "AAA", .arg1 = "BBB" };
+    TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_cmd(&cmd));
+    uint8_t byte = 1;
+    for (int i = 0; i < ARQ_CH_CAP_TCP_PAYLOAD; i++)
+        TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_payload(&byte, 1));
+    TEST_ASSERT_NOT_EQUAL(0, arq_submit_tcp_payload(&byte, 1));
+    TEST_ASSERT_EQUAL_INT(EAGAIN, errno);
+    bool queued = arq_call_in_progress();
+
+    TEST_ASSERT_EQUAL_INT(0, arq_channel_bus_recv_cmd(&g_bus, &sent));
+    handle_cmd(&sent);
+    atomic_fetch_add(&g_cmd_handled, 1);
+    TEST_ASSERT_EQUAL_size_t(1, g_evq_count);
+    bool forwarded = arq_call_in_progress();
+    arq_bytes_msg_t payload;
+    for (int i = 0; i < ARQ_CH_CAP_TCP_PAYLOAD; i++)
+        TEST_ASSERT_EQUAL_INT(0, arq_channel_bus_recv_payload(&g_bus, &payload));
+    arq_fsm_release(&g_sess);
+    TEST_ASSERT_TRUE(queued);
+    TEST_ASSERT_TRUE(forwarded);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
     RUN_TEST(test_queue_keeps_the_session_of_the_decoded_round);
+    RUN_TEST(test_incoming_call_after_a_crypto_refused_dial_keeps_host_data);
+    RUN_TEST(test_incoming_call_leaves_a_later_dial_for_dispatch);
+    RUN_TEST(test_full_payload_bus_during_a_queued_connect_is_backpressure);
     RUN_TEST(test_decoded_zero_db_is_a_sample_for_the_next_average);
     RUN_TEST(test_idle_decoder_does_not_seed_the_next_session);
     RUN_TEST(test_reactor_drains_while_a_delivery_waits_under_the_session_lock);

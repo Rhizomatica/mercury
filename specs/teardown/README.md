@@ -383,7 +383,10 @@ interleaved with two selections of the live station. Seven whole
 writes include multiple writes for one choice. Allow the command
 bridge to run ahead, a one-slot bus, a piece held outside the bus,
 an independent writer, a one-slot ring, and an end after the last
-dial. No new session, incoming CALL or lock implementation here.
+dial. Alternatively, the first refusal was local, with no live
+session. An incoming CALL then opens a fresh queue for the second
+station or leaves that station's queued CONNECT to decide it. No
+handshake or lock implementation here.
 
 KeepLive forbids discarding a live piece because of a later refusal
 or reselection. OnlyLive excludes rejected or undecided bytes and a
@@ -393,7 +396,8 @@ per dial, not the order of the C table. Ready checks that some step
 is enabled before completion, not scheduler fairness. Mutants retire
 earlier live writes, forget old refusals, release only one accepted
 write, leak an abandoned piece, wait on a pending writer, write
-before dispatch, or skip the session check once ring space opens.
+before dispatch, skip the session check once ring space opens,
+or carry the first refusal into an incoming session.
 
 **HeldWrites**: cancel a CONNECT held for a station ID. A session
 underneath may still drain. A later CONNECT and its bytes can already

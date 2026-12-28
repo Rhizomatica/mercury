@@ -350,6 +350,7 @@ teardown  Mut_dialabandon                  DialSelect         Accounted         
 teardown  Mut_dialblock                    DialSelect         Ready                  quick
 teardown  Mut_dialearly                    DialSelect         OnlyLive               quick
 teardown  Mut_dialstale                    DialSelect         OnlyLive               quick
+teardown  Mut_dialsticky                   DialSelect         KeepLive               quick
 teardown  HeldWrites                       HeldWrites         ok                     quick
 teardown  Mut_holdbus                      HeldWrites         NoStale                quick
 teardown  Mut_holdring                     HeldWrites         NoStale                quick
