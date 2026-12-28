@@ -41,9 +41,13 @@ Results (`KD_BOTH` on any rung, and its round lost alone, are modelled):
   with `W = 1`, and `Delivered` hold: no error, 4116 distinct states.
   4 rungs, 4 messages and `L = 3`: 20756 states, no error.
   Before any payload reaches the callee, a REQ for a dead rung can
-  initialize its fallback. The model explores both loss verdicts; it
-  does not predict which mode decodes. The simulator covers persistent
-  OFDM loss with short control still working (`test_doppler_lost_first_round`).
+  initialize its fallback. After a delivery, a REQ about a round on
+  neither the current nor the requested rung can also update the
+  fallback when the return polls use DATAC16. The model allows keeping
+  or updating the fallback; it does not predict which mode decodes.
+  The simulator covers persistent OFDM loss with short control still
+  working (`test_doppler_lost_first_round`) and loss of the return
+  polls after delivery (`test_lost_return_polls_after_data`).
   `WastedF_Zero.cfg` (`W = 0`) fails: the round sent blind after a loss, the fall-back to
   `ok_lv`, can still miss.
 - `FallbacksAgree.cfg`: with `OkOnReq = FALSE` (`ok_lv` only from answers to

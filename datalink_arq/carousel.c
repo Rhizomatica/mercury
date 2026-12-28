@@ -3588,15 +3588,23 @@ static void ctl_deaf_on_asks(car_t *c, uint64_t now)
         return;
     if (!c->snr_valid) return;
     if (c->snr_ema >= CTL_LOSS_OFF_DB) {
-        /* At BW500 there is no PSKC. Even a strong data rung can coexist
-         * with a notch on DATAC16. If DATAC16 itself got through lately,
-         * give it four retries before paying for a 27 s MFSK answer:
-         * reqs includes the ask about to go out. Without that grace, random
-         * loss (awgn:0.25, 60 seeds, one way) took 327 s instead of 285.
-         * On the wider ladders keep the SNR gate (NVIS, #538). */
-        if (c->ladder != LADDER_500) return;
-        if (c->datac16_ms && now < c->datac16_ms + S_FALLBACK_MS && c->reqs < RECENT_CTL_REQS)
-            return;
+        if (c->ladder == LADDER_500) {
+            /* There is no PSKC at BW500. Even a strong data rung can coexist
+             * with a notch on DATAC16. If DATAC16 itself got through lately,
+             * give it four retries before paying for a 27 s MFSK answer:
+             * reqs includes the ask about to go out. Without that grace, random
+             * loss (awgn:0.25, 60 seeds, one way) took 327 s instead of 285. */
+            if (c->datac16_ms && now < c->datac16_ms + S_FALLBACK_MS && c->reqs < RECENT_CTL_REQS)
+                return;
+        } else {
+            /* After data, try the return path once on the third ask below
+             * the PSKC threshold. A turn change can leave reqs nonzero after
+             * a data round. Also leave room for S's floor continuation. */
+            bool try_return = c->reqs == 3 && c->m_kind == KD_REQ && c->peer_data_ms &&
+                              (c->rx_data_lv > 0 || peer_direction_done(c)) &&
+                              !c->peer_ctl_deaf && c->snr_ema < ARQ_SNR_MIN_CTL_FAST_DB;
+            if (!try_return) return;
+        }
     }
     c->ctl_deaf = CAR_DEAF_LOSS;
     arm(c, CAR_T_F, now + LOSS_HOLD_MS);
@@ -4034,7 +4042,23 @@ static void s_answer(car_t *c, uint64_t now, bool req)
         if (c->req_mk != c->rx_mk && c->req_n > 0) {
             c->round_lv = c->req_lv;
             c->round_seen = 0; c->round_frames = c->req_n;
-            rx_score(c, c->req_lv, c->req_n, now);
+            /* With data both ways and the replies on DATAC16, another
+             * REQ for this same round means our answer was lost, not
+             * another loss of M's data. Remember its id as for a round.
+             * Not on a one-way stream: M has no data reading for the
+             * return probe, and needs the faster drop (ctlloss:0:0:1). */
+            bool return_loss = c->peer_data_ms && (c->last_nf || has_data(c)) &&
+                               my_ctl_mode(c) == ARQ_CONTROL_MODE;
+            if (return_loss) c->rx_mk = c->req_mk;
+            if (return_loss && c->req_lv > 0 && c->req_lv <= c->max_level &&
+                c->s_prev_lv > 0 && c->req_lv != c->rx_level && c->req_lv != c->poll_level) {
+                /* M fell back where we were not listening. A poll it
+                 * hears sets ok_lv to that rung (m_on_ctl): follow it
+                 * at CAR_T_W instead of penalising an untested rung. */
+                c->s_prev_lv = c->req_lv;
+            } else {
+                rx_score(c, c->req_lv, c->req_n, now);
+            }
             /* The opening round is charged once: M asks about it again only
              * because my answer was lost.  Charged on every ask, one lost
              * frame and three lost polls made the starting rung dead (sim,
