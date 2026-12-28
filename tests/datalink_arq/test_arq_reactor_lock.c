@@ -1417,9 +1417,164 @@ void test_data_reopen_keeps_the_call_held_for_the_station_id(void)
     uint8_t next[50] = { 2 };
     TEST_ASSERT_EQUAL_INT(0, write_buffer(g_app_tx_buf, next, sizeof(next)));
     size_t dropped = arq_discard_stale_tx();
-    sid_cancel_connect("test");
     TEST_ASSERT_EQUAL_size_t(0, dropped);
-    TEST_ASSERT_EQUAL_size_t(sizeof(next), arq_discard_stale_tx());
+    TEST_ASSERT_EQUAL_size_t(sizeof(next), size_buffer(g_app_tx_buf));
+    sid_cancel_connect("test");
+    TEST_ASSERT_EQUAL_size_t(0, arq_discard_stale_tx());
+}
+
+/* Cancelling a CONNECT held for a station ID need not end a session:
+ * the call hasn't reached the FSM. Its bytes have to go here, even
+ * behind another session's drain or with the next CONNECT on the bus. */
+static void hold_dial_for_id(bool draining)
+{
+    arq_fsm_init(&g_sess);
+    if (draining)
+    {
+        g_sess.conn_state = ARQ_CONN_CONNECTED;
+        g_sess.teardown = ARQ_TD_DRAINING;
+        snprintf(g_sess.remote_call, CALLSIGN_MAX_SIZE, "OLD");
+    }
+    snprintf(arq_conn.my_call_sign, CALLSIGN_MAX_SIZE, "AAA");
+    atomic_store(&g_sid_mode, STATION_ID_ALWAYS_ON);
+    const arq_cmd_msg_t dial = { .type = ARQ_CMD_CONNECT, .arg0 = "AAA", .arg1 = "BBB" };
+    TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_cmd(&dial));
+    dispatch_submitted_call();
+    TEST_ASSERT_EQUAL_STRING("BBB", g_sid_connect);
+    uint8_t byte = 17;
+    TEST_ASSERT_EQUAL_INT(0, arq_queue_data(&byte, 1));
+    expect_event(ARQ_EV_APP_DATA_READY);
+    TEST_ASSERT_EQUAL_INT(0, cb_fsm_tx_backlog());
+    TEST_ASSERT_EQUAL_size_t(1, size_buffer(g_app_tx_buf));
+}
+
+static void end_id_dial(void)
+{
+    sid_cancel_connect("test");
+    station_id_unowe(&g_sid, STATION_ID_OWED_END);
+    atomic_store(&g_sid_mode, STATION_ID_ALLOW);
+    g_host_told = false;
+    arq_conn.dst_addr[0] = '\0';
+    end_arrival();
+}
+
+void test_hangup_drops_the_held_calls_bytes_before_the_next_session(void)
+{
+    hold_dial_for_id(false);
+    const arq_cmd_msg_t hangup = { .type = ARQ_CMD_DISCONNECT };
+    handle_cmd(&hangup);
+    expect_event(ARQ_EV_APP_DISCONNECT);
+    size_t left = size_buffer(g_app_tx_buf);
+    bool clear = !atomic_load(&g_sid_holding) && !g_sid_connect[0];
+    /* The station is idle again: idle writes are permitted as before. */
+    uint8_t byte = 18;
+    int rc = arq_queue_data(&byte, 1);
+    end_id_dial();
+    TEST_ASSERT_TRUE(clear);
+    TEST_ASSERT_EQUAL_size_t(0, left);
+    TEST_ASSERT_EQUAL_INT(0, rc);
+}
+
+void test_client_exit_cannot_feed_the_held_call_into_an_old_drain(void)
+{
+    hold_dial_for_id(true);
+    const arq_cmd_msg_t quit = { .type = ARQ_CMD_CLIENT_DISCONNECT };
+    handle_cmd(&quit);
+    /* The command worker has removed the hold. The event loop is still
+     * draining OLD until it takes APP_DISCONNECT. */
+    int available = cb_fsm_tx_backlog();
+    uint8_t byte = 19;
+    int rc = arq_queue_data(&byte, 1);
+    cb_notify_disconnected(false);
+    int idle = arq_queue_data(&byte, 1);
+    end_id_dial();
+    TEST_ASSERT_EQUAL_INT(0, available);
+    TEST_ASSERT_EQUAL_INT(-1, rc);
+    TEST_ASSERT_EQUAL_INT(0, idle);
+}
+
+void test_abort_held_call_retires_bus_writes_without_losing_the_next_dial(void)
+{
+    hold_dial_for_id(false);
+    uint8_t tx[256], control[256];
+    data_tx_buffer_arq = circular_buf_init(tx, sizeof(tx));
+    data_tx_buffer_arq_control = circular_buf_init(control, sizeof(control));
+    const uint8_t old = 20, fresh = 21;
+    const arq_cmd_msg_t stop = { .type = ARQ_CMD_ABORT };
+    const arq_cmd_msg_t dial = { .type = ARQ_CMD_CONNECT, .arg0 = "AAA", .arg1 = "CCC" };
+    TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_payload(&old, 1));
+    TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_cmd(&stop));
+    TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_cmd(&dial));
+    TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_payload(&fresh, 1));
+    arq_cmd_msg_t cancel;
+    TEST_ASSERT_EQUAL_INT(0, arq_channel_bus_recv_cmd(&g_bus, &cancel));
+    handle_cmd(&cancel);
+    expect_event(ARQ_EV_APP_DISCONNECT);
+    dispatch_submitted_call();
+    TEST_ASSERT_EQUAL_STRING("CCC", g_sid_connect);
+    TEST_ASSERT_EQUAL_INT(0, chan_close(g_bus.tcp_payload));
+    arq_payload_bridge_worker(NULL);
+
+    size_t left = size_buffer(g_app_tx_buf);
+    uint8_t got = 0;
+    if (left)
+        TEST_ASSERT_EQUAL_INT(0, read_buffer(g_app_tx_buf, &got, 1));
+    circular_buf_free(data_tx_buffer_arq);
+    circular_buf_free(data_tx_buffer_arq_control);
+    data_tx_buffer_arq = data_tx_buffer_arq_control = NULL;
+    end_id_dial();
+
+    TEST_ASSERT_EQUAL_UINT(2, atomic_load(&g_payload_written));
+    TEST_ASSERT_EQUAL_size_t(1, left);
+    TEST_ASSERT_EQUAL_UINT8(fresh, got);
+}
+
+/* The held dial fills the ring, the bus, then the reactor's retry slot.
+ * Its cancellation must release the writer and retire all three. */
+void test_cancel_held_call_releases_a_full_ring_bus_and_retry(void)
+{
+    hold_dial_for_id(false);
+    static uint8_t rest[APP_TX_BUF_SIZE - 1];
+    TEST_ASSERT_EQUAL_INT(0, write_buffer(g_app_tx_buf, rest, sizeof(rest)));
+    const uint8_t b = 22;
+    for (int i = 0; i < ARQ_CH_CAP_TCP_PAYLOAD; i++)
+        TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_payload(&b, 1));
+    uint64_t ticket = UINT64_MAX;
+    TEST_ASSERT_EQUAL_INT(-1, arq_submit_tcp_piece(&b, 1, &ticket));
+    TEST_ASSERT_EQUAL_INT(EAGAIN, errno);
+
+    pthread_t writer;
+    TEST_ASSERT_EQUAL_INT(0, pthread_create(&writer, NULL, arq_payload_bridge_worker, NULL));
+    uint64_t until = mono_ms() + 5000;
+    while (chan_size(g_bus.tcp_payload) == ARQ_CH_CAP_TCP_PAYLOAD && mono_ms() < until)
+        pause_ms(1);
+    size_t waiting = chan_size(g_bus.tcp_payload);
+    pthread_mutex_lock(&g_sess_lock);
+    bool cancelled = sid_cancel_connect("test");
+    pthread_mutex_unlock(&g_sess_lock);
+    int rc = arq_submit_tcp_piece(&b, 1, &ticket);
+    chan_close(g_bus.tcp_payload);
+    until = mono_ms() + 2000;
+    while (!atomic_load(&g_payload_written) && mono_ms() < until)
+        pause_ms(1);
+    bool woke = atomic_load(&g_payload_written) != 0;
+    if (!woke)   /* Also let a broken implementation reach the assertions. */
+    {
+        pthread_mutex_lock(&g_app_tx_mtx);
+        reset_tx_locked();
+        pthread_mutex_unlock(&g_app_tx_mtx);
+    }
+    pthread_join(writer, NULL);
+    end_id_dial();
+
+    TEST_ASSERT_EQUAL_size_t(ARQ_CH_CAP_TCP_PAYLOAD - 1, waiting);
+    TEST_ASSERT_TRUE(cancelled);
+    TEST_ASSERT_TRUE(woke);
+    TEST_ASSERT_EQUAL_INT(0, rc);
+    TEST_ASSERT_EQUAL_UINT64(UINT64_MAX, ticket);
+    TEST_ASSERT_EQUAL_UINT(ARQ_CH_CAP_TCP_PAYLOAD, atomic_load(&g_payload_sent));
+    TEST_ASSERT_EQUAL_UINT(ARQ_CH_CAP_TCP_PAYLOAD, atomic_load(&g_payload_written));
+    TEST_ASSERT_EQUAL_size_t(0, size_buffer(g_app_tx_buf));
 }
 
 void test_a_repeated_disconnect_answered_releases_the_scanner(void)
@@ -1626,6 +1781,10 @@ int main(void)
     RUN_TEST(test_listen_off_during_peer_reply_releases_the_station_id);
     RUN_TEST(test_listen_off_behind_a_detached_disconnect_drops_the_id);
     RUN_TEST(test_data_reopen_keeps_the_call_held_for_the_station_id);
+    RUN_TEST(test_hangup_drops_the_held_calls_bytes_before_the_next_session);
+    RUN_TEST(test_client_exit_cannot_feed_the_held_call_into_an_old_drain);
+    RUN_TEST(test_abort_held_call_retires_bus_writes_without_losing_the_next_dial);
+    RUN_TEST(test_cancel_held_call_releases_a_full_ring_bus_and_retry);
     RUN_TEST(test_a_repeated_disconnect_answered_releases_the_scanner);
     RUN_TEST(test_a_long_answer_keeps_the_scanner_held);
     RUN_TEST(test_an_answer_that_never_ends_releases_the_scanner);

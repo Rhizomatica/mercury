@@ -327,6 +327,13 @@ teardown  Mut_dialabandon                  DialSelect         Accounted         
 teardown  Mut_dialblock                    DialSelect         Ready                  quick
 teardown  Mut_dialearly                    DialSelect         OnlyLive               quick
 teardown  Mut_dialstale                    DialSelect         OnlyLive               quick
+teardown  HeldWrites                       HeldWrites         ok                     quick
+teardown  Mut_holdbus                      HeldWrites         NoStale                quick
+teardown  Mut_holdring                     HeldWrites         NoStale                quick
+teardown  Mut_holdskip                     HeldWrites         WaitDial               quick
+teardown  Mut_holddrain                    HeldWrites         NoDrain                quick
+teardown  Mut_holdidle                     HeldWrites         KeepIdle               quick
+teardown  Mut_holdclear                    HeldWrites         KeepNew                quick
 teardown  RepeatEnd                        RepeatEnd          ok                     quick
 teardown  RepeatEnd_reached                RepeatEnd          NeverRepeated          quick
 teardown  Mut_repsilent                    RepeatEnd          ok                     quick

@@ -395,6 +395,17 @@ earlier live writes, forget old refusals, release only one accepted
 write, leak an abandoned piece, wait on a pending writer, write
 before dispatch, or skip the session check once ring space opens.
 
+**HeldWrites**: cancel a CONNECT held for a station ID. A session
+underneath may still drain. A later CONNECT and its bytes can already
+be on the buses. Retire the cancelled bytes both in the ring and in
+transit (NoStale), before the older session can read them (NoDrain).
+Preserve idle writes (KeepIdle) and bytes for the next dial (KeepNew),
+but wait for that dial to be taken (WaitDial). Ready checks enabled
+steps, not fairness. Mutants keep ring or bus bytes, start an idle
+generation during a drain or not at all, skip the next dial, or
+clear its bytes on the previous end. No refusal, incoming call or
+channel timing is modelled here.
+
 The ABORT hold (#560).  The DISCONNECTED at the ABORT is what BPQ32's port
 takes as the session's end: its scan restarts 15 s later, and at BW500 the
 peer's frame on the air can outlast that (2026-11-13, K7EK's ABORT at

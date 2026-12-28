@@ -758,6 +758,23 @@ static void cb_notify_cancelpending(void)
     HLOGI(LOG_COMP, "Incoming connection cancelled");
 }
 
+/* Retire this generation on both sides of the payload bus. A CONNECT
+ * already submitted owns the next one; otherwise start an empty one for
+ * idle writes, but not while an old session could still drain them.
+ * Under g_app_tx_mtx. Returns whether a CONNECT is pending. */
+static bool retire_tx_locked(bool idle)
+{
+    pthread_mutex_lock(&g_submit_mtx);
+    g_connect_floor = g_connect_handled + 1;
+    g_dial_refused = false;
+    bool pending_dial = g_connect_sent != g_connect_handled;
+    if (idle && !pending_dial)
+        g_connect_handled = ++g_connect_sent;
+    pthread_mutex_unlock(&g_submit_mtx);
+    reset_tx_locked();
+    return pending_dial;
+}
+
 static void cb_notify_disconnected(bool to_no_client)
 {
     (void)to_no_client;
@@ -808,18 +825,7 @@ static void cb_notify_disconnected(bool to_no_client)
      * last delivered bytes have time to drain to the TCP socket before the
      * next session clears the buffer. */
     pthread_mutex_lock(&g_app_tx_mtx);
-    /* End this generation on both sides of the payload bus. A CONNECT
-     * already submitted owns the next generation; otherwise start an
-     * empty one for writes the host makes while idle. g_submit_mtx
-     * only surrounds nonblocking sends and never takes other locks. */
-    pthread_mutex_lock(&g_submit_mtx);
-    g_connect_floor = g_connect_handled + 1;
-    g_dial_refused = false;
-    bool pending_dial = g_connect_sent != g_connect_handled;
-    if (!pending_dial)
-        g_connect_handled = ++g_connect_sent;
-    pthread_mutex_unlock(&g_submit_mtx);
-    reset_tx_locked();
+    bool pending_dial = retire_tx_locked(true);
     /* Keys go, and so does any partial inbound record: its plaintext prefix
      * is never delivered.  A failed one stays so until DISCONNECTED is out:
      * BUFFER's count goes by it (buffer_shown_locked). */
@@ -2476,6 +2482,11 @@ static bool sid_cancel_connect(const char *why)
     if (!g_sid_connect[0])
         return false;
     HLOGI(LOG_COMP, "%s: the CONNECT to %s held for the station ID is cancelled", why, g_sid_connect);
+    /* No FSM session may ever have existed for this CONNECT. Retire
+     * its ring, held and in-transit bytes before releasing the hold. */
+    pthread_mutex_lock(&g_app_tx_mtx);
+    retire_tx_locked(!arq_fsm_notice_owed(&g_sess));
+    pthread_mutex_unlock(&g_app_tx_mtx);
     g_sid_connect[0] = '\0';
     atomic_store(&g_sid_holding, false);
     station_id_unowe(&g_sid, STATION_ID_OWED_CALL);
