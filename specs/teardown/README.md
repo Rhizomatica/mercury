@@ -331,7 +331,7 @@ and `test_car_ctl_loss_caller_abort_tells_the_callee`, check that.
 
 The host during a peer's hang-up (**ReplyQueue**).  From the peer's
 DISCONNECT until our reply is out the connection state already reads
-DISCONNECTED.  The command bridge must still clear the old queue on a
+DISCONNECTED.  The event loop must still clear the old queue on a
 redial, before the next call owns it.  Reopening the data socket must
 then keep the new bytes even while the call is deferred or held for a
 station ID.  LISTEN OFF or ABORT cancels an unqueued reply; only LISTEN
@@ -340,6 +340,27 @@ queued may finish.  The six mutants miss a flush in either phase, lose
 either kind of held call's bytes, key late, or rearm the ID.  This
 single-redial model starts at command handling and application queue
 writes.  It does not order the separate TCP command and payload buses.
+
+The two host buses (**RedialBus**).  The reactor stamps a CONNECT and
+each following write with the same ticket.  A held write keeps its
+original ticket on EAGAIN.  The command worker can post the dial while
+a peer DISCONNECT is already in the loop's detached batch.  The loop
+therefore decides the cutover at dispatch.  Each later write waits
+for that decision; stale writes can leave a full bus without entering
+the ring.  A refused dial to a different peer on a live session must
+not send that peer's bytes to the current station.  Closing the data
+socket cannot clear a pending dial's bytes.
+
+The ring holds one whole write.  Explore one dial at a peer end, two
+dials both deferred before that end completes, or one refused live
+dial.  No incoming CALL, station ID, cancellation or partial write in
+this model.  NoOld, KeepNew and LivePeer check ownership; Ready checks
+that some step remains possible before completion, not fairness of a
+particular thread.  The eight mutants clear late or on socket reopen,
+admit stale data, relabel a retry, write before dispatch, wait for
+space while holding a lock, flush on a stale snapshot, or write for
+a refused dial.  The C reactor tests also exercise event-queue pressure,
+shutdown and the message store.
 
 The ABORT hold (#560).  The DISCONNECTED at the ABORT is what BPQ32's port
 takes as the session's end: its scan restarts 15 s later, and at BW500 the

@@ -256,6 +256,7 @@ static _Atomic bool tnc_host_data_held = false;
  * thread touches it. */
 static uint8_t held_payload[TCP_BLOCK_SIZE];
 static size_t  held_payload_len = 0;
+static uint64_t held_payload_ticket;
 
 /* Is a piece of the host's data held back from a full ARQ queue (the data
  * socket unread meanwhile)?  Reactor thread only. */
@@ -1794,16 +1795,13 @@ static void refuse_client(refusals_t *r, int fd, int holder, uint64_t now_ms)
 /* held_payload, held_payload_len: declared above host_data_held(). */
 
 /* Queue the held piece if the bus takes it now; true when none is held.
- *
- * A piece held when a call ends goes on the next pass that sees no call up
- * (dropped, as before); if the host places its next CONNECT before such a
- * pass, the piece joins the next session -- as do the messages already on
- * the bus in that case, an old window this does not widen. */
+ * Retry with the ticket from recv even if the control port has since
+ * taken a CONNECT to another station. */
 static bool flush_held_payload(void)
 {
     if (held_payload_len == 0)
         return true;
-    if (arq_submit_tcp_payload(held_payload, held_payload_len) != 0)
+    if (arq_submit_tcp_piece(held_payload, held_payload_len, &held_payload_ticket) != 0)
         return false;
     held_payload_len = 0;
     tnc_send_buffer((uint32_t)arq_buffered_bytes_snapshot());
@@ -2303,7 +2301,8 @@ void *arq_reactor_thread(void *port)
                     HLOGD("tcp-data", "recv %zd bytes from data client", n);
                     atomic_store(&tnc_last_data_rx_ms, monotonic_ms());
                     atomic_store(&tnc_last_host_traffic_ms, monotonic_ms());
-                    int queued = arq_submit_tcp_payload(rx_buf, (size_t)n);
+                    held_payload_ticket = UINT64_MAX;
+                    int queued = arq_submit_tcp_piece(rx_buf, (size_t)n, &held_payload_ticket);
                     if (queued == 0)
                         tnc_send_buffer((uint32_t)arq_buffered_bytes_snapshot());
                     else if (errno == EAGAIN && (size_t)n <= sizeof(held_payload) && arq_call_in_progress())

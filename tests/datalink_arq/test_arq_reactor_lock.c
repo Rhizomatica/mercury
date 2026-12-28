@@ -146,6 +146,8 @@ static uint8_t rx_storage[DATA_RX_BUFFER_SIZE];
 void setUp(void)
 {
     g_evq_head = g_evq_tail = g_evq_count = 0;
+
+    g_connect_sent = g_connect_floor = g_connect_handled = g_refused_from = 0;
     atomic_store(&g_payload_sent, 0);
     atomic_store(&g_payload_written, 0);
     data_rx_buffer_arq = circular_buf_init(rx_storage, DATA_RX_BUFFER_SIZE);
@@ -682,6 +684,22 @@ static void peer_ended(void)
     TEST_ASSERT_EQUAL_INT(ARQ_TD_REPLYING, g_sess.teardown);
 }
 
+static void take_connect(void)
+{
+    arq_event_t ev;
+    pthread_mutex_lock(&g_evq_lock);
+    while (g_evq_count && g_evq[g_evq_head].id == ARQ_EV_APP_DATA_READY)
+        evq_pop_locked(&ev);
+    bool got = evq_pop_locked(&ev);
+    pthread_cond_signal(&g_evq_room);
+    pthread_mutex_unlock(&g_evq_lock);
+    TEST_ASSERT_TRUE(got);
+    TEST_ASSERT_EQUAL_INT(ARQ_EV_APP_CONNECT, ev.id);
+    pthread_mutex_lock(&g_sess_lock);
+    dispatch_connect(&ev);
+    pthread_mutex_unlock(&g_sess_lock);
+}
+
 static void redial_during_reply(bool keyed)
 {
     peer_ended();
@@ -695,7 +713,7 @@ static void redial_during_reply(bool keyed)
     TEST_ASSERT_EQUAL_INT(0, write_buffer(g_app_tx_buf, old, sizeof(old)));
     arq_cmd_msg_t cmd = { .type = ARQ_CMD_CONNECT, .arg0 = "AAA", .arg1 = "BBB" };
     handle_cmd(&cmd);
-    expect_event(ARQ_EV_APP_CONNECT);
+    take_connect();
     size_t left = size_buffer(g_app_tx_buf);
     end_arrival();
     TEST_ASSERT_EQUAL_size_t_MESSAGE(0, left, "old bytes would go to the new station");
@@ -709,6 +727,375 @@ void test_redial_drops_old_bytes_before_the_peer_reply(void)
 void test_redial_drops_old_bytes_during_the_peer_reply(void)
 {
     redial_during_reply(true);
+}
+
+/* The reactor holds a piece when the payload bus is full and retries
+ * it after the control port has already crossed the redial. */
+void test_data_held_by_the_reactor_does_not_follow_a_redial(void)
+{
+    peer_ended();
+    uint8_t old = 1;
+    for (int i = 0; i < ARQ_CH_CAP_TCP_PAYLOAD; i++)
+        TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_payload(&old, 1));
+    uint64_t ticket = UINT64_MAX;
+    TEST_ASSERT_NOT_EQUAL(0, arq_submit_tcp_piece(&old, 1, &ticket));
+    TEST_ASSERT_EQUAL_INT(EAGAIN, errno);
+    arq_cmd_msg_t cmd = { .type = ARQ_CMD_CONNECT, .arg0 = "AAA", .arg1 = "BBB" };
+    TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_cmd(&cmd));
+    arq_cmd_msg_t sent;
+    TEST_ASSERT_EQUAL_INT(0, arq_channel_bus_recv_cmd(&g_bus, &sent));
+    handle_cmd(&sent);
+    take_connect();
+
+    arq_bytes_msg_t first;
+    TEST_ASSERT_EQUAL_INT(0, arq_channel_bus_recv_payload(&g_bus, &first));
+    atomic_fetch_add(&g_payload_written, 1);
+    TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_piece(&old, 1, &ticket));
+    TEST_ASSERT_EQUAL_INT(0, chan_close(g_bus.tcp_payload));
+    arq_payload_bridge_worker(NULL);
+    end_arrival();
+    TEST_ASSERT_EQUAL_size_t(0, size_buffer(g_app_tx_buf));
+}
+
+/* On an ordinary disconnect the callback empties the ring. It must
+ * invalidate writes already on their way to the ring as well. */
+void test_disconnected_callback_drops_old_payload_still_on_the_bus(void)
+{
+    peer_ended();
+    uint8_t old = 1;
+    TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_payload(&old, 1));
+    cb_notify_disconnected(false);
+    TEST_ASSERT_EQUAL_INT(0, chan_close(g_bus.tcp_payload));
+    arq_payload_bridge_worker(NULL);
+    end_arrival();
+    TEST_ASSERT_EQUAL_size_t(0, size_buffer(g_app_tx_buf));
+}
+
+/* The old reply's TX_COMPLETE may be ahead of the CONNECT in the
+ * event queue. Ending the old session must not drop the new bytes. */
+void test_completion_ahead_of_queued_connect_keeps_the_new_bytes(void)
+{
+    peer_ended();
+    arq_cmd_msg_t cmd = { .type = ARQ_CMD_CONNECT, .arg0 = "AAA", .arg1 = "BBB" };
+    TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_cmd(&cmd));
+    arq_cmd_msg_t sent;
+    TEST_ASSERT_EQUAL_INT(0, arq_channel_bus_recv_cmd(&g_bus, &sent));
+    handle_cmd(&sent);
+    uint8_t next[50] = { 2 };
+    TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_payload(next, sizeof(next)));
+    chan_close(g_bus.tcp_payload);
+    cb_notify_disconnected(false);
+    g_sess.teardown = ARQ_TD_NONE;
+    take_connect();
+    arq_payload_bridge_worker(NULL);
+    end_arrival();
+    TEST_ASSERT_EQUAL_size_t(sizeof(next), size_buffer(g_app_tx_buf));
+}
+
+/* A second dial can already be in the command channel when the old
+ * session ends. Its generation is pending, not the idle generation. */
+void test_disconnect_keeps_a_submitted_but_not_handled_connect(void)
+{
+    peer_ended();
+    uint8_t old = 1, next[50] = { 2 };
+    TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_payload(&old, 1));
+    arq_cmd_msg_t cmd = { .type = ARQ_CMD_CONNECT, .arg0 = "AAA", .arg1 = "BBB" };
+    TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_cmd(&cmd));
+    TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_payload(next, sizeof(next)));
+    cb_notify_disconnected(false);
+    g_sess.teardown = ARQ_TD_NONE;
+    arq_cmd_msg_t sent;
+    TEST_ASSERT_EQUAL_INT(0, arq_channel_bus_recv_cmd(&g_bus, &sent));
+    handle_cmd(&sent);
+    take_connect();
+    chan_close(g_bus.tcp_payload);
+    arq_payload_bridge_worker(NULL);
+    end_arrival();
+    TEST_ASSERT_EQUAL_size_t(sizeof(next), size_buffer(g_app_tx_buf));
+}
+
+/* RX_DISCONNECT can be detached by the loop but not yet dispatched
+ * while the command worker observes CONNECTED and posts a new dial. */
+void test_redial_behind_a_peer_end_not_yet_dispatched(void)
+{
+    static const arq_fsm_callbacks_t cbs = { .send_tx_frame = no_frame, .send_pattern = no_pattern };
+    arq_fsm_set_callbacks(&cbs);
+    arq_fsm_init(&g_sess);
+    g_sess.conn_state = ARQ_CONN_CONNECTED;
+    g_sess.session_id = 5;
+    uint8_t prior[200] = { 1 }, next[50] = { 2 }, got[sizeof(next)];
+    TEST_ASSERT_EQUAL_INT(0, write_buffer(g_app_tx_buf, prior, sizeof(prior)));
+    arq_cmd_msg_t cmd = { .type = ARQ_CMD_CONNECT, .arg0 = "AAA", .arg1 = "BBB" }, sent;
+    TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_cmd(&cmd));
+    TEST_ASSERT_EQUAL_INT(0, arq_channel_bus_recv_cmd(&g_bus, &sent));
+    handle_cmd(&sent);
+    TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_payload(next, sizeof(next)));
+    chan_close(g_bus.tcp_payload);
+    pthread_t writer;
+    TEST_ASSERT_EQUAL_INT(0, pthread_create(&writer, NULL, arq_payload_bridge_worker, NULL));
+
+    dispatch(ARQ_EV_RX_DISCONNECT);  /* already taken ahead of the CONNECT */
+    take_connect();
+    pthread_join(writer, NULL);
+    TEST_ASSERT_EQUAL_STRING("BBB", g_sess.pending_connect_call[0] ?
+                             g_sess.pending_connect_call : g_sess.remote_call);
+    end_arrival();
+    TEST_ASSERT_EQUAL_size_t(sizeof(next), size_buffer(g_app_tx_buf));
+    TEST_ASSERT_EQUAL_INT(0, read_buffer(g_app_tx_buf, got, sizeof(got)));
+    TEST_ASSERT_EQUAL_MEMORY(next, got, sizeof(next));
+}
+
+/* Ignoring a dial for a different station on a live call must not
+ * redirect writes for that dial back to the current station. */
+void test_rejected_dial_does_not_send_late_bytes_to_the_live_peer(void)
+{
+    snprintf(g_sess.remote_call, CALLSIGN_MAX_SIZE, "OLD");
+    snprintf(arq_conn.dst_addr, CALLSIGN_MAX_SIZE, "OLD");
+    uint8_t prior = 9, got;
+    TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_payload(&prior, 1));
+    arq_cmd_msg_t cmd = { .type = ARQ_CMD_CONNECT, .arg0 = "AAA", .arg1 = "BBB" }, sent;
+    TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_cmd(&cmd));
+    uint8_t other = 1;
+    TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_payload(&other, 1));
+    TEST_ASSERT_EQUAL_INT(0, arq_channel_bus_recv_cmd(&g_bus, &sent));
+    handle_cmd(&sent);
+    take_connect();
+    TEST_ASSERT_EQUAL_INT(-1, arq_submit_tcp_payload(&other, 1));
+    TEST_ASSERT_EQUAL_INT(ECANCELED, errno);
+    chan_close(g_bus.tcp_payload);
+    arq_payload_bridge_worker(NULL);
+    TEST_ASSERT_EQUAL_STRING("OLD", arq_conn.dst_addr);
+    TEST_ASSERT_EQUAL_size_t(1, size_buffer(g_app_tx_buf));
+    TEST_ASSERT_EQUAL_INT(0, read_buffer(g_app_tx_buf, &got, 1));
+    TEST_ASSERT_EQUAL_UINT8(prior, got);
+    TEST_ASSERT_EQUAL_UINT(2, atomic_load(&g_payload_sent));
+    g_sess.remote_call[0] = arq_conn.dst_addr[0] = '\0';
+}
+
+/* Fill all the slots with uncoalescible events, as if the loop were
+ * busy with a long dispatch. A CONNECT is a fence, not a hint. */
+static void fill_events_and_dial(bool shutdown)
+{
+    peer_ended();
+    arq_event_t tick = { .id = ARQ_EV_TIMER_RETRY };
+    for (int i = 0; i < ARQ_EV_QUEUE_CAP; i++)
+        TEST_ASSERT_TRUE(evq_push(&tick));
+    arq_cmd_msg_t cmd = { .type = ARQ_CMD_CONNECT, .arg0 = "AAA", .arg1 = "BBB" };
+    TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_cmd(&cmd));
+    uint8_t next = 1;
+    TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_payload(&next, 1));
+    pthread_t writer, commands;
+    g_running = true;
+    TEST_ASSERT_EQUAL_INT(0, pthread_create(&commands, NULL, arq_cmd_bridge_worker, NULL));
+    TEST_ASSERT_EQUAL_INT(0, pthread_create(&writer, NULL, arq_payload_bridge_worker, NULL));
+    uint64_t until = mono_ms() + 5000;
+    while ((chan_size(g_bus.tcp_payload) || chan_size(g_bus.tcp_cmd)) && mono_ms() < until)
+        pause_ms(1);
+    chan_close(g_bus.tcp_cmd);
+    chan_close(g_bus.tcp_payload);
+    if (shutdown)
+    {
+        g_initialized = false;
+        g_running = false;
+        pthread_mutex_lock(&g_app_tx_mtx);
+        pthread_cond_broadcast(&g_tx_changed);
+        pthread_mutex_unlock(&g_app_tx_mtx);
+        pthread_mutex_lock(&g_evq_lock);
+        pthread_cond_broadcast(&g_evq_room);
+        pthread_mutex_unlock(&g_evq_lock);
+    }
+    else
+    {
+        pthread_mutex_lock(&g_evq_lock);
+        while (evq_pop_locked(&tick))
+            ;
+        pthread_cond_signal(&g_evq_room);
+        while (!g_evq_count)
+            pthread_cond_wait(&g_evq_cond, &g_evq_lock);
+        pthread_mutex_unlock(&g_evq_lock);
+        take_connect();
+    }
+    pthread_join(commands, NULL);
+    pthread_join(writer, NULL);
+    g_running = false;
+    TEST_ASSERT_EQUAL_UINT(1, atomic_load(&g_cmd_handled));
+    TEST_ASSERT_EQUAL_UINT(1, atomic_load(&g_payload_written));
+    TEST_ASSERT_EQUAL_size_t(shutdown ? 0 : 1, size_buffer(g_app_tx_buf));
+    if (!shutdown)
+        TEST_ASSERT_EQUAL_STRING("BBB", g_sess.pending_connect_call[0] ?
+                                 g_sess.pending_connect_call : g_sess.remote_call);
+    end_arrival();
+}
+
+void test_redial_waits_for_a_full_event_queue(void)
+{
+    fill_events_and_dial(false);
+}
+
+void test_shutdown_with_an_outstanding_dial_and_a_full_event_queue(void)
+{
+    fill_events_and_dial(true);
+}
+
+/* A message sent immediately after CONNECT belongs to the new peer,
+ * even when the command bridge hasn't read the dial yet. */
+void test_redial_records_only_new_lines_against_the_new_peer(void)
+{
+    char path[] = "/tmp/mercury-redial-XXXXXX";
+    int fd = mkstemp(path);
+    TEST_ASSERT_TRUE(fd >= 0);
+    close(fd);
+    TEST_ASSERT_EQUAL_INT(0, msg_store_init(path, 8));
+    peer_ended();
+    snprintf(arq_conn.dst_addr, CALLSIGN_MAX_SIZE, "OLD");
+    const uint8_t prior[] = "old line\n", next[] = "new line\n";
+    msg_store_feed(MSG_PLANE_ARQ, MSG_DIR_TX, "OLD", (const uint8_t *)"tail ", 5);
+    TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_payload(prior, sizeof(prior) - 1));
+    arq_cmd_msg_t cmd = { .type = ARQ_CMD_CONNECT, .arg0 = "AAA", .arg1 = "BBB" }, sent;
+    TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_cmd(&cmd));
+    TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_payload(next, sizeof(next) - 1));
+    TEST_ASSERT_EQUAL_INT(0, arq_channel_bus_recv_cmd(&g_bus, &sent));
+    handle_cmd(&sent);
+    take_connect();
+    chan_close(g_bus.tcp_payload);
+    arq_payload_bridge_worker(NULL);
+    char line[512] = {0};
+    size_t count = msg_store_count();
+    msg_store_get(0, line, sizeof(line));
+    msg_store_shutdown();
+    remove(path);
+    end_arrival();
+
+    TEST_ASSERT_EQUAL_size_t(1, count);
+    TEST_ASSERT_NOT_NULL(strstr(line, "\"peer\":\"BBB\""));
+    TEST_ASSERT_NOT_NULL(strstr(line, "\"text\":\"new line\""));
+}
+
+/* The payload bridge has not yet run. A CONNECT to another station
+ * crosses the old payload in the other channel. */
+void test_redial_drops_only_pre_connect_bytes_still_on_the_payload_bus(void)
+{
+    peer_ended();
+    uint8_t old[200] = { 1 }, next[50] = { 2 }, got[sizeof(next)];
+    TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_payload(old, sizeof(old)));
+    arq_cmd_msg_t cmd = { .type = ARQ_CMD_CONNECT, .arg0 = "AAA", .arg1 = "BBB" };
+    TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_cmd(&cmd));
+    TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_payload(next, sizeof(next)));
+    arq_cmd_msg_t sent;
+    TEST_ASSERT_EQUAL_INT(0, arq_channel_bus_recv_cmd(&g_bus, &sent));
+    handle_cmd(&sent);
+    take_connect();
+    TEST_ASSERT_EQUAL_INT(0, chan_close(g_bus.tcp_payload));
+    arq_payload_bridge_worker(NULL);
+
+    size_t left = size_buffer(g_app_tx_buf);
+    end_arrival();
+    TEST_ASSERT_EQUAL_size_t(sizeof(next), left);
+    TEST_ASSERT_EQUAL_INT(0, read_buffer(g_app_tx_buf, got, sizeof(got)));
+    TEST_ASSERT_EQUAL_MEMORY(next, got, sizeof(next));
+}
+
+/* Let the data worker reach the new write before CONNECT is handled,
+ * or stall it with an old write on a full ring. Both are legal orders. */
+static void crossing_writes(bool full)
+{
+    peer_ended();
+    static uint8_t prior[APP_TX_BUF_SIZE];
+    uint8_t old[200] = { 1 }, next[50] = { 2 }, got[sizeof(next)];
+    if (full)
+        TEST_ASSERT_EQUAL_INT(0, write_buffer(g_app_tx_buf, prior, sizeof(prior)));
+    TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_payload(old, sizeof(old)));
+    arq_cmd_msg_t cmd = { .type = ARQ_CMD_CONNECT, .arg0 = "AAA", .arg1 = "BBB" };
+    TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_cmd(&cmd));
+    TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_payload(next, sizeof(next)));
+    arq_cmd_msg_t sent;
+    TEST_ASSERT_EQUAL_INT(0, arq_channel_bus_recv_cmd(&g_bus, &sent));
+
+    pthread_t writer;
+    TEST_ASSERT_EQUAL_INT(0, pthread_create(&writer, NULL, arq_payload_bridge_worker, NULL));
+    uint64_t until = mono_ms() + 5000;
+    while (chan_size(g_bus.tcp_payload) > (full ? 1 : 0) && mono_ms() < until)
+        pause_ms(1);
+    size_t pending = chan_size(g_bus.tcp_payload);
+    size_t before = size_buffer(g_app_tx_buf);
+    handle_cmd(&sent);
+    take_connect();
+    chan_close(g_bus.tcp_payload);
+    pthread_join(writer, NULL);
+    end_arrival();
+    TEST_ASSERT_EQUAL_size_t(full ? 1 : 0, pending);
+    TEST_ASSERT_EQUAL_size_t(full ? sizeof(prior) : sizeof(old), before);
+    TEST_ASSERT_EQUAL_UINT(2, atomic_load(&g_payload_written));
+    TEST_ASSERT_EQUAL_size_t(sizeof(next), size_buffer(g_app_tx_buf));
+    TEST_ASSERT_EQUAL_INT(0, read_buffer(g_app_tx_buf, got, sizeof(got)));
+    TEST_ASSERT_EQUAL_MEMORY(next, got, sizeof(next));
+}
+
+void test_redial_keeps_new_bytes_when_payload_bridge_runs_first(void)
+{
+    crossing_writes(false);
+}
+
+void test_redial_discards_a_blocked_write_when_the_ring_was_full(void)
+{
+    crossing_writes(true);
+}
+
+void test_a_refused_connect_on_a_full_command_bus_does_not_hold_writes(void)
+{
+    arq_cmd_msg_t cmd = { .type = ARQ_CMD_CLIENT_CONNECT };
+    for (int i = 0; i < ARQ_CH_CAP_TCP_CMD; i++)
+        TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_cmd(&cmd));
+    cmd.type = ARQ_CMD_CONNECT;
+    TEST_ASSERT_NOT_EQUAL(0, arq_submit_tcp_cmd(&cmd));
+    TEST_ASSERT_EQUAL_UINT64(0, g_connect_sent);
+    uint8_t next[50] = { 2 };
+    TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_payload(next, sizeof(next)));
+    TEST_ASSERT_EQUAL_INT(0, chan_close(g_bus.tcp_payload));
+    arq_payload_bridge_worker(NULL);
+    TEST_ASSERT_EQUAL_size_t(sizeof(next), size_buffer(g_app_tx_buf));
+}
+
+/* A peer reply is still not idle in the short window in which the
+ * command bridge accepted CONNECT but the FSM has not yet seen it. */
+void test_socket_closed_before_the_fsm_takes_the_redial(void)
+{
+    peer_ended();
+    arq_cmd_msg_t cmd = { .type = ARQ_CMD_CONNECT, .arg0 = "AAA", .arg1 = "BBB" };
+    TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_cmd(&cmd));
+    arq_cmd_msg_t sent;
+    TEST_ASSERT_EQUAL_INT(0, arq_channel_bus_recv_cmd(&g_bus, &sent));
+    handle_cmd(&sent);
+    uint8_t next[50] = { 2 };
+    TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_payload(next, sizeof(next)));
+    chan_close(g_bus.tcp_payload);
+    size_t lost = arq_discard_stale_tx();
+    take_connect();
+    arq_payload_bridge_worker(NULL);
+    end_arrival();
+    TEST_ASSERT_EQUAL_size_t(0, lost);
+    TEST_ASSERT_EQUAL_size_t(sizeof(next), size_buffer(g_app_tx_buf));
+}
+
+void test_shutdown_releases_a_payload_waiting_for_space(void)
+{
+    static uint8_t prior[APP_TX_BUF_SIZE];
+    TEST_ASSERT_EQUAL_INT(0, write_buffer(g_app_tx_buf, prior, sizeof(prior)));
+    uint8_t tail[50] = { 2 };
+    TEST_ASSERT_EQUAL_INT(0, arq_submit_tcp_payload(tail, sizeof(tail)));
+    pthread_t writer;
+    TEST_ASSERT_EQUAL_INT(0, pthread_create(&writer, NULL, arq_payload_bridge_worker, NULL));
+    uint64_t until = mono_ms() + 5000;
+    while (chan_size(g_bus.tcp_payload) && mono_ms() < until)
+        pause_ms(1);
+    g_initialized = false;
+    pthread_mutex_lock(&g_app_tx_mtx);
+    pthread_cond_broadcast(&g_tx_changed);
+    pthread_mutex_unlock(&g_app_tx_mtx);
+    chan_close(g_bus.tcp_payload);
+    pthread_join(writer, NULL);
+    TEST_ASSERT_EQUAL_UINT(1, atomic_load(&g_payload_written));
+    TEST_ASSERT_EQUAL_size_t(sizeof(prior), size_buffer(g_app_tx_buf));
 }
 
 void test_data_reopen_keeps_a_queued_redials_bytes(void)
@@ -936,6 +1323,21 @@ int main(void)
     RUN_TEST(test_abort_hold_is_bounded_even_if_the_tx_worker_stalls);
     RUN_TEST(test_redial_drops_old_bytes_before_the_peer_reply);
     RUN_TEST(test_redial_drops_old_bytes_during_the_peer_reply);
+    RUN_TEST(test_redial_drops_only_pre_connect_bytes_still_on_the_payload_bus);
+    RUN_TEST(test_redial_records_only_new_lines_against_the_new_peer);
+    RUN_TEST(test_rejected_dial_does_not_send_late_bytes_to_the_live_peer);
+    RUN_TEST(test_redial_waits_for_a_full_event_queue);
+    RUN_TEST(test_shutdown_with_an_outstanding_dial_and_a_full_event_queue);
+    RUN_TEST(test_redial_behind_a_peer_end_not_yet_dispatched);
+    RUN_TEST(test_completion_ahead_of_queued_connect_keeps_the_new_bytes);
+    RUN_TEST(test_disconnect_keeps_a_submitted_but_not_handled_connect);
+    RUN_TEST(test_data_held_by_the_reactor_does_not_follow_a_redial);
+    RUN_TEST(test_disconnected_callback_drops_old_payload_still_on_the_bus);
+    RUN_TEST(test_redial_keeps_new_bytes_when_payload_bridge_runs_first);
+    RUN_TEST(test_redial_discards_a_blocked_write_when_the_ring_was_full);
+    RUN_TEST(test_a_refused_connect_on_a_full_command_bus_does_not_hold_writes);
+    RUN_TEST(test_socket_closed_before_the_fsm_takes_the_redial);
+    RUN_TEST(test_shutdown_releases_a_payload_waiting_for_space);
     RUN_TEST(test_data_reopen_keeps_a_queued_redials_bytes);
     RUN_TEST(test_listen_off_during_peer_reply_releases_the_station_id);
     RUN_TEST(test_data_reopen_keeps_the_call_held_for_the_station_id);

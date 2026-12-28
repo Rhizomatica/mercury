@@ -302,6 +302,15 @@ teardown  Mut_fsmbytes                     ReplyQueue         KeepNew           
 teardown  Mut_idbytes                      ReplyQueue         KeepNew                quick
 teardown  Mut_keylate                      ReplyQueue         NoLate                 quick
 teardown  Mut_rearmid                      ReplyQueue         NoRearm                quick
+teardown  RedialBus                        RedialBus          ok                     quick
+teardown  Mut_buslate                      RedialBus          KeepNew                quick
+teardown  Mut_busidle                      RedialBus          KeepNew                quick
+teardown  Mut_busold                       RedialBus          NoOld                  quick
+teardown  Mut_busretry                     RedialBus          NoOld                  quick
+teardown  Mut_busearly                     RedialBus          KeepNew                quick
+teardown  Mut_busblock                     RedialBus          Ready                  quick
+teardown  Mut_bussnap                      RedialBus          NoOld                  quick
+teardown  Mut_busrefuse                    RedialBus          LivePeer               quick
 teardown  RepeatEnd                        RepeatEnd          ok                     quick
 teardown  RepeatEnd_reached                RepeatEnd          NeverRepeated          quick
 teardown  Mut_repsilent                    RepeatEnd          ok                     quick

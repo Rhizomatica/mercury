@@ -97,9 +97,9 @@ int arq_submit_tcp_cmd(const arq_cmd_msg_t *cmd)
     return arq_submit_return;
 }
 
-int arq_submit_tcp_payload(const uint8_t *data, size_t len)
+int arq_submit_tcp_piece(const uint8_t *data, size_t len, uint64_t *ticket)
 {
-    (void)data; (void)len;
+    (void)data; (void)len; (void)ticket;
     return 0;
 }
 

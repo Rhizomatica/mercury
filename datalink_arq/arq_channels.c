@@ -137,7 +137,8 @@ int arq_channel_bus_try_send_cmd(arq_channel_bus_t *bus, const arq_cmd_msg_t *ms
     return 0;
 }
 
-int arq_channel_bus_try_send_payload(arq_channel_bus_t *bus, const uint8_t *data, size_t len)
+int arq_channel_bus_try_send_payload(arq_channel_bus_t *bus, const uint8_t *data, size_t len,
+                                     uint64_t connect_id)
 {
     chan_t *send_chans[1];
     void *send_msgs[1];
@@ -155,6 +156,7 @@ int arq_channel_bus_try_send_payload(arq_channel_bus_t *bus, const uint8_t *data
         return -1;
 
     copy->len = len;
+    copy->connect_id = connect_id;
     memcpy(copy->data, data, len);
     send_chans[0] = bus->tcp_payload;
     send_msgs[0] = copy;

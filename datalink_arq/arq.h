@@ -469,6 +469,10 @@ bool arq_wait_tcp_cmds_handled(int timeout_ms);
  */
 int arq_submit_tcp_payload(const uint8_t *data, size_t len);
 
+/* For the TCP reactor: initialize *ticket to UINT64_MAX on recv, then
+ * reuse it on EAGAIN. A retry belongs to the original session. */
+int arq_submit_tcp_piece(const uint8_t *data, size_t len, uint64_t *ticket);
+
 /**
  * @brief Clear legacy ARQ connection state and buffers.
  */
