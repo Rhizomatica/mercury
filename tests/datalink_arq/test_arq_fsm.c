@@ -1392,7 +1392,9 @@ void test_stale_accept_disconnect_waits_the_reply_guard(void)
     TEST_ASSERT_EQUAL_UINT(sent + 1, fake_send_tx_frame_fake.call_count);
     TEST_ASSERT_EQUAL_INT(PACKET_TYPE_ARQ_CONTROL, fake_send_tx_frame_fake.arg0_val);
     TEST_ASSERT_EQUAL_INT(ARQ_CONN_LISTENING, sess.conn_state);
-    TEST_ASSERT_EQUAL_UINT64(UINT64_MAX, sess.deadline_ms);
+    TEST_ASSERT_EQUAL_INT(ARQ_EV_TIMER_RETRY, sess.deadline_event);
+    TEST_ASSERT_EQUAL_UINT64(time_now_ms() + car_keydown_ms(sess.control_mode) + ARQ_CHANNEL_GUARD_MS,
+                             sess.deadline_ms);
 }
 
 void test_stale_accept_must_name_the_station_called(void)
@@ -1440,11 +1442,14 @@ static void queue_late_reply(void)
 void test_stale_accept_waits_for_queued_reply_to_air(void)
 {
     queue_late_reply();
+    uint64_t aired = sess.deadline_ms;
+    TEST_ASSERT_TRUE(aired != UINT64_MAX);
     unsigned sent = fake_send_tx_frame_fake.call_count;
     arq_event_t old = make_event(ARQ_EV_RX_ACCEPT);
     old.session_id = sess.session_id;
     arq_fsm_dispatch(&sess, &old);
-    TEST_ASSERT_EQUAL_UINT64(UINT64_MAX, sess.deadline_ms);
+    TEST_ASSERT_EQUAL_UINT64(aired, sess.deadline_ms);
+    TEST_ASSERT_EQUAL_INT(ARQ_EV_TIMER_RETRY, sess.deadline_event);
     TEST_ASSERT_EQUAL_UINT(sent, fake_send_tx_frame_fake.call_count);
     TEST_ASSERT_FALSE_MESSAGE(arq_fsm_finished(&sess), "station ID waits for the queued reply");
 
@@ -1461,9 +1466,14 @@ void test_stale_accept_waits_for_queued_reply_to_air(void)
 void test_listen_toggle_does_not_unqueue_the_late_reply(void)
 {
     queue_late_reply();
+    uint64_t aired = sess.deadline_ms;
+    TEST_ASSERT_TRUE(aired != UINT64_MAX);
     unsigned sent = fake_send_tx_frame_fake.call_count;
+    mock_set_uptime_ms(time_now_ms() + 1);
     arq_event_t ev = make_event(ARQ_EV_APP_STOP_LISTEN);
     arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_UINT64(aired, sess.deadline_ms);
+    TEST_ASSERT_FALSE(arq_fsm_finished(&sess));
     ev = make_event(ARQ_EV_APP_LISTEN);
     arq_fsm_dispatch(&sess, &ev);
     TEST_ASSERT_EQUAL_INT(ARQ_CONN_LISTENING, sess.conn_state);
@@ -1471,7 +1481,8 @@ void test_listen_toggle_does_not_unqueue_the_late_reply(void)
     ev = make_event(ARQ_EV_RX_ACCEPT);
     ev.session_id = sess.session_id;
     arq_fsm_dispatch(&sess, &ev);
-    TEST_ASSERT_EQUAL_UINT64(UINT64_MAX, sess.deadline_ms);
+    TEST_ASSERT_EQUAL_UINT64(aired, sess.deadline_ms);
+    TEST_ASSERT_EQUAL_INT(ARQ_EV_TIMER_RETRY, sess.deadline_event);
     TEST_ASSERT_EQUAL_UINT(sent, fake_send_tx_frame_fake.call_count);
     ev = make_event(ARQ_EV_TX_COMPLETE);
     arq_fsm_dispatch(&sess, &ev);
@@ -4403,6 +4414,56 @@ static void hear_disconnect(arq_session_t *s, uint8_t id)
     arq_fsm_dispatch(s, &ev);
 }
 
+/* While our answer to a late ACCEPT is queued, a RETRY deadline is
+ * not the callee's invitation to answer a repeated DISCONNECT. */
+void test_late_reply_backstop_is_not_a_repeat_window(void)
+{
+    arq_fsm_callbacks_t cbs = test_callbacks;
+    cbs.send_pattern = seeded_pattern;
+    arq_fsm_set_callbacks(&cbs);
+    queue_late_reply();
+    uint64_t aired = sess.deadline_ms;
+    hear_disconnect(&sess, sess.session_id);
+    TEST_ASSERT_EQUAL_UINT64(aired, sess.deadline_ms);
+    TEST_ASSERT_EQUAL_INT(ARQ_EV_TIMER_RETRY, sess.deadline_event);
+    TEST_ASSERT_EQUAL_HEX16(0, sess.crc_seed);
+    TEST_ASSERT_FALSE(arq_fsm_finished(&sess));
+}
+
+void test_late_reply_completion_during_listen_off_releases_the_deadline(void)
+{
+    queue_late_reply();
+    arq_event_t ev = make_event(ARQ_EV_APP_STOP_LISTEN);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_DISCONNECTED, sess.conn_state);
+    TEST_ASSERT_FALSE(arq_fsm_finished(&sess));
+    ev = make_event(ARQ_EV_TX_COMPLETE);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_TRUE(arq_fsm_finished(&sess));
+    TEST_ASSERT_EQUAL_UINT64(UINT64_MAX, sess.deadline_ms);
+}
+
+void test_late_reply_expiry_while_not_listening_frees_the_timer(void)
+{
+    queue_late_reply();
+    arq_event_t ev = make_event(ARQ_EV_APP_STOP_LISTEN);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_TRUE(sess.deadline_ms != UINT64_MAX);
+    mock_set_uptime_ms(sess.deadline_ms);
+    TEST_ASSERT_TRUE(arq_fsm_finished(&sess));
+    /* As in the event loop: clear the timer before dispatch. */
+    sess.deadline_ms = UINT64_MAX;
+    ev = make_event(ARQ_EV_TIMER_RETRY);
+    arq_fsm_dispatch(&sess, &ev);
+    ev = make_event(ARQ_EV_APP_LISTEN);
+    arq_fsm_dispatch(&sess, &ev);
+    ev = make_event(ARQ_EV_RX_ACCEPT);
+    ev.session_id = sess.session_id;
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_EV_TIMER_ACK, sess.deadline_event);
+    TEST_ASSERT_EQUAL_UINT64(time_now_ms() + ARQ_CHANNEL_GUARD_MS, sess.deadline_ms);
+}
+
 /* A callee's session ended on the caller's DISCONNECT, answered once. */
 static uint16_t callee_answered_the_end(void)
 {
@@ -6172,6 +6233,9 @@ int main(void)
     RUN_TEST(test_no_linger_after_the_watchdog);
     RUN_TEST(test_no_linger_after_an_answered_disconnect);
     RUN_TEST(test_stale_accept_leaves_a_repeat_answer_alone);
+    RUN_TEST(test_late_reply_backstop_is_not_a_repeat_window);
+    RUN_TEST(test_late_reply_completion_during_listen_off_releases_the_deadline);
+    RUN_TEST(test_late_reply_expiry_while_not_listening_frees_the_timer);
     RUN_TEST(test_a_repeated_disconnect_is_answered_again);
     RUN_TEST(test_repeat_guard_then_other_call);
     RUN_TEST(test_repeat_guard_then_other_call_and_late_data);

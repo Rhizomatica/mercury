@@ -614,7 +614,11 @@ outgoing attempt (`call_sends_done`), even after its fallback ends.
 
 Each turn covers two matching late ACCEPTs and one bearing the wrong
 called CRC. While the caller's answer is queued, a duplicate must not
-schedule another one. TX_STARTED hands the hold to `tx_active`. A later
+schedule another one. The caller keeps TIMER_RETRY at the air deadline
+(`timer = "air"`) across LISTEN OFF and ON. The model's `queued` observes
+the TX worker, not a second FSM clock. A callee uses the same event for
+a different purpose: listening for a repeated DISCONNECT. The caller
+must not take it as such. TX_STARTED hands the hold to `tx_active`. A later
 ACCEPT after completion can mean the callee missed our answer: the
 caller owes another one. `CallerDone` also covers a missed TX_STARTED,
 or the backstop if the send never keys. As for linger, this assumes a
@@ -634,7 +638,8 @@ attempts, unrelated TX and the timing of the backstop.
   `Mut_latetwice` keys on a duplicate during the guard (`OneReply`);
   `Mut_latepeer` ignores which station was called (`RightPeer`);
   `Mut_latequeue` rearms before TX_STARTED (`NoRearm`);
-  `Mut_lateforget` treats toggling LISTEN as a queue flush (`KeepQueued`).
+  `Mut_lateforget` treats toggling LISTEN as a queue flush (`KeepQueued`);
+  `Mut_latefree` leaves it queued but frees the timer (`KeepTimer`).
 
 ## Trace validation: is the code one of the spec's behaviours?
 

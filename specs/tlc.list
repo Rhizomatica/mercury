@@ -236,6 +236,7 @@ teardown  Mut_latetwice                    LingerAccept       OneReply          
 teardown  Mut_latepeer                     LingerAccept       RightPeer              quick
 teardown  Mut_latequeue                    LingerAccept       NoRearm                quick
 teardown  Mut_lateforget                   LingerAccept       KeepQueued             quick
+teardown  Mut_latefree                     LingerAccept       KeepTimer              quick
 teardown  EndId                            EndId              ok                     quick
 teardown  ShortDisc                        ShortDisc          ok                     quick
 teardown  Mut_sdblind                      ShortDisc          NoOverlap              quick

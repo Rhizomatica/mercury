@@ -25,7 +25,7 @@ LateAccept(matches) ==
     /\ stale' = IF matches THEN stale + 1 ELSE stale
     /\ wrong' = (wrong \/ ~matches)
     /\ LET ours == sentCall /\ (matches \/ Mutant = "peer")
-           free == ~keyed /\ (~queued \/ Mutant = "queue") /\ timer = "none"
+           free == ~keyed /\ (timer = "none" \/ (timer = "air" /\ Mutant = "queue"))
            arm == (ours /\ free /\ Mutant # "drop") \/
                   (Mutant = "rearm" /\ role = "callee" /\ keyed /\ timer = "none")
            send == timer # "none" /\ (Mutant = "immediate" \/
@@ -44,7 +44,7 @@ Guard ==
     /\ live /\ timer = "guard"
     /\ replies' = replies + 1
     /\ queued' = (role = "caller") /\ keyed' = (role = "callee")
-    /\ timer' = IF role = "callee" THEN "end" ELSE "none"
+    /\ timer' = IF role = "callee" THEN "end" ELSE "air"
     /\ UNCHANGED <<role, sentCall, live, stale, wrong, polls>>
 
 Expire ==
@@ -57,11 +57,13 @@ Expire ==
 ListenToggle ==
     /\ live /\ role = "caller" /\ queued
     /\ queued' = (Mutant # "forget")
-    /\ UNCHANGED <<role, sentCall, live, timer, keyed, stale, wrong, polls, replies>>
+    /\ timer' = IF Mutant \in {"forget", "free"} THEN "none" ELSE timer
+    /\ UNCHANGED <<role, sentCall, live, keyed, stale, wrong, polls, replies>>
 
 TxStarted ==
     /\ live /\ queued /\ keyed' = TRUE /\ queued' = FALSE
-    /\ UNCHANGED <<role, sentCall, live, timer, stale, wrong, polls, replies>>
+    /\ timer' = "none"
+    /\ UNCHANGED <<role, sentCall, live, stale, wrong, polls, replies>>
 
 \* TX_COMPLETE (also without TX_STARTED), or the queue backstop
 \* if the send never keys. A later ACCEPT may need another answer.
@@ -69,7 +71,8 @@ CallerDone ==
     /\ live /\ role = "caller" /\ (keyed \/ queued)
     /\ queued' = FALSE /\ keyed' = FALSE
     /\ replies' = 0 /\ stale' = 0 /\ wrong' = FALSE
-    /\ UNCHANGED <<role, sentCall, live, timer, polls>>
+    /\ timer' = "none"
+    /\ UNCHANGED <<role, sentCall, live, polls>>
 
 TxComplete ==
     /\ live /\ role = "callee" /\ keyed /\ keyed' = FALSE
@@ -89,5 +92,7 @@ KeepSlot == role = "callee" /\ polls > replies => live /\ timer = "guard"
 CallerReply == role = "caller" /\ stale > 0 => timer = "guard" \/ replies = 1
 OneReply == role = "caller" => replies + Due <= 1
 KeepQueued == role = "caller" /\ replies = 1 => queued \/ keyed
+\* queued describes reality at the TX worker, not a second FSM timer.
+KeepTimer == (timer = "air") = queued
 RightPeer == role = "caller" /\ stale = 0 => replies + Due = 0
 =============================================================================
