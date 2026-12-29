@@ -1777,7 +1777,7 @@ void car_note_fade(car_t *c, int mode, bool control, float fade_db)
  * MFSK2K reading was -4.6 to -5.1 dB, past the half gate, and PSK3 then decoded
  * every frame at -1.8 to -3.1; WGN -1/-2/-3 dB, 4 runs each, from the half
  * gate / the whole gate: 89.5 -> 61.3 s, 112.9 -> 71.0 s, 119.2 -> 85.9 s, PSK3
- * 107 frames of 107. */
+ * 106 frames of 108. */
 #define PSK3_CLIMB_DB        0.5f
 #define PSK3_CLIMB_STEADY_DB 1.0f
 
