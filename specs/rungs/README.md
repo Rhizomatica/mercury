@@ -444,7 +444,9 @@ Which model covers the other 2.0 changes:
 - a small message drops the loss margin on a rung delivering under 60 %
   (`short_rung`): it changes only which rung and how many frames a short
   poll asks for, which `RungAgreement` leaves free.
-- a silence on an untried rung with room to spare in the SNR is scored
+- a silence on an untried rung with room to spare in the SNR, or on
+  a single-frame probe up from MFSK2K to PSK3 at or above the PSK3
+  threshold (`hold_probe_score`, not the BW500 ladder), is scored
   when M's next keydown comes, not at S's fallback (`s_settle_probe`); a REQ
   about the round S had already answered says M never had the poll, and the
   rung stays untried.  The fallback itself (back to `s_prev_lv`) is as
@@ -453,6 +455,11 @@ Which model covers the other 2.0 changes:
   which `RungAgreement` leaves free -- naming the same rung again after a
   lost poll included (`\E l \in Rungs`).  Rerun 2026-11-25:
   `RungAgreement.cfg` and `PollRung.cfg`, no error.
+  `ProbeScore` checks the next answer on the PSK3 branch, before a
+  keydown id is reused: a REQ for the old round clears the hold;
+  one naming the missing probe charges it exactly once (one or two
+  frames); an empty REQ does not cancel a loss. The four
+  `Mut_probe_*` configurations break these cases.
 - the fallback's deadline allows one frame more than S asked for, as M's
   `round_n` may send: it changes only when S gives a round up, and the
   model's fallback is untimed; S keys nothing at it, so the turn models'

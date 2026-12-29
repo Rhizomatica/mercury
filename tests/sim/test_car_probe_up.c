@@ -166,6 +166,101 @@ void test_an_unmeasured_start_follows_a_higher_reading(void)
     TEST_ASSERT_EQUAL_INT(4, choose_level(&car, 10000));
 }
 
+/* S asked for an unmeasured rung and CAR_T_W expired. The fallback
+ * itself is immediate, even when S waits to score the missing round. */
+static void probe_timeout(int bw, int from, int lv, int n, float db)
+{
+    car_set_bandwidth(&car, bw, arq_floor_mode(bw));
+    car.io.keydown = no_key;
+    car.snr_last = car.snr_ema = db;
+    car.s_prev_lv = from;
+    car.rx_level = car.poll_level = lv;
+    car.poll_n = n;
+    car.rx_mk = 9;
+    car.deadline[CAR_T_W] = 10000;
+    car_on_time(&car, 10000);
+    TEST_ASSERT_EQUAL_INT(from, car.rx_level);
+}
+
+void test_a_lost_poll_does_not_cost_psk3_its_first_try(void)
+{
+    probe_timeout(2300, 1, 2, 1, ARQ_SNR_MIN_PSK3_DB);
+    TEST_ASSERT_EQUAL_INT(0, car.rung[2].rounds);
+    TEST_ASSERT_TRUE(car.rung[2].probe_at == 10000);
+    car.req_mk = 9; car.req_lv = 1; car.req_n = 1;
+    s_answer(&car, 13000, true);
+    TEST_ASSERT_EQUAL_INT(0, car.rung[2].rounds);
+    TEST_ASSERT_TRUE(car.rung[2].probe_at == 0);
+}
+
+void test_a_req_for_the_psk3_frame_itself_scores_it_once(void)
+{
+    probe_timeout(2750, 1, 2, 1, -2.0f);
+    car.req_mk = 10; car.req_lv = 2; car.req_n = 1;
+    s_answer(&car, 13000, true);
+    TEST_ASSERT_EQUAL_INT(1, car.rung[2].rounds);
+    TEST_ASSERT_TRUE(car.rung[2].lost == 1.0);
+}
+
+void test_psk3_req_names_an_extra_frame_at_the_tail(void)
+{
+    probe_timeout(2300, 1, 2, 1, -2.0f);
+    car.req_mk = 10; car.req_lv = 2; car.req_n = 2;
+    s_answer(&car, 13000, true);
+    TEST_ASSERT_EQUAL_INT(1, car.rung[2].rounds);
+    TEST_ASSERT_TRUE(car.rung[2].lost == 2.0);
+}
+
+void test_an_empty_req_does_not_cancel_a_psk3_loss(void)
+{
+    probe_timeout(2300, 1, 2, 1, -2.0f);
+    car.req_mk = 9; car.req_lv = 1; car.req_n = 0;
+    s_answer(&car, 13000, true);
+    TEST_ASSERT_EQUAL_INT(1, car.rung[2].rounds);
+    TEST_ASSERT_TRUE(car.rung[2].lost == 1.0);
+}
+
+void test_an_already_measured_psk3_rung_does_not_wait(void)
+{
+    measure_level(&car, 2, 1, 0.0, 9000);
+    probe_timeout(2300, 1, 2, 1, -2.0f);
+    TEST_ASSERT_EQUAL_INT(2, car.rung[2].rounds);
+}
+
+void test_psk3_stays_charged_without_a_matching_req(void)
+{
+    probe_timeout(2300, 1, 2, 1, -2.0f);
+    s_settle_probe(&car, 13000, false);
+    TEST_ASSERT_EQUAL_INT(1, car.rung[2].rounds);
+    TEST_ASSERT_TRUE(car.rung[2].lost == 1.0);
+}
+
+void test_psk3_below_threshold_does_not_wait(void)
+{
+    probe_timeout(2300, 1, 2, 1, ARQ_SNR_MIN_PSK3_DB - 0.1f);
+    TEST_ASSERT_EQUAL_INT(1, car.rung[2].rounds);
+}
+
+void test_bw500_level_two_is_not_psk3(void)
+{
+    car_set_bandwidth(&car, 500, arq_floor_mode(500));
+    TEST_ASSERT_NOT_EQUAL(MERCURY_MODE_PSK3, lmode(&car, 2));
+    probe_timeout(500, 1, 2, 1, level_min_db(&car, 2));
+    TEST_ASSERT_EQUAL_INT(1, car.rung[2].rounds);
+}
+
+void test_psk3_after_another_rung_keeps_the_old_score(void)
+{
+    probe_timeout(2300, 3, 2, 1, -2.0f);
+    TEST_ASSERT_EQUAL_INT(1, car.rung[2].rounds);
+}
+
+void test_a_longer_psk3_round_keeps_the_old_score(void)
+{
+    probe_timeout(2300, 1, 2, 2, -2.0f);
+    TEST_ASSERT_EQUAL_INT(1, car.rung[2].rounds);
+}
+
 /* A REQ naming the held rung's round itself: settle leaves it held, and
  * s_answer's own rx_score of the REQ measures it -- once, not twice. */
 void test_a_req_for_the_held_round_is_scored_by_the_req_alone(void)
@@ -505,6 +600,16 @@ int main(void)
     RUN_TEST(test_req_on_a_one_way_stream_keeps_the_loss_score);
     RUN_TEST(test_a_lost_poll_leaves_the_rung_untried);
     RUN_TEST(test_a_lost_probe_is_scored_when_the_next_round_comes);
+    RUN_TEST(test_a_lost_poll_does_not_cost_psk3_its_first_try);
+    RUN_TEST(test_a_req_for_the_psk3_frame_itself_scores_it_once);
+    RUN_TEST(test_psk3_req_names_an_extra_frame_at_the_tail);
+    RUN_TEST(test_an_empty_req_does_not_cancel_a_psk3_loss);
+    RUN_TEST(test_an_already_measured_psk3_rung_does_not_wait);
+    RUN_TEST(test_psk3_stays_charged_without_a_matching_req);
+    RUN_TEST(test_psk3_below_threshold_does_not_wait);
+    RUN_TEST(test_bw500_level_two_is_not_psk3);
+    RUN_TEST(test_psk3_after_another_rung_keeps_the_old_score);
+    RUN_TEST(test_a_longer_psk3_round_keeps_the_old_score);
     RUN_TEST(test_a_req_for_the_held_round_is_scored_by_the_req_alone);
     RUN_TEST(test_an_unmeasured_start_follows_a_higher_reading);
     RUN_TEST(test_a_level_7_control_frame_is_dropped_on_bw500);
