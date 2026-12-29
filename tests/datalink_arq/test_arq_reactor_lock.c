@@ -798,6 +798,50 @@ void test_late_connect_handshake_sends_pending_again(void)
 #endif
 }
 
+/* arq:short_connect off, a CALL or an ACCEPT on a short connect frame goes no
+ * further than arq_handle_incoming_connect_frame; the ordinary carriers are
+ * taken either way, the short ones once it is on. */
+void test_short_connect_off_takes_no_short_frame(void)
+{
+    static const struct { int mode; bool is_short; } on_carrier[] = {
+        { MERCURY_MODE_MFSK_SC, true }, { MERCURY_MODE_MFSK_N32_SC, true },
+        { MERCURY_MODE_MFSK, false },   { MERCURY_MODE_MFSK_N32, false },
+    };
+    char saved[CALLSIGN_MAX_SIZE];
+    memcpy(saved, arq_conn.my_call_sign, sizeof(saved));
+    snprintf(arq_conn.my_call_sign, CALLSIGN_MAX_SIZE, "MYSTA");
+    TEST_ASSERT_EQUAL_INT(0, atomic_load(&arq_short_connect));   /* off unless asked */
+    for (int on = 0; on < 2; on++)
+    {
+        arq_protocol_set_short_connect(on);
+        for (size_t i = 0; i < sizeof(on_carrier) / sizeof(on_carrier[0]); i++)
+            for (int accept = 0; accept < 2; accept++)
+            {
+                uint8_t frame[INT_BUFFER_SIZE] = {0};
+                int n = accept ? arq_protocol_build_accept(frame, sizeof(frame), 0x2A, "PEERA", "MYSTA", 2300,
+                                                           0, false, -5.0f, 0x1234, false, false, false)
+                               : arq_protocol_build_call(frame, sizeof(frame), 0x2A, "PEERA", "MYSTA",
+                                                         2300, false, false);
+                TEST_ASSERT_GREATER_THAN_INT(0, n);
+                bool taken = on || !on_carrier[i].is_short;
+                char what[64];
+                snprintf(what, sizeof(what), "%s on mode %d, short_connect %d",
+                         accept ? "ACCEPT" : "CALL", on_carrier[i].mode, on);
+                g_evq_head = g_evq_tail = g_evq_count = 0;
+                TEST_ASSERT_EQUAL_INT_MESSAGE(taken, arq_handle_incoming_connect_frame(frame, (size_t)n, -5.0f,
+                                                                                       on_carrier[i].mode, 0), what);
+                TEST_ASSERT_EQUAL_INT_MESSAGE(taken, (int)g_evq_count, what);
+                if (taken)
+                {
+                    TEST_ASSERT_EQUAL_INT_MESSAGE(accept ? ARQ_EV_RX_ACCEPT : ARQ_EV_RX_CALL, g_evq[0].id, what);
+                    TEST_ASSERT_EQUAL_INT_MESSAGE(on_carrier[i].mode, g_evq[0].mode, what);
+                }
+            }
+    }
+    arq_protocol_set_short_connect(false);
+    memcpy(arq_conn.my_call_sign, saved, sizeof(saved));
+}
+
 void test_decoded_zero_db_is_a_sample_for_the_next_average(void)
 {
     g_sess.local_snr_x10 = ARQ_SNR_X10_UNKNOWN;
@@ -839,6 +883,7 @@ int main(void)
     RUN_TEST(test_wait_returns_once_the_queued_callsigns_are_set);
     RUN_TEST(test_wait_gives_up_at_its_limit);
     RUN_TEST(test_payload_burst_leaves_room_for_disconnect);
+    RUN_TEST(test_short_connect_off_takes_no_short_frame);
     RUN_TEST(test_ready_notifications_do_not_cross_other_events_or_a_drain);
     RUN_TEST(test_late_connect_handshake_sends_pending_again);
     RUN_TEST(test_abort_holds_a_scanner_until_the_disconnect_finishes);

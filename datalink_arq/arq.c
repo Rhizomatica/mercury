@@ -2516,6 +2516,9 @@ bool arq_handle_incoming_connect_frame(uint8_t *data, size_t frame_size, float r
                                        uint32_t age_ms)
 {
     if (!data || frame_size < 2) return false;
+    /* arq:short_connect off: a short connect frame is neither answered nor
+     * taken for an answer, whatever decoder it came from. */
+    if (mercury_mode_is_mfsk_sc(mode) && !atomic_load(&arq_short_connect)) return false;
 
     bool is_accept = (data[ARQ_CONNECT_SESSION_IDX] & ARQ_CONNECT_ACCEPT_FLAG) != 0;
     uint8_t session_id = 0;
