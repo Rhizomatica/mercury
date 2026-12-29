@@ -3602,15 +3602,23 @@ static void ctl_deaf_on_asks(car_t *c, uint64_t now)
         return;
     if (!c->snr_valid) return;
     if (c->snr_ema >= CTL_LOSS_OFF_DB) {
-        /* At BW500 there is no PSKC. Even a strong data rung can coexist
-         * with a notch on DATAC16. If DATAC16 itself got through lately,
-         * give it four retries before paying for a 27 s MFSK answer:
-         * reqs includes the ask about to go out. Without that grace, random
-         * loss (awgn:0.25, 60 seeds, one way) took 327 s instead of 285.
-         * On the wider ladders keep the SNR gate (NVIS, #538). */
-        if (c->ladder != LADDER_500) return;
-        if (c->datac16_ms && now < c->datac16_ms + S_FALLBACK_MS && c->reqs < RECENT_CTL_REQS)
-            return;
+        if (c->ladder == LADDER_500) {
+            /* There is no PSKC at BW500. Even a strong data rung can coexist
+             * with a notch on DATAC16. If DATAC16 itself got through lately,
+             * give it four retries before paying for a 27 s MFSK answer:
+             * reqs includes the ask about to go out. Without that grace, random
+             * loss (awgn:0.25, 60 seeds, one way) took 327 s instead of 285. */
+            if (c->datac16_ms && now < c->datac16_ms + S_FALLBACK_MS && c->reqs < RECENT_CTL_REQS)
+                return;
+        } else {
+            /* After data, try the return path once on the third ask below
+             * the PSKC threshold. A turn change can leave reqs nonzero after
+             * a data round. Also leave room for S's floor continuation. */
+            bool try_return = c->reqs == 3 && c->m_kind == KD_REQ && c->peer_data_ms &&
+                              (c->rx_data_lv > 0 || peer_direction_done(c)) &&
+                              !c->peer_ctl_deaf && c->snr_ema < ARQ_SNR_MIN_CTL_FAST_DB;
+            if (!try_return) return;
+        }
     }
     c->ctl_deaf = CAR_DEAF_LOSS;
     arm(c, CAR_T_F, now + LOSS_HOLD_MS);
@@ -4035,6 +4043,7 @@ static void s_settle_probe(car_t *c, uint64_t now, bool req)
 
 static void s_answer(car_t *c, uint64_t now, bool req)
 {
+    bool dead_start = false;
     s_settle_probe(c, now, req);
     if (req) {
         /* M's round had no answer from me.  None of it came: score it lost,
@@ -4047,12 +4056,36 @@ static void s_answer(car_t *c, uint64_t now, bool req)
         if (c->req_mk != c->rx_mk && c->req_n > 0) {
             c->round_lv = c->req_lv;
             c->round_seen = 0; c->round_frames = c->req_n;
-            rx_score(c, c->req_lv, c->req_n, now);
+            /* With data both ways and the replies on DATAC16, another
+             * REQ for this same round means our answer was lost, not
+             * another loss of M's data. Remember its id as for a round.
+             * Not on a one-way stream: M has no data reading for the
+             * return probe, and needs the faster drop (ctlloss:0:0:1). */
+            bool return_loss = c->peer_data_ms && (c->last_nf || has_data(c)) &&
+                               my_ctl_mode(c) == ARQ_CONTROL_MODE;
+            if (return_loss) c->rx_mk = c->req_mk;
+            if (return_loss && c->req_lv > 0 && c->req_lv <= c->max_level &&
+                c->s_prev_lv > 0 && c->req_lv != c->rx_level && c->req_lv != c->poll_level) {
+                /* M fell back where we were not listening. A poll it
+                 * hears sets ok_lv to that rung (m_on_ctl): follow it
+                 * at CAR_T_W instead of penalising an untested rung. */
+                c->s_prev_lv = c->req_lv;
+            } else {
+                rx_score(c, c->req_lv, c->req_n, now);
+            }
             /* The opening round is charged once: M asks about it again only
              * because my answer was lost.  Charged on every ask, one lost
              * frame and three lost polls made the starting rung dead (sim,
              * cliff:6, 8 KB: 111 -> 403 s). */
             if (c->rx_mk == 0xFF) c->rx_mk = c->req_mk;
+            /* Before S decodes its first round, M's REQ says which rung
+             * M will retry if it hears our poll and the next round fails
+             * (m_on_ctl, ok_lv). Arm the usual fallback on a change, so
+             * CAR_T_W can score the probe. Otherwise two dead OFDM rungs
+             * can alternate forever while short control still works. */
+            dead_start = !c->peer_data_ms && c->req_lv > 0 && c->req_lv <= c->max_level &&
+                         level_dead(c, c->req_lv);
+            if (dead_start && c->s_prev_lv < 0) c->s_prev_lv = c->req_lv;
         }
     } else {
         rx_measure(c, c->round_lv, now);
@@ -4061,6 +4094,17 @@ static void s_answer(car_t *c, uint64_t now, bool req)
     rx_trace(c);
     int lv = 0, n = 0;
     int kind = rx_next(c, now, &lv, &n);
+    /* A high SNR with no payload on the initial OFDM rung can be a
+     * Doppler spread. Try a single differential PSK frame before
+     * spending another round on an unproven OFDM mode. */
+    int psk = level_of_mode(MERCURY_MODE_PSK3);
+    if (dead_start && kind == KD_POLL && psk > 0 && lv > psk && c->req_lv > psk && !c->ctl_deaf &&
+        lmode(c, psk) == MERCURY_MODE_PSK3 && !c->rung[psk].rounds &&
+        level_allowed(c, psk)) {
+        car_trace(c, "rx: initial lv=%d dead -- probing PSK3", c->req_lv);
+        lv = psk;
+        n = 1;
+    }
     switch (kind) {
     case KD_DONE:          c->name_lv = s_idle_rung(c, now);
                            send_poll(c, 0, 0, c->anc.mk); break;    /* ack only */
@@ -4382,6 +4426,27 @@ static void note_peer_ctl_deaf(car_t *c, bool deaf)
             car_trace(c, "the peer hears my OFDM: so do I, by the SNR (%.1f dB)", c->snr_ema);
         }
     }
+}
+
+/* A DISCONNECT has no further carousel rounds to measure the link on.
+ * Require reports in both directions within one turn, and the same
+ * headroom we leave when allowing for a short control reply. A report
+ * at time 1 is the connect's, not a reading from the data exchange. */
+bool car_short_disconnect(const car_t *c, uint64_t now)
+{
+    /* A later ABORT or LISTEN OFF can cancel every remaining retry.
+     * If ours is the first notice of the hang-up, it must reach as
+     * deep as before. Only shorten the response to a peer's M_END. */
+    if (!c || !peer_ended(c, c->end_req == CAR_END_WISH) ||
+        c->ladder == LADDER_500 || c->ctl_deaf || ctl_on_floor(c)) return false;
+    if (c->peer_snr_ms <= 1 || now - c->peer_snr_ms > TURN_QUANTUM_MS ||
+        !c->snr_valid || !c->snr_ms || now - c->snr_ms > TURN_QUANTUM_MS) return false;
+    const float line = ARQ_SNR_MIN_CTL_FAST_DB + CTL_FAST_MARGIN_DB;
+    /* As on the rungs (#501), use the data estimate while data is
+     * coming. A sudden fade can cost the ordinary retry. */
+    float db = peer_hears_me_db(c);
+    return c->peer_snr_db >= line && c->snr_ema >= line && c->snr_last >= line &&
+           (isnan(db) || db >= line);
 }
 
 bool car_peer_ctl_deaf(const car_t *c) { return c && ctl_on_floor(c); }

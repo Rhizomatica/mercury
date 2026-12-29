@@ -579,14 +579,29 @@ static const snr_knot_t SNR_MAP_QAM64C2W[] = {{17.70f, 14.40f}, {18.00f, 15.40f}
 static float snr_map(const snr_knot_t *k, int n, float x) {
   if (x <= k[0].x) return x + (k[0].y - k[0].x);
   for (int i = 1; i < n; i++)
-    if (x <= k[i].x)
-      return k[i - 1].y + (x - k[i - 1].x) * (k[i].y - k[i - 1].y) / (k[i].x - k[i - 1].x);
+    if (x <= k[i].x) {
+      float y = k[i - 1].y + (x - k[i - 1].x) * (k[i].y - k[i - 1].y) /
+                              (k[i].x - k[i - 1].x);
+      return y > SNR_MAP_MAX_DB ? SNR_MAP_MAX_DB : y;
+    }
   float slope = (k[n - 1].y - k[n - 2].y) / (k[n - 1].x - k[n - 2].x);
   if (slope > SNR_MAP_MAX_SLOPE) slope = SNR_MAP_MAX_SLOPE;
   float y = k[n - 1].y + (x - k[n - 1].x) * slope;
   return y > SNR_MAP_MAX_DB ? SNR_MAP_MAX_DB : y;
 }
 #define SNR_MAP(t, x) snr_map((t), (int)(sizeof(t) / sizeof((t)[0])), (x))
+
+/* Decision-directed readings with fitted pilot paths. AWGN, 48
+ * bursts per point; keep the original maps below for the smoother
+ * used when the delay-search FFT could not be allocated. */
+static const snr_knot_t SNR_PATH_QAM16C2[] = {
+    {10.85f, 8.04f}, {11.53f, 10.04f}, {12.25f, 12.04f}, {13.02f, 14.04f},
+    {13.72f, 16.04f}, {14.32f, 18.04f}, {14.79f, 20.04f}, {15.13f, 22.04f},
+    {15.36f, 24.04f}, {15.52f, 26.04f}};
+static const snr_knot_t SNR_PATH_QAM16C2W[] = {
+    {11.78f, 8.55f}, {12.38f, 10.55f}, {13.04f, 12.55f}, {13.75f, 14.55f},
+    {14.44f, 16.55f}, {15.04f, 18.55f}, {15.52f, 20.55f}, {15.86f, 22.55f},
+    {16.11f, 24.55f}, {16.28f, 26.55f}};
 
 /* Flat-channel calibration under-reads when the pilot envelope varies
  * over the burst. Use normalized amplitude variance (independent of RX
@@ -611,6 +626,10 @@ static float datac1_snr(const struct freedv *f, float raw, int n) {
 }
 
 static float freedv_snr_calib(const struct freedv *f, float snr_raw, int nsyms) {
+  if (f->ofdm->cell_est == 3) {
+    if (f->mode == FREEDV_MODE_QAM16C2) return SNR_MAP(SNR_PATH_QAM16C2, snr_raw);
+    if (f->mode == FREEDV_MODE_QAM16C2W) return SNR_MAP(SNR_PATH_QAM16C2W, snr_raw);
+  }
   switch (f->mode) {
     case FREEDV_MODE_DATAC16: return SNR_MAP(SNR_MAP_DATAC16, 1.045f * snr_raw + 0.29f);
     case FREEDV_MODE_DATAC4:  return SNR_MAP(SNR_MAP_DATAC4,  1.071f * snr_raw + 0.33f);
