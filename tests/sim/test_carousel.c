@@ -845,6 +845,54 @@ static void test_carousel_piece_size_agrees(void)
     free(a); free(b);
 }
 
+/* A decoded ACCEPT can precede the end of the carrier. A 530 ms tail
+ * is gone by the first decision at 700 ms, but not at the earlier
+ * carrier checks. Keep the guard after the last busy observation. */
+typedef struct {
+    uint64_t now, busy_until, last_busy, keyed;
+} first_turn_t;
+
+static int accept_carrier(void *ctx)
+{
+    first_turn_t *turn = ctx;
+    if (turn->now >= turn->busy_until) return 0;
+    turn->last_busy = turn->now;
+    return CAR_KEYED_SYNC;
+}
+
+static void first_keydown(void *ctx, const car_frame_t *frames, int n)
+{
+    (void)frames; (void)n;
+    first_turn_t *turn = ctx;
+    turn->keyed = turn->now;
+}
+
+static void test_carousel_first_turn_keeps_the_sensed_guard(void)
+{
+    const int tails[] = { 0, 530, 900 };
+    for (size_t i = 0; i < sizeof(tails) / sizeof(tails[0]); i++) {
+        const uint64_t start = 1000;
+        first_turn_t turn = { .now = start, .busy_until = start + tails[i], .last_busy = start };
+        car_io_t io = { .keydown = first_keydown, .peer_keyed = accept_carrier, .ctx = &turn };
+        car_t *c = calloc(1, sizeof(*c));
+        TEST_ASSERT_NOT_NULL(c);
+        car_init(c, &io, 3, 3);
+        car_start_sender(c, start);
+        for (int j = 0; j < 20 && !turn.keyed; j++) {
+            turn.now = car_next_deadline(c);
+            if (turn.now > start + 3000) break;
+            car_on_time(c, turn.now);
+        }
+        free(c);
+        TEST_ASSERT_NOT_EQUAL(0, turn.keyed);
+        if (!tails[i])
+            TEST_ASSERT_EQUAL_UINT64(start + ARQ_CHANNEL_GUARD_MS, turn.keyed);
+        else
+            TEST_ASSERT_GREATER_OR_EQUAL_UINT64(turn.busy_until - 250, turn.last_busy);
+        TEST_ASSERT_GREATER_OR_EQUAL_UINT64(turn.last_busy + ARQ_CHANNEL_GUARD_MS, turn.keyed);
+    }
+}
+
 /* The bandwidth table, and the cap clamping the start rungs both ways. */
 static void test_carousel_bandwidth_max_level(void)
 {
@@ -1329,6 +1377,7 @@ int main(void)
     RUN_TEST(test_carousel_sender_holds_for_peer_turn);
     RUN_TEST(test_carousel_drain_budget_fits_the_floor);
     RUN_TEST(test_carousel_piece_size_agrees);
+    RUN_TEST(test_carousel_first_turn_keeps_the_sensed_guard);
     RUN_TEST(test_carousel_bandwidth_max_level);
     RUN_TEST(test_carousel_bw500_floor);
     RUN_TEST(test_carousel_mfsk_tx_only);
