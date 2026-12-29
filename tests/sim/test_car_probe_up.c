@@ -93,16 +93,20 @@ void test_opening_return_probe_needs_one_complete_frame(void)
     car.reqs = 2;
     ctl_deaf_on_asks(&car, 30000);
     TEST_ASSERT_EQUAL_INT(0, car.ctl_deaf);
-    car.opening_return = OPEN_SINGLE;
     car.reqs = 3;
+    car.last_lv = CAR_NLEVELS;
+    TEST_ASSERT_FALSE(short_opening(&car));
+    car.last_lv = 1;
+    car.sb[0].K = 0;
+    TEST_ASSERT_FALSE(short_opening(&car));
+    car.sb[0].K = 2;
     car.sb[0].sent = 1;
     ctl_deaf_on_asks(&car, 30000);
     TEST_ASSERT_EQUAL_INT(0, car.ctl_deaf);
-    car.sb[0].sent = 2;
-    car.opening_return = OPEN_NONE;
+    car.sb[0].K = car.sb[0].sent = block_k_for(&car, car.last_lv);
     ctl_deaf_on_asks(&car, 30000);
     TEST_ASSERT_EQUAL_INT(0, car.ctl_deaf);
-    car.opening_return = OPEN_SINGLE;
+    car.sb[0].K = car.sb[0].sent = 2;
     car.last_nf = 2;
     ctl_deaf_on_asks(&car, 30000);
     TEST_ASSERT_EQUAL_INT(0, car.ctl_deaf);
@@ -156,7 +160,16 @@ void test_opening_probe_skips_an_upload_already_in_progress(void)
 {
     opening_asked_again(8192);
     TEST_ASSERT_TRUE(opening_left > 0);
-    TEST_ASSERT_EQUAL_INT(OPEN_NONE, car.opening_return);
+    TEST_ASSERT_FALSE(short_opening(&car));
+    ctl_deaf_on_asks(&car, 45000);
+    TEST_ASSERT_EQUAL_INT(0, car.ctl_deaf);
+}
+
+void test_opening_probe_skips_buffered_compression_input(void)
+{
+    opening_asked_again(8);
+    car.comp = true;
+    car.comp_len = 2; car.comp_pos = 1;
     ctl_deaf_on_asks(&car, 45000);
     TEST_ASSERT_EQUAL_INT(0, car.ctl_deaf);
 }
@@ -169,6 +182,10 @@ void test_a_later_write_does_not_cancel_the_opening_probe(void)
     ctl_deaf_on_asks(&car, 45000);
     TEST_ASSERT_EQUAL_INT(CAR_DEAF_LOSS, car.ctl_deaf);
     TEST_ASSERT_EQUAL_INT(0, car.peer_ctl_deaf);
+    TEST_ASSERT_EQUAL_INT(5, opening_left);
+    car.reqs++;
+    ctl_deaf_on_asks(&car, 67000);
+    TEST_ASSERT_EQUAL_INT(0, car.ctl_deaf);
     TEST_ASSERT_EQUAL_INT(5, opening_left);
 }
 
@@ -185,6 +202,19 @@ void test_one_unanswered_opening_probe_costs_one_slow_slot(void)
     car.reqs++;
     ctl_deaf_on_asks(&car, 78000);
     TEST_ASSERT_EQUAL_INT(0, car.ctl_deaf);
+}
+
+void test_a_new_reading_keeps_the_loss_timer(void)
+{
+    opening_asked_again(8);
+    ctl_deaf_on_asks(&car, 45000);
+    TEST_ASSERT_EQUAL_INT(CAR_DEAF_LOSS, car.ctl_deaf);
+    car.reqs++;
+    car.m_heard_ever = true;
+    car.snr_ms = 48000;
+    ctl_deaf_on_asks(&car, 67000);
+    TEST_ASSERT_EQUAL_INT(CAR_DEAF_LOSS, car.ctl_deaf);
+    TEST_ASSERT_TRUE(car.deadline[CAR_T_F] > 67000);
 }
 
 void test_opening_probe_keeps_a_silence_fallback(void)
@@ -633,6 +663,8 @@ int main(void)
     RUN_TEST(test_a_later_write_does_not_cancel_the_opening_probe);
     RUN_TEST(test_one_unanswered_opening_probe_costs_one_slow_slot);
     RUN_TEST(test_opening_probe_skips_an_upload_already_in_progress);
+    RUN_TEST(test_opening_probe_skips_buffered_compression_input);
+    RUN_TEST(test_a_new_reading_keeps_the_loss_timer);
     RUN_TEST(test_opening_probe_keeps_a_silence_fallback);
     RUN_TEST(test_opening_probe_keeps_a_hard_fallback);
     RUN_TEST(test_repeated_req_scores_the_missing_round_once);

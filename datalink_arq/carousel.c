@@ -1150,8 +1150,6 @@ static void apply_need(car_t *c, const msg_t *m)
     if (retired && c->io.tx_confirmed) c->io.tx_confirmed(c->io.ctx, retired);
 }
 
-enum { OPEN_NONE, OPEN_SINGLE, OPEN_PROBE };
-
 /* Build a round of at most n frames on level lv, answering poll_id, into
  * fr[].  Returns the frame count (0: nothing to send). */
 static int build_round(car_t *c, int lv, int n, uint32_t poll_id, car_frame_t *fr, int reserve0)
@@ -1289,12 +1287,7 @@ static int build_round(car_t *c, int lv, int n, uint32_t poll_id, car_frame_t *f
     c->nsb = nsb_all;
     if (fb) { car_sblock_t t = c->sb[0]; c->sb[0] = c->sb[fb]; c->sb[fb] = t; }
     for (int i = 0; i < nf; i++) {
-        bool more = unopened(c);
-        /* Snapshot the opening at the same instant as its unopened bit.
-         * A later host write cannot join this unacknowledged round. */
-        if (!i && c->master)
-            c->opening_return = nf == 1 && lv > 0 && !more && !c->m_heard_ever ? OPEN_SINGLE : OPEN_NONE;
-        fr[i].bytes[0] = (uint8_t)((nf - 1 - i) << 4 | (more ? 1 : 0) << 3 | (c->tx_slot & 7));
+        fr[i].bytes[0] = (uint8_t)((nf - 1 - i) << 4 | (unopened(c) ? 1 : 0) << 3 | (c->tx_slot & 7));
         fr[i].bytes[1] = (uint8_t)((poll_id & 0x0F) << 4 | ((c->next_blk_id - 1) & 0x0F));
         if (c->ctl_deaf) fr[i].bytes[FRAME_HDR + SEG_HDR - 1] |= 1;
         if (c->tx_pat_anchor) fr[i].bytes[FRAME_HDR + SEG_HDR - 1] |= 2;
@@ -3589,17 +3582,30 @@ static bool fall_back_unconfirmed(car_t *c)
 #define CTL_LOSS_OFF_DB (CTL_DEAF_OFF_DB + SNR_GATE_DB)
 #define LOSS_HOLD_MS    60000
 #define RECENT_CTL_REQS 5
+/* A short read, completely sent in one frame, before any answer to M.
+ * A later host write cannot join that round. A full-size block or
+ * bytes already buffered for the next block may be a longer upload. */
+static bool short_opening(const car_t *c)
+{
+    return !c->m_heard_ever && !c->snr_ms && !c->peer_data_ms &&
+           c->last_lv > 0 && c->last_lv < CAR_NLEVELS && c->last_nf == 1 &&
+           c->nsb == 1 && c->sb[0].K > 0 && c->sb[0].sent >= c->sb[0].K &&
+           !comp_unopened(c) &&
+           c->sb[0].K < block_k_for(c, c->last_lv);
+}
+
 static void ctl_deaf_on_asks(car_t *c, uint64_t now)
 {
-    /* Ask 3's slot has ended before we plan another ask. On silence
-     * try the normal reply again; keep any new evidence or fallback. */
-    if (c->opening_return == OPEN_PROBE) {
-        c->opening_return = OPEN_NONE;
-        if (!c->m_heard_ever && !c->snr_ms && !c->peer_data_ms &&
-            c->m_kind == KD_REQ && c->ctl_deaf == CAR_DEAF_LOSS) {
-            c->deadline[CAR_T_F] = 0;
-            c->ctl_deaf = 0;
-        }
+    /* With no answer, in this band the third ask for the short
+     * opening is the only way LOSS could have been set. Drop just
+     * that probe after its slot, never a later silence fallback. */
+    if (c->reqs == 4 && c->m_kind == KD_REQ && c->ctl_deaf == CAR_DEAF_LOSS &&
+        !c->peer_ctl_deaf && c->ladder != LADDER_500 && c->snr_valid &&
+        c->snr_ema >= CTL_LOSS_OFF_DB && c->snr_ema < ARQ_SNR_MIN_CTL_FAST_DB &&
+        short_opening(c)) {
+        c->deadline[CAR_T_F] = 0;
+        c->ctl_deaf = 0;
+        return;
     }
     if (c->reqs < 2 || c->ctl_deaf || !c->io.pattern || now >= c->heard_ms + SILENT_MS)
         return;
@@ -3620,14 +3626,10 @@ static void ctl_deaf_on_asks(car_t *c, uint64_t now)
                 c->snr_ema >= ARQ_SNR_MIN_CTL_FAST_DB) return;
             /* ACCEPT may be the last thing we heard: S keeps hearing our
              * asks and resets its silence timer, while we miss every answer.
-             * Probe only for a complete one-frame opening, not mid-upload. */
-            bool opening = !c->m_heard_ever && !c->snr_ms && !c->peer_data_ms &&
-                           c->last_lv > 0 && c->last_nf == 1 && c->nsb == 1 &&
-                           c->sb[0].sent >= c->sb[0].K && c->opening_return == OPEN_SINGLE;
-            /* After data, leave room for S's floor continuation. */
+             * Probe a complete one-frame opening, not a partial block.
+             * After data, leave room for S's floor continuation. */
             bool after_data = c->peer_data_ms && (c->rx_data_lv > 0 || peer_direction_done(c));
-            if (!opening && !after_data) return;
-            if (opening) c->opening_return = OPEN_PROBE;
+            if (!short_opening(c) && !after_data) return;
         }
     }
     c->ctl_deaf = CAR_DEAF_LOSS;

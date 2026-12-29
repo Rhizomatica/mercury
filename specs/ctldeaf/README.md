@@ -32,10 +32,11 @@ Before any frame since ACCEPT, the same retry is allowed for a complete
 short opening. `RoundUnanswered` abstracts the opening as sent:
 `short` means the previous keydown was a request, the peer did not
 report deafness, and a single above-floor frame covered the only block
-with no more data queued. `other` includes partial blocks and uploads.
-A `LateWrite` moves `short` to `queued`, still eligible. Only the bytes
-at the time the round was built decide. The first such probe sets
-`trial`. A further unanswered ask ends the trial and its hold; the
+with fewer than a full block of pieces and no more input buffered for
+compression. `other` includes partial transfers and full blocks.
+A `LateWrite` moves `short` to `queued`, still eligible. `Trial` is a
+predicate on the existing state, not a remembered flag. A further
+unanswered ask ends the trial and its hold; the
 answer slot itself is never shortened. The model abstracts the slot,
 not its duration, and leaves the separate silence fallback out.
 Even a control-only reply closes this exception (`seen`).
