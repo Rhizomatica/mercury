@@ -3582,8 +3582,31 @@ static bool fall_back_unconfirmed(car_t *c)
 #define CTL_LOSS_OFF_DB (CTL_DEAF_OFF_DB + SNR_GATE_DB)
 #define LOSS_HOLD_MS    60000
 #define RECENT_CTL_REQS 5
+/* A short read, completely sent in one frame, before any answer to M.
+ * A later host write cannot join that round. A full-size block or
+ * bytes already buffered for the next block may be a longer upload. */
+static bool short_opening(const car_t *c)
+{
+    return !c->m_heard_ever && !c->snr_ms && !c->peer_data_ms &&
+           c->last_lv > 0 && c->last_lv < CAR_NLEVELS && c->last_nf == 1 &&
+           c->nsb == 1 && c->sb[0].K > 0 && c->sb[0].sent >= c->sb[0].K &&
+           !comp_unopened(c) &&
+           c->sb[0].K < block_k_for(c, c->last_lv);
+}
+
 static void ctl_deaf_on_asks(car_t *c, uint64_t now)
 {
+    /* With no answer, in this band the third ask for the short
+     * opening is the only way LOSS could have been set. Drop just
+     * that probe after its slot, never a later silence fallback. */
+    if (c->reqs == 4 && c->m_kind == KD_REQ && c->ctl_deaf == CAR_DEAF_LOSS &&
+        !c->peer_ctl_deaf && c->ladder != LADDER_500 && c->snr_valid &&
+        c->snr_ema >= CTL_LOSS_OFF_DB && c->snr_ema < ARQ_SNR_MIN_CTL_FAST_DB &&
+        short_opening(c)) {
+        c->deadline[CAR_T_F] = 0;
+        c->ctl_deaf = 0;
+        return;
+    }
     if (c->reqs < 2 || c->ctl_deaf || !c->io.pattern || now >= c->heard_ms + SILENT_MS)
         return;
     if (!c->snr_valid) return;
@@ -3597,19 +3620,22 @@ static void ctl_deaf_on_asks(car_t *c, uint64_t now)
             if (c->datac16_ms && now < c->datac16_ms + S_FALLBACK_MS && c->reqs < RECENT_CTL_REQS)
                 return;
         } else {
-            /* After data, try the return path once on the third ask below
-             * the PSKC threshold. A turn change can leave reqs nonzero after
-             * a data round. Also leave room for S's floor continuation. */
-            bool try_return = c->reqs == 3 && c->m_kind == KD_REQ && c->peer_data_ms &&
-                              (c->rx_data_lv > 0 || peer_direction_done(c)) &&
-                              !c->peer_ctl_deaf && c->snr_ema < ARQ_SNR_MIN_CTL_FAST_DB;
-            if (!try_return) return;
+            /* Try just the return on the third ask below the PSKC threshold.
+             * A turn change can leave reqs nonzero after a data round. */
+            if (c->reqs != 3 || c->m_kind != KD_REQ || c->peer_ctl_deaf ||
+                c->snr_ema >= ARQ_SNR_MIN_CTL_FAST_DB) return;
+            /* ACCEPT may be the last thing we heard: S keeps hearing our
+             * asks and resets its silence timer, while we miss every answer.
+             * Probe a complete one-frame opening, not a partial block.
+             * After data, leave room for S's floor continuation. */
+            bool after_data = c->peer_data_ms && (c->rx_data_lv > 0 || peer_direction_done(c));
+            if (!short_opening(c) && !after_data) return;
         }
     }
     c->ctl_deaf = CAR_DEAF_LOSS;
     arm(c, CAR_T_F, now + LOSS_HOLD_MS);
     car_trace(c, "%d asks unanswered, the peer heard %d s ago: its control does not reach me "
-              "-- control on MFSK for %d s", c->reqs, (int)((now - c->heard_ms) / 1000),
+              "-- control on MFSK for up to %d s", c->reqs, (int)((now - c->heard_ms) / 1000),
               LOSS_HOLD_MS / 1000);
 }
 
