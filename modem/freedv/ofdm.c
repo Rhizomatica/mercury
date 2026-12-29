@@ -2618,6 +2618,7 @@ static void cell_pilot_rows(struct OFDM *ofdm, complex float *h_this,
 }
 
 static void ofdm_demod_core(struct OFDM *ofdm, int *rx_bits) {
+  int cp_first = 0, cp_stop = 0;
   int prev_timing_est = ofdm->timing_est;
   int i, j, k, rr, st, en;
 
@@ -2672,6 +2673,14 @@ static void ofdm_demod_core(struct OFDM *ofdm, int *rx_bits) {
     int margin = echo ? min(4, (ofdm->ncp - abs(echo)) / 2) : 4;
     ofdm->sample_point = max(late + margin, ofdm->sample_point);
     ofdm->sample_point = min(early + ofdm->ncp - margin, ofdm->sample_point);
+
+    /* On QAM16, only the part of the prefix common to both arrivals
+     * repeats the end of this symbol. Leave five samples either side
+     * for the transition and residual error in the pilot timing. */
+    if (pair && ofdm->timing_valid) {
+      cp_first = late + 5 - ofdm->sample_point;
+      cp_stop = early + ofdm->ncp - 5 - ofdm->sample_point;
+    }
   }
 
   /*
@@ -2797,6 +2806,20 @@ static void ofdm_demod_core(struct OFDM *ofdm, int *rx_bits) {
      * +----------------------+
      * |                      |  rx_sym[10]
      */
+    /* Average each repeated sample after correcting both phases.
+     * Relative to the FFT start a negative offset supplies a second
+     * observation of the tail; a positive one has its twin after it. */
+    if (cp_stop > cp_first && cp_first > -ofdm->m && cp_stop <= ofdm->m &&
+        cp_stop - cp_first <= ofdm->m && st + cp_first >= 0 &&
+        en + cp_stop <= ofdm->nrxbuf) {
+      for (int d = cp_first; d < cp_stop; d++) {
+        int idx = d < 0 ? d + ofdm->m : d;
+        int other = st + d + (d < 0 ? 0 : ofdm->m);
+        complex float twin = ofdm->rxbuf[other] * cmplxconj(woff_est * other);
+        work[idx] = 0.5f * (work[idx] + twin);
+      }
+    }
+
     dft(ofdm, ofdm->rx_sym[rr + 1], work);
   }
 
