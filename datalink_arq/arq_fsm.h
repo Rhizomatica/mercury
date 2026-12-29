@@ -137,6 +137,7 @@ typedef enum
 typedef struct
 {
     arq_event_id_t id;
+    uint64_t connect_id;              /* APP_CONNECT: TCP ordering only, never on air */
 
     /* RX events: the session id, the carrier the frame came on, and the
      * frame itself (RX_CAROUSEL). */

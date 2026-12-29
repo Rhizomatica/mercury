@@ -3971,6 +3971,69 @@ void test_rx_disconnect_with_backlog_ends_at_once(void)
     TEST_ASSERT_EQUAL_INT(ARQ_EV_TIMER_ACK, sess.deadline_event);
 }
 
+static void cancel_before_reply(bool abort)
+{
+    goto_connected();
+    RESET_FAKE(fake_send_tx_frame);
+    RESET_FAKE(fake_notify_disconnected);
+    arq_event_t ev = make_event(ARQ_EV_RX_DISCONNECT);
+    ev.session_id = sess.session_id;
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_TD_REPLYING, sess.teardown);
+    uint64_t due = sess.deadline_ms;
+
+    ev = make_event(abort ? ARQ_EV_APP_DISCONNECT : ARQ_EV_APP_STOP_LISTEN);
+    ev.abort = abort;
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(1, fake_notify_disconnected_fake.call_count);
+    TEST_ASSERT_FALSE(arq_fsm_notice_owed(&sess));
+    TEST_ASSERT_EQUAL_UINT64(UINT64_MAX, sess.deadline_ms);
+    TEST_ASSERT_EQUAL_INT(ARQ_TD_NONE, sess.teardown);
+
+    /* The event loop reads the deadline after the host events. Even
+     * an earlier keydown finishing here must not rearm the reply. */
+    mock_set_uptime_ms(due);
+    TEST_ASSERT_GREATER_THAN_INT(0, arq_fsm_timeout_ms(&sess, due));
+    ev = make_event(ARQ_EV_TX_COMPLETE);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_UINT64(UINT64_MAX, sess.deadline_ms);
+    TEST_ASSERT_EQUAL_INT(0, fake_send_tx_frame_fake.call_count);
+    TEST_ASSERT_EQUAL_INT(1, fake_notify_disconnected_fake.call_count);
+}
+
+void test_listen_off_drops_an_unsent_reply(void)
+{
+    cancel_before_reply(false);
+}
+
+void test_abort_drops_an_unsent_reply(void)
+{
+    cancel_before_reply(true);
+}
+
+void test_graceful_disconnect_keeps_the_reply_and_listen_off_lets_it_finish(void)
+{
+    goto_connected();
+    RESET_FAKE(fake_send_tx_frame);
+    RESET_FAKE(fake_notify_disconnected);
+    arq_event_t ev = make_event(ARQ_EV_RX_DISCONNECT);
+    ev.session_id = sess.session_id;
+    arq_fsm_dispatch(&sess, &ev);
+    ev = make_event(ARQ_EV_APP_DISCONNECT);
+    arq_fsm_dispatch(&sess, &ev);
+    ev = make_event(ARQ_EV_TIMER_ACK);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(1, fake_send_tx_frame_fake.call_count);
+    ev = make_event(ARQ_EV_APP_STOP_LISTEN);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_TD_NOTIFYING, sess.teardown);
+    TEST_ASSERT_EQUAL_INT(0, fake_notify_disconnected_fake.call_count);
+    ev = make_event(ARQ_EV_TX_COMPLETE);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(1, fake_notify_disconnected_fake.call_count);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_DISCONNECTED, sess.conn_state);
+}
+
 /* The host hears one DISCONNECTED per session.  arq.c answers a host
  * DISCONNECT or ABORT at once only when the FSM owes none: a session ended on
  * the peer's DISCONNECT is no longer active, but its notice still waits for
@@ -6331,6 +6394,9 @@ int main(void)
     RUN_TEST(test_disconnect_keyed_deferral_is_bounded);
     RUN_TEST(test_disconnect_reply_waits_one_reply_guard);
     RUN_TEST(test_rx_disconnect_with_backlog_ends_at_once);
+    RUN_TEST(test_listen_off_drops_an_unsent_reply);
+    RUN_TEST(test_abort_drops_an_unsent_reply);
+    RUN_TEST(test_graceful_disconnect_keeps_the_reply_and_listen_off_lets_it_finish);
     RUN_TEST(test_notice_owed_until_the_reply_is_out);
     RUN_TEST(test_keydown_tells_peer_caller_disconnect);
     RUN_TEST(test_disconnect_retry_has_its_own_queue_gap);

@@ -466,6 +466,33 @@ On success, the asynchronous response
 `CONNECTED <sourcecall> <destcall> <bandwidth>\r` is sent on the control port,
 preserving the same call order as the original `CONNECT` command on both peers.
 
+The two TCP streams do not establish an order together. If both are
+readable, Mercury handles data first, so that a last write can precede
+`DISCONNECT`. Finish the previous session's writes before redialling.
+Wait for the `CONNECT` reply before writing for the new call. `OK`
+means that the command is queued, not that the intended station has
+answered; wait for its `CONNECTED` to verify which call is up.
+
+During a live call, another `CONNECT` returns `WRONG`, even for the
+same station. The call stays up. Queued bytes and subsequent writes
+still go to the current station. Do not write data intended for a
+different peer after `WRONG`.
+
+A redial during teardown still queues with `OK` and replaces the
+previous call's queued bytes, including data waiting for buffer space.
+A closing control client or a local host releasing its slot also
+queues a disconnect. An absorbed or rejected disconnect does not
+start teardown.
+
+A dial queued with `OK` while idle can still lose a race to an incoming
+call from another station. Mercury discards writes for that dial rather
+than send them to the caller. This is different from a dial rejected
+with `WRONG`, which never enters the command queue.
+
+If no call is up and a dial is refused locally (for example, because a
+required key is missing), its bytes are discarded. A new incoming
+connection accepts fresh data without requiring an outbound `CONNECT`.
+
 Example:
 ```
 CONNECT AAAA BBBB\r
@@ -623,6 +650,11 @@ it short the same way: no more retries.  With its DISCONNECT already out,
 the caller is free when the retry interval running ends (or the peer
 answers), and the callee at once.  Its `DISCONNECTED\r` too comes at once
 and is the session's only one.
+
+If the peer has already hung up and our reply is still waiting for its
+slot, `ABORT` or `LISTEN OFF` cancels that reply and any deferred redial.
+A reply already queued for transmission may finish. An ordinary
+`DISCONNECT` cancels the redial but still lets the reply go out.
 
 ---
 
