@@ -188,6 +188,24 @@ static void expect_event(arq_event_id_t id)
     TEST_ASSERT_EQUAL_INT(id, ev.id);
 }
 
+void test_disconnect_ignores_reserved_bytes(void)
+{
+    uint8_t frame[ARQ_CONTROL_FRAME_SIZE];
+    TEST_ASSERT_EQUAL_INT(8, arq_protocol_build_disconnect(frame, sizeof(frame), 0x42, 128));
+    for (size_t i = 8; i < sizeof(frame); i++)
+        frame[i] = (uint8_t)(0xa0 + i);
+
+    arq_handle_incoming_frame(frame, sizeof(frame), 0.0f);
+    arq_event_t ev;
+    pthread_mutex_lock(&g_evq_lock);
+    bool got = evq_pop_locked(&ev);
+    pthread_mutex_unlock(&g_evq_lock);
+    TEST_ASSERT_TRUE(got);
+    TEST_ASSERT_EQUAL_INT(ARQ_EV_RX_DISCONNECT, ev.id);
+    TEST_ASSERT_EQUAL_UINT8(0x42, ev.session_id);
+    TEST_ASSERT_EQUAL_UINT(0, ev.payload_len);
+}
+
 /* The decoder can release its lock under the old answer, then enqueue
  * only when a different session is current. The event belongs to the
  * answer that matched the frame, not the one current at enqueue. */
@@ -1964,6 +1982,7 @@ void test_full_payload_bus_during_a_queued_connect_is_backpressure(void)
 int main(void)
 {
     UNITY_BEGIN();
+    RUN_TEST(test_disconnect_ignores_reserved_bytes);
     RUN_TEST(test_queue_keeps_the_session_of_the_decoded_round);
     RUN_TEST(test_incoming_call_after_a_crypto_refused_dial_keeps_host_data);
     RUN_TEST(test_incoming_call_leaves_a_later_dial_for_dispatch);
