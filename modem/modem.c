@@ -445,8 +445,11 @@ int modem_tune_start(float dbfs)
     pthread_mutex_lock(&g_tune_lock);
 
     /* A tuning carrier on top of a live link would key over the session and
-     * trash it; an in-flight burst already owns the transmitter. */
-    if (arq_is_link_connected() || arq_get_trx() == TX)
+     * trash it; an in-flight burst already owns the transmitter.  The tone
+     * itself keys PTT (ptt_on() sets the trx state to TX), so while tuning
+     * that TX is ours: let a re-issued TUNE through to retune the level
+     * below instead of refusing it as "transmit in progress". */
+    if (arq_is_link_connected() || (!g_tune_running && arq_get_trx() == TX))
     {
         pthread_mutex_unlock(&g_tune_lock);
         HLOGW("tune", "refused: link connected or transmit in progress");
