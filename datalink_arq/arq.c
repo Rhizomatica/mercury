@@ -1890,7 +1890,8 @@ static void call_progress(uint64_t now)
                  ? (uint32_t)(tm->payload_bytes * 8 / tm->frame_duration_s + 0.5f) : 0;
     /* The modem's speed levels (modem.c, bitrate_level_from_payload_mode),
      * and 16 for the control mode, which it never reports. */
-    uint32_t level = mode == MERCURY_MODE_MFSK ? 100 : mode == MERCURY_MODE_MFSK_N32 ? 103 :
+    int geom = mercury_mode_mfsk_geom(mode);   /* a short connect frame's: its floor's */
+    uint32_t level = geom == MERCURY_MODE_MFSK ? 100 : geom == MERCURY_MODE_MFSK_N32 ? 103 :
                      mode == MERCURY_MODE_MFSK_W2 ? 104 : mode == MERCURY_MODE_PSK3 ? 110 : 16;
     arq_tnc_send_bitrate(level, bps);
 }
@@ -2743,6 +2744,9 @@ bool arq_handle_incoming_connect_frame(uint8_t *data, size_t frame_size, float r
                                        uint32_t age_ms)
 {
     if (!data || frame_size < 2) return false;
+    /* arq:short_connect off: a short connect frame is neither answered nor
+     * taken for an answer, whatever decoder it came from. */
+    if (mercury_mode_is_mfsk_sc(mode) && !atomic_load(&arq_short_connect)) return false;
 
     bool is_accept = (data[ARQ_CONNECT_SESSION_IDX] & ARQ_CONNECT_ACCEPT_FLAG) != 0;
     uint8_t session_id = 0;

@@ -260,6 +260,22 @@ void arq_protocol_set_call_max_s(int seconds);
 extern _Atomic int arq_call_mfsk500;
 void arq_protocol_set_call_mfsk500(bool on);
 
+/* The short connect frames (MERCURY_MODE_MFSK_SC, _N32_SC).  Off (the
+ * default) neither sent nor listened for.  On, a listening station decodes
+ * them, and a caller sends one CALL on the control mode, then its MFSK CALLs
+ * on them first, with the normal ones after for a callee that does not hear
+ * them (arq_call_carrier).  Read when the modem starts. */
+#define ARQ_SHORT_CONNECT_DEFAULT 0
+extern _Atomic int arq_short_connect;
+void arq_protocol_set_short_connect(bool on);
+
+/* A session connected on the 1 kHz short frame runs on the 500 Hz MFSK floor
+ * when the callee read the CALL at this or below (session_floor_mode).  Through
+ * the real modem under Watterson poor (40 bursts a point) the 1 kHz floor's
+ * frame decoded 34 at -8 dB SNR3k, 6 at -10 and none at -11, the 500 Hz
+ * floor's 38, 37 and 36.  The short frame reads about 1.1 dB low. */
+#define ARQ_SC_DEEP_FLOOR_DB (-11)
+
 /* Calling a gateway that scans (#807): a caller that expects one repeats the
  * control-mode CALL quickly, so that one starts while the gateway is on the
  * channel (its lock holds the scanner, arq.c arrival_hold).  Off (the
