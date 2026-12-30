@@ -81,6 +81,12 @@ static double mode_cliff_db(int freedv_mode)
      * a fading channel this is too kind: CCIR Poor's delivery (90 / 78 / 55 /
      * 32 % at 0 / -1 / -2 / -3 dB) is this model's with SIM_W4_CLIFF=-4. */
     case MERCURY_MODE_MFSK_W4:  return getenv("SIM_W4_CLIFF") ? atof(getenv("SIM_W4_CLIFF")) : -6.0;
+    /* The short connect frames: through the real modem on AWGN about 1 dB below the 1 kHz floor's frame (-13 dB
+     * SNR3k: 10-12/30 against 0/30) and 1.5 dB below the 500 Hz one's (-16
+     * dB: 20-21/30 against 0/30).  Under Watterson poor they gained about
+     * 3 dB; the fading model here gives them only what a lower cliff does. */
+    case MERCURY_MODE_MFSK_SC:     return -14.0;
+    case MERCURY_MODE_MFSK_N32_SC: return -17.5;
     case MERCURY_MODE_PSK3:     return -3.0;    /* 90 % at -3.1 dB carrier S/N (psk_sweep) */
     case ARQ_CONTROL_MODE_FAST: return -3.0;    /* 90 % at -2 dB carrier S/N (psk_sweep pskc) */
     case SIM_MODE_PATTERN: {  /* ~10 dB below DATAC16 (mfsk-margin) */
