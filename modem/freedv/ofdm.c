@@ -2218,7 +2218,11 @@ static int ofdm_sync_search_burst(struct OFDM *ofdm) {
 
   int timing_valid = timing_mx > ofdm->timing_mx_thresh;
   if (timing_valid) {
+    ofdm->packet_count = 0;
     if (!strcmp(pre_post, "post")) {
+      // A postamble backs up by one packet, not by the full burst.
+      if (ofdm->packetsperburst > 1)
+        ofdm->packet_count = ofdm->packetsperburst - 1;
       ofdm->post++;
       // we won't be need any new samples for a while ....
       ofdm->nin = 0;
@@ -3278,7 +3282,6 @@ void ofdm_sync_state_machine_data_burst(struct OFDM *ofdm, uint8_t *rx_uw) {
     if (ofdm->sync_counter == ofdm->nuwframes) {
       if (ofdm->uw_errors < ofdm->bad_uw_errors) {
         next_state = synced;
-        ofdm->packet_count = 0;
         ofdm->modem_frame = ofdm->nuwframes;
       } else {
         next_state = search;

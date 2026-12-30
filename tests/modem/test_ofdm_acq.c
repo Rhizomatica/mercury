@@ -340,6 +340,72 @@ void test_unsync_after_a_postamble_sync_finds_the_next_burst(void)
     }
 }
 
+/* Two bursts of two packets. Lose the first preamble: the postamble
+ * recovers packet 1, but must not keep the receiver synced through
+ * packet 2's preamble. There is no external reset between bursts. */
+void test_postamble_ends_a_multi_packet_burst(void)
+{
+    struct freedv *tx = freedv_open(FREEDV_MODE_QAM16C2);
+    struct freedv *rx = freedv_open(FREEDV_MODE_QAM16C2);
+    TEST_ASSERT_NOT_NULL(tx);
+    TEST_ASSERT_NOT_NULL(rx);
+    freedv_set_frames_per_burst(tx, 2);
+    freedv_set_frames_per_burst(rx, 2);
+    int nbytes = freedv_get_bits_per_modem_frame(tx) / 8;
+    int pre = freedv_get_n_tx_preamble_modem_samples(tx);
+    int data = freedv_get_n_tx_modem_samples(tx);
+    int post = freedv_get_n_tx_postamble_modem_samples(tx);
+    TEST_ASSERT_TRUE(nbytes > 2 && pre > 0 && data > 0 && post > 0);
+    int gap = FS / 5;
+    int total = 2 * (pre + 2 * data + post) + gap + 2 * FS;
+    short *audio = calloc((size_t)total, sizeof(*audio));
+    TEST_ASSERT_NOT_NULL(audio);
+    unsigned char payload[4][nbytes], out[nbytes + 8];
+    int pos = 0;
+    for (int b = 0; b < 2; b++) {
+        if (b) freedv_rawdatapreambletx(tx, audio + pos);
+        pos += pre;
+        for (int i = 0; i < 2; i++) {
+            unsigned char *p = payload[2 * b + i];
+            for (int j = 0; j < nbytes - 2; j++) p[j] = (unsigned char)(urand() * 256.0);
+            uint16_t crc = freedv_gen_crc16(p, nbytes - 2);
+            p[nbytes - 2] = (unsigned char)(crc >> 8);
+            p[nbytes - 1] = (unsigned char)crc;
+            freedv_rawdatatx(tx, audio + pos, p);
+            pos += data;
+        }
+        pos += freedv_rawdatapostambletx(tx, audio + pos);
+        if (!b) pos += gap;
+    }
+    freedv_close(tx);
+
+    int next = 1, stalled = 0;
+    bool rewound = false;
+    for (pos = 0; pos < total;) {
+        int nin = freedv_nin(rx);
+        TEST_ASSERT_TRUE(nin >= 0);
+        if (pos + nin > total) break;
+        if (nin) {
+            stalled = 0;
+        } else {
+            rewound = true;
+            stalled++;
+            TEST_ASSERT_TRUE(stalled <= data / pre + 1);
+        }
+        int nb = (int)freedv_rawdatarx(rx, out, audio + pos);
+        pos += nin;
+        if (!nb || (freedv_get_rx_status(rx) & FREEDV_RX_BIT_ERRORS)) continue;
+        TEST_ASSERT_TRUE(next < 4);
+        TEST_ASSERT_EQUAL_INT(nbytes, nb);
+        TEST_ASSERT_EQUAL_MEMORY(payload[next], out, nbytes - 2);
+        next++;
+    }
+    free(audio);
+    freedv_close(rx);
+    TEST_ASSERT_TRUE(rewound);
+    TEST_ASSERT_EQUAL_INT(4, next);
+}
+
 /* A 1 ms echo, 2 dB below the direct path, changes the pilot
  * envelope. Check both this path and flat AWGN at the same S/N. */
 void test_datac1_burst_meter(void)
@@ -507,5 +573,6 @@ int main(void)
     RUN_TEST(test_qam16_weak_echo_meter);
     RUN_TEST(test_unsync_after_a_stale_sync_finds_the_next_burst);
     RUN_TEST(test_unsync_after_a_postamble_sync_finds_the_next_burst);
+    RUN_TEST(test_postamble_ends_a_multi_packet_burst);
     return UNITY_END();
 }
