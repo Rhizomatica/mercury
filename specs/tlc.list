@@ -115,6 +115,10 @@ connect   Mut_scstale                      ShortFloor         Fresh             
 connect   Mut_scwide                       ShortFloor         WideCaller             quick
 connect   Mut_scraw                        ShortFloor         Agreement              quick
 connect   Mut_scunclamp                    ShortFloor         WideAnswer             quick
+connect   ShortLadder                      ShortLadder        ok                     quick
+connect   Mut_slnooffer                    ShortLadder        BothTakeIt             quick
+connect   Mut_slnoanswer                   ShortLadder        SameLadder             quick
+connect   Mut_slunasked                    ShortLadder        NotUnasked             quick
 connect   Mut_scfloor                      ConnectCarrier     Connects               quick -deadlock
 connect   Mut_sciv                         ConnectCarrier     NoOverlap              quick -deadlock
 connect   ConnectHandshake                 ConnectHandshake   ok                     quick

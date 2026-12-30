@@ -510,6 +510,16 @@ Results:
   - `Mut_scfloor.cfg` (the caller keeps listening on the floor after a short
     CALL): violates `Connects`.  `Mut_sciv.cfg` (a short CALL waits the fast
     interval): violates `NoOverlap`.
+- The short connect frames with the FSK ladder (`ShortLadder`): a small
+  complement to `ConnectHandshake`'s `CFsk` and `EFsk`.  `arq:short_connect`
+  and `arq:fsk_ladder` each on or off at either end, up to three CALLs on the
+  control mode, a short frame or the floor, any frame lost, repeats answered
+  as the first CALL was.  `ShortLadder.cfg`: no error, 468 states: the same
+  ladder at both ends (`SameLadder`), the FSK one only with both settings on
+  (`NotUnasked`) and then always (`BothTakeIt`).  `Mut_slnoanswer` (a short
+  ACCEPT without the answer bit) violates `SameLadder`, `Mut_slnooffer` (a
+  short CALL without the offer) `BothTakeIt`, `Mut_slunasked` (the callee goes
+  by its own setting alone) `NotUnasked`.
 
 Give each TLC run its own `-metadir`.  The state counts here are TLC
 2026.10.04 (`tlc2.TLC -h` prints the version); another version can count a
