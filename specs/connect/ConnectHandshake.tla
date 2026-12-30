@@ -89,7 +89,13 @@
 (*   SameLadder     C connected: both ends map the ladder's levels to the *)
 (*                  same modes (1.9.20-1.9.24 share a ladder; 1.9.25-     *)
 (*                  1.9.26, 1.9.27 and 2.0 each have their own).  The     *)
-(*                  wire carries a rung's level, not its mode.            *)
+(*                  wire carries a rung's level, not its mode.  And both  *)
+(*                  on the FSK ladder (arq:fsk_ladder) or neither: C      *)
+(*                  offers it in its CALLs when its setting is on (byte   *)
+(*                  13), E takes the offer when its own is (ACCEPT byte   *)
+(*                  8), once for the session like its nonce, and C runs   *)
+(*                  it on that bit.  An E that does not know the offer    *)
+(*                  answers no bit.                                       *)
 (***************************************************************************)
 EXTENDS Integers
 
@@ -110,6 +116,8 @@ CONSTANTS Sids,     \* session ids C may pick
           CNarrowOff, \* C's: a wide CALL answered at 500 Hz ends the call
           ESlots,   \* E's own bandwidth when a CALL of a new session comes
                     \* (a scanning host sets it per channel)
+          CFsk,     \* C's arq:fsk_ladder
+          EFsk,     \* E's (FALSE: off, or a release without it)
           Mutant    \* "none", or one rule broken (to show the model can fail):
                     \*   "renonce":   a repeated CALL gets a fresh nonce
                     \*   "remeasure": a repeated CALL gets a re-measured start rung
@@ -125,6 +133,8 @@ CONSTANTS Sids,     \* session ids C may pick
                     \*   "reanswer": a repeated CALL gets a fresh answer to
                     \*                its offer (ACCEPTs of either answer in
                     \*                the air)
+                    \*   "fskanyway": E takes the FSK ladder whether or not the
+                    \*                CALL offered it
                     \*   "zreanswer": a repeated CALL gets a fresh answer to its
                     \*                compression offer
                     \*   "zanyaccept": C takes an ACCEPT that took a compression
@@ -168,11 +178,13 @@ VARIABLES
     cZoffer,  \* this CONNECT's CALLs offer compression (byte 13)
     cZ,       \* C connected: the session is compressed (offer, ACCEPT's bit)
     eZOffer,  \* the compression offer of the CALL E took for its session
-    eZTake    \* E's answer to it, in every ACCEPT of the session
+    eZTake,   \* E's answer to it, in every ACCEPT of the session
+    cFsk,     \* C connected: on the FSK ladder
+    eFsk      \* E's session is, in every ACCEPT of it
 
 vars == <<cSt, cSid, cCalls, cNonce, cLevel, cSessions, cBw, eSt, eSid, eNonce, eLevel, eBw, sent, eLeft, deaf,
-          cPast, cOffer, cEnc, eOffer, eTake, cAsk, eNarrowTx, cZoffer, cZ, eZOffer, eZTake>>
-cryptoVars == <<cAsk, eNarrowTx, cOffer, cEnc, eOffer, eTake, cZoffer, cZ, eZOffer, eZTake>>
+          cPast, cOffer, cEnc, eOffer, eTake, cAsk, eNarrowTx, cZoffer, cZ, eZOffer, eZTake, cFsk, eFsk>>
+cryptoVars == <<cAsk, eNarrowTx, cOffer, cEnc, eOffer, eTake, cZoffer, cZ, eZOffer, eZTake, cFsk, eFsk>>
 cVars == <<cSt, cSid, cCalls, cNonce, cLevel, cSessions, cBw>>
 
 Init ==
@@ -182,6 +194,7 @@ Init ==
     /\ cPast = {} /\ cAsk = 0 /\ eNarrowTx = FALSE
     /\ cOffer = FALSE /\ cEnc = FALSE /\ eOffer = FALSE /\ eTake = FALSE
     /\ cZoffer = FALSE /\ cZ = FALSE /\ eZOffer = FALSE /\ eZTake = FALSE
+    /\ cFsk = FALSE /\ eFsk = FALSE
 
 \* A release's minor on the wire, and the lowest it takes.  The two bits ran
 \* out at 3 (1.9.27): 2.0 wraps to 0, which 1.9.20 sent too.
@@ -219,9 +232,9 @@ AppConnect ==
     \* A required C calls only to offer (arq_crypto_may_call).
     /\ cOffer' = Offers(cSid') /\ (CReq => cOffer')
     /\ cEnc' = FALSE
-    /\ cZoffer' \in BOOLEAN /\ cZ' = FALSE
+    /\ cZoffer' \in BOOLEAN /\ cZ' = FALSE /\ cFsk' = FALSE
     /\ UNCHANGED <<eSt, eSid, eNonce, eLevel, eBw, sent>>
-    /\ UNCHANGED <<eLeft, deaf, cPast, eOffer, eTake, eZOffer, eZTake, eNarrowTx>>
+    /\ UNCHANGED <<eLeft, deaf, cPast, eOffer, eTake, eZOffer, eZTake, eNarrowTx, eFsk>>
 
 \* E's answer to a CALL of session s: the ACCEPT it would send, and its state.
 \* Fresh: a new nonce and a new measurement.  The same session: the same
@@ -237,16 +250,18 @@ EAnswer(s, zoffer, nonce, level, take, ztake) ==
             /\ eTake' = (IF Mutant = "reanswer" THEN cOffer /\ take ELSE eTake)
             /\ eZOffer' = (IF Mutant = "zreanswer" THEN zoffer ELSE eZOffer)
             /\ eZTake' = (IF Mutant = "zreanswer" THEN zoffer /\ ztake ELSE eZTake)
+            /\ eFsk' = eFsk          \* ...and its ladder
        ELSE /\ eNonce' = nonce /\ eLevel' = level
             /\ eBw' \in {IF b < cBw THEN b ELSE cBw : b \in ESlots}   \* the lower one
             /\ eOffer' = cOffer /\ eTake' = (cOffer /\ take)
             /\ eZOffer' = zoffer /\ eZTake' = (zoffer /\ ztake)
+            /\ eFsk' = (EFsk /\ (CFsk \/ Mutant = "fskanyway"))
 
 \* C keys a CALL; E may hear it and ACCEPT.
 Call ==
     /\ cSt = "calling" /\ cCalls > 0
     /\ cCalls' = cCalls - 1
-    /\ UNCHANGED <<cSt, cSid, cNonce, cLevel, cSessions, cBw, cOffer, cEnc, cZoffer, cZ, cAsk>>
+    /\ UNCHANGED <<cSt, cSid, cNonce, cLevel, cSessions, cBw, cOffer, cEnc, cZoffer, cZ, cAsk, cFsk>>
     \* take: E holds C's key and its client has not said ENCRYPT OFF; ztake: E's
     \* [compression] is on
     /\ \E heard \in BOOLEAN, nonce \in Nonces, level \in Levels, take \in BOOLEAN, ztake \in BOOLEAN,
@@ -275,7 +290,7 @@ Call ==
         IN
         IF ~heard \/ busy \/ refused \/ repeat500 \/ (narrow /\ Mutant = "narrowinarq")
         THEN \* lost, or E is busy with another session: no ACCEPT
-             /\ UNCHANGED <<eSt, eSid, eNonce, eLevel, eBw, sent, eLeft, eOffer, eTake, eZOffer, eZTake, eNarrowTx>>
+             /\ UNCHANGED <<eSt, eSid, eNonce, eLevel, eBw, sent, eLeft, eOffer, eTake, eZOffer, eZTake, eNarrowTx, eFsk>>
              /\ cPast' = cPast
              /\ deaf' = (deaf \/ (heard /\ (eLeft \/ (eSt = "accepting" /\ eSid # cSid)) /\ ~refused))
         ELSE IF narrow
@@ -284,12 +299,13 @@ Call ==
              /\ eSt' = (IF eSt \in {"connected", "accepting"} THEN "listening" ELSE eSt)
              /\ sent' = (IF eSt' # eSt THEN {} ELSE sent)
              /\ eLeft' = FALSE /\ deaf' = deaf /\ cPast' = cPast
-             /\ UNCHANGED <<eSid, eNonce, eLevel, eBw, eOffer, eTake, eZOffer, eZTake, eNarrowTx>>
+             /\ UNCHANGED <<eSid, eNonce, eLevel, eBw, eOffer, eTake, eZOffer, eZTake, eNarrowTx, eFsk>>
         ELSE /\ EAnswer(cSid, cZoffer, nonce, level, take, ztake)
              /\ eNarrowTx' = (eNarrowTx \/ n500)
              \* ACCEPTs of E's current session only: an older one's left the air
              /\ sent' = (IF EHolds /\ eSid = cSid THEN sent ELSE {})
-                        \cup {[sid |-> cSid, nonce |-> eNonce', level |-> eLevel', bw |-> eBw', crypto |-> eTake', comp |-> eZTake']}
+                        \cup {[sid |-> cSid, nonce |-> eNonce', level |-> eLevel', bw |-> eBw', crypto |-> eTake', comp |-> eZTake',
+                            fsk |-> eFsk']}
              /\ eLeft' = FALSE /\ deaf' = deaf
              /\ cPast' = cPast
 
@@ -308,13 +324,14 @@ HearAccept ==
         /\ Takes(CRel, Minor(ERel))
         /\ ~TooNarrow(a)
         /\ IF CReq /\ ~a.crypto
-           THEN cSt' = "idle" /\ UNCHANGED <<cNonce, cLevel, cBw, cEnc, cZ>>
+           THEN cSt' = "idle" /\ UNCHANGED <<cNonce, cLevel, cBw, cEnc, cZ, cFsk>>
            ELSE /\ cSt' = "connected" /\ cNonce' = a.nonce /\ cLevel' = a.level /\ cBw' = a.bw
                 /\ cEnc' = (cOffer /\ a.crypto)
                 \* compressed: offered and taken
                 /\ cZ' = (cZoffer /\ a.comp)
+                /\ cFsk' = (CFsk /\ a.fsk)
     /\ UNCHANGED <<cSid, cCalls, cSessions, eSt, eSid, eNonce, eLevel, eBw, sent>>
-    /\ UNCHANGED <<eLeft, deaf, cPast, cOffer, eOffer, eTake, cZoffer, eZOffer, eZTake, cAsk, eNarrowTx>>
+    /\ UNCHANGED <<eLeft, deaf, cPast, cOffer, eOffer, eTake, cZoffer, eZOffer, eZTake, cAsk, eNarrowTx, eFsk>>
 
 \* C off, its CALLs wide, decodes a 500 Hz ACCEPT: it ends the call and keys
 \* one DISCONNECT (fsm_calling, #843): StaleAccept if E hears it; if not, E's
@@ -430,11 +447,12 @@ StaleCall ==
     /\ \E s \in cPast \ {cSid}, nonce \in Nonces, level \in Levels, take \in BOOLEAN, ztake \in BOOLEAN :
         IF Mutant = "staletake"
         THEN /\ EAnswer(s, cZoffer, nonce, level, take, ztake)
-             /\ sent' = {[sid |-> s, nonce |-> eNonce', level |-> eLevel', bw |-> eBw', crypto |-> eTake', comp |-> eZTake']}
+             /\ sent' = {[sid |-> s, nonce |-> eNonce', level |-> eLevel', bw |-> eBw', crypto |-> eTake', comp |-> eZTake',
+                            fsk |-> eFsk']}
              /\ eLeft' = FALSE
-        ELSE UNCHANGED <<eSt, eSid, eNonce, eLevel, eBw, sent, eLeft, eOffer, eTake, eZOffer, eZTake>>
+        ELSE UNCHANGED <<eSt, eSid, eNonce, eLevel, eBw, sent, eLeft, eOffer, eTake, eZOffer, eZTake, eFsk>>
     /\ UNCHANGED <<cSt, cSid, cCalls, cNonce, cLevel, cSessions, cBw, deaf, cPast>>
-    /\ UNCHANGED <<cOffer, cEnc, cZoffer, cZ, cAsk, eNarrowTx>>
+    /\ UNCHANGED <<cOffer, cEnc, cZoffer, cZ, cAsk, eNarrowTx, cFsk>>
 
 \* Over: both connected, or both idle with the application done connecting.
 Done == /\ \/ cSt = "connected" /\ eSt = "connected"
@@ -470,6 +488,7 @@ TypeOK ==
     /\ eLeft \in BOOLEAN /\ deaf \in BOOLEAN /\ cPast \subseteq Sids
     /\ cOffer \in BOOLEAN /\ cEnc \in BOOLEAN /\ eOffer \in BOOLEAN /\ eTake \in BOOLEAN
     /\ cZoffer \in BOOLEAN /\ cZ \in BOOLEAN /\ eZOffer \in BOOLEAN /\ eZTake \in BOOLEAN
+    /\ cFsk \in BOOLEAN /\ eFsk \in BOOLEAN
 
 NoDoom == (cSt = "connected" /\ (EHolds \/ eSt = "connected") /\ eSid = cSid) =>
               (cNonce = eNonce /\ cLevel = eLevel /\ cBw = eBw)
@@ -487,7 +506,9 @@ Agree == eSt = "connected" /\ ~eLeft => cEnc = (eOffer /\ eTake)
 AgreeZ == eSt = "connected" /\ ~eLeft => cZ = (eZOffer /\ eZTake)
 ReqGate == /\ (CReq /\ cSt = "connected") => cEnc
            /\ (EReq /\ eSt = "connected") => (eOffer /\ eTake)
-SameLadder == cSt = "connected" => Ladder(CRel) = Ladder(ERel)
+SameLadder == cSt = "connected" =>
+                  /\ Ladder(CRel) = Ladder(ERel)
+                  /\ ((EHolds \/ eSt = "connected") /\ eSid = cSid => cFsk = eFsk)
 \* E off holds no 500 Hz session, nor answers one
 NarrowOff == ENarrowOff => ~((EHolds \/ eSt = "connected") /\ eBw = 1)
 \* C off runs a 500 Hz session only if its own CALLs asked for one

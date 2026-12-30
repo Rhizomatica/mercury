@@ -98,6 +98,7 @@
 #define CFG_KEY_ARQ_SHORT_CONNECT             "arq:short_connect"
 #define CFG_KEY_ARQ_ANSWER_BW500              "arq:answer_bw500"
 #define CFG_KEY_ARQ_RUNG7                     "arq:rung7"
+#define CFG_KEY_ARQ_FSK_LADDER                "arq:fsk_ladder"
 #define CFG_KEY_ARQ_STEADY_CLIMB              "arq:steady_climb"
 #define CFG_KEY_ARQ_DEAF_MFSK_KEEP            "arq:deaf_mfsk_keep"
 #define CFG_KEY_ARQ_MFSK_TX_ONLY              "arq:mfsk_tx_only"
@@ -238,6 +239,9 @@ typedef struct {
     bool     rung7;                     /* ARQ: ask for rung 7 (64-QAM) when
                                          * receiving.  Default false; a peer
                                          * that asks is still sent it.       */
+    bool     fsk_ladder;                /* ARQ: the 16-tone MFSK rung between
+                                         * MFSK2K and PSK3, needed at both
+                                         * ends.  Default false.             */
     bool     steady_climb;              /* ARQ: on a steady link, climb sooner
                                          * (floor to MFSK2K from -8.5 dB as
                                          * read, MFSK to PSK3 within the

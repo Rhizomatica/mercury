@@ -291,6 +291,7 @@ int mercury_engine_init(const mercury_config *cfg,
     arq_protocol_set_short_connect(cfg->short_connect);
     arq_protocol_set_answer_bw500(cfg->answer_bw500);
     car_set_rung7(cfg->rung7);
+    arq_protocol_set_fsk_ladder(cfg->fsk_ladder);
     car_set_steady_climb(cfg->steady_climb);
     car_set_deaf_mfsk_keep(cfg->deaf_mfsk_keep);
     arq_set_tx_mfsk_only(cfg->mfsk_tx_only);

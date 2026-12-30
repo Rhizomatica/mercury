@@ -287,9 +287,9 @@ frame on MFSK.
 | 0 | framer: type CALL2, 6 (3 bits); extension: bandwidth token (2), 2.x minor revision (2, = 3), the sender transmits only MFSK (1) | the same |
 | 1 | 0, session id (7; its low bit the encryption offer, 6 bits random above it) | 1, session id (7) |
 | 2-3 | CRC16 of the callsign it calls | CRC16 of the caller's callsign |
-| 4-5 | the caller's callsign, arithmetic-coded, to byte 13; a code that ends before byte 13 (any callsign in use: 8 bytes at most) leaves its low bit for the compression offer | CRC16 of the callsign the caller called (the callee's, primary or secondary) |
+| 4-5 | the caller's callsign, arithmetic-coded, to byte 13; a code that ends before byte 13 (any callsign in use: 8 bytes at most) leaves its low bit for the compression offer and bit 2 for the FSK ladder's | CRC16 of the callsign the caller called (the callee's, primary or secondary) |
 | 6-7 | | the callee's session nonce |
-| 8 | | the caller's start rung (3 bits, 0-6), the callee hears the caller below the control mode (1; the rung is then the floor), the answer to the encryption offer (1), the answer to the compression offer (1), 2 bits zero |
+| 8 | | the caller's start rung (3 bits, 0-6), the callee hears the caller below the control mode (1; the rung is then the floor), the answer to the encryption offer (1), the answer to the compression offer (1), to the FSK ladder's (1), 1 bit zero |
 | 9 | | the SNR the callee read the CALL at, dB + 128 (0: unknown) |
 | 10-13 | | zero |
 
@@ -347,6 +347,11 @@ frame on MFSK.
   `SameLadder`).  1.9.20 was current two days, so the risk is taken rather
   than spend a field on it.  Keeping the old rule after the wrap (any minor
   from 0 up) would take every older minor: `Mut_nowindow`.
+- The FSK ladder offer (the CALL's byte 13, bit 2) and answer (ACCEPT byte 8,
+  bit 6), `[arq] fsk_ladder`, off by default: a rung's level on the wire then
+  names a mode of the FSK ladder (CAROUSEL-SPEC.md §24), so both ends must take
+  it.  A station with the setting off, or older, neither offers nor answers,
+  and the pair runs the plain ladder.  specs/connect `SameLadder`.
 - 1.9.x carried a 2-bit protocol version in type CALL's extension: 1 was
   1.9.18 (MFSK at 1531-2500 Hz), 2 was 1.9.19 (MFSK centred on 1500 Hz), 3
   gave a BW500 session its own floor; 3 was the last value it held.

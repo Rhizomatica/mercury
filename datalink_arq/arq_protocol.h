@@ -260,6 +260,14 @@ void arq_protocol_set_call_max_s(int seconds);
 extern _Atomic int arq_call_mfsk500;
 void arq_protocol_set_call_mfsk500(bool on);
 
+/* The FSK ladder (carousel.c, car_set_ladder; arq:fsk_ladder): on BW2300 and
+ * BW2750 a 16-tone MFSK rung, MERCURY_MODE_MFSK_W4, between MFSK2K and PSK3.
+ * Off (the default), a CALL does not offer it and an offer is not answered:
+ * nothing on the air changes.  Both ends need it on. */
+#define ARQ_FSK_LADDER_DEFAULT 0
+extern _Atomic int arq_fsk_ladder;
+void arq_protocol_set_fsk_ladder(bool on);
+
 /* The short connect frames (MERCURY_MODE_MFSK_SC, _N32_SC).  Off (the
  * default) neither sent nor listened for.  On, a listening station decodes
  * them, and a caller sends one CALL on the control mode, then its MFSK CALLs
@@ -464,6 +472,14 @@ void arq_protocol_rivals_clear(void);
  * (MFSK reads the burst's SNR3k, constant-envelope: the carrier axis), plus
  * the ~1.5 dB the OFDM rungs keep; -5 under CCIR Moderate/Poor. */
 #define ARQ_SNR_MIN_MFSK_W2_DB       -6.5f
+/* The FSK ladder's 16-tone rung (MERCURY_MODE_MFSK_W4), by DATAC3's rule
+ * below: what the modem reads where 90 % of its frames decode on white noise,
+ * plus 1.5 dB.  That is -6.2 dB SNR3k (300 bursts a point: 99 % at -5, 96 % at
+ * -6, 40 % at -6.5, under 1 % at -7), read 1.1 dB lower; on air (IONOS WGN
+ * -6 to +3 dB, 500 MFSK frames) the reading ran 1.2 dB under the burst's S/N
+ * too.  At WGN -3 dB it read -5.3 to -5.6 at the first try and decoded 47
+ * frames of 48.  Fading: FADE_MARGIN_DB (carousel.c). */
+#define ARQ_SNR_MIN_MFSK_W4_DB       -5.8f
 /* The PSK rung (BW2300/BW2750 rung 2), by the rule below: 90 % reads at
  * -4.5 dB on white noise (utils/psk_sweep, 80 frames a point; the reading
  * is the burst's S/N), plus 1.5 dB.  Faded it needs ~5 dB more (CCIR
@@ -694,7 +710,13 @@ int arq_protocol_build_disconnect(uint8_t *buf, size_t buf_len,
  * answers without bit 5.  A callsign that fills the ten bytes leaves no room:
  * that CALL offers nothing.  Not in the session id: a DISCONNECT names its
  * session by the id alone (plain CRC), so an id that says "offers" is an id
- * strangers share (specs/teardown, Foreign.cfg). */
+ * strangers share (specs/teardown, Foreign.cfg).
+ *
+ * The FSK ladder's offer and answer (arq:fsk_ladder, off by default) go the
+ * same way: byte 13 bit 2 of the CALL (ARQ_CALL_FSK_OFFER; bit 1 is left
+ * free) and ACCEPT byte 8 bit 6, set only when the CALL offered.  A station
+ * without it reads the callsign and never the bit, and answers without bit 6:
+ * the pair then runs the standard ladder. */
 /* This station's minor.  The two bits ran out at 3 (1.9.27): 2.0 wraps to 0.
  * A station takes the minors from ARQ_CONNECT_MINOR_MIN up to its own,
  * counted round the wrap (arq_protocol_connect_compatible): with both 0,
@@ -742,6 +764,10 @@ int arq_protocol_build_disconnect(uint8_t *buf, size_t buf_len,
                                                leaves it free (a 0 there) */
 #define ARQ_CALL_COMPRESS_OFFER       0x01  /* in it: the caller offers
                                                compression (#506) */
+#define ARQ_CALL_FSK_OFFER            0x04  /* ...and the FSK ladder
+                                               (arq:fsk_ladder) */
+#define ARQ_ACCEPT_FSK_BIT            0x40  /* in the ACCEPT's level byte: the
+                                               callee takes that offer */
 #define ARQ_ACCEPT_SNR_IDX            9
 
 /** Build a CALL.  tx_mfsk: this station can only transmit MFSK.  The
@@ -783,6 +809,13 @@ bool arq_protocol_connect_crypto(const uint8_t *buf);
 /** A CALL's compression offer (ARQ_CALL_COMPRESS_OFFER) or an ACCEPT's
  *  answer (ARQ_ACCEPT_COMPRESS_BIT). */
 bool arq_protocol_connect_compress(const uint8_t *buf);
+
+/** A CALL's offer of the FSK ladder (ARQ_CALL_FSK_OFFER) or an ACCEPT's
+ *  answer (ARQ_ACCEPT_FSK_BIT). */
+bool arq_protocol_connect_fsk(const uint8_t *buf);
+/** Put the offer in a built CALL (not if the callsign fills the frame), or
+ *  the answer in a built ACCEPT. */
+void arq_protocol_mark_fsk(uint8_t *buf);
 
 /** Is a CALL or ACCEPT addressed to callsign (bytes 2-3, all 16 bits)?
  *  Requires at least ARQ_CONNECT_PAYLOAD_IDX + 2 bytes in @p buf. */

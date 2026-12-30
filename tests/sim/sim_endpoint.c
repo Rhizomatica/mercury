@@ -6,6 +6,7 @@
 #include "arq.h"    /* arq_conn, CALLSIGN_MAX_SIZE, arq_reported_bandwidth_hz */
 #include "sim_channel.h"   /* SIM_MODE_PATTERN */
 #include "arq_protocol.h"  /* arq_tx_mfsk_only */
+#include "modem_mfsk.h"    /* mercury_mode_is_mfsk_sc */
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -36,6 +37,7 @@ struct sim_endpoint {
 
     uint64_t       last_rx_ms, max_gap_ms;   /* application liveness */
     bool           mfsk_tx;                  /* transmits only MFSK */
+    bool           own_options, short_connect, fsk_ladder;   /* sim_endpoint_set_connect_options */
 };
 
 /* v1 context: set before each arq_fsm_dispatch. Also updates arq_conn.my_call_sign
@@ -50,10 +52,25 @@ void sim_endpoint_set_active(sim_endpoint_t *ep)
                  "%s", ep->my_call);
         arq_conn.bw = arq_reported_bandwidth_hz();
         atomic_store(&arq_tx_mfsk_only, ep->mfsk_tx ? 1 : 0);
+        if (ep->own_options) {
+            arq_protocol_set_short_connect(ep->short_connect);
+            arq_protocol_set_fsk_ladder(ep->fsk_ladder);
+        }
     }
 }
 
 void sim_endpoint_set_mfsk_tx(sim_endpoint_t *ep, bool on) { ep->mfsk_tx = on; }
+
+void sim_endpoint_set_connect_options(sim_endpoint_t *ep, bool short_connect, bool fsk_ladder)
+{
+    ep->own_options = true;
+    ep->short_connect = short_connect;
+    ep->fsk_ladder = fsk_ladder;
+}
+bool sim_endpoint_hears_mode(const sim_endpoint_t *ep, int mode)
+{
+    return !ep->own_options || ep->short_connect || !mercury_mode_is_mfsk_sc(mode);
+}
 
 sim_endpoint_t *sim_endpoint_active(void)                    { return s_active; }
 arq_session_t  *sim_endpoint_session(sim_endpoint_t *ep)     { return &ep->sess; }

@@ -14,6 +14,7 @@
 
 #include "arq_fsm.h"
 #include "arq_protocol.h"
+#include "modem_mfsk.h"            /* MERCURY_MODE_MFSK_W4 */
 #include "modem_psk.h"             /* MERCURY_MODE_PSK3 */
 #include "framer.h"
 #include "arq.h"
@@ -446,6 +447,88 @@ void test_sim_fade_cliff_completes(void)
     sim_destroy(s);
 }
 
+/* arq:fsk_ladder through the real CALL and ACCEPT: both ends on it with the
+ * setting on, neither with it off, and a transfer whole either way -- on a
+ * channel where the 16-tone rung carries frames. */
+void test_sim_both_ends_agree_on_the_fsk_ladder(void)
+{
+    for (int on = 0; on <= 1; on++) {
+        arq_protocol_set_fsk_ladder(on);
+        sim_channel_cfg_t chan = { .seed = 5, .per = 0.0, .guard_ms = 100 };
+        sim_t *s = make_connected_hd(&chan);
+        arq_session_t *a = sim_endpoint_session(sim_a(s)), *b = sim_endpoint_session(sim_b(s));
+        TEST_ASSERT_EQUAL_INT(ARQ_CONN_CONNECTED, a->conn_state);
+        TEST_ASSERT_EQUAL_INT(ARQ_CONN_CONNECTED, b->conn_state);
+        TEST_ASSERT_EQUAL_INT(on, car_fsk_ladder(a->car));
+        TEST_ASSERT_EQUAL_INT(on, car_fsk_ladder(b->car));
+        uint8_t blob[2000];
+        for (int i = 0; i < (int)sizeof(blob); i++) blob[i] = (uint8_t)(i * 7 + 3);
+        sim_set_snr(s, -5.5);
+        sim_endpoint_queue_tx(sim_a(s), blob, sizeof(blob));
+        arq_event_t data = { .id = ARQ_EV_APP_DATA_READY };
+        sim_inject(s, sim_a(s), &data);
+        sim_run_until_idle(s, 900000);
+        uint8_t got[2000];
+        size_t n = sim_endpoint_delivered(sim_b(s), got, sizeof(got));
+        TEST_ASSERT_EQUAL_size_t(sizeof(blob), n);
+        TEST_ASSERT_EQUAL_MEMORY(blob, got, sizeof(blob));
+        if (on) TEST_ASSERT_GREATER_THAN_INT(0, sim_mode_frames(s, MERCURY_MODE_MFSK_W4));
+        else    TEST_ASSERT_EQUAL_INT(0, sim_mode_frames(s, MERCURY_MODE_MFSK_W4));
+        sim_destroy(s);
+    }
+    arq_protocol_set_fsk_ladder(false);
+}
+
+/* arq:short_connect and arq:fsk_ladder together, every setting of each at
+ * either end, where the control mode does not carry the first CALL (-9 dB: the
+ * 1 kHz floor; -12: the 500 Hz one, by the short CALL's reading).  Whatever
+ * frames connect them, both ends run the FSK ladder when both have it on and
+ * the plain one otherwise, on the same floor, and the data arrives whole. */
+void test_sim_short_connect_and_the_fsk_ladder(void)
+{
+    const double at[] = { -9.0, -12.0 };
+    for (int k = 0; k < 2; k++) for (int set = 0; set < 16; set++) {
+        bool as = set & 1, bs = set & 2, af = set & 4, bf = set & 8;
+        char what[96];
+        snprintf(what, sizeof what, "%.0f dB, short connect %d/%d, FSK ladder %d/%d", at[k], as, bs, af, bf);
+        sim_channel_cfg_t chan = { .seed = 5, .per = 0.0, .guard_ms = 100 };
+        sim_t *s = sim_create(&chan, "A0AAA", "B0BBB");
+        sim_set_half_duplex(s, true);
+        sim_set_carrier_sense(s, true, 1500);
+        sim_endpoint_set_connect_options(sim_a(s), as, af);
+        sim_endpoint_set_connect_options(sim_b(s), bs, bf);
+        sim_set_snr(s, at[k]);
+        arq_event_t ev = { .id = ARQ_EV_APP_LISTEN };
+        sim_inject(s, sim_b(s), &ev);
+        ev = (arq_event_t){ .id = ARQ_EV_APP_CONNECT };
+        snprintf(ev.remote_call, CALLSIGN_MAX_SIZE, "%s", "B0BBB");
+        sim_inject(s, sim_a(s), &ev);
+        arq_session_t *a = sim_endpoint_session(sim_a(s)), *b = sim_endpoint_session(sim_b(s));
+        for (int t = 0; t < 60 && !(a->conn_state == ARQ_CONN_CONNECTED && b->conn_state == ARQ_CONN_CONNECTED); t++)
+            sim_run_until_idle(s, 5000);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(ARQ_CONN_CONNECTED, a->conn_state, what);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(ARQ_CONN_CONNECTED, b->conn_state, what);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(as && bs, mercury_mode_is_mfsk_sc(b->call_rx_mode), what);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(af && bf, car_fsk_ladder(a->car), what);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(af && bf, car_fsk_ladder(b->car), what);
+        for (int lv = 0; lv < CAR_NLEVELS; lv++)
+            TEST_ASSERT_EQUAL_INT_MESSAGE(car_session_level_mode(a->car, lv), car_session_level_mode(b->car, lv), what);
+        uint8_t blob[1000], got[1000];
+        for (int i = 0; i < (int)sizeof(blob); i++) blob[i] = (uint8_t)(i * 7 + 3);
+        sim_set_snr(s, -5.5);
+        sim_endpoint_queue_tx(sim_a(s), blob, sizeof(blob));
+        ev = (arq_event_t){ .id = ARQ_EV_APP_DATA_READY };
+        sim_inject(s, sim_a(s), &ev);
+        sim_run_until_idle(s, 900000);
+        TEST_ASSERT_EQUAL_size_t_MESSAGE(sizeof(blob), sim_endpoint_delivered(sim_b(s), got, sizeof(got)), what);
+        TEST_ASSERT_EQUAL_MEMORY_MESSAGE(blob, got, sizeof(blob), what);
+        if (!(af && bf)) TEST_ASSERT_EQUAL_INT_MESSAGE(0, sim_mode_frames(s, MERCURY_MODE_MFSK_W4), what);
+        sim_destroy(s);
+    }
+    arq_protocol_set_short_connect(false);
+    arq_protocol_set_fsk_ladder(false);
+}
+
 void test_sim_peer_loss_disconnects(void)
 {
     /* Peer-death teardown: mid-transfer the channel goes fully dark (peer
@@ -722,6 +805,8 @@ int main(void)
     RUN_TEST(test_sim_bidirectional_progress_under_collisions);
     RUN_TEST(test_sim_transfer_lossy_per20);
     RUN_TEST(test_sim_fade_cliff_completes);
+    RUN_TEST(test_sim_both_ends_agree_on_the_fsk_ladder);
+    RUN_TEST(test_sim_short_connect_and_the_fsk_ladder);
     RUN_TEST(test_sim_peer_loss_disconnects);
 
     /* Task 8: seeded fuzz loop */

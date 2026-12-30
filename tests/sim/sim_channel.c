@@ -76,6 +76,11 @@ static double mode_cliff_db(int freedv_mode)
      * at -14.1 dB against the 1 kHz floor's -11.1 (mfsk_channel_sweep) */
     case MERCURY_MODE_MFSK_N32: return -16.0;
     case MERCURY_MODE_MFSK_W2:  return -10.0;   /* the floor + 3 dB (twice the rate) */
+    /* The FSK ladder's 16-tone rung: through the real modem on white noise
+     * 96 % of 300 bursts at -6 dB SNR3k, under 1 % at -7.  On
+     * a fading channel this is too kind: CCIR Poor's delivery (90 / 78 / 55 /
+     * 32 % at 0 / -1 / -2 / -3 dB) is this model's with SIM_W4_CLIFF=-4. */
+    case MERCURY_MODE_MFSK_W4:  return getenv("SIM_W4_CLIFF") ? atof(getenv("SIM_W4_CLIFF")) : -6.0;
     /* The short connect frames: through the real modem on AWGN about 1 dB below the 1 kHz floor's frame (-13 dB
      * SNR3k: 10-12/30 against 0/30) and 1.5 dB below the 500 Hz one's (-16
      * dB: 20-21/30 against 0/30).  Under Watterson poor they gained about

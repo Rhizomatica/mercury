@@ -26,6 +26,7 @@ _Atomic int arq_call_max_s            = ARQ_CALL_MAX_S_DEFAULT;
 _Atomic int arq_call_mfsk500          = ARQ_CALL_MFSK500_DEFAULT;
 _Atomic int arq_short_connect         = ARQ_SHORT_CONNECT_DEFAULT;
 _Atomic int arq_call_scanning         = ARQ_CALL_SCANNING_DEFAULT;
+_Atomic int arq_fsk_ladder            = ARQ_FSK_LADDER_DEFAULT;
 _Atomic int arq_answer_bw500          = ARQ_ANSWER_BW500_DEFAULT;
 _Atomic int arq_retry_stagger_ms       = ARQ_RETRY_STAGGER_MS_DEFAULT;
 _Atomic int arq_disconnect_drain_timeout_s = ARQ_DISCONNECT_DRAIN_TIMEOUT_S_DEFAULT;
@@ -98,6 +99,9 @@ const arq_mode_timing_t arq_mode_table[] = {
     /* The 2 kHz rung: the same frame on 62.5 Hz tones, half the symbol
      * length, 6.56 s on the air. */
     {  MERCURY_MODE_MFSK_W2,   6.95f,    12.0f,          98,     6560 },
+    /* The FSK ladder's 16-tone rung: a 125-byte frame on MFSK2K's band,
+     * 4.08 s on the air (utils/mfsk_burst_file), MFSK2K's margin. */
+    {  MERCURY_MODE_MFSK_W4,   4.47f,    12.0f,          123,    4080 },
     /* The short connect frames: CALL and
      * ACCEPT only.  Bursts of 5.44 and 10.88 s (utils/mfsk_burst_file) and
      * the floors' margins; the retry is the frame and the floors' 4.5-5 s. */
@@ -180,6 +184,11 @@ void arq_protocol_set_silence_fallback_s(int seconds)
     if (seconds < ARQ_SILENCE_FALLBACK_S_MIN || seconds > ARQ_SILENCE_FALLBACK_S_MAX)
         seconds = ARQ_SILENCE_FALLBACK_S_DEFAULT;
     atomic_store(&arq_silence_fallback_s, seconds);
+}
+
+void arq_protocol_set_fsk_ladder(bool on)
+{
+    atomic_store(&arq_fsk_ladder, on ? 1 : 0);
 }
 
 void arq_protocol_set_call_max_s(int seconds)
@@ -615,21 +624,43 @@ bool arq_protocol_connect_crypto(const uint8_t *buf)
     return (buf[ARQ_CONNECT_SESSION_IDX] & ARQ_CALL_CRYPTO_OFFER) != 0;
 }
 
-bool arq_protocol_connect_compress(const uint8_t *buf)
+/* A CALL's last byte carries flags only where the callsign does not reach
+ * it. */
+static bool call_flags_free(const uint8_t *buf)
 {
-    if (!buf)
-        return false;
-    if (buf[ARQ_CONNECT_SESSION_IDX] & ARQ_CONNECT_ACCEPT_FLAG)
-        return (buf[ARQ_ACCEPT_LEVEL_IDX] & ARQ_ACCEPT_COMPRESS_BIT) != 0;
-    /* A CALL: the bit counts only where the callsign does not reach it. */
-    if (!(buf[ARQ_CALL_FLAGS_IDX] & ARQ_CALL_COMPRESS_OFFER))
-        return false;
     uint8_t enc[ARQ_CONNECT_MAX_ENCODED];
     char caller[CALLSIGN_MAX_SIZE], unused[CALLSIGN_MAX_SIZE];
     if (decode_callsign_payload(buf + ARQ_CONNECT_PAYLOAD_IDX, ARQ_CONNECT_MAX_ENCODED, caller, unused) < 0)
         return false;
     int n = encode_callsign_payload(caller, "", enc, sizeof(enc));
     return n > 0 && ARQ_CONNECT_PAYLOAD_IDX + n <= ARQ_CALL_FLAGS_IDX;
+}
+
+static bool connect_flag(const uint8_t *buf, uint8_t offer, uint8_t answer)
+{
+    if (!buf)
+        return false;
+    if (buf[ARQ_CONNECT_SESSION_IDX] & ARQ_CONNECT_ACCEPT_FLAG)
+        return (buf[ARQ_ACCEPT_LEVEL_IDX] & answer) != 0;
+    return (buf[ARQ_CALL_FLAGS_IDX] & offer) && call_flags_free(buf);
+}
+
+bool arq_protocol_connect_compress(const uint8_t *buf)
+{
+    return connect_flag(buf, ARQ_CALL_COMPRESS_OFFER, ARQ_ACCEPT_COMPRESS_BIT);
+}
+
+bool arq_protocol_connect_fsk(const uint8_t *buf)
+{
+    return connect_flag(buf, ARQ_CALL_FSK_OFFER, ARQ_ACCEPT_FSK_BIT);
+}
+
+void arq_protocol_mark_fsk(uint8_t *buf)
+{
+    if (buf[ARQ_CONNECT_SESSION_IDX] & ARQ_CONNECT_ACCEPT_FLAG)
+        buf[ARQ_ACCEPT_LEVEL_IDX] |= ARQ_ACCEPT_FSK_BIT;
+    else if (call_flags_free(buf))
+        buf[ARQ_CALL_FLAGS_IDX] |= ARQ_CALL_FSK_OFFER;
 }
 
 static void put_crc16(uint8_t *p, uint16_t crc) { p[0] = (uint8_t)crc; p[1] = (uint8_t)(crc >> 8); }
@@ -756,14 +787,14 @@ int arq_protocol_parse_accept(const uint8_t *buf, size_t buf_len, arq_accept_t *
     if (!out || !arq_protocol_connect_version_ok(buf, buf_len) ||
         !(buf[ARQ_CONNECT_SESSION_IDX] & ARQ_CONNECT_ACCEPT_FLAG))
         return -1;
-    /* The rung (3 bits), the deaf bit and the encryption and compression
-     * answers (arq_protocol_connect_crypto, arq_protocol_connect_compress),
+    /* The rung (3 bits), the deaf bit and the encryption, compression and
+     * FSK ladder answers (arq_protocol_connect_crypto, _compress, _fsk),
      * the rest of byte 8 and bytes 10-13 zero: a frame that passed its CRC
      * with any of them set is not an ACCEPT.  The start rung is at most 6
      * (rung 7, 64-QAM, is reached only by probing), so 7 here is no ACCEPT. */
     uint8_t lv = buf[ARQ_ACCEPT_LEVEL_IDX];
     if (lv & ~(ARQ_ACCEPT_LEVEL_MASK | ARQ_ACCEPT_CTL_DEAF_BIT | ARQ_ACCEPT_CRYPTO_BIT |
-               ARQ_ACCEPT_COMPRESS_BIT) ||
+               ARQ_ACCEPT_COMPRESS_BIT | ARQ_ACCEPT_FSK_BIT) ||
         (lv & ARQ_ACCEPT_LEVEL_MASK) == 7)
         return -1;
     for (int i = ARQ_ACCEPT_SNR_IDX + 1; i < ARQ_CONTROL_FRAME_SIZE; i++)

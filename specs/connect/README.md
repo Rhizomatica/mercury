@@ -123,6 +123,11 @@ Properties:
   calling on, it kept the old callee answering, and a scanning gateway's
   scanner held (KG9NI -> K7EK, 2026-11-29: 18 such ACCEPTs over three calls,
   K7EK held 4 to 7 min each).
+  And on 2.0 both ends on the FSK ladder (`[arq] fsk_ladder`) or neither: the
+  caller offers it in its CALLs when its setting is on (`CFsk`), the callee
+  takes the offer with an ACCEPT bit when its own is (`EFsk`; FALSE too for a
+  release that does not know the bit), once for the session like its nonce,
+  and the caller takes the bit only with an offer of its own.
 - `ConnectHandshake_recovery.cfg` explores two CONNECTs, two session ids
   and two nonces, so the caller can reuse or change its id. After expiry
   with the caller still connected, only the caller giving up may change
@@ -133,7 +138,7 @@ Properties:
   withholds watchdog fairness during this wait, and `Mut_blockredial`
   refuses the next CONNECT. Each breaks its corresponding property.
 
-Results with both expiry orders (TLC 2026.10.05, 36 configurations,
+Results with both expiry orders (TLC 2026.10.05, 39 configurations,
 all with their expected outcome). Counts are distinct states. Runs to
 a counterexample can stop at different counts depending on search order.
 
@@ -164,6 +169,13 @@ a counterexample can stop at different counts depending on search order.
   2.0 callee.
 - `Mut_mixed.cfg`: a 2.0 station takes any minor.  Violates `SameLadder`:
   the 2.0 caller connects on the 1.9.27 callee's ACCEPT.
+- `ConnectHandshake_fskc.cfg` (the caller offers the FSK ladder, the callee
+  does not take it) and `ConnectHandshake_fske.cfg` (the callee would, the
+  caller does not offer): no error, as many states as `ConnectHandshake.cfg`,
+  which has both on; both ends on the plain ladder.
+- `Mut_fskanyway.cfg`: the callee takes the FSK ladder on a CALL that did not
+  offer it.  Violates `SameLadder`, 140 distinct states: the caller, which did
+  not offer, stays on the plain ladder.
 - `Mut_reanswer.cfg`: a repeated CALL gets a fresh answer to its offer (the
   first port of #306 to 2.0 did this: the callee in its ACCEPT fallback
   answered a repeat anew).  Violates `Agree`: the callee's answer changes
@@ -498,6 +510,16 @@ Results:
   - `Mut_scfloor.cfg` (the caller keeps listening on the floor after a short
     CALL): violates `Connects`.  `Mut_sciv.cfg` (a short CALL waits the fast
     interval): violates `NoOverlap`.
+- The short connect frames with the FSK ladder (`ShortLadder`): a small
+  complement to `ConnectHandshake`'s `CFsk` and `EFsk`.  `arq:short_connect`
+  and `arq:fsk_ladder` each on or off at either end, up to three CALLs on the
+  control mode, a short frame or the floor, any frame lost, repeats answered
+  as the first CALL was.  `ShortLadder.cfg`: no error, 468 states: the same
+  ladder at both ends (`SameLadder`), the FSK one only with both settings on
+  (`NotUnasked`) and then always (`BothTakeIt`).  `Mut_slnoanswer` (a short
+  ACCEPT without the answer bit) violates `SameLadder`, `Mut_slnooffer` (a
+  short CALL without the offer) `BothTakeIt`, `Mut_slunasked` (the callee goes
+  by its own setting alone) `NotUnasked`.
 
 Give each TLC run its own `-metadir`.  The state counts here are TLC
 2026.10.04 (`tlc2.TLC -h` prints the version); another version can count a

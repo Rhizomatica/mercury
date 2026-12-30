@@ -25,6 +25,7 @@
  *   coll=      keydowns destroyed by overlap (SIM_HD)
  *
  * CALL_MFSK500=0: the caller's arq:call_mfsk500 off (no 500 Hz MFSK CALLs).
+ * FSK_LADDER=1: arq:fsk_ladder on at both ends.
  * SHORT_CONNECT=1: arq:short_connect on at both ends.
  * CALL_SCANNING=1: the caller's arq:call_scanning on (quick control-mode CALLs).
  */
@@ -98,6 +99,7 @@ int main(int argc, char **argv)
 
     /* CALL_MFSK500=0: the caller's arq:call_mfsk500 off */
     if (getenv("CALL_MFSK500")) arq_protocol_set_call_mfsk500(atoi(getenv("CALL_MFSK500")) != 0);
+    if (getenv("FSK_LADDER")) arq_protocol_set_fsk_ladder(atoi(getenv("FSK_LADDER")) != 0);
     if (getenv("CALL_SCANNING")) arq_protocol_set_call_scanning(atoi(getenv("CALL_SCANNING")) != 0);
     if (getenv("SHORT_CONNECT")) arq_protocol_set_short_connect(atoi(getenv("SHORT_CONNECT")) != 0);
     /* SIM_MFSK_TX=A, B or AB: that station transmits only MFSK */

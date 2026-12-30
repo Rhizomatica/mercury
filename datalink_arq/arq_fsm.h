@@ -202,6 +202,7 @@ typedef struct
      * its compression bit (car_comp.h, #506). */
     bool     crypto;
     bool     compress;
+    bool     fsk;          /* ...and its FSK ladder bit (arq:fsk_ladder) */
 } arq_event_t;
 
 /* The steps of a connect's encryption and compression negotiations
@@ -348,6 +349,8 @@ typedef struct
     uint8_t  car_ctl_deaf;            /* connect: I heard the peer below the control
                                        * mode (CAR_DEAF_*: MFSK_TX, it transmits only MFSK) */
     bool     car_peer_ctl_deaf;       /* connect: ...and it, me (the CALL came on MFSK) */
+    bool     fsk_ladder;              /* connect: both ends take the FSK ladder
+                                       * (arq:fsk_ladder) */
     float    car_call_snr;            /* connect: the SNR the callee read the CALL at
                                        * (local or from the ACCEPT; NAN unknown) */
     float    car_my_snr;              /* connect: the SNR I read the peer's connect

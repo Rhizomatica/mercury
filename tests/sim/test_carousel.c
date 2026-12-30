@@ -33,7 +33,7 @@ void tearDown(void)
     unsetenv("CAR_CS_DECODABLE"); unsetenv("CAR_CHAT"); unsetenv("CAR_CHAT_REPLY_MS"); unsetenv("CAR_BW");
     unsetenv("CAR_SCRIPT"); unsetenv("CAR_MFSK_TX"); unsetenv("CAR_KBD");
     unsetenv("CAR_CTL_SNR_OFFSET"); unsetenv("CAR_NOISE"); unsetenv("CAR_MAX_LEVEL");
-    unsetenv("CAR_RUNG7"); unsetenv("SIM_WAVEFORM");
+    unsetenv("CAR_RUNG7"); unsetenv("SIM_WAVEFORM"); unsetenv("CAR_FSK_LADDER");
     unsetenv("CAR_COMP"); unsetenv("CAR_RANDOM_PAYLOAD"); unsetenv("CAR_PROSE_PAYLOAD"); unsetenv("CAR_MIXED_PAYLOAD");
 }
 
@@ -902,12 +902,12 @@ static void test_carousel_bandwidth_max_level(void)
     TEST_ASSERT_EQUAL_INT(7, car_max_level_for_bw(2300));
     TEST_ASSERT_EQUAL_INT(7, car_max_level_for_bw(2750));
     TEST_ASSERT_EQUAL_INT(CAR_NLEVELS - 1, car_max_level_for_bw(0));
-    TEST_ASSERT_EQUAL_INT(FREEDV_MODE_QAM16N2, car_bw_level_mode(500, 6));
-    TEST_ASSERT_EQUAL_INT(FREEDV_MODE_DATAN1, car_bw_level_mode(500, 4));
-    TEST_ASSERT_EQUAL_INT(FREEDV_MODE_DATAC17W, car_bw_level_mode(2750, 5));
-    TEST_ASSERT_EQUAL_INT(FREEDV_MODE_QAM16C2, car_bw_level_mode(2300, 6));
-    TEST_ASSERT_EQUAL_INT(FREEDV_MODE_QAM64C2, car_bw_level_mode(2300, 7));
-    TEST_ASSERT_EQUAL_INT(FREEDV_MODE_QAM64C2W, car_bw_level_mode(2750, 7));
+    TEST_ASSERT_EQUAL_INT(FREEDV_MODE_QAM16N2, car_bw_level_mode(500, 6, false));
+    TEST_ASSERT_EQUAL_INT(FREEDV_MODE_DATAN1, car_bw_level_mode(500, 4, false));
+    TEST_ASSERT_EQUAL_INT(FREEDV_MODE_DATAC17W, car_bw_level_mode(2750, 5, false));
+    TEST_ASSERT_EQUAL_INT(FREEDV_MODE_QAM16C2, car_bw_level_mode(2300, 6, false));
+    TEST_ASSERT_EQUAL_INT(FREEDV_MODE_QAM64C2, car_bw_level_mode(2300, 7, false));
+    TEST_ASSERT_EQUAL_INT(FREEDV_MODE_QAM64C2W, car_bw_level_mode(2750, 7, false));
 
     /* a cap still clamps the start rungs both ways */
     car_t *c = calloc(1, sizeof(*c));
@@ -929,11 +929,11 @@ static void test_carousel_bandwidth_max_level(void)
     car_set_bandwidth(c, 2300, MERCURY_MODE_MFSK_N32);
     TEST_ASSERT_EQUAL_INT(MERCURY_MODE_MFSK_N32, car_session_level_mode(c, 0));
     for (int lv = 1; lv < CAR_NLEVELS; lv++)
-        TEST_ASSERT_EQUAL_INT(car_bw_level_mode(2300, lv), car_session_level_mode(c, lv));
+        TEST_ASSERT_EQUAL_INT(car_bw_level_mode(2300, lv, false), car_session_level_mode(c, lv));
     car_set_bandwidth(c, 2750, MERCURY_MODE_MFSK_N32);
     TEST_ASSERT_EQUAL_INT(MERCURY_MODE_MFSK_N32, car_session_level_mode(c, 0));
     for (int lv = 1; lv < CAR_NLEVELS; lv++)
-        TEST_ASSERT_EQUAL_INT(car_bw_level_mode(2750, lv), car_session_level_mode(c, lv));
+        TEST_ASSERT_EQUAL_INT(car_bw_level_mode(2750, lv, false), car_session_level_mode(c, lv));
     car_set_bandwidth(c, 2300, MERCURY_MODE_MFSK);
     TEST_ASSERT_EQUAL_INT(MERCURY_MODE_MFSK, car_session_level_mode(c, 0));
     free(c);
@@ -1134,6 +1134,28 @@ static void test_carousel_noise_does_not_hold_the_caller(void)
     unsetenv("CAR_NOISE");
 }
 
+/* CAR_FSK_LADDER: both ends on the FSK ladder.  Whole on steady and fading
+ * channels, both ways, without collisions, and the 16-tone rung used where it
+ * is meant to be. */
+static void test_carousel_fsk_ladder(void)
+{
+    static const char *CH[] = { "cliff:-8", "cliff:-6", "cliff:0", "cliff:15", "fade:-6:1", "fade:-1:1", "fade:3:1" };
+    int w4 = 0;
+    setenv("CAR_FSK_LADDER", "1", 1);
+    for (int k = 0; k < 7; k++)
+        for (uint64_t seed = 1; seed <= 4; seed++) {
+            car_sim_result_t r;
+            char what[96];
+            carousel_sim_run(seed, CH[k], seed & 1, LIMIT_MS, &r);
+            snprintf(what, sizeof what, "%s seed %d: intact %d, done %llu", CH[k], (int)seed, r.intact,
+                     (unsigned long long)r.done_ms);
+            TEST_ASSERT_TRUE_MESSAGE(r.intact && r.done_ms, what);
+            if (!strcmp(CH[k], "fade:-1:1")) w4 += r.level_frames[2];
+        }
+    unsetenv("CAR_FSK_LADDER");
+    TEST_ASSERT_GREATER_THAN_INT(20, w4);
+}
+
 /* #506: payload compression.  With the knob on, the blocks go out
  * compressed and the bytes come back the same; with a payload that does not
  * compress, the blocks go out stored (the tag says so) and the bytes still
@@ -1322,7 +1344,7 @@ static void test_carousel_answers_in_slot_on_real_burst_lengths(void)
 /* Short control survives, but neither the first OFDM round nor its
  * alternate does. A REQ should start the probe fallback even when no
  * payload has reached the callee yet. Check both opening directions. */
-static void test_doppler_lost_first_round(void)
+static void doppler_lost_first_round(void)
 {
     const char *channels[] = { "doppler:8", "doppler:10", "doppler:12", "doppler:20" };
     for (int banner = 0; banner <= 1; banner++) {
@@ -1338,6 +1360,14 @@ static void test_doppler_lost_first_round(void)
             TEST_ASSERT_EQUAL_INT(0, r.collisions + r.kd_overlaps + r.overruns);
         }
     }
+}
+static void test_doppler_lost_first_round(void) { doppler_lost_first_round(); }
+/* The same with PSK3 at its level on the FSK ladder. */
+static void test_doppler_lost_first_round_on_the_fsk_ladder(void)
+{
+    setenv("CAR_FSK_LADDER", "1", 1);
+    doppler_lost_first_round();
+    unsetenv("CAR_FSK_LADDER");
 }
 
 /* S still hears M's requests, but its DATAC16 answers never arrive.
@@ -1425,6 +1455,7 @@ int main(void)
     RUN_TEST(test_carousel_callee_stays_at_the_floor_it_asked_for);
     RUN_TEST(test_carousel_lost_floor_round_is_scored);
     RUN_TEST(test_carousel_idle_keeps_hearing_the_peer);
+    RUN_TEST(test_carousel_fsk_ladder);
     RUN_TEST(test_carousel_comp_round_trip);
     RUN_TEST(test_carousel_comp_streams_to_the_application);
     RUN_TEST(test_carousel_comp_stores_what_does_not_compress);
@@ -1436,6 +1467,7 @@ int main(void)
     RUN_TEST(test_carousel_noise_does_not_hold_the_caller);
     RUN_TEST(test_carousel_answers_in_slot_on_real_burst_lengths);
     RUN_TEST(test_doppler_lost_first_round);
+    RUN_TEST(test_doppler_lost_first_round_on_the_fsk_ladder);
     RUN_TEST(test_lost_return_polls_after_data);
     RUN_TEST(test_lost_return_polls_at_open);
     return UNITY_END();

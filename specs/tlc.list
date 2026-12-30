@@ -115,6 +115,10 @@ connect   Mut_scstale                      ShortFloor         Fresh             
 connect   Mut_scwide                       ShortFloor         WideCaller             quick
 connect   Mut_scraw                        ShortFloor         Agreement              quick
 connect   Mut_scunclamp                    ShortFloor         WideAnswer             quick
+connect   ShortLadder                      ShortLadder        ok                     quick
+connect   Mut_slnooffer                    ShortLadder        BothTakeIt             quick
+connect   Mut_slnoanswer                   ShortLadder        SameLadder             quick
+connect   Mut_slunasked                    ShortLadder        NotUnasked             quick
 connect   Mut_scfloor                      ConnectCarrier     Connects               quick -deadlock
 connect   Mut_sciv                         ConnectCarrier     NoOverlap              quick -deadlock
 connect   ConnectHandshake                 ConnectHandshake   ok                     quick
@@ -138,12 +142,15 @@ connect   ConnectHandshake_oldC20          ConnectHandshake   SameLadder        
 connect   ConnectHandshake_oldC24          ConnectHandshake   ok                     quick
 connect   ConnectHandshake_oldE            ConnectHandshake   ok                     quick
 connect   ConnectHandshake_oneid           ConnectHandshake   ok                     quick
+connect   ConnectHandshake_fskc            ConnectHandshake   ok                     quick
+connect   ConnectHandshake_fske            ConnectHandshake   ok                     quick
 connect   Mut_anyaccept                    ConnectHandshake   ok                     quick
 connect   Mut_anyframe                     CallHold           Bounded                quick
 connect   Mut_bwleak                       ConnectHandshake   NoDoom                 quick
 connect   Mut_deepfloor                    ConnectCarrier     Connects               quick -deadlock
 connect   Mut_deepiv                       ConnectCarrier     NoOverlap              quick -deadlock
 connect   Mut_fallbackbw                   ConnectHandshake   NoDoom                 quick
+connect   Mut_fskanyway                    ConnectHandshake   SameLadder             quick
 connect   Mut_fastiv                       ConnectCarrier     NoOverlap              quick -deadlock
 connect   Mut_firstiv                      ConnectCarrier     NoOverlap              quick -deadlock
 connect   Mut_ignorecall                   ConnectHandshake   NoDeafRedial           quick

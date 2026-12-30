@@ -448,6 +448,8 @@ static void fire_pending(sim_t *s, sim_pending_t *p)
     }
 
     /* SIM_PENDING_FRAME */
+    if (!sim_endpoint_hears_mode(p->target, p->mode))
+        return;
     arq_event_t ev;
     bool ok = sim_translate_frame(p->frame, p->frame_len, p->rx_snr,
                                    sim_endpoint_call(p->target), &ev);

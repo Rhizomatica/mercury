@@ -11,6 +11,8 @@ information part is placed as utils/ldpc_ira_peg.py places codec2's: by
 progressive edge growth, ties broken by a seeded choice, so a code is
 reproduced exactly from its arguments.
 
+The FSK ladder's 16-tone rung's code (mfsk_ldpc_10_16.c) is its N=1600 one at
+rate 10/16.
 The short connect frames' code (mfsk_ldpc_4_20.c) is 640 128 4/20 8 1.
 """
 import os

@@ -35,6 +35,7 @@ DEFINE_FFF_GLOBALS;
 #include "arq_protocol.h"
 #include "virtual_clock.h"   /* time_now_ms(), to stage a busy channel */
 #include "freedv/freedv_api.h"
+#include "modem_psk.h"         /* MERCURY_MODE_PSK3 */
 #include "modem_mfsk.h"        /* MERCURY_MODE_MFSK */
 #include "carousel.h"          /* car_drain_budget_ms */
 #include "framer.h"            /* PACKET_TYPE_ARQ_CONTROL */
@@ -334,6 +335,93 @@ void test_connect_carries_the_compression_offer_in_the_call(void)
     test_callbacks.compression_negotiate = NULL;
     test_callbacks.crypto_negotiate = NULL;
     arq_fsm_set_callbacks(&test_callbacks);
+}
+
+/* The FSK ladder (arq:fsk_ladder): with the setting on every CALL offers it,
+ * off none does. */
+void test_call_offers_the_fsk_ladder(void)
+{
+    for (int on = 0; on <= 1; on++)
+    {
+        arq_protocol_set_fsk_ladder(on);
+        arq_fsm_init(&sess);
+        snprintf(arq_conn.my_call_sign, CALLSIGN_MAX_SIZE, "%s", "A0AAA");
+        arq_conn.bw = 2300;
+        memset(sent_call, 0, sizeof(sent_call));
+        fake_send_tx_frame_fake.custom_fake = keep_sent_call;
+        arq_event_t ev = make_event(ARQ_EV_APP_CONNECT);
+        strncpy(ev.remote_call, "TEST1", CALLSIGN_MAX_SIZE);
+        arq_fsm_dispatch(&sess, &ev);
+        TEST_ASSERT_EQUAL_HEX8(PACKET_TYPE_ARQ_CALL2, frame_header_packet_type(sent_call[0]));
+        TEST_ASSERT_EQUAL(on, arq_protocol_connect_fsk(sent_call));
+        TEST_ASSERT_EQUAL_HEX8(on ? ARQ_CALL_FSK_OFFER : 0, sent_call[ARQ_CALL_FLAGS_IDX]);
+    }
+    arq_protocol_set_fsk_ladder(false);
+    arq_conn.bw = 0;
+    fake_send_tx_frame_fake.custom_fake = NULL;
+}
+
+/* The callee takes the offer, and names its start rung on that ladder (one
+ * level higher from PSK3 up), only when the CALL offered and its own setting
+ * is on.  Otherwise its ACCEPT is as before. */
+void test_accept_takes_the_fsk_ladder_only_when_offered(void)
+{
+    const struct { int on, offered; } C[] = { { 1, 1 }, { 1, 0 }, { 0, 1 }, { 0, 0 } };
+    for (unsigned k = 0; k < sizeof C / sizeof C[0]; k++)
+    {
+        arq_protocol_set_fsk_ladder(C[k].on);
+        arq_fsm_init(&sess);
+        snprintf(arq_conn.my_call_sign, CALLSIGN_MAX_SIZE, "%s", "A0AAA");
+        fake_send_tx_frame_fake.custom_fake = keep_sent_call;
+        arq_event_t ev = make_event(ARQ_EV_APP_LISTEN);
+        arq_fsm_dispatch(&sess, &ev);
+        ev = make_event(ARQ_EV_RX_CALL);
+        ev.session_id = 0x42;
+        ev.bw_hz = 2300;
+        ev.rx_snr = 9.0f;               /* a DATAC1 start */
+        ev.fsk = C[k].offered;
+        strncpy(ev.remote_call, "REMOTE1", CALLSIGN_MAX_SIZE);
+        arq_fsm_dispatch(&sess, &ev);
+        TEST_ASSERT_EQUAL_INT(ARQ_CONN_ACCEPTING, sess.conn_state);
+        memset(sent_call, 0, sizeof(sent_call));
+        ev = make_event(ARQ_EV_TIMER_RETRY);
+        arq_fsm_dispatch(&sess, &ev);
+        arq_accept_t acc;
+        char what[64];
+        snprintf(what, sizeof what, "setting %d, offered %d", C[k].on, C[k].offered);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(0, arq_protocol_parse_accept(sent_call, ARQ_CONTROL_FRAME_SIZE, &acc), what);
+        bool fsk = C[k].on && C[k].offered;
+        TEST_ASSERT_EQUAL_INT_MESSAGE(fsk, arq_protocol_connect_fsk(sent_call), what);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(fsk ? 5 : 4, acc.start_level, what);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(FREEDV_MODE_DATAC1, car_bw_level_mode(2300, acc.start_level, fsk), what);
+    }
+    arq_protocol_set_fsk_ladder(false);
+    fake_send_tx_frame_fake.custom_fake = NULL;
+}
+
+/* The caller runs the FSK ladder only on an ACCEPT that took it. */
+void test_caller_takes_the_fsk_ladder_from_the_accept(void)
+{
+    for (int bit = 1; bit >= 0; bit--)
+    {
+        arq_protocol_set_fsk_ladder(true);
+        arq_fsm_init(&sess);
+        snprintf(arq_conn.my_call_sign, CALLSIGN_MAX_SIZE, "%s", "A0AAA");
+        arq_event_t ev = make_event(ARQ_EV_APP_CONNECT);
+        strncpy(ev.remote_call, "DST1", CALLSIGN_MAX_SIZE);
+        arq_fsm_dispatch(&sess, &ev);
+        ev = make_event(ARQ_EV_RX_ACCEPT);
+        ev.session_id = sess.session_id;
+        ev.bw_hz = 2300;
+        ev.fsk = bit;
+        ev.car_called_crc = arq_protocol_callsign_crc16("DST1");
+        arq_fsm_dispatch(&sess, &ev);
+        TEST_ASSERT_EQUAL_INT(ARQ_CONN_CONNECTED, sess.conn_state);
+        TEST_ASSERT_NOT_NULL(sess.car);
+        TEST_ASSERT_EQUAL_INT(bit, car_fsk_ladder(sess.car));
+        TEST_ASSERT_EQUAL_INT(bit ? MERCURY_MODE_MFSK_W4 : MERCURY_MODE_PSK3, car_session_level_mode(sess.car, 2));
+    }
+    arq_protocol_set_fsk_ladder(false);
 }
 
 static void accept_until_fallback(void);
@@ -2221,7 +2309,7 @@ void test_connect_on_the_500_hz_mfsk_is_the_deep_floor(void)
         TEST_ASSERT_EQUAL_INT(deep ? MERCURY_MODE_MFSK_N32 : MERCURY_MODE_MFSK, sess.floor_mode);
         TEST_ASSERT_EQUAL_INT(deep ? MERCURY_MODE_MFSK_N32 : MERCURY_MODE_MFSK,
                               car_session_level_mode(sess.car, 0));
-        TEST_ASSERT_EQUAL_INT(car_bw_level_mode(ARQ_BANDWIDTH_FULL_HZ, 1),
+        TEST_ASSERT_EQUAL_INT(car_bw_level_mode(ARQ_BANDWIDTH_FULL_HZ, 1, false),
                               car_session_level_mode(sess.car, 1));
     }
     arq_fsm_init(&sess);
@@ -2385,6 +2473,84 @@ void test_short_connect_read_weak_takes_the_deep_floor(void)
     }
     arq_protocol_set_answer_bw500(ARQ_ANSWER_BW500_DEFAULT);
     arq_conn.bw = 0;
+}
+
+/* arq:short_connect and arq:fsk_ladder together: the caller's own CALL bytes
+ * on each short frame to the callee, and the callee's ACCEPT bytes back.  The
+ * 14 bytes carry the offer and the answer there as on any other carrier: the
+ * FSK ladder with both settings on, else the plain one, and the same rungs
+ * and floor at both ends. */
+void test_short_connect_frames_carry_the_fsk_ladder(void)
+{
+    static arq_session_t callee;
+    const int sc[2] = { MERCURY_MODE_MFSK_SC, MERCURY_MODE_MFSK_N32_SC };
+    for (int k = 0; k < 2; k++) for (int set = 0; set < 4; set++) for (int weak = 0; weak <= 1; weak++) {
+        bool cf = set & 1, ef = set & 2, fsk = cf && ef;
+        char what[96];
+        snprintf(what, sizeof what, "mode %d, caller %d, callee %d, weak %d", sc[k], cf, ef, weak);
+        setUp();
+        arq_conn.bw = ARQ_BANDWIDTH_FULL_HZ;
+        arq_protocol_set_short_connect(true);
+        fake_send_tx_frame_fake.custom_fake = keep_sent_call;
+
+        arq_protocol_set_fsk_ladder(cf);
+        snprintf(arq_conn.my_call_sign, CALLSIGN_MAX_SIZE, "%s", "A0AAA");
+        arq_event_t ev = make_event(ARQ_EV_APP_CONNECT);
+        strncpy(ev.remote_call, "DST1", CALLSIGN_MAX_SIZE);
+        arq_fsm_dispatch(&sess, &ev);
+        sess.call_sends_done = 1 + k;              /* the fast CALL (and the 1 kHz short one) unanswered */
+        memset(sent_call, 0, sizeof(sent_call));
+        ev = make_event(ARQ_EV_TIMER_RETRY);
+        arq_fsm_dispatch(&sess, &ev);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(sc[k], fake_send_tx_frame_fake.arg1_val, what);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(ARQ_CONTROL_FRAME_SIZE, (int)fake_send_tx_frame_fake.arg2_val, what);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(cf, arq_protocol_connect_fsk(sent_call), what);
+
+        ev = make_event(ARQ_EV_RX_CALL);
+        TEST_ASSERT_EQUAL_INT(0, arq_protocol_parse_call(sent_call, ARQ_CONTROL_FRAME_SIZE, &ev.session_id,
+                                                         ev.remote_call, &ev.bw_hz, &ev.tx_mfsk));
+        ev.fsk = arq_protocol_connect_fsk(sent_call);
+        ev.mode = sc[k];
+        ev.rx_snr = weak ? -13.0f : -9.0f;
+        arq_protocol_set_fsk_ladder(ef);
+        snprintf(arq_conn.my_call_sign, CALLSIGN_MAX_SIZE, "%s", "DST1");
+        arq_fsm_init(&callee);
+        arq_event_t listen = make_event(ARQ_EV_APP_LISTEN);
+        arq_fsm_dispatch(&callee, &listen);
+        arq_fsm_dispatch(&callee, &ev);
+        memset(sent_call, 0, sizeof(sent_call));
+        ev = make_event(ARQ_EV_TIMER_RETRY);
+        arq_fsm_dispatch(&callee, &ev);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(sc[k], fake_send_tx_frame_fake.arg1_val, what);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(fsk, arq_protocol_connect_fsk(sent_call), what);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(fsk, callee.fsk_ladder, what);
+
+        arq_accept_t acc;
+        TEST_ASSERT_EQUAL_INT_MESSAGE(0, arq_protocol_parse_accept(sent_call, ARQ_CONTROL_FRAME_SIZE, &acc), what);
+        ev = make_event(ARQ_EV_RX_ACCEPT);
+        ev.session_id = acc.session_id;
+        ev.bw_hz = acc.bw_hz;
+        ev.car_level = acc.start_level;
+        ev.car_ctl_deaf = acc.ctl_deaf;
+        ev.car_call_snr = acc.call_snr_db;
+        ev.car_nonce = acc.nonce;
+        ev.car_called_crc = acc.called_crc;
+        ev.fsk = arq_protocol_connect_fsk(sent_call);
+        ev.mode = sc[k];
+        ev.rx_snr = -9.0f;
+        arq_protocol_set_fsk_ladder(cf);
+        snprintf(arq_conn.my_call_sign, CALLSIGN_MAX_SIZE, "%s", "A0AAA");
+        arq_fsm_dispatch(&sess, &ev);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(ARQ_CONN_CONNECTED, sess.conn_state, what);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(fsk, car_fsk_ladder(sess.car), what);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(callee.floor_mode, sess.floor_mode, what);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(k || weak ? MERCURY_MODE_MFSK_N32 : MERCURY_MODE_MFSK, sess.floor_mode, what);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(fsk ? MERCURY_MODE_MFSK_W4 : MERCURY_MODE_PSK3,
+                                      car_session_level_mode(sess.car, 2), what);
+    }
+    arq_protocol_set_fsk_ladder(false);
+    arq_conn.bw = 0;
+    fake_send_tx_frame_fake.custom_fake = NULL;
 }
 
 /* The host hears CONNECTED at the caller's first frame, not at our ACCEPT,
@@ -6621,6 +6787,9 @@ int main(void)
     RUN_TEST(test_connect_session_id_offers_nothing);
     RUN_TEST(test_connect_offer_is_the_session_ids_low_bit);
     RUN_TEST(test_connect_carries_the_compression_offer_in_the_call);
+    RUN_TEST(test_call_offers_the_fsk_ladder);
+    RUN_TEST(test_accept_takes_the_fsk_ladder_only_when_offered);
+    RUN_TEST(test_caller_takes_the_fsk_ladder_from_the_accept);
     RUN_TEST(test_caller_without_tx_model_closes_at_connect);
     RUN_TEST(test_caller_without_rx_model_closes_at_connect);
     RUN_TEST(test_compression_offer_of_a_call_is_asked_once);
@@ -6646,6 +6815,7 @@ int main(void)
     RUN_TEST(test_short_connect_calls_on_the_short_frames_first);
     RUN_TEST(test_short_connect_frames_answer_on_themselves_and_set_the_floor);
     RUN_TEST(test_short_connect_read_weak_takes_the_deep_floor);
+    RUN_TEST(test_short_connect_frames_carry_the_fsk_ladder);
     RUN_TEST(test_every_accept_waits_for_the_callers_first_frame);
     RUN_TEST(test_call_mfsk500_off_alternates_floor_and_control_mode);
     RUN_TEST(test_call_scanning_carriers);

@@ -75,6 +75,7 @@ static const own_sig_t sigs[] = {
     { "PSK3", MERCURY_MODE_PSK3, 2 },
     { "PSKC", MERCURY_MODE_PSKC, 2 },
     { "MFSK_W2", MERCURY_MODE_MFSK_W2, 1 },
+    { "MFSK_W4", MERCURY_MODE_MFSK_W4, 1 },
     { "MFSK", MERCURY_MODE_MFSK, 1 },
     { "MFSK_N16", MERCURY_MODE_MFSK_N16, 1 },
     { "MFSK_N32", MERCURY_MODE_MFSK_N32, 1 },

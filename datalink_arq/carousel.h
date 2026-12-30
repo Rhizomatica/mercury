@@ -360,8 +360,15 @@ int  car_max_level_for_bw(int bw_hz);
  * (a session connected there, the deep floor).  Both ends set the same,
  * after car_init. */
 void car_set_bandwidth(car_t *c, int bw_hz, int floor_mode);
-/* A level's mode on a bandwidth's ladder (car_level_mode: BW2300's). */
-int  car_bw_level_mode(int bw_hz, int level);
+/* ...or, fsk set, its FSK ladder (arq:fsk_ladder): the 16-tone MFSK_W4 at
+ * level 2, the rungs from PSK3 up one level higher, no 64-QAM.  BW500's ladder
+ * is the same either way.  Both ends set the same: the connect negotiates it
+ * (ARQ_CALL_FSK_OFFER, ARQ_ACCEPT_FSK_BIT). */
+void car_set_ladder(car_t *c, int bw_hz, int floor_mode, bool fsk);
+bool car_fsk_ladder(const car_t *c);
+/* A level's mode on a bandwidth's ladder, or on its FSK ladder
+ * (car_level_mode: BW2300's). */
+int  car_bw_level_mode(int bw_hz, int level, bool fsk);
 /* The latest a frame on this mode decodes after its end, on time: D in
  * docs/CAROUSEL-TURNS.md R4 (1 s OFDM, 4.5 s MFSK).  A frame decoded later
  * is used, but not answered: the slot its end opened has passed. */
@@ -423,6 +430,8 @@ void     car_on_time(car_t *c, uint64_t now);
 
 /* The ladder rung for an SNR, mapped the way trunk enters a mode from DATAC15. */
 int  car_start_level(float snr_db);
+/* ...on a bandwidth's ladder, or its FSK ladder (at most level 6). */
+int  car_bw_start_level(int bw_hz, float snr_db, bool fsk);
 int  car_level_mode(int level);              /* on the 1 kHz floor's ladder */
 int  car_session_level_mode(const car_t *c, int level);
 /* The session's piece size, from the rung the callee's ACCEPT starts the
@@ -481,7 +490,7 @@ void car_rung_geometry(int lv, bool floor_patterns, int *bytes_per_frame, int *f
                        uint64_t *round_air_ms, uint64_t *overhead_ms);
 /* The smoothed SNR below which the SNR alone keeps a rung out (level_gated,
  * before its delivery exception): for the sims' probe checks. */
-float car_rung_gate_db(int lv);
+float car_rung_gate_db(const car_t *c, int lv);
 
 /* The session's own control keydowns (its DISCONNECT) follow the turn rules
  * too.  The caller: car_free_at() is the earliest time from now a keydown of

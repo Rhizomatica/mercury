@@ -32,6 +32,12 @@ const arq_fsm_callbacks_t *sim_endpoint_callbacks(void);
 void                       sim_endpoint_set_active(sim_endpoint_t *ep);
 /* This station transmits only MFSK (arq:mfsk_tx_only, set while it is active). */
 void                       sim_endpoint_set_mfsk_tx(sim_endpoint_t *ep, bool on);
+/* This station's own arq:short_connect and arq:fsk_ladder, set while it is
+ * active.  Without this call both stations have the process's settings. */
+void                       sim_endpoint_set_connect_options(sim_endpoint_t *ep, bool short_connect, bool fsk_ladder);
+/* Whether it hears a frame on this mode at all: the short connect frames only
+ * with arq:short_connect on (arq_handle_incoming_connect_frame). */
+bool                       sim_endpoint_hears_mode(const sim_endpoint_t *ep, int mode);
 sim_endpoint_t            *sim_endpoint_active(void);
 bool                       sim_endpoint_take_outframe(sim_endpoint_t *ep, sim_outframe_t *out);
 /* The carousel's keydown, if one was emitted since the last take; and the

@@ -77,6 +77,8 @@ typedef struct {
     int      done_polls, done_heard;
     int      floor_continues;     /* "tx: no answer -- continuing": a sender's
                                      floor round answered by nothing it heard */
+    /* Data frames keyed on each rung, both stations. */
+    int      level_frames[8];     /* by rung, 0..CAR_NLEVELS-1 */
 } car_sim_result_t;
 
 /* Exploration: from the next run on, no random loss -- the frames (and
