@@ -35,6 +35,7 @@ void setUp(void)    { }
 void tearDown(void)
 {
     arq_test_session_bw_hz = ARQ_BANDWIDTH_FULL_HZ;
+    arq_protocol_set_short_connect(false);
     atomic_store(&arq_silence_fallback_s, ARQ_SILENCE_FALLBACK_S_DEFAULT);
 }
 
@@ -1028,32 +1029,65 @@ void test_car_callee_teardown_ends_on_a_quiet_caller(void)
 
 /* The ACCEPT got through, but not a single request before both silence
  * fallbacks. The callee still has a session seed but no carousel yet. */
-static void lost_opening(int bw_hz)
+static void lost_opening(int bw_hz, int short_mode, int floor)
 {
     int saved = arq_conn.bw;
     arq_conn.bw = arq_test_session_bw_hz = bw_hz;
     sim_t *s = make_sim(912, 0.0);
+    arq_session_t *a = sim_endpoint_session(sim_a(s));
+    arq_session_t *b = sim_endpoint_session(sim_b(s));
+    if (short_mode) {
+        /* A first CALL on MFSK starts on the floor already. Lose only
+         * the DATAC16 answer so a short repeat keeps the higher grant. */
+        arq_protocol_set_short_connect(true);
+        sim_set_return_mode_per(s, FREEDV_MODE_DATAC16, 1.0);
+    }
     connect_ab(s);
     /* Loss is decided at scheduling time. Let B start the ACCEPT. */
     for (int i = 0; i < 1200 && !sim_keyed(s, sim_b(s)); i++)
         sim_run_until_idle(s, 100);
     TEST_ASSERT_TRUE(sim_keyed(s, sim_b(s)));
+    int opening = b->car_rx_level;
+    TEST_ASSERT_GREATER_THAN(0, opening);
+    if (short_mode) {
+        TEST_ASSERT_EQUAL_INT(FREEDV_MODE_DATAC16, b->call_rx_mode);
+        if (short_mode == MERCURY_MODE_MFSK_SC && floor == MERCURY_MODE_MFSK_N32)
+            sim_set_rx_snr(s, ARQ_SC_DEEP_FLOOR_DB);
+        for (int i = 0; i < 1200 && b->call_rx_mode != short_mode; i++)
+            sim_run_until_idle(s, 100);
+        TEST_ASSERT_EQUAL_INT(short_mode, b->call_rx_mode);
+        sim_set_rx_snr(s, 12.0f);
+        for (int i = 0; i < 1200 && !sim_keyed(s, sim_b(s)); i++)
+            sim_run_until_idle(s, 100);
+        TEST_ASSERT_TRUE(sim_keyed(s, sim_b(s)));
+        sim_set_return_mode_per(s, FREEDV_MODE_DATAC16, 0.0);
+    }
     sim_set_per(s, 1.0);
     for (int i = 0; i < 1200 && state(sim_a(s)) != ARQ_CONN_CONNECTED; i++)
         sim_run_until_idle(s, 100);
     TEST_ASSERT_EQUAL_INT(ARQ_CONN_CONNECTED, state(sim_a(s)));
     TEST_ASSERT_NOT_EQUAL(ARQ_CONN_CONNECTED, state(sim_b(s)));
+    if (short_mode) TEST_ASSERT_EQUAL_INT(short_mode, a->call_rx_mode);
+    TEST_ASSERT_EQUAL_INT(opening, a->car_tx_level);
+    TEST_ASSERT_EQUAL_INT(floor, a->floor_mode);
+    TEST_ASSERT_EQUAL_INT(floor, b->floor_mode);
     uint8_t msg[30];
     fill(msg, sizeof(msg), 17);
     queue(s, sim_a(s), msg, sizeof(msg));
     sim_run_until_idle(s, 118000);
-    TEST_ASSERT_FALSE(sim_endpoint_session(sim_b(s))->car_active);
+    TEST_ASSERT_FALSE(b->car_active);
+    TEST_ASSERT_EQUAL_INT(floor, arq_fsm_accept_floor(b));
+    TEST_ASSERT_EQUAL_INT(opening, b->car_rx_level);
 
     sim_set_per(s, 0.0);
     sim_run_until_idle(s, 120000);
     size_t got;
     TEST_ASSERT_TRUE(intact_prefix(sim_b(s), msg, sizeof(msg), &got));
     TEST_ASSERT_EQUAL_size_t(sizeof(msg), got);
+    TEST_ASSERT_GREATER_THAN(0, sim_mode_frames(s, floor));
+    TEST_ASSERT_TRUE(b->car_active);
+    TEST_ASSERT_EQUAL_INT(-1, arq_fsm_accept_floor(b));
+    TEST_ASSERT_EQUAL_INT(car_piece_for_start(opening), b->car->piece);
     TEST_ASSERT_EQUAL_INT(0, sim_collisions(s));
     sim_destroy(s);
     arq_conn.bw = saved;
@@ -1121,8 +1155,15 @@ void test_car_delivers_the_connecting_floor_round(void)
 
 void test_car_recovers_lost_opening_on_floor(void)
 {
-    lost_opening(ARQ_BANDWIDTH_FULL_HZ);
-    lost_opening(ARQ_BANDWIDTH_NARROW_HZ);
+    lost_opening(ARQ_BANDWIDTH_FULL_HZ, 0, MERCURY_MODE_MFSK);
+    lost_opening(ARQ_BANDWIDTH_NARROW_HZ, 0, MERCURY_MODE_MFSK_N32);
+}
+
+void test_car_recovers_lost_opening_after_short_accept(void)
+{
+    lost_opening(ARQ_BANDWIDTH_FULL_HZ, MERCURY_MODE_MFSK_SC, MERCURY_MODE_MFSK);
+    lost_opening(ARQ_BANDWIDTH_NARROW_HZ, MERCURY_MODE_MFSK_N32_SC, MERCURY_MODE_MFSK_N32);
+    lost_opening(ARQ_BANDWIDTH_FULL_HZ, MERCURY_MODE_MFSK_SC, MERCURY_MODE_MFSK_N32);
 }
 
 /* The callee's ACCEPTs never reach the caller: it falls back to LISTENING
@@ -2656,6 +2697,7 @@ int main(void)
     RUN_TEST(test_car_lossy);
     RUN_TEST(test_car_peer_loss_disconnects);
     RUN_TEST(test_car_recovers_lost_opening_on_floor);
+    RUN_TEST(test_car_recovers_lost_opening_after_short_accept);
     RUN_TEST(test_car_keeps_opening_after_hold_with_datac16_lost);
     RUN_TEST(test_car_keeps_round_in_flight_at_hold_release);
     RUN_TEST(test_car_delivers_the_connecting_floor_round);
