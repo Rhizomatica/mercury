@@ -376,8 +376,11 @@ uint32_t car_decode_bound_ms(int mode);
  * the station itself in peer_ctl_deaf; nothing the session hears clears it. */
 /* LOSS is deaf by the peer's control going missing while the peer is heard:
  * repeated misses (ctl_deaf_on_asks, ctl_deaf_on_floor_silence). Only M
- * sets it. It ends after LOSS_HOLD_MS (60 s), back to what the reading
- * says, or outside BW500 sooner on a reading well above the control mode. */
+ * sets it. Outside BW500, the third ask can probe the return after
+ * peer data or an unanswered single-frame opening (ctl_deaf_on_asks).
+ * The unanswered opening probe gets one reply slot. Otherwise LOSS
+ * ends after LOSS_HOLD_MS (60 s), back to what the reading says, or
+ * outside BW500 sooner on a reading well above the control mode. */
 enum { CAR_DEAF_SNR = 1, CAR_DEAF_HARD = 2, CAR_DEAF_MFSK_TX = 3, CAR_DEAF_LOSS = 4 };
 /* Seed, from the connect exchange, whether each end hears the other below the
  * control mode (CAR_DEAF_*; see ctl_on_floor in carousel.c).  Frames keep

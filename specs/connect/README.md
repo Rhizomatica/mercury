@@ -353,7 +353,16 @@ Properties: `NoOverlap` (no two keydowns at once; with decoders always
 catching an ACCEPT, and since `call_interval_s` with `Sense` "any" too); `Early` (the fast forward path and the floor delivering, the fast
 return dead: connected on the second CALL's answer, no third CALL);
 `Connects` (the floor delivering, decoders catching ACCEPTs or not:
-connected by the horizon).
+connected by the horizon).  `FirstGuard` checks the transition on which
+the caller decodes the ACCEPT: its first round must start at least `TG`
+later, even if the ACCEPT was not sensed.  This is stronger than not
+overlapping the ACCEPT.  `ConnectCarrier_sense.cfg` checks three
+quarter-second ticks for the code's 700 ms guard.  The model does not
+choose data versus a poll; `test_car_first_keydown_guards_unsensed_accept`
+checks both, including a write halfway through the guard. The model
+does not represent a carrier tail after decode. The separate
+`test_carousel_first_turn_keeps_the_sensed_guard` checks that the
+caller samples through the guard and waits from its last busy sample.
 
 Results:
 
@@ -499,6 +508,23 @@ Results:
     deep CALL): violates `Connects`.  `Mut_deepiv.cfg` (a deep CALL waits
     the floor's interval, `Sense` "any"): violates `NoOverlap`, the next CALL
     keyed over the 27 s ACCEPT a decoder missed.
+- The short connect frames (`Short`, `arq:short_connect`): two more carriers,
+  "sc" (5.85 s -> `LS` 24, interval `IvSc` 66) and, `Deep`, "dsc" (11.65 s ->
+  `LDS` 47, `IvDsc` 89), first in each turn after one fast CALL (`F` 1):
+  `Deep` sc, dsc, the floor, deep; else sc, sc, the floor, fast.  The caller
+  listens on a short CALL's carrier and the callee answers it there; `EShort`
+  FALSE is a callee without them, deaf to them.  Every config above has
+  `Short` FALSE and gives the counts above.  `R` 6:
+  - `ConnectCarrier_short.cfg` (every path "any", `Sense` "any"):
+    `NoOverlap`, 1138281 states; `_short_narrow` (`Deep` FALSE), 1308384;
+    `_short_cmfsk` (an MFSK-only caller: `FloorOnly` too), 1305293.
+  - `_shortonly` (only the short paths deliver): `Connects`, 430919.
+    `_short_old` (`EShort` FALSE, the floor both ways delivering, `H` 800):
+    `Connects`, 304811: such a callee is reached by the floor CALL after the
+    short ones.
+  - `Mut_scfloor.cfg` (the caller keeps listening on the floor after a short
+    CALL): violates `Connects`.  `Mut_sciv.cfg` (a short CALL waits the fast
+    interval): violates `NoOverlap`.
 
 Give each TLC run its own `-metadir`.  The state counts here are TLC
 2026.10.04 (`tlc2.TLC -h` prints the version); another version can count a

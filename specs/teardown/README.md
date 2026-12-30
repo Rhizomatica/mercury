@@ -329,6 +329,90 @@ DISCONNECT held for a clear channel past its key-by time goes as one copy.
 The sim tests above, and `test_car_ctl_loss_callee_abort_tells_the_caller`
 and `test_car_ctl_loss_caller_abort_tells_the_callee`, check that.
 
+The host during a peer's hang-up (**ReplyQueue**).  From the peer's
+DISCONNECT until our reply is out the connection state already reads
+DISCONNECTED.  The event loop must still clear the old queue on a
+redial, before the next call owns it.  Reopening the data socket must
+then keep the new bytes even while the call is deferred or held for a
+station ID.  LISTEN OFF or ABORT cancels an unqueued reply; only LISTEN
+OFF also gives up the channel for the station ID.  A reply already
+queued may finish.  The six mutants miss a flush in either phase, lose
+either kind of held call's bytes, key late, or rearm the ID.  This
+single-redial model starts at command handling and application queue
+writes.  It does not order the separate TCP command and payload buses.
+
+The two host buses (**RedialBus**).  The reactor stamps a CONNECT and
+each following write with the same ticket.  A held write keeps its
+original ticket on EAGAIN.  The command worker can post the dial while
+a peer DISCONNECT is already in the loop's detached batch.  The loop
+therefore decides the cutover at dispatch.  Each later write waits
+for that decision; stale writes can leave a full bus without entering
+the ring.  A dial queued before CONNECTED can be refused at dispatch:
+its writes must not reach the winning peer.  Closing the data socket
+cannot clear a pending dial's bytes.
+
+The ring holds one whole write.  Explore one dial at a peer end, two
+dials both deferred before that end completes, or one dial refused
+at dispatch.  No incoming CALL, station ID or cancellation in
+this model.  NoOld, KeepNew and LivePeer check ownership; Ready checks
+that some step remains possible before completion, not fairness of a
+particular thread.  The eight mutants clear late or on socket reopen,
+admit stale data, relabel a retry, write before dispatch, wait for
+space while holding a lock, flush on a stale snapshot, or write for
+a refused dial.  The C reactor tests also exercise event-queue pressure,
+shutdown and the message store.
+
+**ReleaseOrder**: one host ABORT or LISTEN OFF behind a peer
+DISCONNECT. The last occupied entry represents a full queue, with a
+separate detached event. A command may wait for room outside the
+session lock. A callback from the loop itself may not. A reply
+timer can win before dispatch. Cancel the reply still in its guard
+(NoLate), not one already queued (KeepAir). LISTEN OFF must not leave
+a station ID to send, even if the worker saw CONNECTED (NoRearm).
+
+Kept checks for a lost command, CanJoin for a worker left asleep on
+shutdown. Ready requires some progress possible without shutting down;
+no scheduling fairness or bound on latency. Mutants drop a command,
+wait with a lock, wait in a callback, leave the guard armed, trust the
+worker snapshot, cancel an active reply, or skip the shutdown wakeup.
+No simultaneous new call, loss of TX completion or payload queue in
+this model; see RedialBus for payload ownership.
+
+**DialSelect**: four CONNECT attempts alternate between another station
+and the current peer. The host sees CONNECTED after zero to four of
+them. After that notice even a same-peer CONNECT gets WRONG and no
+new ticket (LiveReply). Earlier dials got OK, but a different peer
+can win before dispatch. Those dials' writes must not go to the
+winner. Alternatively, the first refusal was local. An incoming CALL
+then opens a fresh queue for the second station or leaves its queued
+CONNECT to decide it. Closing and redial are covered by RedialBus.
+
+Seven whole writes share a one-slot bus, a held piece, a writer and a
+one-slot ring. KeepLive protects pending and subsequent writes to the
+live peer. OnlyLive excludes rejected or undecided bytes and a write
+after session end. Explicitly abandoned writes do not owe delivery.
+Accounted checks the number of outstanding verdicts per dial, not the
+order of the C table. Ready checks that some step is enabled before
+completion, not scheduler fairness. No handshake or lock implementation.
+
+Mutants answer OK on a live link, retire earlier live writes, forget
+old refusals, release only one accepted write, leak an abandoned piece,
+wait on a pending writer, write before dispatch, skip the session check
+once ring space opens, or carry a refusal into an incoming session.
+
+**HeldWrites**: cancel a CONNECT held for a station ID. A session
+underneath may still drain. A later CONNECT and its bytes can already
+be on the buses. Retire the cancelled bytes both in the ring and in
+transit (NoStale), before the older session can read them (NoDrain).
+Preserve idle writes (KeepIdle) and bytes for the next dial (KeepNew),
+but wait for that dial to be taken (WaitDial). Ready checks enabled
+steps, not fairness. Mutants keep ring or bus bytes, start an idle
+generation during a drain or not at all, skip the next dial, or
+clear its bytes on the previous end. No refusal, incoming call or
+channel timing is modelled here. The no-drain Stop and Prequeue
+case also covers an idle ABORT: "first" is the prequeued generation,
+not a call that must already have reached the FSM.
+
 The ABORT hold (#560).  The DISCONNECTED at the ABORT is what BPQ32's port
 takes as the session's end: its scan restarts 15 s later, and at BW500 the
 peer's frame on the air can outlast that (2026-11-13, K7EK's ABORT at

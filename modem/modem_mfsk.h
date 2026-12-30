@@ -32,12 +32,38 @@
  * Hz -- the floor's burst in half its airtime, rung 1 of the BW2300 and
  * BW2750 ladders (between the floor and the OFDM rungs). */
 #define MERCURY_MODE_MFSK_W2 104
+/* The short connect frames: a CALL or an
+ * ACCEPT, 14 bytes and the CRC, on a rate-1/5 code (mfsk_ldpc_4_20, N=640)
+ * where the floor pads them to its 100-byte frame at rate 1/2.  The floor's
+ * geometry, preamble and patterns, a burst 2.4 times shorter:
+ *   106  the 1 kHz floor's (5.44 s)
+ *   107  the 500 Hz floor's (10.88 s)
+ * Through the real modem (utils/mfsk_channel_sweep.sh, Watterson poor, 30
+ * bursts a point) 106 decoded 22/30 at -10 dB SNR3k where the floor's frame
+ * decoded 2, and 107 21/30 at -14 dB where the 500 Hz one decoded none.  A
+ * long decoder still decodes a long burst right after a short one, and the
+ * other way (20/20 each, -6 dB AWGN). */
+#define MERCURY_MODE_MFSK_SC     106
+#define MERCURY_MODE_MFSK_N32_SC 107
+
+/* A short connect frame's mode. */
+static inline int mercury_mode_is_mfsk_sc(int mode)
+{
+    return mode == MERCURY_MODE_MFSK_SC || mode == MERCURY_MODE_MFSK_N32_SC;
+}
+
+/* The floor whose geometry an MFSK mode has: a short connect frame's is its
+* floor's, every other mode's its own. */
+static inline int mercury_mode_mfsk_geom(int mode)
+{
+    return mode == MERCURY_MODE_MFSK_SC ? 100 : mode == MERCURY_MODE_MFSK_N32_SC ? 103 : mode;
+}
 
 /* Any of the MFSK backend's modes. */
 static inline int mercury_mode_is_mfsk(int mode)
 {
     return mode == MERCURY_MODE_MFSK || mode == MERCURY_MODE_MFSK_N16 || mode == MERCURY_MODE_MFSK_N32 ||
-           mode == MERCURY_MODE_MFSK_W2;
+           mode == MERCURY_MODE_MFSK_W2 || mercury_mode_is_mfsk_sc(mode);
 }
 
 extern const modem_backend_t modem_backend_mfsk;

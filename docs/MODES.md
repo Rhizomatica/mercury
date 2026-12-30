@@ -239,6 +239,15 @@ repeatable ripple from the channel estimate lets it distinguish a weak
 second path from clipping distortion. The transmitted and acquisition
 pilots do not change.
 
+The timing loop tracks the strongest pilot peak. For the FFT window,
+also look for a second local peak above 55% of the strongest and 10 to
+28 samples away. A 3 ms echo, for example, leaves only 8 of the 32
+prefix samples common to both arrivals. Keep the current window start
+inside that common interval, allowing four samples at each edge where
+possible. Without such a peak the original timing bounds apply. This
+uses the fine timing search only; it does not move the acquisition peak
+or change the clock correction.
+
 Refine the dominant delay, then fit the first two paths together, as
 close paths can pull the peak of the first one away from its true delay.
 Keep the sequential fit if the two ramps are almost parallel. In addition

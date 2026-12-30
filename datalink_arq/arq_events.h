@@ -68,11 +68,14 @@ typedef struct
     char arg1[ARQ_EVENT_TEXT_MAX];
     int32_t value;
     bool flag;
+    unsigned payload_before;        /* writes ahead of this command */
+    uint64_t connect_id;            /* TCP submission order, not an on-air id */
 } arq_cmd_msg_t;
 
 typedef struct
 {
     size_t len;
+    uint64_t connect_id;
     uint8_t data[INT_BUFFER_SIZE];
 } arq_bytes_msg_t;
 

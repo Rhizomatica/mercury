@@ -52,7 +52,7 @@ func startTxPair(ctx context.Context, t *testing.T, aIni string) *txPair {
 		}
 		stdout, stderr := tempLogFilesNamed(t, name)
 		cmd := exec.CommandContext(ctx, bin, "-C", iniPath, "-x", "fifo", "-i", rx, "-o", tx,
-			"-p", fmt.Sprint(port), "-b", fmt.Sprint(port+100), "-m", "1", "-v")
+			"-p", fmt.Sprint(port), "-b", fmt.Sprint(port+100), "-P", "none", "-m", "1", "-v")
 		cmd.Dir = repoRoot
 		cmd.Stdout, cmd.Stderr = stdout, stderr
 		if err := startChild(cmd); err != nil {

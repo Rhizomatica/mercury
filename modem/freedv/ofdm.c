@@ -64,7 +64,7 @@ static void dft(struct OFDM *, complex float *, complex float *);
 static void idft(struct OFDM *, complex float *, complex float *);
 static complex float vector_sum(complex float *, int);
 static int est_timing(struct OFDM *, complex float *, int, int, float *, int *,
-                      int);
+                      int, int *);
 static float est_freq_offset_pilot_corr(struct OFDM *, complex float *, int,
                                         int);
 static bool acq_fold_grid_prepare(struct OFDM *, int *);
@@ -938,7 +938,7 @@ static complex float ofdm_complex_dot_product(complex float *left,
  */
 static int est_timing(struct OFDM *ofdm, complex float *rx, int length,
                       int fcoarse, float *timing_mx, int *timing_valid,
-                      int step) {
+                      int step, int *echo) {
   complex float corr_st, corr_en;
   int Ncorr = length - (ofdm->samplesperframe + ofdm->samplespersymbol);
   float corr[Ncorr];
@@ -1051,6 +1051,24 @@ static int est_timing(struct OFDM *ofdm, complex float *rx, int length,
     if (corr[i] > *timing_mx) {
       *timing_mx = corr[i];
       timing_est = i;
+    }
+  }
+
+  /* A second arrival can move the start of the common cyclic prefix
+   * well past the strongest path. Only the fine search has all lags.
+   * Ignore close peaks (< 1.25 ms at 8 kHz) and weak sidelobes: moving
+   * the FFT for those can cost more than the small overlap it avoids. */
+  if (echo) {
+    assert(step == 1);
+    *echo = 0;
+    float second = 0.55f * (*timing_mx);
+    for (i = 1; i < Ncorr - 1; ++i) {
+      int d = abs(i - timing_est);
+      if (d >= 10 && d <= ofdm->ncp - 4 && corr[i] > second &&
+          corr[i] >= corr[i - 1] && corr[i] >= corr[i + 1]) {
+        second = corr[i];
+        *echo = i - timing_est;
+      }
     }
   }
 
@@ -2255,7 +2273,7 @@ static int ofdm_sync_search_stream(struct OFDM *ofdm) {
 
   for (afcoarse = -40; afcoarse <= 40; afcoarse += 40) {
     act_est = est_timing(ofdm, &ofdm->rxbuf[st], (en - st), afcoarse,
-                         &atiming_mx, &atiming_valid, 2);
+                         &atiming_mx, &atiming_valid, 2, NULL);
 
     if (atiming_mx > timing_mx) {
       ct_est = act_est;
@@ -2634,8 +2652,10 @@ static void ofdm_demod_core(struct OFDM *ofdm, int *rx_bits) {
       work[j] = ofdm->rxbuf[i] * cmplxconj(woff_est * i);
     }
 
+    int echo = 0;
+    bool pair = ofdm->cell_est == 3 && ofdm->bps == 4;
     int ft_est = est_timing(ofdm, work, (en - st), 0.0f, &ofdm->timing_mx,
-                            &ofdm->timing_valid, 1);
+                            &ofdm->timing_valid, 1, pair ? &echo : NULL);
 
     ofdm->timing_est += ft_est - (int)ceilf((float)ofdm->ftwindowwidth / 2) + 1;
 
@@ -2644,12 +2664,14 @@ static void ofdm_demod_core(struct OFDM *ofdm, int *rx_bits) {
               ft_est, ofdm->timing_est, ofdm->sample_point);
     }
 
-    /* Black magic to keep sample_point inside cyclic prefix.  Or something like
-     * that. */
-
-    ofdm->sample_point = max(ofdm->timing_est + 4, ofdm->sample_point);
-    ofdm->sample_point =
-        min(ofdm->timing_est + ofdm->ncp - 4, ofdm->sample_point);
+    /* Track the strongest arrival as before. Start the FFT inside the
+     * prefix of both copies: after the last arrival and before the
+     * first arrival's prefix ends. Keep the four-sample guards if possible. */
+    int early = ofdm->timing_est + min(0, echo);
+    int late = ofdm->timing_est + max(0, echo);
+    int margin = echo ? min(4, (ofdm->ncp - abs(echo)) / 2) : 4;
+    ofdm->sample_point = max(late + margin, ofdm->sample_point);
+    ofdm->sample_point = min(early + ofdm->ncp - margin, ofdm->sample_point);
   }
 
   /*

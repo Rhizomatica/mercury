@@ -3582,26 +3582,60 @@ static bool fall_back_unconfirmed(car_t *c)
 #define CTL_LOSS_OFF_DB (CTL_DEAF_OFF_DB + SNR_GATE_DB)
 #define LOSS_HOLD_MS    60000
 #define RECENT_CTL_REQS 5
+/* A short read, completely sent in one frame, before any answer to M.
+ * A later host write cannot join that round. A full-size block or
+ * bytes already buffered for the next block may be a longer upload. */
+static bool short_opening(const car_t *c)
+{
+    return !c->m_heard_ever && !c->snr_ms && !c->peer_data_ms &&
+           c->last_lv > 0 && c->last_lv < CAR_NLEVELS && c->last_nf == 1 &&
+           c->nsb == 1 && c->sb[0].K > 0 && c->sb[0].sent >= c->sb[0].K &&
+           !comp_unopened(c) &&
+           c->sb[0].K < block_k_for(c, c->last_lv);
+}
+
 static void ctl_deaf_on_asks(car_t *c, uint64_t now)
 {
+    /* With no answer, in this band the third ask for the short
+     * opening is the only way LOSS could have been set. Drop just
+     * that probe after its slot, never a later silence fallback. */
+    if (c->reqs == 4 && c->m_kind == KD_REQ && c->ctl_deaf == CAR_DEAF_LOSS &&
+        !c->peer_ctl_deaf && c->ladder != LADDER_500 && c->snr_valid &&
+        c->snr_ema >= CTL_LOSS_OFF_DB && c->snr_ema < ARQ_SNR_MIN_CTL_FAST_DB &&
+        short_opening(c)) {
+        c->deadline[CAR_T_F] = 0;
+        c->ctl_deaf = 0;
+        return;
+    }
     if (c->reqs < 2 || c->ctl_deaf || !c->io.pattern || now >= c->heard_ms + SILENT_MS)
         return;
     if (!c->snr_valid) return;
     if (c->snr_ema >= CTL_LOSS_OFF_DB) {
-        /* At BW500 there is no PSKC. Even a strong data rung can coexist
-         * with a notch on DATAC16. If DATAC16 itself got through lately,
-         * give it four retries before paying for a 27 s MFSK answer:
-         * reqs includes the ask about to go out. Without that grace, random
-         * loss (awgn:0.25, 60 seeds, one way) took 327 s instead of 285.
-         * On the wider ladders keep the SNR gate (NVIS, #538). */
-        if (c->ladder != LADDER_500) return;
-        if (c->datac16_ms && now < c->datac16_ms + S_FALLBACK_MS && c->reqs < RECENT_CTL_REQS)
-            return;
+        if (c->ladder == LADDER_500) {
+            /* There is no PSKC at BW500. Even a strong data rung can coexist
+             * with a notch on DATAC16. If DATAC16 itself got through lately,
+             * give it four retries before paying for a 27 s MFSK answer:
+             * reqs includes the ask about to go out. Without that grace, random
+             * loss (awgn:0.25, 60 seeds, one way) took 327 s instead of 285. */
+            if (c->datac16_ms && now < c->datac16_ms + S_FALLBACK_MS && c->reqs < RECENT_CTL_REQS)
+                return;
+        } else {
+            /* Try just the return on the third ask below the PSKC threshold.
+             * A turn change can leave reqs nonzero after a data round. */
+            if (c->reqs != 3 || c->m_kind != KD_REQ || c->peer_ctl_deaf ||
+                c->snr_ema >= ARQ_SNR_MIN_CTL_FAST_DB) return;
+            /* ACCEPT may be the last thing we heard: S keeps hearing our
+             * asks and resets its silence timer, while we miss every answer.
+             * Probe a complete one-frame opening, not a partial block.
+             * After data, leave room for S's floor continuation. */
+            bool after_data = c->peer_data_ms && (c->rx_data_lv > 0 || peer_direction_done(c));
+            if (!short_opening(c) && !after_data) return;
+        }
     }
     c->ctl_deaf = CAR_DEAF_LOSS;
     arm(c, CAR_T_F, now + LOSS_HOLD_MS);
     car_trace(c, "%d asks unanswered, the peer heard %d s ago: its control does not reach me "
-              "-- control on MFSK for %d s", c->reqs, (int)((now - c->heard_ms) / 1000),
+              "-- control on MFSK for up to %d s", c->reqs, (int)((now - c->heard_ms) / 1000),
               LOSS_HOLD_MS / 1000);
 }
 
@@ -3817,6 +3851,14 @@ static void m_decide(car_t *c, uint64_t now)
 static void m_timer(car_t *c, uint64_t now)
 {
     if (c->tx_busy) return;                      /* car_on_tx_done takes over */
+    if (!c->m_keyed && c->m_state == MS_WAIT && now < c->phase_start + GUARD_MS) {
+        /* Sample the ACCEPT's tail even if it ends before we decide.
+         * defer_if_busy() measures the guard from the last busy sample. */
+        (void)peer_keyed(c, now);
+        uint64_t next = now + CARRIER_CHECK_MS, ready = c->phase_start + GUARD_MS;
+        arm(c, CAR_T_M, next < ready ? next : ready);
+        return;
+    }
     if (c->m_state == MS_PLAN) { m_try(c, now); return; }
     if (c->m_state == MS_IDLE) {
         /* Idle: ask whether S has data, for one frame on its rung. */
@@ -3998,8 +4040,8 @@ static int s_idle_rung(car_t *c, uint64_t now)
  * round, which s_answer scores itself.  On air (sBitx bench, 12 dB,
  * 2026-11-25) a DATAC16 poll asking for DATAC17 went unheard, DATAC17 scored
  * 0 of 1 and was never asked again, and 8 KB went on DATAC1 in 30 s rounds:
- * 218 s where the next run took 76.  Not held unscored either way, nor on a
- * rung near its threshold: there the probe is mostly of a rung the channel
+ * 218 s where the next run took 76.  Not held unscored either way, nor on an
+ * OFDM rung near threshold: there the probe is mostly of a rung the channel
  * does not carry, and asking it again cost an exchange (sim, cliff:12 one way
  * +24 % unscored; QAM16C2 at 12 dB, ctlloss:12:12:0.1 seed 14, +23 s). */
 static void s_settle_probe(car_t *c, uint64_t now, bool req)
@@ -4034,7 +4076,23 @@ static void s_answer(car_t *c, uint64_t now, bool req)
         if (c->req_mk != c->rx_mk && c->req_n > 0) {
             c->round_lv = c->req_lv;
             c->round_seen = 0; c->round_frames = c->req_n;
-            rx_score(c, c->req_lv, c->req_n, now);
+            /* With data both ways and the replies on DATAC16, another
+             * REQ for this same round means our answer was lost, not
+             * another loss of M's data. Remember its id as for a round.
+             * Not on a one-way stream: M has no data reading for the
+             * return probe, and needs the faster drop (ctlloss:0:0:1). */
+            bool return_loss = c->peer_data_ms && (c->last_nf || has_data(c)) &&
+                               my_ctl_mode(c) == ARQ_CONTROL_MODE;
+            if (return_loss) c->rx_mk = c->req_mk;
+            if (return_loss && c->req_lv > 0 && c->req_lv <= c->max_level &&
+                c->s_prev_lv > 0 && c->req_lv != c->rx_level && c->req_lv != c->poll_level) {
+                /* M fell back where we were not listening. A poll it
+                 * hears sets ok_lv to that rung (m_on_ctl): follow it
+                 * at CAR_T_W instead of penalising an untested rung. */
+                c->s_prev_lv = c->req_lv;
+            } else {
+                rx_score(c, c->req_lv, c->req_n, now);
+            }
             /* The opening round is charged once: M asks about it again only
              * because my answer was lost.  Charged on every ask, one lost
              * frame and three lost polls made the starting rung dead (sim,
@@ -4350,13 +4408,18 @@ void car_start_sender(car_t *c, uint64_t now)
 {
     c->master = true;
     c->heard_ms = now;
+    /* The ACCEPT is our first poll. As for a decoded carousel frame,
+     * leave its sender a turnaround guard even without carrier sense. */
+    c->last_carrier_ms = now;
     c->piece = car_piece_for_start(c->peer_snr_level);
     c->tx_level = cap_tx(c, c->peer_snr_level); c->tx_n = 1;
     c->poll_level = c->snr_level; c->poll_n = 1;
     c->phase = PH_IDLE;
     c->phase_start = now;
     c->m_state = MS_WAIT;
-    arm(c, CAR_T_M, now);
+    /* Decide what to send when we may key, not before the application
+     * has had a chance to write during the turnaround. */
+    arm(c, CAR_T_M, now + CARRIER_CHECK_MS);
 }
 
 /* The callee: it keys only in slots, so it starts by listening -- for the
@@ -4720,6 +4783,7 @@ static const char *app_wait_why(const car_t *c)
 {
     if (!c->master)              return "the peer's next keydown: I key only in its slots";
     if (c->tx_busy)              return "my keydown on the air, then the peer's answer slot";
+    if (!c->m_keyed && c->m_state == MS_WAIT) return "the ACCEPT turnaround guard";
     if (c->m_state == MS_WAIT)   return "the peer's answer slot";
     return "a time clear of the peer's slots";
 }
@@ -4738,6 +4802,21 @@ void car_on_app_data(car_t *c, uint64_t now)
     /* Only for data that starts a send: not for each piece of a stream
      * already going out in blocks. */
     if (!c->nsb) car_trace(c, "tx: my application's data waits for %s", app_wait_why(c));
+}
+
+/* Wait for M's next keydown before scoring an untried rung. Usually
+ * only with SNR to spare. Also for the first single PSK3 probe up from
+ * MFSK2K at its threshold: losing the poll alone can otherwise keep the
+ * rest of a file on MFSK2K. A REQ naming a lost PSK3 frame scores it
+ * itself; don't charge it here as well. BW500 has another ladder. */
+static bool hold_probe_score(const car_t *c)
+{
+    int lv = c->poll_level;
+    if (c->rung[lv].rounds || c->rung[lv].probe_at) return false;
+    if (!level_marginal(c, lv)) return true;
+    return c->s_prev_lv == 1 && lv == 2 && asked_n(c) == 1 &&
+           lmode(c, 1) == MERCURY_MODE_MFSK_W2 && lmode(c, lv) == MERCURY_MODE_PSK3 &&
+           c->snr_ema >= ARQ_SNR_MIN_PSK3_DB;
 }
 
 void car_on_time(car_t *c, uint64_t now)
@@ -4778,13 +4857,8 @@ void car_on_time(car_t *c, uint64_t now)
                 bool stay = c->poll_level == 0 && c->io.pattern;
                 if (stay) car_trace(c, "rx: no round on the floor -- staying there");
                 else car_trace(c, "rx: no round on lv=%d -- back to lv=%d", c->poll_level, c->s_prev_lv);
-                /* On a rung never tried, that the SNR gives room to spare,
-                 * the score waits for what M sends next (s_settle_probe): my
-                 * poll may be what was lost, and one lost frame there scores
-                 * the rung at half its rate for the rest of the session.
-                 * probe_at marks it held (it is 0 until a rung is measured). */
-                if (!c->rung[c->poll_level].rounds && !c->rung[c->poll_level].probe_at &&
-                    !level_marginal(c, c->poll_level)) {
+                /* s_settle_probe resolves this at the next answer. */
+                if (hold_probe_score(c)) {
                     c->rung[c->poll_level].probe_at = now ? now : 1;   /* 0 would read as unmeasured */
                 } else {
                     c->round_seen = 0; c->round_frames = asked_n(c);

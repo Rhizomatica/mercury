@@ -38,6 +38,7 @@ having — they are not updated as the code moves on.
 |---|---|
 | [CAROUSEL-ARQ.md](CAROUSEL-ARQ.md) | The ARQ data link: the connect (CALL2 frames), the erasure-coded carousel that every session runs, the MFSK floor, the bandwidth caps, and the wire formats. The main architecture document. |
 | [CAROUSEL-SPEC.md](CAROUSEL-SPEC.md) | The carousel specified rule by rule, from the code: state, messages, timers, transitions and invariants. |
+| [SHORT-CONNECT.md](SHORT-CONNECT.md) | The short connect frames (`arq:short_connect`): connecting on MFSK in less time and at a lower SNR. |
 | [CAROUSEL-TURNS.md](CAROUSEL-TURNS.md) | Who may key when: the caller's timers and the callee's slots, and the timed TLA+ model behind them. |
 | [ARQ.md](ARQ.md) | The connection FSM and the 1.9.x stop-and-wait data plane -- mostly history now; read CAROUSEL-ARQ.md for the current data link. |
 | [TNC.md](TNC.md) | Every TNC command and async status on the control socket. What you need to drive Mercury from your own software. |
