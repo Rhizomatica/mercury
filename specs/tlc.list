@@ -42,6 +42,18 @@ connect   AcceptFallback                   AcceptFallback     ok                
 connect   Mut_af_relative                  AcceptFallback     Anchored               quick
 connect   Mut_af_skip                      AcceptFallback     ReleaseFirst           quick
 connect   Mut_af_twice                     AcceptFallback     NotifyOnce             quick
+connect   FallbackHandoff                  FallbackHandoff    ok                     quick
+connect   Mut_fh_carry                     FallbackHandoff    NoHandoff              quick
+connect   Mut_fh_sid                       FallbackHandoff    NoHandoff              quick
+connect   Mut_fh_station                   FallbackHandoff    NoHandoff              quick
+connect   Mut_fh_local                     FallbackHandoff    NoHandoff              quick
+connect   Mut_fh_drop                      FallbackHandoff    KeepOriginal           quick
+connect   Mut_fh_late                      FallbackHandoff    NoTakeover             quick
+connect   Mut_fh_refused                   FallbackHandoff    NoTakeover             quick
+connect   Mut_fh_empty                     FallbackHandoff    Pending                quick
+connect   Mut_fh_any                       FallbackHandoff    NoHandoff              quick
+connect   Mut_fh_clock                     FallbackHandoff    OldClock               quick
+connect   Mut_fh_stuck                     FallbackHandoff    KeepCurrent            quick
 connect   CallHold                         CallHold           ok                     long
 connect   CallHold_bounded                 CallHold           ok                     quick
 connect   CallHold_frames                  CallHold           ok                     quick
@@ -89,6 +101,22 @@ connect   ConnectCarrier_scan_emfsk        ConnectCarrier     ok                
 connect   ConnectCarrier_scan_emfsk_floor  ConnectCarrier     ok                     quick -deadlock
 connect   ConnectCarrier_scan_floor        ConnectCarrier     ok                     quick -deadlock
 connect   ConnectCarrier_sense             ConnectCarrier     ok                     quick -deadlock
+connect   ConnectCarrier_short             ConnectCarrier     ok                     quick -deadlock
+connect   ConnectCarrier_short_narrow      ConnectCarrier     ok                     quick -deadlock
+connect   ConnectCarrier_short_cmfsk       ConnectCarrier     ok                     quick -deadlock
+connect   ConnectCarrier_shortonly         ConnectCarrier     ok                     quick -deadlock
+connect   ConnectCarrier_short_old         ConnectCarrier     ok                     quick -deadlock
+connect   ConnectCarrier_sc3               ConnectCarrier     ok                     quick -deadlock
+connect   Mut_scbudget3                    ConnectCarrier     Connects               quick -deadlock
+connect   ConnectCarrier_sc4               ConnectCarrier     ok                     quick -deadlock
+connect   Mut_scbudget4                    ConnectCarrier     Connects               quick -deadlock
+connect   ShortFloor                       ShortFloor         ok                     quick
+connect   Mut_scstale                      ShortFloor         Fresh                  quick
+connect   Mut_scwide                       ShortFloor         WideCaller             quick
+connect   Mut_scraw                        ShortFloor         Agreement              quick
+connect   Mut_scunclamp                    ShortFloor         WideAnswer             quick
+connect   Mut_scfloor                      ConnectCarrier     Connects               quick -deadlock
+connect   Mut_sciv                         ConnectCarrier     NoOverlap              quick -deadlock
 connect   ConnectHandshake                 ConnectHandshake   ok                     quick
 connect   ConnectHandshake_recovery        ConnectHandshake   ok                     quick
 connect   Mut_revive                       ConnectHandshake   NoRevival              quick
@@ -143,12 +171,18 @@ connect   Mut_staletake                    ConnectHandshake   NoDeadAnswer      
 connect   Mut_zanyaccept                   ConnectHandshake   AgreeZ                 quick
 connect   Mut_zreanswer                    ConnectHandshake   AgreeZ                 quick
 ctldeaf   CtlDeaf                          CtlDeaf            ok                     quick
+ctldeaf   Mut_bulk                         CtlDeaf            LossNeedsAsks          quick
+ctldeaf   Mut_early                        CtlDeaf            LossNeedsAsks          quick
 ctldeaf   Mut_earlyclear                   CtlDeaf            NarrowHolds            quick
 ctldeaf   Mut_fellback                     CtlDeaf            LossNeedsAsks          quick
 ctldeaf   Mut_nohold                       CtlDeaf            LossEnds               quick
+ctldeaf   Mut_noopen                       CtlDeaf            OpeningRecovers        quick
 ctldeaf   Mut_norecent                     CtlDeaf            LossNeedsAsks          quick
 ctldeaf   Mut_pskclears                    CtlDeaf            HardNeedsOfdm          quick
 ctldeaf   Mut_snrgate                      CtlDeaf            NarrowRecovers         quick
+ctldeaf   Mut_recheck                      CtlDeaf            OpeningRecovers        quick
+ctldeaf   Mut_sticky                       CtlDeaf            OneSlot                quick
+ctldeaf   Mut_otherloss                    CtlDeaf            OtherHolds             quick
 notices   BufferZero                       BufferZero         ok                     quick
 notices   CalleeNotices                    CalleeNotices      ok                     quick
 notices   Mut_bufbare                      BufferZero         NoFalseZero            quick
@@ -167,6 +201,11 @@ rungs     Mut_fr_header                    FirstReq           NoDoubleCharge    
 rungs     Mut_fr_always                    FirstReq           NoDoubleCharge         quick
 rungs     Mut_fr_one                       FirstReq           CountMissing           quick
 rungs     Mut_fr_repeat                    FirstReq           CountMissing           quick
+rungs     ProbeScore                       ProbeScore         ok                     quick
+rungs     Mut_probe_early                  ProbeScore         Untried                quick
+rungs     Mut_probe_twice                  ProbeScore         Once                   quick
+rungs     Mut_probe_empty                  ProbeScore         Missing                quick
+rungs     Mut_probe_drop                   ProbeScore         Once                   quick
 rungs     Alt_reqonly                      RungAgreement      ok                     quick
 rungs     FallbacksAgree                   RungAgreement      ok                     quick
 rungs     FallbacksAgree_Code              RungAgreement      FallbacksAgree         quick
@@ -223,7 +262,28 @@ rxpair    Mut_pending                      RxPosition         Captured          
 rxpair    Mut_torn                         RxPosition         Captured               quick
 rxpair    RxPosition                       RxPosition         ok                     quick
 rxpair    RxPosition_used                  RxPosition         Unused                 quick
+teardown  CopyScope                        CopyScope          ok                     quick
+teardown  Mut_stalecopy                    CopyScope          OneRefusal             quick
+teardown  Mut_activecopy                   CopyScope          KeepRepeat             quick
+teardown  LingerAccept                     LingerAccept       ok                     quick
+teardown  Mut_latekey                      LingerAccept       OnlyInSlot             quick
+teardown  Mut_laterearm                    LingerAccept       NoRearm                quick
+teardown  Mut_latedrop                     LingerAccept       CallerReply            quick
+teardown  Mut_latecancel                   LingerAccept       KeepSlot               quick
+teardown  Mut_laterole                     LingerAccept       OnlyInSlot             quick
+teardown  Mut_latetwice                    LingerAccept       OneReply               quick
+teardown  Mut_latepeer                     LingerAccept       RightPeer              quick
+teardown  Mut_latequeue                    LingerAccept       NoRearm                quick
+teardown  Mut_lateforget                   LingerAccept       KeepQueued             quick
+teardown  Mut_latefree                     LingerAccept       KeepTimer              quick
 teardown  EndId                            EndId              ok                     quick
+teardown  ShortDisc                        ShortDisc          ok                     quick
+teardown  Mut_sdblind                      ShortDisc          NoOverlap              quick
+teardown  Mut_sdrepeat                     ShortDisc          Fallback               quick
+teardown  Mut_sdweak                       ShortDisc          Spare                  quick
+teardown  Mut_sdpeer                       ShortDisc          NotFirstNotice         quick
+teardown  Mut_sdabort                      ShortDisc          Aborted                quick
+teardown  Mut_sdrelease                    ShortDisc          Released               quick
 teardown  EndId_callee                     EndId              ok                     quick
 teardown  EndId_lossy                      EndId              IdsApart               quick
 teardown  EndId_mfsk                       EndId              ok                     quick
@@ -285,6 +345,47 @@ teardown  SessionTeardown_linger           SessionTeardown    ok                
 teardown  SessionTeardown_linger_lossy     SessionTeardown    ok                     huge
 teardown  SessionTeardown_lossy            SessionTeardown    ok                     long
 teardown  SessionTeardown_oneid            SessionTeardown    ok                     quick
+teardown  ReplyQueue                       ReplyQueue         ok                     quick
+teardown  Mut_guardbytes                   ReplyQueue         NoOld                  quick
+teardown  Mut_airbytes                     ReplyQueue         NoOld                  quick
+teardown  Mut_fsmbytes                     ReplyQueue         KeepNew                quick
+teardown  Mut_idbytes                      ReplyQueue         KeepNew                quick
+teardown  Mut_keylate                      ReplyQueue         NoLate                 quick
+teardown  Mut_rearmid                      ReplyQueue         NoRearm                quick
+teardown  RedialBus                        RedialBus          ok                     quick
+teardown  Mut_buslate                      RedialBus          KeepNew                quick
+teardown  Mut_busidle                      RedialBus          KeepNew                quick
+teardown  Mut_busold                       RedialBus          NoOld                  quick
+teardown  Mut_busretry                     RedialBus          NoOld                  quick
+teardown  Mut_busearly                     RedialBus          KeepNew                quick
+teardown  Mut_busblock                     RedialBus          Ready                  quick
+teardown  Mut_bussnap                      RedialBus          NoOld                  quick
+teardown  Mut_busrefuse                    RedialBus          LivePeer               quick
+teardown  ReleaseOrder                     ReleaseOrder       ok                     quick
+teardown  Mut_reldrop                      ReleaseOrder       Kept                   quick
+teardown  Mut_rellock                      ReleaseOrder       Ready                  quick
+teardown  Mut_relloop                      ReleaseOrder       Ready                  quick
+teardown  Mut_rellate                      ReleaseOrder       NoLate                 quick
+teardown  Mut_relsnapshot                  ReleaseOrder       NoRearm                quick
+teardown  Mut_relcut                       ReleaseOrder       KeepAir                quick
+teardown  Mut_relsleep                     ReleaseOrder       CanJoin                quick
+teardown  DialSelect                       DialSelect         ok                     quick
+teardown  Mut_dialok                       DialSelect         LiveReply              quick
+teardown  Mut_dialadvance                  DialSelect         KeepLive               quick
+teardown  Mut_dialforget                   DialSelect         OnlyLive               quick
+teardown  Mut_dialone                      DialSelect         KeepLive               quick
+teardown  Mut_dialabandon                  DialSelect         Accounted              quick
+teardown  Mut_dialblock                    DialSelect         Ready                  quick
+teardown  Mut_dialearly                    DialSelect         OnlyLive               quick
+teardown  Mut_dialstale                    DialSelect         OnlyLive               quick
+teardown  Mut_dialsticky                   DialSelect         KeepLive               quick
+teardown  HeldWrites                       HeldWrites         ok                     quick
+teardown  Mut_holdbus                      HeldWrites         NoStale                quick
+teardown  Mut_holdring                     HeldWrites         NoStale                quick
+teardown  Mut_holdskip                     HeldWrites         WaitDial               quick
+teardown  Mut_holddrain                    HeldWrites         NoDrain                quick
+teardown  Mut_holdidle                     HeldWrites         KeepIdle               quick
+teardown  Mut_holdclear                    HeldWrites         KeepNew                quick
 teardown  RepeatEnd                        RepeatEnd          ok                     quick
 teardown  RepeatEnd_reached                RepeatEnd          NeverRepeated          quick
 teardown  Mut_repsilent                    RepeatEnd          ok                     quick

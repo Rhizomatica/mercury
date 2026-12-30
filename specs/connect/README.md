@@ -326,7 +326,16 @@ Properties: `NoOverlap` (no two keydowns at once; with decoders always
 catching an ACCEPT, and since `call_interval_s` with `Sense` "any" too); `Early` (the fast forward path and the floor delivering, the fast
 return dead: connected on the second CALL's answer, no third CALL);
 `Connects` (the floor delivering, decoders catching ACCEPTs or not:
-connected by the horizon).
+connected by the horizon).  `FirstGuard` checks the transition on which
+the caller decodes the ACCEPT: its first round must start at least `TG`
+later, even if the ACCEPT was not sensed.  This is stronger than not
+overlapping the ACCEPT.  `ConnectCarrier_sense.cfg` checks three
+quarter-second ticks for the code's 700 ms guard.  The model does not
+choose data versus a poll; `test_car_first_keydown_guards_unsensed_accept`
+checks both, including a write halfway through the guard. The model
+does not represent a carrier tail after decode. The separate
+`test_carousel_first_turn_keeps_the_sensed_guard` checks that the
+caller samples through the guard and waits from its last busy sample.
 
 Results:
 
@@ -472,6 +481,23 @@ Results:
     deep CALL): violates `Connects`.  `Mut_deepiv.cfg` (a deep CALL waits
     the floor's interval, `Sense` "any"): violates `NoOverlap`, the next CALL
     keyed over the 27 s ACCEPT a decoder missed.
+- The short connect frames (`Short`, `arq:short_connect`): two more carriers,
+  "sc" (5.85 s -> `LS` 24, interval `IvSc` 66) and, `Deep`, "dsc" (11.65 s ->
+  `LDS` 47, `IvDsc` 89), first in each turn after one fast CALL (`F` 1):
+  `Deep` sc, dsc, the floor, deep; else sc, sc, the floor, fast.  The caller
+  listens on a short CALL's carrier and the callee answers it there; `EShort`
+  FALSE is a callee without them, deaf to them.  Every config above has
+  `Short` FALSE and gives the counts above.  `R` 6:
+  - `ConnectCarrier_short.cfg` (every path "any", `Sense` "any"):
+    `NoOverlap`, 1138281 states; `_short_narrow` (`Deep` FALSE), 1308384;
+    `_short_cmfsk` (an MFSK-only caller: `FloorOnly` too), 1305293.
+  - `_shortonly` (only the short paths deliver): `Connects`, 430919.
+    `_short_old` (`EShort` FALSE, the floor both ways delivering, `H` 800):
+    `Connects`, 304811: such a callee is reached by the floor CALL after the
+    short ones.
+  - `Mut_scfloor.cfg` (the caller keeps listening on the floor after a short
+    CALL): violates `Connects`.  `Mut_sciv.cfg` (a short CALL waits the fast
+    interval): violates `NoOverlap`.
 
 Give each TLC run its own `-metadir`.  The state counts here are TLC
 2026.10.04 (`tlc2.TLC -h` prints the version); another version can count a
@@ -490,6 +516,35 @@ with fair dispatch. `Mut_af_relative` adds 150 s to a late release
 (the old code), `Mut_af_skip` expires before releasing the host, and
 `Mut_af_twice` sends another CANCELPENDING on expiry. This models only
 the two timers in LISTENING, not the caller's lost-peer watchdog.
+
+## A CALL during fallback (`FallbackHandoff`)
+
+A callee that sent an ACCEPT can still hear its caller's first frame
+after returning to LISTENING. Model a CALL and that old first frame
+reaching the reactor in either order, including a frame queued across
+the next ACCEPT. The round carries no station ID. Its event must name
+the seed it matched at decode, not the one current at enqueue or
+dispatch. A mismatch must neither update last_rx_ms nor prevent the
+first valid round from completing the new call.
+
+Only a repeat of the same session ID, remote callsign **and** dialled
+local callsign may inherit the old answer. An unanswerable late or
+refused CALL leaves a live fallback in place. A fresh, accepted new
+call is pending but cannot be completed by the old frame. If no ACCEPT
+went out, there is no fallback: the session bandwidth was released
+and even the same CALL has to negotiate it again. The two deadlines
+above and further traffic after connection are outside this check.
+Seeds are symbolic: a repeat keeps its seed, and different answers
+are assumed to have distinct nonzero seeds. This does not model CRC
+collisions or errors in decoding the radio signal.
+
+`FallbackHandoff.cfg` reaches 207 states. The `Mut_fh_*` cases keep the
+old seed for every caller (`carry`), compare an incomplete identity
+(`sid`, `station`, `local`), forget the original answer on a repeat
+(`drop`), take over on a late or refused CALL (`late`, `refused`),
+reuse the released bandwidth of an unanswered CALL (`empty`), accept
+any live seed (`any`), refresh the clock on a stale round (`clock`),
+or block the next valid round after it (`stuck`).
 
 ## The hold for a busy callee (`CallHold`, #677)
 

@@ -309,15 +309,22 @@ func buildCh(repoRoot string) (string, error) {
 	if executableExists(dst) && !newerThan(dst, filepath.Join(dir, "ch.c"), filepath.Join(dir, "libfreedvdata.a")) {
 		return dst, nil
 	}
-	cmd := exec.Command("gcc", "-Wall", "-O2", "-std=gnu11", "-I.", "-o", "ch", "ch.c",
-		"-L.", "-lfreedvdata", "-lm")
-	cmd.Dir = filepath.Join(repoRoot, "modem", "freedv")
+	// Other test processes can start ch while we rebuild it. Keep the
+	// previous executable in place until the linker has finished.
+	tmp, err := os.MkdirTemp(dir, ".ch-build-")
+	if err != nil {
+		return "", fmt.Errorf("prepare ch build: %w", err)
+	}
+	defer os.RemoveAll(tmp)
+	cmd := exec.Command("gcc", "-Wall", "-O2", "-std=gnu11", "-I.", "-o",
+		filepath.Join(filepath.Base(tmp), "ch"), "ch.c", "-L.", "-lfreedvdata", "-lm")
+	cmd.Dir = dir
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return "", fmt.Errorf("build ch: %v\n%s", err, string(out))
 	}
-	if !executableExists(dst) {
-		return "", fmt.Errorf("ch built but not found at %s", dst)
+	if err := os.Rename(filepath.Join(tmp, "ch"), dst); err != nil {
+		return "", fmt.Errorf("publish ch: %w", err)
 	}
 	return dst, nil
 }

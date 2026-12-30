@@ -183,7 +183,7 @@ acq_fold_paired: acq_fold_paired.c ../modem/freedv/libfreedvdata.a
 # MFSK waveform sweeps (pure DSP; no modem vtable, no ARQ)
 MFSK_DSP_SRC = ../modem/mfsk/mfsk.c ../modem/mfsk/mfsk_ofdm.c ../modem/mfsk/mfsk_sync.c \
                ../modem/mfsk/mfsk_ldpc.c ../modem/mfsk/mfsk_ldpc_1_16.c ../modem/mfsk/mfsk_ldpc_2_16.c \
-               ../modem/mfsk/mfsk_ldpc_3_16.c ../modem/mfsk/mfsk_ldpc_5_16.c ../modem/mfsk/mfsk_ldpc_8_16.c
+               ../modem/mfsk/mfsk_ldpc_3_16.c ../modem/mfsk/mfsk_ldpc_5_16.c ../modem/mfsk/mfsk_ldpc_8_16.c ../modem/mfsk/mfsk_ldpc_4_20.c
 
 # Both link libfreedvdata.a: they exercise the MFSK waveform against the
 # FreeDV LDPC codes, so they need encode(), run_ldpc_decoder() and

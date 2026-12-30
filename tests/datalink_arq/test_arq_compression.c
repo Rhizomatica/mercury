@@ -258,7 +258,12 @@ void test_a_redial_ends_a_failed_sessions_hold_on_buffer(void)
     g_sess.car_active = true;
     g_sess.conn_state = ARQ_CONN_CONNECTED;
     arq_fsm_tx_dropped_by_host(&g_sess);
+    /* No reactor thread in this fixture. Start with an empty event queue. */
+    g_evq_head = g_evq_tail = g_evq_count = 0;
     crypto_abort("test");
+    arq_event_t ev;
+    TEST_ASSERT_TRUE(evq_pop_locked(&ev));
+    TEST_ASSERT_EQUAL_INT(ARQ_EV_APP_DISCONNECT, ev.id);
     g_sess.teardown = ARQ_TD_DRAINING;                   /* the APP_DISCONNECT it pushed */
     int held = arq_buffer_bytes_nowait();
 
@@ -267,7 +272,15 @@ void test_a_redial_ends_a_failed_sessions_hold_on_buffer(void)
     m.type = ARQ_CMD_CONNECT;
     snprintf(m.arg0, sizeof m.arg0, "SRC");
     snprintf(m.arg1, sizeof m.arg1, "DST2");
+    m.connect_id = ++g_connect_sent;
     handle_cmd(&m);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(1, arq_buffer_bytes_nowait(), "BUFFER must hold until dispatch");
+    TEST_ASSERT_TRUE(evq_pop_locked(&ev));
+    TEST_ASSERT_EQUAL_INT(ARQ_EV_APP_CONNECT, ev.id);
+    TEST_ASSERT_EQUAL_UINT64(m.connect_id, ev.connect_id);
+    pthread_mutex_lock(&g_sess_lock);
+    dispatch_connect(&ev);
+    pthread_mutex_unlock(&g_sess_lock);
     int at_redial = arq_buffer_bytes_nowait();
     uint8_t next[300] = { 0 };
     TEST_ASSERT_EQUAL_INT(0, write_buffer(g_app_tx_buf, next, sizeof next));
@@ -277,6 +290,7 @@ void test_a_redial_ends_a_failed_sessions_hold_on_buffer(void)
     int again = arq_buffer_bytes_nowait();
 
     g_sess.teardown = ARQ_TD_NONE;
+    g_sess.pending_connect_call[0] = '\0';
     arq_xs_end(&g_xs);
     g_failed_replaced = false;
     end_test_session();
