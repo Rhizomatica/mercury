@@ -89,6 +89,44 @@ void test_endpoint_tx_read_backlog(void)
  * Task 4: Frame translation tests
  * ====================================================================== */
 
+void test_translate_connect_keeps_the_bandwidth(void)
+{
+    static const int bws[] = { ARQ_BANDWIDTH_NARROW_HZ, ARQ_BANDWIDTH_FULL_HZ,
+                               ARQ_BANDWIDTH_TACTICAL_HZ };
+    uint8_t frame[ARQ_CONTROL_FRAME_SIZE];
+    arq_event_t ev;
+    for (size_t i = 0; i < sizeof(bws) / sizeof(bws[0]); i++) {
+        int fs = arq_protocol_build_call(frame, sizeof(frame), 1, "A0AAA", "B0BBB",
+                                         bws[i], false, false);
+        TEST_ASSERT_TRUE(fs > 0);
+        TEST_ASSERT_TRUE(sim_translate_frame(frame, (size_t)fs, 1.0f, "B0BBB", &ev));
+        TEST_ASSERT_EQUAL_INT(ARQ_EV_RX_CALL, ev.id);
+        TEST_ASSERT_EQUAL_INT(bws[i], ev.bw_hz);
+        fs = arq_protocol_build_accept(frame, sizeof(frame), 1, "B0BBB", "A0AAA",
+                                       bws[i], 1, false, 1, 0x42, false, false, false);
+        TEST_ASSERT_TRUE(fs > 0);
+        TEST_ASSERT_TRUE(sim_translate_frame(frame, (size_t)fs, 1.0f, "A0AAA", &ev));
+        TEST_ASSERT_EQUAL_INT(ARQ_EV_RX_ACCEPT, ev.id);
+        TEST_ASSERT_EQUAL_INT(bws[i], ev.bw_hz);
+    }
+}
+
+void test_sim_activation_keeps_the_test_bandwidth(void)
+{
+    extern int arq_test_session_bw_hz;
+    int saved = arq_test_session_bw_hz;
+    sim_endpoint_t *ep = sim_endpoint_create("A0AAA", "B0BBB");
+    TEST_ASSERT_NOT_NULL(ep);
+    arq_test_session_bw_hz = ARQ_BANDWIDTH_NARROW_HZ;
+    sim_endpoint_set_active(ep);
+    int got = arq_get_bw();
+    arq_test_session_bw_hz = saved;
+    sim_endpoint_set_active(ep);
+    sim_endpoint_set_active(NULL);
+    sim_endpoint_destroy(ep);
+    TEST_ASSERT_EQUAL_INT(ARQ_BANDWIDTH_NARROW_HZ, got);
+}
+
 /* The one plain session frame is the DISCONNECT; a 1.9.x DATA or ACK frame
  * translates to nothing. */
 void test_translate_disconnect_only(void)
@@ -701,6 +739,8 @@ int main(void)
     RUN_TEST(test_endpoint_tx_read_backlog);
 
     /* Task 4: frame translation */
+    RUN_TEST(test_translate_connect_keeps_the_bandwidth);
+    RUN_TEST(test_sim_activation_keeps_the_test_bandwidth);
     RUN_TEST(test_translate_disconnect_only);
     RUN_TEST(test_translate_older_minor_not_connected);
 

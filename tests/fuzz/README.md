@@ -12,6 +12,9 @@ not part of the blocking CI gates and require clang with libFuzzer.
 | `fuzz_frame_header` | modem framer headers |
 | `fuzz_kiss` | KISS frames off the TCP link |
 | `fuzz_arith` | the arithmetic coder |
+| `fuzz_arq_crypto_comp` | the record layer of an encrypted session that compresses: the target includes `arq_crypto.c` for its statics and holds both ends' keys, so it can seal what a peer would send. An honest peer's stream must arrive intact (with CLEANTXBUFFER mid-stream), an authenticated peer's arbitrary record must stay inside the output buffer and fail closed, and an edited stream must deliver only a prefix of what was sent (#803). Needs libsodium |
+| `fuzz_car_comp` | the carousel's payload-compression decoder: arbitrary coded bytes, and an encode/decode round trip across segments (#803) |
+| `fuzz_car_segments` | a compressed carousel block as it arrives: the receive path in `carousel.c` that parses a block's segments (a 2-byte length each) and decodes them; the target includes `carousel.c` for its statics (#803) |
 | `fuzz_ws_json` | UI commands off the WebSocket port (unauthenticated) |
 
 ## Build

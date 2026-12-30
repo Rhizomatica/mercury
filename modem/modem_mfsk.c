@@ -1330,13 +1330,31 @@ static int mfsk_try_payload(mfsk_modem_t *h, int payoff, int ref, int pre_payoff
  * preamble (sim: the next burst's carrier sense lost for 88 % of it).
  * Only the failed burst's tail: a burst can hold another station's preamble
  * (that overlap is often why it failed), which carrier sense must see. */
-static bool mfsk_cs_in_failed_burst(const mfsk_modem_t *h, long at_abs)
+static long mfsk_cs_past_tail(const mfsk_modem_t *h, long at_abs)
 {
-    if (h->pre_fail_abs < 0)
-        return false;
-    long pst = h->pre_fail_abs / h->dec + lround((double)h->NPAY * h->Nr * h->rate);   /* full rate -> receiver rate */
-    long d = at_abs - pst;
-    return d >= -2L * h->P * h->Nr && d <= h->Nr / 2;
+    if (h->pre_fail_abs < 0 && h->anchor_abs < 0)
+        return at_abs;
+    long span = lround((double)h->NPAY * h->Nr * h->rate);
+    long before = 2L * h->P * h->Nr;
+    if (h->pre_fail_abs >= 0)
+    {
+        long pst = h->pre_fail_abs / h->dec + span;   /* full-rate payload start */
+        if (at_abs >= pst - before && at_abs <= pst + h->Nr / 2)
+            at_abs = pst + h->Nr / 2 + 1;
+    }
+    /* Sync can drop before the final clock trial is ready. A new match
+     * two symbols before the predicted postamble then re-arms a whole
+     * burst. Until CRC failure is known, reject only that alias (within
+     * one cyclic prefix), not a whole tail or a carrier still held: the
+     * next station may already be sending. anchor_abs is a preamble
+     * start in receiver samples. */
+    if (!h->last_sync && h->anchor_abs >= 0)
+    {
+        long alias = h->anchor_abs + (long)(h->P - 2) * h->Nr + span;
+        if (at_abs >= alias - h->orx.Ngi && at_abs <= alias + h->orx.Ngi)
+            at_abs = alias + h->orx.Ngi + 1;
+    }
+    return at_abs;
 }
 
 /* Record a carrier hit (input samples) for the tests: the last 16 are kept, in a ring. */
@@ -1375,7 +1393,7 @@ int mfsk_carrier_hits(void *ctx, long *out, int max)
 static int mfsk_cs_alive(mfsk_modem_t *h, long *abs_p, bool *judged, long end_abs, int burst)
 {
     if (*abs_p < 0) { *judged = false; return 0; }
-    if (*abs_p >= h->b_abs && *abs_p + burst > end_abs && !mfsk_cs_in_failed_burst(h, *abs_p))
+    if (*abs_p >= h->b_abs && *abs_p + burst > end_abs && mfsk_cs_past_tail(h, *abs_p) == *abs_p)
     {
         /* The verdict is fixed once the whole window is in view (0 flips in 10,023
          * re-correlations, #802 review): decide it once and hold it, as the cost of
@@ -1430,21 +1448,21 @@ static int mfsk_cs_best(mfsk_modem_t *h, long from_abs)
     return best;
 }
 
-/* mfsk_cs_best from *from_abs, and, when the best is in the tail of a burst that failed
- * (mfsk_cs_in_failed_burst), once more past it, from where the next burst's preamble can
+/* Look again past each excluded tail (one failed and one still settling,
+ * possibly overlapping), from where the next burst's preamble can
  * start; *from_abs moves there.  The offset from *from_abs, -1 if none (or too little is in
  * view).  The held and unheld looks both use it: a real preamble later in the same window
  * than an alias at the lost burst's postamble must not go unexamined (#802 review). */
 static int mfsk_cs_find(mfsk_modem_t *h, long *from_abs)
 {
     int best = -1;
-    for (int pass = 0; pass < 2; pass++) {
+    for (int pass = 0; pass < 3; pass++) {
         best = mfsk_cs_best(h, *from_abs);
         if (best == -2) { best = -1; break; }
-        if (best < 0 || !mfsk_cs_in_failed_burst(h, *from_abs + best))
-            break;
-        long next = *from_abs + best + h->Nr;
-        while (mfsk_cs_in_failed_burst(h, next)) next += h->Nr;
+        if (best < 0) break;
+        long hit = *from_abs + best;
+        long next = mfsk_cs_past_tail(h, hit);
+        if (next == hit) break;
         *from_abs = next;
         best = -1;
     }

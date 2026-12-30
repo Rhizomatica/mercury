@@ -292,6 +292,10 @@ TypeOK == /\ t \in 0 .. H /\ cSt \in {"calling", "connected", "gaveup"} /\ k \in
           /\ (~Deep => "deep" \notin {eDecCar, eTx.car, eLast, cListen})
 
 NoOverlap == ~(On(cTx) /\ On(eTx))
+\* Even without sensing the ACCEPT, the caller owes its sender a
+\* turnaround guard from decode to the first round, not just no overlap.
+FirstGuard == [][(cSt = "calling" /\ cSt' = "connected") =>
+                  cTx'.s >= t + TG]_vars
 FloorOnly == /\ (EM /\ eTx.s >= 0 => Mfsk(eTx.car))
              /\ (CM /\ cTx.call > 0 => Mfsk(CallCar(cTx.call)))
 ScanCarriers == ScanN > 0 /\ cTx.call > 0 =>

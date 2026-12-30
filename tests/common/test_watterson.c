@@ -1277,6 +1277,44 @@ void test_gaussian_preset_is_byte_identical_to_the_hand_built_channel(void)
     watterson_dispose(&a); watterson_dispose(&b); watterson_dispose(&c);
 }
 
+void test_legacy_nyquist_doppler_and_nonfinite_noise_are_rejected(void)
+{
+    watterson_t w;
+    TEST_ASSERT_EQUAL_INT(0, watterson_init(&w, 8000));
+    TEST_ASSERT_EQUAL_INT(0, watterson_set_spectrum(&w, WATTERSON_SPECTRUM_LEGACY));
+    TEST_ASSERT_EQUAL_INT(-1, watterson_add_path(&w, 0.0f, 4000.0f, 0.0f, 1.0f));
+    TEST_ASSERT_EQUAL_INT(-1, watterson_add_path(&w, 0.0f, 6000.0f, 0.0f, 1.0f));
+    TEST_ASSERT_EQUAL_INT(0, w.num_paths);
+    TEST_ASSERT_EQUAL_INT(0, watterson_add_path(&w, 0.0f, 3999.0f, 0.0f, 1.0f));
+
+    TEST_ASSERT_EQUAL_INT(-1, watterson_set_noise(&w, NAN));
+    TEST_ASSERT_EQUAL_INT(-1, watterson_set_noise(&w, INFINITY));
+    TEST_ASSERT_EQUAL_INT(-1, watterson_set_noise(&w, 400.0f));
+    TEST_ASSERT_EQUAL_INT(0, w.awgn_en);
+
+    TEST_ASSERT_EQUAL_INT(0, watterson_set_noise(&w, -20.0f));
+    TEST_ASSERT_EQUAL_INT(1, w.awgn_en);
+    float saved_var = w.noise_var;
+    TEST_ASSERT_EQUAL_INT(-1, watterson_set_noise(&w, NAN));
+    TEST_ASSERT_EQUAL_INT(1, w.awgn_en);
+    TEST_ASSERT_EQUAL_FLOAT(saved_var, w.noise_var);
+    TEST_ASSERT_EQUAL_INT(-1, watterson_set_noise(&w, INFINITY));
+    TEST_ASSERT_EQUAL_INT(1, w.awgn_en);
+    TEST_ASSERT_EQUAL_FLOAT(saved_var, w.noise_var);
+    TEST_ASSERT_EQUAL_INT(-1, watterson_set_noise(&w, 400.0f));
+    TEST_ASSERT_EQUAL_INT(1, w.awgn_en);
+    TEST_ASSERT_EQUAL_FLOAT(saved_var, w.noise_var);
+
+    TEST_ASSERT_EQUAL_INT(0, watterson_set_noise(&w, -INFINITY));
+    TEST_ASSERT_EQUAL_INT(0, w.awgn_en);
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, w.noise_var);
+    watterson_dispose(&w);
+
+    TEST_ASSERT_EQUAL_INT(0, watterson_init(&w, 8000));
+    TEST_ASSERT_EQUAL_INT(0, watterson_add_path(&w, 0.0f, 4000.0f, 0.0f, 1.0f));
+    watterson_dispose(&w);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -1300,5 +1338,6 @@ int main(void)
     RUN_TEST(test_channel_carrier_offset_does_not_change_the_measured_snr);
     RUN_TEST(test_legacy_preset_is_byte_identical_to_the_hand_built_legacy_channel);
     RUN_TEST(test_gaussian_preset_is_byte_identical_to_the_hand_built_channel);
+    RUN_TEST(test_legacy_nyquist_doppler_and_nonfinite_noise_are_rejected);
     return UNITY_END();
 }
