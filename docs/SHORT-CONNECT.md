@@ -20,6 +20,14 @@ Off by default, and then a station neither sends nor listens for them, so
 both ends need it on.  `arq:call_scanning` comes before it: its CALLs stay on
 the control mode and the floor.
 
+It costs time on a steady signal near -11 dB SNR3k: the call connects sooner,
+but the session starts on the 500 Hz floor (last row below).  Two stations over
+a simulated channel, 1 KB one way and 64 bytes back, median time from CONNECT
+to the reply, off -> on: steady -11 dB 332 -> 548 s (4 paired runs, slower in
+all).  It saved time at steady -12 dB, 628 -> 555 s (3), and under Watterson
+poor at -11 dB, 748 -> 560 s (8; 6 finished in 15 minutes with it off, all 8
+with it on).
+
 | Change | Where | Risks |
 |---|---|---|
 | Modes 106 (`MERCURY_MODE_MFSK_SC`) and 107 (`_N32_SC`): `mfsk_ldpc_4_20`, 5.44 and 10.88 s bursts; timing rows 5.85 and 11.65 s, payload 14 (the control frame's: no mode is told apart by size but the TX fallback's choice of the control buffer, where connect frames go). | `modem_mfsk.[ch]`, `arq_protocol.c`, `modem.c` (pool) | a long decoder behind a short burst, and the other way: 20/20 each at -6 dB AWGN (`test_mfsk_modem_short_connect_frames`) |
