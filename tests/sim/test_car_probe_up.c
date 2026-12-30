@@ -746,6 +746,16 @@ void test_fsk_ladder_tries_psk3_from_the_16_tone_rung_at_1_in_a_fade(void)
 {
     TEST_ASSERT_EQUAL_INT(3, fsk_climb(1.0f, 1.8f, 2));
 }
+/* One margin for every rung over MFSK2K, none for the MFSK rungs under it. */
+void test_fsk_ladder_one_fade_margin(void)
+{
+    fsk_climb(0.0f, 1.8f, 1);
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, fade_margin(&car, 0));
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, fade_margin(&car, 1));
+    for (int lv = 2; lv <= car.max_level; lv++) TEST_ASSERT_EQUAL_FLOAT(FADE_MARGIN_DB, fade_margin(&car, lv));
+    car_note_fade(&car, lmode(&car, 1), false, 0.3f);
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, fade_margin(&car, 2));
+}
 /* The standard ladder reads no margin from the same frame. */
 void test_the_standard_ladder_has_no_fade_margin(void)
 {
@@ -755,20 +765,6 @@ void test_the_standard_ladder_has_no_fade_margin(void)
     TEST_ASSERT_EQUAL_FLOAT(0.0f, fade_margin(&car, 2));
     TEST_ASSERT_EQUAL_INT(2, choose_level(&car, 10000));
 }
-/* A silence after my poll for the 16-tone rung, in a fade within its margin:
- * the frame lost, not the poll (on air, 4 more asks). */
-void test_fsk_ladder_scores_a_silent_16_tone_probe_in_a_fade(void)
-{
-    car_set_ladder(&car, 2300, MERCURY_MODE_MFSK, true);
-    car.snr_ema = car.snr_last = -1.0f;
-    car_note_fade(&car, lmode(&car, 1), false, 1.8f);
-    TEST_ASSERT_FALSE(level_marginal(&car, 2));
-    TEST_ASSERT_TRUE(fade_unsure(&car, 2));
-    TEST_ASSERT_FALSE(fade_unsure(&car, 1));       /* MFSK2K: as before */
-    car_note_fade(&car, lmode(&car, 1), false, 0.3f);
-    TEST_ASSERT_FALSE(fade_unsure(&car, 2));       /* a steady frame: as before */
-}
-
 /* A receiver deaf by its connect's mode (CAR_DEAF_HARD) on the FSK ladder.  On
  * air (IONOS MPP +3 dB 4243): MFSK2K 1/1, the 16-tone rung 1/1, the PSK3 probe
  * whole at ~2 dB; the PSK3 round refused, the floor to the end (877 B of
@@ -795,7 +791,8 @@ void test_fsk_deaf_receiver_falls_back_to_the_mfsk_rung_that_delivered(void)
 }
 /* PSK3 is level 3 here.  Tried straight from MFSK2K at its threshold, a lost
  * poll does not cost it its first try, as on the standard ladder; after the
- * 16-tone rung it is scored as before, and so is the 16-tone rung in a fade. */
+ * 16-tone rung it is scored as before.  The 16-tone rung has no rule of its
+ * own: a silent probe is held, then scored by what M sends next. */
 static int fsk_probe_timeout(int from, int lv, float db, float fade_db)
 {
     car_set_ladder(&car, 2300, MERCURY_MODE_MFSK, true);
@@ -820,9 +817,13 @@ void test_fsk_ladder_psk3_after_the_16_tone_rung_is_scored(void)
 {
     TEST_ASSERT_EQUAL_INT(1, fsk_probe_timeout(2, 3, ARQ_SNR_MIN_PSK3_DB, 0.3f));
 }
-void test_fsk_ladder_the_16_tone_rung_in_a_fade_is_scored(void)
+void test_fsk_ladder_a_silent_16_tone_probe_is_scored_when_the_next_round_comes(void)
 {
-    TEST_ASSERT_EQUAL_INT(1, fsk_probe_timeout(1, 2, -1.0f, 1.8f));
+    TEST_ASSERT_EQUAL_INT(0, fsk_probe_timeout(1, 2, -1.0f, 1.8f));
+    TEST_ASSERT_TRUE(car.rung[2].probe_at == 10000);
+    s_settle_probe(&car, 13000, false);
+    TEST_ASSERT_EQUAL_INT(1, car.rung[2].rounds);
+    TEST_ASSERT_TRUE(car.rung[2].lost == 1.0);
 }
 
 /* Deaf by lost control or by the reading, the record is the old channel's; a
@@ -992,11 +993,11 @@ int main(void)
     RUN_TEST(test_fsk_ladder_passes_the_16_tone_rung_on_a_steady_frame);
     RUN_TEST(test_fsk_ladder_stays_on_the_16_tone_rung_at_0_in_a_fade);
     RUN_TEST(test_fsk_ladder_tries_psk3_from_the_16_tone_rung_at_1_in_a_fade);
+    RUN_TEST(test_fsk_ladder_one_fade_margin);
     RUN_TEST(test_the_standard_ladder_has_no_fade_margin);
-    RUN_TEST(test_fsk_ladder_scores_a_silent_16_tone_probe_in_a_fade);
     RUN_TEST(test_fsk_ladder_a_lost_poll_does_not_cost_psk3_its_first_try);
     RUN_TEST(test_fsk_ladder_psk3_after_the_16_tone_rung_is_scored);
-    RUN_TEST(test_fsk_ladder_the_16_tone_rung_in_a_fade_is_scored);
+    RUN_TEST(test_fsk_ladder_a_silent_16_tone_probe_is_scored_when_the_next_round_comes);
     RUN_TEST(test_fsk_deaf_receiver_falls_back_to_the_mfsk_rung_that_delivered);
     RUN_TEST(test_fsk_deaf_fallback_only_by_the_connect_and_the_reading);
     RUN_TEST(test_plain_ladder_deaf_receiver_goes_to_the_floor_as_before);

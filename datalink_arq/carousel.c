@@ -1821,49 +1821,35 @@ void car_note_fade(car_t *c, int mode, bool control, float fade_db)
     car_trace(c, "rx: in-frame spread %.2f dB", fade_db);
 }
 
-/* The FSK ladder's margins on a fading link (in-frame spread over
- * FADE_STEADY_DB; unknown, none): how much more than its threshold a rung's
- * first try wants.  The thresholds are white-noise ones or nearly.
+/* The FSK ladder's margin on a fading link (in-frame spread over
+ * FADE_STEADY_DB; unknown, none): how much more than its threshold the first
+ * try of any rung over MFSK2K wants.  The thresholds are white-noise ones or
+ * nearly.  In the sim (1 KiB, 400 seeds a channel) sessions took longer
+ * without it, after a control-mode connect and after an MFSK one: for MFSK_W4
+ * up to 26 s and 48 s (fade:-6:1 to fade:-2:1), for PSK3 and up 19 s and 27 s
+ * (fade:-2:1 to fade:1:1).
  *
- * MFSK_W4 wants a reading of -2.5 dB.  Under CCIR Poor (300 bursts a point) it
- * carried 27.1 / 23.5 / 16.7 / 9.7 B/s at 0 / -1 / -2 / -3 dB SNR3k against
- * MFSK2K's 14.9 / 14.8 / 14.6 / 14.4: even near -2.3, where MFSK2K reads
- * about -3.8 (1.5 dB under the channel).  At a reading of -2.5 it decodes 78 % and
- * carries 1.6 times MFSK2K; nearer the crossover it loses up to half its
- * frames for little.  On air (IONOS MPP -3 dB 4243) it was tried from readings
- * of -3.0 to -3.9: probes lost 4 of 5, rounds 2/5 and 0/5 (138 B / 824 B /
- * 133 s; 107-148 s on MFSK2K).  Lines of -4 to -0.5 in the sim, readings and
- * decodes as measured there (CAR_SNR_OFFSET=-1.5 SIM_W4_CLIFF=-4; 1 KiB,
- * fade:-4:1 to fade:1:1, 80 seeds each): 146 s a session at -4, 145 at -3.5,
- * 141 at -2.5, 142 at -1.5, 148 at -0.5.
+ * It puts MFSK_W4 at a reading of -2.3 dB.  Under CCIR Poor (300 bursts a
+ * point) it carried 27.1 / 23.5 / 16.7 / 9.7 B/s at 0 / -1 / -2 / -3 dB SNR3k
+ * against MFSK2K's 14.9 / 14.8 / 14.6 / 14.4: even near -2.3, where MFSK2K
+ * reads about -3.8 (1.5 dB under the channel).  Nearer the crossover it loses
+ * up to half its frames for little.  On air (IONOS MPP -3 dB 4243) it was
+ * tried from readings of -3.0 to -3.9: probes lost 4 of 5, rounds 2/5 and 0/5
+ * (138 B / 824 B / 133 s; 107-148 s on MFSK2K).
  *
- * The PSK and OFDM rungs want 3.5 dB more.  On air (MPP 0 dB 4243, 3 runs)
- * MFSK_W4 decoded 6/6, 5/5 and 6/6 frames at -0.2 to -1.4 dB, and with no
- * margin each session left it for PSK3 at ~0 dB, whose 2-frame round was then
- * lost 0/2, 0/2 and 1/2: 119/127/88 s for 1 KiB, and 69 s x3 with it.  At MPP
- * +3 dB PSK3 was still reached, from readings of 1.0 to 2.9.
+ * For PSK3, on air (MPP 0 dB 4243, 3 runs) MFSK_W4 decoded 6/6, 5/5 and 6/6
+ * frames at -0.2 to -1.4 dB, and with no margin each session left it for PSK3
+ * at ~0 dB, whose 2-frame round was then lost 0/2, 0/2 and 1/2: 119/127/88 s
+ * for 1 KiB, and 69 s x3 with it.  At MPP +3 dB PSK3 was still reached, from
+ * readings of 1.0 to 2.9.
  *
  * Off the FSK ladder there is none: the rung under PSK3 is MFSK2K there, at
  * half MFSK_W4's rate, and waiting on it costs more than the lost rounds. */
-#define FADE_MARGIN_W4_DB   3.3f
-#define FADE_MARGIN_OFDM_DB 3.5f
+#define FADE_MARGIN_DB 3.5f
 static float fade_margin(const car_t *c, int to)
 {
     if (!car_fsk_ladder(c) || c->fade_db <= FADE_STEADY_DB) return 0.0f;
-    if (lmode(c, to) == MERCURY_MODE_MFSK_W4) return FADE_MARGIN_W4_DB;
-    return mercury_mode_is_mfsk(lmode(c, to)) ? 0.0f : FADE_MARGIN_OFDM_DB;
-}
-
-/* A silence after my poll for MFSK_W4 on a fading link, with no more room
- * over its fading threshold than the gate, is taken for its frame lost, not my
- * poll: level_marginal's rule, counted from the fading threshold.  On air
- * (IONOS MPP -3 dB 4243, read at -3.0 dB) the sender heard each poll, sent the
- * frame and lost it, and the receiver, taking its poll for the lost one, asked
- * for the rung four more times, ~16 s each. */
-static bool fade_unsure(const car_t *c, int lv)
-{
-    return lmode(c, lv) == MERCURY_MODE_MFSK_W4 && c->snr_valid && fade_margin(c, lv) > 0.0f &&
-           c->snr_ema < level_min_db(c, lv) + fade_margin(c, lv) + SNR_GATE_DB;
+    return lmode(c, to) == MERCURY_MODE_MFSK_W4 || !mercury_mode_is_mfsk(lmode(c, to)) ? FADE_MARGIN_DB : 0.0f;
 }
 
 /* How far under a rung's threshold its first try may start: half the gate.
@@ -4980,7 +4966,6 @@ static bool hold_probe_score(const car_t *c)
 {
     int lv = c->poll_level;
     if (c->rung[lv].rounds || c->rung[lv].probe_at) return false;
-    if (fade_unsure(c, lv)) return false;
     if (!level_marginal(c, lv)) return true;
     return c->s_prev_lv == 1 && asked_n(c) == 1 &&
            lmode(c, 1) == MERCURY_MODE_MFSK_W2 && lmode(c, lv) == MERCURY_MODE_PSK3 &&

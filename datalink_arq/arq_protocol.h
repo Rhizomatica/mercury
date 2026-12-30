@@ -478,7 +478,7 @@ void arq_protocol_rivals_clear(void);
  * -6, 40 % at -6.5, under 1 % at -7), read 1.1 dB lower; on air (IONOS WGN
  * -6 to +3 dB, 500 MFSK frames) the reading ran 1.2 dB under the burst's S/N
  * too.  At WGN -3 dB it read -5.3 to -5.6 at the first try and decoded 47
- * frames of 48.  Fading: FADE_MARGIN_W4_DB (carousel.c). */
+ * frames of 48.  Fading: FADE_MARGIN_DB (carousel.c). */
 #define ARQ_SNR_MIN_MFSK_W4_DB       -5.8f
 /* The PSK rung (BW2300/BW2750 rung 2), by the rule below: 90 % reads at
  * -4.5 dB on white noise (utils/psk_sweep, 80 frames a point; the reading
