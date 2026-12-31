@@ -68,12 +68,19 @@ codelets at runtime, so older CPUs still work.
   `~/Téléchargements`) and therefore cannot be guessed from the home
   directory. The default broadcast receive directory is the one
   `XDG_DOWNLOAD_DIR` or `user-dirs.dirs` names, then `~/Downloads`,
-  then, inside Flatpak, the directory the mount gives access to: flatpak
-  1.12 exports neither the variable nor the host `user-dirs.dirs`, and
-  bind-mounts the granted directory at its own path, so the entry under
-  the home directory is the name. The home directory is the last
-  fallback, and inside the sandbox it is temporary, so a received file
-  that lands there is gone on exit.
+  then, inside Flatpak, the single unambiguous directory the mount gives
+  access to: flatpak 1.12 exports neither the variable nor the host
+  `user-dirs.dirs`, and bind-mounts the granted directory at its own
+  path, so the entry under the home directory is the name. If more than
+  one non-hidden directory is mounted directly under `$HOME` (for
+  example, via `flatpak override`), `sandboxDownloadMount()` returns
+  none rather than guessing. When no unambiguous host download folder is
+  available (for example, when the desktop's download folder is `$HOME`
+  itself), Flatpak builds fall back to a persistent per-app directory:
+  `$XDG_DATA_HOME/downloads`
+  (`~/.var/app/org.rhizomatica.mercury/data/downloads`), or
+  `~/.local/state/mercury/downloads` if `XDG_DATA_HOME` is unset,
+  instead of ephemeral `$HOME`, so received files survive exit.
 - `--persist=.local/state` with `--unset-env=XDG_STATE_HOME` keeps
   state on Flatpak < 1.13 as well.
 - The Fyne UI is built with `FYNE_UI_TAGS=flatpak`, so its file
@@ -87,15 +94,10 @@ codelets at runtime, so older CPUs still work.
 Each bundled library module strips what the app never runs at
 runtime: headers, `.la` files, pkg-config files, man pages, the
 bundled `rigctld`/`rotctl` clients (the app links Hamlib as a library
-and talks TCP to a user-run rigctld) and `fftwf-wisdom`. Licence
-files for Mercury and FreeDV are installed under
-`/app/share/licenses/org.rhizomatica.mercury/`, next to the licence of
-every library the bundle redistributes: `hamlib-COPYING`,
-`hamlib-COPYING.LIB`, `hamlib-LICENSE`, `libgpiod-COPYING`,
-`libsodium-LICENSE`, `hidapi-LICENSE.txt`, `hidapi-LICENSE-bsd.txt`,
-`hidapi-LICENSE-gpl3.txt`, `hidapi-LICENSE-orig.txt`, `fftw3f-COPYING`
-and `fftw3f-COPYRIGHT`. Each module installs its own in `post-install`,
-so the `/share/doc` cleanups cannot be the only copy.
+and talks TCP to a user-run rigctld) and `fftwf-wisdom`. `flatpak-builder` automatically installs each
+bundled library module's licence texts under
+`/app/share/licenses/org.rhizomatica.mercury/<module>/`, alongside
+Mercury's `LICENSE` and `LICENSE-freedv`.
 
 The `.desktop` and `.metainfo.xml.in` files are canonical under
 `packaging/appimage/` and shared with the AppImage build; the

@@ -112,6 +112,7 @@ func TestDefaultBroadcastRxDirPrefersEnv(t *testing.T) {
 // Without a configured download folder the old behaviour holds: ~/Downloads
 // when it exists, else the home directory.
 func TestDefaultBroadcastRxDirFallbacks(t *testing.T) {
+	withFlatpakInfo(t, false)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
@@ -205,5 +206,89 @@ func TestSandboxDownloadMountOutsideFlatpak(t *testing.T) {
 	withMountInfo(t, fmt.Sprintf("2535 2302 0:27 /@home/ana/Transferências %s rw - btrfs /dev/sdb2 rw", granted))
 	if dir, ok := sandboxDownloadMount(home); ok {
 		t.Fatalf("sandboxDownloadMount = %q outside Flatpak, want none", dir)
+	}
+}
+
+func TestSandboxDownloadMountAmbiguousOverride(t *testing.T) {
+	withFlatpakInfo(t, true)
+	home := t.TempDir()
+	dl := filepath.Join(home, "Transferências")
+	docs := filepath.Join(home, "Documents")
+	for _, d := range []string{dl, docs} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fixture := strings.Join([]string{
+		fmt.Sprintf("2535 2302 0:27 /@home/ana/Documents %s rw,nosuid - btrfs /dev/sdb2 rw", docs),
+		fmt.Sprintf("2536 2302 0:27 /@home/ana/Transferências %s rw,nosuid - btrfs /dev/sdb2 rw", dl),
+	}, "\n")
+	withMountInfo(t, fixture)
+
+	if dir, ok := sandboxDownloadMount(home); ok {
+		t.Fatalf("sandboxDownloadMount = %q with multiple mounts, want none", dir)
+	}
+
+	dataHome := filepath.Join(t.TempDir(), "data")
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_DOWNLOAD_DIR", "")
+	t.Setenv("XDG_DATA_HOME", dataHome)
+
+	want := filepath.Join(dataHome, "downloads")
+	if got := defaultBroadcastRxDir(); got != want {
+		t.Fatalf("defaultBroadcastRxDir = %q, want %q", got, want)
+	}
+	if !isDir(want) {
+		t.Fatalf("expected persistent fallback dir %q to be created", want)
+	}
+}
+
+func TestDefaultBroadcastRxDirFlatpakPersistentFallback(t *testing.T) {
+	withFlatpakInfo(t, true)
+	withMountInfo(t, "2536 2302 0:22 / /usr rw - overlay overlay rw\n")
+
+	home := t.TempDir()
+	dataHome := filepath.Join(t.TempDir(), "data")
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_DOWNLOAD_DIR", "")
+	t.Setenv("XDG_DATA_HOME", dataHome)
+
+	wantData := filepath.Join(dataHome, "downloads")
+	if got := defaultBroadcastRxDir(); got != wantData {
+		t.Fatalf("with XDG_DATA_HOME: defaultBroadcastRxDir = %q, want %q", got, wantData)
+	}
+	if !isDir(wantData) {
+		t.Fatalf("expected persistent fallback dir %q to be created", wantData)
+	}
+
+	t.Setenv("XDG_DATA_HOME", "")
+	wantState := filepath.Join(home, ".local", "state", "mercury", "downloads")
+	if got := defaultBroadcastRxDir(); got != wantState {
+		t.Fatalf("without XDG_DATA_HOME: defaultBroadcastRxDir = %q, want %q", got, wantState)
+	}
+	if !isDir(wantState) {
+		t.Fatalf("expected persistent fallback dir %q to be created", wantState)
+	}
+}
+
+func TestDefaultBroadcastRxDirFlatpakSkipsHomeXDG(t *testing.T) {
+	withFlatpakInfo(t, true)
+	withMountInfo(t, "2536 2302 0:22 / /usr rw - overlay overlay rw\n")
+
+	home := t.TempDir()
+	dataHome := filepath.Join(t.TempDir(), "data")
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_DOWNLOAD_DIR", home)
+	t.Setenv("XDG_DATA_HOME", dataHome)
+
+	want := filepath.Join(dataHome, "downloads")
+	if got := defaultBroadcastRxDir(); got != want {
+		t.Fatalf("with XDG_DOWNLOAD_DIR=$HOME: defaultBroadcastRxDir = %q, want %q", got, want)
+	}
+	if !isDir(want) {
+		t.Fatalf("expected persistent fallback dir %q to be created", want)
 	}
 }

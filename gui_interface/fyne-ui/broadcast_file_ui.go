@@ -135,13 +135,16 @@ func newBroadcastFilePanel(win fyne.Window, prefs fyne.Preferences,
 
 // defaultBroadcastRxDir picks a folder received files survive in: the
 // desktop's download directory when there is one, else ~/Downloads, else the
-// directory Flatpak granted for downloads, else the home directory.
+// directory Flatpak granted for downloads, else a persistent per-app folder
+// inside Flatpak, else the home directory.
 func defaultBroadcastRxDir() string {
+	home, homeErr := os.UserHomeDir()
 	if dir, ok := xdgDownloadDir(); ok {
-		return dir
+		if !inFlatpak() || homeErr != nil || filepath.Clean(dir) != filepath.Clean(home) {
+			return dir
+		}
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
+	if homeErr != nil {
 		return "."
 	}
 	dl := filepath.Join(home, "Downloads")
@@ -156,7 +159,15 @@ func defaultBroadcastRxDir() string {
 	if dir, ok := sandboxDownloadMount(home); ok {
 		return dir
 	}
+	if dir, ok := sandboxPersistentRxDir(home); ok {
+		return dir
+	}
 	return home
+}
+
+func inFlatpak() bool {
+	_, err := os.Stat(flatpakInfoPath)
+	return err == nil
 }
 
 // sandboxDownloadMount finds the download directory Flatpak granted the app.
@@ -164,9 +175,11 @@ func defaultBroadcastRxDir() string {
 // neither XDG_DOWNLOAD_DIR nor the host's user-dirs.dirs, so the mount table is
 // the only place a localised name ("Transferências") shows up.  Only a
 // directory directly under the home directory counts: the app's own persistent
-// directories are dot-directories there.
+// directories are dot-directories there.  If more than one candidate exists
+// (for example, an extra directory added with `flatpak override`), return none
+// so received files are never routed to an unrelated folder.
 func sandboxDownloadMount(home string) (string, bool) {
-	if _, err := os.Stat(flatpakInfoPath); err != nil {
+	if !inFlatpak() {
 		return "", false
 	}
 	data, err := os.ReadFile(mountInfoPath)
@@ -174,15 +187,42 @@ func sandboxDownloadMount(home string) (string, bool) {
 		return "", false
 	}
 	home = filepath.Clean(home)
+	seen := make(map[string]bool)
+	var candidates []string
 	for _, target := range mountTargets(string(data)) {
-		if filepath.Dir(target) != home || strings.HasPrefix(filepath.Base(target), ".") {
+		target = filepath.Clean(target)
+		if filepath.Dir(target) != home || strings.HasPrefix(filepath.Base(target), ".") || seen[target] {
 			continue
 		}
 		if isDir(target) {
-			return target, true
+			seen[target] = true
+			candidates = append(candidates, target)
 		}
 	}
-	return "", false
+	if len(candidates) != 1 {
+		return "", false
+	}
+	return candidates[0], true
+}
+
+// sandboxPersistentRxDir returns a persistent per-app directory for received
+// broadcast files inside Flatpak when no unambiguous host download directory
+// is available (e.g. when the host's XDG download directory is $HOME itself,
+// or multiple host directories are mounted directly under $HOME).
+func sandboxPersistentRxDir(home string) (string, bool) {
+	if !inFlatpak() {
+		return "", false
+	}
+	var dir string
+	if dataHome := os.Getenv("XDG_DATA_HOME"); dataHome != "" {
+		dir = filepath.Join(dataHome, "downloads")
+	} else {
+		dir = filepath.Join(home, ".local", "state", "mercury", "downloads")
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", false
+	}
+	return dir, true
 }
 
 // mountInfoPath is the mount table sandboxDownloadMount reads; a variable so

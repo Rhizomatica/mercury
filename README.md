@@ -367,7 +367,7 @@ flatpak install --user ./Mercury-<version>-x86_64.flatpak
 flatpak run org.rhizomatica.mercury
 ```
 
-The app runs sandboxed, so its files live in the per-app directory on the host, not in your home folders: the configuration is `~/.var/app/org.rhizomatica.mercury/config/mercury/mercury.ini`, and state and logs are under `~/.var/app/org.rhizomatica.mercury/.local/state/mercury/`. To use an existing `mercury.ini`, copy it to that config path. Received broadcast files are the exception: they go to your host `~/Downloads`. Sound cards and serial/GPIO/CM108 PTT devices are passed through to the sandbox.
+The app runs sandboxed, so its files live in the per-app directory on the host, not in your home folders: the configuration is `~/.var/app/org.rhizomatica.mercury/config/mercury/mercury.ini`, and state and logs are under `~/.var/app/org.rhizomatica.mercury/.local/state/mercury/`. To use an existing `mercury.ini`, copy it to that config path. Received broadcast files are the exception: they go to your desktop's Downloads folder (including localised names such as `~/Transferências`), or to `~/.var/app/org.rhizomatica.mercury/data/downloads` if your desktop's download folder is `$HOME` itself or ambiguous; you can choose any folder in the Broadcast file panel. Sound cards and serial/GPIO/CM108 PTT devices are passed through to the sandbox.
 
 ### Install via Debian package on Linux
 
