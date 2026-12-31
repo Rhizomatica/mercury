@@ -224,6 +224,33 @@ a counterexample can stop at different counts depending on search order.
   narrower caller's: other rungs and floor).  Violates `NoDoom`.  The model
   had always kept it (`EFallback` left `eBw` alone); the code had drifted.
 
+## AcceptListen
+
+The host's PENDING hold is not a measurement of the caller's silence
+timer. When the ACCEPTs run out the caller may still use the opening
+rung (e.g. DATAC16 is lost and only a late first write can reach us).
+Or it may already have moved to the session floor. The payload decoder
+keeps the opening rung. The MFSK CALL listener on that floor, if
+different, also accepts the session seed, without dropping plain CALLs.
+If a floor round completes the handshake, start the carousel listening
+there but size the pieces from the original ACCEPT.
+
+`AcceptListen.cfg` explores 232 distinct states. It interleaves the two
+fallbacks with arrival of the first frame and release of the host, on
+both floor geometries. The first frame can start in ACCEPTING and
+finish after the retries end. Resetting that listener as its CRC
+policy changes breaks `InFlight` (`Mut_al_reset`).
+`Mut_keeprung` omits the seeded listener
+(`LateProbe`); `Mut_al_move` leaves the opening mode (`EarlyCaller`).
+The other `Mut_al_*` controls drop an arriving round or CALL, enable
+the wrong floor, accept a round queued under a previous seed, discard
+connecting data, change the piece size, or leave the extra listener
+seeded at expiry. This model checks decisions
+on intact frames while retained. It assumes functioning codecs, not
+that a particular RF frame will decode. It does not model scanner
+dwell, concurrent calls, worker latency or the timer durations; see
+`AcceptFallback` for the two absolute deadlines.
+
 ## Trace validation: is the code one of the spec's behaviours?
 
     make -C tests connect_trace

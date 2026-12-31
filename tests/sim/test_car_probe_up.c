@@ -681,7 +681,7 @@ static void ask_about_first_round(int n) { ask_about_round(20000, 1, 0, n); }
 /* M sent data on its first keydown (id zero). Only the REQ got through. */
 void test_missed_round_zero_counts_the_frames_in_the_req(void)
 {
-    car_start_receiver(&car, 1000);
+    car_start_receiver(&car, 1000, false);
     ask_about_first_round(2);
     TEST_ASSERT_EQUAL_INT(1, car.rung[3].rounds);
     TEST_ASSERT_EQUAL_INT(2, car.rung[3].dead_run);
@@ -691,7 +691,7 @@ void test_missed_round_zero_counts_the_frames_in_the_req(void)
 /* The same REQ after S heard round zero means the answer was lost. */
 void test_heard_round_zero_is_not_charged_again(void)
 {
-    car_start_receiver(&car, 1000);
+    car_start_receiver(&car, 1000, false);
     msg_t data = { .poll_id = 0 };
     s_on_data(&car, 10000, &data, 3);
     TEST_ASSERT_EQUAL_INT(1, car.round_seen);
@@ -705,7 +705,7 @@ void test_heard_round_zero_is_not_charged_again(void)
  * It was already charged when S answered the poll. */
 void test_declared_round_zero_is_not_charged_again(void)
 {
-    car_start_receiver(&car, 1000);
+    car_start_receiver(&car, 1000, false);
     msg_t poll = { .type = M_POLL, .poll_id = 0, .h_level = 3, .h_n = 1 };
     s_on_ctl(&car, 5000, &poll, ARQ_CONTROL_MODE);
     rx_measure(&car, 3, car.anc.eh + TG_MS);
@@ -718,7 +718,7 @@ void test_declared_round_zero_is_not_charged_again(void)
  * loss is that round's, once, and the starting rung is not dead for it. */
 void test_repeated_reqs_charge_the_opening_round_once(void)
 {
-    car_start_receiver(&car, 1000);
+    car_start_receiver(&car, 1000, false);
     for (uint32_t k = 1; k <= DEAD_RUN; k++) ask_about_round(20000 * k, k, 0, 1);
     TEST_ASSERT_EQUAL_INT(1, car.rung[3].rounds);
     TEST_ASSERT_EQUAL_INT(1, car.rung[3].dead_run);
@@ -728,7 +728,7 @@ void test_repeated_reqs_charge_the_opening_round_once(void)
 /* Another round lost after it is another loss. */
 void test_a_second_missed_round_is_charged_too(void)
 {
-    car_start_receiver(&car, 1000);
+    car_start_receiver(&car, 1000, false);
     ask_about_round(20000, 1, 0, 1);
     ask_about_round(60000, 3, 2, 1);
     TEST_ASSERT_EQUAL_INT(2, car.rung[3].rounds);
@@ -737,7 +737,7 @@ void test_a_second_missed_round_is_charged_too(void)
 
 void test_empty_req_does_not_invent_an_opening_round(void)
 {
-    car_start_receiver(&car, 1000);
+    car_start_receiver(&car, 1000, false);
     ask_about_first_round(0);
     TEST_ASSERT_EQUAL_INT(0, car.rung[3].rounds);
 }

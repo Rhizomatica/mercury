@@ -42,6 +42,7 @@ connect   AcceptFallback                   AcceptFallback     ok                
 connect   Mut_af_relative                  AcceptFallback     Anchored               quick
 connect   Mut_af_skip                      AcceptFallback     ReleaseFirst           quick
 connect   Mut_af_twice                     AcceptFallback     NotifyOnce             quick
+connect   AcceptListen                     AcceptListen       ok                     quick
 connect   FallbackHandoff                  FallbackHandoff    ok                     quick
 connect   Mut_fh_carry                     FallbackHandoff    NoHandoff              quick
 connect   Mut_fh_sid                       FallbackHandoff    NoHandoff              quick
@@ -158,6 +159,16 @@ connect   Mut_scandeep                     ConnectCarrier     ScanCarriers      
 connect   Mut_scanrush                     ConnectCarrier     Connects               quick -deadlock
 connect   Mut_scansense                    ConnectCarrier     NoOverlap              quick -deadlock
 connect   Mut_noalt                        ConnectCarrier     ok                     quick -deadlock
+connect   Mut_keeprung                     AcceptListen       LateProbe              quick
+connect   Mut_al_move                      AcceptListen       EarlyCaller            quick
+connect   Mut_al_flush                     AcceptListen       InFlight               quick
+connect   Mut_al_reset                     AcceptListen       InFlight               quick
+connect   Mut_al_call                      AcceptListen       CallKept               quick
+connect   Mut_al_both                      AcceptListen       OnlyOwn                quick
+connect   Mut_al_rebind                    AcceptListen       FirstData              quick
+connect   Mut_al_resize                    AcceptListen       SamePiece              quick
+connect   Mut_al_linger                    AcceptListen       Restored               quick
+connect   Mut_al_queue                     AcceptListen       OnlyOwn                quick
 connect   Mut_noceiling                    CallHold           Bounded                quick
 connect   Mut_nodecwait                    ConnectCarrier     ok                     quick -deadlock
 connect   Mut_nohold                       ConnectCarrier     ok                     quick -deadlock

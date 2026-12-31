@@ -4423,14 +4423,16 @@ void car_start_sender(car_t *c, uint64_t now)
 }
 
 /* The callee: it keys only in slots, so it starts by listening -- for the
- * caller's control, and for its rounds on the rung the ACCEPT gave them. */
-void car_start_receiver(car_t *c, uint64_t now)
+ * caller's control, and for its rounds on the rung the ACCEPT gave them.
+ * A caller first heard on the floor has already moved. Its piece size
+ * still follows the ACCEPT, not the carrier that delivered the frame. */
+void car_start_receiver(car_t *c, uint64_t now, bool on_floor)
 {
     c->master = false;
     c->heard_ms = now;
     c->piece = car_piece_for_start(c->snr_level);
     c->poll_level = c->snr_level; c->poll_n = 1;
-    bind_rx(c, c->ctl_deaf && c->io.pattern ? 0 : c->poll_level);
+    bind_rx(c, on_floor || (c->ctl_deaf && c->io.pattern) ? 0 : c->poll_level);
     s_heard_m(c, now);
 }
 

@@ -2712,10 +2712,12 @@ static void enqueue_round(arq_event_t *ev, const uint8_t *frame, size_t size)
 
 /* A frame that passed the session's seeded CRC: the carousel data plane's. */
 void arq_handle_carousel_frame(const uint8_t *data, size_t frame_size, int mode,
-                               bool from_control, float rx_snr, uint32_t age_ms, float fade_db)
+                               bool from_control, float rx_snr, uint32_t age_ms, float fade_db,
+                               uint16_t listener_seed)
 {
     arq_event_t ev = {0};
     ev.id           = ARQ_EV_RX_CAROUSEL;
+    ev.rx_listener_seed = listener_seed;
     ev.mode         = mode;
     ev.from_control = from_control;
     ev.rx_snr       = rx_snr;
@@ -3584,6 +3586,7 @@ bool arq_get_runtime_snapshot(arq_runtime_snapshot_t *snapshot)
     snapshot->listen_spells_ended = g_listen_spells_ended;
     snapshot->listen_releases     = g_listen_releases;
     snapshot->listen_floor_mode = arq_floor_mode(normalize_bandwidth_hz(own_bw));
+    snapshot->accept_floor_mode = arq_fsm_accept_floor(&g_sess);
     snapshot->trx              = trx;
     snapshot->tx_backlog_bytes = backlog + g_sess.tx_inflight_bytes;
     snapshot->payload_mode      = g_sess.payload_mode;

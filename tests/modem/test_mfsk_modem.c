@@ -144,6 +144,56 @@ void test_mfsk_modem_roundtrip(void)
     free(frame); free(pre); free(dat); free(post); free(pb); free(out);
 }
 
+/* ACCEPT fallback can arm/disarm the CALL listener in the middle of
+ * either kind of burst. Only the CRC policy at decode time should change. */
+void test_mfsk_modem_call_listener_changes_seed_mid_burst(void)
+{
+    const int modes[] = { MERCURY_MODE_MFSK, MERCURY_MODE_MFSK_N32 };
+    const uint16_t seed = 0x5a34;
+    const struct { uint16_t sent, before, after; int expect; } cases[] = {
+        {    0,    0, seed, 1 }, /* plain CALL while arming */
+        {    0, seed,    0, 1 }, /* plain CALL while disarming */
+        { seed,    0, seed, 1 }, /* first floor round */
+        { seed, seed,    0, 0 }, /* expired */
+        { seed, seed, 1234, 0 }, /* replaced */
+    };
+    for (size_t m = 0; m < sizeof modes / sizeof modes[0]; m++)
+    {
+        be->close(ctx);
+        ctx = be->open(modes[m]);
+        TEST_ASSERT_NOT_NULL(ctx);
+        uint8_t frame[100], out[100];
+        TEST_ASSERT_EQUAL_INT(sizeof frame * 8, be->bits_per_frame(ctx));
+        for (int i = 0; i < 98; i++) frame[i] = (uint8_t)(i * 5 + 1);
+        int nin = be->nin(ctx);
+        int cap = be->n_tx_samples(ctx) * 2 + 40000;
+        int16_t *pb = calloc(cap, sizeof(*pb));
+        TEST_ASSERT_NOT_NULL(pb);
+        for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++)
+        {
+            uint16_t crc = freedv_gen_crc16(frame, 98) ^ cases[i].sent;
+            frame[98] = crc >> 8; frame[99] = crc;
+            int n = 2 * nin;
+            n += be->preamble_tx(ctx, pb + n);
+            n += be->rawdata_tx(ctx, pb + n, frame);
+            n += be->postamble_tx(ctx, pb + n);
+            n += 6 * nin;
+            TEST_ASSERT_TRUE(n <= cap);
+            int split = n / (2 * nin) * nin;
+            be->unsync(ctx);
+            be->set_crc_seed(ctx, cases[i].before, 1);
+            TEST_ASSERT_EQUAL_INT(0, feed_and_decode(pb, split, out));
+            be->set_crc_seed(ctx, cases[i].after, 1);
+            int got = feed_and_decode(pb + split, n - split, out);
+            TEST_ASSERT_EQUAL_INT(cases[i].expect ? sizeof frame : 0, got);
+            if (!got) continue;
+            TEST_ASSERT_EQUAL_MEMORY(frame, out, sizeof frame);
+            TEST_ASSERT_EQUAL_INT(cases[i].sent != 0, be->rx_crc_seeded(ctx));
+        }
+        free(pb);
+    }
+}
+
 /* Head-clip recovery: a burst whose PREAMBLE was lost (the fragile head of a
  * half-duplex burst — far end still keyed / AGC settling / T-R turnaround) must
  * still decode by anchoring on the POSTAMBLE at the tail.  Without the postamble
@@ -2013,6 +2063,7 @@ int main(void)
 {
     UNITY_BEGIN();
     RUN_TEST(test_mfsk_modem_roundtrip);
+    RUN_TEST(test_mfsk_modem_call_listener_changes_seed_mid_burst);
     RUN_TEST(test_mfsk_modem_fade_must_not_deliver_a_false_frame);
     RUN_TEST(test_mfsk_modem_every_geometry);
     RUN_TEST(test_mfsk_modem_short_connect_frames);

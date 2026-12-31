@@ -400,7 +400,7 @@ bool car_peer_ctl_deaf(const car_t *c);
  * time.  False with no report. */
 bool car_peer_hears_ctl_marginal(const car_t *c);
 void car_start_sender(car_t *c, uint64_t now);
-void car_start_receiver(car_t *c, uint64_t now);
+void car_start_receiver(car_t *c, uint64_t now, bool on_floor);
 
 /* A frame came in.  control: the control decoder (DATAC16) produced it;
  * otherwise mode is the payload decoder's.  snr_db: the decoder's estimate

@@ -232,6 +232,22 @@ void test_queue_keeps_the_session_of_the_decoded_round(void)
     TEST_ASSERT_EQUAL_UINT(8, ev.payload_len);
     TEST_ASSERT_EQUAL_UINT8_ARRAY(frame, ev.payload, 8);
 
+    /* A floor listener also supplies the seed it applied. Keep both
+     * independent up to dispatch, even if they disagree. */
+    uint16_t listener = 0x41B2;
+    arq_handle_carousel_frame(frame, sizeof(frame), MERCURY_MODE_MFSK_N32,
+                              false, 0.0f, 20, 0.0f, listener);
+    pthread_mutex_lock(&g_evq_lock);
+    got = evq_pop_locked(&ev);
+    pthread_mutex_unlock(&g_evq_lock);
+    TEST_ASSERT_TRUE(got);
+    TEST_ASSERT_EQUAL_INT(ARQ_EV_RX_CAROUSEL, ev.id);
+    TEST_ASSERT_EQUAL_INT(MERCURY_MODE_MFSK_N32, ev.mode);
+    TEST_ASSERT_EQUAL_UINT16(listener, ev.rx_listener_seed);
+    TEST_ASSERT_EQUAL_UINT16(seed, ev.rx_frame_seed);
+    TEST_ASSERT_EQUAL_UINT(8, ev.payload_len);
+    TEST_ASSERT_EQUAL_UINT8_ARRAY(frame, ev.payload, 8);
+
     /* A plain trailer, an empty payload and an oversized round cannot
      * become a seeded event or be truncated into a different one. */
     frame[8] = (uint8_t)(crc >> 8);

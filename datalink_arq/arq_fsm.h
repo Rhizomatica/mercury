@@ -168,6 +168,9 @@ typedef struct
     /* Local receive SNR at the time the frame was decoded (dB, 0 = unknown):
      * a CALL's sets the start rung the ACCEPT names. */
     float    rx_snr;
+    /* Nonzero for a seeded round from a CALL listener. The session
+     * it matched may have ended while this event was queued. */
+    uint16_t rx_listener_seed;
     /* RX_CAROUSEL: how long ago the frame ended when it was decoded. */
     uint32_t rx_age_ms;
     /* RX_CAROUSEL: how far its SNR moved within it (dB), 0 when unknown
@@ -566,6 +569,9 @@ int arq_fsm_timeout_ms(const arq_session_t *sess, uint64_t now);
 int arq_call_carrier(const arq_session_t *sess);
 /** Whether a pattern can arrive now (the modem's detector runs only then). */
 bool arq_fsm_expect_pattern(const arq_session_t *sess, uint64_t now);
+/* While waiting for the first round, this MFSK CALL listener can also
+ * hear the caller's seeded fallback. -1 when no extra listener is needed. */
+int arq_fsm_accept_floor(const arq_session_t *sess);
 /* The session ending now (DISCONNECTING) ends into a linger (ARQ_TD_LINGER):
  * for arq.c, whose ABORT hold then carries on as the linger's. */
 bool arq_fsm_lingers_next(const arq_session_t *sess);
