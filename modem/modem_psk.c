@@ -10,9 +10,13 @@
 #include "modem_psk.h"
 #include "psk/mpsk.h"
 
-/* The codec2 modes come out of their modulators at this peak; this one is
- * scaled to it, so every rung drives the radio to the same peak. */
-#define PSK_TX_PEAK 16384.0
+/* The largest 8 kHz sample of a frame: 2.1 dB under the 16384 the codec2 modes
+ * come out at.  The frame is clipped and band-passed (mpsk.c, tx_clip), which
+ * leaves its samples flat-topped and the waveform between them higher, 1.9 to
+ * 2.3 dB over 2,000 random frames of each mode.  What drives the radio is that
+ * waveform, so this puts its peak at 16384 within 0.2 dB, and every rung
+ * drives the radio to about the same peak. */
+#define PSK_TX_PEAK 12865.0
 /* Samples the receiver takes a call: 20 ms. */
 #define PSK_NIN 160
 

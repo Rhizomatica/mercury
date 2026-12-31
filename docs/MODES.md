@@ -114,6 +114,10 @@ coherent OFDM ones: on the NVIS channel (ITU-R mid-latitude disturbed, 7 ms)
 DATAC4 and DATAC3 never pass 60-68 % and ~50 % (`utils/rung_sweep`).  The
 three carriers are offset in time (0, 25 and 55 of a symbol's 80 samples)
 to lower the peaks before the clipping.
+The peak here is the largest 8 kHz sample.  The clipped waveform goes about
+2.1 dB higher between the samples, so the modem sends PSK3 and PSKC that much
+lower, to drive the radio to the same peak as the other modes: at equal drive
+these figures are 2.1 dB higher.
 
 ⁴ [MFSK-PORT.md](MFSK-PORT.md), "The fringe floor was the sync accept
 threshold"; its sections have the fading figures and the rate ladder.
