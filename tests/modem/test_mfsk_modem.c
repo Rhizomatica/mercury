@@ -1563,9 +1563,10 @@ void test_mfsk_modem_unsync_drops_a_frame_cut_by_a_hop(void)
  * long into the train, r_db weaker; r_held is how much of R past the
  * train's end the sync flag is up over (to 0.3 s before R's end).
  * no_pre0: burst 0 is sent without its preamble, so it can only decode on
- * its postamble.  pat > 0: other frame contents, one set per pat. */
-typedef struct { double after_s; double last_held; double r_held; int decoded; } train_t;
-typedef struct { double clock, r_at_s, r_db; int no_pre0; int pat; } train_opt_t;
+ * its postamble.  pat > 0: other frame contents, one set per pat.
+ * dial_hz: shift the whole train before the clock error. */
+typedef struct { double after_s; double last_held; double r_held; int decoded, receipts; } train_t;
+typedef struct { double clock, r_at_s, r_db; int no_pre0; int pat; double dial_hz; } train_opt_t;
 #define TRAIN_MAX 3
 static train_t burst_train_ex(double snr_db, const int *bad, int nb, int seed, double trail_s,
                               train_opt_t o)
@@ -1612,18 +1613,20 @@ static train_t burst_train_ex(double snr_db, const int *bad, int nb, int seed, d
         tx[k] = (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
     }
     int m = total;
+    if (o.dial_hz != 0.0) shift_hz(tx, total, o.dial_hz, fs);
     int16_t *pb = o.clock != 1.0 ? resample_clock(tx, total, o.clock, &m) : tx;
     uint8_t *out = calloc(bytes, 1);
     /* times at the receiver */
     double end = o.clock * (preroll + nb * blen) / fs, last0 = o.clock * (preroll + (nb - 1) * blen) / fs;
     double rend = o.clock * (r0 + blen) / fs;
-    train_t r = { 0.0, 0.0, 0.0, 0 };
+    train_t r = {0};
     int steps = 0, held = 0, rsteps = 0, rheld = 0;
     for (int off = 0; off + nin <= m; off += nin) {
         int n = be->rawdata_rx(ctx, out, &pb[off]);
         int sync = 0; float snr = 0;
         be->get_stats(ctx, &sync, &snr);
         double t = (double)(off + nin) / fs;
+        if (n > 0) r.receipts++;
         for (int b = 0; n > 0 && b < nf; b++)
             if (!memcmp(out, fr[b], bytes)) r.decoded |= 1 << b;
         if (t > end + 0.05 && sync && (o.r_at_s < 0.0 || t > rend + 0.05)) r.after_s += (double)nin / fs;
@@ -2009,6 +2012,35 @@ void test_mfsk_modem_decodes_the_burst_behind_a_postamble_decode(void)
     be->close(ctx); ctx = be->open(MERCURY_MODE_MFSK);
 }
 
+/* Without a head there is no dial estimate from the preamble.
+ * Recover from the shifted tail, reject a bad CRC and leave the
+ * next burst intact in all cases. */
+void test_mfsk_modem_shifted_tail_without_preamble(void)
+{
+    static const int modes[] = { MERCURY_MODE_MFSK, MERCURY_MODE_MFSK_N32,
+                                 MERCURY_MODE_MFSK_SC, MERCURY_MODE_MFSK_N32_SC };
+    for (size_t i = 0; i < sizeof modes / sizeof modes[0]; i++) {
+        for (int sign = -1; sign <= 1; sign += 2) {
+            for (int corrupt = 0; corrupt <= 1; corrupt++) {
+                be->close(ctx);
+                ctx = be->open(modes[i]);
+                TEST_ASSERT_NOT_NULL(ctx);
+                be->set_harq(ctx, corrupt);
+                int bad[2] = { corrupt, 0 };
+                train_opt_t opt = { .clock = 1.0 + sign * 0.0004,
+                                    .r_at_s = -1.0, .no_pre0 = 1,
+                                    .dial_hz = sign * 25.0 };
+                train_t r = burst_train_ex(20.0, bad, 2, 0, 3.0, opt);
+                char name[64];
+                snprintf(name, sizeof name, "mode %d, shift %+.0f Hz, bad CRC %d",
+                         modes[i], opt.dial_hz, corrupt);
+                TEST_ASSERT_EQUAL_INT_MESSAGE(corrupt ? 2 : 3, r.decoded, name);
+                TEST_ASSERT_EQUAL_INT_MESSAGE(corrupt ? 1 : 2, r.receipts, name);
+            }
+        }
+    }
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -2046,6 +2078,7 @@ int main(void)
     RUN_TEST(test_mfsk_modem_carrier_on_a_burst_behind_a_lost_one_off_clock);
     RUN_TEST(test_mfsk_modem_decodes_the_burst_behind_another);
     RUN_TEST(test_mfsk_modem_decodes_the_burst_behind_a_postamble_decode);
+    RUN_TEST(test_mfsk_modem_shifted_tail_without_preamble);
     RUN_TEST(test_mfsk_pattern_heard_at_the_offset_its_frames_measured);
     RUN_TEST(test_mfsk_pattern_heard_at_the_offset_every_geometry_measured);
     RUN_TEST(test_mfsk_modem_snr_reads_the_channel_at_every_geometry);
