@@ -841,7 +841,7 @@ jobs:
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add Casks/mercury-hf-modem.rb
           if git diff --cached --quiet; then
-            echo "Homebrew cask already matches release ${{ inputs.version }}"
+            echo "No Homebrew cask changes to commit for ${{ inputs.version }}"
             exit 0
           fi
           git commit -m "Update Homebrew cask for ${{ inputs.version }}"
