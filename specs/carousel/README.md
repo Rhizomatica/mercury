@@ -7,6 +7,22 @@ checked exhaustively at small sizes, and an explorer that runs the real
 bound.  The model covers every interleaving; the explorer covers the real
 code with its timers.  Neither says anything about throughput.
 
+## Gap segments: `GapCursor.tla`
+
+`sh specs/tlc.sh quick GapCursor` checks the counters in `build_round`
+after sending the one or two data pieces named by a poll. A poll can
+name the next unsent piece. If the run straddles the sender's cursor,
+only the new suffix advances it and counts towards a pattern ACK.
+
+Enumerate a five-piece block with eight piece IDs, every possible
+prefix sent, every cursor after wrap, and every incomplete receiver
+subset of that history. Compare the resulting counters with the set of
+IDs transmitted. A complete round cannot earn more fresh credit than
+newly received IDs. This does not model losses after the poll, packet
+packing, block retirement or timers. `Mut_gc_old` leaves the cursor
+behind, `Mut_gc_repeat` credits duplicates, and `Mut_gc_wrap` treats
+wrapped IDs as new. Each must fail its listed invariant.
+
 ## The TLA+ model: `CarouselBlocks.tla`
 
 One direction of the block layer: the sender opens blocks, sends their

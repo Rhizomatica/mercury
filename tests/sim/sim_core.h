@@ -20,6 +20,9 @@ sim_endpoint_t *sim_b(sim_t *s);
 
 /* Inject an app event into one endpoint. */
 void            sim_inject(sim_t *s, sim_endpoint_t *ep, const arq_event_t *ev);
+/* After dispatch, identify the endpoint and the event behind the observation. */
+typedef void (*sim_dispatch_hook_t)(sim_t *s, const arq_session_t *who, arq_event_id_t event, void *ctx);
+void            sim_set_dispatch_hook(sim_t *s, sim_dispatch_hook_t hook, void *ctx);
 
 /* Run the event loop until no channel frames in flight AND both FSM deadlines
  * are INT_MAX-idle, OR until max_ms virtual time elapses.

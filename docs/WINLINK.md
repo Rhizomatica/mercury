@@ -105,7 +105,7 @@ for example, gives "Enhanced" and "Standard".
 
 **If you mostly call gateways that scan (RMS Trimode, BPQ32 with a scan
 list), set `call_scanning = true` in the `[arq]` section of `mercury.ini`**
-(see [Configuration File](../README.md#configuration-file); on Windows it is
+(see [Configuration File](https://github.com/Rhizomatica/mercury#configuration-file); on Windows it is
 the `mercury.ini` next to `mercury-ui.exe`).
 
 Mercury then calls every 9 to 13 s on DATAC16, which a scanning gateway can

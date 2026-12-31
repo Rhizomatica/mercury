@@ -9,6 +9,8 @@
  */
 
 #include <stdio.h>
+#include <errno.h>
+#include <stdarg.h>
 #include <stdlib.h>
 #include <pthread.h>
 #include <stdbool.h>
@@ -39,21 +41,45 @@
 /* Interpose joins only to schedule the disconnect/read race deterministically. */
 static int test_server_join(pthread_t thread, void **result);
 #define pthread_join test_server_join
+/* The shutdown cases bind port zero. Publish the assigned port only once
+ * the real listener is ready, without releasing it between probe and use. */
+static atomic_int shutdown_port = -1;
+static int test_server_listen(int fd, int backlog)
+{
+    int rc = listen(fd, backlog);
+    if (rc == 0 && shutdown_port == 0)
+    {
+        struct sockaddr_in bound;
+        socklen_t len = sizeof(bound);
+        shutdown_port = getsockname(fd, (struct sockaddr *)&bound, &len) == 0
+                        ? ntohs(bound.sin_port) : -1;
+    }
+    return rc;
+}
+#define listen test_server_listen
 /* include source to get access to static functions */
 /* The control-line queue: captured here, not put in a ring (see below). */
 static int capture_queued_line(const uint8_t *line, size_t len);
 #define TNC_TXQ_PUT(q, data, len) capture_queued_line((data), (len))
 #include "../../data_interfaces/tcp_interfaces.c"
+#undef listen
 #undef pthread_join
 
 #include "unity.h"
 
 /* ---- hermes_log stubs ---- */
 
+static _Thread_local char bcast_error[256];
+
 void hermes_logf(hermes_log_level_t level, const char *component,
                  const char *fmt, ...)
 {
-    (void)level; (void)component; (void)fmt;
+    if (level != HERMES_LOG_LEVEL_ERROR || !component || strcmp(component, "tcp-bcast"))
+        return;
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(bcast_error, sizeof(bcast_error), fmt, ap);
+    va_end(ap);
 }
 
 uint64_t hermes_uptime_ms(void) { return 1000; }
@@ -71,10 +97,15 @@ int arq_submit_tcp_cmd(const arq_cmd_msg_t *cmd)
     return arq_submit_return;
 }
 
-int arq_submit_tcp_payload(const uint8_t *data, size_t len)
+int arq_submit_tcp_piece(const uint8_t *data, size_t len, uint64_t *ticket)
 {
-    (void)data; (void)len;
+    (void)data; (void)len; (void)ticket;
     return 0;
+}
+
+void arq_abandon_tcp_piece(uint64_t *ticket)
+{
+    *ticket = UINT64_MAX;
 }
 
 static arq_runtime_snapshot_t mock_snapshot;
@@ -96,7 +127,13 @@ int arq_reported_bandwidth_hz(void)
 
 bool arq_is_link_connected(void) { return false; }
 bool arq_call_in_progress(void) { return false; }
-bool arq_link_connected_now(bool *connected) { if (connected) *connected = false; return true; }
+static bool mock_link_connected, mock_link_busy;
+bool arq_link_connected_now(bool *connected)
+{
+    if (!connected || mock_link_busy) return false;
+    *connected = mock_link_connected;
+    return true;
+}
 int arq_buffer_bytes_nowait(void) { return mock_snapshot_valid ? mock_snapshot.tx_backlog_bytes : 0; }
 bool arq_rx_open_nowait(void) { return false; }
 static atomic_int discard_stale_rx_calls;
@@ -486,6 +523,9 @@ void setUp(void)
     memset(&arq_conn, 0, sizeof(arq_conn));
     mock_bandwidth_hz = 2300;
     mock_inflight = false;
+    mock_link_connected = mock_link_busy = false;
+    atomic_store(&tnc_session_up, false);
+    atomic_store(&tnc_disconnect_passed, false);
 
     /* Broadcast framing state */
     memset(last_write_buffer_data, 0, sizeof(last_write_buffer_data));
@@ -1821,6 +1861,138 @@ void test_cmd_connect(void)
     TEST_ASSERT_EQUAL_STRING("DST1", captured_cmd.arg1);
 }
 
+void test_connect_on_a_live_link_is_wrong_even_for_the_same_peer(void)
+{
+    strcpy(arq_conn.src_addr, "SRC1");
+    strcpy(arq_conn.dst_addr, "DST1");
+    mock_link_connected = true;
+    tnc_send_connected();
+
+    char other[] = "CONNECT SRC1 OTHER";
+    execute_control_command(other);
+    assert_wrong_response();
+    TEST_ASSERT_EQUAL_INT(0, captured_cmd_count);
+
+    tcp_write_call_count = 0;
+    char same[] = "CONNECT SRC1 DST1";
+    execute_control_command(same);
+    assert_wrong_response();
+    TEST_ASSERT_EQUAL_INT(0, captured_cmd_count);
+    TEST_ASSERT_EQUAL_STRING("DST1", arq_conn.dst_addr);
+}
+
+void test_connect_while_the_session_lock_is_busy_uses_the_host_notice(void)
+{
+    tnc_send_connected();
+    mock_link_busy = true;
+    char other[] = "CONNECT SRC1 OTHER";
+    execute_control_command(other);
+    assert_wrong_response();
+    TEST_ASSERT_EQUAL_INT(0, captured_cmd_count);
+}
+
+void test_connect_after_a_failed_disconnect_still_sees_the_live_link(void)
+{
+    mock_link_connected = true;
+    tnc_send_connected();
+    tnc_set_absorb_idle_disconnect_s(240);
+    arq_submit_return = -1;
+    char end[] = "DISCONNECT";
+    execute_control_command(end);
+    tnc_set_absorb_idle_disconnect_s(0);
+    assert_wrong_response();
+
+    arq_submit_return = 0;
+    tcp_write_call_count = 0;
+    char other[] = "CONNECT SRC1 OTHER";
+    execute_control_command(other);
+    assert_wrong_response();
+    TEST_ASSERT_EQUAL_INT(1, captured_cmd_count);
+}
+
+void test_connect_behind_an_accepted_end_can_redial_before_the_notice(void)
+{
+    for (int aborting = 0; aborting <= 1; aborting++) {
+        mock_link_connected = true;
+        tnc_send_connected();
+        tcp_write_call_count = 0;
+        char end[] = "DISCONNECT", abort_cmd[] = "ABORT";
+        execute_control_command(aborting ? abort_cmd : end);
+        assert_ok_response();
+
+        tcp_write_call_count = 0;
+        char other[] = "CONNECT SRC1 OTHER";
+        execute_control_command(other);
+        assert_ok_response();
+        TEST_ASSERT_EQUAL_INT(ARQ_CMD_CONNECT, captured_cmd.type);
+        TEST_ASSERT_EQUAL_STRING("OTHER", captured_cmd.arg1);
+    }
+}
+
+void test_connect_during_the_reply_to_a_peer_disconnect_can_redial(void)
+{
+    tnc_send_connected();
+    mock_link_connected = false;  /* already closing, notice after our reply */
+    char other[] = "CONNECT SRC1 OTHER";
+    execute_control_command(other);
+    assert_ok_response();
+    TEST_ASSERT_EQUAL_INT(ARQ_CMD_CONNECT, captured_cmd.type);
+}
+
+/* The control client going away also starts a drain. A replacement
+ * can call before the session worker or the end notice catches up. */
+static void dial_after_client_left(bool local, bool accepted)
+{
+    mock_link_connected = true;
+    tnc_send_connected();
+    arq_submit_return = accepted ? 0 : -1;
+    if (local) {
+        atomic_store(&host_holds_tnc, true);
+        tnc_host_release();
+    } else {
+        int pair[2], data = -1;
+        TEST_ASSERT_EQUAL_INT(0, socketpair(AF_UNIX, SOCK_STREAM, 0, pair));
+        close_ctl_client(&pair[0], &data, true);
+        close(pair[1]);
+    }
+    TEST_ASSERT_EQUAL_INT(ARQ_CMD_CLIENT_DISCONNECT, captured_cmd.type);
+
+    arq_submit_return = 0;
+    tcp_write_call_count = 0;
+    char other[] = "CONNECT SRC1 OTHER";
+    execute_control_command(other);
+    if (accepted) {
+        assert_ok_response();
+        TEST_ASSERT_EQUAL_INT(ARQ_CMD_CONNECT, captured_cmd.type);
+    } else {
+        assert_wrong_response();
+        TEST_ASSERT_EQUAL_INT(1, captured_cmd_count);
+    }
+}
+
+void test_redial_after_tcp_client_left(void) { dial_after_client_left(false, true); }
+void test_redial_after_host_release(void) { dial_after_client_left(true, true); }
+void test_no_redial_after_failed_client_disconnect(void) { dial_after_client_left(false, false); }
+
+void test_no_redial_after_an_absorbed_disconnect(void)
+{
+    mock_link_connected = true;
+    tnc_send_connected();
+    tnc_set_absorb_idle_disconnect_s(240);
+    atomic_store(&tnc_host_data_held, true);
+    char end[] = "DISCONNECT";
+    execute_control_command(end);
+    atomic_store(&tnc_host_data_held, false);
+    tnc_set_absorb_idle_disconnect_s(0);
+    assert_ok_response();
+
+    tcp_write_call_count = 0;
+    char other[] = "CONNECT SRC1 OTHER";
+    execute_control_command(other);
+    assert_wrong_response();
+    TEST_ASSERT_EQUAL_INT(0, captured_cmd_count);
+}
+
 void test_cmd_disconnect(void)
 {
     char cmd[] = "DISCONNECT";
@@ -3082,18 +3254,37 @@ void test_bitrate_query_is_always_answered(void)
         "host asked for BITRATE and got nothing: is the reply rate-limited?");
 }
 
+/* The engine may have started successfully with only the ARQ ports.
+ * Hold the wildcard port throughout so a retry cannot win a bind race. */
+void test_bcast_busy_port_identifies_endpoint_and_error(void)
+{
+    int busy = socket(AF_INET, SOCK_STREAM, 0);
+    TEST_ASSERT_TRUE(busy >= 0);
+    struct sockaddr_in addr = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_ANY) };
+    socklen_t len = sizeof(addr);
+    TEST_ASSERT_EQUAL_INT(0, bind(busy, (struct sockaddr *)&addr, sizeof(addr)));
+    TEST_ASSERT_EQUAL_INT(0, getsockname(busy, (struct sockaddr *)&addr, &len));
+    int port = ntohs(addr.sin_port);
+    bcast_error[0] = '\0';
+    mercury_stop = true;  /* do not enter the accept loop even on a regression */
+    tcp_server_thread(&port);
+    mercury_stop = false;
+    close(busy);
+
+    char endpoint[32], code[24];
+    snprintf(endpoint, sizeof(endpoint), "0.0.0.0:%d", port);
+    snprintf(code, sizeof(code), "(%d)", EADDRINUSE);
+    TEST_ASSERT_NOT_NULL(strstr(bcast_error, "bind"));
+    TEST_ASSERT_NOT_NULL(strstr(bcast_error, endpoint));
+    TEST_ASSERT_NOT_NULL(strstr(bcast_error, code));
+}
+
 /* Real loopback sockets, no modem/audio/radio. The process watchdog makes
  * a regression fail instead of leaving the test runner stuck in join. */
 static void broadcast_shutdown_case(int client_mode)
 {
-    int probe = socket(AF_INET, SOCK_STREAM, 0);
-    struct sockaddr_in addr = { .sin_family = AF_INET,
-                               .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
-    socklen_t len = sizeof(addr);
-    TEST_ASSERT_EQUAL_INT(0, bind(probe, (struct sockaddr *)&addr, sizeof(addr)));
-    TEST_ASSERT_EQUAL_INT(0, getsockname(probe, (struct sockaddr *)&addr, &len));
-    int port = ntohs(addr.sin_port);
-    close(probe);
+    int port = 0;
+    shutdown_port = 0;
     mercury_stop = false;
     uint8_t backing[128] = {0};
     if (client_mode == 3)
@@ -3112,28 +3303,30 @@ static void broadcast_shutdown_case(int client_mode)
     pthread_t server;
     alarm(5);
     TEST_ASSERT_EQUAL_INT(0, pthread_create(&server, NULL, tcp_server_thread, &port));
+    for (int i = 0; i < 100 && shutdown_port == 0; ++i)
+        usleep(10000);
+    int bound = atomic_exchange(&shutdown_port, -1);
     int client = -1;
-    if (client_mode)
+    if (client_mode && bound > 0)
     {
-        for (int i = 0; i < 100; ++i)
+        struct sockaddr_in addr = { .sin_family = AF_INET, .sin_port = htons(bound),
+                                    .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+        client = socket(AF_INET, SOCK_STREAM, 0);
+        if (client >= 0 && connect(client, (struct sockaddr *)&addr, sizeof(addr)) < 0)
         {
-            client = socket(AF_INET, SOCK_STREAM, 0);
-            if (connect(client, (struct sockaddr *)&addr, sizeof(addr)) == 0)
-                break;
             close(client);
             client = -1;
-            usleep(10000);
         }
-        TEST_ASSERT_TRUE(client >= 0);
     }
+    bool connected = client >= 0;
     usleep(150000);
-    if (client_mode == 2)
+    if (connected && client_mode == 2)
     {
         close(client);
         client = -1;
         usleep(150000);
     }
-    if (client_mode == 3)
+    if (connected && client_mode == 3)
     {
         while (!race_read_entered) usleep(1000);
         /* EOF lets the server enter its disconnect teardown while read is paused. */
@@ -3146,16 +3339,24 @@ static void broadcast_shutdown_case(int client_mode)
     alarm(0);
     if (client >= 0)
         close(client);
-    TEST_ASSERT_TRUE(monotonic_ms() - start < 1000);
+    uint64_t elapsed = monotonic_ms() - start;
+    size_t remaining = 0;
     if (client_mode == 3)
     {
-        TEST_ASSERT_EQUAL_INT(2, race_reads);   /* the record's length, then its frame */
-        TEST_ASSERT_EQUAL_size_t(0, real_size_buffer(data_rx_buffer_broadcast));
+        remaining = real_size_buffer(data_rx_buffer_broadcast);
         circular_buf_free(data_rx_buffer_broadcast);
         data_rx_buffer_broadcast = NULL;
         race_enabled = false;
     }
     mercury_stop = false;
+    TEST_ASSERT_TRUE_MESSAGE(bound > 0, "broadcast listener not ready");
+    TEST_ASSERT_TRUE_MESSAGE(!client_mode || connected, "broadcast loopback connection failed");
+    TEST_ASSERT_TRUE(elapsed < 1000);
+    if (client_mode == 3)
+    {
+        TEST_ASSERT_EQUAL_INT(2, race_reads);   /* the record's length, then its frame */
+        TEST_ASSERT_EQUAL_size_t(0, remaining);
+    }
 }
 
 void test_bcast_disconnect_during_buffer_read(void) { broadcast_shutdown_case(3); }
@@ -3549,6 +3750,7 @@ int main(void)
 {
     UNITY_BEGIN();
     RUN_TEST(test_bcast_disconnect_during_buffer_read);
+    RUN_TEST(test_bcast_busy_port_identifies_endpoint_and_error);
     RUN_TEST(test_bcast_shutdown_no_client);
     RUN_TEST(test_bcast_shutdown_idle_client);
     RUN_TEST(test_bcast_shutdown_disconnected_client);
@@ -3640,6 +3842,15 @@ int main(void)
     RUN_TEST(test_cmd_retries_trailing_junk);
     RUN_TEST(test_cmd_callint_with_equals);
     RUN_TEST(test_cmd_connect);
+    RUN_TEST(test_connect_on_a_live_link_is_wrong_even_for_the_same_peer);
+    RUN_TEST(test_connect_while_the_session_lock_is_busy_uses_the_host_notice);
+    RUN_TEST(test_connect_after_a_failed_disconnect_still_sees_the_live_link);
+    RUN_TEST(test_connect_behind_an_accepted_end_can_redial_before_the_notice);
+    RUN_TEST(test_connect_during_the_reply_to_a_peer_disconnect_can_redial);
+    RUN_TEST(test_redial_after_tcp_client_left);
+    RUN_TEST(test_redial_after_host_release);
+    RUN_TEST(test_no_redial_after_failed_client_disconnect);
+    RUN_TEST(test_no_redial_after_an_absorbed_disconnect);
     RUN_TEST(test_cmd_disconnect);
     RUN_TEST(test_cmd_cqframe);
     RUN_TEST(test_cmd_p2p);
