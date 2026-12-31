@@ -340,7 +340,8 @@ void arq_set_active_modem_mode(int mode, size_t frame_size);
  */
 bool arq_handle_incoming_connect_frame(uint8_t *data, size_t frame_size, float rx_snr, int mode,
                                        uint32_t age_ms);
-/* A frame that passed the session's seeded CRC (carousel data plane).
+/* A decoded carousel frame, including its two-byte seeded CRC trailer.
+ * Only for frames the decoder already validated as seeded.
  * from_control: the control decoder produced it; otherwise mode is the
  * payload decoder's. */
 void arq_handle_carousel_frame(const uint8_t *data, size_t frame_size, int mode,
@@ -468,6 +469,12 @@ bool arq_wait_tcp_cmds_handled(int timeout_ms);
  * @return 0 on success, negative on queue/error.
  */
 int arq_submit_tcp_payload(const uint8_t *data, size_t len);
+
+/* For the TCP reactor: initialize *ticket to UINT64_MAX on recv, then
+ * reuse it on retry. A retry belongs to the original session. On
+ * success the ticket is reset; on error, retry or abandon it. */
+int arq_submit_tcp_piece(const uint8_t *data, size_t len, uint64_t *ticket);
+void arq_abandon_tcp_piece(uint64_t *ticket);
 
 /**
  * @brief Clear legacy ARQ connection state and buffers.

@@ -11,6 +11,7 @@
 #include "freedv_api.h"
 #include "bench_common.h"
 #include "watterson.h"
+#include "mercury_prng.h"
 #include "ht_coeff.h"
 
 #include <stdint.h>
@@ -854,6 +855,8 @@ void test_mfsk_modem_every_geometry(void)
 {
     const struct { int mode; double tone_hz; int bw_hz; } g[] = {
         { MERCURY_MODE_MFSK, 31.25, 1000 }, { MERCURY_MODE_MFSK_N32, 15.625, 500 }, { MERCURY_MODE_MFSK_W2, 62.5, 2000 },
+        { MERCURY_MODE_MFSK_SC, 31.25, 1000 },      /* the short connect frames: */
+        { MERCURY_MODE_MFSK_N32_SC, 15.625, 500 },  /* their floors' geometries */
     };
     for (unsigned gi = 0; gi < sizeof g / sizeof g[0]; gi++) {
         const double offs[] = { 0.0, 0.5 * g[gi].tone_hz, 1.5 * g[gi].tone_hz, 94.0 };
@@ -903,6 +906,70 @@ void test_mfsk_modem_every_geometry(void)
         TEST_ASSERT_TRUE_MESSAGE(fabs(centre - MFSK_CENTRE_HZ) <= 20.0, msg);
         free(psd); free(dat); free(frame);
         be->close(c);
+    }
+}
+
+/* One burst of a mode (preamble, frame, postamble) appended at *at, after a
+ * gap of silence; the frame is CRC-valid and drawn from seed. */
+static void put_burst(void *c, int seed, int16_t *pb, int *at, uint8_t *frame_out)
+{
+    int bytes = be->bits_per_frame(c) / 8;
+    for (int i = 0; i < bytes - 2; i++) frame_out[i] = (uint8_t)(i * 13 + seed * 31 + 7);
+    uint16_t crc = freedv_gen_crc16(frame_out, bytes - 2);
+    frame_out[bytes - 2] = crc >> 8; frame_out[bytes - 1] = crc & 0xff;
+    *at += 1600;
+    *at += be->preamble_tx(c, pb + *at);
+    *at += be->rawdata_tx(c, pb + *at, frame_out);
+    *at += be->postamble_tx(c, pb + *at);
+}
+
+static int decode_all_with(void *c, int16_t *pb, int total, uint8_t *out)
+{
+    int nin = be->nin(c);
+    for (int off = 0; off + nin <= total; off += nin)
+    {
+        int n = be->rawdata_rx(c, out, &pb[off]);
+        if (n > 0) return n;
+    }
+    return 0;
+}
+
+/* The short connect frames (MERCURY_MODE_MFSK_SC, _N32_SC) carry a CALL or an
+ * ACCEPT and its CRC, 16 bytes, in under half the floor's airtime, and share
+ * the floor's preamble: a floor decoder still decodes a floor burst right
+ * behind a short one, and a short decoder a short burst behind a floor one. */
+void test_mfsk_modem_short_connect_frames(void)
+{
+    const int pairs[2][2] = { { MERCURY_MODE_MFSK, MERCURY_MODE_MFSK_SC },
+                              { MERCURY_MODE_MFSK_N32, MERCURY_MODE_MFSK_N32_SC } };
+    for (int k = 0; k < 2; k++) {
+        void *fl = be->open(pairs[k][0]), *sc = be->open(pairs[k][1]);
+        TEST_ASSERT_NOT_NULL(fl); TEST_ASSERT_NOT_NULL(sc);
+        TEST_ASSERT_EQUAL_INT(16, be->bits_per_frame(sc) / 8);
+        TEST_ASSERT_TRUE(be->n_tx_samples(sc) < 0.45 * be->n_tx_samples(fl));
+        TEST_ASSERT_EQUAL_INT(be->bandwidth_hz(fl), be->bandwidth_hz(sc));
+        int cap = 3 * (be->n_tx_samples(fl) + be->n_tx_samples(sc)) + 80000;
+        int16_t *pb = calloc((size_t)cap, 2);
+        uint8_t fa[128], fb[128], out[128];
+        for (int order = 0; order < 2; order++) {
+            memset(pb, 0, (size_t)cap * 2);
+            int at = 0;
+            void *first = order == 0 ? sc : fl, *second = order == 0 ? fl : sc;
+            put_burst(first, 1 + order, pb, &at, fa);
+            put_burst(second, 3 + order, pb, &at, fb);
+            at += 8000;
+            /* the second burst's own decoder, fresh, over both */
+            void *rx = be->open(be->get_mode(second));
+            int n = decode_all_with(rx, pb, at, out);
+            char msg[96];
+            snprintf(msg, sizeof msg, "mode %d lost its burst behind mode %d's",
+                     be->get_mode(second), be->get_mode(first));
+            TEST_ASSERT_EQUAL_INT_MESSAGE(be->bits_per_frame(second) / 8, n, msg);
+            TEST_ASSERT_EQUAL_MEMORY(fb, out, (size_t)n);
+            be->close(rx);
+        }
+        free(pb);
+        be->close(fl); be->close(sc);
     }
 }
 
@@ -1629,6 +1696,78 @@ void test_mfsk_modem_no_carrier_after_a_lost_frame(void)
     }
 }
 
+/* A lost reply can release sync, then catch the postamble as a new
+ * preamble while the decoder is still checking the original burst's
+ * clock range. Here it does so for just 160 ms, below the after_s bound
+ * above, but long enough to make ARQ hold another 13 s. */
+void test_mfsk_modem_lost_tail_does_not_restart_sync(void)
+{
+    mercury_prng_t rng;
+    mercury_prng_seed(&rng, 33150);
+    int fs = be->sample_rate(ctx), nin = be->nin(ctx);
+    int lead = 5 * fs + mercury_prng_u31(&rng) % (4 * nin);
+    uint8_t frame[100], out[100];
+    TEST_ASSERT_EQUAL_INT(sizeof(frame) * 8, be->bits_per_frame(ctx));
+    for (size_t i = 0; i < sizeof(frame) - 2; i++)
+        frame[i] = (uint8_t)(mercury_prng_u31(&rng) >> 23);
+    uint16_t crc = freedv_gen_crc16(frame, sizeof(frame) - 2);
+    frame[sizeof(frame) - 2] = crc >> 8;
+    frame[sizeof(frame) - 1] = (uint8_t)crc;
+
+    int capacity = lead + 2 * be->n_tx_samples(ctx) + 2 * fs;
+    int16_t *audio = calloc((size_t)capacity, sizeof(*audio));
+    TEST_ASSERT_NOT_NULL(audio);
+    int end = lead;
+    end += be->preamble_tx(ctx, audio + end);
+    end += be->rawdata_tx(ctx, audio + end, frame);
+    end += be->postamble_tx(ctx, audio + end);
+
+    /* Erase 4.1-9 s of the burst and add noise at -8 dB in 3 kHz. */
+    double p = 0.0;
+    for (int i = lead; i < end; i++) p += (double)audio[i] * audio[i];
+    double sigma = sqrt(p / (end - lead) * (fs / 2.0) / 3000 * pow(10, 0.8));
+    for (int i = 0; i < end + 2 * fs; i++) {
+        double x = i >= lead + 41 * fs / 10 && i < lead + 9 * fs ? 0.0 : audio[i];
+        double v = 0.1 * (x + sigma * mercury_prng_gaussian(&rng));
+        audio[i] = (int16_t)lrint(fmin(32767, fmax(-32767, v)));
+    }
+
+    int starts = 0, prev = 0, decoded = 0;
+    for (int i = 0; i + nin <= end + 2 * fs; i += nin) {
+        decoded += be->rawdata_rx(ctx, out, audio + i) > 0;
+        int sync = 0;
+        float snr;
+        be->get_stats(ctx, &sync, &snr);
+        if (sync && !prev) starts++;
+        prev = sync;
+    }
+    free(audio);
+    TEST_ASSERT_EQUAL_INT(0, decoded);
+    TEST_ASSERT_EQUAL_INT(1, starts);
+    TEST_ASSERT_FALSE(prev);
+}
+
+/* This station starts inside the last burst's tail, just outside the
+ * two-symbol postamble alias. Rejecting that whole region before CRC
+ * failure lost the preamble and let ARQ's reservation lapse while R
+ * was still sending, even though its payload eventually decoded. */
+void test_mfsk_modem_senses_a_burst_near_an_unsettled_tail(void)
+{
+    static const int bad[] = {1};
+    const double clock = 1.01, at = 25.47;
+    be->close(ctx);
+    ctx = be->open(MERCURY_MODE_MFSK_N32);
+    TEST_ASSERT_NOT_NULL(ctx);
+    train_t r = burst_train_ex(-8.0, bad, 1, 10, 2.0,
+                               (train_opt_t){ .clock = clock, .r_at_s = at, .pat = 10 });
+    TEST_ASSERT_TRUE(r.decoded & 2);
+    long hits[16], start = lround(clock * (5.0 + at) * be->sample_rate(ctx));
+    int n = mfsk_carrier_hits(ctx, hits, 16);
+    for (int i = 0; i < n; i++)
+        if (labs(hits[i] - start) <= be->nin(ctx)) return;
+    TEST_FAIL_MESSAGE("missed the overlapping station's preamble");
+}
+
 /* ...and after a lost burst at a sample clock off by a few tenths of a percent, on MFSK500
  * as well, whose 320-symbol payload hosts preamble-shaped phantoms: a hit inside it armed a
  * carrier that held sync on a quiet channel for up to a phantom's whole length (#691).
@@ -1876,6 +2015,7 @@ int main(void)
     RUN_TEST(test_mfsk_modem_roundtrip);
     RUN_TEST(test_mfsk_modem_fade_must_not_deliver_a_false_frame);
     RUN_TEST(test_mfsk_modem_every_geometry);
+    RUN_TEST(test_mfsk_modem_short_connect_frames);
     RUN_TEST(test_mfsk_modem_reported_bandwidth_matches_emitted_spectrum);
     RUN_TEST(test_mfsk_modem_out_of_band_emission);
     RUN_TEST(test_mfsk_modem_decodes_next_burst_after_joining_midway);
@@ -1896,6 +2036,8 @@ int main(void)
     RUN_TEST(test_mfsk_modem_unsync_drops_a_frame_cut_by_a_hop);
     RUN_TEST(test_mfsk_modem_no_carrier_after_a_decoded_frame);
     RUN_TEST(test_mfsk_modem_no_carrier_after_a_lost_frame);
+    RUN_TEST(test_mfsk_modem_lost_tail_does_not_restart_sync);
+    RUN_TEST(test_mfsk_modem_senses_a_burst_near_an_unsettled_tail);
     RUN_TEST(test_mfsk_modem_no_carrier_after_a_lost_frame_off_clock);
     RUN_TEST(test_mfsk_modem_senses_a_burst_inside_a_lost_one);
     RUN_TEST(test_mfsk_modem_senses_a_burst_just_after_a_released_phantom);

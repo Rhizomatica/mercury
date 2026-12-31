@@ -239,7 +239,7 @@ static _Atomic uint64_t tnc_last_data_rx_ms = 0;
 static _Atomic uint64_t tnc_last_disconnect_ms = 0;
 /* CONNECTED told the host, DISCONNECTED not yet. */
 static _Atomic bool tnc_session_up = false;
-/* A DISCONNECT of this session's has gone to the ARQ. */
+/* A hangup or client release has gone to the ARQ for this session. */
 static _Atomic bool tnc_disconnect_passed = false;
 /* A piece of the host's data held back from the ARQ queue, as the reactor
  * last saw before running a control line; false for a line from
@@ -256,6 +256,7 @@ static _Atomic bool tnc_host_data_held = false;
  * thread touches it. */
 static uint8_t held_payload[TCP_BLOCK_SIZE];
 static size_t  held_payload_len = 0;
+static uint64_t held_payload_ticket = UINT64_MAX;
 
 /* Is a piece of the host's data held back from a full ARQ queue (the data
  * socket unread meanwhile)?  Reactor thread only. */
@@ -380,14 +381,13 @@ static int set_nonblocking(int fd)
 static int open_listener_socket(int port, int port_type, const char *tag)
 {
     int fd;
-    int opt = 1;
     struct sockaddr_in local_addr;
 
     fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0)
         return -1;
 
-    if (setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, (const char *)&opt, sizeof(opt)) < 0)
+    if (sock_reuse_listen_addr(fd) < 0)
     {
         SOCK_CLOSE(fd);
         return -1;
@@ -712,6 +712,17 @@ static bool crypto_command(const char *args, const char *received)
     if (rc != 0)
         return false;
     tcp_write(CTL_TCP_PORT, (uint8_t *)"OK\r", 3);
+    return true;
+}
+
+/* Explicit hangups and a departing client take the same queue.
+ * Only a command accepted by the ARQ lets a redial pass CONNECTED. */
+static bool submit_disconnect(arq_cmd_type_t type)
+{
+    arq_cmd_msg_t cmd = { .type = type };
+    if (arq_submit_tcp_cmd(&cmd) != 0)
+        return false;
+    atomic_store(&tnc_disconnect_passed, true);
     return true;
 }
 
@@ -1393,6 +1404,20 @@ static void execute_control_command(char *buffer)
             reply_wrong(received);
             return;
         }
+        /* Refuse the dial before it can claim the next data write, even
+         * for the same peer. The peer may already be closing while its
+         * DISCONNECTED waits for our reply. Never block the reactor to
+         * find out: if the lock is busy, use the host's CONNECTED. */
+        if (atomic_load(&tnc_session_up) && !atomic_load(&tnc_disconnect_passed))
+        {
+            bool connected = true;
+            (void)arq_link_connected_now(&connected);
+            if (connected)
+            {
+                reply_wrong(received);
+                return;
+            }
+        }
         snprintf(cmd.arg0, sizeof(cmd.arg0), "%s", words[1]);
         snprintf(cmd.arg1, sizeof(cmd.arg1), "%s", words[2]);
         if (arq_submit_tcp_cmd(&cmd) == 0)
@@ -1466,11 +1491,8 @@ static void execute_control_command(char *buffer)
                 tcp_write(CTL_TCP_PORT, (uint8_t *)"OK\r", 3);
                 return;
             }
-            atomic_store(&tnc_disconnect_passed, true);
         }
-        memset(&cmd, 0, sizeof(cmd));
-        cmd.type = ARQ_CMD_DISCONNECT;
-        if (arq_submit_tcp_cmd(&cmd) == 0)
+        if (submit_disconnect(ARQ_CMD_DISCONNECT))
             tcp_write(CTL_TCP_PORT, (uint8_t *)"OK\r", 3);
         else
             reply_wrong(received);
@@ -1488,9 +1510,7 @@ static void execute_control_command(char *buffer)
             reply_wrong(received);
             return;
         }
-        memset(&cmd, 0, sizeof(cmd));
-        cmd.type = ARQ_CMD_ABORT;
-        if (arq_submit_tcp_cmd(&cmd) == 0)
+        if (submit_disconnect(ARQ_CMD_ABORT))
             tcp_write(CTL_TCP_PORT, (uint8_t *)"OK\r", 3);
         else
             reply_wrong(received);
@@ -1795,16 +1815,13 @@ static void refuse_client(refusals_t *r, int fd, int holder, uint64_t now_ms)
 /* held_payload, held_payload_len: declared above host_data_held(). */
 
 /* Queue the held piece if the bus takes it now; true when none is held.
- *
- * A piece held when a call ends goes on the next pass that sees no call up
- * (dropped, as before); if the host places its next CONNECT before such a
- * pass, the piece joins the next session -- as do the messages already on
- * the bus in that case, an old window this does not widen. */
+ * Retry with the ticket from recv even if the control port has since
+ * taken a CONNECT to another station. */
 static bool flush_held_payload(void)
 {
     if (held_payload_len == 0)
         return true;
-    if (arq_submit_tcp_payload(held_payload, held_payload_len) != 0)
+    if (arq_submit_tcp_piece(held_payload, held_payload_len, &held_payload_ticket) != 0)
         return false;
     held_payload_len = 0;
     tnc_send_buffer((uint32_t)arq_buffered_bytes_snapshot());
@@ -1956,12 +1973,7 @@ static void close_ctl_client(int *ctl_client_fd, int *data_client_fd, bool notif
     HLOGI("tcp-ctl", "Control client disconnected");
 
     if (notify_arq)
-    {
-        arq_cmd_msg_t cmd;
-        memset(&cmd, 0, sizeof(cmd));
-        cmd.type = ARQ_CMD_CLIENT_DISCONNECT;
-        (void)arq_submit_tcp_cmd(&cmd);
-    }
+        (void)submit_disconnect(ARQ_CMD_CLIENT_DISCONNECT);
 
     close_data_client(data_client_fd);
 }
@@ -1987,10 +1999,7 @@ static bool host_release_tnc(void)
     arq_compression_set_host(true);
     arq_station_id_host(false);
     modem_set_monitor_enabled(false);
-    arq_cmd_msg_t cmd;
-    memset(&cmd, 0, sizeof(cmd));
-    cmd.type = ARQ_CMD_CLIENT_DISCONNECT;
-    (void)arq_submit_tcp_cmd(&cmd);
+    (void)submit_disconnect(ARQ_CMD_CLIENT_DISCONNECT);
     return true;
 }
 
@@ -2185,6 +2194,7 @@ void *arq_reactor_thread(void *port)
         if (held_payload_len && !arq_call_in_progress() && !flush_held_payload())
         {
             HLOGW("tcp-data", "Failed to queue ARQ data frame(s) (%zu bytes held, no call up)", held_payload_len);
+            arq_abandon_tcp_piece(&held_payload_ticket);
             held_payload_len = 0;
         }
         (void)flush_held_payload();
@@ -2304,7 +2314,8 @@ void *arq_reactor_thread(void *port)
                     HLOGD("tcp-data", "recv %zd bytes from data client", n);
                     atomic_store(&tnc_last_data_rx_ms, monotonic_ms());
                     atomic_store(&tnc_last_host_traffic_ms, monotonic_ms());
-                    int queued = arq_submit_tcp_payload(rx_buf, (size_t)n);
+                    held_payload_ticket = UINT64_MAX;
+                    int queued = arq_submit_tcp_piece(rx_buf, (size_t)n, &held_payload_ticket);
                     if (queued == 0)
                         tnc_send_buffer((uint32_t)arq_buffered_bytes_snapshot());
                     else if (errno == EAGAIN && (size_t)n <= sizeof(held_payload) && arq_call_in_progress())
@@ -2318,7 +2329,10 @@ void *arq_reactor_thread(void *port)
                         held_payload_len = (size_t)n;
                     }
                     else
+                    {
                         HLOGW("tcp-data", "Failed to queue ARQ data frame(s) (%zd bytes, errno %d)", n, errno);
+                        arq_abandon_tcp_piece(&held_payload_ticket);
+                    }
                 }
                 else if (n == 0 || (n < 0 && sock_errno() != SOCK_EAGAIN && sock_errno() != SOCK_EWOULDBLOCK && sock_errno() != SOCK_EINTR))
                 {
@@ -2445,6 +2459,8 @@ void *arq_reactor_thread(void *port)
         }
     }
 
+    arq_abandon_tcp_piece(&held_payload_ticket);
+    held_payload_len = 0;
     tell_host_before_closing();
     close_ctl_client(&ctl_client, &data_client, true);
     close_data_client(&data_client);
@@ -3000,12 +3016,25 @@ cleanup:
 }
 
 
-// Function to handle TCP server logic
+/* The independent broadcast thread can fail even after the engine has
+ * reported startup. Include the endpoint and capture Winsock's error
+ * before logging or closing the socket. */
+static void broadcast_listener_error(int port, const char *operation)
+{
+    int err = sock_errno();
+#if defined(_WIN32)
+    HLOGE("tcp-bcast", "Broadcast unavailable: %s 0.0.0.0:%d failed (Winsock error %d)",
+          operation, port, err);
+#else
+    HLOGE("tcp-bcast", "Broadcast unavailable: %s 0.0.0.0:%d failed: %s (%d)",
+          operation, port, strerror(err), err);
+#endif
+}
+
 void *tcp_server_thread(void *port_ptr)
 {
     int tcp_port = *((int *)port_ptr);
     int tcp_socket, client_socket;
-    int opt = 1;
     struct sockaddr_in local_addr, client_addr;
     socklen_t client_addr_len = sizeof(client_addr);
 
@@ -3013,13 +3042,13 @@ void *tcp_server_thread(void *port_ptr)
     tcp_socket = socket(AF_INET, SOCK_STREAM, 0);
     if (tcp_socket < 0)
     {
-        HLOGE("tcp-bcast", "Failed to create TCP socket: %s", strerror(errno));
+        broadcast_listener_error(tcp_port, "socket");
         return NULL;
     }
 
-    if (setsockopt(tcp_socket, SOL_SOCKET, SO_REUSEADDR, (const char *)&opt, sizeof(opt)) < 0)
+    if (sock_reuse_listen_addr(tcp_socket) < 0)
     {
-        HLOGE("tcp-bcast", "Failed to set SO_REUSEADDR: %s", strerror(errno));
+        broadcast_listener_error(tcp_port, "SO_REUSEADDR");
         SOCK_CLOSE(tcp_socket);
         return NULL;
     }
@@ -3031,21 +3060,27 @@ void *tcp_server_thread(void *port_ptr)
 
     if (bind(tcp_socket, (struct sockaddr *)&local_addr, sizeof(local_addr)) < 0)
     {
-        HLOGE("tcp-bcast", "Failed to bind TCP socket: %s", strerror(errno));
+        broadcast_listener_error(tcp_port, "bind");
         SOCK_CLOSE(tcp_socket);
         return NULL;
     }
 
     /* The server owns all descriptors; bounded waits avoid cross-thread close
      * races and work with both POSIX and Winsock nonblocking sockets. */
-    if (set_nonblocking(tcp_socket) < 0 || listen(tcp_socket, 1) < 0)
+    if (set_nonblocking(tcp_socket) < 0)
     {
-        HLOGE("tcp-bcast", "Failed to listen on TCP socket: %s", strerror(errno));
+        broadcast_listener_error(tcp_port, "set_nonblocking");
+        SOCK_CLOSE(tcp_socket);
+        return NULL;
+    }
+    if (listen(tcp_socket, 1) < 0)
+    {
+        broadcast_listener_error(tcp_port, "listen");
         SOCK_CLOSE(tcp_socket);
         return NULL;
     }
 
-    HLOGI("tcp-bcast", "Waiting for a client to connect...");
+    HLOGI("tcp-bcast", "Listening on TCP port %d", tcp_port);
 
     while (!mercury_stop)
     {
@@ -3087,6 +3122,7 @@ void *tcp_server_thread(void *port_ptr)
          * queued clients ever matter, refuse a second client here as the
          * control and data ports do. */
 #if defined(SO_NOSIGPIPE)
+        int opt = 1;
         setsockopt(client_socket, SOL_SOCKET, SO_NOSIGPIPE, (const char *)&opt, sizeof(opt));
 #endif
         HLOGI("tcp-bcast", "Client connected.");

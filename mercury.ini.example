@@ -351,6 +351,16 @@ call_mfsk500 = true
 ; "Calling a scanning gateway" in docs/TNC.md.
 call_scanning = false
 
+; Short connect frames, for weak signals (default: false).  A CALL on MFSK and
+; its answer then take 5.4 s each (10.9 s at 500 Hz) instead of 13.5 s (26 s),
+; and decode at a lower SNR.  Both stations need it on: off, a station neither
+; sends nor hears them.  A caller with it on sends one CALL on DATAC16 before
+; MFSK, even with RETRIES 10 (none with mfsk_tx_only).  With few retries, the
+; ordinary floor gets a turn before a second short frame.  A weak station
+; without it can take longer to reach.  For scanning gateways, call_scanning
+; takes priority.  See "RETRIES" in docs/TNC.md.
+short_connect = false
+
 ; Take 500 Hz sessions (default: true).  Set false for a station that must
 ; stay wide, as in the US ACDS segments, where wideband stations must operate
 ; and narrowband ones can go elsewhere.  Then:
@@ -520,6 +530,8 @@ enabled = true
 ;   Linux   ~/.local/state/mercury/messages.jsonl
 ;   macOS   ~/Library/Application Support/mercury/messages.jsonl
 ;   Windows %LOCALAPPDATA%\mercury\messages.jsonl
+; A line damaged by a crash or power loss is moved to a file of the same name
+; with .bad added.
 ;path =
 
 ; Number of recent messages kept in memory (and returned by the HISTORY TNC

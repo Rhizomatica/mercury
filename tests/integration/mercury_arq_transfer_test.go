@@ -15,6 +15,43 @@ import (
 	"time"
 )
 
+// A TCP DISCONNECTED can also be the local watchdog. Only the timing
+// record for the current connection says the peer's DISCONNECT arrived.
+func disconnectReason(log string) string {
+	start := strings.LastIndex(log, "[arq-timing] connect mode=")
+	if start < 0 {
+		return ""
+	}
+	_, tail, ok := strings.Cut(log[start:], "[arq-timing] disconnect reason=")
+	if !ok {
+		return ""
+	}
+	field, _, complete := strings.Cut(tail, " ")
+	if !complete || strings.ContainsAny(field, "\r\n") {
+		return ""
+	}
+	return field
+}
+
+func TestDisconnectReason(t *testing.T) {
+	const connect = "[TMG] [arq-timing] connect mode=DATAC16\n"
+	const received = "[TMG] [arq-timing] disconnect reason=rx_disconnect tx_bytes=16 rx_bytes=64\n"
+	const expired = "[TMG] [arq-timing] disconnect reason=timeout tx_bytes=16 rx_bytes=64\n"
+	for _, tc := range []struct{ log, want string }{
+		{connect + received, "rx_disconnect"},
+		{connect + expired, "timeout"},
+		{connect + received + connect, ""},
+		{connect + expired + connect + received, "rx_disconnect"},
+		{connect + "[TMG] [arq-timing] disconnect reason=rx_disc", ""},
+		{connect + "[tcp-ctl] DISCONNECTED\n", ""},
+		{connect + "[TMG] [arq-timing] disconnect reason=peer_ack tx_bytes=16\n", "peer_ack"},
+	} {
+		if got := disconnectReason(tc.log); got != tc.want {
+			t.Errorf("disconnectReason(%q) = %q, want %q", tc.log, got, tc.want)
+		}
+	}
+}
+
 // TestMercuryARQTransfer drives a full ARQ session between two Mercury
 // instances bridged through the ch channel simulator: CONNECT handshake
 // (DATAC16 control frames), payload transfer (DATAC15 data frames) and
@@ -149,6 +186,49 @@ func TestMercuryARQCallerHangsUpOnCalleesLastBytes(t *testing.T) {
 	t.Setenv("MERCURY_TEST_REPLY_B", "20")
 	t.Setenv("MERCURY_TEST_PAYLOAD_B", "20")
 	TestMercuryARQTransfer(t)
+}
+
+// A DISCONNECT is answered by a tone pattern, not a coded frame. A slow
+// relay needs its configured lead time on that answer too. Measure the
+// actual PTT interval on the callee, not the time to receive a TCP line.
+func TestMercuryARQPatternKeyingDelay(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("MERCURY_TEST_LOGDIR", dir)
+	t.Setenv("MERCURY_TEST_VERBOSE", "1")
+	t.Setenv("MERCURY_TEST_TRANSPORT", "fifo")
+	t.Setenv("MERCURY_TEST_PAYLOAD_B", "30")
+	t.Setenv("MERCURY_TEST_DISCONNECT_BY", "A")
+	t.Setenv("MERCURY_TEST_INI_BODY_B", "[audio]\ntx_delay_ms = 460\n")
+	TestMercuryARQTransfer(t)
+
+	log := readLog(t, filepath.Join(dir, "B.stderr.log"))
+	_, reply, ok := strings.Cut(log, "disconnect reason=rx_disconnect")
+	if !ok || !strings.Contains(reply, "Pattern ACK sent (ACK)") {
+		t.Fatal("callee did not acknowledge the DISCONNECT with a pattern")
+	}
+	stamp := func(event string) time.Duration {
+		t.Helper()
+		for _, line := range strings.Split(reply, "\n") {
+			if strings.Contains(line, event) {
+				_, s, _ := strings.Cut(line, "[+")
+				s, _, _ = strings.Cut(s, "]")
+				d, err := time.ParseDuration(s)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return d
+			}
+		}
+		t.Fatalf("no %s on the DISCONNECT reply", event)
+		return 0
+	}
+	// 460 ms delay + 100 ms head + 640 ms pattern + 200 ms silence +
+	// 100 ms tail. Allow for timestamp rounding; the old path took 1.05 s.
+	if held := stamp("(PTT OFF)") - stamp("(PTT ON)"); held < 1450*time.Millisecond {
+		t.Fatalf("ACK keyed only %v with tx_delay_ms = 460", held)
+	} else {
+		t.Logf("ACK keyed for %v", held)
+	}
 }
 
 func TestMercuryARQTransfer(t *testing.T) {
@@ -383,12 +463,14 @@ func TestMercuryARQTransfer(t *testing.T) {
 		return cmd, waitForProcess(cmd), stdout, stderr
 	}
 
+	var sockets *sockSim
 	if useSock {
 		fwd, rev := directionParams(params)
 		sim, err := startSockSim(ctx, chBin, sockA, sockB, fwd, rev)
 		if err != nil {
 			t.Fatalf("start sock sim: %v", err)
 		}
+		sockets = sim
 		defer func() {
 
 			aS, aN, bS, bN := sim.BurstLevels()
@@ -435,6 +517,26 @@ func TestMercuryARQTransfer(t *testing.T) {
 		printLogs(t, outB.Name(), errB.Name())
 		printLogs(t, timingLogs["A"], timingLogs["B"])
 		t.Fatalf(format, args...)
+	}
+
+	requireReceived := func(name string) {
+		t.Helper()
+		// The -L file is written asynchronously, sometimes just after TCP.
+		for end := time.Now().Add(2 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+			log, err := os.ReadFile(timingLogs[name])
+			if err != nil {
+				failWithLogs("read %s timing log: %v", name, err)
+			}
+			if why := disconnectReason(string(log)); why != "" {
+				if why != "rx_disconnect" {
+					failWithLogs("%s disconnected because of %s, not the peer's DISCONNECT", name, why)
+				}
+				return
+			}
+			if time.Now().After(end) {
+				failWithLogs("%s reported DISCONNECTED without a disconnect reason", name)
+			}
+		}
 	}
 
 	connA, err := waitForTCP(ctx, "127.0.0.1", aPort, controlPortTimeout, procA)
@@ -862,6 +964,13 @@ func TestMercuryARQTransfer(t *testing.T) {
 		if by == "B" {
 			cmd, proc, other, otherRW, name = cmdB, procB, connA, rwA, "A"
 		}
+		if sockets != nil {
+			st := sockets.a
+			if by == "B" {
+				st = sockets.b
+			}
+			st.expectExit.Store(true)
+		}
 		t0 := time.Now()
 		if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 			t.Fatalf("SIGTERM %s: %v", by, err)
@@ -879,16 +988,22 @@ func TestMercuryARQTransfer(t *testing.T) {
 		if !heard {
 			failWithLogs("%s's host never heard DISCONNECTED within 60 s of %s's exit", name, by)
 		}
-		t.Logf("%s heard %s's DISCONNECT %.1f s after its SIGTERM", name, by, time.Since(t0).Seconds())
+		waited := time.Since(t0)
 		select {
 		case <-proc.done:
 		case <-time.After(45 * time.Second):
 			failWithLogs("%s still running 45 s after its SIGTERM", by)
 		}
+		exited := time.Since(t0)
+		if proc.err != nil {
+			failWithLogs("%s exited with error: %v", by, proc.err)
+		}
+		requireReceived(name)
+		t.Logf("%s heard %s's DISCONNECT %.1f s after its SIGTERM", name, by, waited.Seconds())
 		if b, _ := os.ReadFile(timingLogs[by]); !strings.Contains(string(b), "Session ended on the air") {
 			failWithLogs("%s's log never said its session ended on the air", by)
 		}
-		t.Logf("%s exited %.1f s after its SIGTERM", by, time.Since(t0).Seconds())
+		t.Logf("%s exited %.1f s after its SIGTERM", by, exited.Seconds())
 		return
 	}
 	// MERCURY_TEST_DISCONNECT_BY=A|B: that side hangs up after the transfer,
@@ -1014,6 +1129,7 @@ func TestMercuryARQTransfer(t *testing.T) {
 				failWithLogs("%s heard %s's DISCONNECT %v after the ABORT (heard=%v): its watchdog, not the frame",
 					name, by, waited.Round(time.Second), heard)
 			}
+			requireReceived(name)
 			t.Logf("%s heard %s's DISCONNECT %.1f s after the ABORT", name, by, waited.Seconds())
 			return
 		}
@@ -1067,8 +1183,10 @@ func TestMercuryARQTransfer(t *testing.T) {
 		if !heard {
 			failWithLogs("%s never heard %s's DISCONNECT", name, by)
 		}
+		waited := time.Since(t0)
 		if abort {
-			t.Logf("%s heard %s's DISCONNECT after %.1f s", name, by, time.Since(t0).Seconds())
+			requireReceived(name)
+			t.Logf("%s heard %s's DISCONNECT after %.1f s", name, by, waited.Seconds())
 			return
 		}
 		var got []byte
@@ -1083,7 +1201,8 @@ func TestMercuryARQTransfer(t *testing.T) {
 		if string(got) != string(lastWord) {
 			failWithLogs("%s got %q of %s's last word %q", name, got, by, lastWord)
 		}
-		t.Logf("%s heard %s's DISCONNECT after %.1f s", name, by, time.Since(t0).Seconds())
+		requireReceived(name)
+		t.Logf("%s heard %s's DISCONNECT after %.1f s", name, by, waited.Seconds())
 		if replyB > 0 {
 			// The async logger writes the warning within a moment of the end.
 			time.Sleep(time.Second)

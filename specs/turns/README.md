@@ -673,3 +673,21 @@ always allowed exactly that, a data-only decode being no action of S's and
 `SDecode` staying enabled; before the fix the code dropped the main copy as
 a duplicate, which the model did not show (harness, extra receiver 0 ms
 late: A's data delivered, never acknowledged).
+
+## A poll held, with nothing left to ask: `HeldPoll.tla`
+
+What M keys after holding a poll for S's slots or for a carrier, when a
+keydown of S's comes in the hold or M's application hangs up; when it keys
+is `CarouselTurns.tla`'s.  S has up to three frames left (`F`), and an
+answer of its may be lost.
+
+- `HeldPoll.cfg` (the code, `m_heard_end`): no error, 138 distinct states.
+  `NoStalePoll`: no poll goes that had nothing to ask when M last heard S.
+  `AsPlanned`: with S mid-stream it is not decided again.  `AckGoes`: M does
+  not rest with an ack owed.  `Told`: a hang-up is told.
+- `Mut_hp_keep` (before): the poll goes as planned, `NoStalePoll` violated.
+- `Mut_hp_always` (decided again on any frame): `AsPlanned` violated.
+- `Mut_hp_rest` (the poll dropped, nothing decided): `AckGoes` violated.
+
+Not modelled: time, M's DONE lost, and a hang-up after M's last ack, which
+the DISCONNECT tells.

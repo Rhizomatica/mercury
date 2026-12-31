@@ -91,6 +91,66 @@ static pthread_mutex_t  g_sess_lock = PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP;
 static uint8_t         g_app_tx_storage[APP_TX_BUF_SIZE];
 static cbuf_handle_t   g_app_tx_buf;
 static pthread_mutex_t g_app_tx_mtx = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_tx_changed = PTHREAD_COND_INITIALIZER;
+/* A reader of the floor, handled ID or refusal holds g_app_tx_mtx or
+ * g_submit_mtx; a writer holds both, in that order. */
+static uint64_t g_connect_handled, g_connect_floor;
+static bool g_dial_refused;
+
+/* Under g_submit_mtx. A refused dial does not end the live call.
+ * Remember its verdict even if the command bridge handles another
+ * CONNECT before the payload bridge gets to these bytes. One entry
+ * per unresolved write: the bus, its reader, a held TCP piece and a
+ * direct writer. Acceptance releases all entries for that dial;
+ * refusal leaves them until each writer checks or abandons its ID. */
+#define MAX_DIAL_WRITES (ARQ_CH_CAP_TCP_PAYLOAD + 3)
+static uint64_t g_dial_writes[MAX_DIAL_WRITES];
+static size_t g_dial_count;
+
+static bool tx_retired(uint64_t id)
+{
+    if (id < g_connect_floor) return true;
+    if (id > g_connect_handled) return false;
+    if (id == g_connect_handled) return g_dial_refused;
+    for (size_t i = 0; i < g_dial_count; i++)
+        if (g_dial_writes[i] == id) return true;
+    return false;
+}
+
+static bool claim_write(uint64_t id)
+{
+    if (tx_retired(id))
+    {
+        errno = ECANCELED;
+        return false;
+    }
+    if (id > g_connect_handled)
+    {
+        if (g_dial_count == MAX_DIAL_WRITES)
+        {
+            errno = ENOBUFS;
+            return false;
+        }
+        g_dial_writes[g_dial_count++] = id;
+    }
+    return true;
+}
+
+static void release_write(uint64_t id, bool all)
+{
+    for (size_t i = g_dial_count; i > 0; i--)
+    {
+        if (g_dial_writes[i - 1] != id) continue;
+        g_dial_writes[i - 1] = g_dial_writes[--g_dial_count];
+        if (!all) break;
+    }
+}
+
+static void reset_tx_locked(void)
+{
+    clear_buffer(g_app_tx_buf);
+    pthread_cond_broadcast(&g_tx_changed);
+}
 
 /* The encryption state of the current session (arq_crypto.h).  Guarded by
  * g_app_tx_mtx, the lock the byte-stream callbacks already take: every path to
@@ -110,6 +170,16 @@ static arq_xs_t g_xs;
  * answer at the caller, the CALL's offer and our answer at the callee.  Kept
  * here, not in the session.  Guarded by g_app_tx_mtx, like g_xs. */
 static struct { uint8_t session_id; bool valid, caller, offer, accept; } g_neg;
+/* A CALL that offers encryption this station does not take ([crypto] off, or
+ * no key for the caller) is said in the log as it is answered, before any
+ * connect -- a caller requiring encryption hangs up at once, often before the
+ * callee's session is up, and nothing else tells the callee's host why.  It can
+ * then turn encryption on and call back. */
+static void note_offer_answered_clear(const char *remote_call)
+{
+    HLOGI(LOG_COMP, "%s's CALL offers encryption; answering in the clear "
+          "(encryption is off here, or there is no key for it)", remote_call);
+}
 /* The compression negotiation's (#506): the same shape as g_neg, without a key
  * exchange -- our CALL's offer and the ACCEPT's answer at the caller, the
  * CALL's offer and our answer at the callee.  Guarded by g_app_tx_mtx. */
@@ -153,6 +223,7 @@ static bool keydown_tells_peer(void);
  * whether a CONNECT is held behind it.  Under g_sess_lock: the event loop,
  * and the command bridge's CONNECT, DISCONNECT, ABORT and LISTEN OFF. */
 static char g_sid_connect[CALLSIGN_MAX_SIZE];   /* the CONNECT held; "": none */
+
 static uint64_t g_sid_hold_ms;     /* the host held for the ID: first PENDING; 0: none */
 static uint64_t g_sid_hold_last;   /* its last PENDING */
 static station_id_sched_t g_sid;
@@ -187,6 +258,7 @@ static size_t          g_evq_tail;
 static size_t          g_evq_count;
 static pthread_mutex_t g_evq_lock  = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t  g_evq_cond  = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t  g_evq_room  = PTHREAD_COND_INITIALIZER;
 
 static arq_channel_bus_t g_bus;
 
@@ -207,7 +279,7 @@ static _Atomic bool g_initialized;
  * Event queue helpers
  * ====================================================================== */
 
-static void evq_push(const arq_event_t *ev)
+static bool evq_enqueue(const arq_event_t *ev, bool command)
 {
     pthread_mutex_lock(&g_evq_lock);
     /* DATA_READY carries no bytes: the bridge has already written them
@@ -217,9 +289,15 @@ static void evq_push(const arq_event_t *ev)
         g_evq[(g_evq_tail + ARQ_EV_QUEUE_CAP - 1) % ARQ_EV_QUEUE_CAP].id == ARQ_EV_APP_DATA_READY)
     {
         pthread_mutex_unlock(&g_evq_lock);
-        return;
+        return true;
     }
-    if (g_evq_count < ARQ_EV_QUEUE_CAP)
+    /* Only the command worker can wait for room: it holds no locks
+     * needed by the consumer. Preserve LISTEN OFF and ABORT as well as
+     * CONNECT. Even a DISCONNECT may be a callback from the loop itself. */
+    while (command && g_running && g_evq_count == ARQ_EV_QUEUE_CAP)
+        pthread_cond_wait(&g_evq_room, &g_evq_lock);
+    bool room = g_evq_count < ARQ_EV_QUEUE_CAP;
+    if (room)
     {
         g_evq[g_evq_tail] = *ev;
         g_evq_tail = (g_evq_tail + 1) % ARQ_EV_QUEUE_CAP;
@@ -232,6 +310,12 @@ static void evq_push(const arq_event_t *ev)
               arq_event_name(ev->id));
     }
     pthread_mutex_unlock(&g_evq_lock);
+    return room;
+}
+
+static bool evq_push(const arq_event_t *ev)
+{
+    return evq_enqueue(ev, false);
 }
 
 /* Wake the event loop without queueing an event.  Called by the -x sock
@@ -287,6 +371,19 @@ static void cb_send_tx_frame(int packet_type, int mode,
      * same lock, preventing a burst-drop race. */
     if (!frame || frame_size == 0 || frame_size > INT_BUFFER_SIZE)
         return;
+
+    /* The CQ and the station ID are 14 bytes on any mode: fill the frame, as
+     * the FSM's send_frame does, or the modem refuses it for its size and a
+     * station that transmits only MFSK sends it on DATAC16. */
+    uint8_t padded[INT_BUFFER_SIZE];
+    const arq_mode_timing_t *tm = arq_protocol_mode_timing(mode);
+    if (tm && frame_size < (size_t)tm->payload_bytes)
+    {
+        memcpy(padded, frame, frame_size);
+        memset(padded + frame_size, 0, (size_t)tm->payload_bytes - frame_size);
+        frame = padded;
+        frame_size = (size_t)tm->payload_bytes;
+    }
 
     cbuf_handle_t dst = (packet_type == PACKET_TYPE_ARQ_DATA)
                         ? data_tx_buffer_arq
@@ -371,14 +468,22 @@ static bool g_failed_replaced;
  * held above 0 in between: 0 says the peer has it all. */
 static void crypto_abort(const char *why)
 {
-    arq_event_t ev = { .id = ARQ_EV_APP_DISCONNECT };
+    /* As the host's ABORT ends it: nothing of this session may go on the air
+     * any more (its bytes are dropped below; anything else would go clear),
+     * so there is nothing to deliver.  A plain DISCONNECT drained the
+     * carousel first: on air (AG7JC, 2026-12-22) a station in required mode
+     * that met a clear peer went on keying the floor for 95 s, until its
+     * host's call timeout, and its peer sat 148 s in a drain after a wrong
+     * key.  ev.abort drops the carousel and sends one DISCONNECT, the
+     * caller's in two copies off the floor (ev.tell_twice). */
+    arq_event_t ev = { .id = ARQ_EV_APP_DISCONNECT, .abort = true, .tell_twice = true };
 
     HLOGW(LOG_COMP, "Ending the session: %s", why);
     pthread_mutex_lock(&g_app_tx_mtx);
     g_failed_replaced = false;
     arq_xs_end(&g_xs);
     g_xs.state = ARQ_XS_FAILED;
-    clear_buffer(g_app_tx_buf);
+    reset_tx_locked();
     pthread_mutex_unlock(&g_app_tx_mtx);
     evq_push(&ev);
 }
@@ -479,6 +584,9 @@ static void crypto_session_start(const char *remote_call, const char *local_call
  * arq_wait_tcp_cmds_handled(), so a reply on the control port can wait until
  * what its command queued has taken effect (#818). */
 static atomic_uint g_cmd_sent, g_cmd_handled;
+static atomic_uint g_payload_sent, g_payload_written;
+static pthread_mutex_t g_submit_mtx = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t g_connect_sent;     /* under g_submit_mtx */
 
 /* Put a command on the bus and count it, as one step: a command on the bus
  * but not yet counted, from another thread, would be counted as handled in
@@ -486,12 +594,17 @@ static atomic_uint g_cmd_sent, g_cmd_handled;
  * effect.  Never waits for room, so any thread may call it, under any lock. */
 static int bus_send_cmd(const arq_cmd_msg_t *cmd)
 {
-    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
-    pthread_mutex_lock(&lock);
-    int rc = arq_channel_bus_try_send_cmd(&g_bus, cmd);
+    arq_cmd_msg_t stamped = *cmd;
+    pthread_mutex_lock(&g_submit_mtx);
+    stamped.payload_before = atomic_load(&g_payload_sent);
+    stamped.connect_id = g_connect_sent + (cmd->type == ARQ_CMD_CONNECT);
+    int rc = arq_channel_bus_try_send_cmd(&g_bus, &stamped);
     if (rc == 0)
+    {
+        g_connect_sent = stamped.connect_id;
         atomic_fetch_add(&g_cmd_sent, 1);
-    pthread_mutex_unlock(&lock);
+    }
+    pthread_mutex_unlock(&g_submit_mtx);
     return rc;
 }
 
@@ -544,9 +657,21 @@ static void rx_abort_tick(void)
         rx_end_session_for_no_reader();
 }
 
+static bool retire_tx_locked(bool idle);
+
 static void cb_notify_connected(const char *remote_call, const char *local_call,
                                 bool we_called)
 {
+    if (!we_called)
+    {
+        /* A CONNECT refused before dispatch has no session-end callback.
+         * Keep rejecting its writes until this new call, then give the
+         * caller a fresh queue. A later CONNECT may already own it. */
+        pthread_mutex_lock(&g_app_tx_mtx);
+        if (g_dial_refused)
+            retire_tx_locked(true);
+        pthread_mutex_unlock(&g_app_tx_mtx);
+    }
     pthread_mutex_lock(&g_conn_lock);
     /* The side comes from the FSM.  It used to be inferred from src_addr (set
      * meant "we called"), but an incoming CALL handled just before a queued
@@ -645,6 +770,31 @@ static void cb_notify_cancelpending(void)
     HLOGI(LOG_COMP, "Incoming connection cancelled");
 }
 
+/* Retire this generation on both sides of the payload bus. A CONNECT
+ * already submitted owns the next one; otherwise start an empty one for
+ * idle writes, but not while an old session could still drain them.
+ * Under g_app_tx_mtx. Returns whether a CONNECT is pending. */
+static bool retire_tx_locked(bool idle)
+{
+    pthread_mutex_lock(&g_submit_mtx);
+    g_connect_floor = g_connect_handled + 1;
+    g_dial_refused = false;
+    bool pending_dial = g_connect_sent != g_connect_handled;
+    if (idle && !pending_dial)
+        g_connect_handled = ++g_connect_sent;
+    pthread_mutex_unlock(&g_submit_mtx);
+    reset_tx_locked();
+    return pending_dial;
+}
+
+/* Under g_sess_lock. There may be no session and no end callback. */
+static void retire_host_writes(void)
+{
+    pthread_mutex_lock(&g_app_tx_mtx);
+    retire_tx_locked(!arq_fsm_notice_owed(&g_sess));
+    pthread_mutex_unlock(&g_app_tx_mtx);
+}
+
 static void cb_notify_disconnected(bool to_no_client)
 {
     (void)to_no_client;
@@ -653,7 +803,7 @@ static void cb_notify_disconnected(bool to_no_client)
     sid_session_ended();
     if (g_sid_connect[0])
     {
-        /* A CONNECT is held behind the station ID: as the FSM does for one it
+        /* A CONNECT is behind the ID. As for one the FSM
          * defers (notify_session_ended), the old session's DISCONNECTED is
          * left out, read after the CONNECT as "your call failed", and so are
          * the clearing of the new call's addresses and the host's bytes for
@@ -676,8 +826,7 @@ static void cb_notify_disconnected(bool to_no_client)
             else
                 abort_hold_release(time_now_ms());
         }
-        HLOGI(LOG_COMP, "Disconnected (the host's CONNECT to %s is held: no DISCONNECTED)",
-              g_sid_connect);
+        HLOGI(LOG_COMP, "Disconnected (a CONNECT is behind the ID: no DISCONNECTED)");
         ARQ_TRACE_DUMP("disconnected");
         return;
     }
@@ -696,7 +845,7 @@ static void cb_notify_disconnected(bool to_no_client)
      * last delivered bytes have time to drain to the TCP socket before the
      * next session clears the buffer. */
     pthread_mutex_lock(&g_app_tx_mtx);
-    clear_buffer(g_app_tx_buf);
+    bool pending_dial = retire_tx_locked(true);
     /* Keys go, and so does any partial inbound record: its plaintext prefix
      * is never delivered.  A failed one stays so until DISCONNECTED is out:
      * BUFFER's count goes by it (buffer_shown_locked). */
@@ -736,7 +885,7 @@ static void cb_notify_disconnected(bool to_no_client)
         else
             abort_hold_release(time_now_ms());
     }
-    else
+    else if (!pending_dial)
     {
         if (pending)
             arq_tnc_send_cancelpending();
@@ -951,6 +1100,7 @@ static int cb_tx_read(uint8_t *buf, size_t len)
          * record fills (arq_crypto.h, RECORD SIZE). */
         n = (int)arq_xs_tx_read(&g_xs, buf, len, xs_pull, NULL);
     }
+    pthread_cond_broadcast(&g_tx_changed);
     pthread_mutex_unlock(&g_app_tx_mtx);
     return n;
 }
@@ -1025,9 +1175,14 @@ static bool cb_crypto_negotiate(arq_neg_step_t step, const char *remote_call,
                                 uint8_t session_id, bool peer_bit)
 {
     bool bit = false;
+    bool clear_offer = false;
 
     if (arq_crypto_mode() == ARQ_CRYPTO_OFF)
+    {
+        if (step == ARQ_NEG_CALL_IN && peer_bit)
+            note_offer_answered_clear(remote_call);
         return false;
+    }
     pthread_mutex_lock(&g_app_tx_mtx);
     switch (step)
     {
@@ -1042,6 +1197,7 @@ static bool cb_crypto_negotiate(arq_neg_step_t step, const char *remote_call,
         g_neg.valid = true; g_neg.session_id = session_id; g_neg.caller = false;
         g_neg.offer = peer_bit;
         g_neg.accept = arq_crypto_answer_call(remote_call, peer_bit) == ARQ_CRYPTO_ANSWER_SECURE;
+        clear_offer = peer_bit && !g_neg.accept;
         break;
     case ARQ_NEG_ACCEPT_OUT:
         bit = g_neg.valid && g_neg.session_id == session_id && g_neg.accept;
@@ -1055,6 +1211,8 @@ static bool cb_crypto_negotiate(arq_neg_step_t step, const char *remote_call,
         break;
     }
     pthread_mutex_unlock(&g_app_tx_mtx);
+    if (clear_offer)
+        note_offer_answered_clear(remote_call);
     return bit;
 }
 
@@ -1157,15 +1315,45 @@ int arq_get_bw(void)
  * the application's last bytes could reach the FSM before them: nothing
  * queued, the session ended at once and the bytes were dropped (on air,
  * 2026-10-18: a reply, then DISCONNECT, the same millisecond). */
-static atomic_uint g_payload_sent, g_payload_written;
-
-/* Until every payload put on the bus before now is in g_app_tx_buf.  Bounded:
- * a full buffer holds the bridge, and then the FSM sees bytes queued anyway. */
-static void wait_payload_written(void)
+/* Wait only for earlier writes. Later ones may in turn be waiting for
+ * a CONNECT behind this command. A full buffer bounds the wait. */
+static void wait_payload_written(unsigned target)
 {
-    unsigned target = atomic_load(&g_payload_sent);
     for (int i = 0; i < 1000 && (int)(atomic_load(&g_payload_written) - target) < 0; i++)
         hermes_usleep(1000);
+}
+
+/* The command worker never waits for the event loop with a lock held.
+ * Retire a refused dial, including bytes already submitted for it. */
+static void finish_connect(uint64_t id, bool refused)
+{
+    pthread_mutex_lock(&g_app_tx_mtx);
+    pthread_mutex_lock(&g_submit_mtx);
+    g_connect_handled = id;
+    g_dial_refused = refused;
+    if (!refused)
+        release_write(id, true);
+    pthread_mutex_unlock(&g_submit_mtx);
+    pthread_cond_broadcast(&g_tx_changed);
+    pthread_mutex_unlock(&g_app_tx_mtx);
+}
+
+/* Under g_sess_lock. Check again in the event loop: a peer's end
+ * ahead of LISTEN OFF may still be in the detached batch. */
+static void sid_release_for_listen_off(void)
+{
+    if (g_sess.conn_state == ARQ_CONN_DISCONNECTED && arq_fsm_notice_owed(&g_sess))
+    {
+        /* The reply still holds the old session's end callback.
+         * It must not arm a fresh ID after this release. */
+        g_sid_session = false;
+        sid_cancel_connect("LISTEN OFF");
+    }
+    if (g_sid.owed == STATION_ID_OWED_END)
+    {
+        station_id_unowe(&g_sid, STATION_ID_OWED_END);
+        HLOGI(LOG_COMP, "Station ID dropped: LISTEN OFF, the host has the radio");
+    }
 }
 
 static void handle_cmd(const arq_cmd_msg_t *msg)
@@ -1237,7 +1425,7 @@ static void handle_cmd(const arq_cmd_msg_t *msg)
         {
             pthread_mutex_lock(&g_app_tx_mtx);
             dropped += size_buffer(g_app_tx_buf);
-            clear_buffer(g_app_tx_buf);
+            reset_tx_locked();
             dropped += arq_xs_drop_held(&g_xs);
             pthread_mutex_unlock(&g_app_tx_mtx);
             /* With compression on the car has read up to ~18 KB of them out of
@@ -1253,7 +1441,7 @@ static void handle_cmd(const arq_cmd_msg_t *msg)
             }
             pthread_mutex_unlock(&g_sess_lock);
             if (pass == 0)
-                wait_payload_written();
+                wait_payload_written(msg->payload_before);
         }
         HLOGI(LOG_COMP, "CLEANTXBUFFER: dropped %zu unsent bytes", dropped);
         /* The message store took those bytes when they were queued: a
@@ -1296,77 +1484,28 @@ static void handle_cmd(const arq_cmd_msg_t *msg)
         /* The host takes the radio: an ID owed after a session would go on
          * a channel it may have left (STATION-ID-PLAN.md). */
         pthread_mutex_lock(&g_sess_lock);
-        if (g_sid.owed == STATION_ID_OWED_END)
-        {
-            station_id_unowe(&g_sid, STATION_ID_OWED_END);
-            HLOGI(LOG_COMP, "Station ID dropped: LISTEN OFF, the host has the radio");
-        }
+        sid_release_for_listen_off();
         pthread_mutex_unlock(&g_sess_lock);
         ev.id = ARQ_EV_APP_STOP_LISTEN;
         break;
 
     case ARQ_CMD_CONNECT:
     {
-        /* Required mode: refuse up front a call that could only go clear,
-         * rather than spend a connect on it and hang up. */
         const char *why = NULL;
         if (!arq_crypto_may_call(msg->arg1, &why))
         {
             HLOGW(LOG_COMP, "Not calling %s: %s", msg->arg1, why);
+            finish_connect(msg->connect_id, true);
             arq_tnc_send_disconnected();
             return;
         }
-
-        pthread_mutex_lock(&g_conn_lock);
-        snprintf(arq_conn.src_addr, CALLSIGN_MAX_SIZE, "%s", msg->arg0);
-        snprintf(arq_conn.dst_addr, CALLSIGN_MAX_SIZE, "%s", msg->arg1);
-        snprintf(g_connect_src, CALLSIGN_MAX_SIZE, "%s", msg->arg0);
-        g_host_told = false;   /* a new session: its end is owed a notice */
-        arq_conn.session_bw = 0;
-        pthread_mutex_unlock(&g_conn_lock);
-        /* The FSM defers a CONNECT that arrives while the previous session is
-         * ending, and then skips that session's teardown callback -- which is
-         * what would normally flush the TX queue.  So flush the leftovers here,
-         * before anything for the new call can be queued, so no stale byte
-         * reaches a different station.
-         *
-         * Also while the session is still CONNECTED with its DISCONNECT held to
-         * drain: the redial ends that drain (arq_fsm.c, fsm_connected), so the
-         * old session's unsent bytes are not delivered either way, and left
-         * here they would go out on the new call.
-         *
-         * Locks are taken one at a time (never nested), keeping the leaf
-         * ordering described at g_conn_lock. */
-        pthread_mutex_lock(&g_sess_lock);
-        bool tearing_down = (g_sess.conn_state == ARQ_CONN_DISCONNECTING) ||
-                            (g_sess.conn_state == ARQ_CONN_CONNECTED &&
-                             g_sess.teardown == ARQ_TD_DRAINING);
-        /* With the station ID on, held here until the ID is out (sid_tick):
-         * the FSM never sees it during a teardown, which runs to its end. */
-        bool held = sid_hold_connect(msg->arg1);
-        pthread_mutex_unlock(&g_sess_lock);
-        if (tearing_down)
-        {
-            pthread_mutex_lock(&g_app_tx_mtx);
-            clear_buffer(g_app_tx_buf);
-            /* A failed session's hold on BUFFER goes with it: the host let its
-             * bytes go, and the DISCONNECTED that would end the hold is not
-             * sent (notify_session_ended).  BUFFER counts the new call's
-             * bytes from here. */
-            if (g_xs.state == ARQ_XS_FAILED)
-                g_failed_replaced = true;
-            pthread_mutex_unlock(&g_app_tx_mtx);
-            HLOGI(LOG_COMP, "CONNECT during teardown: flushed previous session's TX queue");
-        }
-        if (held)
-        {
-            arq_notify_virtual_time();   /* the event loop acts on it now */
-            return;
-        }
-
-        snprintf(ev.remote_call, CALLSIGN_MAX_SIZE, "%s", msg->arg1);
         ev.id = ARQ_EV_APP_CONNECT;
-        break;
+        ev.connect_id = msg->connect_id;
+        snprintf(ev.local_call, CALLSIGN_MAX_SIZE, "%s", msg->arg0);
+        snprintf(ev.remote_call, CALLSIGN_MAX_SIZE, "%s", msg->arg1);
+        if (!evq_enqueue(&ev, true))
+            finish_connect(msg->connect_id, true);
+        return;
     }
 
     case ARQ_CMD_SEND_CQ:
@@ -1427,7 +1566,7 @@ static void handle_cmd(const arq_cmd_msg_t *msg)
         pthread_mutex_unlock(&g_sess_lock);
         if (!notice_owed())
             arq_tnc_send_disconnected();
-        wait_payload_written();
+        wait_payload_written(msg->payload_before);
         ev.id = ARQ_EV_APP_DISCONNECT;
         break;
 
@@ -1448,7 +1587,10 @@ static void handle_cmd(const arq_cmd_msg_t *msg)
          * DISCONNECT frames, when JNOS had already moved on. */
         clear_connection_data();
         pthread_mutex_lock(&g_sess_lock);
-        sid_cancel_connect("ABORT");
+        /* A clear alone cannot catch bytes on the other bus or a
+         * writer just woken by the clear. Fence those out too. */
+        if (!sid_cancel_connect("ABORT"))
+            retire_host_writes();
         pthread_mutex_unlock(&g_sess_lock);
         if (notice_owed())
         {
@@ -1500,7 +1642,7 @@ static void handle_cmd(const arq_cmd_msg_t *msg)
         pthread_mutex_lock(&g_sess_lock);
         sid_cancel_connect("The control client left");
         pthread_mutex_unlock(&g_sess_lock);
-        wait_payload_written();
+        wait_payload_written(msg->payload_before);
         ev.id = ARQ_EV_APP_DISCONNECT;
         break;
 
@@ -1531,7 +1673,7 @@ static void handle_cmd(const arq_cmd_msg_t *msg)
         return;
     }
 
-    evq_push(&ev);
+    evq_enqueue(&ev, true);
 }
 
 static void *arq_cmd_bridge_worker(void *arg)
@@ -1541,6 +1683,15 @@ static void *arq_cmd_bridge_worker(void *arg)
     while (arq_channel_bus_recv_cmd(&g_bus, &msg) == 0)
     {
         handle_cmd(&msg);
+        if (msg.type == ARQ_CMD_CONNECT)
+        {
+            /* Keep later commands (notably cancellation of a held ID)
+             * behind the dial. The TCP reader itself never waits here. */
+            pthread_mutex_lock(&g_app_tx_mtx);
+            while (g_running && g_connect_handled < msg.connect_id)
+                pthread_cond_wait(&g_tx_changed, &g_app_tx_mtx);
+            pthread_mutex_unlock(&g_app_tx_mtx);
+        }
         atomic_fetch_add(&g_cmd_handled, 1);
     }
     return NULL;
@@ -1550,18 +1701,67 @@ static void *arq_cmd_bridge_worker(void *arg)
  * Payload bridge worker
  * ====================================================================== */
 
+/* All writers use this lock. Never block in write_buffer with the lock
+ * held: a redial must be able to release a writer on a full ring and
+ * invalidate that write before it refills the ring. */
+static int queue_app_bytes(const uint8_t *data, size_t len, uint64_t connect_id)
+{
+    if (len > APP_TX_BUF_SIZE) return -1;
+    pthread_mutex_lock(&g_app_tx_mtx);
+    while (g_initialized && connect_id >= g_connect_floor && connect_id > g_connect_handled)
+        pthread_cond_wait(&g_tx_changed, &g_app_tx_mtx);
+    pthread_mutex_lock(&g_submit_mtx);
+    bool retired = tx_retired(connect_id);
+    release_write(connect_id, false);
+    pthread_mutex_unlock(&g_submit_mtx);
+    /* Once accepted, only a session end or redial can retire the write. */
+    while (g_initialized && !retired && connect_id >= g_connect_floor &&
+           circular_buf_free_size(g_app_tx_buf) < len)
+        pthread_cond_wait(&g_tx_changed, &g_app_tx_mtx);
+    int rc = -1;
+    if (g_initialized && !retired && connect_id >= g_connect_floor)
+        rc = write_buffer(g_app_tx_buf, (uint8_t *)data, len);
+    pthread_mutex_unlock(&g_app_tx_mtx);
+    return rc;
+}
+
+/* Record accepted bytes, not a held write or a dial still waiting for
+ * the event loop. A redial retires the old generation before publishing
+ * the new address. Validate after the snapshot, then do I/O unlocked. */
+static void record_payload(const arq_bytes_msg_t *payload, uint64_t *last_floor)
+{
+    char my_call[CALLSIGN_MAX_SIZE], src[CALLSIGN_MAX_SIZE], dst[CALLSIGN_MAX_SIZE];
+    arq_conn_get_calls(my_call, src, dst, CALLSIGN_MAX_SIZE);
+    pthread_mutex_lock(&g_submit_mtx);
+    bool retired = tx_retired(payload->connect_id);
+    uint64_t floor = g_connect_floor;
+    pthread_mutex_unlock(&g_submit_mtx);
+    if (retired)
+        return;
+
+    if (*last_floor != floor)
+    {
+        msg_store_reset(MSG_PLANE_ARQ, MSG_DIR_TX);
+        *last_floor = floor;
+    }
+    const char *peer = (dst[0] && strcmp(dst, my_call) != 0) ? dst : src;
+    msg_store_feed(MSG_PLANE_ARQ, MSG_DIR_TX, peer, payload->data, payload->len);
+}
+
 static void *arq_payload_bridge_worker(void *arg)
 {
+    uint64_t last_floor = 0;
     arq_bytes_msg_t payload;
     (void)arg;
     while (arq_channel_bus_recv_payload(&g_bus, &payload) == 0)
     {
-        if (payload.len == 0 || payload.len > INT_BUFFER_SIZE)
+        if (payload.len == 0 || payload.len > INT_BUFFER_SIZE ||
+            queue_app_bytes(payload.data, payload.len, payload.connect_id) != 0)
         {
             atomic_fetch_add(&g_payload_written, 1);
             continue;
         }
-        write_buffer(g_app_tx_buf, payload.data, payload.len);
+        record_payload(&payload, &last_floor);
         atomic_fetch_add(&g_payload_written, 1);
 
         arq_event_t ev = { .id = ARQ_EV_APP_DATA_READY };
@@ -1587,6 +1787,49 @@ static void count_listen_end(arq_listen_end_t end)
         g_listen_spells_ended++;
     if (end == ARQ_LISTEN_ENDS_RELEASED)
         g_listen_releases++;
+}
+
+/* Under g_sess_lock, in event order. A peer DISCONNECT can already be
+ * in the loop's detached batch when the command worker sees CONNECTED.
+ * Decide whether to discard the old bytes here, not on that snapshot. */
+static void dispatch_connect(const arq_event_t *ev)
+{
+    bool draining = g_sess.conn_state == ARQ_CONN_CONNECTED && g_sess.teardown == ARQ_TD_DRAINING;
+    bool live = g_sess.conn_state == ARQ_CONN_CALLING ||
+                (g_sess.conn_state == ARQ_CONN_CONNECTED && !draining);
+    if (live && !g_sid_connect[0])
+    {
+        /* As in the FSM, ignore a CONNECT on a live session. It must
+         * neither replace the live address nor send another peer's data. */
+        finish_connect(ev->connect_id, strcmp(ev->remote_call, g_sess.remote_call) != 0);
+        return;
+    }
+    if (draining || g_sess.conn_state == ARQ_CONN_DISCONNECTING || g_sid_connect[0] ||
+        (g_sess.conn_state == ARQ_CONN_DISCONNECTED && arq_fsm_notice_owed(&g_sess)))
+    {
+        /* The normal end callback is suppressed for a deferred redial.
+         * Clear the old ring and reject old writes still on the bus. */
+        pthread_mutex_lock(&g_app_tx_mtx);
+        pthread_mutex_lock(&g_submit_mtx);
+        g_connect_floor = ev->connect_id;
+        pthread_mutex_unlock(&g_submit_mtx);
+        reset_tx_locked();
+        if (g_xs.state == ARQ_XS_FAILED)
+            g_failed_replaced = true;
+        pthread_mutex_unlock(&g_app_tx_mtx);
+        HLOGI(LOG_COMP, "CONNECT during teardown: flushed previous session's TX queue");
+    }
+    pthread_mutex_lock(&g_conn_lock);
+    snprintf(arq_conn.src_addr, CALLSIGN_MAX_SIZE, "%s", ev->local_call);
+    snprintf(arq_conn.dst_addr, CALLSIGN_MAX_SIZE, "%s", ev->remote_call);
+    snprintf(g_connect_src, CALLSIGN_MAX_SIZE, "%s", ev->local_call);
+    g_host_told = false;
+    arq_conn.session_bw = 0;
+    pthread_mutex_unlock(&g_conn_lock);
+
+    if (!sid_hold_connect(ev->remote_call))
+        count_listen_end(arq_fsm_dispatch_ends_listening(&g_sess, ev));
+    finish_connect(ev->connect_id, false);
 }
 
 /* While calling, the host hears a line at least every ARQ_CALL_PROGRESS_MS.
@@ -1647,7 +1890,8 @@ static void call_progress(uint64_t now)
                  ? (uint32_t)(tm->payload_bytes * 8 / tm->frame_duration_s + 0.5f) : 0;
     /* The modem's speed levels (modem.c, bitrate_level_from_payload_mode),
      * and 16 for the control mode, which it never reports. */
-    uint32_t level = mode == MERCURY_MODE_MFSK ? 100 : mode == MERCURY_MODE_MFSK_N32 ? 103 :
+    int geom = mercury_mode_mfsk_geom(mode);   /* a short connect frame's: its floor's */
+    uint32_t level = geom == MERCURY_MODE_MFSK ? 100 : geom == MERCURY_MODE_MFSK_N32 ? 103 :
                      mode == MERCURY_MODE_MFSK_W2 ? 104 : mode == MERCURY_MODE_PSK3 ? 110 : 16;
     arq_tnc_send_bitrate(level, bps);
 }
@@ -1887,7 +2131,8 @@ static void abort_hold(uint64_t now)
  * ends and the FSM answers it a pass later, with the PENDING of the call
  * (cb_notify_pending), and a CANCELPENDING in between would let the host go.
  * A frame that is not a CALL for us -- another session's, a station calling
- * someone else -- holds the host for its length and the grace, no more.
+ * someone else -- holds the host for its length and the grace, no more; one
+ * we answer without a session, until our answer is out and the grace after it.
  * A lock that outlasts any frame (ARQ_ARRIVAL_MAX_MS) is noise: released, and
  * not held again until it has gone.
  *
@@ -1948,9 +2193,28 @@ static void arrival_hold(uint64_t now)
         g_arrival_noise = false;
     if (!idle)
     {
-        /* A session has taken over (its own notices follow), or we are keyed,
-         * or the host has asked for the radio back: nothing of this hold left
-         * to say. */
+        /* Keyed while LISTENING: the frame that held the host is being
+         * answered (a caller's repeated DISCONNECT, a stale ACCEPT).  The hold
+         * goes on to the answer's end, and the grace after it: dropped here,
+         * its CANCELPENDING never came.  The bound is for a TX_COMPLETE that
+         * never does. */
+        if (g_arrival_ms && g_sess.conn_state == ARQ_CONN_LISTENING && g_sess.teardown != ARQ_TD_HOLDING)
+        {
+            g_arrival_gone_ms = 0;
+            if (now - g_arrival_ms < 2 * ARQ_ARRIVAL_MAX_MS)
+            {
+                if (now - g_arrival_last_ms >= ARQ_PENDING_HOLD_MS)
+                {
+                    arq_tnc_send_pending();
+                    g_arrival_last_ms = now;
+                }
+                return;
+            }
+            arq_tnc_send_cancelpending();
+            HLOGW(LOG_COMP, "Keyed for longer than any answer: the scanner released");
+        }
+        /* A session has taken over (its own notices follow), or the host has
+         * asked for the radio back: nothing of this hold left to say. */
         g_arrival_ms = g_arrival_gone_ms = 0;
         return;
     }
@@ -2203,7 +2467,7 @@ static bool sid_answering(void)
 }
 
 /* The host's CONNECT: held behind the ID (true), or for the FSM as before.
- * Under g_sess_lock, on the command bridge. */
+ * Under g_sess_lock, on the event loop. */
 static bool sid_hold_connect(const char *call)
 {
     /* A session that is not ending: the FSM's, as before (ignored). */
@@ -2242,6 +2506,9 @@ static bool sid_cancel_connect(const char *why)
     if (!g_sid_connect[0])
         return false;
     HLOGI(LOG_COMP, "%s: the CONNECT to %s held for the station ID is cancelled", why, g_sid_connect);
+    /* No FSM session may ever have existed for this CONNECT. Retire
+     * its ring, held and in-transit bytes before releasing the hold. */
+    retire_host_writes();
     g_sid_connect[0] = '\0';
     atomic_store(&g_sid_holding, false);
     station_id_unowe(&g_sid, STATION_ID_OWED_CALL);
@@ -2347,6 +2614,18 @@ void arq_station_id_heard(const char *call, float snr)
         arq_tnc_send_idheard(call, (int)lroundf(snr));
 }
 
+/* A detached event, in queue order. Under g_sess_lock. */
+static void dispatch_queued(const arq_event_t *ev)
+{
+    arrival_note_rival(ev);
+    if (ev->id == ARQ_EV_APP_STOP_LISTEN)
+        sid_release_for_listen_off();
+    if (ev->id == ARQ_EV_APP_CONNECT)
+        dispatch_connect(ev);
+    else
+        count_listen_end(arq_fsm_dispatch_ends_listening(&g_sess, ev));
+}
+
 static void *arq_event_loop_worker(void *arg)
 {
     (void)arg;
@@ -2379,14 +2658,12 @@ static void *arq_event_loop_worker(void *arg)
         arq_event_t ev;
         while (evq_pop_locked(&ev) && n < ARQ_EV_QUEUE_CAP)
             events[n++] = ev;
+        pthread_cond_signal(&g_evq_room);
         pthread_mutex_unlock(&g_evq_lock);
 
         pthread_mutex_lock(&g_sess_lock);
         for (size_t i = 0; i < n; i++)
-        {
-            arrival_note_rival(&events[i]);
-            count_listen_end(arq_fsm_dispatch_ends_listening(&g_sess, &events[i]));
-        }
+            dispatch_queued(&events[i]);
         sid_end_answer();
 
         /* Fire deadline */
@@ -2417,12 +2694,26 @@ static void *arq_event_loop_worker(void *arg)
  * Incoming frame handling (called from modem.c worker)
  * ====================================================================== */
 
+/* Use the frame the decoder checked. The current modem seed may
+ * already be a later call's, even before we enqueue the event. */
+static void enqueue_round(arq_event_t *ev, const uint8_t *frame, size_t size)
+{
+    if (!frame || size <= 2 || size - 2 > sizeof(ev->payload))
+        return;
+    ev->payload_len = size - 2;
+    memcpy(ev->payload, frame, ev->payload_len);
+    uint16_t wire = (uint16_t)((frame[size - 2] << 8) | frame[size - 1]);
+    ev->rx_frame_seed = wire ^ freedv_gen_crc16(ev->payload, (int)ev->payload_len);
+    if (!ev->rx_frame_seed)
+        return;
+    ARQ_TRACE(ARQ_TR_RX_FRAME, 0xCA, (uint8_t)(ev->from_control ? 1 : 0), (uint16_t)ev->payload_len);
+    evq_push(ev);
+}
+
 /* A frame that passed the session's seeded CRC: the carousel data plane's. */
 void arq_handle_carousel_frame(const uint8_t *data, size_t frame_size, int mode,
                                bool from_control, float rx_snr, uint32_t age_ms, float fade_db)
 {
-    if (!data || frame_size == 0)
-        return;
     arq_event_t ev = {0};
     ev.id           = ARQ_EV_RX_CAROUSEL;
     ev.mode         = mode;
@@ -2430,10 +2721,7 @@ void arq_handle_carousel_frame(const uint8_t *data, size_t frame_size, int mode,
     ev.rx_snr       = rx_snr;
     ev.rx_age_ms    = age_ms;
     ev.rx_fade_db   = fade_db;
-    ev.payload_len  = frame_size < sizeof(ev.payload) ? frame_size : sizeof(ev.payload);
-    memcpy(ev.payload, data, ev.payload_len);
-    ARQ_TRACE(ARQ_TR_RX_FRAME, 0xCA, (uint8_t)(from_control ? 1 : 0), (uint16_t)frame_size);
-    evq_push(&ev);
+    enqueue_round(&ev, data, frame_size);
 }
 
 /* Dump a connect frame's raw bytes at TRACE level.  A CALL/ACCEPT control
@@ -2456,6 +2744,9 @@ bool arq_handle_incoming_connect_frame(uint8_t *data, size_t frame_size, float r
                                        uint32_t age_ms)
 {
     if (!data || frame_size < 2) return false;
+    /* arq:short_connect off: a short connect frame is neither answered nor
+     * taken for an answer, whatever decoder it came from. */
+    if (mercury_mode_is_mfsk_sc(mode) && !atomic_load(&arq_short_connect)) return false;
 
     bool is_accept = (data[ARQ_CONNECT_SESSION_IDX] & ARQ_CONNECT_ACCEPT_FLAG) != 0;
     uint8_t session_id = 0;
@@ -2789,6 +3080,10 @@ int arq_init(size_t frame_size, int mode)
 
     init_model();
 
+
+    g_connect_sent = g_connect_handled = g_connect_floor = 0;
+    g_dial_count = 0;
+    g_dial_refused = false;
     g_app_tx_buf = circular_buf_init(g_app_tx_storage, APP_TX_BUF_SIZE);
     if (!g_app_tx_buf)
     {
@@ -2857,6 +3152,7 @@ int arq_init(size_t frame_size, int mode)
         g_running = false;
         pthread_mutex_lock(&g_evq_lock);
         pthread_cond_broadcast(&g_evq_cond);
+        pthread_cond_broadcast(&g_evq_room);
         pthread_mutex_unlock(&g_evq_lock);
         arq_channel_bus_close(&g_bus);
         pthread_join(g_loop_tid, NULL);
@@ -2876,10 +3172,14 @@ void arq_shutdown(void)
     g_initialized = false;
     g_running     = false;
 
+    pthread_mutex_lock(&g_app_tx_mtx);
+    pthread_cond_broadcast(&g_tx_changed);
+    pthread_mutex_unlock(&g_app_tx_mtx);
     arq_channel_bus_close(&g_bus);
 
     pthread_mutex_lock(&g_evq_lock);
     pthread_cond_broadcast(&g_evq_cond);
+    pthread_cond_broadcast(&g_evq_room);
     pthread_mutex_unlock(&g_evq_lock);
 
     arq_modem_queue_shutdown();
@@ -2972,6 +3272,20 @@ bool arq_is_link_connected(void)
     return connected;
 }
 
+/* While a DISCONNECT reply is pending the old session will clear its
+ * own queue. A redial may already have replaced it, even between
+ * handle_cmd and the FSM taking the CONNECT. Under g_sess_lock. */
+static bool tx_idle_locked(void)
+{
+    if ((g_sess.conn_state != ARQ_CONN_DISCONNECTED && g_sess.conn_state != ARQ_CONN_LISTENING) ||
+        arq_fsm_notice_owed(&g_sess) || g_sess.pending_connect_call[0] || g_sid_connect[0])
+        return false;
+    pthread_mutex_lock(&g_submit_mtx);
+    bool idle = g_connect_sent == g_connect_handled;
+    pthread_mutex_unlock(&g_submit_mtx);
+    return idle;
+}
+
 /* For the TCP reactor, which must never wait on g_sess_lock: the event loop
  * holds it while it delivers received bytes, and a delivery larger than the
  * free room in data_rx_buffer_arq waits there for the reactor to drain it.
@@ -2983,8 +3297,7 @@ bool arq_call_in_progress(void)
 {
     if (pthread_mutex_trylock(&g_sess_lock) != 0)
         return true;             /* the event loop is at work: say a call, the safe answer */
-    bool call = g_initialized && g_sess.conn_state != ARQ_CONN_DISCONNECTED &&
-                g_sess.conn_state != ARQ_CONN_LISTENING;
+    bool call = g_initialized && !tx_idle_locked();
     pthread_mutex_unlock(&g_sess_lock);
     return call;
 }
@@ -3057,11 +3370,8 @@ size_t arq_discard_stale_tx(void)
      * between.  g_app_tx_mtx inside it, the order the FSM's dispatch takes
      * them in (cb_tx_read).
      *
-     * Not covered: a CONNECT still on the command bus.  It reaches the ARQ
-     * thread asynchronously, so for a few ms after the host sends it the
-     * state is still DISCONNECTED, and a host that writes its first bytes
-     * and closes its data socket inside that window loses them.  No known
-     * host reopens its data socket right after CONNECT.
+     * A CONNECT already submitted, but not yet seen by the FSM, also
+     * reserves its bytes. tx_idle_locked checks the two dial counters.
      *
      * Bytes the client wrote just before it closed may still be on the
      * payload bus, and must land before the last clear or they go out on the
@@ -3082,15 +3392,14 @@ size_t arq_discard_stale_tx(void)
 
         if (!sess_lock_for_reactor())
             break;       /* busy for a second: a session is at work, not idle */
-        idle = (g_sess.conn_state == ARQ_CONN_DISCONNECTED ||
-                g_sess.conn_state == ARQ_CONN_LISTENING);
+        idle = tx_idle_locked();
         if (idle)
         {
             pthread_mutex_lock(&g_app_tx_mtx);
             size_t n = size_buffer(g_app_tx_buf);
             if (n > 0)
             {
-                clear_buffer(g_app_tx_buf);
+                reset_tx_locked();
                 dropped += n;
             }
             pthread_mutex_unlock(&g_app_tx_mtx);
@@ -3115,8 +3424,13 @@ size_t arq_discard_stale_tx(void)
 
 int arq_queue_data(const uint8_t *data, size_t len)
 {
-    if (!data || len == 0) return -1;
-    int rc = write_buffer(g_app_tx_buf, (uint8_t *)data, len);
+    if (!data || len == 0 || len > APP_TX_BUF_SIZE || !g_initialized) return -1;
+    pthread_mutex_lock(&g_submit_mtx);
+    uint64_t connect_id = g_connect_sent;
+    bool valid = claim_write(connect_id);
+    pthread_mutex_unlock(&g_submit_mtx);
+    if (!valid) return -1;
+    int rc = queue_app_bytes(data, len, connect_id);
     if (rc == 0)
     {
         arq_event_t ev = { .id = ARQ_EV_APP_DATA_READY };
@@ -3163,10 +3477,9 @@ int arq_set_listen_mode(int mode)
 
 void arq_set_active_modem_mode(int mode, size_t frame_size)
 {
-    /* Only record payload_mode for data modes: a control-mode TX switch
-     * (DATAC16) must not overwrite it. */
+    /* Neither the long nor the short control TX changes the payload mode. */
     pthread_mutex_lock(&g_sess_lock);
-    if (mode != g_sess.control_mode)
+    if (mode != g_sess.control_mode && mode != ARQ_CONTROL_MODE_FAST)
         g_sess.payload_mode = mode;
     pthread_mutex_unlock(&g_sess_lock);
     pthread_mutex_lock(&g_conn_lock);
@@ -3227,10 +3540,12 @@ void arq_update_link_metrics(int sync, float snr, int rx_status, bool frame_deco
     if (frame_decoded && snr > -100.0f && snr < 100.0f)
     {
         pthread_mutex_lock(&g_sess_lock);
-        if (g_sess.local_snr_x10 == 0)
-            g_sess.local_snr_x10 = (int)(snr * 10.0f);
-        else
-            g_sess.local_snr_x10 = (g_sess.local_snr_x10 * 3 + (int)(snr * 10.0f)) / 4;
+        if (g_sess.conn_state != ARQ_CONN_LISTENING && g_sess.conn_state != ARQ_CONN_DISCONNECTED)
+        {
+            int sample = (int)(snr * 10.0f);
+            g_sess.local_snr_x10 = g_sess.local_snr_x10 == ARQ_SNR_X10_UNKNOWN
+                                   ? sample : (g_sess.local_snr_x10 * 3 + sample) / 4;
+        }
         pthread_mutex_unlock(&g_sess_lock);
     }
 }
@@ -3316,30 +3631,62 @@ bool arq_wait_tcp_cmds_handled(int timeout_ms)
     return true;
 }
 
+void arq_abandon_tcp_piece(uint64_t *ticket)
+{
+    if (!ticket || *ticket == UINT64_MAX) return;
+    pthread_mutex_lock(&g_submit_mtx);
+    release_write(*ticket, false);
+    *ticket = UINT64_MAX;
+    pthread_mutex_unlock(&g_submit_mtx);
+}
+
 int arq_submit_tcp_payload(const uint8_t *data, size_t len)
 {
-    if (!data || len == 0 || !g_initialized) return -1;
-
-    /* Persist only bytes that were actually accepted for transmission: the bus
-     * rejects on EAGAIN (full) and EINVAL (oversized), and a message that never
-     * went out must not be replayed as if it had. */
-    int rc = arq_channel_bus_try_send_payload(&g_bus, data, len);
-    if (rc == 0)
-    {
-        atomic_fetch_add(&g_payload_sent, 1);
-        char my_call[CALLSIGN_MAX_SIZE], src[CALLSIGN_MAX_SIZE], dst[CALLSIGN_MAX_SIZE];
-        arq_conn_get_calls(my_call, src, dst, CALLSIGN_MAX_SIZE);
-        const char *peer = (dst[0] && strcmp(dst, my_call) != 0) ? dst : src;
-        msg_store_feed(MSG_PLANE_ARQ, MSG_DIR_TX, peer, data, len);
-    }
-
+    uint64_t ticket = UINT64_MAX;
+    int rc = arq_submit_tcp_piece(data, len, &ticket);
+    if (rc != 0)
+        arq_abandon_tcp_piece(&ticket);
     return rc;
 }
 
+int arq_submit_tcp_piece(const uint8_t *data, size_t len, uint64_t *ticket)
+{
+    if (!data || len == 0 || !g_initialized || !ticket)
+    {
+        errno = EINVAL;
+        return -1;
+    }
+
+    pthread_mutex_lock(&g_submit_mtx);
+    if (*ticket == UINT64_MAX)
+    {
+        if (!claim_write(g_connect_sent))
+        {
+            pthread_mutex_unlock(&g_submit_mtx);
+            return -1;
+        }
+        *ticket = g_connect_sent;
+    }
+    else if (tx_retired(*ticket))
+    {
+        release_write(*ticket, false);
+        *ticket = UINT64_MAX;
+        pthread_mutex_unlock(&g_submit_mtx);
+        return 0;    /* release a held piece that no longer has a call */
+    }
+    int rc = arq_channel_bus_try_send_payload(&g_bus, data, len, *ticket);
+    if (rc == 0)
+    {
+        *ticket = UINT64_MAX;   /* the payload bridge now owns the write */
+        atomic_fetch_add(&g_payload_sent, 1);
+    }
+    pthread_mutex_unlock(&g_submit_mtx);
+    return rc;
+}
 void clear_connection_data(void)
 {
     pthread_mutex_lock(&g_app_tx_mtx);
-    clear_buffer(g_app_tx_buf);
+    reset_tx_locked();
     pthread_mutex_unlock(&g_app_tx_mtx);
     clear_buffer(data_rx_buffer_arq);
     clear_buffer(data_tx_buffer_arq);

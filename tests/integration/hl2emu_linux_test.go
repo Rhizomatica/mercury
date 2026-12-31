@@ -233,10 +233,11 @@ func (p *hl2RadioPair) clock(ctx context.Context) {
 			peer := p.st[1-i]
 			peer.mu.Lock()
 			heard := peer.air
-			same := peer.txFreq != 0 && peer.txFreq == s.rxFreq
+			txFreq := peer.txFreq
 			peer.mu.Unlock()
 
 			s.mu.Lock()
+			same := txFreq != 0 && txFreq == s.rxFreq
 			if !s.streaming {
 				s.mu.Unlock()
 				continue
