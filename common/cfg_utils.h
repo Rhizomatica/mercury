@@ -100,6 +100,7 @@
 #define CFG_KEY_ARQ_RUNG7                     "arq:rung7"
 #define CFG_KEY_ARQ_STEADY_CLIMB              "arq:steady_climb"
 #define CFG_KEY_ARQ_DEAF_MFSK_KEEP            "arq:deaf_mfsk_keep"
+#define CFG_KEY_ARQ_FIRST_POLL_FLOOR          "arq:first_poll_floor"
 #define CFG_KEY_ARQ_MFSK_TX_ONLY              "arq:mfsk_tx_only"
 #define CFG_KEY_ARQ_MAX_KEYDOWN_S             "arq:max_keydown_s"
 #define CFG_KEY_ARQ_STATION_ID                "arq:station_id"
@@ -247,6 +248,10 @@ typedef struct {
                                          * peer's control only on MFSK keeps
                                          * an MFSK rung above the floor that
                                          * delivers.  Default false.         */
+    bool     first_poll_floor;          /* ARQ: as the caller, a first poll
+                                         * that goes unanswered goes again on
+                                         * the MFSK floor, until the peer is
+                                         * heard.  Default false.            */
     bool     mfsk_tx_only;              /* ARQ: transmit MFSK only (FSK-only
                                          * radios).  Default false.          */
     int      max_keydown_s;             /* ARQ: longest carousel round asked

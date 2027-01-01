@@ -1318,6 +1318,8 @@ static void car_start(arq_session_t *sess, const arq_event_t *first, uint64_t no
     car_seed_ctl_deaf(sess->car, sess->car_ctl_deaf,
                       ARQ_TX_MFSK_ONLY ? CAR_DEAF_MFSK_TX : sess->car_peer_ctl_deaf);
     car_seed_snr(sess->car, sess->car_my_snr, is_caller ? sess->car_call_snr : NAN);
+    if (is_caller)
+        car_seed_accept_mode(sess->car, sess->call_rx_mode);
     /* The session's compression decision reaches the car only now, after
      * car_init (which would wipe it), on both ends: what was offered and
      * answered is the same at both (#506). */
