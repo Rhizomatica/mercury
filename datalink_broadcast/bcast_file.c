@@ -152,6 +152,41 @@ uint8_t *bcast_bundle_build(const char *path, size_t *out_len,
     return bundle;
 }
 
+/* Is this a name a receiver may create a file under?  The name comes off the air, from a
+ * station nobody has authenticated unless [crypto] mode = required, and becomes a path in
+ * the receive directory.  Refused: a separator ('/', '\\'), the dot names, ':' (a drive
+ * letter or an NTFS stream on Windows), control characters, and the Windows device names
+ * (CON, NUL, COM1 ..., with or without an extension).  The name need not be NUL-terminated. */
+static bool bcast_name_ok(const char *name, size_t n)
+{
+    if (n == 0)
+        return false;
+    for (size_t i = 0; i < n; i++)
+    {
+        unsigned char c = (unsigned char)name[i];
+        if (c < 0x20 || c == 0x7f || c == '/' || c == '\\' || c == ':')
+            return false;
+    }
+    if (name[0] == '.' && (n == 1 || (n == 2 && name[1] == '.')))
+        return false;
+
+    /* Windows device names: the part before the first '.', trailing spaces ignored. */
+    size_t b = 0;
+    while (b < n && name[b] != '.') b++;
+    while (b > 0 && name[b - 1] == ' ') b--;
+    char base[5] = {0};
+    if (b == 3 || b == 4)
+        for (size_t i = 0; i < b; i++)
+            base[i] = (char)((name[i] >= 'a' && name[i] <= 'z') ? name[i] - 32 : name[i]);
+    if (b == 3 && (!strcmp(base, "CON") || !strcmp(base, "PRN") || !strcmp(base, "AUX") ||
+                   !strcmp(base, "NUL")))
+        return false;
+    if (b == 4 && (!strncmp(base, "COM", 3) || !strncmp(base, "LPT", 3)) &&
+        base[3] >= '1' && base[3] <= '9')
+        return false;
+    return true;
+}
+
 uint8_t *bcast_bundle_build_mem(const char *name, const uint8_t *data, size_t len,
                                 size_t *out_len, char *err, size_t errlen)
 {
@@ -159,8 +194,7 @@ uint8_t *bcast_bundle_build_mem(const char *name, const uint8_t *data, size_t le
     size_t namelen = strlen(name);
     if (namelen > BCAST_BUNDLE_NAME_MAX) { set_err(err, errlen, "file name is too long"); return NULL; }
     /* What the receiver refuses (bcast_bundle_parse), refused here first. */
-    if (strchr(name, '/') || strchr(name, '\\') || strchr(name, '\n') ||
-        !strcmp(name, ".") || !strcmp(name, ".."))
+    if (!bcast_name_ok(name, namelen))
     {
         set_err(err, errlen, "file name must be a plain name, no path");
         return NULL;
@@ -213,11 +247,8 @@ int bcast_bundle_parse(const uint8_t *buf, size_t len,
 
     /* Refuse anything that is not a bare filename: a receiver must never be
      * talked into writing outside its own directory. */
-    for (size_t i = 0; i < n; i++)
-        if (buf[4 + i] == '/' || buf[4 + i] == '\\' || buf[4 + i] == 0)
-            return -1;
-    if (buf[4] == '.' && (n == 1 || (n == 2 && buf[5] == '.')))
-        return -1;               /* "." and ".." */
+    if (!bcast_name_ok((const char *)buf + 4, n))
+        return -1;
 
     if (name && namelen)
     {
@@ -559,7 +590,7 @@ struct bcast_file_rx
     size_t    expect_bytes;
 
     char      last_path[600];
-    char      last_name[BCAST_BUNDLE_NAME_MAX + 1];
+    char      last_name[BCAST_BUNDLE_NAME_MAX + 8];   /* room for a ".NNN" after the longest name */
     bool      last_encrypted;   /* the last file arrived sealed with our key */
     char      err[192];
 };
@@ -816,8 +847,21 @@ bcast_rx_result_t bcast_file_rx_frame(bcast_file_rx_t *rx,
             payload_len = got;
         }
 
+        /* A file already under this name stays: the name came off the air, and a later
+         * transmission of the same one must not replace what was received before.  The
+         * newcomer gets ".1", ".2" ... after its name. */
         char path[600];
         snprintf(path, sizeof(path), "%s/%s", rx->dir, name);
+        for (int k = 1; k < 1000; k++)
+        {
+            FILE *ex = fopen(path, "rb");
+            if (!ex)
+                break;
+            fclose(ex);
+            int pl = snprintf(path, sizeof(path), "%s/%s.%d", rx->dir, name, k);
+            if (pl >= (int)sizeof(path))
+                break;
+        }
         FILE *of = fopen(path, "wb");
         if (!of)
             snprintf(rx->err, sizeof(rx->err), "cannot create the output file");
@@ -830,7 +874,9 @@ bcast_rx_result_t bcast_file_rx_frame(bcast_file_rx_t *rx,
             else
             {
                 snprintf(rx->last_path, sizeof(rx->last_path), "%s", path);
-                snprintf(rx->last_name, sizeof(rx->last_name), "%s", name);
+                const char *slash = strrchr(path, '/');
+                snprintf(rx->last_name, sizeof(rx->last_name), "%.*s", (int)sizeof(rx->last_name) - 1,
+                         slash ? slash + 1 : path);
                 out = BCAST_RX_COMPLETE;
             }
         }

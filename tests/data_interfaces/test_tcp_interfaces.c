@@ -2149,6 +2149,26 @@ void test_process_control_bytes_crlf_split_and_lf_only(void)
     TEST_ASSERT_EQUAL(0, line_len);
 }
 
+/* A line past TCP_BLOCK_SIZE is dropped whole: its tail is not a command of its own, so
+ * "<128 filler>LISTEN ON" does not listen, and the next line runs as usual. */
+void test_process_control_bytes_overlong_line_is_dropped_whole(void)
+{
+    char line_buf[TCP_BLOCK_SIZE + 1] = {0};
+    int line_len = 0;
+    uint8_t data[TCP_BLOCK_SIZE + 64];
+    memset(data, 'X', TCP_BLOCK_SIZE + 8);
+    memcpy(data + TCP_BLOCK_SIZE + 8, "LISTEN ON\r", 10);
+    process_control_bytes(line_buf, &line_len, data, TCP_BLOCK_SIZE + 8 + 10);
+    TEST_ASSERT_EQUAL(0, captured_cmd_count);
+    TEST_ASSERT_EQUAL(0, tcp_write_call_count);
+
+    /* the next line runs as usual */
+    const uint8_t next[] = "LISTEN OFF\r";
+    process_control_bytes(line_buf, &line_len, next, (ssize_t)(sizeof(next) - 1));
+    TEST_ASSERT_EQUAL(1, captured_cmd_count);
+    TEST_ASSERT_EQUAL_INT(ARQ_CMD_LISTEN_OFF, captured_cmd.type);
+}
+
 /* Empty lines are no commands: no reply, no WRONG. */
 void test_process_control_bytes_empty_lines_ignored(void)
 {
@@ -3873,6 +3893,7 @@ int main(void)
     RUN_TEST(test_process_control_bytes_multiline);
     RUN_TEST(test_process_control_bytes_crlf);
     RUN_TEST(test_process_control_bytes_crlf_split_and_lf_only);
+    RUN_TEST(test_process_control_bytes_overlong_line_is_dropped_whole);
     RUN_TEST(test_process_control_bytes_empty_lines_ignored);
     /* Status emitter tests */
     RUN_TEST(test_tnc_send_disconnected);

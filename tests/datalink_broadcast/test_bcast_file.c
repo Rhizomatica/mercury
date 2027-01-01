@@ -511,6 +511,93 @@ void test_bundle_parse_rejects_malformed_and_hostile_input(void)
     }
 }
 
+/* The name is a path in the receive directory, and it comes off the air: nothing that a
+ * Windows receiver would read as a drive, a stream or a device, and no control character.
+ * Names that only look like them (COM10, console, a leading dot) stay allowed. */
+static void assert_bytes_in_file(const char *path, const uint8_t *want, size_t n)
+{
+    uint8_t *b = malloc(n);
+    FILE *f = fopen(path, "rb");
+    TEST_ASSERT_NOT_NULL(f);
+    TEST_ASSERT_EQUAL_size_t(n, fread(b, 1, n, f));
+    fclose(f);
+    TEST_ASSERT_EQUAL_MEMORY(want, b, n);
+    free(b);
+}
+
+void test_bundle_parse_rejects_names_a_windows_receiver_would_misread(void)
+{
+    static const char *bad[] = { "C:x", "a:b", "file.txt:stream", "CON", "nul", "Aux.txt",
+                                 "PRN.tar.gz", "com1", "LPT9.x", "CON .txt", "a\x01b", "tab\there",
+                                 "del\x7f" };
+    static const char *good[] = { "COM10", "console", "com0", "lpt", "COMx", ".profile", "a.b.c",
+                                  "msg.txt", "CONFIG" };
+    char name[BCAST_BUNDLE_NAME_MAX + 1];
+    uint8_t buf[320];
+    for (int pass = 0; pass < 2; pass++)
+    {
+        unsigned cnt = pass ? sizeof(good) / sizeof(good[0]) : sizeof(bad) / sizeof(bad[0]);
+        for (unsigned i = 0; i < cnt; i++)
+        {
+            const char *nm = pass ? good[i] : bad[i];
+            size_t n = strlen(nm), body = n + 1 + 2;
+            memset(buf, 0, sizeof(buf));
+            buf[0] = (uint8_t)(body & 0xff); buf[1] = (uint8_t)(body >> 8);
+            memcpy(buf + 4, nm, n);
+            buf[4 + n] = '\n';
+            buf[4 + n + 1] = 'h'; buf[4 + n + 2] = 'i';
+            int rc = bcast_bundle_parse(buf, 4 + body, name, sizeof(name), NULL, NULL);
+            TEST_ASSERT_EQUAL_INT_MESSAGE(pass ? 0 : -1, rc, nm);
+            /* the sender refuses what the receiver would */
+            char err[96];
+            size_t ol = 0;
+            uint8_t *b = bcast_bundle_build_mem(nm, (const uint8_t *)"hi", 2, &ol, err, sizeof(err));
+            TEST_ASSERT_EQUAL_INT_MESSAGE(pass ? 1 : 0, b != NULL, nm);
+            free(b);
+        }
+    }
+}
+
+/* A second transmission under a name already received does not replace the first file. */
+void test_a_file_received_twice_under_one_name_keeps_both(void)
+{
+    char err[192] = {0};
+    const size_t N = 2000;
+    uint8_t *d1 = malloc(N), *d2 = malloc(N);
+    for (size_t i = 0; i < N; i++) { d1[i] = (uint8_t)(i * 7 + 3); d2[i] = (uint8_t)(i * 5 + 1); }
+    char dir[] = "/tmp/.mercury_bcast_dupdirXXXXXX";
+    TEST_ASSERT_NOT_NULL(mkdtemp(dir));
+    bcast_file_rx_t *rx = bcast_file_rx_open(0, dir, err, sizeof(err));
+    TEST_ASSERT_NOT_NULL_MESSAGE(rx, err);
+    char path1[600], path2[600], name2[300];
+    uint8_t *src[2] = { d1, d2 };
+    for (int round = 0; round < 2; round++)
+    {
+        bcast_file_tx_t *tx = bcast_file_tx_open_mem("same.txt", src[round], N, 0, 0, 0, err, sizeof(err));
+        TEST_ASSERT_NOT_NULL_MESSAGE(tx, err);
+        int fs = bcast_file_tx_frame_size(tx);
+        uint8_t *frame = malloc((size_t)fs);
+        int done = 0;
+        for (int i = 0; i < 5000 && !done; i++)
+        {
+            TEST_ASSERT_EQUAL_INT(fs, bcast_file_tx_next(tx, frame, (size_t)fs));
+            done = bcast_file_rx_frame(rx, frame, (size_t)fs) == BCAST_RX_COMPLETE;
+        }
+        TEST_ASSERT_TRUE_MESSAGE(done, "receiver never completed the file");
+        snprintf(round ? path2 : path1, 600, "%s", bcast_file_rx_last_path(rx));
+        if (round) snprintf(name2, sizeof(name2), "%s", bcast_file_rx_last_name(rx));
+        free(frame);
+        bcast_file_tx_close(tx);
+    }
+    TEST_ASSERT_TRUE(strcmp(path1, path2) != 0);
+    TEST_ASSERT_EQUAL_STRING("same.txt.1", name2);
+    assert_bytes_in_file(path1, d1, N);
+    assert_bytes_in_file(path2, d2, N);
+    remove(path1); remove(path2); rmdir(dir);
+    bcast_file_rx_close(rx);
+    free(d1); free(d2);
+}
+
 /* Periodic loss must not be able to starve the transfer.
  *
  * RaptorQ codes each source block independently, so a symbol for one block does
@@ -1072,6 +1159,8 @@ int main(void)
     RUN_TEST(test_bundle_round_trips_name_and_contents);
     RUN_TEST(test_bundle_sends_only_the_basename);
     RUN_TEST(test_bundle_parse_rejects_malformed_and_hostile_input);
+    RUN_TEST(test_bundle_parse_rejects_names_a_windows_receiver_would_misread);
+    RUN_TEST(test_a_file_received_twice_under_one_name_keeps_both);
     RUN_TEST(test_clean_channel_recovers_the_file);
     RUN_TEST(test_lossy_channel_recovers_the_file);
     RUN_TEST(test_small_robust_mode_recovers_the_file);
