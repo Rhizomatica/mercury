@@ -326,6 +326,7 @@ struct OFDM *ofdm_create(const struct OFDM_CONFIG *config) {
     ofdm->acq_fold_coarse_mx[i] = 0.0f;
   }
   ofdm->acq_fold_inv = NULL;
+  ofdm->acq_fold_inv_fftw = NULL;
   ofdm->acq_fold_buf = NULL;
   ofdm->acq_fold_nfft = 0;
   ofdm->acq_fold_tstep = 0;
@@ -756,6 +757,13 @@ void ofdm_destroy(struct OFDM *ofdm) {
   if (ofdm->acq_fwd) KISS_FFT_FREE(ofdm->acq_fwd);
   if (ofdm->acq_inv) KISS_FFT_FREE(ofdm->acq_inv);
   if (ofdm->acq_buf) FREE(ofdm->acq_buf);
+#endif
+#ifdef HAVE_FFTW3F
+  if (ofdm->acq_fold_inv_fftw) {
+    pthread_mutex_lock(&acq_plan_lock);
+    fftwf_destroy_plan((fftwf_plan)ofdm->acq_fold_inv_fftw);
+    pthread_mutex_unlock(&acq_plan_lock);
+  }
 #endif
   if (ofdm->acq_fold_inv) KISS_FFT_FREE(ofdm->acq_fold_inv);
   if (ofdm->acq_fold_buf) FREE(ofdm->acq_fold_buf);
@@ -1920,6 +1928,27 @@ static bool acq_fold_prepare(struct OFDM *ofdm, int nfft, int tstep) {
     return false;
   }
 
+  void *inv_fftw = NULL;
+#ifdef HAVE_FFTW3F
+  /* The fold's inverse runs on fixed arrays (C_fold, c_dec in fold_buf): plan on those.
+   * UNALIGNED, as MALLOC does not promise FFTW's alignment.  ESTIMATE for the
+   * same reasons as the stock plans.  A failure leaves kiss_fft in use. */
+  if (acq_fold_test_alloc_ok(ofdm)) {
+    kiss_fft_cpx *Cf = fold_buf + 2 * (size_t)nfft, *cd = Cf + nfft_dec;
+    pthread_mutex_lock(&acq_plan_lock);
+    inv_fftw = fftwf_plan_dft_1d(nfft_dec, (fftwf_complex *)Cf, (fftwf_complex *)cd,
+                                 FFTW_BACKWARD, FFTW_ESTIMATE | FFTW_UNALIGNED);
+    pthread_mutex_unlock(&acq_plan_lock);
+  }
+#endif
+#ifdef HAVE_FFTW3F
+  if (ofdm->acq_fold_inv_fftw) {
+    pthread_mutex_lock(&acq_plan_lock);
+    fftwf_destroy_plan((fftwf_plan)ofdm->acq_fold_inv_fftw);
+    pthread_mutex_unlock(&acq_plan_lock);
+  }
+#endif
+  ofdm->acq_fold_inv_fftw = inv_fftw;
   if (ofdm->acq_fold_inv) KISS_FFT_FREE(ofdm->acq_fold_inv);
   if (ofdm->acq_fold_buf) FREE(ofdm->acq_fold_buf);
   ofdm->acq_fold_inv = inv_dec;
@@ -2178,6 +2207,11 @@ static float acq_fold_coarse_one(struct OFDM *ofdm, int *t_est, float *foff_est,
     int k0 = (int)llrint((double)nfft * (double)afcoarse / (double)ofdm->fs);
     ofdm_acq_fold_product(&A[0].r, &B[0].r, &C_fold[0].r, nfft, nfft_dec, tstep, k0);
 
+#ifdef HAVE_FFTW3F
+    if (ofdm->acq_fold_inv_fftw)
+      fftwf_execute_dft((fftwf_plan)ofdm->acq_fold_inv_fftw, (fftwf_complex *)C_fold, (fftwf_complex *)c_dec);
+    else
+#endif
     kiss_fft((kiss_fft_cfg)ofdm->acq_fold_inv, C_fold, c_dec);
 
     for (int u = 0, t = 0; t < Ncorr; u++, t += tstep) {
