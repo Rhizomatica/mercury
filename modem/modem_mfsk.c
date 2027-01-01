@@ -254,6 +254,10 @@ typedef struct {
     long  carrier2_abs[MFSK_CS_SLOTS];  /* others, begun inside a burst that is held (#691), or -1 */
     bool  carrier_judged;  /* the cached carrier was re-correlated once with its whole window in view: the verdict holds */
     bool  carrier2_judged[MFSK_CS_SLOTS];
+    bool  carrier2_cont[MFSK_CS_SLOTS];   /* the continuation test (mfsk_cs_continues) passed: a burst, not a phantom */
+    long  cs_gone_start;   /* where a carrier that has expired began, or -1: the main carrier's start when it expires, the earliest
+                            * start among the slots' -- the host of one begun inside it.  With one burst inside another the
+                            * later one's end is forgotten, which only errs toward holding */
     long  cs_hit_abs[16];  /* the last carrier hits, in input samples, for the tests (a ring: cs_nhits counts them all) */
     int   cs_nhits;
     long  pre_scan_abs;    /* preamble offsets below this were searched: none, or -1 */
@@ -275,7 +279,8 @@ static void mfsk_cs_forget(mfsk_modem_t *h)
 {
     h->carrier_abs = h->carrier_scan_abs = -1;
     h->carrier_judged = false;
-    for (int i = 0; i < MFSK_CS_SLOTS; i++) { h->carrier2_abs[i] = -1; h->carrier2_judged[i] = false; }
+    for (int i = 0; i < MFSK_CS_SLOTS; i++) { h->carrier2_abs[i] = -1; h->carrier2_judged[i] = false; h->carrier2_cont[i] = false; }
+    h->cs_gone_start = -1;
 }
 
 /* Windowed-sinc low-pass (matches the harness). */
@@ -1508,20 +1513,126 @@ static void mfsk_cs_add(mfsk_modem_t *h, long pos)
     }
     h->carrier2_abs[slot] = pos;
     h->carrier2_judged[slot] = false;
+    h->carrier2_cont[slot] = false;
     mfsk_cs_hit(h, pos);
+}
+
+/* How much of K symbols' energy sits in each stream's strongest tone bin, read on the bins
+ * of dial hypothesis hy, from bf[from] on, symbol by symbol on x's own grid.  A burst puts
+ * one tone of M per stream and symbol up, so the share is high; noise spreads its energy over
+ * all M bins, and the strongest of M exponentials is H_M / M of the sum on average (H_M the
+ * harmonic number).  A ratio of two energies of the same stretch: a gain control, which
+ * scales both alike, cannot move it, and neither can the level of the audio before.
+ * Returns the share divided by H_M / M (1 for noise), or -1 when the stretch is not in bf. */
+static double mfsk_cs_tone_share(const mfsk_modem_t *h, long from, int K, int hy)
+{
+    if (from < 0 || from + (long)K * h->Nr + h->Nr > h->bf_len)
+        return -1.0;
+    double hb = (double)(h->hyp_lo + hy);
+    double emax_sum = 0.0, etot = 0.0;
+    for (int s = 0; s < K; s++) {
+        double complex sym[MFSK_NFFT_MAX * 2], rmv[MFSK_NFFT_MAX], ff[MFSK_NFFT_MAX], dep[MFSK_NCAR];
+        double ph = -M_PI * hb / (double)h->nfft_r;
+        double complex w = cos(ph) + I * sin(ph), p = 1.0;
+        for (int n = 0; n < h->Nr; n++, p *= w)
+            sym[n] = h->bf[from + (long)s * h->Nr + n] * p;
+        ofdm_gi_remover(&h->orx, sym, rmv);
+        ofdm_fft(&h->orx, rmv, ff);
+        ofdm_zero_depadder(&h->orx, ff, dep);
+        for (int st = 0; st < h->m.nStreams; st++) {
+            double emax = 0.0;
+            for (int t = 0; t < h->m.M; t++) {
+                double complex v = dep[h->m.stream_offsets[st] + t];
+                double e = creal(v * conj(v));
+                etot += e;
+                if (e > emax) emax = e;
+            }
+            emax_sum += emax;
+        }
+    }
+    if (etot <= 0.0)
+        return -1.0;
+    double hm = 0.0;
+    for (int t = 1; t <= h->m.M; t++) hm += 1.0 / t;
+    return (emax_sum / etot) / (hm / (double)h->m.M);
+}
+
+/* The continuation test (#691, #802 follow-up).  A carrier x that began inside another held
+ * burst (its host) is still on the air once the host has ended and its postamble has gone by;
+ * a phantom -- a preamble-shaped stretch of the host's payload -- is noise there.  Once that
+ * stretch is in view, read CS_CONT_K of x's symbols on its own grid and compare how much of
+ * their energy sits in each stream's strongest tone bin with what noise gives
+ * (mfsk_cs_tone_share): a burst puts one tone of M up per symbol, noise spreads over all M.
+ * A share under CS_CONT_SHARE times the noise's: x was a phantom.  It is a ratio of two
+ * energies of the same stretch, so a receiver's gain control, which a comparison with the
+ * audio before the host cannot allow for, does not move it.
+ * 1: x is a burst, 0: a phantom (release it), -1: no verdict -- yet, or at all (no host known,
+ * the burst ends before the stretch, the stretch is not in the window).  x stays held on -1:
+ * a real burst must not be released for want of evidence.  The hosts are the other held
+ * carriers that began before x, and the one that expired (cs_gone_start).
+ * Only the narrow (MFSK500) geometry is judged: there a phantom can hold sync for several
+ * seconds, and the test's gain is almost all there.  On the wider modes it loses a real station
+ * in a slow fade (MFSK2K at -3 dB, 0.2 Hz: 9 of 36 runs against 3 without the test, #820
+ * review), so x stays held as it did before the test. */
+#define CS_CONT_K      32      /* symbols of power compared (K=16 at 1.12 released real bursts at -10 dB) */
+#define CS_CONT_SHARE  1.30    /* tone share over what noise gives (1.0): phantoms read 0.95-1.14 in 92 looks, real bursts 1.18 and up, most 2 and up */
+#define CS_CONT_MARGIN 12      /* symbols past the host's postamble before the stretch begins */
+static int mfsk_cs_continues(const mfsk_modem_t *h, int self, long x, int burst)
+{
+    if (h->lpf_taps != MFSK_LPF_NARROW_TAPS)
+        return -1;
+    long host_start = -1, host_end = -1;
+    long cand[MFSK_CS_SLOTS + 2];
+    int n = 0;
+    cand[n++] = h->carrier_abs;
+    for (int j = 0; j < MFSK_CS_SLOTS; j++)
+        if (j != self) cand[n++] = h->carrier2_abs[j];
+    cand[n++] = h->cs_gone_start;
+    for (int j = 0; j < n; j++)
+        if (cand[j] >= 0 && cand[j] < x) {
+            if (host_start < 0 || cand[j] < host_start) host_start = cand[j];
+            if (cand[j] + burst > host_end) host_end = cand[j] + burst;
+        }
+    if (host_start < 0)
+        return -1;
+    host_end += (long)(h->P + CS_CONT_MARGIN) * h->Nr;
+    long n0 = (host_end - x + h->Nr - 1) / h->Nr;       /* symbols into x where the stretch begins */
+    if (n0 < h->P) n0 = h->P;
+    if (n0 + CS_CONT_K > h->P + h->NPAY)
+        return -1;                                       /* x ends before there is a stretch past the host */
+    long from = x - h->b_abs + n0 * h->Nr;
+    double share = -1.0;
+    for (int hy = 0; hy < h->nhyp; hy++) {
+        if (h->freq_locked && hy != h->freq_hb - h->hyp_lo) continue;
+        double q = mfsk_cs_tone_share(h, from, CS_CONT_K, hy);
+        if (q > share) share = q;
+    }
+    if (share < 0.0)
+        return -1;
+    return share >= CS_CONT_SHARE ? 1 : 0;
 }
 
 static int mfsk_carrier_sense(mfsk_modem_t *h, int search_len)
 {
     int burst = (h->P + h->NPAY) * h->Nr;
     long end_abs = h->b_abs + h->bf_len;
+    long was = h->carrier_abs;
     int held = mfsk_cs_alive(h, &h->carrier_abs, &h->carrier_judged, end_abs, burst);
     long latest = held ? h->carrier_abs : -1;
-    for (int i = 0; i < MFSK_CS_SLOTS; i++)
+    if (!held && was >= 0 && was + burst <= end_abs) h->cs_gone_start = was;
+    for (int i = 0; i < MFSK_CS_SLOTS; i++) {
+        long was2 = h->carrier2_abs[i];
         if (mfsk_cs_alive(h, &h->carrier2_abs[i], &h->carrier2_judged[i], end_abs, burst)) {
+            if (!h->carrier2_cont[i]) {
+                int v = mfsk_cs_continues(h, i, h->carrier2_abs[i], burst);
+                if (v == 0) { h->carrier2_abs[i] = -1; h->carrier2_judged[i] = false; continue; }
+                if (v > 0) h->carrier2_cont[i] = true;
+            }
             held = 1;
             if (h->carrier2_abs[i] > latest) latest = h->carrier2_abs[i];
-        }
+        } else if (was2 >= 0 && was2 + burst <= end_abs && (h->cs_gone_start < 0 || was2 < h->cs_gone_start))
+            h->cs_gone_start = was2;
+    }
     if (held) {
         /* A burst is arriving, and another station's preamble can begin inside it: carrier
          * sense must see that one too (a lost burst is often lost because of it).  Look at
