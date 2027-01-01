@@ -130,6 +130,13 @@ void ofdm_acq_rotate_mul(const float *A, const float *B, float *C, int nfft, int
 void ofdm_set_timing_mx_thresh(struct OFDM *, float);
 void ofdm_set_bad_uw_errors(struct OFDM *, int);
 float ofdm_get_timing_mx_thresh(struct OFDM *);
+/* One frequency hypothesis of the folded acquisition search, over interleaved
+ * (re, im) floats: C[j] = sum over the tstep blocks r of
+ * A[r * nfft_dec + j] * conj(B[(j + r * nfft_dec - k0) mod nfft]), j < nfft_dec.
+ * |k0| < nfft, nfft == tstep * nfft_dec, no overlap.  Exposed so
+ * tests/modem/test_acq_fold_product.c can hold it to the original loop. */
+void ofdm_acq_fold_product(const float *A, const float *B, float *C, int nfft,
+                           int nfft_dec, int tstep, int k0);
 int ofdm_get_bad_uw_errors(struct OFDM *);
 /* Acquisition telemetry for the offset study: the acceptance metric, the
  * coarse frequency estimate (grid hypothesis + refinement) and the tracked
