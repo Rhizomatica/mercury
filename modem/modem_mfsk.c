@@ -8,7 +8,6 @@
 #include "mfsk.h"
 #include "mfsk_ofdm.h"
 #include "mfsk_sync.h"
-#include "mfsk_cs_power.h"
 #include "mfsk_ldpc.h"
 
 /* How much may be Chase-combined before the accumulator is abandoned.  Sized
@@ -253,7 +252,9 @@ typedef struct {
     bool  carrier_judged;  /* the cached carrier was re-correlated once with its whole window in view: the verdict holds */
     bool  carrier2_judged[MFSK_CS_SLOTS];
     bool  carrier2_cont[MFSK_CS_SLOTS];   /* the continuation test (mfsk_cs_continues) passed: a burst, not a phantom */
-    long  cs_gone_start;   /* the last held carrier to expire: where it began, or -1 -- the host of one begun inside it */
+    long  cs_gone_start;   /* where a carrier that has expired began, or -1: the main carrier's start when it expires, the earliest
+                            * start among the slots' -- the host of one begun inside it.  With one burst inside another the
+                            * later one's end is forgotten, which only errs toward holding */
     long  cs_hit_abs[16];  /* the last carrier hits, in input samples, for the tests (a ring: cs_nhits counts them all) */
     int   cs_nhits;
     long  pre_scan_abs;    /* preamble offsets below this were searched: none, or -1 */
@@ -1501,12 +1502,18 @@ static double mfsk_cs_tone_share(const mfsk_modem_t *h, long from, int K, int hy
  * 1: x is a burst, 0: a phantom (release it), -1: no verdict -- yet, or at all (no host known,
  * the burst ends before the stretch, the stretch is not in the window).  x stays held on -1:
  * a real burst must not be released for want of evidence.  The hosts are the other held
- * carriers that began before x, and the last one to expire. */
+ * carriers that began before x, and the one that expired (cs_gone_start).
+ * Only the narrow (MFSK500) geometry is judged: there a phantom can hold sync for several
+ * seconds, and the test's gain is almost all there.  On the wider modes it loses a real station
+ * in a slow fade (MFSK2K at -3 dB, 0.2 Hz: 9 of 36 runs against 3 without the test, #820
+ * review), so x stays held as it did before the test. */
 #define CS_CONT_K      32      /* symbols of power compared (K=16 at 1.12 released real bursts at -10 dB) */
-#define CS_CONT_SHARE  1.30    /* tone share over what noise gives (1.0): phantoms read 0.95-1.14 in 92 looks, real bursts 2 and up */
+#define CS_CONT_SHARE  1.30    /* tone share over what noise gives (1.0): phantoms read 0.95-1.14 in 92 looks, real bursts 1.18 and up, most 2 and up */
 #define CS_CONT_MARGIN 12      /* symbols past the host's postamble before the stretch begins */
 static int mfsk_cs_continues(const mfsk_modem_t *h, int self, long x, int burst)
 {
+    if (h->lpf_taps != MFSK_LPF_NARROW_TAPS)
+        return -1;
     long host_start = -1, host_end = -1;
     long cand[MFSK_CS_SLOTS + 2];
     int n = 0;

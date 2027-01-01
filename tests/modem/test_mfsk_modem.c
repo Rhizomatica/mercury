@@ -1873,7 +1873,7 @@ void test_mfsk_modem_senses_a_burst_near_an_unsettled_tail(void)
  * carrier that held sync on a quiet channel for up to a phantom's whole length (#691).  The
  * scan for a second preamble (#802) cut the count of runs that hold; the continuation test
  * (mfsk_cs_continues) cuts how long: a phantom is noise once the host has ended, a real burst
- * is not, so a carrier that began inside a held one is judged by its power past the host's end.
+ * is not, so a carrier that began inside a held one is judged by its tone share past the host's end.
  * MFSK500 at -4 dB, seed 0: 20.3 / 13.4 / 13.1 s before, 3.7 / 3.4 / 3.5 s now (x0.996 / x1.004
  * / x1.000).  0.5 s cannot be reached by a test like this one: it needs K = 32 symbols of
  * evidence past the host's postamble and margin (about 3.4 s on MFSK500), so the bound on the
@@ -1956,9 +1956,8 @@ static double burst_len_s(void)
 
 /* Another station's burst R that begins inside the LAST burst of a longer train -- a good
  * frame, then two lost -- and is a little weaker than the train: it is on the air and must
- * stay sensed.  The continuation test compares R's power past the host with the noise
- * floor from before the host; after a good frame the window is cleared, so "before the
- * host" is where the first LOST burst begins, and once the second lost burst has expired
+ * stay sensed.  The continuation test (tone share: see mfsk_cs_tone_share) reads the stretch past the host; after a good frame the window is cleared, so the host
+ * is the first LOST burst, and once the second lost burst has expired
  * that burst is the host: the quiet audio before it is the first lost burst itself, which
  * is louder than R, so a test that compares R's power with that floor reads R as noise and
  * releases it (Pedro's review of #820); the tone-share test does not use a floor.  Lost =
@@ -2002,10 +2001,11 @@ void test_mfsk_modem_keeps_a_burst_inside_the_last_of_three(void)
     TEST_ASSERT_TRUE_MESSAGE(acc[0] == 0, acc);
 }
 
-/* ...and behind an AGC.  The continuation test compares R's power past the host with the
+/* ...and behind an AGC.  The old continuation test compared R's power past the host with the
  * floor from before it, and a gain control changes the gain in between: with the host
  * loud enough to pull the gain down, the stretch past the host is amplified back up, and
- * noise there reads as loud as signal plus noise did before.  One lost burst, R inside it
+ * noise there reads as loud as signal plus noise did before.  The tone share is a ratio of
+ * one stretch's energies and cannot be moved so; and the test runs on MFSK500 only.  One lost burst, R inside it
  * at a quarter, half and three quarters, 8 seeds each (Pedro's review of #820).  One miss a
  * case is allowed: 0 of 24 on x86-64 in every case, but on i386 (x87) the HL2 case at -4 dB
  * lost R once in 24 (CI, 2026-12-28), a weak R near the limit where one seed flips with the
@@ -2149,7 +2149,7 @@ void test_mfsk_modem_carrier_on_a_burst_inside_a_lost_one(void)
 /* The continuation test must not release a real burst: R inside a lost burst, both at the
  * channel's fringe, still holds sync over R's tail once the host has ended.  The lost burst is
  * at -4 dB; R is 3 dB weaker on the floor mode (-7 dB: the weakest it is detected at all there,
- * R at -10 dB reads 0 % on trunk too) and 6 dB weaker on MFSK500 (-10 dB).  K = 32 at 1.07
+ * R at -10 dB reads 0 % on trunk too) and 6 dB weaker on MFSK500 (-10 dB).  K = 32 symbols at a tone share of 1.30
  * keeps R to there; K = 16 at 1.12 released real bursts from -10 dB on the floor (#691). */
 void test_mfsk_modem_holds_a_weak_burst_inside_a_lost_one(void)
 {
