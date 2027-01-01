@@ -514,17 +514,6 @@ void test_bundle_parse_rejects_malformed_and_hostile_input(void)
 /* The name is a path in the receive directory, and it comes off the air: nothing that a
  * Windows receiver would read as a drive, a stream or a device, and no control character.
  * Names that only look like them (COM10, console, a leading dot) stay allowed. */
-static void assert_bytes_in_file(const char *path, const uint8_t *want, size_t n)
-{
-    uint8_t *b = malloc(n);
-    FILE *f = fopen(path, "rb");
-    TEST_ASSERT_NOT_NULL(f);
-    TEST_ASSERT_EQUAL_size_t(n, fread(b, 1, n, f));
-    fclose(f);
-    TEST_ASSERT_EQUAL_MEMORY(want, b, n);
-    free(b);
-}
-
 void test_bundle_parse_rejects_names_a_windows_receiver_would_misread(void)
 {
     static const char *bad[] = { "C:x", "a:b", "file.txt:stream", "CON", "nul", "Aux.txt",
@@ -556,46 +545,6 @@ void test_bundle_parse_rejects_names_a_windows_receiver_would_misread(void)
             free(b);
         }
     }
-}
-
-/* A second transmission under a name already received does not replace the first file. */
-void test_a_file_received_twice_under_one_name_keeps_both(void)
-{
-    char err[192] = {0};
-    const size_t N = 2000;
-    uint8_t *d1 = malloc(N), *d2 = malloc(N);
-    for (size_t i = 0; i < N; i++) { d1[i] = (uint8_t)(i * 7 + 3); d2[i] = (uint8_t)(i * 5 + 1); }
-    char dir[] = "/tmp/.mercury_bcast_dupdirXXXXXX";
-    TEST_ASSERT_NOT_NULL(mkdtemp(dir));
-    bcast_file_rx_t *rx = bcast_file_rx_open(0, dir, err, sizeof(err));
-    TEST_ASSERT_NOT_NULL_MESSAGE(rx, err);
-    char path1[600], path2[600], name2[300];
-    uint8_t *src[2] = { d1, d2 };
-    for (int round = 0; round < 2; round++)
-    {
-        bcast_file_tx_t *tx = bcast_file_tx_open_mem("same.txt", src[round], N, 0, 0, 0, err, sizeof(err));
-        TEST_ASSERT_NOT_NULL_MESSAGE(tx, err);
-        int fs = bcast_file_tx_frame_size(tx);
-        uint8_t *frame = malloc((size_t)fs);
-        int done = 0;
-        for (int i = 0; i < 5000 && !done; i++)
-        {
-            TEST_ASSERT_EQUAL_INT(fs, bcast_file_tx_next(tx, frame, (size_t)fs));
-            done = bcast_file_rx_frame(rx, frame, (size_t)fs) == BCAST_RX_COMPLETE;
-        }
-        TEST_ASSERT_TRUE_MESSAGE(done, "receiver never completed the file");
-        snprintf(round ? path2 : path1, 600, "%s", bcast_file_rx_last_path(rx));
-        if (round) snprintf(name2, sizeof(name2), "%s", bcast_file_rx_last_name(rx));
-        free(frame);
-        bcast_file_tx_close(tx);
-    }
-    TEST_ASSERT_TRUE(strcmp(path1, path2) != 0);
-    TEST_ASSERT_EQUAL_STRING("same.txt.1", name2);
-    assert_bytes_in_file(path1, d1, N);
-    assert_bytes_in_file(path2, d2, N);
-    remove(path1); remove(path2); rmdir(dir);
-    bcast_file_rx_close(rx);
-    free(d1); free(d2);
 }
 
 /* Periodic loss must not be able to starve the transfer.
@@ -1160,7 +1109,6 @@ int main(void)
     RUN_TEST(test_bundle_sends_only_the_basename);
     RUN_TEST(test_bundle_parse_rejects_malformed_and_hostile_input);
     RUN_TEST(test_bundle_parse_rejects_names_a_windows_receiver_would_misread);
-    RUN_TEST(test_a_file_received_twice_under_one_name_keeps_both);
     RUN_TEST(test_clean_channel_recovers_the_file);
     RUN_TEST(test_lossy_channel_recovers_the_file);
     RUN_TEST(test_small_robust_mode_recovers_the_file);

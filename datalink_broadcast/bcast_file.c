@@ -590,7 +590,7 @@ struct bcast_file_rx
     size_t    expect_bytes;
 
     char      last_path[600];
-    char      last_name[BCAST_BUNDLE_NAME_MAX + 8];   /* room for a ".NNN" after the longest name */
+    char      last_name[BCAST_BUNDLE_NAME_MAX + 1];
     bool      last_encrypted;   /* the last file arrived sealed with our key */
     char      err[192];
 };
@@ -847,21 +847,8 @@ bcast_rx_result_t bcast_file_rx_frame(bcast_file_rx_t *rx,
             payload_len = got;
         }
 
-        /* A file already under this name stays: the name came off the air, and a later
-         * transmission of the same one must not replace what was received before.  The
-         * newcomer gets ".1", ".2" ... after its name. */
         char path[600];
         snprintf(path, sizeof(path), "%s/%s", rx->dir, name);
-        for (int k = 1; k < 1000; k++)
-        {
-            FILE *ex = fopen(path, "rb");
-            if (!ex)
-                break;
-            fclose(ex);
-            int pl = snprintf(path, sizeof(path), "%s/%s.%d", rx->dir, name, k);
-            if (pl >= (int)sizeof(path))
-                break;
-        }
         FILE *of = fopen(path, "wb");
         if (!of)
             snprintf(rx->err, sizeof(rx->err), "cannot create the output file");
@@ -874,9 +861,7 @@ bcast_rx_result_t bcast_file_rx_frame(bcast_file_rx_t *rx,
             else
             {
                 snprintf(rx->last_path, sizeof(rx->last_path), "%s", path);
-                const char *slash = strrchr(path, '/');
-                snprintf(rx->last_name, sizeof(rx->last_name), "%.*s", (int)sizeof(rx->last_name) - 1,
-                         slash ? slash + 1 : path);
+                snprintf(rx->last_name, sizeof(rx->last_name), "%s", name);
                 out = BCAST_RX_COMPLETE;
             }
         }
