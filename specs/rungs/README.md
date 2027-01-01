@@ -38,9 +38,17 @@ Properties:
 Results (`KD_BOTH` on any rung, and its round lost alone, are modelled):
 
 - `RungAgreement.cfg`: the code's rules (`OkOnReq`).  `Agree`, `WastedF`
-  with `W = 1`, and `Delivered` hold: no error, 3234 distinct states.  4
-  rungs, 4 messages and `L = 3`: 17168 states, no error.  `WastedF_Zero.cfg`
-  (`W = 0`) fails: the round sent blind after a loss, the fall-back to
+  with `W = 1`, and `Delivered` hold: no error, 4116 distinct states.
+  4 rungs, 4 messages and `L = 3`: 20756 states, no error.
+  Before any payload reaches the callee, a REQ for a dead rung can
+  initialize its fallback. After a delivery, a REQ about a round on
+  neither the current nor the requested rung can also update the
+  fallback when the return polls use DATAC16. The model allows keeping
+  or updating the fallback; it does not predict which mode decodes.
+  The simulator covers persistent OFDM loss with short control still
+  working (`test_doppler_lost_first_round`) and loss of the return
+  polls after delivery (`test_lost_return_polls_after_data`).
+  `WastedF_Zero.cfg` (`W = 0`) fails: the round sent blind after a loss, the fall-back to
   `ok_lv`, can still miss.
 - `FallbacksAgree.cfg`: with `OkOnReq = FALSE` (`ok_lv` only from answers to
   rounds) the two fallbacks agree (1566 states, with `Agree`, `Delivered`).
@@ -52,7 +60,7 @@ Results (`KD_BOTH` on any rung, and its round lost alone, are modelled):
   on `nvis`, chat was 5 % faster and a UUCP-like mix 9 % slower over 60
   seeds.  The code keeps `OkOnReq`.
 - `Alt_reqonly.cfg`: not a fault: after a silence only a REQ, never a blind
-  round.  `WastedF` holds with `W = 0` (2370 states), at the cost of a
+  round.  `WastedF` holds with `W = 0` (3048 states), at the cost of a
   control round trip (13.5 s on the floor): a latency trade-off for the sim,
   not a correctness fix.
 - `Mut_*.cfg`: one rule broken each.
@@ -66,7 +74,7 @@ Results (`KD_BOTH` on any rung, and its round lost alone, are modelled):
     takes the waste after a loss from at most 2 rounds to at most 1, under
     the code's own `OkOnReq`.  This is the 2026-10-27 K7EK-VE4KLM log: a
     DATAC4 round keyed at a peer back on MFSK.
-    `Mut_norecvfb_Delivered.cfg` (`Agree`, `Delivered`): no error, 3714
+    `Mut_norecvfb_Delivered.cfg` (`Agree`, `Delivered`): no error, 4692
     states -- the silence's fall-back recovers one round later, as on air
     (the data arrived, 30-40 s late).
   - The two rules as #386 was merged, both since fixed:
@@ -436,7 +444,9 @@ Which model covers the other 2.0 changes:
 - a small message drops the loss margin on a rung delivering under 60 %
   (`short_rung`): it changes only which rung and how many frames a short
   poll asks for, which `RungAgreement` leaves free.
-- a silence on an untried rung with room to spare in the SNR is scored
+- a silence on an untried rung with room to spare in the SNR, or on
+  a single-frame probe up from MFSK2K to PSK3 at or above the PSK3
+  threshold (`hold_probe_score`, not the BW500 ladder), is scored
   when M's next keydown comes, not at S's fallback (`s_settle_probe`); a REQ
   about the round S had already answered says M never had the poll, and the
   rung stays untried.  The fallback itself (back to `s_prev_lv`) is as
@@ -445,6 +455,11 @@ Which model covers the other 2.0 changes:
   which `RungAgreement` leaves free -- naming the same rung again after a
   lost poll included (`\E l \in Rungs`).  Rerun 2026-11-25:
   `RungAgreement.cfg` and `PollRung.cfg`, no error.
+  `ProbeScore` checks the next answer on the PSK3 branch, before a
+  keydown id is reused: a REQ for the old round clears the hold;
+  one naming the missing probe charges it exactly once (one or two
+  frames); an empty REQ does not cancel a loss. The four
+  `Mut_probe_*` configurations break these cases.
 - the fallback's deadline allows one frame more than S asked for, as M's
   `round_n` may send: it changes only when S gives a round up, and the
   model's fallback is untimed; S keys nothing at it, so the turn models'

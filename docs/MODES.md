@@ -114,6 +114,10 @@ coherent OFDM ones: on the NVIS channel (ITU-R mid-latitude disturbed, 7 ms)
 DATAC4 and DATAC3 never pass 60-68 % and ~50 % (`utils/rung_sweep`).  The
 three carriers are offset in time (0, 25 and 55 of a symbol's 80 samples)
 to lower the peaks before the clipping.
+The peak here is the largest 8 kHz sample.  The clipped waveform goes about
+2.1 dB higher between the samples, so the modem sends PSK3 and PSKC that much
+lower, to drive the radio to the same peak as the other modes: at equal drive
+these figures are 2.1 dB higher.
 
 ⁴ [MFSK-PORT.md](MFSK-PORT.md), "The fringe floor was the sync accept
 threshold"; its sections have the fading figures and the rate ladder.
@@ -231,6 +235,33 @@ cleaner symbols read 0.5-1.2 dB higher in the raw SNR estimate, so the four
 maps were refitted, with knots down to the new thresholds; on CCIR Poor the
 16-QAM rungs now report 0.5-3.7 dB higher, closer to the truth, where they
 now decode.
+
+**QAM16C2 and QAM16C2W.**  These modes also use the two-row path
+search described below. The receiver computes the effect of the first
+transmit clipper on the known pilot once at startup. Removing this
+repeatable ripple from the channel estimate lets it distinguish a weak
+second path from clipping distortion. The transmitted and acquisition
+pilots do not change.
+
+The timing loop tracks the strongest pilot peak. For the FFT window,
+also look for a second local peak above 55% of the strongest and 10 to
+28 samples away. A 3 ms echo, for example, leaves only 8 of the 32
+prefix samples common to both arrivals. Keep the current window start
+inside that common interval, allowing four samples at each edge where
+possible. Without such a peak the original timing bounds apply. This
+uses the fine timing search only; it does not move the acquisition peak
+or change the clock correction.
+
+Refine the dominant delay, then fit the first two paths together, as
+close paths can pull the peak of the first one away from its true delay.
+Keep the sequential fit if the two ramps are almost parallel. In addition
+to explaining more than a quarter of the residual energy, the second
+path must explain at least 0.4% of the original pilot energy; later paths
+still need 2%. The fitted pilots use a 9 dB soft-decision scale instead
+of 10 dB to avoid overconfidence in deep notches. This does not change
+the reported S/N. If the search FFT is unavailable, use the three-carrier
+smoother, its 10 dB scale and its original S/N map. The narrow and
+64-QAM modes do not use this fit.
 
 **DATAC1: fitting the paths.**  Its 27 pilots per row describe the same
 paths across the band.  Each delayed copy is a phase ramp across carriers.

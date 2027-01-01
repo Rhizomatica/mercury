@@ -137,10 +137,12 @@ typedef enum
 typedef struct
 {
     arq_event_id_t id;
+    uint64_t connect_id;              /* APP_CONNECT: TCP ordering only, never on air */
 
     /* RX events: the session id, the carrier the frame came on, and the
      * frame itself (RX_CAROUSEL). */
     uint8_t  session_id;
+    uint16_t rx_frame_seed;           /* RX_CAROUSEL: seed matched at decode */
     int      mode;
     uint8_t  payload[1280];           /* >= largest user payload: DATAC17
                                        * carries 1184 - 8 = 1176 bytes      */
@@ -166,6 +168,9 @@ typedef struct
     /* Local receive SNR at the time the frame was decoded (dB, 0 = unknown):
      * a CALL's sets the start rung the ACCEPT names. */
     float    rx_snr;
+    /* Nonzero for a seeded round from a CALL listener. The session
+     * it matched may have ended while this event was queued. */
+    uint16_t rx_listener_seed;
     /* RX_CAROUSEL: how long ago the frame ended when it was decoded. */
     uint32_t rx_age_ms;
     /* RX_CAROUSEL: how far its SNR moved within it (dB), 0 when unknown
@@ -557,11 +562,16 @@ int arq_fsm_timeout_ms(const arq_session_t *sess, uint64_t now);
 /** The carrier the next CALL goes out on: the control mode for the first
  *  ARQ_CALL_FAST_SLOTS, then MFSK and the control mode alternately -- or,
  *  wider than 500 Hz with arq:call_mfsk500 on (the default), the floor and
- *  then the 500 Hz MFSK twice.  With arq:call_scanning, the control mode but
- *  for every ARQ_CALL_SCAN_FLOOR_EVERY-th, on the floor. */
+ *  then the 500 Hz MFSK twice.  With arq:short_connect one control-mode
+ *  CALL, then the short connect frames first in each turn.  With
+ *  arq:call_scanning, the control mode but for every
+ *  ARQ_CALL_SCAN_FLOOR_EVERY-th, on the floor. */
 int arq_call_carrier(const arq_session_t *sess);
 /** Whether a pattern can arrive now (the modem's detector runs only then). */
 bool arq_fsm_expect_pattern(const arq_session_t *sess, uint64_t now);
+/* While waiting for the first round, this MFSK CALL listener can also
+ * hear the caller's seeded fallback. -1 when no extra listener is needed. */
+int arq_fsm_accept_floor(const arq_session_t *sess);
 /* The session ending now (DISCONNECTING) ends into a linger (ARQ_TD_LINGER):
  * for arq.c, whose ABORT hold then carries on as the linger's. */
 bool arq_fsm_lingers_next(const arq_session_t *sess);

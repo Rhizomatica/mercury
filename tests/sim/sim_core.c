@@ -406,9 +406,9 @@ static void fire_pending(sim_t *s, sim_pending_t *p)
     }
 
     /* A carousel frame, as Mercury's receiver hears it: the control decoder
-     * takes every DATAC16 frame, the one payload decoder only the mode it is
-     * bound to (the session's peer_tx_mode), and a frame counts only with the
-     * seed the station's decoders accept. */
+     * takes every DATAC16 frame, the payload decoder its bound mode and
+     * the MFSK CALL listener the negotiated floor during ACCEPT fallback.
+     * A frame counts only with the seed the station's decoders accept. */
     if (p->car && p->mode == SIM_MODE_PATTERN)
     {
         /* A pattern carries no seed, and the modem's detector reads the
@@ -432,13 +432,16 @@ static void fire_pending(sim_t *s, sim_pending_t *p)
         bool control = ARQ_MODE_IS_CONTROL(p->mode);
         if (p->seed != sim_endpoint_crc_seed(p->target) || p->seed == 0)
             return;
-        if (!control && p->mode != rs->peer_tx_mode)
+        bool listener = !control && p->mode != rs->peer_tx_mode;
+        if (listener && p->mode != arq_fsm_accept_floor(rs))
             return;
         static arq_event_t cev;
         memset(&cev, 0, sizeof(cev));
         cev.id           = ARQ_EV_RX_CAROUSEL;
+        cev.rx_frame_seed = p->seed;
         cev.mode         = p->mode;
         cev.from_control = control;
+        cev.rx_listener_seed = listener ? p->seed : 0;
         cev.rx_snr       = p->rx_snr;
         cev.payload_len  = p->frame_len;
         memcpy(cev.payload, p->frame, p->frame_len);

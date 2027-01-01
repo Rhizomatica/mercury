@@ -376,8 +376,11 @@ uint32_t car_decode_bound_ms(int mode);
  * the station itself in peer_ctl_deaf; nothing the session hears clears it. */
 /* LOSS is deaf by the peer's control going missing while the peer is heard:
  * repeated misses (ctl_deaf_on_asks, ctl_deaf_on_floor_silence). Only M
- * sets it. It ends after LOSS_HOLD_MS (60 s), back to what the reading
- * says, or outside BW500 sooner on a reading well above the control mode. */
+ * sets it. Outside BW500, the third ask can probe the return after
+ * peer data or an unanswered single-frame opening (ctl_deaf_on_asks).
+ * The unanswered opening probe gets one reply slot. Otherwise LOSS
+ * ends after LOSS_HOLD_MS (60 s), back to what the reading says, or
+ * outside BW500 sooner on a reading well above the control mode. */
 enum { CAR_DEAF_SNR = 1, CAR_DEAF_HARD = 2, CAR_DEAF_MFSK_TX = 3, CAR_DEAF_LOSS = 4 };
 /* Seed, from the connect exchange, whether each end hears the other below the
  * control mode (CAR_DEAF_*; see ctl_on_floor in carousel.c).  Frames keep
@@ -387,6 +390,8 @@ void car_seed_ctl_deaf(car_t *c, uint8_t mine, uint8_t peers);
  * frame -- the carousel's first, so its first control frame reports one --
  * and the peer's of mine (NAN: unknown; the caller has it from the ACCEPT). */
 void car_seed_snr(car_t *c, float mine, float peers);
+/* A fresh, strong report both ways for the caller's first DISCONNECT. */
+bool car_short_disconnect(const car_t *c, uint64_t now);
 /* The peer hears us below the control mode, as it last reported: our control
  * frames go on MFSK.  The session's own control frames follow the same rule. */
 bool car_peer_ctl_deaf(const car_t *c);
@@ -395,7 +400,7 @@ bool car_peer_ctl_deaf(const car_t *c);
  * time.  False with no report. */
 bool car_peer_hears_ctl_marginal(const car_t *c);
 void car_start_sender(car_t *c, uint64_t now);
-void car_start_receiver(car_t *c, uint64_t now);
+void car_start_receiver(car_t *c, uint64_t now, bool on_floor);
 
 /* A frame came in.  control: the control decoder (DATAC16) produced it;
  * otherwise mode is the payload decoder's.  snr_db: the decoder's estimate

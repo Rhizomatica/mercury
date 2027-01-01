@@ -64,7 +64,7 @@ static void dft(struct OFDM *, complex float *, complex float *);
 static void idft(struct OFDM *, complex float *, complex float *);
 static complex float vector_sum(complex float *, int);
 static int est_timing(struct OFDM *, complex float *, int, int, float *, int *,
-                      int);
+                      int, int *);
 static float est_freq_offset_pilot_corr(struct OFDM *, complex float *, int,
                                         int);
 static bool acq_fold_grid_prepare(struct OFDM *, int *);
@@ -308,9 +308,11 @@ struct OFDM *ofdm_create(const struct OFDM_CONFIG *config) {
   if (ofdm->cell_est == 3) {
     ofdm->cell_ifft = kiss_fft_alloc(2 * ofdm->nc, 1, NULL, NULL);
     if (!ofdm->cell_ifft) {
-      ofdm->cell_est = 0;
+      ofdm->cell_est = ofdm->bps == 4 ? 1 : 0;
       /* Keep the fallback estimator and its original LLR scale together. */
       if (!strcmp(ofdm->mode, "datac1")) ofdm->EsNodB = 3.0f;
+      if (!strcmp(ofdm->mode, "qam16c2") || !strcmp(ofdm->mode, "qam16c2w"))
+        ofdm->EsNodB = 10.0f;
     }
   }
   ofdm->acq_fft_en = true; /* FFT acquisition search on by default */
@@ -421,8 +423,9 @@ struct OFDM *ofdm_create(const struct OFDM_CONFIG *config) {
   assert(ofdm->rxbuf != NULL);
   for (int i = 0; i < ofdm->nrxbuf; i++) ofdm->rxbuf[i] = 0;
 
-  ofdm->pilots =
-      (complex float *)MALLOC(sizeof(complex float) * (ofdm->nc + 2));
+  bool clip_ref = ofdm->cell_est == 3 && ofdm->bps == 4 && ofdm->clip_en;
+  ofdm->pilots = (complex float *)MALLOC(sizeof(complex float) *
+                                         (ofdm->nc + 2) * (clip_ref ? 2 : 1));
   assert(ofdm->pilots != NULL);
 
   /*
@@ -615,6 +618,23 @@ struct OFDM *ofdm_create(const struct OFDM_CONFIG *config) {
     ofdm->pilot_samples[i] = temp[j];
   }
 
+  /* The first clipper acts on the known pilot, and can leave a
+   * repeatable ripple as large as a weak echo. Undo it in the channel
+   * estimate only. Keep the mean level for the data demapper. */
+  ofdm->cell_pilots = ofdm->pilots;
+  if (clip_ref && ofdm->tx_nlower == ofdm->rx_nlower) {
+    complex float *ref = ofdm->pilots + ofdm->nc + 2;
+    for (int k = 0; k < ofdm->m; k++)
+      temp[k] *= ofdm->amp_scale * ofdm->clip_gain1;
+    ofdm_clip(temp, OFDM_PEAK, ofdm->m);
+    dft(ofdm, ref, temp);
+    float mean = 0;
+    for (int k = 1; k <= ofdm->nc; k++)
+      mean += crealf(ref[k] * conjf(ofdm->pilots[k])) / ofdm->nc;
+    for (int k = 1; k <= ofdm->nc; k++)
+      ref[k] = cabsf(ref[k]) > 0.5f * mean ? mean / conjf(ref[k]) : ofdm->pilots[k];
+    ofdm->cell_pilots = ref;
+  }
   FREE(temp);
 
   /* calculate constant used to normalise timing correlation maximum */
@@ -918,7 +938,7 @@ static complex float ofdm_complex_dot_product(complex float *left,
  */
 static int est_timing(struct OFDM *ofdm, complex float *rx, int length,
                       int fcoarse, float *timing_mx, int *timing_valid,
-                      int step) {
+                      int step, int *echo) {
   complex float corr_st, corr_en;
   int Ncorr = length - (ofdm->samplesperframe + ofdm->samplespersymbol);
   float corr[Ncorr];
@@ -1031,6 +1051,24 @@ static int est_timing(struct OFDM *ofdm, complex float *rx, int length,
     if (corr[i] > *timing_mx) {
       *timing_mx = corr[i];
       timing_est = i;
+    }
+  }
+
+  /* A second arrival can move the start of the common cyclic prefix
+   * well past the strongest path. Only the fine search has all lags.
+   * Ignore close peaks (< 1.25 ms at 8 kHz) and weak sidelobes: moving
+   * the FFT for those can cost more than the small overlap it avoids. */
+  if (echo) {
+    assert(step == 1);
+    *echo = 0;
+    float second = 0.55f * (*timing_mx);
+    for (i = 1; i < Ncorr - 1; ++i) {
+      int d = abs(i - timing_est);
+      if (d >= 10 && d <= ofdm->ncp - 4 && corr[i] > second &&
+          corr[i] >= corr[i - 1] && corr[i] >= corr[i + 1]) {
+        second = corr[i];
+        *echo = i - timing_est;
+      }
     }
   }
 
@@ -2180,7 +2218,11 @@ static int ofdm_sync_search_burst(struct OFDM *ofdm) {
 
   int timing_valid = timing_mx > ofdm->timing_mx_thresh;
   if (timing_valid) {
+    ofdm->packet_count = 0;
     if (!strcmp(pre_post, "post")) {
+      // A postamble backs up by one packet, not by the full burst.
+      if (ofdm->packetsperburst > 1)
+        ofdm->packet_count = ofdm->packetsperburst - 1;
       ofdm->post++;
       // we won't be need any new samples for a while ....
       ofdm->nin = 0;
@@ -2235,7 +2277,7 @@ static int ofdm_sync_search_stream(struct OFDM *ofdm) {
 
   for (afcoarse = -40; afcoarse <= 40; afcoarse += 40) {
     act_est = est_timing(ofdm, &ofdm->rxbuf[st], (en - st), afcoarse,
-                         &atiming_mx, &atiming_valid, 2);
+                         &atiming_mx, &atiming_valid, 2, NULL);
 
     if (atiming_mx > timing_mx) {
       ct_est = act_est;
@@ -2364,14 +2406,80 @@ static void pilot_power(kiss_fft_cfg ifft, int nc, const complex float *row,
     power[i] += out[i].r * out[i].r + out[i].i * out[i].i;
 }
 
+/* The first peak in a close pair is pulled towards (or away from)
+ * the second one. Refit the two phase ramps together. At each step
+ * solve the 2-by-2 complex normal equations for both rows. Their
+ * residual gives a common, bounded delay correction for each path. */
+static bool pilot_pair(int nc, complex float first, complex float second,
+                       complex float *a, complex float *b,
+                       complex float *ha, complex float *hb) {
+  complex float step[2] = {first, second};
+  complex float va[nc], vb[nc];
+  for (int i = 0; i < nc; i++) {
+    va[i] = a[i + 1] + ha[i + 1];
+    vb[i] = b[i + 1] + hb[i + 1];
+  }
+  for (int pass = 0; pass <= 2; pass++) {
+    complex float s[2] = {0}, t[2] = {0}, cross = 0, u = 1, v = 1;
+    for (int i = 0; i < nc; i++) {
+      s[0] += va[i] * u;
+      t[0] += vb[i] * u;
+      s[1] += va[i] * v;
+      t[1] += vb[i] * v;
+      cross += u * conjf(v);
+      u *= step[0];
+      v *= step[1];
+    }
+    float det = nc * nc - crealf(cross * conjf(cross));
+    /* Nearly collinear ramps: retain the sequential fit. */
+    if (det < 0.1f * nc * nc) return false;
+    complex float sa[2] = {(nc * s[0] - cross * s[1]) / det,
+                           (nc * s[1] - conjf(cross) * s[0]) / det};
+    complex float sb[2] = {(nc * t[0] - cross * t[1]) / det,
+                           (nc * t[1] - conjf(cross) * t[0]) / det};
+    float grad[2] = {0};
+    u = v = 1;
+    for (int i = 0; i < nc; i++) {
+      complex float pa = sa[0] * conjf(u) + sa[1] * conjf(v);
+      complex float pb = sb[0] * conjf(u) + sb[1] * conjf(v);
+      complex float ra = va[i] - pa, rb = vb[i] - pb;
+      if (pass == 2) {
+        ha[i + 1] = pa;
+        hb[i + 1] = pb;
+        a[i + 1] = ra;
+        b[i + 1] = rb;
+      } else {
+        float x = i - 0.5f * (nc - 1);
+        grad[0] += x * cimagf(u * (conjf(sa[0]) * ra + conjf(sb[0]) * rb));
+        grad[1] += x * cimagf(v * (conjf(sa[1]) * ra + conjf(sb[1]) * rb));
+      }
+      u *= step[0];
+      v *= step[1];
+    }
+    if (pass == 2) break;
+    for (int k = 0; k < 2; k++) {
+      float power = crealf(sa[k] * conjf(sa[k]) + sb[k] * conjf(sb[k]));
+      float bend = nc * (nc * nc - 1) * (1.0f / 12) * power;
+      if (bend > 0) {
+        float limit = 0.25f * TAU / (2 * nc);
+        step[k] *= cmplx(fmaxf(-limit, fminf(limit, -grad[k] / bend)));
+      }
+    }
+  }
+  return true;
+}
+
 /* Each delayed copy is a phase ramp across the carriers. Find delays
  * common to both pilot rows, but fit their complex gains independently:
  * the paths can fade and turn between rows. Subtract each fitted ramp
  * before looking for the next one (matching pursuit). */
-static void fit_pilot_paths(kiss_fft_cfg ifft, int nc, complex float *a,
+static void fit_pilot_paths(kiss_fft_cfg ifft, int nc, bool qam16,
+                            complex float *a,
                             complex float *b, complex float *ha,
                             complex float *hb) {
   const int bins = 2 * nc;
+  float total = 0.0f;
+  complex float first = 1;
   float power[bins];
   for (int i = 1; i <= nc; i++) ha[i] = hb[i] = 0;
   for (int path = 0; path < 4; path++) {
@@ -2389,6 +2497,30 @@ static void fit_pilot_paths(kiss_fft_cfg ifft, int nc, complex float *a,
     float d = (power[peak] - left) + (power[peak] - right);
     float bin = peak + (d > 0 ? 0.5f * (right - left) / d : 0);
     complex float step = cmplx(TAU * bin / bins);
+    /* A parabola through the FFT bins leaves a small error between
+     * bins. On 16-QAM even a one-sample timing change then moves
+     * the decision-directed SNR by a dB. Take one bounded Newton
+     * step on the two rows' summed power for the dominant path.
+     * The centred first and second moments give its derivatives. */
+    if (path == 0 && qam16) {
+      complex float sa[3] = {0}, sb[3] = {0}, phase = 1;
+      for (int i = 1; i <= nc; i++) {
+        float x = i - 0.5f * (nc + 1);
+        complex float u = a[i] * phase, v = b[i] * phase;
+        sa[0] += u;
+        sb[0] += v;
+        sa[1] += x * u;
+        sb[1] += x * v;
+        sa[2] += x * x * u;
+        sb[2] += x * x * v;
+        phase *= step;
+      }
+      float grad = cimagf(sa[1] * conjf(sa[0]) + sb[1] * conjf(sb[0]));
+      float bend = crealf(sa[2] * conjf(sa[0]) + sb[2] * conjf(sb[0]) -
+                          sa[1] * conjf(sa[1]) - sb[1] * conjf(sb[1]));
+      if (bend > 0 && fabsf(grad) < 0.25f * TAU / bins * bend)
+        step *= cmplx(-grad / bend);
+    }
     complex float r = 1, sa = 0, sb = 0;
     float energy = 0;
     for (int i = 1; i <= nc; i++) {
@@ -2402,6 +2534,17 @@ static void fit_pilot_paths(kiss_fft_cfg ifft, int nc, complex float *a,
      * for at least a quarter of the remaining power across both rows. */
     float fitted = crealf(sa * conjf(sa) + sb * conjf(sb)) / nc;
     if (path && fitted <= 0.25f * energy) break;
+    if (qam16) {
+      if (path == 0) {
+        total = energy;
+        first = step;
+      } else {
+        /* The compensated pilot resolves a weak second path. Keep
+         * the higher floor for later peaks in the residual. */
+        if (fitted < (path == 1 ? 0.004f : 0.02f) * total) break;
+        if (path == 1 && pilot_pair(nc, first, step, a, b, ha, hb)) continue;
+      }
+    }
     sa /= nc;
     sb /= nc;
     r = 1;
@@ -2444,11 +2587,11 @@ static void cell_pilot_rows(struct OFDM *ofdm, complex float *h_this,
   complex float step = 0.0f;
 
   for (int i = 1; i <= nc; i++) {
-    a[i] = ofdm->rx_sym[1][i] * conjf(ofdm->pilots[i]);
-    b[i] = ofdm->rx_sym[ofdm->ns + 1][i] * conjf(ofdm->pilots[i]);
+    a[i] = ofdm->rx_sym[1][i] * conjf(ofdm->cell_pilots[i]);
+    b[i] = ofdm->rx_sym[ofdm->ns + 1][i] * conjf(ofdm->cell_pilots[i]);
   }
   if (ofdm->cell_est == 3) {
-    fit_pilot_paths(ofdm->cell_ifft, nc, a, b, h_this, h_next);
+    fit_pilot_paths(ofdm->cell_ifft, nc, ofdm->bps == 4, a, b, h_this, h_next);
     return;
   }
   for (int i = 1; i < nc; i++)
@@ -2513,8 +2656,10 @@ static void ofdm_demod_core(struct OFDM *ofdm, int *rx_bits) {
       work[j] = ofdm->rxbuf[i] * cmplxconj(woff_est * i);
     }
 
+    int echo = 0;
+    bool pair = ofdm->cell_est == 3 && ofdm->bps == 4;
     int ft_est = est_timing(ofdm, work, (en - st), 0.0f, &ofdm->timing_mx,
-                            &ofdm->timing_valid, 1);
+                            &ofdm->timing_valid, 1, pair ? &echo : NULL);
 
     ofdm->timing_est += ft_est - (int)ceilf((float)ofdm->ftwindowwidth / 2) + 1;
 
@@ -2523,12 +2668,14 @@ static void ofdm_demod_core(struct OFDM *ofdm, int *rx_bits) {
               ft_est, ofdm->timing_est, ofdm->sample_point);
     }
 
-    /* Black magic to keep sample_point inside cyclic prefix.  Or something like
-     * that. */
-
-    ofdm->sample_point = max(ofdm->timing_est + 4, ofdm->sample_point);
-    ofdm->sample_point =
-        min(ofdm->timing_est + ofdm->ncp - 4, ofdm->sample_point);
+    /* Track the strongest arrival as before. Start the FFT inside the
+     * prefix of both copies: after the last arrival and before the
+     * first arrival's prefix ends. Keep the four-sample guards if possible. */
+    int early = ofdm->timing_est + min(0, echo);
+    int late = ofdm->timing_est + max(0, echo);
+    int margin = echo ? min(4, (ofdm->ncp - abs(echo)) / 2) : 4;
+    ofdm->sample_point = max(late + margin, ofdm->sample_point);
+    ofdm->sample_point = min(early + ofdm->ncp - margin, ofdm->sample_point);
   }
 
   /*
@@ -3135,7 +3282,6 @@ void ofdm_sync_state_machine_data_burst(struct OFDM *ofdm, uint8_t *rx_uw) {
     if (ofdm->sync_counter == ofdm->nuwframes) {
       if (ofdm->uw_errors < ofdm->bad_uw_errors) {
         next_state = synced;
-        ofdm->packet_count = 0;
         ofdm->modem_frame = ofdm->nuwframes;
       } else {
         next_state = search;

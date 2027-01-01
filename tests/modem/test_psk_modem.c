@@ -142,18 +142,51 @@ void test_pskc_reports_burst_snr(void)
     check_burst_snr(10.0, 1);
 }
 
-/* The peak the codec2 modes go out at, and no more. */
+/* The peak between the samples: the waveform band-limited interpolated
+ * 8x (a Hann-windowed sinc, +/-32 input samples), as a 48 kHz path sees it. */
+static double true_peak(const int16_t *x, int n)
+{
+    const int L = 8, H = 32;
+    double pk = 0.0;
+    for (int i = 0; i < n; i++) {
+        for (int p = 0; p < L; p++) {
+            double t0 = (double)p / L, y = 0.0;
+            for (int k = -H + 1; k <= H; k++) {
+                int j = i + k;
+                if (j < 0 || j >= n) continue;
+                double t = t0 - k;
+                double s = fabs(t) < 1e-12 ? 1.0 : sin(M_PI * t) / (M_PI * t);
+                double w = 0.5 + 0.5 * cos(M_PI * t / H);
+                y += x[j] * s * w;
+            }
+            if (fabs(y) > pk) pk = fabs(y);
+        }
+    }
+    return pk;
+}
+
+/* The waveform, not its samples, peaks where the codec2 modes do (16384):
+ * the samples of a clipped-and-filtered frame stay about 2.1 dB under it. */
 void test_psk_peak(void)
 {
-    uint8_t f[256];
-    make_frame(f, 0);
-    int n = be->n_tx_samples(ctx);
-    int16_t *tx = calloc((size_t)n, sizeof(int16_t));
-    be->rawdata_tx(ctx, tx, f);
-    int pk = 0;
-    for (int i = 0; i < n; i++) if (abs(tx[i]) > pk) pk = abs(tx[i]);
-    TEST_ASSERT_INT_WITHIN(2, 16384, pk);
-    free(tx);
+    int modes[2] = { MERCURY_MODE_PSK3, MERCURY_MODE_PSKC };
+    for (int i = 0; i < 2; i++) {
+        void *c = be->open(modes[i]);
+        TEST_ASSERT_NOT_NULL(c);
+        int bytes = be->bits_per_frame(c) / 8, n = be->n_tx_samples(c);
+        int16_t *tx = calloc((size_t)n, sizeof(int16_t));
+        for (int k = 0; k < 4; k++) {
+            uint8_t f[256];
+            for (int j = 0; j < bytes; j++) f[j] = (uint8_t)(uni() * 256.0);
+            TEST_ASSERT_EQUAL_INT(n, be->rawdata_tx(c, tx, f));
+            int pk = 0;
+            for (int j = 0; j < n; j++) if (abs(tx[j]) > pk) pk = abs(tx[j]);
+            TEST_ASSERT_TRUE(pk < 13000);
+            TEST_ASSERT_FLOAT_WITHIN(0.3f, 0.0f, (float)(20.0 * log10(true_peak(tx, n) / 16384.0)));
+        }
+        free(tx);
+        be->close(c);
+    }
 }
 
 /* A seeded receiver takes its session's frames and refuses another's. */
