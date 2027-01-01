@@ -516,21 +516,31 @@ void mfsk_pattern_expand(const mfsk_t *m, const int *tones, int *out)
         out[p] = (tones[p % m->ack_pattern_len] + p * m->tone_hop_step) % m->M;
 }
 
+#define SESS_DMAX 4
+
 int mfsk_seq_xmatch(int M, const int *a, int na, const int *b, int nb, int dmax, bool skip0)
 {
+    /* At each lag a pair can agree for just one shift, d = a[i] - b[j].
+     * Count those shifts in one pass for the session search, in fixed-size
+     * groups for wider searches. No wrap at the band edges. */
+    enum { BINS = 2 * SESS_DMAX + 1 };
+    if (na <= 0 || nb <= 0 || dmax < 0) return 0;
     int best = 0;
-    for (int tau = -(nb - 1); tau < na; tau++)
-        for (int d = -dmax; d <= dmax; d++) {
-            if (skip0 && tau == 0 && d == 0) continue;
-            int c = 0;
-            for (int i = 0; i < na; i++) {
-                int j = i - tau;
-                if (j < 0 || j >= nb) continue;
-                int t = b[j] + d;          /* a shifted tone leaves the band */
-                if (t >= 0 && t < M && a[i] == t) c++;
+    for (int lag = 1 - nb; lag < na; lag++) {
+        int ia = lag > 0 ? lag : 0, ib = ia - lag;
+        if (na - ia <= best || nb - ib <= best) continue;
+        for (int64_t lo = -dmax; lo <= dmax; lo += BINS) {
+            int count[BINS] = {0};
+            for (int i = ia, j = ib; i < na && j < nb; i++, j++) {
+                if (a[i] < 0 || a[i] >= M) continue;
+                int64_t d = (int64_t)a[i] - b[j];
+                if (d < lo || d >= lo + BINS || d > dmax) continue;
+                if (skip0 && !lag && !d) continue;
+                int n = ++count[d - lo];
+                if (n > best) best = n;
             }
-            if (c > best) best = c;
         }
+    }
     return best;
 }
 
@@ -546,7 +556,6 @@ static uint64_t splitmix64(uint64_t *x)
  * ack_pattern_nsymb; frequency shifts up to SESS_DMAX bins: the detector's
  * +/-2 search plus up to 2 bins of offset between the radios. */
 #define SESS_XMATCH 3
-#define SESS_DMAX   4
 #define SESS_TRIES  20000
 
 bool mfsk_session_patterns(const mfsk_t *m, uint32_t key,
