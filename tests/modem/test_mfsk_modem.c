@@ -1946,6 +1946,15 @@ void test_mfsk_modem_senses_a_burst_inside_a_lost_one(void)
     TEST_ASSERT_TRUE_MESSAGE(acc[0] == 0, acc);
 }
 
+/* Seeds per case of the tests that hold a burst begun inside a lost one.  One thread runs
+ * them, so more seeds show ThreadSanitizer nothing: with 8 this program alone took over
+ * 19 minutes of the CI job's 45. */
+#if defined(__SANITIZE_THREAD__)
+#define HELD_SEEDS 1
+#else
+#define HELD_SEEDS 8
+#endif
+
 /* How long one burst of the open mode is on the air, in seconds. */
 static double burst_len_s(void)
 {
@@ -1984,7 +1993,7 @@ void test_mfsk_modem_keeps_a_burst_inside_the_last_of_three(void)
         double blen = burst_len_s();
         int lost = 0, runs = 0;
         for (int f = 0; f < 3; f++)
-            for (int seed = 0; seed < 8; seed++) {
+            for (int seed = 0; seed < HELD_SEEDS; seed++) {
                 be->close(ctx); ctx = be->open(c[i].mode);
                 double at = (2.0 + frac[f]) * blen;
                 train_t r = burst_train_ex(c[i].snr, bad, 3, seed, 8.0, (train_opt_t){ 1.0, at, 3.0 });
@@ -2029,7 +2038,7 @@ void test_mfsk_modem_keeps_a_burst_behind_an_agc(void)
     for (size_t i = 0; i < sizeof c / sizeof c[0]; i++) {
         int lost = 0, runs = 0;
         for (int f = 0; f < 3; f++)
-            for (int seed = 0; seed < 8; seed++) {
+            for (int seed = 0; seed < HELD_SEEDS; seed++) {
                 be->close(ctx); ctx = be->open(c[i].mode);
                 double at = frac[f] * burst_len_s();
                 train_t r = burst_train_ex(c[i].snr, bad, 1, seed, 8.0,
