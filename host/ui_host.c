@@ -32,12 +32,12 @@ void mercury_host_set_ui(const mercury_host_ui_ops *ops)
     pthread_mutex_unlock(&s_lock);
 }
 
-int ui_transport_init(uint16_t port, bool tls_enabled,
+int ui_transport_init(uint16_t port, const char *bind_addr, bool tls_enabled,
                       const char *tls_cert_path, const char *tls_key_path,
                       ui_transport_command_fn on_command,
                       ui_transport_connect_fn on_connect, void *user)
 {
-    (void) port; (void) tls_enabled; (void) tls_cert_path; (void) tls_key_path;
+    (void) port; (void) bind_addr; (void) tls_enabled; (void) tls_cert_path; (void) tls_key_path;
 
     pthread_mutex_lock(&s_lock);
     s_on_command = on_command;

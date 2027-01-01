@@ -148,7 +148,7 @@ static void test_ui_both_ways(void)
     const char *cmd = "{\"command\":\"set_waterfall\",\"value\":\"on\"}";
 
     TEST_ASSERT_EQUAL_INT(-1, mercury_host_ui_command_json(cmd, strlen(cmd)));
-    TEST_ASSERT_EQUAL_INT(0, ui_transport_init(10000, false, NULL, NULL, cmd_cb, connect_cb, NULL));
+    TEST_ASSERT_EQUAL_INT(0, ui_transport_init(10000, NULL, false, NULL, NULL, cmd_cb, connect_cb, NULL));
 
     s_json[0] = '\0';
     TEST_ASSERT_EQUAL_INT(0, ui_transport_broadcast_json("{\"a\":1}"));

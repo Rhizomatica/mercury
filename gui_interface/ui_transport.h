@@ -36,9 +36,10 @@ typedef int (*ui_transport_command_fn)(const ws_command_t *cmd, void *user);
 typedef void (*ui_transport_connect_fn)(void *user);
 
 /* Start the transport.  port and the TLS settings are the standalone
- * server's; a transport that does not listen ignores them.  Both callbacks
+ * server's; a transport that does not listen ignores them.  bind_addr is the IPv4
+ * address to listen on, NULL or "" for every interface.  Both callbacks
  * are registered before any client can be seen.  Returns 0 on success. */
-int ui_transport_init(uint16_t port, bool tls_enabled,
+int ui_transport_init(uint16_t port, const char *bind_addr, bool tls_enabled,
                       const char *tls_cert_path, const char *tls_key_path,
                       ui_transport_command_fn on_command,
                       ui_transport_connect_fn on_connect, void *user);

@@ -378,6 +378,29 @@ static int set_nonblocking(int fd)
     return sock_set_nonblocking(fd);
 }
 
+static char tnc_bind_address[64] = "";
+
+void tnc_set_bind_address(const char *addr)
+{
+    snprintf(tnc_bind_address, sizeof(tnc_bind_address), "%s", addr ? addr : "");
+}
+
+/* local_addr's address: the configured one, or every interface.  -1 when it does not parse. */
+static int tnc_bind_sockaddr(struct sockaddr_in *local_addr, const char *tag)
+{
+    if (tnc_bind_address[0] == '\0')
+    {
+        local_addr->sin_addr.s_addr = htonl(INADDR_ANY);
+        return 0;
+    }
+    if (inet_pton(AF_INET, tnc_bind_address, &local_addr->sin_addr) != 1)
+    {
+        HLOGE(tag, "bind_address \"%s\" is not an IPv4 address; not listening", tnc_bind_address);
+        return -1;
+    }
+    return 0;
+}
+
 static int open_listener_socket(int port, int port_type, const char *tag)
 {
     int fd;
@@ -395,7 +418,11 @@ static int open_listener_socket(int port, int port_type, const char *tag)
 
     memset(&local_addr, 0, sizeof(local_addr));
     local_addr.sin_family = AF_INET;
-    local_addr.sin_addr.s_addr = INADDR_ANY;
+    if (tnc_bind_sockaddr(&local_addr, tag) < 0)
+    {
+        SOCK_CLOSE(fd);
+        return -1;
+    }
     local_addr.sin_port = htons(port);
 
     if (bind(fd, (struct sockaddr *)&local_addr, sizeof(local_addr)) < 0)
@@ -3023,11 +3050,11 @@ static void broadcast_listener_error(int port, const char *operation)
 {
     int err = sock_errno();
 #if defined(_WIN32)
-    HLOGE("tcp-bcast", "Broadcast unavailable: %s 0.0.0.0:%d failed (Winsock error %d)",
-          operation, port, err);
+    HLOGE("tcp-bcast", "Broadcast unavailable: %s %s:%d failed (Winsock error %d)",
+          operation, tnc_bind_address[0] ? tnc_bind_address : "0.0.0.0", port, err);
 #else
-    HLOGE("tcp-bcast", "Broadcast unavailable: %s 0.0.0.0:%d failed: %s (%d)",
-          operation, port, strerror(err), err);
+    HLOGE("tcp-bcast", "Broadcast unavailable: %s %s:%d failed: %s (%d)",
+          operation, tnc_bind_address[0] ? tnc_bind_address : "0.0.0.0", port, strerror(err), err);
 #endif
 }
 
@@ -3055,7 +3082,11 @@ void *tcp_server_thread(void *port_ptr)
 
     memset(&local_addr, 0, sizeof(local_addr));
     local_addr.sin_family = AF_INET;
-    local_addr.sin_addr.s_addr = INADDR_ANY;
+    if (tnc_bind_sockaddr(&local_addr, "tcp-bcast") < 0)
+    {
+        SOCK_CLOSE(tcp_socket);
+        return NULL;
+    }
     local_addr.sin_port = htons(tcp_port);
 
     if (bind(tcp_socket, (struct sockaddr *)&local_addr, sizeof(local_addr)) < 0)

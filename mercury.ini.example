@@ -15,10 +15,19 @@
 ui_enabled = false
 
 ; UI WebSocket port (default: 10000)
-; Mercury listens on every interface, so a remote UI, BPQ32 or Pat on another
-; host can reach it.  To limit who can, use a host firewall rule: see
-; "Restricting network access" in the README for an nftables example.
+; Mercury listens on every interface unless bind_address below says otherwise,
+; so a remote UI, BPQ32 or Pat on another host can reach it.  To limit who can,
+; set bind_address, or use a host firewall rule: see "Restricting network
+; access" in the README for an nftables example.
 ui_port = 10000
+
+; IPv4 address the TNC (control, data), broadcast and UI WebSocket ports listen
+; on (default: empty = every interface).  127.0.0.1 keeps all of them to this
+; computer: a client on another host, or a web page opened on a LAN machine,
+; can no longer reach them.  An address that is not IPv4 leaves the ports shut
+; (Mercury does not start) rather than open to everyone.  Takes effect at the
+; next start.
+bind_address = ""
 
 ; WebSocket protocol: ws (plain) or wss (TLS) (default: ws)
 ; wss needs a build with OpenSSL, which is used wherever the system provides

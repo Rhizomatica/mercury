@@ -1400,7 +1400,7 @@ int ui_comm_init(ui_ctx_t *ctx, uint16_t ws_port, bool tls_enabled,
     // connect callback is registered before the server thread starts to avoid
     // a race on aarch64 where the callback ptr and data could be seen
     // out-of-order by the server thread.
-    if (ui_transport_init(ws_port, tls_enabled,
+    if (ui_transport_init(ws_port, initial_cfg ? initial_cfg->bind_address : NULL, tls_enabled,
                           initial_cfg ? initial_cfg->tls_cert : CFG_SSL_CERT,
                           initial_cfg ? initial_cfg->tls_key  : CFG_SSL_KEY,
                           ws_command_handler, ws_connect_handler, ctx) != 0) {

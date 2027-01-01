@@ -2149,6 +2149,40 @@ void test_process_control_bytes_crlf_split_and_lf_only(void)
     TEST_ASSERT_EQUAL(0, line_len);
 }
 
+/* The TNC listeners honour bind_address: the loopback only, every interface by default, and
+ * nothing at all for an address that does not parse (a typo must not open the port wider). */
+static in_addr_t listener_address(int fd)
+{
+    struct sockaddr_in sa;
+    socklen_t len = sizeof(sa);
+    TEST_ASSERT_EQUAL_INT(0, getsockname(fd, (struct sockaddr *)&sa, &len));
+    return sa.sin_addr.s_addr;
+}
+
+void test_listener_binds_to_the_configured_address(void)
+{
+    int fd;
+
+    tnc_set_bind_address("127.0.0.1");
+    fd = open_listener_socket(0, CTL_TCP_PORT, "tcp-ctl");
+    TEST_ASSERT_TRUE(fd >= 0);
+    TEST_ASSERT_EQUAL_UINT32(htonl(INADDR_LOOPBACK), listener_address(fd));
+    SOCK_CLOSE(fd);
+
+    tnc_set_bind_address("");
+    fd = open_listener_socket(0, CTL_TCP_PORT, "tcp-ctl");
+    TEST_ASSERT_TRUE(fd >= 0);
+    TEST_ASSERT_EQUAL_UINT32(htonl(INADDR_ANY), listener_address(fd));
+    SOCK_CLOSE(fd);
+
+    tnc_set_bind_address("not-an-address");
+    TEST_ASSERT_TRUE(open_listener_socket(0, CTL_TCP_PORT, "tcp-ctl") < 0);
+    tnc_set_bind_address("127.0.0.1 ");
+    TEST_ASSERT_TRUE(open_listener_socket(0, CTL_TCP_PORT, "tcp-ctl") < 0);
+
+    tnc_set_bind_address(NULL);
+}
+
 /* Empty lines are no commands: no reply, no WRONG. */
 void test_process_control_bytes_empty_lines_ignored(void)
 {
@@ -3873,6 +3907,7 @@ int main(void)
     RUN_TEST(test_process_control_bytes_multiline);
     RUN_TEST(test_process_control_bytes_crlf);
     RUN_TEST(test_process_control_bytes_crlf_split_and_lf_only);
+    RUN_TEST(test_listener_binds_to_the_configured_address);
     RUN_TEST(test_process_control_bytes_empty_lines_ignored);
     /* Status emitter tests */
     RUN_TEST(test_tnc_send_disconnected);
