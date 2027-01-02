@@ -15,6 +15,18 @@ wire fields (a poll's `level`, and the ack-only poll that names a rung, #386).
     java -cp /opt/TLA+Toolbox/tla2tools.jar tlc2.TLC -workers 4 \
         -metadir /tmp/tlc-rungs -config RungAgreement.cfg RungAgreement.tla
 
+PSKProbe checks a different question: whether the one-off PSK3 choice
+in `choose_level` names PSK3 on the session's actual ladder. BW500 has
+DATAC4 at that index. The two wider bandwidths have PSK3 even when they
+use the narrow floor. A bounded history distinguishes lost frames from
+rounds: after three lost rounds one earlier delivery still counts for
+0.512 frames. The model checks eligibility, not throughput, and counts
+a probe only once it has been scored. The five mutants use the index
+alone, exclude a wide session on the narrow floor, include the caller,
+ignore recent delivery or probe again.
+
+    sh specs/tlc.sh quick PSKProbe
+
 Properties:
 
 - `Agree`: whenever the caller has just heard the callee, both are on the
