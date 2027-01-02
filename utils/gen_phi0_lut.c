@@ -57,5 +57,22 @@ int main(void)
     else printf("  {%d, %af, %af, 0},\n", thr[k], (double)lo[k], (double)hi[k]);
   }
   printf("};\n");
+
+  /* Scaling by 2^16 just shifts the exponent. Below x = 64 some
+   * buckets of the untruncated input contain no integer x: they
+   * round down to the last value of the previous populated bucket.
+   * At and above 64 the bucket boundaries are integral, so steps[]
+   * still identifies exactly the buckets needing a full lookup. */
+  int end = key_of(XMAX);
+  float v = 0;
+  printf("\n#if defined(__x86_64__) || defined(__i386__)\n");
+  printf("const float ldpc_phi0_direct[%d] = {\n", end + 1);
+  for (int k = 0; k < end; k++) {
+    if (seen[k]) v = lo[k];
+    printf("%s%af,%s", k % 6 ? "" : "  ", steps[k] ? -1.0 : (double)v,
+           k % 6 == 5 ? "\n" : " ");
+    if (seen[k]) v = hi[k];
+  }
+  printf("0x0p+0f\n};\n#endif\n");
   return 0;
 }
