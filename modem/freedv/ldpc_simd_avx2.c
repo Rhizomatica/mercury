@@ -17,6 +17,7 @@
 #include <immintrin.h>
 
 #define W 8
+#define LDPC_SIMD_VECTOR_INIT 1
 #define KNAME(x) avx2_##x
 typedef __m256 V;
 
@@ -32,6 +33,9 @@ static inline V v_abs(V a) { return _mm256_andnot_ps(v_sign(), a); }
 static inline unsigned v_signbits(V a) { return (unsigned)_mm256_movemask_ps(a); }
 static inline unsigned v_lt0bits(V a) {
   return (unsigned)_mm256_movemask_ps(_mm256_cmp_ps(a, _mm256_setzero_ps(), _CMP_LT_OQ));
+}
+static inline V v_lt0sign(V a) {
+  return v_and(_mm256_cmp_ps(a, _mm256_setzero_ps(), _CMP_LT_OQ), v_sign());
 }
 static inline V v_ngt0sign(V a) {
   return _mm256_and_ps(_mm256_cmp_ps(a, _mm256_setzero_ps(), _CMP_NGT_UQ), v_sign());
