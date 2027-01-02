@@ -28,6 +28,7 @@
 /* Configuration keys (section:key) */
 #define CFG_KEY_UI_ENABLED          "main:ui_enabled"
 #define CFG_KEY_UI_PORT             "main:ui_port"
+#define CFG_KEY_BIND_ADDRESS        "main:bind_address"
 #define CFG_KEY_UI_PROTOCOL         "main:ui_protocol"
 #define CFG_KEY_UI_TLS_CERT         "main:ui_tls_cert"
 #define CFG_KEY_UI_TLS_KEY          "main:ui_tls_key"
@@ -178,6 +179,7 @@ static inline bool cfg_busy_release_ok(long threshold_db, long hysteresis_db)
 typedef struct {
     bool     ui_enabled;
     uint16_t ui_port;
+    char     bind_address[64];      /* IPv4 address the TNC, broadcast and UI ports listen on; "" = every interface */
     bool     tls_enabled;           /* false = ws, true = wss */
     char     tls_cert[512];         /* PEM certificate chain, wss only */
     char     tls_key[512];          /* PEM private key, wss only */

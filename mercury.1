@@ -382,6 +382,7 @@ Key	Default	Description
 _
 ui_enabled	false	Enable WebSocket UI server
 ui_port	10000	WebSocket port
+bind_address	""	IPv4 address the TNC, broadcast and UI ports listen on; empty = every interface, 127.0.0.1 = this computer only; a value that does not parse leaves the ports shut
 ui_protocol	ws	ws (plain) or wss (TLS)
 ui_tls_cert	/etc/ssl/...	PEM certificate for wss
 ui_tls_key	/etc/ssl/...	PEM private key for wss

@@ -981,6 +981,27 @@ void test_tls_cert_paths_default_to_the_system_locations(void)
     TEST_ASSERT_EQUAL_STRING(CFG_SSL_KEY,  c.tls_key);
 }
 
+/* bind_address: every interface unless set, and it survives a write and a read. */
+void test_bind_address_defaults_to_every_interface_and_roundtrips(void)
+{
+    mercury_config w, r;
+
+    cfg_set_defaults(&w);
+    TEST_ASSERT_EQUAL_STRING("", w.bind_address);
+    snprintf(w.bind_address, sizeof(w.bind_address), "127.0.0.1");
+    TEST_ASSERT_TRUE(cfg_write(&w, TMP));
+
+    cfg_set_defaults(&r);
+    TEST_ASSERT_TRUE(cfg_read(&r, TMP));
+    TEST_ASSERT_EQUAL_STRING("127.0.0.1", r.bind_address);
+
+    w.bind_address[0] = '\0';
+    TEST_ASSERT_TRUE(cfg_write(&w, TMP));
+    snprintf(r.bind_address, sizeof(r.bind_address), "10.0.0.1");
+    TEST_ASSERT_TRUE(cfg_read(&r, TMP));
+    TEST_ASSERT_EQUAL_STRING("", r.bind_address);
+}
+
 void test_tls_settings_roundtrip(void)
 {
     mercury_config w, r;
@@ -1520,6 +1541,7 @@ int main(void)
     RUN_TEST(test_rt_priority_roundtrips_and_rejects_out_of_range);
     RUN_TEST(test_defaults_match_constants);
     RUN_TEST(test_tls_cert_paths_default_to_the_system_locations);
+    RUN_TEST(test_bind_address_defaults_to_every_interface_and_roundtrips);
     RUN_TEST(test_tls_settings_roundtrip);
     RUN_TEST(test_config_without_tls_keys_keeps_the_defaults);
     RUN_TEST(test_callsign_defaults_empty_and_roundtrips);

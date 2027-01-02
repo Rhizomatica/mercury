@@ -691,11 +691,15 @@ would find the *host* hidapi and link something that cannot run on the target.
 
 ### Restricting network access
 
-Mercury's TCP ports listen on every interface, by design: the remote UI, BPQ32
+Mercury's TCP ports listen on every interface by default: the remote UI, BPQ32
 or Pat on another host, and the hosted web app all connect over the network.
 None of them is authenticated, and the ARQ control port can key the
-transmitter, so on a network you don't trust, limit who can reach them with a
-host firewall rather than in Mercury's configuration.
+transmitter, so on a network you don't trust, limit who can reach them.  When
+every client runs on this computer, set `bind_address = "127.0.0.1"` in
+`[main]` of `mercury.ini`: the ARQ, broadcast and UI ports then listen on the
+loopback only (an address that is not IPv4 leaves them shut, and Mercury does
+not start).  To let one LAN in and keep the rest out, use a host firewall, as
+below.
 
 The ports, with their defaults: ARQ control 8300 and data 8301 (`-p`,
 `arq_tcp_base_port`), broadcast 8100 (`-b`, `broadcast_tcp_port`) and the UI
