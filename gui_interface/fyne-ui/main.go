@@ -460,11 +460,15 @@ func saveWindowGeometry(win fyne.Window, prefs fyne.Preferences) {
 		return
 	}
 	size := win.Canvas().Size()
+	x, y, ok := windowPosition(win)
+	if ok && !windowOnScreen(x, y, int(size.Width), int(size.Height)) {
+		return // minimised: keep what was saved before
+	}
 	if size.Width > 0 && size.Height > 0 {
 		prefs.SetFloat(windowWidthKey, float64(size.Width))
 		prefs.SetFloat(windowHeightKey, float64(size.Height))
 	}
-	if x, y, ok := windowPosition(win); ok {
+	if ok {
 		prefs.SetInt(windowXKey, x)
 		prefs.SetInt(windowYKey, y)
 		prefs.SetBool(windowPosSetKey, true)
@@ -487,8 +491,9 @@ func restoreWindowGeometry(win fyne.Window, prefs fyne.Preferences) {
 	win.Resize(fyne.NewSize(float32(width), float32(height)))
 
 	if prefs.BoolWithFallback(windowPosSetKey, false) {
-		if dw, ok := win.(desktop.Window); ok {
-			dw.RequestPosition(prefs.Int(windowXKey), prefs.Int(windowYKey))
+		x, y := prefs.Int(windowXKey), prefs.Int(windowYKey)
+		if dw, ok := win.(desktop.Window); ok && windowOnScreen(x, y, int(width), int(height)) {
+			dw.RequestPosition(x, y)
 		}
 	}
 }
