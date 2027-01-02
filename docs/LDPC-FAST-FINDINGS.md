@@ -62,10 +62,39 @@ reference follows both, so "the reference" keeps one meaning.
   and the CPU runs (`__builtin_cpu_supports` on x86; NEON is always there on
   aarch64), else the plain C loop. `ldpc_flat_new_variant()` takes a kernel by name:
   that is how the tests force each path.
-- The AVX2 and SSE2 kernels use no hardware gathers. A version with
+- The AVX2 and SSE2 kernels use scalar loads for the edge indices. A version with
   `vgatherdps` was measured and left out: on a Ryzen 5 5600X it was 1.7x
   slower than the one here (and slower than SSE2), on the Intel machine
   below the two were within 4 %.
+
+### AVX2 direct lookup on Skylake
+
+Only when the compiler's CPU detector identifies Skylake, AVX2 uses
+one gather for the common case of **phi0**, not for the edges. Clamp
+the input to [2^-16, 10] and index by exponent and six mantissa bits.
+In 14 out of 1233 buckets the answer depends on the lower bits. A
+negative entry marks those buckets; if any lane hits one, the whole
+vector takes the original threshold lookup. No interpolation or
+change to decoding order. The extra table is 4932 bytes on x86; no
+per-instance storage. Other CPU families keep the existing kernel.
+
+CPU ms per decode, median of six runs of `utils/ldpc_speed 2.5 2 avx2`
+per build on one shared Skylake host, x86-64 GCC 14.2, default flags.
+Compare the same inputs on the previous kernel (A) and the direct
+lookup (B), in order ABBA BAAB ABBA. Noise runs to the iteration cap;
+the other column uses the tool's 2.5 dB inputs. These are decoder
+times, not end-to-end throughput. The timings below this section
+predate this change.
+
+| Code | Noise A | Noise B | Converging A | Converging B |
+|---|---:|---:|---:|---:|
+| `H_128_256_5` | 0.685 | 0.440 | 0.060 | 0.050 |
+| `H_256_512_4` | 1.155 | 0.750 | 0.100 | 0.090 |
+| `H_256_768_22` | 1.530 | 1.095 | 0.160 | 0.130 |
+| `H_1024_2048_4f` | 7.025 | 5.000 | 0.655 | 0.520 |
+| `H_IRA_3072_1536` | 5.865 | 4.070 | 0.650 | 0.545 |
+| `H_4096_8192_3d` | 21.280 | 15.525 | 2.540 | 2.105 |
+| `H_16200_9720` | 62.660 | 49.610 | 6.890 | 5.875 |
 
 ## Timings
 

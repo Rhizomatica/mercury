@@ -34,6 +34,7 @@
 #include "fp_exact.h"
 #include "ldpc_codes.h"
 #include "ldpc_flat.h"
+#include "ldpc_simd.h"
 #include "ldpc_stock_ref.h"
 #include "mpdecode_core.h"
 #include "phi0.h"
@@ -380,6 +381,27 @@ static void check_phi0(const char *name)
     free(out);
 }
 
+#if defined(__x86_64__) || defined(__i386__)
+/* Check even when the CPU selects a different kernel. In particular
+ * cover every sparse bucket below x = 64 and both ends of each step. */
+static void test_phi0_direct_table(void)
+{
+    unsigned split = 0;
+    for (unsigned i = 0; i < sizeof(ldpc_phi0_direct) / sizeof(float); i++) {
+        uint32_t first = (LDPC_PHI0_DIRECT_BIAS + i) << LDPC_PHI0_KEY_SHIFT;
+        uint32_t last = first + (1u << LDPC_PHI0_KEY_SHIFT) - 1;
+        float a, b;
+        memcpy(&a, &first, sizeof a);
+        memcpy(&b, &last, sizeof b);
+        float left = phi0(a), right = phi0(b);
+        float expect = left == right ? left : -1.0f;
+        TEST_ASSERT_EQUAL_MEMORY(&expect, &ldpc_phi0_direct[i], sizeof expect);
+        if (expect < 0) split++;
+    }
+    TEST_ASSERT_EQUAL_UINT(14, split);
+}
+#endif
+
 static void test_phi0_exhaustive(void)
 {
     const char *names[MAXV];
@@ -556,6 +578,9 @@ int main(void)
     RUN_TEST(test_variant_selection);
     RUN_TEST(test_instance_holds_one_decoder);
     RUN_TEST(test_phi0_exhaustive);
+#if defined(__x86_64__) || defined(__i386__)
+    RUN_TEST(test_phi0_direct_table);
+#endif
     RUN_TEST(test_phi0_cutoff);
     RUN_TEST(test_allzero_parity_count);
     RUN_TEST(test_identical_to_stock);

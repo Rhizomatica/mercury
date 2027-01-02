@@ -42,6 +42,13 @@ struct ldpc_phi0_row {
 };
 extern const struct ldpc_phi0_row ldpc_phi0_lut[LDPC_PHI0_ROWS];
 
+/* Direct index from xf clamped to [2^-16, 10], before truncation to
+ * fixed point. A negative entry means the bucket straddles a step. */
+#if defined(__x86_64__) || defined(__i386__)
+#define LDPC_PHI0_DIRECT_BIAS (LDPC_PHI0_KEY_BIAS - (16 << 6))
+extern const float ldpc_phi0_direct[1233];
+#endif
+
 /* The scalar flat decoder's graph (ldpc_flat.c). */
 struct ldpc_graph {
   int N, M, E;

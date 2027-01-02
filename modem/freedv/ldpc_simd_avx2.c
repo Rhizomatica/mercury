@@ -2,11 +2,10 @@
   FILE...: ldpc_simd_avx2.c
 
   AVX2, 8 lanes, of the decoder in ldpc_simd_kernel.h.  Built with -mavx2 and
-  without -mfma, and with -ffp-contract=off.  No hardware gathers: scalar loads
-  and in-lane transposes instead, because VGATHERDPS/VGATHERDPD are microcoded
-  on AMD Zen 1-3 (a Ryzen 5 5600X ran the gather version 1.7x slower than this
-  one, and slower than SSE2) and an Intel CPU runs both alike
-  (docs/LDPC-FAST-FINDINGS.md).
+  without -mfma, and with -ffp-contract=off.  The default uses scalar loads
+  and in-lane transposes: VGATHERDPS/VGATHERDPD are microcoded on AMD Zen
+  1-3 (docs/LDPC-FAST-FINDINGS.md). Only the Skylake phi0 fast path uses
+  a hardware gather; the edge loads stay the same.
 
   Copyright (C) 2026 Rhizomatica
   SPDX-License-Identifier: LGPL-2.1-or-later
@@ -87,7 +86,31 @@ static inline V v_phi0(V a) {
 #include "ldpc_simd_kernel.h"
 
 static const struct ldpc_simd_ops ops = {"avx2", W, avx2_phi0_batch, avx2_decode};
-const struct ldpc_simd_ops *ldpc_simd_get_avx2(void) { return &ops; }
+
+/* phi0 is constant over all but 14 of these buckets. Clamp first,
+ * with the lower bound as the second operand so NaNs also map to
+ * the first bucket. The last bucket is the zero at xf >= 10. */
+static inline V v_phi0_direct(V a) {
+  V xf = _mm256_max_ps(a, _mm256_set1_ps(0x1p-16f));
+  xf = _mm256_min_ps(xf, _mm256_set1_ps(10.0f));
+  __m256i key = _mm256_sub_epi32(
+      _mm256_srli_epi32(_mm256_castps_si256(xf), LDPC_PHI0_KEY_SHIFT),
+      _mm256_set1_epi32(LDPC_PHI0_DIRECT_BIAS));
+  V y = _mm256_i32gather_ps(ldpc_phi0_direct, key, sizeof(float));
+  return v_signbits(y) ? v_phi0(a) : y;
+}
+
+/* Select once per decoder, not in the inner loop. */
+#undef KNAME
+#define KNAME(x) direct_##x
+#define v_phi0 v_phi0_direct
+#include "ldpc_simd_kernel.h"
+#undef v_phi0
+
+static const struct ldpc_simd_ops direct = {"avx2", W, direct_phi0_batch, direct_decode};
+const struct ldpc_simd_ops *ldpc_simd_get_avx2(void) {
+  return __builtin_cpu_is("skylake") ? &direct : &ops;
+}
 
 #else
 const struct ldpc_simd_ops *ldpc_simd_get_avx2(void) { return NULL; }
