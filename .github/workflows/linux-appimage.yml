@@ -43,6 +43,8 @@ on:
       - 'radio_io/**'
       - 'packaging/appimage/**'
       - '.github/workflows/linux-appimage.yml'
+      # Last, so it wins: a README in a source directory is not a build input.
+      - '!**.md'
   pull_request:
     paths:
       - 'Makefile'
@@ -58,6 +60,14 @@ on:
       - 'radio_io/**'
       - 'packaging/appimage/**'
       - '.github/workflows/linux-appimage.yml'
+      # Last, so it wins: a README in a source directory is not a build input.
+      - '!**.md'
+
+# A new push to a pull request cancels the run of the previous one.  Any other
+# run gets a group of its own and is never cancelled.
+concurrency:
+  group: linux-appimage-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   appimage:

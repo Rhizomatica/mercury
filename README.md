@@ -38,12 +38,12 @@ presents the result to your application as an ordinary TCP connection.
 
 Mercury runs on Linux, Windows and macOS, including Raspberry Pi.
 
-**On-air compatibility.** 1.9.28 connects to 1.9.28 only: it wraps the
-connect minor to 0, so it refuses 1.9.21 to 1.9.27, both ways, and logs why;
-1.9.20, also minor 0, is not told apart, so don't pair one with it.  Nor are
-two development builds told apart: one without rung 7 drops every rung-7
-poll from one with `rung7` on, so a ladder change lands before 2.0 is
-released.  1.9.27 connects to 1.9.27 only: it puts a new mode, PSK3, at
+**On-air compatibility.** 1.9.29 and 1.9.28 connect to each other, and
+to no older release: their connect minor is 0, so they refuse 1.9.21 to
+1.9.27, both ways, and log why; 1.9.20, also minor 0, is not told apart, so
+don't pair one with them.  Nor are two development builds told apart: one
+without rung 7 drops every rung-7 poll from one with `rung7` on, so a ladder
+change lands before 2.0 is released.  1.9.27 connects to 1.9.27 only: it puts a new mode, PSK3, at
 rung 2 (connect minor 3), so it refuses 1.9.26 and older, in either
 direction, and logs why.  1.9.26 and 1.9.25 connect to each other,
 and refuse 1.9.24 and older: their ladders' levels mean other modes.  1.9.20 to 1.9.24 (the "2.0" architecture)
@@ -51,6 +51,7 @@ connect to each other, but not to 1.9.19 or older: their connect frames have
 a packet type of their own (and 1.9.18 and 1.9.19 did not connect to each
 other either).  A station with `mfsk_tx_only` set needs 1.9.21 or later at
 the other end.  See
+[docs/RELEASE-1.9.29.md](docs/RELEASE-1.9.29.md),
 [docs/RELEASE-1.9.28.md](docs/RELEASE-1.9.28.md),
 [docs/RELEASE-1.9.27.md](docs/RELEASE-1.9.27.md),
 [docs/RELEASE-1.9.26.md](docs/RELEASE-1.9.26.md),
@@ -356,6 +357,18 @@ chmod +x Mercury-<version>-x86_64.AppImage
 
 On Raspberry Pi OS 64-bit or other 64-bit ARM systems, replace `x86_64` with `aarch64`. If your distribution does not ship `fusermount` (FUSE), either install your distribution's `fuse3` (or `fuse`) package or run `./Mercury-<version>-<arch>.AppImage --appimage-extract-and-run`. Your configuration is saved to `~/.config/mercury/mercury.ini` and logs to `~/.local/state/mercury/logs`.
 
+### Install via Flatpak on Linux
+
+Flatpak bundles (`Mercury-<version>-x86_64.flatpak` and `Mercury-<version>-aarch64.flatpak`) are attached to each GitHub release. The bundle needs the `org.freedesktop.Platform//26.08` runtime from Flathub, so add that remote once, then install the bundle:
+
+```bash
+flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+flatpak install --user ./Mercury-<version>-x86_64.flatpak
+flatpak run org.rhizomatica.mercury
+```
+
+The app runs sandboxed, so its files live in the per-app directory on the host, not in your home folders: the configuration is `~/.var/app/org.rhizomatica.mercury/config/mercury/mercury.ini`, and state and logs are under `~/.var/app/org.rhizomatica.mercury/.local/state/mercury/`. To use an existing `mercury.ini`, copy it to that config path. Received broadcast files are the exception: they go to your desktop's Downloads folder (including localised names such as `~/Transferências`), or to `~/.var/app/org.rhizomatica.mercury/data/downloads` if your desktop's download folder is `$HOME` itself or ambiguous; you can choose any folder in the Broadcast file panel. Sound cards and serial/GPIO/CM108 PTT devices are passed through to the sandbox.
+
 ### Install via Debian package on Linux
 
 For now just Debian 13 (Trixie) packages are built, for both arm64 (works on both RaspberryPi OS and Debian) and amd64.
@@ -410,6 +423,20 @@ drag **Mercury** into **Applications**. The build is universal (runs natively
 on Intel and Apple Silicon) and self-contained (no Homebrew needed). It is
 signed with a Developer ID certificate and notarized by Apple, so it opens
 like any other app.
+
+#### Install with Homebrew
+
+You can also install Mercury with Homebrew by adding this repository as a tap:
+
+```sh
+brew tap Rhizomatica/mercury https://github.com/Rhizomatica/mercury.git
+brew install --cask Rhizomatica/mercury/mercury-hf-modem
+```
+
+This installs **Mercury.app** in Applications and links the `mercury` command
+line modem into Homebrew's binary directory. It requires macOS 15 or later.
+The cask downloads the signed and notarized release DMG and verifies its
+SHA-256 checksum.
 
 ### Install on Android (technology preview)
 
@@ -664,11 +691,15 @@ would find the *host* hidapi and link something that cannot run on the target.
 
 ### Restricting network access
 
-Mercury's TCP ports listen on every interface, by design: the remote UI, BPQ32
+Mercury's TCP ports listen on every interface by default: the remote UI, BPQ32
 or Pat on another host, and the hosted web app all connect over the network.
 None of them is authenticated, and the ARQ control port can key the
-transmitter, so on a network you don't trust, limit who can reach them with a
-host firewall rather than in Mercury's configuration.
+transmitter, so on a network you don't trust, limit who can reach them.  When
+every client runs on this computer, set `bind_address = "127.0.0.1"` in
+`[main]` of `mercury.ini`: the ARQ, broadcast and UI ports then listen on the
+loopback only (an address that is not IPv4 leaves them shut, and Mercury does
+not start).  To let one LAN in and keep the rest out, use a host firewall, as
+below.
 
 The ports, with their defaults: ARQ control 8300 and data 8301 (`-p`,
 `arq_tcp_base_port`), broadcast 8100 (`-b`, `broadcast_tcp_port`) and the UI

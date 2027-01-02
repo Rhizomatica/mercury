@@ -27,7 +27,11 @@
 void setUp(void) {}
 void tearDown(void) {}
 
-static const char *TMP = "/tmp/.mercury_bcast_test.bin";
+/* A directory of this run's own (main), so concurrent suites share no file.
+ * The name inside it is fixed: the bundle carries it, and tests check it. */
+static char tmp_dir[] = "/tmp/.mercury_bcast_XXXXXX";
+static char TMP[sizeof(tmp_dir) + sizeof("/.mercury_bcast_test.bin")];
+static char TMP_OUT[sizeof(tmp_dir) + sizeof("/.mercury_bcast_out.bin")];
 
 static void write_file(const char *path, size_t n, unsigned seed)
 {
@@ -99,7 +103,7 @@ static void transfer_case(size_t nbytes, int mode, int loss_pct, unsigned seed)
 
     nanorq *dec = NULL;
     struct ioctx *rio = NULL;
-    const char *outf = "/tmp/.mercury_bcast_out.bin";
+    const char *outf = TMP_OUT;
     int sent = 0, done = 0;
 
     for (int i = 0; i < 400000 && !done; i++)
@@ -452,9 +456,9 @@ void test_bundle_round_trips_name_and_contents(void)
 void test_bundle_sends_only_the_basename(void)
 {
     char err[160] = {0};
-    write_file("/tmp/.mercury_bcast_test.bin", 32, 22);
+    write_file(TMP, 32, 22);
     size_t len = 0;
-    uint8_t *b = bcast_bundle_build("/tmp/.mercury_bcast_test.bin", &len, err, sizeof(err));
+    uint8_t *b = bcast_bundle_build(TMP, &len, err, sizeof(err));
     TEST_ASSERT_NOT_NULL_MESSAGE(b, err);
     char name[BCAST_BUNDLE_NAME_MAX + 1] = {0};
     TEST_ASSERT_EQUAL_INT(0, bcast_bundle_parse(b, len, name, sizeof(name), NULL, NULL));
@@ -507,6 +511,42 @@ void test_bundle_parse_rejects_malformed_and_hostile_input(void)
     }
 }
 
+/* The name is a path in the receive directory, and it comes off the air: nothing that a
+ * Windows receiver would read as a drive, a stream or a device, and no control character.
+ * Names that only look like them (COM10, console, a leading dot) stay allowed. */
+void test_bundle_parse_rejects_names_a_windows_receiver_would_misread(void)
+{
+    static const char *bad[] = { "C:x", "a:b", "file.txt:stream", "CON", "nul", "Aux.txt",
+                                 "PRN.tar.gz", "com1", "LPT9.x", "CON .txt", "a\x01b", "tab\there",
+                                 "del\x7f" };
+    static const char *good[] = { "COM10", "console", "com0", "lpt", "COMx", ".profile", "a.b.c",
+                                  "msg.txt", "CONFIG" };
+    char name[BCAST_BUNDLE_NAME_MAX + 1];
+    uint8_t buf[320];
+    for (int pass = 0; pass < 2; pass++)
+    {
+        unsigned cnt = pass ? sizeof(good) / sizeof(good[0]) : sizeof(bad) / sizeof(bad[0]);
+        for (unsigned i = 0; i < cnt; i++)
+        {
+            const char *nm = pass ? good[i] : bad[i];
+            size_t n = strlen(nm), body = n + 1 + 2;
+            memset(buf, 0, sizeof(buf));
+            buf[0] = (uint8_t)(body & 0xff); buf[1] = (uint8_t)(body >> 8);
+            memcpy(buf + 4, nm, n);
+            buf[4 + n] = '\n';
+            buf[4 + n + 1] = 'h'; buf[4 + n + 2] = 'i';
+            int rc = bcast_bundle_parse(buf, 4 + body, name, sizeof(name), NULL, NULL);
+            TEST_ASSERT_EQUAL_INT_MESSAGE(pass ? 0 : -1, rc, nm);
+            /* the sender refuses what the receiver would */
+            char err[96];
+            size_t ol = 0;
+            uint8_t *b = bcast_bundle_build_mem(nm, (const uint8_t *)"hi", 2, &ol, err, sizeof(err));
+            TEST_ASSERT_EQUAL_INT_MESSAGE(pass ? 1 : 0, b != NULL, nm);
+            free(b);
+        }
+    }
+}
+
 /* Periodic loss must not be able to starve the transfer.
  *
  * RaptorQ codes each source block independently, so a symbol for one block does
@@ -534,7 +574,7 @@ void test_periodic_loss_does_not_starve_a_block(void)
     int fs = bcast_file_tx_frame_size(tx);
     uint8_t *frame = malloc((size_t)fs);
     nanorq *dec = NULL; struct ioctx *rio = NULL;
-    const char *outf = "/tmp/.mercury_bcast_periodic.bin";
+    const char *outf = TMP_OUT;
     int sent = 0, done = 0;
 
     /* Drop on a strict period -- the pattern that starved a block before. */
@@ -1049,6 +1089,12 @@ void test_required_receiver_drops_another_keys_file(void)  { required_drops(KEY_
 
 int main(void)
 {
+    if (!mkdtemp(tmp_dir)) {
+        perror("mkdtemp");
+        return 1;
+    }
+    snprintf(TMP, sizeof(TMP), "%s/.mercury_bcast_test.bin", tmp_dir);
+    snprintf(TMP_OUT, sizeof(TMP_OUT), "%s/.mercury_bcast_out.bin", tmp_dir);
     UNITY_BEGIN();
     RUN_TEST(test_rx_saves_a_payload_that_is_not_a_bundle);
     RUN_TEST(test_required_without_a_key_sends_nothing);
@@ -1062,6 +1108,7 @@ int main(void)
     RUN_TEST(test_bundle_round_trips_name_and_contents);
     RUN_TEST(test_bundle_sends_only_the_basename);
     RUN_TEST(test_bundle_parse_rejects_malformed_and_hostile_input);
+    RUN_TEST(test_bundle_parse_rejects_names_a_windows_receiver_would_misread);
     RUN_TEST(test_clean_channel_recovers_the_file);
     RUN_TEST(test_lossy_channel_recovers_the_file);
     RUN_TEST(test_small_robust_mode_recovers_the_file);
@@ -1077,5 +1124,8 @@ int main(void)
     RUN_TEST(test_modes_too_small_for_broadcast_are_refused);
     RUN_TEST(test_symbol_size_is_fixed_across_modes);
     RUN_TEST(test_symbol_is_mode_independent_but_rx_takes_one_mode);
-    return UNITY_END();
+    int failures = UNITY_END();
+    remove(TMP); remove(TMP_OUT);          /* a failed test leaves them */
+    rmdir(tmp_dir);
+    return failures;
 }

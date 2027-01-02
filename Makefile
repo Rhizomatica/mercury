@@ -277,7 +277,7 @@ FYNE_UI_BIN   = mercury-ui.exe
 MINGW_GO_CC   = x86_64-w64-mingw32-gcc
 
 .PHONY: check-host-link host-ldflags ios-app fyne-ui-ios fyne-ui-ios-ipa fyne-ui-android fyne-ui-android-aab android-prep
-.PHONY: all install internal_deps utils clean doxygen doxygen-clean windows windows-zip windows-installer-signed windows-installer-stage check-installer-names fyne-ui fyne-ui-appimage fyne-ui-macos fyne-ui-macos-dmg macos-universal fyne-ui-macos-universal fyne-ui-macos-universal-dmg fyne-ui-macos-appstore-pkg sign-macos-bin macos-notarize-dmg fyne-ui-windows windows-installer test integration-test integration-test-random tla tla-quick FORCE
+.PHONY: all install internal_deps utils clean doxygen doxygen-clean windows windows-zip windows-installer-signed windows-installer-stage check-installer-names fyne-ui fyne-ui-test fyne-ui-appimage fyne-ui-macos fyne-ui-macos-dmg macos-universal fyne-ui-macos-universal fyne-ui-macos-universal-dmg fyne-ui-macos-appstore-pkg sign-macos-bin macos-notarize-dmg fyne-ui-windows windows-installer test integration-test integration-test-random tla tla-quick FORCE
 
 prefix ?= /usr
 bindir ?= $(prefix)/bin
@@ -346,7 +346,7 @@ MERCURY_LINK_INPUTS = \
 	datalink_broadcast/broadcast.o datalink_broadcast/kiss.o modem/modem.o \
 	modem/modem_freedv.o modem/modem_mfsk.o modem/mfsk/mfsk.o modem/mfsk/mfsk_ofdm.o modem/mfsk/mfsk_sync.o \
 	modem/mfsk/mfsk_ldpc.o modem/mfsk/mfsk_ldpc_1_16.o modem/mfsk/mfsk_ldpc_2_16.o modem/mfsk/mfsk_ldpc_3_16.o \
-	modem/mfsk/mfsk_ldpc_5_16.o modem/mfsk/mfsk_ldpc_8_16.o modem/modem_psk.o modem/modem_ctl.o modem/psk/mpsk.o modem/framer.o modem/channel_busy.o modem/monitor_frame.o modem/rx_notch.o modem/rx_blanker.o modem/rx_diversity.o modem/gw_beacon.o modem/station_id.o modem/freedv/libfreedvdata.a \
+	modem/mfsk/mfsk_ldpc_5_16.o modem/mfsk/mfsk_ldpc_8_16.o modem/mfsk/mfsk_ldpc_4_20.o modem/modem_psk.o modem/modem_ctl.o modem/psk/mpsk.o modem/framer.o modem/channel_busy.o modem/monitor_frame.o modem/rx_notch.o modem/rx_blanker.o modem/rx_diversity.o modem/gw_beacon.o modem/station_id.o modem/freedv/libfreedvdata.a \
 	$(HOST_AUDIO_OBJS) common/os_interop.o $(HOST_SHM_OBJS) common/crc6.o common/hermes_log.o common/virtual_clock.o common/audio_rt.o \
 	common/chan.o common/queue.o common/mercury_engine.o audioio/audio_fallback.o common/mercury_cli.o common/mercury_modes.o common/message_store.o data_interfaces/tcp_interfaces.o data_interfaces/net.o \
 	gui_interface/ui_communication.o gui_interface/ui_status.o gui_interface/ui_devices.o gui_interface/ui_history.o \
@@ -496,7 +496,7 @@ datalink_broadcast/bcast_rx_host.w64.o: datalink_broadcast/bcast_rx_host.c
 # checkout `make fyne-ui` reaches `ar` with none of them built.
 MODEM_TOP_OBJS = modem/modem_freedv.o modem/modem_mfsk.o modem/mfsk/mfsk.o modem/mfsk/mfsk_ofdm.o modem/mfsk/mfsk_sync.o \
 	modem/mfsk/mfsk_ldpc.o modem/mfsk/mfsk_ldpc_1_16.o modem/mfsk/mfsk_ldpc_2_16.o modem/mfsk/mfsk_ldpc_3_16.o \
-	modem/mfsk/mfsk_ldpc_5_16.o modem/mfsk/mfsk_ldpc_8_16.o modem/modem_psk.o modem/modem_ctl.o modem/psk/mpsk.o
+	modem/mfsk/mfsk_ldpc_5_16.o modem/mfsk/mfsk_ldpc_8_16.o modem/mfsk/mfsk_ldpc_4_20.o modem/modem_psk.o modem/modem_ctl.o modem/psk/mpsk.o
 
 datalink_broadcast/bcast_aead.o: datalink_broadcast/bcast_aead.c
 	$(CC) $(CFLAGS) -c $< -o $@
@@ -512,7 +512,7 @@ MERCURY_CORE_OBJS = \
 	datalink_broadcast/broadcast.o datalink_broadcast/kiss.o \
 	modem/modem.o modem/modem_freedv.o modem/modem_mfsk.o modem/mfsk/mfsk.o modem/mfsk/mfsk_ofdm.o modem/mfsk/mfsk_sync.o \
 	modem/mfsk/mfsk_ldpc.o modem/mfsk/mfsk_ldpc_1_16.o modem/mfsk/mfsk_ldpc_2_16.o modem/mfsk/mfsk_ldpc_3_16.o \
-	modem/mfsk/mfsk_ldpc_5_16.o modem/mfsk/mfsk_ldpc_8_16.o modem/modem_psk.o modem/modem_ctl.o modem/psk/mpsk.o modem/framer.o modem/channel_busy.o modem/monitor_frame.o modem/rx_notch.o modem/rx_blanker.o modem/rx_diversity.o modem/gw_beacon.o modem/station_id.o \
+	modem/mfsk/mfsk_ldpc_5_16.o modem/mfsk/mfsk_ldpc_8_16.o modem/mfsk/mfsk_ldpc_4_20.o modem/modem_psk.o modem/modem_ctl.o modem/psk/mpsk.o modem/framer.o modem/channel_busy.o modem/monitor_frame.o modem/rx_notch.o modem/rx_blanker.o modem/rx_diversity.o modem/gw_beacon.o modem/station_id.o \
 	common/os_interop.o $(HOST_SHM_OBJS) common/crc6.o common/hermes_log.o common/virtual_clock.o common/audio_rt.o \
 	common/chan.o common/queue.o common/mercury_engine.o audioio/audio_fallback.o common/mercury_cli.o common/mercury_modes.o common/message_store.o \
 	data_interfaces/tcp_interfaces.o data_interfaces/net.o \
@@ -643,6 +643,17 @@ fyne-ui: libmercury_core.a
 		-ldflags "-X main.coreBuildID=$$(cksum $(abspath libmercury_core.a) | cut -d' ' -f1)" \
 		-o $(abspath mercury-ui) .
 	@echo "  -> mercury-ui"
+
+# The UI package's unit tests link the same C libraries as the binary, so they
+# need the same CGO_LDFLAGS.  A bare `go test` in that directory misses
+# sodium, gpiod, fftw3f, hidapi and the TLS libraries and fails to link.
+fyne-ui-test: libmercury_core.a
+	@echo "Testing Mercury UI package..."
+	cd $(FYNE_UI_DIR) && CGO_ENABLED=1 \
+		CGO_CPPFLAGS="$(EXTRA_CPPFLAGS)" \
+		CGO_CFLAGS="$(or $(strip $(EXTRA_CFLAGS)),-g -O2)" \
+		CGO_LDFLAGS="$(FYNE_NATIVE_LDFLAGS)" \
+		go test -count=1 -tags mercury_embedded$(if $(FYNE_UI_TAGS),$(comma)$(FYNE_UI_TAGS)) ./...
 
 # Linux AppImage bundle (x86_64 or aarch64).  Bundles mercury-ui and its
 # non-system shared libraries into Mercury-<version>-<arch>.AppImage.
@@ -825,9 +836,19 @@ ANDROID_LINK_GO = $(FYNE_UI_DIR)/zz_ndk_link_android.go
 # fyne's own tool (fyne.io/tools) with its minSdkVersion (binres.MinSDK, 21)
 # at ANDROID_API: it is the only value it writes there, and a manifest that
 # declares uses-sdk itself is refused.  Built once into .fyne-android/.
+#
+# The tool carries the app's Java as a dex (dex.go: GoNativeActivity and its
+# helpers), with no way to add classes of our own.  ModemService (the
+# foreground service, android/ModemService.java) is compiled against the
+# SDK's android.jar and merged into that dex with d8, from the build-tools.
+# Its manifest attribute is newer than the tool knows (a patch, below).
 FYNE_CLI_VERSION ?= v1.7.3
-FYNE_ANDROID = .fyne-android/fyne-$(FYNE_CLI_VERSION)-api$(ANDROID_API)
-$(FYNE_ANDROID):
+FYNE_ANDROID = .fyne-android/fyne-$(FYNE_CLI_VERSION)-api$(ANDROID_API)-svc
+ANDROID_JAR ?= $(lastword $(sort $(wildcard $(ANDROID_HOME)/platforms/android-*/android.jar)))
+JAVAC ?= javac
+$(FYNE_ANDROID): android/ModemService.java android/fyne-foreground-service-type.patch
+	@test -f "$(ANDROID_JAR)" || { echo "no android.jar: set ANDROID_HOME (the SDK, with a platform)"; exit 1; }
+	@test -x "$(ANDROID_BUILD_TOOLS)/d8" || { echo "no d8: set ANDROID_HOME (the SDK, with build-tools)"; exit 1; }
 	rm -rf .fyne-android/src && mkdir -p .fyne-android
 	cd .fyne-android && src=$$(GOFLAGS= go mod download -json fyne.io/tools@$(FYNE_CLI_VERSION) | \
 		sed -n 's/^[[:space:]]*"Dir": "\(.*\)",$$/\1/p') && cp -R "$$src" src && chmod -R u+w src
@@ -835,6 +856,19 @@ $(FYNE_ANDROID):
 		.fyne-android/src/cmd/fyne/internal/mobile/binres/sdk.go > .fyne-android/sdk.go
 	grep -q '^const MinSDK = $(ANDROID_API)$$' .fyne-android/sdk.go
 	mv .fyne-android/sdk.go .fyne-android/src/cmd/fyne/internal/mobile/binres/sdk.go
+	rm -rf .fyne-android/dex && mkdir -p .fyne-android/dex/classes .fyne-android/dex/out
+	grep -o '`[^`]*`' .fyne-android/src/cmd/fyne/internal/mobile/dex.go | tr -d '`\n' | \
+		base64 -d > .fyne-android/dex/fyne.dex
+	$(JAVAC) -source 11 -target 11 -nowarn -classpath "$(ANDROID_JAR)" -d .fyne-android/dex/classes android/ModemService.java
+	"$(ANDROID_BUILD_TOOLS)/d8" --min-api $(ANDROID_API) --lib "$(ANDROID_JAR)" --output .fyne-android/dex/out \
+		.fyne-android/dex/fyne.dex .fyne-android/dex/classes/org/rhizomatica/mercury/ModemService.class
+	{ printf '// Code generated by the Makefile (fyne dex + ModemService). DO NOT EDIT.\n\npackage mobile\n\nvar dexStr = `'; \
+		base64 < .fyne-android/dex/out/classes.dex | tr -d '\n'; printf '`\n'; } > .fyne-android/dex/dex.go
+	mv .fyne-android/dex/dex.go .fyne-android/src/cmd/fyne/internal/mobile/dex.go
+	# Its manifest compiler has no entry for the service's foregroundServiceType
+	# (newer than its attribute table, which cannot be regenerated from a
+	# current SDK): android/fyne-foreground-service-type.patch adds it.
+	patch -d .fyne-android/src -p1 < android/fyne-foreground-service-type.patch
 	# A host tool: none of the target's CC, GOOS or cgo flags.
 	cd .fyne-android/src && env -u CC -u CXX -u AR -u GOOS -u GOARCH -u CGO_CFLAGS -u CGO_LDFLAGS \
 		CGO_ENABLED=0 go build -o ../$(notdir $@) ./cmd/fyne

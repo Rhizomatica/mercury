@@ -26,10 +26,6 @@ static int setenv(const char *name, const char *value, int overwrite)
 static int unsetenv(const char *name) { return _putenv_s(name, ""); }
 #endif
 
-#ifdef __linux__
-#include <sys/resource.h>   /* the allocation-failure test, below: Linux only */
-#include <unistd.h>
-#endif
 #include "unity.h"
 #include "fff.h"
 
@@ -42,6 +38,18 @@ DEFINE_FFF_GLOBALS;
 #include "modem_mfsk.h"        /* MERCURY_MODE_MFSK */
 #include "carousel.h"          /* car_drain_budget_ms */
 #include "framer.h"            /* PACKET_TYPE_ARQ_CONTROL */
+
+/* Fail just the selected PPMd model allocation, not the FSM, the other
+ * model, or the test runner. Other translation units keep their malloc. */
+static int fail_model_at;
+static void *model_malloc(size_t n)
+{
+    if (fail_model_at > 0 && --fail_model_at == 0) return NULL;
+    return malloc(n);
+}
+#define malloc model_malloc
+#include "../../datalink_arq/car_comp.c"
+#undef malloc
 
 /* Provided by arq_test_stubs.c */
 extern void mock_set_uptime_ms(uint64_t ms);
@@ -81,6 +89,7 @@ static arq_fsm_callbacks_t test_callbacks = {
 static arq_session_t sess;
 static arq_timing_ctx_t timing;
 extern int arq_test_session_bw_clears;   /* arq_test_stubs.c */
+extern int arq_test_session_bw_hz;
 
 /* ---- Helper: create a minimal event ---- */
 static arq_event_t make_event(arq_event_id_t id)
@@ -106,6 +115,8 @@ static void test_dispatch(arq_session_t *s, arq_event_t *e)
             t.id = ARQ_EV_TIMER_RETRY;
             arq_fsm_dispatch(s, &t);
         }
+        if (!e->rx_frame_seed)
+            e->rx_frame_seed = s->crc_seed;
     }
     if (e->id == ARQ_EV_RX_ACCEPT && e->car_called_crc == 0)
         e->car_called_crc = arq_protocol_callsign_crc16(s->remote_call);
@@ -154,12 +165,15 @@ void setUp(void)
 /* Tests that set these put them back here: a failed assertion leaves at once. */
 void tearDown(void)
 {
+    fail_model_at = 0;
+    arq_test_session_bw_hz = ARQ_BANDWIDTH_FULL_HZ;
     if (sess.car) car_set_comp(sess.car, false);   /* a fake negotiation can turn it on (#506) */
     atomic_store(&arq_call_retry_slots, ARQ_CALL_RETRY_SLOTS_DEFAULT);
     arq_protocol_set_call_max_s(ARQ_CALL_MAX_S_DEFAULT);
     arq_protocol_set_call_mfsk500(ARQ_CALL_MFSK500_DEFAULT);
     arq_protocol_set_call_scanning(ARQ_CALL_SCANNING_DEFAULT);
     unsetenv("MERCURY_CONNECT_DEAF_DB");
+    arq_protocol_set_short_connect(false);
     arq_protocol_set_answer_bw500(ARQ_ANSWER_BW500_DEFAULT);
 }
 
@@ -330,16 +344,9 @@ static void accept_until_fallback(void);
  * having taken the offer, must end the session at connect -- before it keys a
  * first round of plain blocks at a peer that reads them as compressed (the
  * peer drops the first byte of a block that starts with 0x00: silent
- * corruption).  The allocation is made to fail by capping the address space
- * a little above what the process uses; not under a sanitizer, which reserves
- * its own and would not live under the cap. */
-void test_caller_without_memory_for_the_models_closes_at_connect(void)
+ * corruption). Exercise both partial-allocation cleanup paths. */
+static void check_model_failure(int which)
 {
-#if !defined(__linux__)
-    TEST_IGNORE_MESSAGE("needs /proc/self/statm and RLIMIT_AS: Linux only");
-#elif defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
-    TEST_IGNORE_MESSAGE("an address-space cap does not hold under a sanitizer");
-#else
     RESET_FAKE(fake_compression_negotiate);
     fake_compression_negotiate_fake.return_val = true;
     test_callbacks.compression_negotiate = fake_compression_negotiate;
@@ -351,28 +358,20 @@ void test_caller_without_memory_for_the_models_closes_at_connect(void)
     strncpy(ev.remote_call, "DST1", CALLSIGN_MAX_SIZE);
     arq_fsm_dispatch(&sess, &ev);
 
-    unsigned long pages = 0;
-    FILE *f = fopen("/proc/self/statm", "r");
-    TEST_ASSERT_NOT_NULL(f);
-    TEST_ASSERT_EQUAL_INT(1, fscanf(f, "%lu", &pages));
-    fclose(f);
-    struct rlimit old, cap;
-    TEST_ASSERT_EQUAL_INT(0, getrlimit(RLIMIT_AS, &old));
-    cap = old;
-    cap.rlim_cur = (rlim_t)pages * (rlim_t)sysconf(_SC_PAGESIZE) + (1u << 20);
-    TEST_ASSERT_EQUAL_INT(0, setrlimit(RLIMIT_AS, &cap));
-
     ev = make_event(ARQ_EV_RX_ACCEPT);
     ev.session_id = sess.session_id;
     ev.compress = true;
     strncpy(ev.remote_call, "DST1", CALLSIGN_MAX_SIZE);
+    fail_model_at = which;
     arq_fsm_dispatch(&sess, &ev);
 
-    setrlimit(RLIMIT_AS, &old);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, fail_model_at, "the selected allocation was not reached");
     TEST_ASSERT_NOT_NULL_MESSAGE(car_failed(sess.car), "the car did not fail on a missing model");
     TEST_ASSERT_EQUAL_INT_MESSAGE(ARQ_CONN_DISCONNECTING, sess.conn_state, "the session was not ended at connect");
-#endif
 }
+
+void test_caller_without_tx_model_closes_at_connect(void) { check_model_failure(1); }
+void test_caller_without_rx_model_closes_at_connect(void) { check_model_failure(2); }
 
 /* The callee takes the CALL's compression bit to the negotiation once per
  * session, as it does the encryption bit: a repeat of the CALL is not asked
@@ -729,6 +728,45 @@ void test_accept_fallback_hold_ends_with_one_cancelpending(void)
     TEST_ASSERT_EQUAL_INT(1, fake_notify_cancelpending_fake.call_count);
 }
 
+/* The event loop clears deadline_ms before dispatch. A delayed pass
+ * must not restart the rest of the fallback from the dispatch time.
+ * Nor can last_tx_end_ms still be assumed to name the ACCEPT: a stale
+ * ACCEPT can have had a DISCONNECT from us in the meantime. */
+void test_accept_fallback_late_hold_timer_keeps_original_expiry(void)
+{
+    accept_once_then_fall_back();
+    int opening = sess.peer_tx_mode;
+    mock_set_uptime_ms(80000);
+    arq_event_t tx = make_event(ARQ_EV_TX_COMPLETE);
+    arq_fsm_dispatch(&sess, &tx);
+
+    mock_set_uptime_ms(1000 + ARQ_ACCEPT_FALLBACK_HOLD_MS + 5000);
+    sess.deadline_ms = UINT64_MAX;
+    arq_event_t timer = make_event(ARQ_EV_TIMER_RETRY);
+    arq_fsm_dispatch(&sess, &timer);
+    TEST_ASSERT_EQUAL_INT(1, fake_notify_cancelpending_fake.call_count);
+    TEST_ASSERT_TRUE(sess.accept_fallback);
+    TEST_ASSERT_NOT_EQUAL(0, sess.crc_seed);
+    TEST_ASSERT_EQUAL_INT(opening, sess.peer_tx_mode);
+    TEST_ASSERT_EQUAL_INT(sess.floor_mode, arq_fsm_accept_floor(&sess));
+    TEST_ASSERT_EQUAL_UINT64(1000 + 240000, sess.deadline_ms);
+}
+
+void test_accept_fallback_overdue_hold_expires_in_same_dispatch(void)
+{
+    accept_once_then_fall_back();
+    mock_set_uptime_ms(1000 + 240000);
+    sess.deadline_ms = UINT64_MAX;
+    arq_event_t timer = make_event(ARQ_EV_TIMER_RETRY);
+    arq_fsm_dispatch(&sess, &timer);
+    TEST_ASSERT_EQUAL_INT(1, fake_notify_cancelpending_fake.call_count);
+    TEST_ASSERT_EQUAL_INT(ARQ_TD_NONE, sess.teardown);
+    TEST_ASSERT_FALSE(sess.accept_fallback);
+    TEST_ASSERT_EQUAL(0, sess.crc_seed);
+    TEST_ASSERT_EQUAL_UINT64(UINT64_MAX, sess.deadline_ms);
+    TEST_ASSERT_EQUAL_INT(sess.initial_payload_mode, sess.peer_tx_mode);
+}
+
 /* ACCEPT retries that outlast the hold (a host's RETRIES 20) end as before:
  * CANCELPENDING at once, nothing held. */
 void test_accept_fallback_no_hold_past_the_last_accept(void)
@@ -736,6 +774,7 @@ void test_accept_fallback_no_hold_past_the_last_accept(void)
     enter_accepting();
     mock_set_uptime_ms(1000);
     TEST_ASSERT_EQUAL_INT(1, accepts_after_guard());
+    int opening = sess.peer_tx_mode;
     mock_set_uptime_ms(1000 + ARQ_ACCEPT_FALLBACK_HOLD_MS + 1);
     for (int i = 0; i < ARQ_ACCEPT_RETRY_SLOTS + 2 && sess.conn_state != ARQ_CONN_LISTENING; i++) {
         arq_event_t ev = make_event(ARQ_EV_TIMER_RETRY);
@@ -747,6 +786,8 @@ void test_accept_fallback_no_hold_past_the_last_accept(void)
     TEST_ASSERT_EQUAL_INT(1, fake_notify_cancelpending_fake.call_count);
     /* The fallback, too, counts from that ACCEPT (the caller's watchdog,
      * 240 s), not from the retries' end. */
+    TEST_ASSERT_EQUAL_INT(opening, sess.peer_tx_mode);
+    TEST_ASSERT_EQUAL_INT(sess.floor_mode, arq_fsm_accept_floor(&sess));
     TEST_ASSERT_EQUAL_UINT64(1000 + 240000, sess.deadline_ms);
 }
 
@@ -1223,6 +1264,130 @@ void test_listening_late_first_call_waits_for_the_next(void)
     TEST_ASSERT_EQUAL_INT(1, accepts_after_guard());
 }
 
+/* A decoded frame from the old caller can be queued behind the new
+ * CALL. A carousel event carries no station ID: before the new ACCEPT,
+ * there cannot be a frame that completes the new session. Use the
+ * reactor's dispatch: test_dispatch would send an ACCEPT for us. */
+static void replace_accept_fallback(arq_event_t ev)
+{
+    accept_once_then_fall_back();
+    uint16_t old = sess.crc_seed;
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_ACCEPTING, sess.conn_state);
+    TEST_ASSERT_EQUAL_UINT8(ev.session_id, sess.session_id);
+    TEST_ASSERT_EQUAL_STRING(ev.remote_call, sess.remote_call);
+    TEST_ASSERT_EQUAL_STRING(ev.local_call, sess.local_call);
+    RESET_FAKE(fake_notify_connected);
+    ev = make_event(ARQ_EV_RX_CAROUSEL);
+    ev.rx_frame_seed = old;
+    ev.payload_len = 8;
+    arq_fsm_dispatch_ends_listening(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(0, fake_notify_connected_fake.call_count);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_ACCEPTING, sess.conn_state);
+    TEST_ASSERT_EQUAL_UINT16(0, sess.crc_seed);
+    TEST_ASSERT_EQUAL_INT(1, accepts_after_guard());
+    TEST_ASSERT_NOT_EQUAL(0, sess.crc_seed);
+    TEST_ASSERT_NOT_EQUAL(old, sess.crc_seed);
+    /* Another old frame can surface after the new ACCEPT, too. */
+    uint64_t deadline = sess.deadline_ms;
+    uint64_t last = sess.last_rx_ms;
+    mock_set_uptime_ms(80000);
+    arq_fsm_dispatch_ends_listening(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(0, fake_notify_connected_fake.call_count);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_ACCEPTING, sess.conn_state);
+    TEST_ASSERT_EQUAL_UINT64(deadline, sess.deadline_ms);
+    TEST_ASSERT_EQUAL_UINT64(last, sess.last_rx_ms);
+    ev.rx_frame_seed = sess.crc_seed;
+    arq_fsm_dispatch_ends_listening(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_CONNECTED, sess.conn_state);
+    TEST_ASSERT_EQUAL_INT(1, fake_notify_connected_fake.call_count);
+    TEST_ASSERT_EQUAL_STRING(sess.remote_call, fake_notify_connected_fake.arg0_val);
+}
+
+void test_fallback_new_caller_waits_for_its_own_accept(void)
+{
+    arq_event_t ev = call_ev(FREEDV_MODE_DATAC16, 0);
+    strncpy(ev.remote_call, "OTHER1", CALLSIGN_MAX_SIZE);
+    replace_accept_fallback(ev);
+}
+
+void test_fallback_redial_waits_for_its_own_accept(void)
+{
+    arq_event_t ev = call_ev(FREEDV_MODE_DATAC16, 0);
+    ev.session_id++;
+    replace_accept_fallback(ev);
+}
+
+void test_fallback_new_local_call_waits_for_its_own_accept(void)
+{
+    arq_event_t ev = call_ev(FREEDV_MODE_DATAC16, 0);
+    strncpy(ev.local_call, "KO0OOO-2", CALLSIGN_MAX_SIZE);
+    replace_accept_fallback(ev);
+}
+
+void test_accepting_redial_on_a_different_local_call_is_not_a_repeat(void)
+{
+    enter_accepting();
+    TEST_ASSERT_EQUAL_INT(1, accepts_after_guard());
+    arq_event_t ev = call_ev(FREEDV_MODE_DATAC16, 0);
+    strncpy(ev.local_call, "KO0OOO-2", CALLSIGN_MAX_SIZE);
+    /* While the original ACCEPT can be answered, keep it. */
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(0, accepts_after_guard());
+    /* Outside that window, answer the station it actually called. */
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_STRING(ev.local_call, sess.local_call);
+    TEST_ASSERT_EQUAL_UINT16(0, sess.crc_seed);
+    TEST_ASSERT_EQUAL_INT(1, accepts_after_guard());
+}
+
+/* A repeat of the very same call is different: that caller can have
+ * heard the first ACCEPT and its first round can complete the session. */
+void test_fallback_repeat_keeps_the_first_accept(void)
+{
+    accept_once_then_fall_back();
+    uint16_t seed = sess.crc_seed;
+    arq_event_t ev = call_ev(FREEDV_MODE_DATAC16, 0);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_ACCEPTING, sess.conn_state);
+    TEST_ASSERT_EQUAL_UINT16(seed, sess.crc_seed);
+    ev = make_event(ARQ_EV_RX_CAROUSEL);
+    ev.rx_frame_seed = seed;
+    ev.payload_len = 8;
+    arq_fsm_dispatch_ends_listening(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_CONNECTED, sess.conn_state);
+}
+
+/* A CALL decoded too late earns no ACCEPT. It must not move the
+ * fallback to a carrier or caller we never answered. */
+void test_fallback_keeps_the_answer_across_a_late_call(void)
+{
+    accept_once_then_fall_back();
+    int carrier = sess.call_rx_mode;
+    int rx = sess.peer_tx_mode;
+    uint16_t seed = sess.crc_seed;
+    uint64_t deadline = sess.deadline_ms;
+    unsigned pending = fake_notify_pending_fake.call_count;
+    arq_event_t ev = call_ev(MERCURY_MODE_MFSK_N32, UINT32_MAX);
+    for (int i = 0; i < 2; i++) {
+        arq_fsm_dispatch(&sess, &ev);
+        TEST_ASSERT_EQUAL_INT(carrier, sess.call_rx_mode);
+        TEST_ASSERT_EQUAL_INT(rx, sess.peer_tx_mode);
+        TEST_ASSERT_EQUAL_INT(ARQ_CONN_LISTENING, sess.conn_state);
+        TEST_ASSERT_TRUE(sess.accept_fallback);
+        TEST_ASSERT_EQUAL_UINT16(seed, sess.crc_seed);
+        TEST_ASSERT_EQUAL_UINT8(0x42, sess.session_id);
+        TEST_ASSERT_EQUAL_UINT64(deadline, sess.deadline_ms);
+        TEST_ASSERT_EQUAL_INT(pending, fake_notify_pending_fake.call_count);
+        ev.session_id++;
+    }
+    ev = make_event(ARQ_EV_RX_CAROUSEL);
+    ev.rx_frame_seed = seed;
+    ev.payload_len = 8;
+    arq_fsm_dispatch_ends_listening(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_CONNECTED, sess.conn_state);
+}
+
 /* Connection-setup slots must stay short by default so a failed connect and
  * its mirror ACCEPT window give up quickly. */
 void test_default_call_accept_slots_are_short(void)
@@ -1321,6 +1486,21 @@ void test_old_minor_accept_of_another_call_is_ignored(void)
     TEST_ASSERT_EQUAL_INT(0, fake_notify_disconnected_fake.call_count);
 }
 
+static void cancel_outgoing_call(void)
+{
+    arq_event_t ev = make_event(ARQ_EV_APP_LISTEN);
+    arq_fsm_dispatch(&sess, &ev);
+    ev = make_event(ARQ_EV_APP_CONNECT);
+    strncpy(ev.remote_call, "DST1", CALLSIGN_MAX_SIZE);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_GREATER_THAN(0, sess.call_sends_done);
+    uint8_t sid = sess.session_id;
+    ev = make_event(ARQ_EV_APP_DISCONNECT);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_LISTENING, sess.conn_state);
+    TEST_ASSERT_EQUAL_UINT8(sid, sess.session_id);
+}
+
 /* A stale ACCEPT (the host gave up the call while the callee's ACCEPT was on
  * the air) is answered with a DISCONNECT one reply guard later, like every
  * other answer, not keyed over the callee's PTT-OFF.  On air (VE4KLM -> K7EK,
@@ -1328,21 +1508,11 @@ void test_old_minor_accept_of_another_call_is_ignored(void)
  * never heard it. */
 void test_stale_accept_disconnect_waits_the_reply_guard(void)
 {
-    arq_event_t ev = make_event(ARQ_EV_APP_LISTEN);
-    arq_fsm_dispatch(&sess, &ev);
-    ev = make_event(ARQ_EV_APP_CONNECT);
-    strncpy(ev.remote_call, "DST1", CALLSIGN_MAX_SIZE);
-    arq_fsm_dispatch(&sess, &ev);
-    uint8_t sid = sess.session_id;
-
-    ev = make_event(ARQ_EV_APP_DISCONNECT);          /* the host gives up */
-    arq_fsm_dispatch(&sess, &ev);
-    TEST_ASSERT_EQUAL_INT(ARQ_CONN_LISTENING, sess.conn_state);
-
+    cancel_outgoing_call();
     unsigned sent = fake_send_tx_frame_fake.call_count;
     uint64_t now = time_now_ms();
-    ev = make_event(ARQ_EV_RX_ACCEPT);               /* the callee's ACCEPT, late */
-    ev.session_id = sid;
+    arq_event_t ev = make_event(ARQ_EV_RX_ACCEPT);               /* the callee's ACCEPT, late */
+    ev.session_id = sess.session_id;
     strncpy(ev.remote_call, "DST1", CALLSIGN_MAX_SIZE);
     arq_fsm_dispatch(&sess, &ev);
 
@@ -1357,7 +1527,155 @@ void test_stale_accept_disconnect_waits_the_reply_guard(void)
     TEST_ASSERT_EQUAL_UINT(sent + 1, fake_send_tx_frame_fake.call_count);
     TEST_ASSERT_EQUAL_INT(PACKET_TYPE_ARQ_CONTROL, fake_send_tx_frame_fake.arg0_val);
     TEST_ASSERT_EQUAL_INT(ARQ_CONN_LISTENING, sess.conn_state);
+    TEST_ASSERT_EQUAL_INT(ARQ_EV_TIMER_RETRY, sess.deadline_event);
+    TEST_ASSERT_EQUAL_UINT64(time_now_ms() + car_keydown_ms(sess.control_mode) + ARQ_CHANNEL_GUARD_MS,
+                             sess.deadline_ms);
+}
+
+void test_stale_accept_must_name_the_station_called(void)
+{
+    cancel_outgoing_call();
+    unsigned sent = fake_send_tx_frame_fake.call_count;
+    arq_event_t ev = make_event(ARQ_EV_RX_ACCEPT);
+    ev.session_id = sess.session_id;
+    ev.car_called_crc = arq_protocol_callsign_crc16("OTHER");
+    TEST_ASSERT_NOT_EQUAL(arq_protocol_callsign_crc16(sess.remote_call), ev.car_called_crc);
+    arq_fsm_dispatch(&sess, &ev);
     TEST_ASSERT_EQUAL_UINT64(UINT64_MAX, sess.deadline_ms);
+    TEST_ASSERT_EQUAL_UINT(sent, fake_send_tx_frame_fake.call_count);
+}
+
+void test_stale_accept_twice_still_waits_for_one_guard(void)
+{
+    cancel_outgoing_call();
+    unsigned sent = fake_send_tx_frame_fake.call_count;
+    arq_event_t ev = make_event(ARQ_EV_RX_ACCEPT);
+    ev.session_id = sess.session_id;
+    arq_fsm_dispatch(&sess, &ev);
+    uint64_t slot = sess.deadline_ms;
+    mock_set_uptime_ms(slot - 1);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_UINT64(slot, sess.deadline_ms);
+    TEST_ASSERT_EQUAL_UINT(sent, fake_send_tx_frame_fake.call_count);
+    mock_set_uptime_ms(slot);
+    ev = make_event(ARQ_EV_TIMER_ACK);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_UINT(sent + 1, fake_send_tx_frame_fake.call_count);
+}
+
+static void queue_late_reply(void)
+{
+    cancel_outgoing_call();
+    arq_event_t old = make_event(ARQ_EV_RX_ACCEPT);
+    old.session_id = sess.session_id;
+    arq_fsm_dispatch(&sess, &old);
+    mock_set_uptime_ms(sess.deadline_ms);
+    arq_event_t ev = make_event(ARQ_EV_TIMER_ACK);
+    arq_fsm_dispatch(&sess, &ev);
+}
+
+void test_stale_accept_waits_for_queued_reply_to_air(void)
+{
+    queue_late_reply();
+    uint64_t aired = sess.deadline_ms;
+    TEST_ASSERT_TRUE(aired != UINT64_MAX);
+    unsigned sent = fake_send_tx_frame_fake.call_count;
+    arq_event_t old = make_event(ARQ_EV_RX_ACCEPT);
+    old.session_id = sess.session_id;
+    arq_fsm_dispatch(&sess, &old);
+    TEST_ASSERT_EQUAL_UINT64(aired, sess.deadline_ms);
+    TEST_ASSERT_EQUAL_INT(ARQ_EV_TIMER_RETRY, sess.deadline_event);
+    TEST_ASSERT_EQUAL_UINT(sent, fake_send_tx_frame_fake.call_count);
+    TEST_ASSERT_FALSE_MESSAGE(arq_fsm_finished(&sess), "station ID waits for the queued reply");
+
+    /* Completion alone suffices. Another ACCEPT after that may mean
+     * the callee missed our answer: it is owed another one. */
+    arq_event_t done = make_event(ARQ_EV_TX_COMPLETE);
+    arq_fsm_dispatch(&sess, &done);
+    TEST_ASSERT_TRUE(arq_fsm_finished(&sess));
+    arq_fsm_dispatch(&sess, &old);
+    TEST_ASSERT_EQUAL_UINT64(time_now_ms() + ARQ_CHANNEL_GUARD_MS, sess.deadline_ms);
+    TEST_ASSERT_EQUAL_UINT(sent, fake_send_tx_frame_fake.call_count);
+}
+
+void test_listen_toggle_does_not_unqueue_the_late_reply(void)
+{
+    queue_late_reply();
+    uint64_t aired = sess.deadline_ms;
+    TEST_ASSERT_TRUE(aired != UINT64_MAX);
+    unsigned sent = fake_send_tx_frame_fake.call_count;
+    mock_set_uptime_ms(time_now_ms() + 1);
+    arq_event_t ev = make_event(ARQ_EV_APP_STOP_LISTEN);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_UINT64(aired, sess.deadline_ms);
+    TEST_ASSERT_FALSE(arq_fsm_finished(&sess));
+    ev = make_event(ARQ_EV_APP_LISTEN);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_LISTENING, sess.conn_state);
+    TEST_ASSERT_FALSE(arq_fsm_finished(&sess));
+    ev = make_event(ARQ_EV_RX_ACCEPT);
+    ev.session_id = sess.session_id;
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_UINT64(aired, sess.deadline_ms);
+    TEST_ASSERT_EQUAL_INT(ARQ_EV_TIMER_RETRY, sess.deadline_event);
+    TEST_ASSERT_EQUAL_UINT(sent, fake_send_tx_frame_fake.call_count);
+    ev = make_event(ARQ_EV_TX_COMPLETE);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_TRUE(arq_fsm_finished(&sess));
+}
+
+void test_stale_accept_queue_hold_has_a_backstop(void)
+{
+    queue_late_reply();
+    TEST_ASSERT_FALSE(arq_fsm_finished(&sess));
+    mock_set_uptime_ms(time_now_ms() + car_keydown_ms(sess.control_mode) + ARQ_CHANNEL_GUARD_MS);
+    TEST_ASSERT_TRUE_MESSAGE(arq_fsm_finished(&sess), "no TX events must not hold the station forever");
+}
+
+void test_stale_accept_cannot_rearm_under_a_keyed_reply(void)
+{
+    queue_late_reply();
+    arq_event_t old = make_event(ARQ_EV_RX_ACCEPT);
+    old.session_id = sess.session_id;
+    arq_event_t ev = make_event(ARQ_EV_TX_STARTED);
+    arq_fsm_dispatch(&sess, &ev);
+    unsigned sent = fake_send_tx_frame_fake.call_count;
+    arq_fsm_dispatch(&sess, &old);
+    TEST_ASSERT_EQUAL_UINT64(UINT64_MAX, sess.deadline_ms);
+    TEST_ASSERT_EQUAL_UINT(sent, fake_send_tx_frame_fake.call_count);
+}
+
+void test_stale_accept_does_not_interrupt_accept_fallback(void)
+{
+    enter_accepting();
+    accept_until_fallback();
+    TEST_ASSERT_TRUE(sess.accept_fallback);
+    unsigned sent = fake_send_tx_frame_fake.call_count;
+    uint64_t end = sess.deadline_ms;
+    arq_event_t ev = make_event(ARQ_EV_RX_ACCEPT);
+    ev.session_id = sess.session_id;
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_TRUE(sess.accept_fallback);
+    TEST_ASSERT_EQUAL_UINT64(end, sess.deadline_ms);
+    TEST_ASSERT_EQUAL_INT(ARQ_EV_TIMER_RETRY, sess.deadline_event);
+    TEST_ASSERT_EQUAL_UINT(sent, fake_send_tx_frame_fake.call_count);
+}
+
+void test_taking_an_incoming_call_retires_the_outgoing_call(void)
+{
+    cancel_outgoing_call();
+    enter_accepting();
+    accept_until_fallback();
+    arq_event_t end = make_event(ARQ_EV_RX_DISCONNECT);
+    end.session_id = sess.session_id;
+    arq_fsm_dispatch(&sess, &end);
+    TEST_ASSERT_FALSE(sess.accept_fallback);
+    unsigned sent = fake_send_tx_frame_fake.call_count;
+    arq_event_t old = make_event(ARQ_EV_RX_ACCEPT);
+    old.session_id = sess.session_id;
+    arq_fsm_dispatch(&sess, &old);
+    TEST_ASSERT_EQUAL_UINT64(UINT64_MAX, sess.deadline_ms);
+    TEST_ASSERT_EQUAL_UINT(sent, fake_send_tx_frame_fake.call_count);
 }
 
 /* An ACCEPT of another session in LISTENING is not ours: no DISCONNECT. */
@@ -1571,6 +1889,21 @@ static bool connect_deaf_at(bool callee, float snr, int mode, const char *env)
     return sess.car_ctl_deaf;
 }
 
+void test_accept_reports_a_call_at_zero_db(void)
+{
+    snprintf(arq_conn.my_call_sign, CALLSIGN_MAX_SIZE, "%s", "A0AAA");
+    arq_conn.bw = 2300;
+    connect_deaf_at(true, 0.0f, FREEDV_MODE_DATAC16, NULL);
+    RESET_FAKE(fake_send_tx_frame);
+    fake_send_tx_frame_fake.custom_fake = keep_sent_call;
+    arq_event_t ev = make_event(ARQ_EV_TIMER_RETRY);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(1, fake_send_tx_frame_fake.call_count);
+    arq_accept_t acc;
+    TEST_ASSERT_EQUAL_INT(0, arq_protocol_parse_accept(sent_call, sizeof(sent_call), &acc));
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, acc.call_snr_db);
+}
+
 void test_control_mode_connect_goes_deaf_at_the_carousels_line(void)
 {
     TEST_ASSERT_EQUAL_FLOAT(-7.0f, ARQ_SNR_MIN_DATAC15_DB);   /* the lines below follow it */
@@ -1631,6 +1964,18 @@ static int answer_mode(int call_mode)
     ev = make_event(ARQ_EV_TX_COMPLETE);
     arq_fsm_dispatch(&sess, &ev);
     return fake_send_tx_frame_fake.arg1_val;
+}
+
+void test_narrow_listener_answers_short_control_on_datac16(void)
+{
+    extern int arq_test_session_bw_hz;
+    arq_event_t ev = make_event(ARQ_EV_APP_LISTEN);
+    arq_fsm_dispatch(&sess, &ev);
+    arq_test_session_bw_hz = ARQ_BANDWIDTH_NARROW_HZ;
+    int mode = answer_mode(ARQ_CONTROL_MODE_FAST);
+    arq_test_session_bw_hz = ARQ_BANDWIDTH_FULL_HZ;
+    TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_MODE, mode);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_MODE, sess.call_rx_mode);   /* what the connect log names */
 }
 
 void test_repeat_on_control_mode_is_answered_on_the_floor(void)
@@ -1902,6 +2247,179 @@ void test_connect_on_the_500_hz_mfsk_is_the_deep_floor(void)
     arq_conn.bw = 0;
 }
 
+/* arq:short_connect: one CALL on the control mode, then the short connect
+ * frames, then the normal ones for a callee that does not hear them, each once
+ * so that 5 CALLs go through them all.  At 500 Hz (and wider with
+ * arq:call_mfsk500 off): the floor's short frame twice, the floor, the control
+ * mode.  Off (the other tests here), as before. */
+void test_short_connect_calls_on_the_short_frames_first(void)
+{
+    const int SC = MERCURY_MODE_MFSK_SC, NSC = MERCURY_MODE_MFSK_N32_SC,
+              FL = MERCURY_MODE_MFSK, N32 = MERCURY_MODE_MFSK_N32, CTL = FREEDV_MODE_DATAC16;
+    const int one[] = { CTL, SC, NSC, FL, N32, SC, NSC };
+    const int narrow[] = { CTL, NSC, NSC, N32, CTL, NSC, NSC };
+    const int no500[] = { CTL, SC, SC, FL, CTL, SC };
+    sess.control_mode = CTL;
+    TEST_ASSERT_EQUAL_INT(0, atomic_load(&arq_short_connect));   /* off unless asked */
+    arq_protocol_set_short_connect(true);
+    sess.tx_retries_left = 6;  /* enough slots to test the full rotation */
+    arq_conn.bw = ARQ_BANDWIDTH_FULL_HZ;
+    for (int i = 0; i < (int)(sizeof(one) / sizeof(one[0])); i++) {
+        sess.call_sends_done = i;
+        TEST_ASSERT_EQUAL_INT(one[i], arq_call_carrier(&sess));
+    }
+    arq_conn.bw = ARQ_BANDWIDTH_NARROW_HZ;
+    for (int i = 0; i < (int)(sizeof(narrow) / sizeof(narrow[0])); i++) {
+        sess.call_sends_done = i;
+        TEST_ASSERT_EQUAL_INT(narrow[i], arq_call_carrier(&sess));
+    }
+    arq_protocol_set_call_mfsk500(false);
+    arq_conn.bw = ARQ_BANDWIDTH_FULL_HZ;
+    for (int i = 0; i < (int)(sizeof(no500) / sizeof(no500[0])); i++) {
+        sess.call_sends_done = i;
+        TEST_ASSERT_EQUAL_INT(no500[i], arq_call_carrier(&sess));
+    }
+    arq_protocol_set_call_mfsk500(true);
+    /* A station that transmits only MFSK: no control-mode CALLs. */
+    atomic_store(&arq_tx_mfsk_only, 1);
+    for (int i = 0; i < 6; i++) {
+        sess.call_sends_done = i;
+        TEST_ASSERT_EQUAL_INT(one[i + 1], arq_call_carrier(&sess));
+    }
+    atomic_store(&arq_tx_mfsk_only, 0);
+    arq_conn.bw = 0;
+}
+
+/* A short CALL is answered once on its own short frame, and the session
+ * runs on the floor of that frame's geometry: the 1 kHz floor after the 1 kHz short frame, the
+ * 500 Hz one after the 500 Hz short frame -- at both ends. */
+void test_short_connect_frames_answer_on_themselves_and_set_the_floor(void)
+{
+    const int sc[2] = { MERCURY_MODE_MFSK_SC, MERCURY_MODE_MFSK_N32_SC };
+    const int fl[2] = { MERCURY_MODE_MFSK, MERCURY_MODE_MFSK_N32 };
+    for (int k = 0; k < 2; k++) {
+        arq_fsm_init(&sess);
+        arq_conn.bw = ARQ_BANDWIDTH_FULL_HZ;
+        arq_event_t ev = make_event(ARQ_EV_APP_LISTEN);
+        arq_fsm_dispatch(&sess, &ev);
+        TEST_ASSERT_EQUAL_INT(sc[k], answer_mode(sc[k]));
+        TEST_ASSERT_EQUAL_INT(14, (int)fake_send_tx_frame_fake.arg2_val);   /* not padded */
+        TEST_ASSERT_EQUAL_INT(fl[k], sess.floor_mode);
+        /* the caller, from the ACCEPT's carrier */
+        arq_fsm_init(&sess);
+        snprintf(arq_conn.my_call_sign, CALLSIGN_MAX_SIZE, "%s", "A0AAA");
+        arq_protocol_set_short_connect(true);
+        ev = make_event(ARQ_EV_APP_CONNECT);
+        strncpy(ev.remote_call, "DST1", CALLSIGN_MAX_SIZE);
+        arq_fsm_dispatch(&sess, &ev);
+        sess.call_carrier = sc[k];
+        ev = make_event(ARQ_EV_RX_ACCEPT);
+        ev.session_id = sess.session_id;
+        ev.rx_snr = -12.0f;
+        ev.bw_hz = ARQ_BANDWIDTH_FULL_HZ;
+        ev.mode = sc[k];
+        strncpy(ev.remote_call, "DST1", CALLSIGN_MAX_SIZE);
+        arq_fsm_dispatch(&sess, &ev);
+        TEST_ASSERT_EQUAL_INT(ARQ_CONN_CONNECTED, sess.conn_state);
+        TEST_ASSERT_EQUAL_INT(fl[k], sess.floor_mode);
+        TEST_ASSERT_EQUAL_INT(fl[k], car_session_level_mode(sess.car, 0));
+        arq_protocol_set_short_connect(false);
+    }
+    arq_conn.bw = 0;
+}
+
+/* The 1 kHz short frame decodes where the 1 kHz floor does not: a CALL read at
+ * ARQ_SC_DEEP_FLOOR_DB or below puts the session on the 500 Hz floor, at both
+ * ends, by the whole-dB reading the ACCEPT carries.  Not at a callee that must
+ * stay wide (arq:answer_bw500 off): its ACCEPT reports a reading above that. */
+void test_short_connect_read_weak_takes_the_deep_floor(void)
+{
+    const struct { float snr; bool narrow_ok; int floor; } row[] = {
+        { -9.0f,  true,  MERCURY_MODE_MFSK },
+        { -10.4f, true,  MERCURY_MODE_MFSK },
+        { -10.6f, true,  MERCURY_MODE_MFSK_N32 },
+        { -13.0f, true,  MERCURY_MODE_MFSK_N32 },
+        { NAN,    true,  MERCURY_MODE_MFSK },
+        { -13.0f, false, MERCURY_MODE_MFSK },
+    };
+    for (size_t i = 0; i < sizeof(row) / sizeof(row[0]); i++) {
+        setUp();
+        arq_conn.bw = ARQ_BANDWIDTH_FULL_HZ;
+        arq_protocol_set_short_connect(true);
+        arq_protocol_set_answer_bw500(row[i].narrow_ok);
+        arq_event_t ev = make_event(ARQ_EV_APP_LISTEN);
+        arq_fsm_dispatch(&sess, &ev);
+        ev = make_event(ARQ_EV_RX_CALL);
+        ev.session_id = 0x42;
+        ev.mode = MERCURY_MODE_MFSK_SC;
+        ev.bw_hz = ARQ_BANDWIDTH_FULL_HZ;
+        ev.rx_snr = row[i].snr;
+        strncpy(ev.remote_call, "REMOTE1", CALLSIGN_MAX_SIZE);
+        arq_fsm_dispatch(&sess, &ev);
+        mock_set_uptime_ms(1000);
+        TEST_ASSERT_EQUAL_INT(1, accepts_after_guard());
+        TEST_ASSERT_EQUAL_INT(MERCURY_MODE_MFSK_SC, sess.call_rx_mode);   /* the ACCEPT's own carrier */
+        TEST_ASSERT_EQUAL_INT_MESSAGE(row[i].floor, sess.floor_mode, "callee");
+        TEST_ASSERT_EQUAL_INT(row[i].floor, sess.peer_tx_mode);
+        /* and it waits out that floor's first frame */
+        ev = make_event(ARQ_EV_TX_COMPLETE);
+        arq_fsm_dispatch(&sess, &ev);
+        uint64_t longer = row[i].floor == MERCURY_MODE_MFSK ? 0 :
+            (uint64_t)((arq_protocol_mode_timing(MERCURY_MODE_MFSK_N32)->frame_duration_s -
+                        arq_protocol_mode_timing(MERCURY_MODE_MFSK)->frame_duration_s) * 1000.0f + 0.5f);
+        TEST_ASSERT_EQUAL_UINT64(time_now_ms() + ARQ_ACCEPT_RX_WINDOW_FLOOR_MS + longer, sess.deadline_ms);
+
+        /* the caller, from the reading as the ACCEPT carries it */
+        float reported = isnan(sess.car_call_snr) ? NAN : (float)lrintf(sess.car_call_snr);
+        setUp();
+        arq_conn.bw = ARQ_BANDWIDTH_FULL_HZ;
+        snprintf(arq_conn.my_call_sign, CALLSIGN_MAX_SIZE, "%s", "A0AAA");
+        arq_protocol_set_short_connect(true);
+        ev = make_event(ARQ_EV_APP_CONNECT);
+        strncpy(ev.remote_call, "DST1", CALLSIGN_MAX_SIZE);
+        arq_fsm_dispatch(&sess, &ev);
+        sess.call_carrier = MERCURY_MODE_MFSK_SC;
+        ev = make_event(ARQ_EV_RX_ACCEPT);
+        ev.session_id = sess.session_id;
+        ev.rx_snr = -9.0f;
+        ev.car_call_snr = reported;
+        ev.bw_hz = ARQ_BANDWIDTH_FULL_HZ;
+        ev.mode = MERCURY_MODE_MFSK_SC;
+        strncpy(ev.remote_call, "DST1", CALLSIGN_MAX_SIZE);
+        arq_fsm_dispatch(&sess, &ev);
+        TEST_ASSERT_EQUAL_INT(ARQ_CONN_CONNECTED, sess.conn_state);
+        TEST_ASSERT_EQUAL_INT_MESSAGE(row[i].floor, sess.floor_mode, "caller");
+        TEST_ASSERT_EQUAL_INT(row[i].floor, car_session_level_mode(sess.car, 0));
+    }
+    arq_protocol_set_answer_bw500(ARQ_ANSWER_BW500_DEFAULT);
+    arq_conn.bw = 0;
+}
+
+/* The host hears CONNECTED at the caller's first frame, not at our ACCEPT,
+ * whatever carrier that went on: a short connect frame's too. */
+void test_every_accept_waits_for_the_callers_first_frame(void)
+{
+    const int modes[] = { FREEDV_MODE_DATAC16, MERCURY_MODE_MFSK, MERCURY_MODE_MFSK_N32,
+                          MERCURY_MODE_MFSK_SC, MERCURY_MODE_MFSK_N32_SC };
+    for (size_t i = 0; i < sizeof(modes) / sizeof(modes[0]); i++) {
+        setUp();
+        arq_conn.bw = ARQ_BANDWIDTH_FULL_HZ;
+        arq_event_t ev = make_event(ARQ_EV_APP_LISTEN);
+        arq_fsm_dispatch(&sess, &ev);
+        TEST_ASSERT_EQUAL_INT(modes[i], answer_mode(modes[i]));
+        ev = make_event(ARQ_EV_TX_COMPLETE);
+        arq_fsm_dispatch(&sess, &ev);
+        TEST_ASSERT_EQUAL_INT(0, fake_notify_connected_fake.call_count);
+        ev = make_event(ARQ_EV_RX_CAROUSEL);
+        ev.session_id  = sess.session_id;
+        ev.payload_len = 8;
+        arq_fsm_dispatch(&sess, &ev);
+        TEST_ASSERT_EQUAL_INT(ARQ_CONN_CONNECTED, sess.conn_state);
+        TEST_ASSERT_EQUAL_INT(1, fake_notify_connected_fake.call_count);
+    }
+    arq_conn.bw = 0;
+}
+
 /* The caller listens on the floor from its first repeat on, where the callee
  * may answer it; and its next CALL waits while a frame it caught is arriving,
  * then until that frame could have decoded (ARQ_CALL_DECODE_WAIT_MS): keyed at
@@ -2056,19 +2574,21 @@ void test_listen_mode_restored_after_session_ends(void)
 /* The guard expires and our DISCONNECT goes out: a DISCONNECT from the peer
  * after this answers ours (before it, the two crossed -- see
  * test_crossed_disconnect_is_answered). */
+static void goto_connected_callee(void);
+static void no_pattern(int kind);
 static void send_our_disconnect(void)
 {
     arq_event_t ev = make_event(ARQ_EV_TIMER_ACK);
     arq_fsm_dispatch(&sess, &ev);
     /* The caller's DISCONNECT waits out a reply slot it opened for the
      * callee (the turn rules): follow the FSM's own deadline to it. */
-    for (int i = 0; i < 8 && sess.teardown != ARQ_TD_SENT && sess.deadline_ms != UINT64_MAX; i++)
+    for (int i = 0; i < 8 && sess.teardown != ARQ_TD_QUEUED && sess.deadline_ms != UINT64_MAX; i++)
     {
         mock_set_uptime_ms(sess.deadline_ms);
         ev = make_event(sess.deadline_event);
         arq_fsm_dispatch(&sess, &ev);
     }
-    TEST_ASSERT_TRUE_MESSAGE(sess.teardown == ARQ_TD_SENT, "our DISCONNECT did not go out");
+    TEST_ASSERT_TRUE_MESSAGE(sess.teardown == ARQ_TD_QUEUED, "our DISCONNECT was not queued");
 }
 
 /* Caller with a live session, then DISCONNECT with nothing queued: the
@@ -2114,7 +2634,7 @@ static void goto_disconnecting_caller(void)
 void test_crossed_disconnect_is_answered(void)
 {
     goto_disconnecting_caller_held();
-    TEST_ASSERT_NOT_EQUAL_INT(ARQ_TD_SENT, sess.teardown);
+    TEST_ASSERT_NOT_EQUAL_INT(ARQ_TD_QUEUED, sess.teardown);
 
     arq_event_t ev = make_event(ARQ_EV_RX_DISCONNECT);
     ev.session_id = sess.session_id;
@@ -2130,6 +2650,143 @@ void test_crossed_disconnect_is_answered(void)
     arq_fsm_dispatch(&sess, &ev);
     TEST_ASSERT_EQUAL_INT(1, fake_notify_disconnected_fake.call_count);
     TEST_ASSERT_EQUAL_INT(ARQ_CONN_LISTENING, sess.conn_state);
+}
+
+static void check_disconnect_snr(uint8_t expected)
+{
+    memset(sent_call, 0xff, sizeof(sent_call));
+    fake_send_tx_frame_fake.custom_fake = keep_sent_call;
+    send_our_disconnect();
+    TEST_ASSERT_NOT_EQUAL(0, fake_send_tx_frame_fake.call_count);
+    TEST_ASSERT_EQUAL_HEX8(expected, sent_call[ARQ_HDR_SNR_IDX]);
+}
+
+void test_disconnect_sends_zero_in_reserved_bytes(void)
+{
+    goto_disconnecting_caller_held();
+    memset(sent_call, 0xff, sizeof(sent_call));
+    fake_send_tx_frame_fake.custom_fake = keep_sent_call;
+    send_our_disconnect();
+    TEST_ASSERT_NOT_EQUAL(0, fake_send_tx_frame_fake.call_count);
+    TEST_ASSERT_EQUAL_HEX8(ARQ_SUBTYPE_DISCONNECT, sent_call[ARQ_HDR_SUBTYPE_IDX]);
+    TEST_ASSERT_GREATER_OR_EQUAL_UINT(14, fake_send_tx_frame_fake.arg2_val);
+    TEST_ASSERT_EACH_EQUAL_UINT8(0, sent_call + 8, 6);
+}
+
+void test_disconnect_reports_measured_zero_db(void)
+{
+    goto_disconnecting_caller_held();
+    sess.local_snr_x10 = 0;
+    check_disconnect_snr(128);
+}
+
+void test_disconnect_without_a_measurement_reports_unknown(void)
+{
+    goto_disconnecting_caller_held();
+    TEST_ASSERT_EQUAL_INT(ARQ_SNR_X10_UNKNOWN, sess.local_snr_x10);
+    check_disconnect_snr(0);
+}
+
+void test_disconnect_drops_the_estimate_on_return_to_idle(void)
+{
+    goto_disconnecting_caller_held();
+    sess.local_snr_x10 = -60;
+    check_disconnect_snr(122);
+    arq_event_t ev = make_event(ARQ_EV_RX_DISCONNECT);
+    ev.session_id = sess.session_id;
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_LISTENING, sess.conn_state);
+    TEST_ASSERT_EQUAL_INT(ARQ_SNR_X10_UNKNOWN, sess.local_snr_x10);
+}
+
+/* DISCONNECTs a caller keys when it hangs up at once and is never answered. */
+static unsigned unanswered_disconnects(bool tell_twice, bool in_teardown, bool floor, float call_db)
+{
+    arq_fsm_init(&sess);
+    snprintf(arq_conn.my_call_sign, CALLSIGN_MAX_SIZE, "%s", "AAA");
+    arq_conn.bw = ARQ_BANDWIDTH_FULL_HZ;
+    fake_tx_backlog_fake.return_val = 0;
+    arq_event_t ev = make_event(ARQ_EV_APP_LISTEN);
+    arq_fsm_dispatch(&sess, &ev);
+    ev = make_event(ARQ_EV_APP_CONNECT);
+    strncpy(ev.remote_call, "DST1", CALLSIGN_MAX_SIZE);
+    arq_fsm_dispatch(&sess, &ev);
+    ev = make_event(ARQ_EV_RX_ACCEPT);
+    ev.session_id = sess.session_id;
+    ev.car_ctl_deaf = floor;                /* it hears us on the MFSK floor only */
+    ev.car_call_snr = call_db;
+    strncpy(ev.remote_call, "DST1", CALLSIGN_MAX_SIZE);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_CONNECTED, sess.conn_state);
+    RESET_FAKE(fake_send_tx_frame);
+    RESET_FAKE(fake_notify_disconnected);
+    ev = make_event(ARQ_EV_APP_DISCONNECT);
+    ev.abort = true;
+    ev.tell_twice = tell_twice;
+    arq_fsm_dispatch(&sess, &ev);
+    if (in_teardown)
+        arq_fsm_dispatch(&sess, &ev);       /* the same again, in DISCONNECTING */
+    TEST_ASSERT_EQUAL_INT_MESSAGE(ARQ_CONN_DISCONNECTING, sess.conn_state, "it drained first");
+    for (int i = 0; i < 300 && !fake_notify_disconnected_fake.call_count; i++)
+    {
+        unsigned before = fake_send_tx_frame_fake.call_count;
+        TEST_ASSERT_TRUE(sess.deadline_ms != UINT64_MAX);
+        if (sess.deadline_ms > time_now_ms())
+            mock_set_uptime_ms(sess.deadline_ms);
+        ev = make_event(sess.deadline_event);
+        arq_fsm_dispatch(&sess, &ev);
+        if (fake_send_tx_frame_fake.call_count == before)
+            continue;
+        ev = make_event(ARQ_EV_TX_STARTED);
+        arq_fsm_dispatch(&sess, &ev);
+        mock_set_uptime_ms(time_now_ms() + 3700);
+        ev = make_event(ARQ_EV_TX_COMPLETE);
+        arq_fsm_dispatch(&sess, &ev);
+    }
+    TEST_ASSERT_EQUAL_INT(1, fake_notify_disconnected_fake.call_count);
+    return fake_send_tx_frame_fake.call_count;
+}
+
+/* A caller that ends over encryption sends its one DISCONNECT in two copies:
+ * lost, the callee held its host on PENDING, or sat in the session to its
+ * watchdog (#893 review).  One on the floor, where a copy is 13.5 s or more,
+ * and one for the host's ABORT. */
+void test_a_callers_refusal_over_encryption_goes_in_two_copies(void)
+{
+    test_callbacks.send_pattern = no_pattern;       /* the floor needs one */
+    arq_fsm_set_callbacks(&test_callbacks);
+    TEST_ASSERT_EQUAL_UINT(2, unanswered_disconnects(true, false, false, 10.0f));
+    TEST_ASSERT_EQUAL_INT(sess.control_mode, fake_send_tx_frame_fake.arg1_val);
+    TEST_ASSERT_EQUAL_UINT(2, unanswered_disconnects(true, true, false, 10.0f));
+    TEST_ASSERT_EQUAL_UINT(1, unanswered_disconnects(true, false, true, -20.0f));
+    TEST_ASSERT_EQUAL_INT(MERCURY_MODE_MFSK, fake_send_tx_frame_fake.arg1_val);
+    TEST_ASSERT_EQUAL_UINT(1, unanswered_disconnects(false, false, false, 10.0f));
+    test_callbacks.send_pattern = NULL;
+    arq_fsm_set_callbacks(&test_callbacks);
+}
+
+/* The callee's goes once: its linger answers a caller that missed it. */
+void test_a_callees_end_over_encryption_goes_once(void)
+{
+    goto_connected_callee();
+    arq_event_t ev = make_event(ARQ_EV_APP_DISCONNECT);
+    ev.abort = true;
+    ev.tell_twice = true;
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_DISCONNECTING, sess.conn_state);
+    TEST_ASSERT_EQUAL_INT(0, sess.tx_retries_left);
+    RESET_FAKE(fake_send_tx_frame);
+    uint64_t t = time_now_ms();
+    for (int i = 0; i < 2000 && !arq_td_sent(&sess); i++)
+    {
+        t += 100;
+        mock_set_uptime_ms(t);
+        if (t < sess.deadline_ms)
+            continue;
+        ev = make_event(sess.deadline_event);
+        arq_fsm_dispatch(&sess, &ev);
+    }
+    TEST_ASSERT_EQUAL_INT(1, fake_send_tx_frame_fake.call_count);
 }
 
 /* Once ours is out, the peer's DISCONNECT is the answer: nothing more is sent. */
@@ -2416,6 +3073,154 @@ static void goto_connected(void)
     TEST_ASSERT_EQUAL_INT(ARQ_CONN_CONNECTED, sess.conn_state);
 }
 
+/* A caller with a recent two-way report and a retry to spare. The
+ * receiver listens for both control modes, even after the data stops. */
+static void start_disconnect_test(float peer_db, uint64_t reported, int retries, bool peer_ending)
+{
+    mock_set_uptime_ms(60000);
+    goto_connected();
+    sess.car->snr_valid = true;
+    sess.car->snr_last = sess.car->snr_ema = 12.0f;
+    sess.car->snr_ms = 60000;
+    sess.car->peer_snr_db = peer_db;
+    sess.car->peer_snr_mine = 12.0f;
+    sess.car->peer_snr_ms = reported;
+    sess.car_last_rx_ms = 60000;
+    sess.car->peer_hi_known = true;
+    sess.car->peer_hi = (uint8_t)(sess.car->rbase - 1);
+    sess.car->end_req = peer_ending ? CAR_END_WISH : CAR_END_NONE;
+    arq_event_t ev = make_event(ARQ_EV_APP_DISCONNECT);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_DISCONNECTING, sess.conn_state);
+    sess.tx_retries_left = retries;
+    RESET_FAKE(fake_send_tx_frame);
+    send_our_disconnect();
+    TEST_ASSERT_EQUAL_UINT(1, fake_send_tx_frame_fake.call_count);
+}
+
+void test_short_disconnect_needs_current_readings_in_both_directions(void)
+{
+    goto_connected();
+    car_t *c = sess.car;
+    c->snr_valid = true;
+    c->snr_last = c->snr_ema = c->peer_snr_mine = c->peer_snr_db = 6.0f;
+    c->peer_hi_known = true;
+    c->peer_hi = (uint8_t)(c->rbase - 1);
+    c->end_req = CAR_END_WISH;
+    c->peer_snr_ms = 1;   /* the connect's reading */
+    c->snr_ms = 2000;
+    TEST_ASSERT_FALSE(car_short_disconnect(c, 3000));
+    c->peer_snr_ms = 2000;
+    c->snr_ms = 0;        /* only a connect reading locally, too */
+    TEST_ASSERT_FALSE(car_short_disconnect(c, 3000));
+    c->snr_ms = 2000;
+    TEST_ASSERT_TRUE(car_short_disconnect(c, 3000));
+    c->peer_unopened = true;
+    TEST_ASSERT_FALSE(car_short_disconnect(c, 3000));
+    c->peer_unopened = false;
+    c->peer_hi = c->rbase;     /* the last block is still outstanding */
+    TEST_ASSERT_FALSE(car_short_disconnect(c, 3000));
+    c->peer_hi = (uint8_t)(c->rbase - 1);
+    car_set_bandwidth(c, ARQ_BANDWIDTH_NARROW_HZ, MERCURY_MODE_MFSK_N32);
+    TEST_ASSERT_FALSE(car_short_disconnect(c, 3000));
+    car_set_bandwidth(c, ARQ_BANDWIDTH_FULL_HZ, MERCURY_MODE_MFSK_N32);
+    TEST_ASSERT_TRUE(car_short_disconnect(c, 3000));   /* wide with a narrow floor */
+    c->snr_last = 5.9f;   /* the latest frame, before the average moves */
+    TEST_ASSERT_FALSE(car_short_disconnect(c, 3000));
+    c->snr_last = 6.0f;
+    c->peer_snr_mine = 12.0f;
+    c->snr_ms = 3000;     /* the return path has fallen by 6 dB */
+    TEST_ASSERT_FALSE(car_short_disconnect(c, 3000));
+    c->peer_snr_ms = 40000;
+    TEST_ASSERT_FALSE(car_short_disconnect(c, 40000));  /* stale local reading */
+    c->snr_ms = 40000;
+    TEST_ASSERT_TRUE(car_short_disconnect(c, 40000));
+    c->ctl_deaf = true;
+    TEST_ASSERT_FALSE(car_short_disconnect(c, 40000));
+}
+
+void test_short_disconnect_retries_on_the_long_mode(void)
+{
+    start_disconnect_test(12.0f, 60000, 1, true);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_MODE_FAST, fake_send_tx_frame_fake.arg1_val);
+    TEST_ASSERT_EQUAL_INT(ARQ_EV_TIMER_RETRY, sess.deadline_event);
+    uint64_t sent = time_now_ms();
+    mock_set_uptime_ms(sent + 2200);
+    arq_event_t ev = make_event(ARQ_EV_TX_COMPLETE);
+    arq_fsm_dispatch(&sess, &ev);
+    /* Earliest DATAC16 timer: an unsensed late reply can still be
+     * on air. Deferral must preserve the one remaining retry. */
+    mock_set_uptime_ms(sent + 8000);
+    ev = make_event(ARQ_EV_TIMER_RETRY);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_UINT(1, fake_send_tx_frame_fake.call_count);
+    TEST_ASSERT_EQUAL_INT(1, sess.tx_retries_left);
+    TEST_ASSERT_GREATER_THAN_UINT64(sent + 8000, sess.deadline_ms);
+    /* No answer. The report is still fresh, but the second try must
+     * use the ordinary control mode. */
+    mock_set_uptime_ms(sent + 12000);
+    ev = make_event(ARQ_EV_TIMER_RETRY);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_UINT(2, fake_send_tx_frame_fake.call_count);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_MODE, fake_send_tx_frame_fake.arg1_val);
+}
+
+/* The short DISCONNECT can answer M_END, never announce the hang-up
+ * on its own: a later ABORT or LISTEN OFF can cancel every retry. */
+static void cut_after_first(bool peer_ending, bool off)
+{
+    start_disconnect_test(12.0f, 60000, 2, peer_ending);
+    TEST_ASSERT_EQUAL_INT(peer_ending ? ARQ_CONTROL_MODE_FAST : ARQ_CONTROL_MODE,
+                          fake_send_tx_frame_fake.arg1_val);
+    uint64_t sent = time_now_ms();
+    arq_event_t ev = make_event(ARQ_EV_TX_STARTED);
+    arq_fsm_dispatch(&sess, &ev);
+    mock_set_uptime_ms(sent + 2200);
+    ev = make_event(ARQ_EV_TX_COMPLETE);
+    arq_fsm_dispatch(&sess, &ev);
+    mock_set_uptime_ms(sent + 3000);
+    ev = make_event(off ? ARQ_EV_APP_STOP_LISTEN : ARQ_EV_APP_DISCONNECT);
+    ev.abort = !off;
+    arq_fsm_dispatch(&sess, &ev);
+    if (!off) {
+        TEST_ASSERT_EQUAL_INT(0, sess.tx_retries_left);
+        mock_set_uptime_ms(sess.deadline_ms);
+        ev = make_event(sess.deadline_event);
+        arq_fsm_dispatch(&sess, &ev);
+    }
+    TEST_ASSERT_NOT_EQUAL(ARQ_CONN_DISCONNECTING, sess.conn_state);
+    TEST_ASSERT_EQUAL_UINT(1, fake_send_tx_frame_fake.call_count);
+}
+
+void test_abort_after_our_notice_keeps_one_long_try(void) { cut_after_first(false, false); }
+void test_listen_off_after_our_notice_keeps_one_long_try(void) { cut_after_first(false, true); }
+void test_abort_after_short_does_not_retry(void) { cut_after_first(true, false); }
+void test_listen_off_after_short_releases_the_radio(void) { cut_after_first(true, true); }
+
+void test_disconnect_keeps_the_long_mode_without_a_retry(void)
+{
+    start_disconnect_test(12.0f, 60000, 0, true);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_MODE, fake_send_tx_frame_fake.arg1_val);
+}
+
+void test_disconnect_keeps_the_long_mode_after_a_weak_report(void)
+{
+    start_disconnect_test(0.0f, 60000, 1, true);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_MODE, fake_send_tx_frame_fake.arg1_val);
+}
+
+void test_disconnect_keeps_the_long_mode_after_a_stale_report(void)
+{
+    start_disconnect_test(12.0f, 20000, 1, true);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_MODE, fake_send_tx_frame_fake.arg1_val);
+}
+
+void test_disconnect_keeps_the_long_mode_without_a_report(void)
+{
+    start_disconnect_test(12.0f, 0, 1, true);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_MODE, fake_send_tx_frame_fake.arg1_val);
+}
+
 /* Session ID zero is invalid, not a wildcard.  A zero-ID DISCONNECT used to
  * bypass the mismatch check and tear down an unrelated active session. */
 void test_connected_rejects_zero_session_id(void)
@@ -2579,20 +3384,20 @@ void test_quiet_peer_disconnect_waits_only_for_the_answer_slot(void)
     /* disconnect_must_wait's own guard after our TX (the reply window, and a
      * short control frame the answer may open with: 4.1 s) and the answer
      * slot may each hold it; nothing past the slot does. */
-    for (int i = 0; i < 4 && sess.teardown != ARQ_TD_SENT && sess.deadline_ms < due; i++)
+    for (int i = 0; i < 4 && sess.teardown != ARQ_TD_QUEUED && sess.deadline_ms < due; i++)
     {
         mock_set_uptime_ms(sess.deadline_ms);
         ev = make_event(sess.deadline_event);
         arq_fsm_dispatch(&sess, &ev);
     }
-    TEST_ASSERT_TRUE_MESSAGE(sess.teardown != ARQ_TD_SENT, "not over the peer's answer");
+    TEST_ASSERT_TRUE_MESSAGE(sess.teardown != ARQ_TD_QUEUED, "not over the peer's answer");
     TEST_ASSERT_EQUAL_UINT64(due, sess.deadline_ms);
 
     /* At its end the DISCONNECT goes. */
     mock_set_uptime_ms(due);
     ev = make_event(sess.deadline_event);
     arq_fsm_dispatch(&sess, &ev);
-    TEST_ASSERT_EQUAL_INT(ARQ_TD_SENT, sess.teardown);
+    TEST_ASSERT_EQUAL_INT(ARQ_TD_QUEUED, sess.teardown);
     TEST_ASSERT_GREATER_THAN(0, fake_send_tx_frame_fake.call_count);
 }
 
@@ -2861,7 +3666,7 @@ void test_watchdog_sends_one_disconnect_then_tells_the_host(void)
             arq_fsm_dispatch(&sess, &ev);
         }
     }
-    TEST_ASSERT_EQUAL_INT(ARQ_TD_LOST_SENT, sess.teardown);   /* out, and still the watchdog's */
+    TEST_ASSERT_EQUAL_INT(ARQ_TD_LOST_QUEUED, sess.teardown);   /* queued, still the watchdog's */
     TEST_ASSERT_EQUAL_UINT_MESSAGE(sent + 2, fake_send_tx_frame_fake.call_count, "two copies");
     TEST_ASSERT_EQUAL_INT_MESSAGE(sess.control_mode, fake_send_tx_frame_fake.arg1_val,
                                   "on the mode the peer's control decoder always hears");
@@ -2890,7 +3695,7 @@ void test_watchdog_sends_one_disconnect_then_tells_the_host(void)
 /* The callee's watchdog: no slot of the caller's is coming, so its one
  * DISCONNECT goes out of turn on a clear channel, on the control mode, and
  * the host hears DISCONNECTED as it goes off the air -- the teardown the
- * watchdog's from start to end (ARQ_TD_LOST, then ARQ_TD_LOST_SENT), never
+ * watchdog's from start to end (ARQ_TD_LOST, then ARQ_TD_LOST_QUEUED), never
  * retried. */
 void test_callee_watchdog_sends_one_disconnect_out_of_turn(void)
 {
@@ -2925,7 +3730,7 @@ void test_callee_watchdog_sends_one_disconnect_out_of_turn(void)
             arq_fsm_dispatch(&sess, &ev);
         }
     }
-    TEST_ASSERT_EQUAL_INT(ARQ_TD_LOST_SENT, sess.teardown);
+    TEST_ASSERT_EQUAL_INT(ARQ_TD_LOST_QUEUED, sess.teardown);
     TEST_ASSERT_TRUE_MESSAGE(fake_send_tx_frame_fake.call_count > sent, "no DISCONNECT keyed");
     TEST_ASSERT_EQUAL_INT_MESSAGE(sess.control_mode, fake_send_tx_frame_fake.arg1_val,
                                   "on the mode the peer's control decoder always hears");
@@ -2939,6 +3744,76 @@ void test_callee_watchdog_sends_one_disconnect_out_of_turn(void)
     TEST_ASSERT_NOT_EQUAL_INT(ARQ_CONN_DISCONNECTING, sess.conn_state);
     TEST_ASSERT_EQUAL_UINT_MESSAGE(sent, fake_send_tx_frame_fake.call_count, "never retried");
     TEST_ASSERT_EQUAL_UINT(1, fake_notify_disconnected_fake.call_count);
+}
+
+/* The callee's watchdog fires with the channel held from then on: by a caught
+ * preamble's reservation, renewed by a false one every 5 s (a sync too, as in
+ * modem.c), after a decoder in sync for the first live_ms; my own last keydown ended tx_ago ms before.  Returns
+ * how long after the watchdog the DISCONNECT was keyed, 0 if never. */
+static uint64_t callee_teardown_held(uint64_t live_ms, uint64_t tx_ago)
+{
+    arq_event_t ev = make_event(ARQ_EV_APP_LISTEN);
+    arq_fsm_dispatch(&sess, &ev);
+    ev = make_event(ARQ_EV_RX_CALL);
+    ev.session_id = 0x21;
+    strncpy(ev.remote_call, "PU2UIT", CALLSIGN_MAX_SIZE);
+    arq_fsm_dispatch(&sess, &ev);
+    ev = make_event(ARQ_EV_RX_CAROUSEL);
+    ev.session_id = 0x21;
+    arq_fsm_dispatch(&sess, &ev);
+
+    uint64_t t0 = sess.car_last_rx_ms + 241000, t = t0;
+    sess.last_tx_end_ms = t0 - tx_ago;
+    mock_set_uptime_ms(t);
+    ev = make_event(ARQ_EV_TIMER_CAROUSEL);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_TD_LOST, sess.teardown);
+    unsigned sent = fake_send_tx_frame_fake.call_count;
+    while (sess.conn_state == ARQ_CONN_DISCONNECTING && !arq_td_sent(&sess) && t < t0 + 200000)
+    {
+        t += 100;
+        mock_set_uptime_ms(t);
+        if (t - t0 < live_ms)
+            sess.last_rx_sync_ms = t;
+        else if ((t - t0 - live_ms) % 5000 == 0 || t - t0 == 100)
+        {
+            sess.last_rx_sync_ms = t;
+            sess.rx_frame_busy_until_ms = t + 26600;
+        }
+        if (t >= sess.deadline_ms)
+        {
+            ev = make_event(sess.deadline_event);
+            arq_fsm_dispatch(&sess, &ev);
+        }
+    }
+    TEST_ASSERT_TRUE(t < t0 + 200000);
+    return fake_send_tx_frame_fake.call_count > sent ? t - t0 : 0;
+}
+
+/* A reservation alone holds the out-of-turn DISCONNECT for one keydown, not
+ * for good.  On air (KG9NI, 2026-12-20 23:06:28Z) it was given up unsent
+ * after 64 s, the caller gone. */
+void test_callee_teardown_outlasts_a_false_preamble(void)
+{
+    uint64_t at = callee_teardown_held(0, 230000);
+    uint64_t longest = car_peer_keydown_max_ms(sess.car) + ARQ_CHANNEL_GUARD_MS;
+    TEST_ASSERT_TRUE_MESSAGE(at >= longest, "keyed inside a keydown's length, or never");
+    TEST_ASSERT_TRUE(at <= longest + 2 * ARQ_CHANNEL_DEFER_MS);
+}
+
+/* ...counted from the end of the blind bound: my keydown just over, what
+ * holds may be the caller's answer to it. */
+void test_callee_teardown_counts_the_hold_from_the_blind_bound(void)
+{
+    uint64_t at = callee_teardown_held(0, 1000);
+    uint64_t longest = car_peer_keydown_max_ms(sess.car) + ARQ_CHANNEL_GUARD_MS;
+    TEST_ASSERT_TRUE_MESSAGE(at + 1000 >= 2 * longest, "keyed too early, or never");
+}
+
+/* A decoder in sync is a signal: never keyed over, and given up as before. */
+void test_callee_teardown_never_keys_over_a_live_sync(void)
+{
+    TEST_ASSERT_EQUAL_UINT64(0, callee_teardown_held(UINT64_MAX, 230000));
 }
 
 /* The callee's host hangs up with the caller quiet ARQ_CAR_PEER_QUIET_MS: no
@@ -2980,7 +3855,7 @@ void test_callee_hangup_on_a_quiet_caller_tells_it_once(void)
             arq_fsm_dispatch(&sess, &ev);
         }
     }
-    TEST_ASSERT_EQUAL_INT(ARQ_TD_LOST_SENT, sess.teardown);
+    TEST_ASSERT_EQUAL_INT(ARQ_TD_LOST_QUEUED, sess.teardown);
     TEST_ASSERT_TRUE_MESSAGE(fake_send_tx_frame_fake.call_count > sent, "no DISCONNECT keyed");
     TEST_ASSERT_EQUAL_INT_MESSAGE(sess.control_mode, fake_send_tx_frame_fake.arg1_val,
                                   "on the mode the peer's control decoder always hears");
@@ -3060,7 +3935,7 @@ void test_callee_ends_when_a_hung_up_callers_disconnect_is_lost(void)
             arq_fsm_dispatch(&sess, &ev);
         }
     }
-    TEST_ASSERT_EQUAL_INT(ARQ_TD_LOST_SENT, sess.teardown);
+    TEST_ASSERT_EQUAL_INT(ARQ_TD_LOST_QUEUED, sess.teardown);
     ev = make_event(ARQ_EV_TX_STARTED);
     arq_fsm_dispatch(&sess, &ev);
     ev = make_event(ARQ_EV_TX_COMPLETE);
@@ -3095,7 +3970,7 @@ void test_watchdog_disconnect_mfsk_only(void)
     }
     int mode = fake_send_tx_frame_fake.arg1_val;
     atomic_store(&arq_tx_mfsk_only, 0);
-    TEST_ASSERT_EQUAL_INT(ARQ_TD_LOST_SENT, sess.teardown);   /* out, and still the watchdog's */
+    TEST_ASSERT_EQUAL_INT(ARQ_TD_LOST_QUEUED, sess.teardown);   /* queued, still the watchdog's */
     TEST_ASSERT_EQUAL_INT_MESSAGE(sess.floor_mode, mode, "MFSK only");
 }
 
@@ -3211,9 +4086,11 @@ void test_disconnect_waits_out_a_long_keydown(void)
     mock_set_uptime_ms(start + 27000);
     ev = make_event(ARQ_EV_TX_COMPLETE);
     arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_FALSE_MESSAGE(arq_td_out(&sess), "that was the old keydown");
     uint64_t end = time_now_ms();
     uint64_t sent = run_disconnect_deferrals_until(end + 30000);
     TEST_ASSERT_EQUAL_INT(1, fake_send_tx_frame_fake.call_count);
+    TEST_ASSERT_FALSE_MESSAGE(arq_td_out(&sess), "DISCONNECT only queued");
     TEST_ASSERT_TRUE_MESSAGE(sent >= end + ARQ_ISS_POST_ACK_GUARD_MS,
         "the DISCONNECT keyed inside the reply window of our round");
 }
@@ -3288,6 +4165,69 @@ void test_rx_disconnect_with_backlog_ends_at_once(void)
     TEST_ASSERT_EQUAL_INT(ARQ_EV_TIMER_ACK, sess.deadline_event);
 }
 
+static void cancel_before_reply(bool abort)
+{
+    goto_connected();
+    RESET_FAKE(fake_send_tx_frame);
+    RESET_FAKE(fake_notify_disconnected);
+    arq_event_t ev = make_event(ARQ_EV_RX_DISCONNECT);
+    ev.session_id = sess.session_id;
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_TD_REPLYING, sess.teardown);
+    uint64_t due = sess.deadline_ms;
+
+    ev = make_event(abort ? ARQ_EV_APP_DISCONNECT : ARQ_EV_APP_STOP_LISTEN);
+    ev.abort = abort;
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(1, fake_notify_disconnected_fake.call_count);
+    TEST_ASSERT_FALSE(arq_fsm_notice_owed(&sess));
+    TEST_ASSERT_EQUAL_UINT64(UINT64_MAX, sess.deadline_ms);
+    TEST_ASSERT_EQUAL_INT(ARQ_TD_NONE, sess.teardown);
+
+    /* The event loop reads the deadline after the host events. Even
+     * an earlier keydown finishing here must not rearm the reply. */
+    mock_set_uptime_ms(due);
+    TEST_ASSERT_GREATER_THAN_INT(0, arq_fsm_timeout_ms(&sess, due));
+    ev = make_event(ARQ_EV_TX_COMPLETE);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_UINT64(UINT64_MAX, sess.deadline_ms);
+    TEST_ASSERT_EQUAL_INT(0, fake_send_tx_frame_fake.call_count);
+    TEST_ASSERT_EQUAL_INT(1, fake_notify_disconnected_fake.call_count);
+}
+
+void test_listen_off_drops_an_unsent_reply(void)
+{
+    cancel_before_reply(false);
+}
+
+void test_abort_drops_an_unsent_reply(void)
+{
+    cancel_before_reply(true);
+}
+
+void test_graceful_disconnect_keeps_the_reply_and_listen_off_lets_it_finish(void)
+{
+    goto_connected();
+    RESET_FAKE(fake_send_tx_frame);
+    RESET_FAKE(fake_notify_disconnected);
+    arq_event_t ev = make_event(ARQ_EV_RX_DISCONNECT);
+    ev.session_id = sess.session_id;
+    arq_fsm_dispatch(&sess, &ev);
+    ev = make_event(ARQ_EV_APP_DISCONNECT);
+    arq_fsm_dispatch(&sess, &ev);
+    ev = make_event(ARQ_EV_TIMER_ACK);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(1, fake_send_tx_frame_fake.call_count);
+    ev = make_event(ARQ_EV_APP_STOP_LISTEN);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_TD_NOTIFYING, sess.teardown);
+    TEST_ASSERT_EQUAL_INT(0, fake_notify_disconnected_fake.call_count);
+    ev = make_event(ARQ_EV_TX_COMPLETE);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(1, fake_notify_disconnected_fake.call_count);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_DISCONNECTED, sess.conn_state);
+}
+
 /* The host hears one DISCONNECTED per session.  arq.c answers a host
  * DISCONNECT or ABORT at once only when the FSM owes none: a session ended on
  * the peer's DISCONNECT is no longer active, but its notice still waits for
@@ -3329,6 +4269,34 @@ void test_keydown_tells_peer_caller_disconnect(void)
     TEST_ASSERT_FALSE_MESSAGE(arq_fsm_keydown_tells_peer(&sess), "its DISCONNECT not keyed yet");
     send_our_disconnect();
     TEST_ASSERT_TRUE_MESSAGE(arq_fsm_keydown_tells_peer(&sess), "our DISCONNECT on the air");
+}
+
+void test_disconnect_retry_has_its_own_queue_gap(void)
+{
+    goto_teardown_past_the_drain();
+    send_our_disconnect();
+    TEST_ASSERT_TRUE(sess.tx_retries_left > 0);
+    for (int attempt = 0; attempt < 2; attempt++)
+    {
+        if (attempt)
+        {
+            RESET_FAKE(fake_send_tx_frame);
+            run_disconnect_deferrals_until(time_now_ms() + 60000);
+            TEST_ASSERT_EQUAL_INT(1, fake_send_tx_frame_fake.call_count);
+        }
+        TEST_ASSERT_TRUE(arq_td_sent(&sess));
+        TEST_ASSERT_EQUAL_INT(ARQ_TD_QUEUED, sess.teardown);
+        TEST_ASSERT_FALSE(arq_td_out(&sess));
+        TEST_ASSERT_FALSE(arq_fsm_expect_pattern(&sess, time_now_ms()));
+        arq_event_t ev = make_event(ARQ_EV_TX_STARTED);
+        arq_fsm_dispatch(&sess, &ev);
+        TEST_ASSERT_EQUAL_INT(ARQ_TD_SENT, sess.teardown);
+        TEST_ASSERT_FALSE(arq_td_out(&sess));
+        ev = make_event(ARQ_EV_TX_COMPLETE);
+        arq_fsm_dispatch(&sess, &ev);
+        TEST_ASSERT_TRUE(arq_td_out(&sess));
+        TEST_ASSERT_TRUE(arq_fsm_expect_pattern(&sess, time_now_ms()));
+    }
 }
 
 /* ...the callee's, in a slot of the caller's (car_io_end): */
@@ -3382,9 +4350,10 @@ static void goto_connected_callee(void)
 /* The callee's host ABORTs: its one DISCONNECT goes out (out of turn, by its
  * key-by time) and nothing answers it.  Followed on the FSM's own deadlines
  * until the session has ended. */
-static void callee_ends_unanswered(void)
+static void callee_ends_unanswered_at(int snr_x10)
 {
     goto_connected_callee();
+    sess.local_snr_x10 = snr_x10;
     arq_event_t ev = make_event(ARQ_EV_APP_DISCONNECT);
     ev.abort = true;
     arq_fsm_dispatch(&sess, &ev);
@@ -3408,6 +4377,11 @@ static void callee_ends_unanswered(void)
     TEST_ASSERT_EQUAL_INT(ARQ_CONN_LISTENING, sess.conn_state);
     RESET_FAKE(fake_send_tx_frame);
     RESET_FAKE(fake_notify_cancelpending);
+}
+
+static void callee_ends_unanswered(void)
+{
+    callee_ends_unanswered_at(ARQ_SNR_X10_UNKNOWN);
 }
 
 /* A frame of the caller's session, decoded age_ms after it ended. */
@@ -3450,12 +4424,59 @@ static void slot_opens(void)
     arq_fsm_dispatch(&sess, &ev);
 }
 
+static void slot_opens_as(arq_event_id_t id)
+{
+    TEST_ASSERT_EQUAL_INT(id, sess.deadline_event);
+    mock_set_uptime_ms(sess.deadline_ms);
+    arq_event_t ev = make_event(id);
+    arq_fsm_dispatch(&sess, &ev);
+}
+
 static void keydown_ends(void)
 {
     arq_event_t ev = make_event(ARQ_EV_TX_STARTED);
     arq_fsm_dispatch(&sess, &ev);
     ev = make_event(ARQ_EV_TX_COMPLETE);
     arq_fsm_dispatch(&sess, &ev);
+}
+
+/* Without a pattern sender the reply is a DISCONNECT frame, built a
+ * guard after the callee has already entered DISCONNECTED. */
+void test_disconnect_reply_keeps_measured_zero_db(void)
+{
+    goto_connected_callee();
+    sess.local_snr_x10 = 0;
+    arq_event_t ev = make_event(ARQ_EV_RX_DISCONNECT);
+    ev.session_id = sess.session_id;
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_TD_REPLYING, sess.teardown);
+
+    RESET_FAKE(fake_send_tx_frame);
+    fake_send_tx_frame_fake.custom_fake = keep_sent_call;
+    slot_opens();
+    TEST_ASSERT_EQUAL_INT(1, fake_send_tx_frame_fake.call_count);
+    TEST_ASSERT_EQUAL_HEX8(128, sent_call[ARQ_HDR_SNR_IDX]);
+    TEST_ASSERT_EQUAL_INT(ARQ_SNR_X10_UNKNOWN, sess.local_snr_x10);
+    keydown_ends();
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_LISTENING, sess.conn_state);
+}
+
+void test_disconnect_linger_keeps_the_estimate_until_a_new_call(void)
+{
+    callee_ends_unanswered_at(-60);
+    fake_send_tx_frame_fake.custom_fake = keep_sent_call;
+    hear_poll(0, false);
+    slot_opens();
+    TEST_ASSERT_EQUAL_INT(1, fake_send_tx_frame_fake.call_count);
+    TEST_ASSERT_EQUAL_HEX8(122, sent_call[ARQ_HDR_SNR_IDX]);
+    keydown_ends();
+
+    arq_event_t ev = make_event(ARQ_EV_RX_CALL);
+    ev.session_id = 0x42;
+    strncpy(ev.remote_call, "OTHER", CALLSIGN_MAX_SIZE);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_ACCEPTING, sess.conn_state);
+    TEST_ASSERT_EQUAL_INT(ARQ_SNR_X10_UNKNOWN, sess.local_snr_x10);
 }
 
 /* On air, K7EK <- N3JXB 2026-11-26 19:30:41Z: N3JXB missed K7EK's DISCONNECT
@@ -3499,6 +4520,27 @@ static void capture_receipt(int type, int mode, size_t len, const uint8_t *frame
     memcpy(sent_receipt, frame + ARQ_FRAME_HDR_SIZE, sizeof sent_receipt);
 }
 
+void test_late_accept_after_cancel_carries_no_receipt(void)
+{
+    cancel_outgoing_call();
+    arq_fsm_callbacks_t cbs = test_callbacks;
+    cbs.allow_disc_receipt = receipts_enabled;
+    arq_fsm_set_callbacks(&cbs);
+    fake_send_tx_frame_fake.custom_fake = capture_receipt;
+    /* A receipt cached for a previous call must not leak on this answer. */
+    memset(sess.disc_receipt, 0xc0, sizeof sess.disc_receipt);
+    unsigned sent = fake_send_tx_frame_fake.call_count;
+    arq_event_t ev = make_event(ARQ_EV_RX_ACCEPT);
+    ev.session_id = sess.session_id;
+    ev.car_called_crc = arq_protocol_callsign_crc16("DST1");
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_UINT(sent, fake_send_tx_frame_fake.call_count);
+    slot_opens();
+    TEST_ASSERT_EQUAL_UINT(sent + 1, fake_send_tx_frame_fake.call_count);
+    uint8_t empty[CAR_RECEIPT_BYTES] = {0};
+    TEST_ASSERT_EQUAL_MEMORY(empty, sent_receipt, sizeof empty);
+}
+
 /* The callee sent a DISCONNECT, not an ABORT. Once the caller has
  * gone quiet, a later poll can still need that same DISCONNECT. */
 void test_linger_repeats_receipt_only_in_the_poll_slot(void)
@@ -3512,7 +4554,7 @@ void test_linger_repeats_receipt_only_in_the_poll_slot(void)
     /* Stand in for a checked block; test_carousel_sim covers delivery. */
     sess.car->rx_blocks = 1;
     memcpy(sess.car->rx_check, "done", sizeof sess.car->rx_check);
-    uint8_t receipt[CAR_RECEIPT_BYTES], empty[CAR_RECEIPT_BYTES] = {0};
+    uint8_t receipt[CAR_RECEIPT_BYTES];
     TEST_ASSERT_TRUE(car_write_receipt(sess.car, receipt));
     arq_event_t ev = make_event(ARQ_EV_APP_DISCONNECT);
     arq_fsm_dispatch(&sess, &ev);
@@ -3532,13 +4574,17 @@ void test_linger_repeats_receipt_only_in_the_poll_slot(void)
     TEST_ASSERT_FALSE(sess.car_session);
 
     /* A stale ACCEPT with the same id is not a poll of this session. */
+    unsigned sent = fake_send_tx_frame_fake.call_count;
+    uint64_t end = sess.deadline_ms;
     ev = make_event(ARQ_EV_RX_ACCEPT);
     ev.session_id = sess.session_id;
     arq_fsm_dispatch(&sess, &ev);
-    TEST_ASSERT_EQUAL_MEMORY(empty, sent_receipt, sizeof empty);
-    keydown_ends();
+    TEST_ASSERT_EQUAL_UINT(sent, fake_send_tx_frame_fake.call_count);
+    TEST_ASSERT_EQUAL_UINT64(end, sess.deadline_ms);
+    TEST_ASSERT_EQUAL_INT(ARQ_EV_TIMER_RETRY, sess.deadline_event);
     hear_poll(0, false);
     slot_opens();
+    TEST_ASSERT_EQUAL_UINT(sent + 1, fake_send_tx_frame_fake.call_count);
     TEST_ASSERT_EQUAL_MEMORY(receipt, sent_receipt, sizeof receipt);
     keydown_ends();
 }
@@ -3640,6 +4686,56 @@ void test_linger_ends_after_its_time(void)
     TEST_ASSERT_EQUAL_UINT64(UINT64_MAX, sess.deadline_ms);
     hear_poll(0, false);
     TEST_ASSERT_EQUAL_INT(0, fake_send_tx_frame_fake.call_count);
+}
+
+/* The id of a late ACCEPT can match the session we just answered.
+ * We are the callee: only a poll gives us a slot to reply in. */
+void test_stale_accept_does_not_key_during_linger(void)
+{
+    callee_ends_unanswered();
+    uint64_t end = sess.deadline_ms;
+    arq_event_t old = make_event(ARQ_EV_RX_ACCEPT);
+    old.session_id = sess.session_id;
+    arq_fsm_dispatch(&sess, &old);
+    TEST_ASSERT_EQUAL_UINT64(end, sess.deadline_ms);
+    TEST_ASSERT_EQUAL_UINT(0, fake_send_tx_frame_fake.call_count);
+}
+
+void test_stale_accept_leaves_the_linger_poll_slot_alone(void)
+{
+    callee_ends_unanswered();
+    hear_poll(0, false);
+    uint64_t slot = sess.deadline_ms;
+    arq_event_t old = make_event(ARQ_EV_RX_ACCEPT);
+    old.session_id = sess.session_id;
+    arq_fsm_dispatch(&sess, &old);
+    TEST_ASSERT_EQUAL_UINT64(slot, sess.deadline_ms);
+    TEST_ASSERT_EQUAL_UINT(0, fake_send_tx_frame_fake.call_count);
+    slot_opens();
+    TEST_ASSERT_EQUAL_UINT(1, fake_send_tx_frame_fake.call_count);
+    TEST_ASSERT_EQUAL_INT(ARQ_LINGER_REPLIES - 1, sess.tx_retries_left);
+    keydown_ends();
+}
+
+void test_stale_accept_does_not_rearm_an_expired_keyed_linger(void)
+{
+    callee_ends_unanswered();
+    hear_poll(0, false);
+    slot_opens();
+    arq_event_t ev = make_event(ARQ_EV_TX_STARTED);
+    arq_fsm_dispatch(&sess, &ev);
+    mock_set_uptime_ms(sess.deadline_ms);
+    ev = make_event(ARQ_EV_TIMER_RETRY);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_TD_LINGER, sess.teardown);
+    ev = make_event(ARQ_EV_RX_ACCEPT);
+    ev.session_id = sess.session_id;
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_UINT64(UINT64_MAX, sess.deadline_ms);
+    TEST_ASSERT_EQUAL_UINT(1, fake_send_tx_frame_fake.call_count);
+    ev = make_event(ARQ_EV_TX_COMPLETE);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_TD_NONE, sess.teardown);
 }
 
 /* ...but not under an answer still on the air: the linger (and the host it
@@ -3765,6 +4861,245 @@ void test_no_linger_after_the_watchdog(void)
     TEST_ASSERT_EQUAL_INT(ARQ_CONN_LISTENING, sess.conn_state);
     TEST_ASSERT_EQUAL_INT(ARQ_TD_NONE, sess.teardown);
     TEST_ASSERT_EQUAL(0, sess.crc_seed);
+}
+
+void test_no_linger_after_an_answered_disconnect(void);
+
+/* The caller's DISCONNECT heard again, back in LISTENING: it did not hear our
+ * ACK pattern, and unanswered it ended on its timeout.  Answered with the same
+ * pattern on the session's seed, the host told nothing more. */
+static uint16_t pattern_seeds[16];
+static int patterns;
+static void seeded_pattern(int kind) { (void)kind; pattern_seeds[patterns++ % 16] = sess.crc_seed; }
+
+static void hear_disconnect(arq_session_t *s, uint8_t id)
+{
+    arq_event_t ev = make_event(ARQ_EV_RX_DISCONNECT);
+    ev.session_id = id;
+    arq_fsm_dispatch(s, &ev);
+}
+
+/* While our answer to a late ACCEPT is queued, a RETRY deadline is
+ * not the callee's invitation to answer a repeated DISCONNECT. */
+void test_late_reply_backstop_is_not_a_repeat_window(void)
+{
+    arq_fsm_callbacks_t cbs = test_callbacks;
+    cbs.send_pattern = seeded_pattern;
+    arq_fsm_set_callbacks(&cbs);
+    queue_late_reply();
+    uint64_t aired = sess.deadline_ms;
+    hear_disconnect(&sess, sess.session_id);
+    TEST_ASSERT_EQUAL_UINT64(aired, sess.deadline_ms);
+    TEST_ASSERT_EQUAL_INT(ARQ_EV_TIMER_RETRY, sess.deadline_event);
+    TEST_ASSERT_EQUAL_HEX16(0, sess.crc_seed);
+    TEST_ASSERT_FALSE(arq_fsm_finished(&sess));
+}
+
+void test_late_reply_completion_during_listen_off_releases_the_deadline(void)
+{
+    queue_late_reply();
+    arq_event_t ev = make_event(ARQ_EV_APP_STOP_LISTEN);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_DISCONNECTED, sess.conn_state);
+    TEST_ASSERT_FALSE(arq_fsm_finished(&sess));
+    ev = make_event(ARQ_EV_TX_COMPLETE);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_TRUE(arq_fsm_finished(&sess));
+    TEST_ASSERT_EQUAL_UINT64(UINT64_MAX, sess.deadline_ms);
+}
+
+void test_late_reply_expiry_while_not_listening_frees_the_timer(void)
+{
+    queue_late_reply();
+    arq_event_t ev = make_event(ARQ_EV_APP_STOP_LISTEN);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_TRUE(sess.deadline_ms != UINT64_MAX);
+    mock_set_uptime_ms(sess.deadline_ms);
+    TEST_ASSERT_TRUE(arq_fsm_finished(&sess));
+    /* As in the event loop: clear the timer before dispatch. */
+    sess.deadline_ms = UINT64_MAX;
+    ev = make_event(ARQ_EV_TIMER_RETRY);
+    arq_fsm_dispatch(&sess, &ev);
+    ev = make_event(ARQ_EV_APP_LISTEN);
+    arq_fsm_dispatch(&sess, &ev);
+    ev = make_event(ARQ_EV_RX_ACCEPT);
+    ev.session_id = sess.session_id;
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_EV_TIMER_ACK, sess.deadline_event);
+    TEST_ASSERT_EQUAL_UINT64(time_now_ms() + ARQ_CHANNEL_GUARD_MS, sess.deadline_ms);
+}
+
+/* A callee's session ended on the caller's DISCONNECT, answered once. */
+static uint16_t callee_answered_the_end(void)
+{
+    static arq_fsm_callbacks_t cbs;
+    cbs = test_callbacks;
+    cbs.send_pattern = seeded_pattern;
+    arq_fsm_set_callbacks(&cbs);
+    patterns = 0;
+    goto_connected_callee();
+    uint16_t seed = sess.crc_seed;
+    hear_disconnect(&sess, sess.session_id);
+    slot_opens();
+    keydown_ends();
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_LISTENING, sess.conn_state);
+    TEST_ASSERT_EQUAL(0, sess.crc_seed);
+    TEST_ASSERT_EQUAL_INT(1, patterns);
+    TEST_ASSERT_TRUE_MESSAGE(arq_fsm_finished(&sess), "the wait for a repeat holds up nothing");
+    RESET_FAKE(fake_notify_disconnected);
+    RESET_FAKE(fake_send_tx_frame);
+    return seed;
+}
+
+static void test_repeat_guard_then_other_call(void)
+{
+    uint16_t old = callee_answered_the_end();
+    hear_disconnect(&sess, sess.session_id);
+    TEST_ASSERT_EQUAL_HEX16(old, sess.crc_seed);
+    arq_event_t ev = make_event(ARQ_EV_RX_CALL);
+    ev.session_id = 0x40;
+    strcpy(ev.remote_call, "AA1B");
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_ACCEPTING, sess.conn_state);
+    TEST_ASSERT_EQUAL_UINT(0, fake_send_tx_frame_fake.call_count);
+    TEST_ASSERT_EQUAL_HEX16_MESSAGE(0, sess.crc_seed, "old seed before the next ACCEPT");
+}
+
+static void test_repeat_guard_then_other_call_and_late_data(void)
+{
+    callee_answered_the_end();
+    hear_disconnect(&sess, sess.session_id);
+    arq_event_t ev = make_event(ARQ_EV_RX_CALL);
+    ev.session_id = 0x40;
+    strcpy(ev.remote_call, "AA1B");
+    arq_fsm_dispatch(&sess, &ev);
+    RESET_FAKE(fake_notify_connected);
+    ev = make_event(ARQ_EV_RX_CAROUSEL);
+    ev.payload_len = 8;
+    /* No test_dispatch: it would synthesize an ACCEPT. */
+    (arq_fsm_dispatch)(&sess, &ev);
+    TEST_ASSERT_EQUAL_UINT(0, fake_send_tx_frame_fake.call_count);
+    TEST_ASSERT_EQUAL_UINT_MESSAGE(0, fake_notify_connected_fake.call_count, "connected before ACCEPT");
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_ACCEPTING, sess.conn_state);
+}
+
+/* The event loop dispatches queued frames before checking the deadline. */
+static void test_late_repeat_before_expiry_event(void)
+{
+    callee_answered_the_end();
+    uint64_t deadline = sess.deadline_ms;
+    mock_set_uptime_ms(deadline + 1);
+    hear_disconnect(&sess, sess.session_id);
+    TEST_ASSERT_EQUAL_HEX16(0, sess.crc_seed);
+    TEST_ASSERT_EQUAL_UINT64(deadline, sess.deadline_ms);
+    arq_event_t ev = make_event(ARQ_EV_TIMER_RETRY);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_UINT64(UINT64_MAX, sess.deadline_ms);
+    TEST_ASSERT_EQUAL_INT(1, patterns);
+}
+
+static void test_repeat_guard_second_decode_and_other_tx(void)
+{
+    uint16_t old = callee_answered_the_end();
+    hear_disconnect(&sess, sess.session_id);
+    uint64_t deadline = sess.deadline_ms;
+    mock_set_uptime_ms(deadline - 100);
+    arq_event_t ev = make_event(ARQ_EV_TX_COMPLETE);
+    arq_fsm_dispatch(&sess, &ev);
+    hear_disconnect(&sess, sess.session_id);
+    TEST_ASSERT_EQUAL_UINT64(deadline, sess.deadline_ms);
+    TEST_ASSERT_EQUAL_HEX16(old, sess.crc_seed);
+    slot_opens();
+    TEST_ASSERT_EQUAL_INT(2, patterns);
+    TEST_ASSERT_EQUAL_HEX16(old, pattern_seeds[1]);
+    TEST_ASSERT_FALSE(arq_fsm_finished(&sess));
+    keydown_ends();
+    TEST_ASSERT_TRUE(arq_fsm_finished(&sess));
+}
+
+void test_stale_accept_leaves_a_repeat_answer_alone(void)
+{
+    uint16_t seed = callee_answered_the_end();
+    hear_disconnect(&sess, sess.session_id);
+    uint64_t slot = sess.deadline_ms;
+    arq_event_t old = make_event(ARQ_EV_RX_ACCEPT);
+    old.session_id = sess.session_id;
+    arq_fsm_dispatch(&sess, &old);
+    TEST_ASSERT_EQUAL_UINT64(slot, sess.deadline_ms);
+    TEST_ASSERT_EQUAL_UINT(0, fake_send_tx_frame_fake.call_count);
+    slot_opens();
+    TEST_ASSERT_EQUAL_INT(2, patterns);
+    TEST_ASSERT_EQUAL_HEX16(seed, pattern_seeds[1]);
+    keydown_ends();
+}
+
+void test_a_repeated_disconnect_is_answered_again(void)
+{
+    uint16_t seed = callee_answered_the_end();
+    for (int i = 2; i <= 3; i++)
+    {
+        hear_disconnect(&sess, sess.session_id);
+        TEST_ASSERT_EQUAL_UINT64(time_now_ms() + ARQ_CHANNEL_GUARD_MS, sess.deadline_ms);
+        TEST_ASSERT_FALSE_MESSAGE(arq_fsm_finished(&sess), "the station ID waits for the answer");
+        slot_opens();
+        TEST_ASSERT_EQUAL_INT(i, patterns);
+        TEST_ASSERT_EQUAL_HEX16_MESSAGE(seed, pattern_seeds[i - 1], "the caller takes only its session's");
+        keydown_ends();
+        TEST_ASSERT_EQUAL_INT(ARQ_CONN_LISTENING, sess.conn_state);
+        TEST_ASSERT_EQUAL_MESSAGE(0, sess.crc_seed, "plain frames only again");
+        TEST_ASSERT_TRUE(arq_fsm_finished(&sess));
+    }
+    TEST_ASSERT_EQUAL_INT(0, fake_send_tx_frame_fake.call_count);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(0, fake_notify_disconnected_fake.call_count, "the host was told already");
+}
+
+/* Not another session's, not after its time, not once the station has moved
+ * on, and not after a session that ended any other way. */
+void test_a_repeated_disconnect_is_answered_only_in_its_wait(void)
+{
+    callee_answered_the_end();
+    hear_disconnect(&sess, (uint8_t)(sess.session_id + 2));
+    TEST_ASSERT_EQUAL_INT(ARQ_EV_TIMER_RETRY, sess.deadline_event);
+    mock_set_uptime_ms(sess.deadline_ms);
+    arq_event_t ev = make_event(ARQ_EV_TIMER_RETRY);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_UINT64(UINT64_MAX, sess.deadline_ms);
+    hear_disconnect(&sess, sess.session_id);
+    TEST_ASSERT_EQUAL_UINT64_MESSAGE(UINT64_MAX, sess.deadline_ms, "its time was over");
+
+    callee_answered_the_end();
+    ev = make_event(ARQ_EV_APP_STOP_LISTEN);
+    arq_fsm_dispatch(&sess, &ev);
+    ev = make_event(ARQ_EV_APP_LISTEN);
+    arq_fsm_dispatch(&sess, &ev);
+    hear_disconnect(&sess, sess.session_id);
+    TEST_ASSERT_EQUAL_UINT64_MESSAGE(UINT64_MAX, sess.deadline_ms, "a LISTEN OFF ends the wait");
+
+    test_no_linger_after_an_answered_disconnect();     /* our own end, acknowledged */
+    hear_disconnect(&sess, sess.session_id);
+    TEST_ASSERT_EQUAL_UINT64(UINT64_MAX, sess.deadline_ms);
+}
+
+/* A LISTEN OFF or a CALL before the answer has gone: it is dropped with its
+ * seed. */
+void test_a_new_call_drops_the_answer_to_a_repeat(void)
+{
+    callee_answered_the_end();
+    hear_disconnect(&sess, sess.session_id);
+    arq_event_t ev = make_event(ARQ_EV_RX_CALL);
+    ev.session_id = 0x40;
+    strncpy(ev.remote_call, "AA1B", CALLSIGN_MAX_SIZE);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_ACCEPTING, sess.conn_state);
+    slot_opens_as(ARQ_EV_TIMER_RETRY);
+    TEST_ASSERT_EQUAL_INT_MESSAGE(1, patterns, "only the first session's answer");
+
+    callee_answered_the_end();
+    hear_disconnect(&sess, sess.session_id);
+    ev = make_event(ARQ_EV_APP_STOP_LISTEN);
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL(0, sess.crc_seed);
+    TEST_ASSERT_EQUAL_UINT64(UINT64_MAX, sess.deadline_ms);
 }
 
 /* A session the caller acknowledged ending leaves no linger. */
@@ -4806,6 +6141,85 @@ static void listen_on(void)
     TEST_ASSERT_EQUAL_INT(ARQ_CONN_LISTENING, sess.conn_state);
 }
 
+void test_accept_fallback_checks_the_queued_listener_seed(void)
+{
+    accept_once_then_fall_back();
+    uint16_t seed = sess.crc_seed;
+    TEST_ASSERT_NOT_EQUAL(0, seed);
+    arq_event_t round = make_event(ARQ_EV_RX_CAROUSEL);
+    round.mode = sess.floor_mode;
+    round.payload_len = 8;
+    round.rx_listener_seed = seed == 1 ? 2 : 1;
+    uint64_t deadline = sess.deadline_ms;
+    uint64_t last = sess.last_rx_ms;
+    mock_set_uptime_ms(80000);
+    arq_fsm_dispatch(&sess, &round);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_LISTENING, sess.conn_state);
+    TEST_ASSERT_TRUE(sess.accept_fallback);
+    TEST_ASSERT_EQUAL_UINT64(deadline, sess.deadline_ms);
+    TEST_ASSERT_EQUAL_UINT64(last, sess.last_rx_ms);
+    TEST_ASSERT_EQUAL_INT(0, fake_notify_connected_fake.call_count);
+    /* A current listener cannot make an old decoded frame current. */
+    round.rx_listener_seed = seed;
+    round.rx_frame_seed = seed == 1 ? 2 : 1;
+    arq_fsm_dispatch(&sess, &round);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_LISTENING, sess.conn_state);
+    TEST_ASSERT_TRUE(sess.accept_fallback);
+    TEST_ASSERT_EQUAL_UINT64(deadline, sess.deadline_ms);
+    TEST_ASSERT_EQUAL_UINT64(last, sess.last_rx_ms);
+    TEST_ASSERT_EQUAL_INT(0, fake_notify_connected_fake.call_count);
+
+    round.rx_frame_seed = seed;
+    arq_fsm_dispatch(&sess, &round);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_CONNECTED, sess.conn_state);
+    TEST_ASSERT_EQUAL_INT(1, fake_notify_connected_fake.call_count);
+}
+
+/* Before the first round, M may be on either carrier. Releasing the
+ * host must not drop a CALL or a round in progress on the other one. */
+void test_accept_fallback_listens_on_negotiated_floor(void)
+{
+    const int bw[] = { ARQ_BANDWIDTH_FULL_HZ, ARQ_BANDWIDTH_NARROW_HZ };
+    const int floor[] = { MERCURY_MODE_MFSK, MERCURY_MODE_MFSK_N32 };
+    for (int i = 0; i < 2; i++) {
+        setUp();
+        arq_test_session_bw_hz = bw[i];
+        listen_on();
+        arq_event_t ev = bw_call(bw[i], FREEDV_MODE_DATAC16, 0x42, "REMOTE1");
+        arq_fsm_dispatch(&sess, &ev);
+        TEST_ASSERT_EQUAL_INT(1, accepts_after_guard());
+        int mode = sess.peer_tx_mode, level = sess.car_rx_level;
+        uint16_t seed = sess.crc_seed;
+        TEST_ASSERT_GREATER_THAN(0, level);
+        TEST_ASSERT_NOT_EQUAL(floor[i], mode);
+        TEST_ASSERT_EQUAL_INT(-1, arq_fsm_accept_floor(&sess));
+        accept_until_fallback();
+        TEST_ASSERT_EQUAL_INT(floor[i], arq_fsm_accept_floor(&sess));
+        TEST_ASSERT_EQUAL_INT(ARQ_TD_HOLDING, sess.teardown);
+        TEST_ASSERT_EQUAL_INT(mode, sess.peer_tx_mode);
+
+        mock_set_uptime_ms(sess.deadline_ms);
+        ev = make_event(ARQ_EV_TIMER_RETRY);
+        arq_fsm_dispatch(&sess, &ev);
+        TEST_ASSERT_EQUAL_INT(mode, sess.peer_tx_mode);
+        TEST_ASSERT_EQUAL_INT(floor[i], arq_fsm_accept_floor(&sess));
+        arq_event_t foreign = make_event(ARQ_EV_RX_CAROUSEL);
+        foreign.mode = floor[1-i];
+        foreign.payload_len = 8;
+        arq_fsm_dispatch(&sess, &foreign);
+        TEST_ASSERT_EQUAL_INT(ARQ_CONN_LISTENING, sess.conn_state);
+        TEST_ASSERT_TRUE(sess.accept_fallback);
+        TEST_ASSERT_EQUAL_INT(level, sess.car_rx_level);
+        TEST_ASSERT_NOT_EQUAL(0, seed);
+        TEST_ASSERT_EQUAL_UINT16(seed, sess.crc_seed);
+        mock_set_uptime_ms(sess.deadline_ms);
+        arq_fsm_dispatch(&sess, &ev);
+        TEST_ASSERT_EQUAL_INT(sess.initial_payload_mode, sess.peer_tx_mode);
+        TEST_ASSERT_EQUAL(0, sess.crc_seed);
+        TEST_ASSERT_EQUAL_INT(-1, arq_fsm_accept_floor(&sess));
+    }
+}
+
 /* On by default: a BW500 caller is answered, as before the setting. */
 void test_answer_bw500_default_answers_a_narrow_call(void)
 {
@@ -5078,6 +6492,22 @@ void test_answer_bw500_off_ignores_a_wide_call_on_mfsk500(void)
     TEST_ASSERT_EQUAL_INT(ARQ_CONN_ACCEPTING, sess.conn_state);
 }
 
+/* Off, with short connect frames on: the 500 Hz short CALL is not answered
+ * either (its ACCEPT would make the 500 Hz MFSK the floor); the 1 kHz one is. */
+void test_answer_bw500_off_ignores_a_short_call_at_500(void)
+{
+    arq_protocol_set_answer_bw500(false);
+    arq_protocol_set_short_connect(true);
+    listen_on();
+    arq_event_t ev = bw_call(ARQ_BANDWIDTH_FULL_HZ, MERCURY_MODE_MFSK_N32_SC, 0x42, "W1WID");
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_LISTENING, sess.conn_state);
+    TEST_ASSERT_EQUAL_INT(0, fake_notify_pending_fake.call_count);
+    ev.mode = MERCURY_MODE_MFSK_SC;
+    arq_fsm_dispatch(&sess, &ev);
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_ACCEPTING, sess.conn_state);
+}
+
 /* Off: the caller we are answering repeats its CALL on the 500 Hz MFSK.  The
  * answer stays open and the scanner held, nothing is keyed there, and its
  * next CALL on the 1 kHz MFSK gets the ACCEPT, on that carrier. */
@@ -5127,6 +6557,131 @@ void test_answer_bw500_off_fallback_ignores_a_repeat_on_mfsk500(void)
     TEST_ASSERT_EQUAL_INT(ARQ_CONN_ACCEPTING, sess.conn_state);
 }
 
+/* Turning off 500 Hz answers must cover the floor implicit in an
+ * otherwise wide ACCEPT. A narrow floor must never be selected locally. */
+void test_short_connect_wide_only_rejects_a_deep_floor(void)
+{
+    const int modes[] = { MERCURY_MODE_MFSK_SC, MERCURY_MODE_MFSK_N32_SC, MERCURY_MODE_MFSK_N32 };
+    int saved_bw = arq_conn.bw;
+    for (size_t i = 0; i < sizeof(modes) / sizeof(modes[0]); i++) {
+        setUp();
+        arq_protocol_set_short_connect(true);
+        arq_protocol_set_answer_bw500(false);
+        arq_protocol_set_call_mfsk500(false);
+        arq_conn.bw = ARQ_BANDWIDTH_FULL_HZ;
+        listen_on();
+        arq_event_t ev = make_event(ARQ_EV_APP_CONNECT);
+        strncpy(ev.remote_call, "DST1", CALLSIGN_MAX_SIZE);
+        arq_fsm_dispatch(&sess, &ev);
+        sess.call_carrier = modes[i];
+        RESET_FAKE(fake_send_tx_frame);
+        ev = make_event(ARQ_EV_RX_ACCEPT);
+        ev.session_id = sess.session_id;
+        ev.mode = modes[i];
+        ev.bw_hz = arq_conn.bw;
+        ev.rx_snr = 2.0f;
+        ev.car_call_snr = -12.0f;
+        arq_fsm_dispatch(&sess, &ev);
+        TEST_ASSERT_EQUAL_INT(ARQ_CONN_DISCONNECTING, sess.conn_state);
+        TEST_ASSERT_EQUAL_INT(0, fake_notify_connected_fake.call_count);
+        TEST_ASSERT_EQUAL_INT(0, sess.crc_seed);
+        TEST_ASSERT_EQUAL_INT(MERCURY_MODE_MFSK, sess.floor_mode);
+        TEST_ASSERT_EQUAL_INT(0, sess.tx_retries_left);
+        mock_set_uptime_ms(sess.deadline_ms);
+        ev = make_event(ARQ_EV_TIMER_ACK);
+        arq_fsm_dispatch(&sess, &ev);
+        TEST_ASSERT_EQUAL_INT(1, fake_send_tx_frame_fake.call_count);
+        TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_MODE, fake_send_tx_frame_fake.arg1_val);
+    }
+    arq_conn.bw = saved_bw;
+}
+
+/* When only three or four CALLs fit, do not spend the ordinary
+ * floor's one chance on a second short frame. */
+void test_short_connect_few_retries_keep_the_ordinary_floors(void)
+{
+    uint64_t waits[6];
+    int saved_bw = arq_conn.bw;
+    for (int retries = 2; retries <= 3; retries++) {
+        setUp();
+        arq_protocol_set_short_connect(true);
+        atomic_store(&arq_call_retry_slots, retries);
+        arq_conn.bw = ARQ_BANDWIDTH_FULL_HZ;
+        TEST_ASSERT_EQUAL_INT(retries + 1, run_unanswered_call(waits, 6));
+        TEST_ASSERT_EQUAL_INT(ARQ_CONTROL_MODE, fake_send_tx_frame_fake.arg1_history[0]);
+        TEST_ASSERT_EQUAL_INT(MERCURY_MODE_MFSK_SC, fake_send_tx_frame_fake.arg1_history[1]);
+        TEST_ASSERT_EQUAL_INT(MERCURY_MODE_MFSK, fake_send_tx_frame_fake.arg1_history[2]);
+        if (retries == 3)
+            TEST_ASSERT_EQUAL_INT(MERCURY_MODE_MFSK_N32, fake_send_tx_frame_fake.arg1_history[3]);
+    }
+    arq_conn.bw = saved_bw;
+}
+
+/* A short CALL heard on a repeat can change the floor, not the
+ * negotiated rung or nonce. Round once, as the ACCEPT does. */
+void test_short_connect_repeat_near_the_floor_boundary(void)
+{
+    const struct { float db, wire; bool narrow_ok; int floor; } row[] = {
+        { -10.4f, -10, true,  MERCURY_MODE_MFSK },
+        { -10.5f, -10, true,  MERCURY_MODE_MFSK },
+        { -10.6f, -11, true,  MERCURY_MODE_MFSK_N32 },
+        { -13.0f, -10, false, MERCURY_MODE_MFSK },
+        {  -8.0f,  -8, true,  MERCURY_MODE_MFSK }
+    };
+    for (size_t i = 0; i < sizeof(row) / sizeof(row[0]); ++i) {
+        setUp();
+        arq_protocol_set_short_connect(true);
+        arq_protocol_set_answer_bw500(row[i].narrow_ok);
+        listen_on();
+        arq_event_t ev = bw_call(ARQ_BANDWIDTH_FULL_HZ, MERCURY_MODE_MFSK_SC, 0x42, "W1WID");
+        ev.rx_snr = -13.0f;
+        arq_fsm_dispatch(&sess, &ev);
+        TEST_ASSERT_EQUAL_INT(1, accepts_after_guard());
+        uint16_t seed = sess.crc_seed;
+        ev.rx_snr = row[i].db;
+        arq_fsm_dispatch(&sess, &ev);
+        RESET_FAKE(fake_send_tx_frame);
+        fake_send_tx_frame_fake.custom_fake = keep_sent_call;
+        ev = make_event(ARQ_EV_TIMER_RETRY);
+        arq_fsm_dispatch(&sess, &ev);
+        TEST_ASSERT_EQUAL_INT(1, fake_send_tx_frame_fake.call_count);
+        arq_accept_t acc;
+        TEST_ASSERT_EQUAL_INT(0, arq_protocol_parse_accept(sent_call, sizeof(sent_call), &acc));
+        TEST_ASSERT_EQUAL_FLOAT(row[i].wire, acc.call_snr_db);
+        TEST_ASSERT_EQUAL_INT(row[i].floor, sess.floor_mode);
+        TEST_ASSERT_EQUAL_UINT16(seed, sess.crc_seed);
+    }
+}
+
+/* The callee heard an earlier CALL at -6. Its ACCEPT never got back.
+ * The short CALL at -13 needs the deep floor, even after fallback. */
+void test_short_connect_repeat_uses_the_short_calls_snr(void)
+{
+    for (int fallback = 0; fallback <= 1; fallback++) {
+        setUp();
+        arq_protocol_set_short_connect(true);
+        listen_on();
+        arq_event_t ev = bw_call(ARQ_BANDWIDTH_FULL_HZ, ARQ_CONTROL_MODE, 0x42, "W1WID");
+        ev.rx_snr = -6.0f;
+        arq_fsm_dispatch(&sess, &ev);
+        if (fallback) accept_until_fallback();
+        else TEST_ASSERT_EQUAL_INT(1, accepts_after_guard());
+        uint16_t seed = sess.crc_seed;
+        int level = sess.car_rx_level;
+        int deaf = sess.car_ctl_deaf;
+        ev.mode = MERCURY_MODE_MFSK_SC;
+        ev.rx_snr = -13.0f;
+        arq_fsm_dispatch(&sess, &ev);
+        TEST_ASSERT_EQUAL_INT(1, accepts_after_guard());
+        TEST_ASSERT_EQUAL_INT(MERCURY_MODE_MFSK_SC, fake_send_tx_frame_fake.arg1_val);
+        TEST_ASSERT_EQUAL_FLOAT(-13.0f, sess.car_call_snr);
+        TEST_ASSERT_EQUAL_INT(MERCURY_MODE_MFSK_N32, sess.floor_mode);
+        TEST_ASSERT_EQUAL_INT(level, sess.car_rx_level);
+        TEST_ASSERT_EQUAL_INT(deaf, sess.car_ctl_deaf);
+        TEST_ASSERT_EQUAL_UINT16(seed, sess.crc_seed);
+    }
+}
+
 /* Our own call at own_bw, answered by the callee at accept_bw. */
 static void call_answered_at(int own_bw, int accept_bw)
 {
@@ -5161,7 +6716,13 @@ void test_answer_bw500_off_ends_a_wide_call_answered_narrow(void)
         setUp();
         arq_protocol_set_answer_bw500(false);
         bool listen = i < 2;
-        /* an earlier session's floor must not carry the DISCONNECT */
+        /* Two copies for a weak peer in the current session, not for
+         * a subsequent call that never started its own carousel. */
+        int saved_bw = arq_conn.bw;
+        TEST_ASSERT_EQUAL_UINT(2, unanswered_disconnects(false, false, false, -6.0f));
+        arq_conn.bw = saved_bw;
+        TEST_ASSERT_FALSE(sess.car_session);
+        /* The previous floor must not carry the DISCONNECT either. */
         sess.ctl_floor_at_stop = true;
         sess.floor_mode = MERCURY_MODE_MFSK_N32;
         call_answered_at(bws[i % 2], ARQ_BANDWIDTH_NARROW_HZ);
@@ -5229,7 +6790,8 @@ int main(void)
     RUN_TEST(test_connect_session_id_offers_nothing);
     RUN_TEST(test_connect_offer_is_the_session_ids_low_bit);
     RUN_TEST(test_connect_carries_the_compression_offer_in_the_call);
-    RUN_TEST(test_caller_without_memory_for_the_models_closes_at_connect);
+    RUN_TEST(test_caller_without_tx_model_closes_at_connect);
+    RUN_TEST(test_caller_without_rx_model_closes_at_connect);
     RUN_TEST(test_compression_offer_of_a_call_is_asked_once);
     RUN_TEST(test_accept_takes_the_compression_answer_and_the_session_asks_once_up);
     RUN_TEST(test_call_retry_deadline_anchored_to_ptt_off);
@@ -5244,10 +6806,16 @@ int main(void)
     RUN_TEST(test_peer_states_are_connected_and_disconnecting);
     RUN_TEST(test_mfsk_only_connect_starts_deaf_on_the_floor);
     RUN_TEST(test_floor_accept_to_a_control_mode_call_is_not_deafness);
+    RUN_TEST(test_accept_reports_a_call_at_zero_db);
     RUN_TEST(test_control_mode_connect_goes_deaf_at_the_carousels_line);
     RUN_TEST(test_non_control_mode_connect_keeps_datac15s_line);
+    RUN_TEST(test_narrow_listener_answers_short_control_on_datac16);
     RUN_TEST(test_repeat_on_control_mode_is_answered_on_the_floor);
     RUN_TEST(test_wide_caller_also_calls_on_the_500_hz_mfsk);
+    RUN_TEST(test_short_connect_calls_on_the_short_frames_first);
+    RUN_TEST(test_short_connect_frames_answer_on_themselves_and_set_the_floor);
+    RUN_TEST(test_short_connect_read_weak_takes_the_deep_floor);
+    RUN_TEST(test_every_accept_waits_for_the_callers_first_frame);
     RUN_TEST(test_call_mfsk500_off_alternates_floor_and_control_mode);
     RUN_TEST(test_call_scanning_carriers);
     RUN_TEST(test_call_scanning_cadence_and_count);
@@ -5262,6 +6830,12 @@ int main(void)
     RUN_TEST(test_disconnect_from_connected);
     RUN_TEST(test_connect_during_teardown_is_deferred_not_dropped);
     RUN_TEST(test_crossed_disconnect_is_answered);
+    RUN_TEST(test_disconnect_sends_zero_in_reserved_bytes);
+    RUN_TEST(test_disconnect_reports_measured_zero_db);
+    RUN_TEST(test_disconnect_without_a_measurement_reports_unknown);
+    RUN_TEST(test_disconnect_drops_the_estimate_on_return_to_idle);
+    RUN_TEST(test_a_callers_refusal_over_encryption_goes_in_two_copies);
+    RUN_TEST(test_a_callees_end_over_encryption_goes_once);
     RUN_TEST(test_disconnect_after_ours_is_the_answer);
     RUN_TEST(test_peer_calling_again_ends_teardown);
     RUN_TEST(test_ending_callee_takes_a_call_from_any_callsign);
@@ -5285,6 +6859,16 @@ int main(void)
     RUN_TEST(test_listen_off_in_disconnecting_ends_the_session);
     RUN_TEST(test_rx_disconnect_from_connected);
     RUN_TEST(test_connected_rejects_zero_session_id);
+    RUN_TEST(test_short_disconnect_needs_current_readings_in_both_directions);
+    RUN_TEST(test_short_disconnect_retries_on_the_long_mode);
+    RUN_TEST(test_abort_after_our_notice_keeps_one_long_try);
+    RUN_TEST(test_listen_off_after_our_notice_keeps_one_long_try);
+    RUN_TEST(test_abort_after_short_does_not_retry);
+    RUN_TEST(test_listen_off_after_short_releases_the_radio);
+    RUN_TEST(test_disconnect_keeps_the_long_mode_without_a_retry);
+    RUN_TEST(test_disconnect_keeps_the_long_mode_after_a_weak_report);
+    RUN_TEST(test_disconnect_keeps_the_long_mode_after_a_stale_report);
+    RUN_TEST(test_disconnect_keeps_the_long_mode_without_a_report);
     RUN_TEST(test_app_disconnect_defers_with_backlog);
     RUN_TEST(test_repeat_disconnect_while_draining_ends_now);
     RUN_TEST(test_redial_while_draining_ends_the_drain);
@@ -5301,6 +6885,9 @@ int main(void)
     RUN_TEST(test_watchdog_sends_one_disconnect_then_tells_the_host);
     RUN_TEST(test_watchdog_disconnect_mfsk_only);
     RUN_TEST(test_callee_watchdog_sends_one_disconnect_out_of_turn);
+    RUN_TEST(test_callee_teardown_outlasts_a_false_preamble);
+    RUN_TEST(test_callee_teardown_counts_the_hold_from_the_blind_bound);
+    RUN_TEST(test_callee_teardown_never_keys_over_a_live_sync);
     RUN_TEST(test_callee_hangup_on_a_quiet_caller_tells_it_once);
     RUN_TEST(test_callee_ends_when_a_hung_up_callers_disconnect_is_lost);
     RUN_TEST(test_callee_hangup_on_a_live_caller_waits_for_its_slot);
@@ -5308,13 +6895,20 @@ int main(void)
     RUN_TEST(test_disconnect_keyed_deferral_is_bounded);
     RUN_TEST(test_disconnect_reply_waits_one_reply_guard);
     RUN_TEST(test_rx_disconnect_with_backlog_ends_at_once);
+    RUN_TEST(test_listen_off_drops_an_unsent_reply);
+    RUN_TEST(test_abort_drops_an_unsent_reply);
+    RUN_TEST(test_graceful_disconnect_keeps_the_reply_and_listen_off_lets_it_finish);
     RUN_TEST(test_notice_owed_until_the_reply_is_out);
     RUN_TEST(test_keydown_tells_peer_caller_disconnect);
+    RUN_TEST(test_disconnect_retry_has_its_own_queue_gap);
     RUN_TEST(test_keydown_tells_peer_callee_disconnect);
     RUN_TEST(test_keydown_tells_peer_reply);
     RUN_TEST(test_disconnect_drain_timeout_forces_teardown);
     /* Timeout tests */
+    RUN_TEST(test_disconnect_reply_keeps_measured_zero_db);
+    RUN_TEST(test_disconnect_linger_keeps_the_estimate_until_a_new_call);
     RUN_TEST(test_linger_answers_a_callers_poll_in_its_slot);
+    RUN_TEST(test_late_accept_after_cancel_carries_no_receipt);
     RUN_TEST(test_linger_repeats_receipt_only_in_the_poll_slot);
     RUN_TEST(test_linger_answers_only_the_end_of_a_keydown);
     RUN_TEST(test_linger_answers_only_where_it_fits);
@@ -5322,6 +6916,9 @@ int main(void)
     RUN_TEST(test_linger_answers_at_most_twice);
     RUN_TEST(test_linger_ends_on_the_callers_ack);
     RUN_TEST(test_linger_ends_after_its_time);
+    RUN_TEST(test_stale_accept_does_not_key_during_linger);
+    RUN_TEST(test_stale_accept_leaves_the_linger_poll_slot_alone);
+    RUN_TEST(test_stale_accept_does_not_rearm_an_expired_keyed_linger);
     RUN_TEST(test_linger_outlasts_its_time_while_an_answer_is_keyed);
     RUN_TEST(test_linger_keyed_at_its_end_waits_for_the_air);
     RUN_TEST(test_linger_ends_at_listen_off);
@@ -5330,6 +6927,17 @@ int main(void)
     RUN_TEST(test_no_linger_on_the_caller);
     RUN_TEST(test_no_linger_after_the_watchdog);
     RUN_TEST(test_no_linger_after_an_answered_disconnect);
+    RUN_TEST(test_stale_accept_leaves_a_repeat_answer_alone);
+    RUN_TEST(test_late_reply_backstop_is_not_a_repeat_window);
+    RUN_TEST(test_late_reply_completion_during_listen_off_releases_the_deadline);
+    RUN_TEST(test_late_reply_expiry_while_not_listening_frees_the_timer);
+    RUN_TEST(test_a_repeated_disconnect_is_answered_again);
+    RUN_TEST(test_repeat_guard_then_other_call);
+    RUN_TEST(test_repeat_guard_then_other_call_and_late_data);
+    RUN_TEST(test_repeat_guard_second_decode_and_other_tx);
+    RUN_TEST(test_late_repeat_before_expiry_event);
+    RUN_TEST(test_a_repeated_disconnect_is_answered_only_in_its_wait);
+    RUN_TEST(test_a_new_call_drops_the_answer_to_a_repeat);
     RUN_TEST(test_call_timeout);
     RUN_TEST(test_call_timeout_no_listen);
     RUN_TEST(test_call_gives_up_at_call_max_s);
@@ -5354,6 +6962,10 @@ int main(void)
     RUN_TEST(test_accept_fallback_ends_on_the_callers_disconnect);
     RUN_TEST(test_accept_fallback_holds_the_host_until_the_late_connect);
     RUN_TEST(test_accept_fallback_hold_ends_with_one_cancelpending);
+    RUN_TEST(test_accept_fallback_listens_on_negotiated_floor);
+    RUN_TEST(test_accept_fallback_checks_the_queued_listener_seed);
+    RUN_TEST(test_accept_fallback_late_hold_timer_keeps_original_expiry);
+    RUN_TEST(test_accept_fallback_overdue_hold_expires_in_same_dispatch);
     RUN_TEST(test_accept_fallback_no_hold_past_the_last_accept);
     RUN_TEST(test_accept_fallback_no_hold_without_a_keyed_accept);
     RUN_TEST(test_accept_fallback_hold_released_by_the_callers_disconnect);
@@ -5373,6 +6985,12 @@ int main(void)
     RUN_TEST(test_accepting_call_decoded_too_late_is_not_answered);
     RUN_TEST(test_accepting_call_within_the_decode_bound_is_answered);
     RUN_TEST(test_listening_late_first_call_waits_for_the_next);
+    RUN_TEST(test_fallback_new_caller_waits_for_its_own_accept);
+    RUN_TEST(test_fallback_redial_waits_for_its_own_accept);
+    RUN_TEST(test_fallback_new_local_call_waits_for_its_own_accept);
+    RUN_TEST(test_accepting_redial_on_a_different_local_call_is_not_a_repeat);
+    RUN_TEST(test_fallback_repeat_keeps_the_first_accept);
+    RUN_TEST(test_fallback_keeps_the_answer_across_a_late_call);
     RUN_TEST(test_default_call_accept_slots_are_short);
     RUN_TEST(test_retries_scale_fast_call_slots);
     RUN_TEST(test_stop_listen);
@@ -5380,6 +6998,14 @@ int main(void)
     RUN_TEST(test_accept_is_only_sent_in_answer_to_a_heard_call);
     RUN_TEST(test_accepting_silent_wait_gives_up_after_budget);
     RUN_TEST(test_stale_accept_disconnect_waits_the_reply_guard);
+    RUN_TEST(test_stale_accept_must_name_the_station_called);
+    RUN_TEST(test_stale_accept_twice_still_waits_for_one_guard);
+    RUN_TEST(test_stale_accept_waits_for_queued_reply_to_air);
+    RUN_TEST(test_listen_toggle_does_not_unqueue_the_late_reply);
+    RUN_TEST(test_stale_accept_queue_hold_has_a_backstop);
+    RUN_TEST(test_stale_accept_cannot_rearm_under_a_keyed_reply);
+    RUN_TEST(test_stale_accept_does_not_interrupt_accept_fallback);
+    RUN_TEST(test_taking_an_incoming_call_retires_the_outgoing_call);
     RUN_TEST(test_foreign_accept_in_listening_is_ignored);
     RUN_TEST(test_caller_records_the_accept_carrier);
     RUN_TEST(test_callee_records_the_accept_carrier);
@@ -5394,8 +7020,13 @@ int main(void)
     RUN_TEST(test_answer_bw500_off_narrow_redial_still_ends_the_session);
     RUN_TEST(test_answer_bw500_off_narrow_redial_still_ends_a_teardown);
     RUN_TEST(test_answer_bw500_off_ignores_a_wide_call_on_mfsk500);
+    RUN_TEST(test_answer_bw500_off_ignores_a_short_call_at_500);
     RUN_TEST(test_answer_bw500_off_no_accept_to_a_repeat_on_mfsk500);
     RUN_TEST(test_answer_bw500_off_fallback_ignores_a_repeat_on_mfsk500);
+    RUN_TEST(test_short_connect_wide_only_rejects_a_deep_floor);
+    RUN_TEST(test_short_connect_few_retries_keep_the_ordinary_floors);
+    RUN_TEST(test_short_connect_repeat_near_the_floor_boundary);
+    RUN_TEST(test_short_connect_repeat_uses_the_short_calls_snr);
     RUN_TEST(test_answer_bw500_off_ends_a_wide_call_answered_narrow);
     RUN_TEST(test_answer_bw500_off_other_calls_connect);
     return UNITY_END();

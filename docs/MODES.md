@@ -41,7 +41,7 @@ that index.
 | 17 | QAM16N2 | 242 | 562 | ARQ rung 6 (BW500) |
 | 18 | MFSK2K | 98 | 2000 | ARQ rung 1 (BW2300, BW2750) |
 | 19 | PSK3 | 133 | 1300 | ARQ rung 2 (BW2300, BW2750) |
-| 20 | PSKC | 14 | 1300 | ARQ control to a peer that hears me at 3 dB or more |
+| 20 | PSKC | 14 | 1300 | BW2300/BW2750 ARQ control to a peer that hears me at 3 dB or more |
 | 21 | QAM64C2 | 1192 | 2250 | ARQ rung 7 (BW2300) |
 | 22 | QAM64C2W | 1150 | 2750 | ARQ rung 7 (BW2750) |
 
@@ -83,7 +83,7 @@ single-frame bursts, 100 trials, "delivered" = acquired AND decoded.
 | FreeDV Mode | RF bandwidth (Hz) | Payload data rate bits/s | Payload bytes/frame | FEC | Duration (sec) | MPP test | Use case |
 |---|---|---|---|---|---|---|---|
 | DATAC0  | 500  | 291 | 14  | (256,128)   | 0.44 | 70/100 at 0 dB ¹ | Reverse link ACK packets |
-| DATAC1  | 1700 | 980 | 510 | (8192,4096) | 4.18 | 92/100 at 5 dB ¹ | Forward link data (medium SNR) |
+| DATAC1  | 1700 | 980 | 510 | (8192,4096) | 4.18 | 94/100 at 3.5 dB carrier (AWGN, see below) | Forward link data (medium SNR) |
 | DATAC3  | 500  | 321 | 126 | (2048,1024) | 3.19 | 74/100 at 0 dB ¹ | Forward link data (low SNR) |
 | DATAC4  | 250  | 87  | 54  | (1472,448)  | 5.17 | 90/100 at −4 dB ¹ ² | Forward link data (low SNR) |
 | DATAC13 | 200  | 64  | 14  | (384,128)   | 2.0  | 90/100 at −4 dB ¹ ² | Reverse link ACK packets (low SNR) |
@@ -114,6 +114,10 @@ coherent OFDM ones: on the NVIS channel (ITU-R mid-latitude disturbed, 7 ms)
 DATAC4 and DATAC3 never pass 60-68 % and ~50 % (`utils/rung_sweep`).  The
 three carriers are offset in time (0, 25 and 55 of a symbol's 80 samples)
 to lower the peaks before the clipping.
+The peak here is the largest 8 kHz sample.  The clipped waveform goes about
+2.1 dB higher between the samples, so the modem sends PSK3 and PSKC that much
+lower, to drive the radio to the same peak as the other modes: at equal drive
+these figures are 2.1 dB higher.
 
 ⁴ [MFSK-PORT.md](MFSK-PORT.md), "The fringe floor was the sync accept
 threshold"; its sections have the fading figures and the rate ladder.
@@ -230,7 +234,51 @@ fewer LDPC iterations, so a decode near threshold costs 24-38 % less.  The
 cleaner symbols read 0.5-1.2 dB higher in the raw SNR estimate, so the four
 maps were refitted, with knots down to the new thresholds; on CCIR Poor the
 16-QAM rungs now report 0.5-3.7 dB higher, closer to the truth, where they
-now decode.  The other modes are unchanged (`cell_est` 0).
+now decode.
+
+**QAM16C2 and QAM16C2W.**  These modes also use the two-row path
+search described below. The receiver computes the effect of the first
+transmit clipper on the known pilot once at startup. Removing this
+repeatable ripple from the channel estimate lets it distinguish a weak
+second path from clipping distortion. The transmitted and acquisition
+pilots do not change.
+
+The timing loop tracks the strongest pilot peak. For the FFT window,
+also look for a second local peak above 55% of the strongest and 10 to
+28 samples away. A 3 ms echo, for example, leaves only 8 of the 32
+prefix samples common to both arrivals. Keep the current window start
+inside that common interval, allowing four samples at each edge where
+possible. Without such a peak the original timing bounds apply. This
+uses the fine timing search only; it does not move the acquisition peak
+or change the clock correction.
+
+Refine the dominant delay, then fit the first two paths together, as
+close paths can pull the peak of the first one away from its true delay.
+Keep the sequential fit if the two ramps are almost parallel. In addition
+to explaining more than a quarter of the residual energy, the second
+path must explain at least 0.4% of the original pilot energy; later paths
+still need 2%. The fitted pilots use a 9 dB soft-decision scale instead
+of 10 dB to avoid overconfidence in deep notches. This does not change
+the reported S/N. If the search FFT is unavailable, use the three-carrier
+smoother, its 10 dB scale and its original S/N map. The narrow and
+64-QAM modes do not use this fit.
+
+**DATAC1: fitting the paths.**  Its 27 pilots per row describe the same
+paths across the band.  Each delayed copy is a phase ramp across carriers.
+`cell_est` 3 finds the strongest delay in the summed power of the two
+zero-padded inverse transforms, interpolates the peak between bins, fits
+the complex gain separately on each row and subtracts that path.  Up to
+three more paths can follow, each explaining at least a quarter of the
+remaining energy.  The data cells use the same time interpolation as above.
+The LLR scale and S/N map are for the resulting symbols.  No change to
+the transmitted waveform, the acquisition thresholds or the ARQ ladder.
+DATAN1 keeps its old estimates and LLR scale.
+
+`utils/rung_sweep datac1`, 50 bursts per point and payload seed (61, 203),
+with independent fading seeds (759834, 2512824).  On white noise at 3.5 dB
+carrier S/N, about -0.7 dB from burst RMS power, 0 to 94 of 100 decode;
+at 5 dB, 65 to 100.  On CCIR Poor at 8 dB, 60 to 92, but at 12 dB,
+100 to 98.  These are single-frame results, not session throughput.
 
 The history below describes the 1.9.x modes.
 

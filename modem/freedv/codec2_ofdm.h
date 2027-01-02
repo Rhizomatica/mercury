@@ -119,12 +119,24 @@ void ofdm_set_acq_fft_enable(struct OFDM *, bool);
  * false is returned).  When val is false, disables the folded path and returns
  * false. */
 bool ofdm_set_acq_fold_enable(struct OFDM *, bool);
+/* One frequency hypothesis of the FFT acquisition search: C = A * conj(B
+ * rotated by k0 bins), interleaved (re, im) floats, nfft complex values each,
+ * no overlap.  Exposed so tests/modem/test_acq_rotate_mul.c can hold it to the
+ * original loop. */
+void ofdm_acq_rotate_mul(const float *A, const float *B, float *C, int nfft, int k0);
 /* Acquisition tuning: the preamble-correlation acceptance threshold and the
  * unique-word error budget.  Per-mode defaults live in ofdm_mode.c; these
  * exist so bench tools can sweep them (see utils/acq_tuning_sweep.c). */
 void ofdm_set_timing_mx_thresh(struct OFDM *, float);
 void ofdm_set_bad_uw_errors(struct OFDM *, int);
 float ofdm_get_timing_mx_thresh(struct OFDM *);
+/* One frequency hypothesis of the folded acquisition search, over interleaved
+ * (re, im) floats: C[j] = sum over the tstep blocks r of
+ * A[r * nfft_dec + j] * conj(B[(j + r * nfft_dec - k0) mod nfft]), j < nfft_dec.
+ * |k0| < nfft, nfft == tstep * nfft_dec, no overlap.  Exposed so
+ * tests/modem/test_acq_fold_product.c can hold it to the original loop. */
+void ofdm_acq_fold_product(const float *A, const float *B, float *C, int nfft,
+                           int nfft_dec, int tstep, int k0);
 int ofdm_get_bad_uw_errors(struct OFDM *);
 /* Acquisition telemetry for the offset study: the acceptance metric, the
  * coarse frequency estimate (grid hypothesis + refinement) and the tracked

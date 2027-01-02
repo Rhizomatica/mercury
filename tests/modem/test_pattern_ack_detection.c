@@ -186,6 +186,44 @@ void test_stream_detector_events(void)
     free(rx);
 }
 
+/* Direct scan of each time and frequency shift, independent of the
+ * counting order in mfsk_seq_xmatch. A shifted tone never wraps. */
+static int reference_xmatch(int M, const int *a, int na, const int *b, int nb, int dmax, bool skip0)
+{
+    int best = 0;
+    for (int d = -dmax; d <= dmax; d++)
+        for (int lag = 1 - nb; lag < na; lag++) {
+            if (skip0 && !lag && !d) continue;
+            int n = 0;
+            for (int j = 0; j < nb; j++) {
+                int i = j + lag, tone = b[j] + d;
+                if (i >= 0 && i < na && tone >= 0 && tone < M && a[i] == tone) n++;
+            }
+            if (n > best) best = n;
+        }
+    return best;
+}
+
+void test_sequence_match_counts_linear_shifts(void)
+{
+    int a[MFSK_MAX_ACK_TONES], b[MFSK_MAX_ACK_TONES];
+    uint32_t state = 17;
+    for (int trial = 0; trial < 96; trial++) {
+        int M = 4 << (trial % 4);
+        int na = trial < 16 ? 16 : trial % MFSK_MAX_ACK_TONES + 1;
+        int nb = trial < 16 ? 16 : trial * 7 % MFSK_MAX_ACK_TONES + 1;
+        for (int i = 0; i < MFSK_MAX_ACK_TONES; i++) {
+            state = state * 1664525u + 1013904223u;
+            a[i] = (state >> 16) % M;
+            b[i] = trial % 3 ? (int)((state >> 8) % M) : a[i];
+        }
+        for (int d = 0; d <= 10; d++)
+            for (int skip = 0; skip <= 1; skip++)
+                TEST_ASSERT_EQUAL_INT(reference_xmatch(M, a, na, b, nb, d, skip),
+                                      mfsk_seq_xmatch(M, a, na, b, nb, d, skip));
+    }
+}
+
 /* Session lists: the same on both ends, apart from everything else by at most
  * 3 symbols at any time and frequency shift, and the global lists for key 0. */
 void test_session_lists_are_separated(void)
@@ -701,6 +739,7 @@ int main(void)
     RUN_TEST(test_detect_patterns_matches_per_list_calls);
     RUN_TEST(test_stream_detector_matches_batch);
     RUN_TEST(test_stream_detector_events);
+    RUN_TEST(test_sequence_match_counts_linear_shifts);
     RUN_TEST(test_session_lists_are_separated);
     RUN_TEST(test_session_patterns_heard_only_by_the_session);
     RUN_TEST(test_nav_table);

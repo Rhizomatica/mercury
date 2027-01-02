@@ -46,6 +46,11 @@ void *server_worker_thread_ctl(void *port);
 /* Configure TNC control-port pacing (from [tnc] INI keys; clamped). */
 void tnc_set_intervals(int keepalive_s, int buffer_report_ms);
 
+/* The IPv4 address the control, data and broadcast TCP ports listen on: "" or NULL = every
+ * interface.  Set before interfaces_init().  An address that does not parse is not listened
+ * on at all (the ports fail to open): a typo must not widen what was meant to be narrow. */
+void tnc_set_bind_address(const char *addr);
+
 /* [tnc] absorb_idle_disconnect_s: 0 (off), or MIN..MAX s.  In a session, a
  * host DISCONNECT with no data-port write for that long, or with host data
  * held back from a full ARQ queue (#590), is answered OK and not acted on, unless another

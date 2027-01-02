@@ -3,7 +3,7 @@
  * Copyright (C) 2026 Rhizomatica */
 #include "sim_endpoint.h"
 #include "sim_clock.h"
-#include "arq.h"    /* arq_conn, CALLSIGN_MAX_SIZE, ARQ_BANDWIDTH_FULL_HZ */
+#include "arq.h"    /* arq_conn, CALLSIGN_MAX_SIZE, arq_reported_bandwidth_hz */
 #include "sim_channel.h"   /* SIM_MODE_PATTERN */
 #include "arq_protocol.h"  /* arq_tx_mfsk_only */
 #include <stdlib.h>
@@ -48,7 +48,7 @@ void sim_endpoint_set_active(sim_endpoint_t *ep)
     if (ep) {
         snprintf(arq_conn.my_call_sign, sizeof(arq_conn.my_call_sign),
                  "%s", ep->my_call);
-        arq_conn.bw = ARQ_BANDWIDTH_FULL_HZ;
+        arq_conn.bw = arq_reported_bandwidth_hz();
         atomic_store(&arq_tx_mfsk_only, ep->mfsk_tx ? 1 : 0);
     }
 }
@@ -221,6 +221,7 @@ const arq_fsm_callbacks_t *sim_endpoint_callbacks(void)
         .send_buffer_status   = cb_send_buffer_status,
         .send_keydown         = cb_send_keydown,
         .send_pattern         = cb_send_pattern,
+        .burst_ms             = sim_channel_burst_ms,
         .set_crc_seed         = cb_set_crc_seed,
     };
     return &cbs;

@@ -8,6 +8,7 @@
  */
 #include "unity.h"
 #include "modem_psk.h"
+#include "psk/mpsk.h"
 #include "freedv_api.h"
 
 #include <math.h>
@@ -77,18 +78,115 @@ void test_psk_roundtrip(void)
     free(pb);
 }
 
-/* The peak the codec2 modes go out at, and no more. */
+/* Use measured burst power, not a carrier at its peak. Keep 12 dB of
+ * headroom before adding white noise so the 0 dB trials do not clip. */
+static void check_burst_snr(double target, int clicks)
+{
+    uint64_t saved = s_rng;
+    s_rng = 0xD6E8FEB86659FD93ULL;
+    double sq = 0;
+    const int trials = 8;
+    for (int t = 0; t < trials; t++) {
+        uint8_t f[256], got[256];
+        int bytes = be->bits_per_frame(ctx) / 8, total;
+        for (int i = 0; i < bytes - 2; i++) f[i] = (uint8_t)(256 * uni());
+        uint16_t crc = freedv_gen_crc16(f, bytes - 2);
+        f[bytes - 2] = (uint8_t)(crc >> 8);
+        f[bytes - 1] = (uint8_t)crc;
+        int16_t *pb = air(f, 0.0, &total);
+        double p = 0;
+        for (int i = 0; i < total; i++) p += (double)pb[i] * pb[i];
+        p /= be->n_tx_samples(ctx);
+        double sigma = sqrt(p / (0.75 * pow(10.0, target / 10.0)));
+        /* A 5 ms click every second at 20 times signal RMS. Keep the
+         * payload and background noise identical with or without clicks. */
+        uint32_t bits = 1u + t;
+        for (int i = 0; i < total; i++) {
+            double sample = pb[i] + sigma * gauss();
+            if (clicks && i % 8000 >= 7000 && i % 8000 < 7040) {
+                bits = bits * 1664525u + 1013904223u;
+                sample += (bits >> 31 ? 20.0 : -20.0) * sqrt(p);
+            }
+            double v = (clicks ? 0.0625 : 0.25) * sample;
+            TEST_ASSERT_TRUE(fabs(v) < 32767);
+            pb[i] = (int16_t)lrint(v);
+        }
+        be->unsync(ctx);
+        int n = feed(pb, total, got);
+        free(pb);
+        TEST_ASSERT_EQUAL_INT(bytes, n);
+        TEST_ASSERT_EQUAL_MEMORY(f, got, (size_t)bytes);
+        int sync;
+        float snr;
+        be->get_stats(ctx, &sync, &snr);
+        sq += (snr - target) * (snr - target);
+    }
+    s_rng = saved;
+    TEST_ASSERT_LESS_THAN_FLOAT(1.0f, (float)sqrt(sq / trials));
+}
+
+void test_psk3_reports_burst_snr(void)
+{
+    check_burst_snr(0.0, 0);
+    check_burst_snr(20.0, 0);
+    check_burst_snr(10.0, 1);
+}
+
+void test_pskc_reports_burst_snr(void)
+{
+    be->close(ctx);
+    ctx = be->open(MERCURY_MODE_PSKC);
+    TEST_ASSERT_NOT_NULL(ctx);
+    check_burst_snr(0.0, 0);
+    check_burst_snr(20.0, 0);
+    check_burst_snr(10.0, 1);
+}
+
+/* The peak between the samples: the waveform band-limited interpolated
+ * 8x (a Hann-windowed sinc, +/-32 input samples), as a 48 kHz path sees it. */
+static double true_peak(const int16_t *x, int n)
+{
+    const int L = 8, H = 32;
+    double pk = 0.0;
+    for (int i = 0; i < n; i++) {
+        for (int p = 0; p < L; p++) {
+            double t0 = (double)p / L, y = 0.0;
+            for (int k = -H + 1; k <= H; k++) {
+                int j = i + k;
+                if (j < 0 || j >= n) continue;
+                double t = t0 - k;
+                double s = fabs(t) < 1e-12 ? 1.0 : sin(M_PI * t) / (M_PI * t);
+                double w = 0.5 + 0.5 * cos(M_PI * t / H);
+                y += x[j] * s * w;
+            }
+            if (fabs(y) > pk) pk = fabs(y);
+        }
+    }
+    return pk;
+}
+
+/* The waveform, not its samples, peaks where the codec2 modes do (16384):
+ * the samples of a clipped-and-filtered frame stay about 2.1 dB under it. */
 void test_psk_peak(void)
 {
-    uint8_t f[256];
-    make_frame(f, 0);
-    int n = be->n_tx_samples(ctx);
-    int16_t *tx = calloc((size_t)n, sizeof(int16_t));
-    be->rawdata_tx(ctx, tx, f);
-    int pk = 0;
-    for (int i = 0; i < n; i++) if (abs(tx[i]) > pk) pk = abs(tx[i]);
-    TEST_ASSERT_INT_WITHIN(2, 16384, pk);
-    free(tx);
+    int modes[2] = { MERCURY_MODE_PSK3, MERCURY_MODE_PSKC };
+    for (int i = 0; i < 2; i++) {
+        void *c = be->open(modes[i]);
+        TEST_ASSERT_NOT_NULL(c);
+        int bytes = be->bits_per_frame(c) / 8, n = be->n_tx_samples(c);
+        int16_t *tx = calloc((size_t)n, sizeof(int16_t));
+        for (int k = 0; k < 4; k++) {
+            uint8_t f[256];
+            for (int j = 0; j < bytes; j++) f[j] = (uint8_t)(uni() * 256.0);
+            TEST_ASSERT_EQUAL_INT(n, be->rawdata_tx(c, tx, f));
+            int pk = 0;
+            for (int j = 0; j < n; j++) if (abs(tx[j]) > pk) pk = abs(tx[j]);
+            TEST_ASSERT_TRUE(pk < 13000);
+            TEST_ASSERT_FLOAT_WITHIN(0.3f, 0.0f, (float)(20.0 * log10(true_peak(tx, n) / 16384.0)));
+        }
+        free(tx);
+        be->close(c);
+    }
 }
 
 /* A seeded receiver takes its session's frames and refuses another's. */
@@ -149,13 +247,42 @@ void test_psk_noise_never_decodes(void)
     free(pb);
 }
 
+/* Slide each burst by one decimated sample. Keep the receiver running
+ * across bursts so the search also crosses the history ring boundary. */
+void test_psk_all_phases_across_wraps(void)
+{
+    uint8_t f[256], got[256];
+    int nin = be->nin(ctx);
+    uint64_t saved = s_rng;
+    for (int phase = 0; phase < MPSK_RSPS; phase++) {
+        int total, frames = 0;
+        uint16_t seed = (uint16_t)(phase + 1);
+        be->set_crc_seed(ctx, seed, 0);
+        int bytes = make_frame(f, seed);
+        int16_t *pb = air(f, 300.0, &total);
+        for (int off = phase * MPSK_DEC; off + nin <= total; off += nin) {
+            int n = be->rawdata_rx(ctx, got, pb + off);
+            if (n <= 0) continue;
+            TEST_ASSERT_EQUAL_INT(bytes, n);
+            TEST_ASSERT_EQUAL_MEMORY(f, got, (size_t)bytes);
+            frames++;
+        }
+        free(pb);
+        TEST_ASSERT_EQUAL_INT(1, frames);
+    }
+    s_rng = saved;
+}
+
 int main(void)
 {
     UNITY_BEGIN();
     RUN_TEST(test_psk_roundtrip);
+    RUN_TEST(test_psk3_reports_burst_snr);
+    RUN_TEST(test_pskc_reports_burst_snr);
     RUN_TEST(test_psk_peak);
     RUN_TEST(test_psk_crc_seed);
     RUN_TEST(test_psk_reset_drops_a_cut_frame);
+    RUN_TEST(test_psk_all_phases_across_wraps);
     RUN_TEST(test_psk_noise_never_decodes);
     return UNITY_END();
 }

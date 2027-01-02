@@ -42,6 +42,7 @@ void cfg_set_defaults(mercury_config *cfg)
 {
     cfg->ui_enabled         = false;
     cfg->ui_port            = UI_DEFAULT_PORT;       /* 10000  */
+    cfg->bind_address[0]    = '\0';                  /* every interface, as before */
     cfg->tls_enabled        = false;                 /* ws     */
     snprintf(cfg->tls_cert, sizeof(cfg->tls_cert), "%s", CFG_SSL_CERT);
     snprintf(cfg->tls_key,  sizeof(cfg->tls_key),  "%s", CFG_SSL_KEY);
@@ -100,6 +101,7 @@ void cfg_set_defaults(mercury_config *cfg)
     cfg->call_max_s                  = ARQ_CALL_MAX_S_DEFAULT;
     cfg->call_mfsk500                = ARQ_CALL_MFSK500_DEFAULT;
     cfg->call_scanning               = ARQ_CALL_SCANNING_DEFAULT;
+    cfg->short_connect                = ARQ_SHORT_CONNECT_DEFAULT;
     cfg->answer_bw500                = ARQ_ANSWER_BW500_DEFAULT;
     cfg->rung7                       = false;
     cfg->steady_climb                = false;
@@ -370,6 +372,12 @@ static bool cfg_read_dict(mercury_config *cfg, dictionary *ini, const char *ini_
                                             CFG_PORT_UI, "0..65535, 0 for the default",
                                             ini_path);
 
+    s = iniparser_getstring(ini, CFG_KEY_BIND_ADDRESS, NULL);
+    if (s) {
+        strncpy(cfg->bind_address, s, sizeof(cfg->bind_address) - 1);
+        cfg->bind_address[sizeof(cfg->bind_address) - 1] = '\0';
+    }
+
     s = iniparser_getstring(ini, CFG_KEY_UI_PROTOCOL, cfg->tls_enabled ? "wss" : "ws");
     cfg->tls_enabled = (s && !strcmp(s, "wss"));
 
@@ -590,6 +598,9 @@ static bool cfg_read_dict(mercury_config *cfg, dictionary *ini, const char *ini_
     if (cfg_get_int(ini, CFG_KEY_ARQ_CALL_MAX_S, &i, ini_path) &&
         i >= 0 && i <= ARQ_CALL_MAX_S_MAX)
         cfg->call_max_s = i;
+
+    cfg->short_connect = (bool) iniparser_getboolean(ini, CFG_KEY_ARQ_SHORT_CONNECT,
+                                                     cfg->short_connect ? 1 : 0);
 
     cfg->call_mfsk500 = (bool) iniparser_getboolean(ini, CFG_KEY_ARQ_CALL_MFSK500,
                                                     cfg->call_mfsk500 ? 1 : 0);
@@ -869,6 +880,8 @@ bool cfg_write(const mercury_config *cfg, const char *ini_path)
     fprintf(f, "[main]\n");
     fprintf(f, "ui_enabled = %s\n",      cfg->ui_enabled ? "true" : "false");
     fprintf(f, "ui_port = %d\n",          cfg->ui_port);
+    cfg_escape_str(escaped, sizeof(escaped), cfg->bind_address);
+    fprintf(f, "bind_address = \"%s\"\n", escaped);
     fprintf(f, "ui_protocol = %s\n",      cfg->tls_enabled ? "wss" : "ws");
     fprintf(f, "ui_tls_cert = %s\n",      cfg->tls_cert);
     fprintf(f, "ui_tls_key = %s\n",       cfg->tls_key);
@@ -928,6 +941,7 @@ bool cfg_write(const mercury_config *cfg, const char *ini_path)
     fprintf(f, "call_max_s = %d\n", cfg->call_max_s);
     fprintf(f, "call_mfsk500 = %s\n", cfg->call_mfsk500 ? "true" : "false");
     fprintf(f, "call_scanning = %s\n", cfg->call_scanning ? "true" : "false");
+    fprintf(f, "short_connect = %s\n", cfg->short_connect ? "true" : "false");
     fprintf(f, "answer_bw500 = %s\n", cfg->answer_bw500 ? "true" : "false");
     fprintf(f, "rung7 = %s\n", cfg->rung7 ? "true" : "false");
     fprintf(f, "steady_climb = %s\n", cfg->steady_climb ? "true" : "false");
@@ -1085,6 +1099,7 @@ bool cfg_write_template(const char *ini_path)
 #define CFG_KEY_TABLE(X) \
     X(UI_ENABLED,          ui_enabled,              CFG_BOOL,    CFG_AS_BOOL) \
     X(UI_PORT,             ui_port,                 CFG_INT,     CFG_AS_INT) \
+    X(BIND_ADDRESS,        bind_address,            CFG_STR,     CFG_AS_WRITTEN) \
     X(UI_PROTOCOL,         tls_enabled,             CFG_PROTO,   CFG_AS_NAME) \
     X(UI_TLS_CERT,         tls_cert,                CFG_STR,     CFG_AS_WRITTEN) \
     X(UI_TLS_KEY,          tls_key,                 CFG_STR,     CFG_AS_WRITTEN) \
@@ -1137,6 +1152,7 @@ bool cfg_write_template(const char *ini_path)
     X(ARQ_SILENCE_FALLBACK_S, silence_fallback_s,   CFG_INT,     CFG_AS_INT) \
     X(ARQ_CALL_MAX_S,      call_max_s,              CFG_INT,     CFG_AS_INT) \
     X(ARQ_CALL_MFSK500,    call_mfsk500,            CFG_BOOL,    CFG_AS_BOOL) \
+    X(ARQ_SHORT_CONNECT,   short_connect,           CFG_BOOL,    CFG_AS_BOOL) \
     X(ARQ_CALL_SCANNING,   call_scanning,           CFG_BOOL,    CFG_AS_BOOL) \
     X(ARQ_ANSWER_BW500,    answer_bw500,            CFG_BOOL,    CFG_AS_BOOL) \
     X(ARQ_RUNG7,           rung7,                   CFG_BOOL,    CFG_AS_BOOL) \
