@@ -273,6 +273,50 @@ void test_psk_all_phases_across_wraps(void)
     s_rng = saved;
 }
 
+/* Start near the history-ring boundary. Exercise all carrier counts
+ * (including the remainder on PSK8) and both filter lengths. */
+void test_psk_all_levels_fragmented(void)
+{
+    const int lead = 39503;
+    for (int level = 0; level < mpsk_nlevels; level++) {
+        mpsk_t *m = mpsk_open(level);
+        TEST_ASSERT_NOT_NULL(m);
+        int bytes = mpsk_frame_bytes(m), n = mpsk_tx_samples(m);
+        int total = lead + n + 2000;
+        uint8_t *frame = malloc((size_t)bytes), *got = malloc((size_t)bytes);
+        int16_t *audio = calloc((size_t)total, sizeof(*audio));
+        TEST_ASSERT_NOT_NULL(frame);
+        TEST_ASSERT_NOT_NULL(got);
+        TEST_ASSERT_NOT_NULL(audio);
+        for (int i = 0; i < bytes - 2; i++) frame[i] = (uint8_t)(i * 71 + level);
+        TEST_ASSERT_EQUAL_INT(n, mpsk_modulate(m, frame, audio + lead, 12000.0));
+
+        int found = 0, frames = 0;
+        for (int off = 0; off < total; ) {
+            int chunk = 1 + off % 257;
+            if (chunk > total - off) chunk = total - off;
+            if (mpsk_rx(m, audio + off, chunk, got, &found, NULL)) {
+                TEST_ASSERT_EQUAL_MEMORY(frame, got, (size_t)bytes);
+                frames++;
+            }
+            off += chunk;
+        }
+        TEST_ASSERT_EQUAL_INT(1, found);
+        TEST_ASSERT_EQUAL_INT(1, frames);
+        double score, again;
+        int lock = mpsk_debug_lock(m, lead, &score);
+
+        TEST_ASSERT_EQUAL_INT(1, mpsk_demod(m, audio, total, got, &found, NULL));
+        TEST_ASSERT_EQUAL_MEMORY(frame, got, (size_t)bytes);
+        TEST_ASSERT_EQUAL_INT(lock, mpsk_debug_lock(m, lead, &again));
+        TEST_ASSERT_EQUAL_MEMORY(&score, &again, sizeof(score));
+        free(audio);
+        free(got);
+        free(frame);
+        mpsk_close(m);
+    }
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -283,6 +327,7 @@ int main(void)
     RUN_TEST(test_psk_crc_seed);
     RUN_TEST(test_psk_reset_drops_a_cut_frame);
     RUN_TEST(test_psk_all_phases_across_wraps);
+    RUN_TEST(test_psk_all_levels_fragmented);
     RUN_TEST(test_psk_noise_never_decodes);
     return UNITY_END();
 }

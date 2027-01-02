@@ -6,6 +6,7 @@
 #include "mpsk.h"
 
 #include <complex.h>
+#include <float.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -37,6 +38,15 @@ const int mpsk_nlevels = (int)(sizeof(mpsk_levels) / sizeof(mpsk_levels[0]));
 
 #define LPF_N   161                  /* 8 kHz decimating filter, delay 80 = 16 x DEC */
 
+/* Keep the original complex sums on targets with excess precision
+ * (notably x87). Splitting their products changes the rounding. */
+#if FLT_EVAL_METHOD == 0 && (defined(__GNUC__) || defined(__clang__))
+#define GROUPED_SEARCH 1
+_Static_assert(MPSK_MAXC * 400 <= INT16_MAX, "cell indices must fit");
+#else
+#define GROUPED_SEARCH 0
+#endif
+
 struct mpsk {
     int dbg_t; double dbg_chi;                /* last lock (debug)            */
     float *dbg_llr;                           /* last soft bits (debug)       */
@@ -46,7 +56,13 @@ struct mpsk {
     int N, K, nbytes;
     double complex ph[MPSK_MAXC][400];        /* scrambling phasor per symbol */
     unsigned char pil[MPSK_MAXC][400];        /* marker ("no change") symbols */
+#if GROUPED_SEARCH
+    int16_t cell[MPSK_MAXC][400];             /* data cell index, or -1       */
+    uint16_t symbol[MPSK_MAXC][400];          /* markers then data, in order  */
+    int first_data[MPSK_MAXC];
+#else
     int cell[MPSK_MAXC][400];                 /* data cell index, or -1       */
+#endif
     int ncell;
     int *perm;                                /* coded-bit interleaver        */
     double *txp; int ntxp;                    /* TX pulse at 8 kHz            */
@@ -206,6 +222,25 @@ mpsk_t *mpsk_open(int level)
         m->st[c] = l->nc == 3 ? (int[]){ 0, 25, 55 }[c] : (c & 1) ? MPSK_SPS / 2 : 0;   /* multiples of DEC */
     m->stmax = 0;
     for (int c = 0; c < l->nc; c++) if (m->st[c] / MPSK_DEC > m->stmax) m->stmax = m->st[c] / MPSK_DEC;
+#if GROUPED_SEARCH
+    /* Keep each sum in symbol order, but visit markers and data separately.
+     * Their positions and references are fixed for the life of this modem. */
+    m->np = m->nd = 0;
+    for (int c = 0; c < l->nc; c++) {
+        int n = 0;
+        for (int marker = 1; marker >= 0; marker--) {
+            for (int k = 1; k < l->nsym; k++) {
+                if (m->pil[c][k] != marker) continue;
+                double complex q = m->ph[c][k] * conj(m->ph[c][k - 1]), q2 = q * q;
+                m->symbol[c][n] = k;
+                m->ref[c][n++] = marker ? q : q2 * q2;
+            }
+            if (marker) m->first_data[c] = n;
+        }
+        m->np += m->first_data[c];
+        m->nd += n - m->first_data[c];
+    }
+#else
     /* The search's references: marker products against the scrambling, the
      * data's fourth powers against its fourth power. */
     m->np = m->nd = 0;
@@ -215,6 +250,7 @@ mpsk_t *mpsk_open(int level)
             m->ref[c][k] = m->pil[c][k] ? q : q2 * q2;
             if (m->pil[c][k]) m->np++; else m->nd++;
         }
+#endif
     m->llr = malloc(sizeof(float) * (size_t)m->N);
     m->cw = malloc((size_t)m->N);
     if (!m->llr || !m->cw || tx_alloc(m) || rx_alloc(m)) { mpsk_close(m); return NULL; }
@@ -574,6 +610,18 @@ static int decode_at(mpsk_t *m, int64_t T, uint8_t *frame, float *snr_db)
     return 1;
 }
 
+#if GROUPED_SEARCH
+/* Unit differential products and scrambling phasors are bounded. */
+static inline double complex corr_product(double complex x, double complex y)
+{
+    double rr = creal(x) * creal(y);
+    double ii = cimag(x) * cimag(y);
+    double ri = creal(x) * cimag(y);
+    double ir = cimag(x) * creal(y);
+    return __builtin_complex(rr - ii, ri + ir);
+}
+#endif
+
 /* One receiver sample (z index j) arrived: its products, and the search at
  * the newest start that fits. */
 static int rx_step(mpsk_t *m, uint8_t *frame, int *found, float *snr_db)
@@ -596,11 +644,21 @@ static int rx_step(mpsk_t *m, uint8_t *frame, int *found, float *snr_db)
         int first = search_index(m, T + m->st[c] / MPSK_DEC);
         const double complex *a = m->dr[c] + (first & ~mask);
         const double complex *b = m->d4[c] + (first & ~mask);
+#if GROUPED_SEARCH
+        const uint16_t *symbol = m->symbol[c];
+        const double complex *ref = m->ref[c];
+        int n = m->first_data[c];
+        for (int k = 0; k < n; k++)
+            A += corr_product(a[(first + symbol[k]) & mask], ref[k]);
+        for (int k = n; k < l->nsym - 1; k++)
+            B += corr_product(b[(first + symbol[k]) & mask], ref[k]);
+#else
         for (int k = 1; k < l->nsym; k++) {
             int i = (first + k) & mask;
             if (m->pil[c][k]) A += a[i] * m->ref[c][k];
             else              B += b[i] * m->ref[c][k];
         }
+#endif
     }
     double chi = creal(A * conj(A)) / m->np + creal(B * conj(B)) / m->nd;
     if (chi > m->best) { m->best = chi; m->bT = T; }
@@ -618,6 +676,37 @@ static int rx_step(mpsk_t *m, uint8_t *frame, int *found, float *snr_db)
     m->best = -1.0; m->bT = -1;
     return ok;
 }
+
+#if GROUPED_SEARCH
+/* Evaluate independent carriers together, preserving the tap order
+ * within each complex sum. Both input rings have a mirrored second half. */
+static inline void filter_bank(int nc, int n, int stride, const double complex ring[][stride],
+                               int start, const double *taps, double complex *out)
+{
+    int c = 0;
+    for (; c + 2 < nc; c += 3) {
+        const double complex *x = ring[c] + start;
+        const double complex *y = ring[c + 1] + start;
+        const double complex *z = ring[c + 2] + start;
+        double complex a = 0, b = 0, d = 0;
+        for (int t = 0; t < n; t++) {
+            double h = taps[t];
+            a += x[t] * h;
+            b += y[t] * h;
+            d += z[t] * h;
+        }
+        out[c] = a;
+        out[c + 1] = b;
+        out[c + 2] = d;
+    }
+    for (; c < nc; c++) {
+        const double complex *w = ring[c] + start;
+        double complex a = 0;
+        for (int t = 0; t < n; t++) a += w[t] * taps[t];
+        out[c] = a;
+    }
+}
+#endif
 
 int mpsk_rx(mpsk_t *m, const int16_t *in, int n, uint8_t *frame, int *found, float *snr_db)
 {
@@ -637,21 +726,33 @@ int mpsk_rx(mpsk_t *m, const int16_t *in, int n, uint8_t *frame, int *found, flo
         /* an output every DEC samples, once the filter is full */
         if (m->nin < LPF_N || (m->nin - LPF_N) % MPSK_DEC) continue;
         int yp = m->ny % m->nmf;
+#if GROUPED_SEARCH
+        double complex filtered[MPSK_MAXC];
+        filter_bank(l->nc, LPF_N, 2 * LPF_N, m->u, m->upos, m->lpf, filtered);
+        for (int c = 0; c < l->nc; c++)
+            m->y[c][yp] = m->y[c][yp + m->nmf] = filtered[c];
+#else
         for (int c = 0; c < l->nc; c++) {
             const double complex *w = m->u[c] + m->upos;   /* oldest first */
             double complex a = 0;
             for (int t = 0; t < LPF_N; t++) a += w[t] * m->lpf[t];
             m->y[c][yp] = m->y[c][yp + m->nmf] = a;
         }
+#endif
         m->ny++;
         if (m->ny < m->nmf) continue;
         int y0 = m->ny % m->nmf;                          /* oldest of the last nmf */
+#if GROUPED_SEARCH
+        filter_bank(l->nc, m->nmf, 2 * 160, m->y, y0, m->mf, filtered);
+        for (int c = 0; c < l->nc; c++) ZI(zr, c, m->zn) = filtered[c];
+#else
         for (int c = 0; c < l->nc; c++) {
             const double complex *w = m->y[c] + y0;
             double complex a = 0;
             for (int t = 0; t < m->nmf; t++) a += w[t] * m->mf[t];
             ZI(zr, c, m->zn) = a;
         }
+#endif
         m->zn++;
         if (!got && rx_step(m, frame, found, snr_db)) got = 1;
     }
