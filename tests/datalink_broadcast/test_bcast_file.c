@@ -30,7 +30,7 @@ void tearDown(void) {}
 /* A directory of this run's own (main), so concurrent suites share no file.
  * The name inside it is fixed: the bundle carries it, and tests check it. */
 static char tmp_dir[] = "/tmp/.mercury_bcast_XXXXXX";
-static char TMP[sizeof(tmp_dir) + sizeof("/.mercury_bcast_test.bin")];
+static char TMP[sizeof(tmp_dir) + sizeof("/mercury_bcast_test.bin")];
 static char TMP_OUT[sizeof(tmp_dir) + sizeof("/.mercury_bcast_out.bin")];
 
 static void write_file(const char *path, size_t n, unsigned seed)
@@ -149,7 +149,7 @@ static void transfer_case(size_t nbytes, int mode, int loss_pct, unsigned seed)
     TEST_ASSERT_EQUAL_INT_MESSAGE(0,
         bcast_bundle_parse(out, (size_t)outsz, gotname, sizeof(gotname), &payload, &paylen),
         "recovered data is not a valid bundle");
-    TEST_ASSERT_EQUAL_STRING(".mercury_bcast_test.bin", gotname);
+    TEST_ASSERT_EQUAL_STRING("mercury_bcast_test.bin", gotname);
     TEST_ASSERT_EQUAL_size_t(nbytes, paylen);
     TEST_ASSERT_EQUAL_MEMORY_MESSAGE(src, payload, nbytes, "recovered file differs");
 
@@ -440,7 +440,7 @@ void test_bundle_round_trips_name_and_contents(void)
     char name[BCAST_BUNDLE_NAME_MAX + 1] = {0};
     const uint8_t *pay = NULL; size_t paylen = 0;
     TEST_ASSERT_EQUAL_INT(0, bcast_bundle_parse(b, len, name, sizeof(name), &pay, &paylen));
-    TEST_ASSERT_EQUAL_STRING(".mercury_bcast_test.bin", name);
+    TEST_ASSERT_EQUAL_STRING("mercury_bcast_test.bin", name);
     TEST_ASSERT_EQUAL_size_t(777, paylen);
 
     uint8_t *src = malloc(777);
@@ -462,7 +462,7 @@ void test_bundle_sends_only_the_basename(void)
     TEST_ASSERT_NOT_NULL_MESSAGE(b, err);
     char name[BCAST_BUNDLE_NAME_MAX + 1] = {0};
     TEST_ASSERT_EQUAL_INT(0, bcast_bundle_parse(b, len, name, sizeof(name), NULL, NULL));
-    TEST_ASSERT_EQUAL_STRING(".mercury_bcast_test.bin", name);
+    TEST_ASSERT_EQUAL_STRING("mercury_bcast_test.bin", name);
     TEST_ASSERT_NULL(strchr(name, '/'));
     free(b);
     remove(TMP);
@@ -495,7 +495,8 @@ void test_bundle_parse_rejects_malformed_and_hostile_input(void)
     TEST_ASSERT_EQUAL_INT(-1, bcast_bundle_parse(buf, 9, name, sizeof(name), NULL, NULL));
 
     /* path traversal, in both separator flavours, and the dot names */
-    const char *hostile[] = { "../etc/passwd", "/etc/passwd", "..\\windows", "..", "." };
+    const char *hostile[] = { "../etc/passwd", "/etc/passwd", "..\\windows", "..", ".",
+                              ".profile", ".bashrc" };
     for (unsigned i = 0; i < sizeof(hostile)/sizeof(hostile[0]); i++)
     {
         size_t n = strlen(hostile[i]);
@@ -513,13 +514,13 @@ void test_bundle_parse_rejects_malformed_and_hostile_input(void)
 
 /* The name is a path in the receive directory, and it comes off the air: nothing that a
  * Windows receiver would read as a drive, a stream or a device, and no control character.
- * Names that only look like them (COM10, console, a leading dot) stay allowed. */
+ * Names that only look like them (COM10, console, a later dot) stay allowed. */
 void test_bundle_parse_rejects_names_a_windows_receiver_would_misread(void)
 {
     static const char *bad[] = { "C:x", "a:b", "file.txt:stream", "CON", "nul", "Aux.txt",
                                  "PRN.tar.gz", "com1", "LPT9.x", "CON .txt", "a\x01b", "tab\there",
                                  "del\x7f" };
-    static const char *good[] = { "COM10", "console", "com0", "lpt", "COMx", ".profile", "a.b.c",
+    static const char *good[] = { "COM10", "console", "com0", "lpt", "COMx", "profile.", "a.b.c",
                                   "msg.txt", "CONFIG" };
     char name[BCAST_BUNDLE_NAME_MAX + 1];
     uint8_t buf[320];
@@ -645,7 +646,7 @@ void test_tx_and_rx_complete_a_transfer(void)
         }
     }
     TEST_ASSERT_TRUE_MESSAGE(done, "receiver never completed the file");
-    TEST_ASSERT_EQUAL_STRING(".mercury_bcast_test.bin", bcast_file_rx_last_name(rx));
+    TEST_ASSERT_EQUAL_STRING("mercury_bcast_test.bin", bcast_file_rx_last_name(rx));
 
     /* contents must match the original exactly */
     uint8_t *a = malloc(N), *b = malloc(N);
@@ -933,7 +934,7 @@ void test_keyed_transfer_round_trips(void)
 
     TEST_ASSERT_EQUAL_INT_MESSAGE(BCAST_RX_COMPLETE, carry(tx, rx), bcast_file_rx_error(rx));
     TEST_ASSERT_TRUE(bcast_file_rx_last_encrypted(rx));
-    TEST_ASSERT_EQUAL_STRING(".mercury_bcast_test.bin", bcast_file_rx_last_name(rx));
+    TEST_ASSERT_EQUAL_STRING("mercury_bcast_test.bin", bcast_file_rx_last_name(rx));
     assert_file_equals(bcast_file_rx_last_path(rx), TMP, N);
 
     bcast_file_tx_close(tx);
@@ -948,7 +949,7 @@ void test_sealed_file_at_the_size_limit_is_accepted(void)
 {
     char err[192] = {0};
     char dir[] = "/tmp/.mercury_bcast_rxdirXXXXXX";
-    const size_t N = BCAST_FILE_MAX_BYTES - 4 - 1 - strlen(".mercury_bcast_test.bin");
+    const size_t N = BCAST_FILE_MAX_BYTES - 4 - 1 - strlen("mercury_bcast_test.bin");
     size_t expect = 0;
 
     if (!bcast_aead_available()) TEST_IGNORE_MESSAGE("built without libsodium");
@@ -1001,7 +1002,7 @@ void test_keyed_receiver_still_takes_a_clear_file(void)
 
     TEST_ASSERT_EQUAL_INT_MESSAGE(BCAST_RX_COMPLETE, carry(tx, rx), bcast_file_rx_error(rx));
     TEST_ASSERT_FALSE(bcast_file_rx_last_encrypted(rx));
-    TEST_ASSERT_EQUAL_STRING(".mercury_bcast_test.bin", bcast_file_rx_last_name(rx));
+    TEST_ASSERT_EQUAL_STRING("mercury_bcast_test.bin", bcast_file_rx_last_name(rx));
     assert_file_equals(bcast_file_rx_last_path(rx), TMP, N);
 
     bcast_file_tx_close(tx);
@@ -1093,7 +1094,7 @@ int main(void)
         perror("mkdtemp");
         return 1;
     }
-    snprintf(TMP, sizeof(TMP), "%s/.mercury_bcast_test.bin", tmp_dir);
+    snprintf(TMP, sizeof(TMP), "%s/mercury_bcast_test.bin", tmp_dir);
     snprintf(TMP_OUT, sizeof(TMP_OUT), "%s/.mercury_bcast_out.bin", tmp_dir);
     UNITY_BEGIN();
     RUN_TEST(test_rx_saves_a_payload_that_is_not_a_bundle);

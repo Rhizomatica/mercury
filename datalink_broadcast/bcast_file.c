@@ -154,9 +154,10 @@ uint8_t *bcast_bundle_build(const char *path, size_t *out_len,
 
 /* Is this a name a receiver may create a file under?  The name comes off the air, from a
  * station nobody has authenticated unless [crypto] mode = required, and becomes a path in
- * the receive directory.  Refused: a separator ('/', '\\'), the dot names, ':' (a drive
- * letter or an NTFS stream on Windows), control characters, and the Windows device names
- * (CON, NUL, COM1 ..., with or without an extension).  The name need not be NUL-terminated. */
+ * the receive directory.  Refused: a separator ('/', '\\'), a leading dot (".", "..", and
+ * hidden files such as a shell start-up file), ':' (a drive letter or an NTFS stream on
+ * Windows), control characters, and the Windows device names (CON, NUL, COM1 ..., with or
+ * without an extension).  The name need not be NUL-terminated. */
 static bool bcast_name_ok(const char *name, size_t n)
 {
     if (n == 0)
@@ -167,7 +168,7 @@ static bool bcast_name_ok(const char *name, size_t n)
         if (c < 0x20 || c == 0x7f || c == '/' || c == '\\' || c == ':')
             return false;
     }
-    if (name[0] == '.' && (n == 1 || (n == 2 && name[1] == '.')))
+    if (name[0] == '.')
         return false;
 
     /* Windows device names: the part before the first '.', trailing spaces ignored. */
@@ -196,7 +197,7 @@ uint8_t *bcast_bundle_build_mem(const char *name, const uint8_t *data, size_t le
     /* What the receiver refuses (bcast_bundle_parse), refused here first. */
     if (!bcast_name_ok(name, namelen))
     {
-        set_err(err, errlen, "file name must be a plain name, no path");
+        set_err(err, errlen, "file name must be a plain name: no path, no leading dot");
         return NULL;
     }
     if (!data || len == 0)               { set_err(err, errlen, "file is empty"); return NULL; }
