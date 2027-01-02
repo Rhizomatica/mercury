@@ -229,12 +229,45 @@ void test_inline_poll_counts_only_the_bursts_left(void)
     TEST_ASSERT_EQUAL_UINT64(end + TG_MS, car.deadline[CAR_T_S]);
 }
 
+/* S counts M's round in the bursts M queued, not in frame budgets: every
+ * round a rung can hold, any one run of it heard, on each ladder, M keying
+ * from its guard and head after my poll up to 0.7 s later. */
+void test_the_round_fit_counts_the_bursts_queued(void)
+{
+    static const int bw[] = { 500, 2300, 2750 };
+    car.io.burst_ms = arq_protocol_burst_ms;
+    for (int w = 0; w < 3; w++) {
+        car.ladder = ladder_for_bw(bw[w]);
+        for (int lv = 1; lv <= ladder_top(&car); lv++) {
+            uint64_t burst = arq_protocol_burst_ms(lmode(&car, lv)), gap = burst_gap_ms(&car, lv);
+            int cap = peer_keydown_cap(&car, lv);
+            car.rx_level = car.poll_level = car.round_lv = lv;
+            for (uint64_t turn = TURN_G_MS + 110; turn <= TURN_G_MS + 810; turn += 100)
+                for (int n = 1; n <= cap; n++)
+                    for (int a = 0; a < n; a++)
+                        for (int b = a; b < n; b++) {
+                            car.anc.on = false;
+                            car.poll_n = cap;
+                            for (int i = a; i <= b; i++) {
+                                msg_t m = { .poll_id = 5, .left = n - 1 - i };
+                                s_on_data(&car, T0 + turn + (uint64_t)(i + 1) * burst + (uint64_t)i * gap, &m, lv);
+                            }
+                            char what[96];
+                            snprintf(what, sizeof(what), "bw %d lv %d turn %d: %d sent, %d-%d heard",
+                                     bw[w], lv, (int)turn, n, a, b);
+                            TEST_ASSERT_EQUAL_INT_MESSAGE(n, rx_round_size(&car, 0), what);
+                        }
+        }
+    }
+}
+
 int main(void)
 {
     UNITY_BEGIN();
     RUN_TEST(test_round_anchor_counts_samples_not_the_scheduling_margin);
     RUN_TEST(test_separate_poll_counts_one_chain_gap_then_the_round);
     RUN_TEST(test_inline_poll_counts_only_the_bursts_left);
+    RUN_TEST(test_the_round_fit_counts_the_bursts_queued);
     RUN_TEST(test_lost_in_the_middle_drops_a_rung);
     RUN_TEST(test_only_the_last_frame_heard_drops_a_rung);
     RUN_TEST(test_only_the_first_frame_heard_drops_a_rung);
