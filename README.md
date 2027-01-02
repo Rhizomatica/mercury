@@ -830,6 +830,44 @@ https://github.com/Rhizomatica/mercury-qt
 The web and Qt interfaces talk to the engine over its WebSocket interface
 (`-G`); the built-in GUI links the engine directly, so it needs no flags.
 
+### Using the web interface from another computer
+
+For a headless Mercury (on a Raspberry Pi, say) controlled from a browser on
+another computer on the same network:
+
+1. On the Pi, start Mercury with the WebSocket interface on:
+
+   ```
+   mercury -G
+   ```
+
+   Add `-W` to turn off the waterfall and save CPU.  The sound card and radio
+   can be chosen later from the web page; with `-G`, Mercury keeps running if
+   they fail to start.
+
+2. Serve the web page over plain `http`.  From the top of the source tree, on
+   the Pi:
+
+   ```
+   python3 -m http.server 8080 --directory docs/app
+   ```
+
+   Then open `http://<address of the Pi>:8080` on the other computer.
+   Alternatively, copy `docs/app/index.html` to that computer and open the
+   file in its browser.
+
+3. The page first tries `127.0.0.1`.  Under **Host** (below the radio
+   controls), enter the Pi's address and press **Connect**.  The port is 10000
+   unless you changed it with `-U`.
+
+The hosted page at https://rhizomatica.github.io/mercury/app/ is served over
+`https`, so the browser does not let it use Mercury's plain `ws://` connection.
+It needs `wss://`: start Mercury with `-T` and a certificate the browser trusts
+(`ui_tls_cert` and `ui_tls_key` in `mercury.ini`), on a build with TLS.
+
+The WebSocket interface has no authentication and can key the transmitter: see
+[Restricting network access](#restricting-network-access).
+
 Community interfaces also exist:
 - **Mercury-tk**: https://github.com/odorajbotoj/mercury-tk/
 
