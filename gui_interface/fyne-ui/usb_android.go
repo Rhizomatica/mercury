@@ -286,8 +286,8 @@ func usbDevices() []usbDevice {
 
 // usbOpen asks for the device (waiting up to two minutes for the operator),
 // opens it and registers its descriptor under the name as (its own spec when
-// empty), which it returns.
-func usbOpen(d usbDevice, as string, logf func(string)) (string, error) {
+// empty), which it returns.  It stops waiting when giveUp says so.
+func usbOpen(d usbDevice, as string, logf func(string), giveUp func() bool) (string, error) {
 	cname := C.CString(d.name)
 	defer C.free(unsafe.Pointer(cname))
 	perm := func(ask bool) int {
@@ -305,10 +305,11 @@ func usbOpen(d usbDevice, as string, logf func(string)) (string, error) {
 	case 1:
 		logf(fmt.Sprintf("Waiting for permission to use %s...\n", d))
 		granted := false
-		for i := 0; i < 240 && !granted; i++ {
+		for i := 0; i < 240 && !granted && !giveUp(); i++ {
 			time.Sleep(500 * time.Millisecond)
 			granted = perm(false) == 0
 		}
+		granted = granted || perm(false) == 0 // just as giveUp said so
 		if !granted {
 			return "", errors.New("no permission for the device")
 		}
@@ -367,14 +368,14 @@ func configuredUSBDevice(config string) string {
 // ensureUSBRadio, before the engine starts: a radio configured as a
 // "usb:..." device is asked for and opened again (Android grants a device
 // for the session, and the descriptor is new each time).
-func ensureUSBRadio(config string, logf func(string)) {
+func ensureUSBRadio(config string, logf func(string), giveUp func() bool) {
 	spec := configuredUSBDevice(config)
 	if !strings.HasPrefix(spec, "usb:") {
 		return
 	}
 	for _, d := range usbDevices() {
 		if d.matches(spec) {
-			if _, err := usbOpen(d, spec, logf); err != nil {
+			if _, err := usbOpen(d, spec, logf, giveUp); err != nil {
 				logf(fmt.Sprintf("%s: %v; the radio is not keyed by CAT\n", spec, err))
 			}
 			return
@@ -406,7 +407,7 @@ func directUSBRow(w fyne.Window, deviceEntry *widget.Entry, logf func(string)) f
 				}
 				d := devs[pick.SelectedIndex()]
 				go func() {
-					spec, err := usbOpen(d, "", logf)
+					spec, err := usbOpen(d, "", logf, func() bool { return false })
 					if err != nil {
 						logf(fmt.Sprintf("%s: %v\n", d, err))
 						return

@@ -94,8 +94,9 @@ func modemService(start bool) string {
 
 // startModemService keeps the engine running in the background, with an
 // ongoing notification.  A refusal is reported, not fatal: the engine then
-// works while Mercury is on screen, as before.
-func startModemService(logf func(string)) {
+// works while Mercury is on screen, as before.  With ask it then asks to show
+// notifications: not for another app's start, where Mercury leaves the screen.
+func startModemService(logf func(string), ask bool) {
 	if !modemServiceWanted.Swap(true) {
 		fyne.CurrentApp().Lifecycle().SetOnEnteredForeground(func() {
 			if modemServiceWanted.Load() {
@@ -106,7 +107,9 @@ func startModemService(logf func(string)) {
 	if msg := modemService(true); msg != "" {
 		logf("Could not start the background service (" + msg + "): Mercury keeps working only while it is on screen\n")
 	}
-	go askNotifications()
+	if ask {
+		go askNotifications()
+	}
 }
 
 // askNotifications asks to show notifications on Android 13 and newer, until

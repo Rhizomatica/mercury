@@ -36,6 +36,10 @@ public class ModemService extends Service {
     private static final String CHANNEL = "modem";
     private static final int ID = 1;
 
+    // The service is up, with its notification (ControlActivity tells the
+    // app that asked for Mercury only then).
+    static volatile boolean foreground;
+
     // Called from Go, also when it already runs (it only shows its
     // notification again).  Null, or why Android refused to start it.
     //
@@ -68,15 +72,23 @@ public class ModemService extends Service {
             } else {
                 startForeground(ID, notification());
             }
+            foreground = true;
         } catch (RuntimeException e) {
             // Not allowed now (the app not on screen any more): the engine
             // carries on without the service, and Go starts it again when
             // Mercury is back on screen.
             Log.w("Mercury", "ModemService: no foreground service now: " + e);
+            foreground = false;
             stopSelf();
         }
         // Not sticky: only the app starts it, never Android on its own.
         return START_NOT_STICKY;
+    }
+
+    @Override
+    public void onDestroy() {
+        foreground = false;
+        super.onDestroy();
     }
 
     @Override

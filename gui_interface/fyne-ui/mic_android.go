@@ -90,8 +90,9 @@ func androidPermission(name string, code, ask int) int {
 // ensureMicPermission asks for the microphone and waits up to two minutes
 // for the operator's answer.  Without it the engine still runs (it can
 // transmit), so a refusal is reported, not fatal.  It reports false when the
-// answer did not come: see whenMicGranted.
-func ensureMicPermission(logf func(string)) bool {
+// answer did not come: see whenMicGranted.  It stops waiting when giveUp says
+// so.
+func ensureMicPermission(logf func(string), giveUp func() bool) bool {
 	switch micPermission(true) {
 	case 0:
 		return true
@@ -100,11 +101,14 @@ func ensureMicPermission(logf func(string)) bool {
 		return true
 	}
 	logf("Waiting for microphone permission...\n")
-	for i := 0; i < 240; i++ {
+	for i := 0; i < 240 && !giveUp(); i++ {
 		time.Sleep(500 * time.Millisecond)
 		if micPermission(false) == 0 {
 			return true
 		}
+	}
+	if micPermission(false) == 0 { // granted just as giveUp said so
+		return true
 	}
 	logf("No microphone permission: Mercury cannot hear the radio (Android Settings > Apps > Mercury > Permissions)\n")
 	return false
