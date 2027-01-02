@@ -701,6 +701,16 @@ loopback only (an address that is not IPv4 leaves them shut, and Mercury does
 not start).  To let one LAN in and keep the rest out, use a host firewall, as
 below.
 
+Setting `bind_address` to this computer's LAN address (`192.168.1.10`, say)
+has two effects to expect:
+
+- Programs on the same computer can no longer connect through `127.0.0.1`,
+  which the web interface and the command-line tools use by default.  Give them
+  the LAN address instead.  The GUI's own chat window in Local mode is not
+  affected at its default settings: it drives the engine directly.
+- Mercury exits if that address isn't up yet when it starts, for example at
+  boot before DHCP has finished.
+
 The ports, with their defaults: ARQ control 8300 and data 8301 (`-p`,
 `arq_tcp_base_port`), broadcast 8100 (`-b`, `broadcast_tcp_port`) and the UI
 WebSocket 10000 (`-U`, `ui_port`).  The ARQ and broadcast ports can also be set
