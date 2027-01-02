@@ -543,6 +543,30 @@ static void test_allzero_parity_count(void)
     free(llr); free(out);
 }
 
+/* Check the input signs before later iterations can hide a discrepancy.
+ * Unlike a variable-node update, the initial message uses x < 0: both
+ * signed zeros must compare false. Reuse each layout with a new input. */
+static void test_initial_messages(void)
+{
+    static const float edge[] = { -0.0f, 0.0f, -0.5f, 1.0f, -1.0e-6f, 10.0f, -12.0f };
+    for (int c = 0; c < ldpc_codes_num(); c++) {
+        struct LDPC ldpc;
+        ldpc_codes_setup(&ldpc, ldpc_codes[c].name);
+        ldpc.max_iter = 1;
+        open_variants(&ldpc);
+        float *llr = malloc(sizeof(float) * (size_t)ldpc.CodeLength);
+        TEST_ASSERT_NOT_NULL(llr);
+        for (int type = 0; type <= 1; type++) {
+            ldpc.dec_type = type;
+            for (int i = 0; i < ldpc.CodeLength; i++)
+                llr[i] = edge[(i + type) % (sizeof(edge) / sizeof(edge[0]))];
+            compare(&ldpc, llr, 1, type ? "init abs" : "init phi", ldpc_codes[c].name, 0);
+        }
+        free(llr);
+        close_variants();
+    }
+}
+
 /* dec_type 1 (initial messages are |LLR|, not phi0(|LLR|)): no table code
  * selects it, so set it by hand and compare every kernel with the stock
  * reference, which reads the same flag. */
@@ -585,6 +609,7 @@ int main(void)
     RUN_TEST(test_allzero_parity_count);
     RUN_TEST(test_identical_to_stock);
     RUN_TEST(test_identical_at_each_codes_cliff);
+    RUN_TEST(test_initial_messages);
     RUN_TEST(test_dec_type_one);
     return UNITY_END();
 }

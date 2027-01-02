@@ -9,6 +9,7 @@
     v_load / v_store / v_add / v_sub / v_xor / v_and / v_or / v_abs
     v_signbits(v)      lane bitmask of the sign bits
     v_lt0bits(v)       lane bitmask of v < 0 (false for NaN)
+    v_lt0sign(v)       sign bit for v < 0 (LDPC_SIMD_VECTOR_INIT only)
     v_ngt0sign(v)      sign bit set where !(v > 0), else 0
     v_gather(base, i)  base[i[l]]
     v_scatter(base, i, v)
@@ -50,6 +51,16 @@ static int KNAME(decode)(struct ldpc_simd *s, const struct LDPC *ldpc, uint8_t o
   for (int gi = 0; gi < s->nvg; gi++) {
     const struct ldpc_simd_group *g = &s->vg[gi];
     for (int v = 0; v < g->nvec; v++) {
+#ifdef LDPC_SIMD_VECTOR_INIT
+      /* Padded lanes scatter to the same dummy slot as the iterations.
+       * The initial sign test is strictly < 0, not !(x > 0): neither
+       * signed zero nor NaN carries a negative initial message. */
+      V a = v_load(inp + g->qbase + v * W);
+      V mag = dec_type == 1 ? v_abs(a) : v_phi0(v_abs(a));
+      V m = v_or(mag, v_lt0sign(a));
+      const int *ix = gidx + g->ibase + (size_t)v * g->deg * W;
+      for (int k = 0; k < g->deg; k++) v_scatter(vm, ix + k * W, m);
+#else
       float mm[W];
       int live[W];
       for (int l = 0; l < W; l++) {
@@ -68,6 +79,7 @@ static int KNAME(decode)(struct ldpc_simd *s, const struct LDPC *ldpc, uint8_t o
       for (int k = 0; k < g->deg; k++)
         for (int l = 0; l < W; l++)
           if (live[l]) vm[ix[k * W + l]] = mm[l];
+#endif
     }
   }
   memset(out_char, 0, (size_t)N);
