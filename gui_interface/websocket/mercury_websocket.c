@@ -103,7 +103,7 @@ static void on_ws_message(ws_conn_t *c, const void *data, size_t len,
 
 /* ---- public API ---- */
 
-int ui_transport_init(uint16_t port, bool tls_enabled,
+int ui_transport_init(uint16_t port, const char *bind_addr, bool tls_enabled,
                       const char *tls_cert_path, const char *tls_key_path,
                       ui_transport_command_fn on_command,
                       ui_transport_connect_fn on_connect, void *user)
@@ -112,7 +112,8 @@ int ui_transport_init(uint16_t port, bool tls_enabled,
     char listen_url[128];
 
     snprintf(listen_url, sizeof(listen_url),
-             "%s://0.0.0.0:%u", tls_enabled ? "wss" : "ws", (unsigned) port);
+             "%s://%s:%u", tls_enabled ? "wss" : "ws",
+             bind_addr && bind_addr[0] ? bind_addr : "0.0.0.0", (unsigned) port);
 
     /* Registered before the thread starts so a client that connects
      * immediately cannot race ahead of the callback pointers. */
@@ -122,7 +123,7 @@ int ui_transport_init(uint16_t port, bool tls_enabled,
 
     memset(&opts, 0, sizeof(opts));
     opts.port = port;
-    opts.bind_addr = NULL;                      /* 0.0.0.0, as before */
+    opts.bind_addr = bind_addr;                 /* NULL or "": 0.0.0.0, as before */
     opts.ws_path = "/websocket";
     opts.max_message_size = UI_MAX_MESSAGE_SIZE;
     opts.tls_enabled = tls_enabled;

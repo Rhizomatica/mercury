@@ -357,6 +357,18 @@ chmod +x Mercury-<version>-x86_64.AppImage
 
 On Raspberry Pi OS 64-bit or other 64-bit ARM systems, replace `x86_64` with `aarch64`. If your distribution does not ship `fusermount` (FUSE), either install your distribution's `fuse3` (or `fuse`) package or run `./Mercury-<version>-<arch>.AppImage --appimage-extract-and-run`. Your configuration is saved to `~/.config/mercury/mercury.ini` and logs to `~/.local/state/mercury/logs`.
 
+### Install via Flatpak on Linux
+
+Flatpak bundles (`Mercury-<version>-x86_64.flatpak` and `Mercury-<version>-aarch64.flatpak`) are attached to each GitHub release. The bundle needs the `org.freedesktop.Platform//26.08` runtime from Flathub, so add that remote once, then install the bundle:
+
+```bash
+flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+flatpak install --user ./Mercury-<version>-x86_64.flatpak
+flatpak run org.rhizomatica.mercury
+```
+
+The app runs sandboxed, so its files live in the per-app directory on the host, not in your home folders: the configuration is `~/.var/app/org.rhizomatica.mercury/config/mercury/mercury.ini`, and state and logs are under `~/.var/app/org.rhizomatica.mercury/.local/state/mercury/`. To use an existing `mercury.ini`, copy it to that config path. Received broadcast files are the exception: they go to your desktop's Downloads folder (including localised names such as `~/Transferências`), or to `~/.var/app/org.rhizomatica.mercury/data/downloads` if your desktop's download folder is `$HOME` itself or ambiguous; you can choose any folder in the Broadcast file panel. Sound cards and serial/GPIO/CM108 PTT devices are passed through to the sandbox.
+
 ### Install via Debian package on Linux
 
 For now just Debian 13 (Trixie) packages are built, for both arm64 (works on both RaspberryPi OS and Debian) and amd64.
@@ -679,11 +691,15 @@ would find the *host* hidapi and link something that cannot run on the target.
 
 ### Restricting network access
 
-Mercury's TCP ports listen on every interface, by design: the remote UI, BPQ32
+Mercury's TCP ports listen on every interface by default: the remote UI, BPQ32
 or Pat on another host, and the hosted web app all connect over the network.
 None of them is authenticated, and the ARQ control port can key the
-transmitter, so on a network you don't trust, limit who can reach them with a
-host firewall rather than in Mercury's configuration.
+transmitter, so on a network you don't trust, limit who can reach them.  When
+every client runs on this computer, set `bind_address = "127.0.0.1"` in
+`[main]` of `mercury.ini`: the ARQ, broadcast and UI ports then listen on the
+loopback only (an address that is not IPv4 leaves them shut, and Mercury does
+not start).  To let one LAN in and keep the rest out, use a host firewall, as
+below.
 
 The ports, with their defaults: ARQ control 8300 and data 8301 (`-p`,
 `arq_tcp_base_port`), broadcast 8100 (`-b`, `broadcast_tcp_port`) and the UI

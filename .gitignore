@@ -141,3 +141,8 @@ AppDir/
 .appimage-tools/
 Mercury-*.AppImage
 Mercury-*.AppImage.zsync
+
+# Linux Flatpak build
+.flatpak-builder/
+Mercury-*.flatpak
+packaging/flatpak/.rendered.*

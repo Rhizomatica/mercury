@@ -42,6 +42,7 @@ void cfg_set_defaults(mercury_config *cfg)
 {
     cfg->ui_enabled         = false;
     cfg->ui_port            = UI_DEFAULT_PORT;       /* 10000  */
+    cfg->bind_address[0]    = '\0';                  /* every interface, as before */
     cfg->tls_enabled        = false;                 /* ws     */
     snprintf(cfg->tls_cert, sizeof(cfg->tls_cert), "%s", CFG_SSL_CERT);
     snprintf(cfg->tls_key,  sizeof(cfg->tls_key),  "%s", CFG_SSL_KEY);
@@ -370,6 +371,12 @@ static bool cfg_read_dict(mercury_config *cfg, dictionary *ini, const char *ini_
     cfg->ui_port = (uint16_t) cfg_read_port(ini, CFG_KEY_UI_PORT, cfg->ui_port,
                                             CFG_PORT_UI, "0..65535, 0 for the default",
                                             ini_path);
+
+    s = iniparser_getstring(ini, CFG_KEY_BIND_ADDRESS, NULL);
+    if (s) {
+        strncpy(cfg->bind_address, s, sizeof(cfg->bind_address) - 1);
+        cfg->bind_address[sizeof(cfg->bind_address) - 1] = '\0';
+    }
 
     s = iniparser_getstring(ini, CFG_KEY_UI_PROTOCOL, cfg->tls_enabled ? "wss" : "ws");
     cfg->tls_enabled = (s && !strcmp(s, "wss"));
@@ -873,6 +880,8 @@ bool cfg_write(const mercury_config *cfg, const char *ini_path)
     fprintf(f, "[main]\n");
     fprintf(f, "ui_enabled = %s\n",      cfg->ui_enabled ? "true" : "false");
     fprintf(f, "ui_port = %d\n",          cfg->ui_port);
+    cfg_escape_str(escaped, sizeof(escaped), cfg->bind_address);
+    fprintf(f, "bind_address = \"%s\"\n", escaped);
     fprintf(f, "ui_protocol = %s\n",      cfg->tls_enabled ? "wss" : "ws");
     fprintf(f, "ui_tls_cert = %s\n",      cfg->tls_cert);
     fprintf(f, "ui_tls_key = %s\n",       cfg->tls_key);
@@ -1090,6 +1099,7 @@ bool cfg_write_template(const char *ini_path)
 #define CFG_KEY_TABLE(X) \
     X(UI_ENABLED,          ui_enabled,              CFG_BOOL,    CFG_AS_BOOL) \
     X(UI_PORT,             ui_port,                 CFG_INT,     CFG_AS_INT) \
+    X(BIND_ADDRESS,        bind_address,            CFG_STR,     CFG_AS_WRITTEN) \
     X(UI_PROTOCOL,         tls_enabled,             CFG_PROTO,   CFG_AS_NAME) \
     X(UI_TLS_CERT,         tls_cert,                CFG_STR,     CFG_AS_WRITTEN) \
     X(UI_TLS_KEY,          tls_key,                 CFG_STR,     CFG_AS_WRITTEN) \
