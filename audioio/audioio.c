@@ -29,6 +29,7 @@
 #include <stdatomic.h>
 #include <limits.h>
 #include <errno.h>
+#include <sys/stat.h>
 #include <signal.h>
 #include <string.h>
 #include <ffbase/stringz.h>
@@ -637,6 +638,16 @@ static void *fifo_playback_thread(void *device_ptr)
     if (fd < 0)
     {
         return NULL;   // audio failure ends this thread, not the engine
+    }
+
+    /* The path can come from the UI socket, and opening for write succeeds on
+     * any file: write audio into a FIFO only, never over a regular file. */
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISFIFO(st.st_mode))
+    {
+        HLOGE("audio-fifo-play", "%s is not a FIFO; not writing to it", path);
+        close(fd);
+        return NULL;
     }
 
     while (!mercury_stop && !audio_shutdown_)
