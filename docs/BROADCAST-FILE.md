@@ -53,7 +53,7 @@ mercury-connector's `spool.c` layout:
 
 Only the basename is ever sent. A bundle arriving off the air is unauthenticated
 input from an unknown station, so the parser refuses anything containing a path
-separator or NUL, refuses `.` and `..`, and refuses a length field that
+separator or NUL, refuses a name that starts with a dot, and refuses a length field that
 disagrees with the buffer. A receiver must not be talked into writing outside
 its own download directory by whatever the sender put in the name field.
 

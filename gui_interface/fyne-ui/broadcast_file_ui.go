@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -136,11 +137,12 @@ func newBroadcastFilePanel(win fyne.Window, prefs fyne.Preferences,
 // defaultBroadcastRxDir picks a folder received files survive in: the
 // desktop's download directory when there is one, else ~/Downloads, else the
 // directory Flatpak granted for downloads, else a persistent per-app folder
-// inside Flatpak, else the home directory.
+// inside Flatpak, else a MercuryReceived folder in the home directory.  Never
+// the home directory itself on a desktop: received names come off the air.
 func defaultBroadcastRxDir() string {
 	home, homeErr := os.UserHomeDir()
 	if dir, ok := xdgDownloadDir(); ok {
-		if !inFlatpak() || homeErr != nil || filepath.Clean(dir) != filepath.Clean(home) {
+		if homeErr != nil || filepath.Clean(dir) != filepath.Clean(home) {
 			return dir
 		}
 	}
@@ -162,7 +164,13 @@ func defaultBroadcastRxDir() string {
 	if dir, ok := sandboxPersistentRxDir(home); ok {
 		return dir
 	}
-	return home
+	if runtime.GOOS == "ios" || runtime.GOOS == "android" {
+		return home
+	}
+	// If it cannot be made, receiving into it fails and says so.
+	dir := filepath.Join(home, "MercuryReceived")
+	_ = os.MkdirAll(dir, 0o755)
+	return dir
 }
 
 func inFlatpak() bool {
