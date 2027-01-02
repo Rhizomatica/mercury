@@ -23,7 +23,7 @@
  *            bits [7:5] = packet_type (PACKET_TYPE_ARQ_CONTROL)
  *            bits [4:0] = extension field (0)
  *  Byte 1: subtype      — arq_subtype_t
- *  Byte 2: flags        — 0
+ *  Byte 2: flags        — bit 0: a second DISCONNECT follows in this keydown
  *  Byte 3: session_id   — the session's id, chosen by the caller
  *  Byte 4: tx_seq       — 0
  *  Byte 5: rx_ack_seq   — 0
@@ -33,6 +33,7 @@
 
 #define ARQ_HDR_SUBTYPE_IDX   1
 #define ARQ_HDR_FLAGS_IDX     2
+#define ARQ_DISCONNECT_MORE   0x01
 #define ARQ_HDR_SESSION_IDX   3
 #define ARQ_HDR_SEQ_IDX       4
 #define ARQ_HDR_ACK_IDX       5
@@ -124,6 +125,8 @@ typedef struct
  * only mode with that frame size in arq_mode_table, but for the short
  * control frame below, which carries the same frame. */
 #define ARQ_CONTROL_MODE  FREEDV_MODE_DATAC16
+/* Between the two separately acquirable control-mode DISCONNECT bursts. */
+#define ARQ_DISCONNECT_GAP_MS 120
 /* The short control frame (modem_psk.h, MERCURY_MODE_PSKC): the same 14
  * bytes in 1.42 s, from a sender whose peer hears it at ARQ_SNR_MIN_CTL_FAST_DB
  * or more (carousel.c, ctl_mode).  The control plane's decoder hears both. */

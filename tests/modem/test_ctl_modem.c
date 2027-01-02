@@ -9,6 +9,7 @@
 #include "modem_ctl.h"
 #include "modem_psk.h"
 #include "freedv_api.h"
+#include "arq_protocol.h"
 
 #include <math.h>
 #include <stdint.h>
@@ -77,6 +78,40 @@ void test_ctl_hears_both(void)
     free(pb);
     TEST_ASSERT_EQUAL_INT(1, seen_a);
     TEST_ASSERT_EQUAL_INT(1, seen_b);
+}
+
+/* The always-on control receiver must re-acquire within the gap in a
+ * repeated DISCONNECT. No flush, retune or second PTT between copies. */
+void test_ctl_hears_both_disconnect_copies(void)
+{
+    enum { bytes = ARQ_CONTROL_FRAME_SIZE + 2, cap = 12 * 8000 };
+    TEST_ASSERT_EQUAL_INT(bytes, be->bits_per_frame(ctx) / 8);
+    uint8_t f[2][bytes] = {{0}}, got[64];
+    int16_t *pb = calloc(cap, sizeof(*pb));
+    TEST_ASSERT_NOT_NULL(pb);
+    int n = 4000;
+    for (int i = 0; i < 2; i++) {
+        f[i][ARQ_HDR_SESSION_IDX] = 4;
+        f[i][ARQ_HDR_SUBTYPE_IDX] = ARQ_SUBTYPE_DISCONNECT;
+        f[i][ARQ_HDR_FLAGS_IDX] = i ? 0 : ARQ_DISCONNECT_MORE;
+        uint16_t crc = freedv_gen_crc16(f[i], bytes - 2);
+        f[i][bytes - 2] = (uint8_t)(crc >> 8);
+        f[i][bytes - 1] = (uint8_t)crc;
+        burst(be, ctx, f[i], pb, &n, 8 * ARQ_DISCONNECT_GAP_MS);
+    }
+    int seen = 0;
+    for (int off = 0; off < cap;) {
+        int nin = be->nin(ctx);
+        if (off + nin > cap) break;
+        int k = be->rawdata_rx(ctx, got, pb + off);
+        off += nin;
+        if (k != bytes) continue;
+        TEST_ASSERT_LESS_THAN_INT(2, seen);
+        TEST_ASSERT_EQUAL_UINT8_ARRAY(f[seen], got, bytes);
+        seen++;
+    }
+    free(pb);
+    TEST_ASSERT_EQUAL_INT(2, seen);
 }
 
 /* A short frame cut by a flush (our keydown starting part-way into it) is
@@ -202,6 +237,7 @@ int main(void)
 {
     UNITY_BEGIN();
     RUN_TEST(test_ctl_hears_both);
+    RUN_TEST(test_ctl_hears_both_disconnect_copies);
     RUN_TEST(test_ctl_flush_drops_a_cut_short_frame);
     RUN_TEST(test_ctl_releases_psk3_tail);
     RUN_TEST(test_ctl_keeps_immediate_reply);

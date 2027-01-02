@@ -11,6 +11,14 @@ estimate, omit the peer end condition or retain a retry after ABORT or
 LISTEN OFF. The model stops after the first retry and does not model
 SNR estimation or the modem action queue.
 
+**DiscCopies** checks the first-copy announcement with independent losses
+and old/new endpoints. It samples the control and floor frame budgets,
+assuming the copy spacing fits that budget and the decode tail fits the
+700 ms guard. It covers redial while an announced copy is outstanding.
+The quick mutants ignore, preempt or restart the wait. DiscCopies_mixed
+expects a counterexample: either legacy endpoint leaves the first copy
+unprotected. This model does not assert mixed-version collision freedom.
+
 How a carousel session ends, as `datalink_arq/arq_fsm.c` runs it:
 `car_begin_disconnect`, `fsm_disconnecting`, the `RX_DISCONNECT` and
 `RX_CALL` cases, and the carousel watchdogs (`ARQ_CAR_END_WAIT_MS`,

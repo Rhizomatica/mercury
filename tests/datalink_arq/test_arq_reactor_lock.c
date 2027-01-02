@@ -203,6 +203,8 @@ void test_disconnect_ignores_reserved_bytes(void)
     TEST_ASSERT_TRUE(got);
     TEST_ASSERT_EQUAL_INT(ARQ_EV_RX_DISCONNECT, ev.id);
     TEST_ASSERT_EQUAL_UINT8(0x42, ev.session_id);
+    TEST_ASSERT_EQUAL_size_t(sizeof(frame), ev.disconnect_bytes);
+    TEST_ASSERT_FALSE(ev.disconnect_more);
     TEST_ASSERT_EQUAL_UINT(0, ev.payload_len);
 }
 
@@ -800,6 +802,48 @@ void test_redial_drops_old_bytes_before_the_peer_reply(void)
 void test_redial_drops_old_bytes_during_the_peer_reply(void)
 {
     redial_during_reply(true);
+}
+
+/* A host redial can arrive well before the second copy. Exercise the
+ * real command and data paths while the FSM is still DISCONNECTED. */
+void test_marked_disconnect_reserves_only_the_redials_bytes(void)
+{
+    static const arq_fsm_callbacks_t cbs = { .send_tx_frame = no_frame, .send_pattern = no_pattern };
+    arq_fsm_set_callbacks(&cbs);
+    arq_fsm_init(&g_sess);
+    g_sess.conn_state = ARQ_CONN_CONNECTED;
+    g_sess.session_id = 5;
+    g_sess.control_mode = ARQ_CONTROL_MODE;
+    uint8_t frame[ARQ_CONTROL_FRAME_SIZE] = {0};
+    TEST_ASSERT_EQUAL_INT(ARQ_FRAME_HDR_SIZE,
+                          arq_protocol_build_disconnect(frame, sizeof(frame), 5, 0));
+    frame[ARQ_HDR_FLAGS_IDX] = ARQ_DISCONNECT_MORE;
+    arq_handle_incoming_frame(frame, sizeof(frame), 0.0f);
+    arq_event_t first;
+    pthread_mutex_lock(&g_evq_lock);
+    bool got = evq_pop_locked(&first);
+    pthread_mutex_unlock(&g_evq_lock);
+    TEST_ASSERT_TRUE(got);
+    TEST_ASSERT_TRUE(first.disconnect_more);
+    TEST_ASSERT_EQUAL_UINT(0, first.payload_len);
+    arq_fsm_dispatch(&g_sess, &first);
+    TEST_ASSERT_EQUAL_INT(ARQ_TD_REPLYING, g_sess.teardown);
+    uint64_t due = g_sess.deadline_ms;
+    TEST_ASSERT_TRUE(due > g_sess.state_enter_ms + ARQ_CHANNEL_GUARD_MS);
+
+    uint8_t old[200] = { 1 }, next[50] = { 2 };
+    TEST_ASSERT_EQUAL_INT(0, write_buffer(g_app_tx_buf, old, sizeof(old)));
+    arq_cmd_msg_t cmd = { .type = ARQ_CMD_CONNECT, .arg0 = "AAA", .arg1 = "BBB" };
+    handle_cmd(&cmd);
+    take_connect();
+    TEST_ASSERT_EQUAL_INT(ARQ_CONN_DISCONNECTED, g_sess.conn_state);
+    TEST_ASSERT_EQUAL_STRING("BBB", g_sess.pending_connect_call);
+    TEST_ASSERT_EQUAL_UINT64(due, g_sess.deadline_ms);
+    TEST_ASSERT_EQUAL_size_t(0, size_buffer(g_app_tx_buf));
+    TEST_ASSERT_EQUAL_INT(0, write_buffer(g_app_tx_buf, next, sizeof(next)));
+    TEST_ASSERT_EQUAL_size_t(0, arq_discard_stale_tx());
+    TEST_ASSERT_EQUAL_size_t(sizeof(next), size_buffer(g_app_tx_buf));
+    end_arrival();
 }
 
 /* The reactor holds a piece when the payload bus is full and retries
@@ -2065,6 +2109,7 @@ int main(void)
     RUN_TEST(test_abort_hold_is_bounded_even_if_the_tx_worker_stalls);
     RUN_TEST(test_redial_drops_old_bytes_before_the_peer_reply);
     RUN_TEST(test_redial_drops_old_bytes_during_the_peer_reply);
+    RUN_TEST(test_marked_disconnect_reserves_only_the_redials_bytes);
     RUN_TEST(test_redial_drops_only_pre_connect_bytes_still_on_the_payload_bus);
     RUN_TEST(test_redial_records_only_new_lines_against_the_new_peer);
     RUN_TEST(test_rejected_dial_does_not_send_late_bytes_to_the_live_peer);

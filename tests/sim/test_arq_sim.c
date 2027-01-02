@@ -137,6 +137,16 @@ void test_translate_disconnect_only(void)
     TEST_ASSERT_TRUE(sim_translate_frame(frame, (size_t)fs, 3.0f, "B0BBB", &ev));
     TEST_ASSERT_EQUAL_INT(ARQ_EV_RX_DISCONNECT, ev.id);
     TEST_ASSERT_EQUAL_UINT8(0x42, ev.session_id);
+    TEST_ASSERT_FALSE(ev.disconnect_more);
+    TEST_ASSERT_EQUAL_size_t(ARQ_FRAME_HDR_SIZE, ev.disconnect_bytes);
+    TEST_ASSERT_EQUAL_size_t(0, ev.payload_len);
+
+    frame[ARQ_HDR_FLAGS_IDX] = ARQ_DISCONNECT_MORE;
+    memset(frame + fs, 0xa5, ARQ_CONTROL_FRAME_SIZE - fs);
+    TEST_ASSERT_TRUE(sim_translate_frame(frame, ARQ_CONTROL_FRAME_SIZE, 3.0f, "B0BBB", &ev));
+    TEST_ASSERT_TRUE(ev.disconnect_more);
+    TEST_ASSERT_EQUAL_size_t(ARQ_CONTROL_FRAME_SIZE, ev.disconnect_bytes);
+    TEST_ASSERT_EQUAL_size_t(0, ev.payload_len);
 
     /* 1.9.x's DATA, and its ACK (control subtype 3). */
     arq_frame_hdr_t hdr = { .session_id = 0x42 };
