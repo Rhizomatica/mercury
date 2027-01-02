@@ -26,7 +26,9 @@ ui_port = 10000
 ; computer: a client on another host, or a web page opened on a LAN machine,
 ; can no longer reach them.  An address that is not IPv4 leaves the ports shut
 ; (Mercury does not start) rather than open to everyone.  Takes effect at the
-; next start.
+; next start.  With a LAN address such as 192.168.1.10, programs on this
+; computer can no longer connect through 127.0.0.1, and Mercury exits if the
+; address isn't up yet when it starts (at boot, before DHCP has finished).
 bind_address = ""
 
 ; WebSocket protocol: ws (plain) or wss (TLS) (default: ws)
