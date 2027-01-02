@@ -353,6 +353,10 @@ static _Atomic uint64_t g_tune_deadline_ms = 0;
 static pthread_t        g_tune_tid;
 static pthread_mutex_t  g_tune_lock = PTHREAD_MUTEX_INITIALIZER;
 static bool             g_tune_running = false;   /* guarded by g_tune_lock */
+/* Set by tune_thread, under g_tune_lock, once the safety limit has ended the
+ * tone: from then on the thread only drains and unkeys, and a TUNE must start
+ * a new one rather than retune this one. */
+static _Atomic bool     g_tune_expired = false;
 
 bool modem_tune_active(void)
 {
@@ -388,8 +392,22 @@ static void *tune_thread(void *unused)
     {
         if (time_now_ms() >= atomic_load(&g_tune_deadline_ms))
         {
-            timed_out = true;
-            break;
+            /* Decide under the lock, so a TUNE that is moving the deadline
+             * either lands before this check (and the tone goes on) or sees
+             * g_tune_expired and starts a new tone.  Only try it: TUNE OFF
+             * joins this thread while holding the lock, and it sets
+             * g_tune_stop first, which ends the loop without the lock. */
+            if (pthread_mutex_trylock(&g_tune_lock) != 0)
+            {
+                usleep(1000);
+                continue;
+            }
+            timed_out = time_now_ms() >= atomic_load(&g_tune_deadline_ms);
+            if (timed_out)
+                atomic_store(&g_tune_expired, true);
+            pthread_mutex_unlock(&g_tune_lock);
+            if (timed_out)
+                break;
         }
 
         /* Never block on a full ring while keyed — poll instead, so the
@@ -445,9 +463,22 @@ int modem_tune_start(float dbfs)
 
     pthread_mutex_lock(&g_tune_lock);
 
+    /* The safety limit ended the last tone: collect its thread (it may still
+     * be playing out its tail and unkeying, so this waits for that), then
+     * start afresh below.  Left running, the TUNE would answer OK and set a
+     * level that nothing transmits, and skip the check for a burst in flight. */
+    if (g_tune_running && atomic_load(&g_tune_expired))
+    {
+        pthread_join(g_tune_tid, NULL);
+        g_tune_running = false;
+    }
+
     /* A tuning carrier on top of a live link would key over the session and
-     * trash it; an in-flight burst already owns the transmitter. */
-    if (arq_is_link_connected() || arq_get_trx() == TX)
+     * trash it; an in-flight burst already owns the transmitter.  The tone
+     * itself keys PTT (ptt_on() sets the trx state to TX), so while tuning
+     * that TX is ours: let a re-issued TUNE through to retune the level
+     * below instead of refusing it as "transmit in progress". */
+    if (arq_is_link_connected() || (!g_tune_running && arq_get_trx() == TX))
     {
         pthread_mutex_unlock(&g_tune_lock);
         HLOGW("tune", "refused: link connected or transmit in progress");
@@ -467,6 +498,7 @@ int modem_tune_start(float dbfs)
     }
 
     atomic_store(&g_tune_stop, false);
+    atomic_store(&g_tune_expired, false);
     atomic_store(&g_tune_active, true);
     if (pthread_create(&g_tune_tid, NULL, tune_thread, NULL) != 0)
     {

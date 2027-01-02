@@ -1613,10 +1613,60 @@ void test_mfsk_modem_unsync_drops_a_frame_cut_by_a_hop(void)
  * long into the train, r_db weaker; r_held is how much of R past the
  * train's end the sync flag is up over (to 0.3 s before R's end).
  * no_pre0: burst 0 is sent without its preamble, so it can only decode on
- * its postamble.  pat > 0: other frame contents, one set per pat. */
-typedef struct { double after_s; double last_held; double r_held; int decoded; } train_t;
-typedef struct { double clock, r_at_s, r_db; int no_pre0; int pat; } train_opt_t;
+ * its postamble.  pat > 0: other frame contents, one set per pat.
+ * agc: the receiver's gain control (rig_agc).
+ * dial_hz: shift the whole train before the clock error. */
+typedef struct { double after_s; double last_held; double r_held; int decoded, receipts; } train_t;
+typedef struct { double clock, r_at_s, r_db; int no_pre0; int pat; int agc; double dial_hz; } train_opt_t;
+#define AGC_NONE  0
+#define AGC_HL2   1   /* audioio/hl2_dsp.c: 20 ms blocks to a constant level, behind a 2950 Hz filter */
+#define AGC_SLOW  2   /* a slow radio: fast attack, 0.5 s hang, 10 dB/s recovery */
 #define TRAIN_MAX 3
+/* The receiver's gain control, applied to the whole recording (signal and noise together, as
+ * the rig does) and then scaled to a fixed level.  AGC_HL2 is the rule in audioio/hl2_dsp.c:
+ * per 20 ms block the gain moves a tenth of the way, in dB, to the level that would give the
+ * target; its audio goes through a 2950 Hz low-pass first.  AGC_SLOW attacks within a block,
+ * holds 0.5 s, then recovers at 10 dB/s. */
+static void rig_agc(double *v, int n, int fs, int kind)
+{
+    const int blk = fs / 50;
+    const double target = 2000.0;
+    if (kind == AGC_HL2) {                       /* 2950 Hz low-pass, 101-tap Hamming-windowed sinc */
+        enum { NT = 101 };
+        double h[NT], hs = 0.0;
+        for (int i = 0; i < NT; i++) {
+            double t = i - (NT - 1) / 2.0, w = 0.54 - 0.46 * cos(2.0 * M_PI * i / (NT - 1));
+            double fc = 2950.0 / fs;
+            h[i] = (t == 0.0 ? 2.0 * fc : sin(2.0 * M_PI * fc * t) / (M_PI * t)) * w;
+            hs += h[i];
+        }
+        double *y = calloc((size_t)n, sizeof *y);
+        for (int k = 0; k < n; k++) {
+            double a = 0.0;
+            for (int i = 0; i < NT && i <= k; i++) a += h[i] * v[k - i];
+            y[k] = a / hs;
+        }
+        memcpy(v, y, (size_t)n * sizeof *v);
+        free(y);
+    }
+    double g = 0.0;
+    int hang = 0;
+    for (int b0 = 0; b0 + blk <= n; b0 += blk) {
+        double sq = 0.0;
+        for (int i = 0; i < blk; i++) sq += v[b0 + i] * v[b0 + i];
+        double rms = sqrt(sq / blk), g0 = g, g1;
+        double want = rms > 1e-9 ? target / rms : g0;
+        if (g0 <= 0.0) g1 = want;
+        else if (kind == AGC_HL2) g1 = g0 * pow(want / g0, 0.1);
+        else if (want < g0) { g1 = want; hang = (int)(0.5 * 50); }
+        else if (hang > 0) { g1 = g0; hang--; }
+        else { g1 = g0 * pow(10.0, 10.0 / 50.0 / 20.0); if (g1 > want) g1 = want; }
+        if (g0 <= 0.0) g0 = g1;
+        for (int i = 0; i < blk; i++)
+            v[b0 + i] *= g0 + (g1 - g0) * (i + 1) / blk;
+        g = g1;
+    }
+}
 static train_t burst_train_ex(double snr_db, const int *bad, int nb, int seed, double trail_s,
                               train_opt_t o)
 {
@@ -1657,23 +1707,27 @@ static train_t burst_train_ex(double snr_db, const int *bad, int nb, int seed, d
     }
     double sigma = sqrt(ps * (fs / 2.0) / (3000.0 * pow(10.0, snr_db / 10.0)));
     int16_t *tx = malloc((size_t)total * 2);
+    for (int k = 0; k < total; k++) x[k] += sigma * gauss();
+    if (o.agc) rig_agc(x, total, fs, o.agc);
     for (int k = 0; k < total; k++) {
-        double v = x[k] + sigma * gauss();
+        double v = x[k];
         tx[k] = (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
     }
     int m = total;
+    if (o.dial_hz != 0.0) shift_hz(tx, total, o.dial_hz, fs);
     int16_t *pb = o.clock != 1.0 ? resample_clock(tx, total, o.clock, &m) : tx;
     uint8_t *out = calloc(bytes, 1);
     /* times at the receiver */
     double end = o.clock * (preroll + nb * blen) / fs, last0 = o.clock * (preroll + (nb - 1) * blen) / fs;
     double rend = o.clock * (r0 + blen) / fs;
-    train_t r = { 0.0, 0.0, 0.0, 0 };
+    train_t r = {0};
     int steps = 0, held = 0, rsteps = 0, rheld = 0;
     for (int off = 0; off + nin <= m; off += nin) {
         int n = be->rawdata_rx(ctx, out, &pb[off]);
         int sync = 0; float snr = 0;
         be->get_stats(ctx, &sync, &snr);
         double t = (double)(off + nin) / fs;
+        if (n > 0) r.receipts++;
         for (int b = 0; n > 0 && b < nf; b++)
             if (!memcmp(out, fr[b], bytes)) r.decoded |= 1 << b;
         if (t > end + 0.05 && sync && (o.r_at_s < 0.0 || t > rend + 0.05)) r.after_s += (double)nin / fs;
@@ -1820,25 +1874,25 @@ void test_mfsk_modem_senses_a_burst_near_an_unsettled_tail(void)
 
 /* ...and after a lost burst at a sample clock off by a few tenths of a percent, on MFSK500
  * as well, whose 320-symbol payload hosts preamble-shaped phantoms: a hit inside it armed a
- * carrier that held sync on a quiet channel for up to a phantom's whole length (#691).
- * What the scan for a second preamble (mfsk_carrier_sense) changes here is the count of runs
- * that hold, not the worst case: MFSK500 at -4 dB, 10 seeds, runs over 0.5 s: x0.996 8 -> 5,
- * x1.000 7 -> 6, x1.004 5 -> 4, and the longest hold stays where trunk's is.  So the bounds on
- * the three MFSK500 cells (MERCURY_MODE_MFSK_N32) are trunk's, not 0.5 s: the cells are open (#691), and a bound at
- * the phantom's own length could not fail for what it watches.  Seed 0 reads 20.3 / 8.6 / 21.1 s
- * on trunk and 20.3 / 13.4 / 13.1 s here.  Two bounds per cell: `bound`, the ceiling -- trunk's
- * worst over seeds 0 to 9 with a margin, so 22 / 16 / 22 s (the x1.004 one was 15.3 s on trunk)
- * -- which trunk and this branch both pass and so cannot catch a regression from here; and `now`,
- * this branch's own seed-0 value plus 1 s, which a change that lengthens a hold fails (#802
- * review).  A change that shortens one should lower `now`. */
+ * carrier that held sync on a quiet channel for up to a phantom's whole length (#691).  The
+ * scan for a second preamble (#802) cut the count of runs that hold; the continuation test
+ * (mfsk_cs_continues) cuts how long: a phantom is noise once the host has ended, a real burst
+ * is not, so a carrier that began inside a held one is judged by its tone share past the host's end.
+ * MFSK500 at -4 dB, seed 0: 20.3 / 13.4 / 13.1 s before, 3.7 / 3.4 / 3.5 s now (x0.996 / x1.004
+ * / x1.000).  0.5 s cannot be reached by a test like this one: it needs K = 32 symbols of
+ * evidence past the host's postamble and margin (about 3.4 s on MFSK500), so the bound on the
+ * three MFSK500 cells (MERCURY_MODE_MFSK_N32) is that evidence time with a margin, not 0.5 s
+ * (#691, Pedro's call).  Two bounds per cell: `bound`, the ceiling, 4.5 s; and `now`, this
+ * branch's own seed-0 value plus 0.5 s, which a change that lengthens a hold fails.  A
+ * phantom that reads over the threshold (1.13 once in the tests) is still held, to its end. */
 void test_mfsk_modem_no_carrier_after_a_lost_frame_off_clock(void)
 {
     static const struct { int mode; double clock; double snr; double bound; double now; } c[] = {
         { MERCURY_MODE_MFSK,     0.996, -4.0, 0.5,  0.5  },
         { MERCURY_MODE_MFSK,     1.004, 30.0, 0.5,  0.5  },
-        { MERCURY_MODE_MFSK_N32, 0.996, -4.0, 22.0, 21.3 },
-        { MERCURY_MODE_MFSK_N32, 1.004, -4.0, 16.0, 14.4 },
-        { MERCURY_MODE_MFSK_N32, 1.0,   -4.0, 22.0, 14.1 },
+        { MERCURY_MODE_MFSK_N32, 0.996, -4.0, 4.5,  4.2  },
+        { MERCURY_MODE_MFSK_N32, 1.004, -4.0, 4.5,  3.9  },
+        { MERCURY_MODE_MFSK_N32, 1.0,   -4.0, 4.5,  4.0  },
     };
     static const int bad[1] = {1};
     char msg[128], acc[512] = "";
@@ -1888,6 +1942,117 @@ void test_mfsk_modem_senses_a_burst_inside_a_lost_one(void)
                 strncat(acc, msg, sizeof acc - strlen(acc) - 1);
             }
         }
+    be->close(ctx); ctx = be->open(MERCURY_MODE_MFSK);
+    TEST_ASSERT_TRUE_MESSAGE(acc[0] == 0, acc);
+}
+
+/* Seeds per case of the tests that hold a burst begun inside a lost one.  One thread runs
+ * them, so more seeds show ThreadSanitizer nothing: with 8 this program alone took over
+ * 19 minutes of the CI job's 45. */
+#if defined(__SANITIZE_THREAD__)
+#define HELD_SEEDS 1
+#else
+#define HELD_SEEDS 8
+#endif
+
+/* How long one burst of the open mode is on the air, in seconds. */
+static double burst_len_s(void)
+{
+    int cap = be->n_tx_samples(ctx) * 2 + 40000;
+    int16_t *b = calloc(cap, 2);
+    int n = be->preamble_tx(ctx, b);
+    n += be->n_tx_samples(ctx);
+    n += be->postamble_tx(ctx, b);
+    free(b);
+    return (double)n / be->sample_rate(ctx);
+}
+
+/* Another station's burst R that begins inside the LAST burst of a longer train -- a good
+ * frame, then two lost -- and is a little weaker than the train: it is on the air and must
+ * stay sensed.  The continuation test (tone share: see mfsk_cs_tone_share) reads the stretch past the host; after a good frame the window is cleared, so the host
+ * is the first LOST burst, and once the second lost burst has expired
+ * that burst is the host: the quiet audio before it is the first lost burst itself, which
+ * is louder than R, so a test that compares R's power with that floor reads R as noise and
+ * releases it (Pedro's review of #820); the tone-share test does not use a floor.  Lost =
+ * sync over less than 90 % of the rest of R.  R begins at a quarter, half and three
+ * quarters of the last burst, 8 seeds each.  One miss a mode is allowed: with R at three
+ * quarters, MFSK seed 5 and MFSK500 seed 7 lose R on mercuryv2 as well (R begins inside the
+ * host's postamble).  MERCURY_REPRO_PRINT=1 prints each miss and the count per cell. */
+void test_mfsk_modem_keeps_a_burst_inside_the_last_of_three(void)
+{
+    static const struct { int mode; double snr; const char *name; } c[] = {
+        { MERCURY_MODE_MFSK,     0.0, "MFSK" },
+        { MERCURY_MODE_MFSK_N32, 0.0, "MFSK500" },
+        { MERCURY_MODE_MFSK_W2,  3.0, "MFSK2K" },
+    };
+    static const int bad[3] = { 0, 1, 1 };
+    static const double frac[3] = { 0.25, 0.5, 0.75 };
+    char msg[160], acc[480] = "";
+    for (size_t i = 0; i < sizeof c / sizeof c[0]; i++) {
+        be->close(ctx); ctx = be->open(c[i].mode);
+        double blen = burst_len_s();
+        int lost = 0, runs = 0;
+        for (int f = 0; f < 3; f++)
+            for (int seed = 0; seed < HELD_SEEDS; seed++) {
+                be->close(ctx); ctx = be->open(c[i].mode);
+                double at = (2.0 + frac[f]) * blen;
+                train_t r = burst_train_ex(c[i].snr, bad, 3, seed, 8.0, (train_opt_t){ 1.0, at, 3.0 });
+                runs++;
+                if (r.r_held < 0.9) {
+                    lost++;
+                    if (getenv("MERCURY_REPRO_PRINT")) fprintf(stderr, "    lost: %s at %.2f, seed %d, held %.2f\n", c[i].name, frac[f], seed, r.r_held);
+                }
+            }
+        if (getenv("MERCURY_REPRO_PRINT"))
+            fprintf(stderr, "  %-8s host %+.0f dB, R 3 dB weaker: R lost in %d of %d\n", c[i].name, c[i].snr, lost, runs);
+        if (lost > 1) {
+            snprintf(msg, sizeof msg, "%s: R lost in %d of %d; ", c[i].name, lost, runs);
+            strncat(acc, msg, sizeof acc - strlen(acc) - 1);
+        }
+    }
+    be->close(ctx); ctx = be->open(MERCURY_MODE_MFSK);
+    TEST_ASSERT_TRUE_MESSAGE(acc[0] == 0, acc);
+}
+
+/* ...and behind an AGC.  The old continuation test compared R's power past the host with the
+ * floor from before it, and a gain control changes the gain in between: with the host
+ * loud enough to pull the gain down, the stretch past the host is amplified back up, and
+ * noise there reads as loud as signal plus noise did before.  The tone share is a ratio of
+ * one stretch's energies and cannot be moved so; and the test runs on MFSK500 only.  One lost burst, R inside it
+ * at a quarter, half and three quarters, 8 seeds each (Pedro's review of #820).  One miss a
+ * case is allowed: 0 of 24 on x86-64 in every case, but on i386 (x87) the HL2 case at -4 dB
+ * lost R once in 24 (CI, 2026-12-28), a weak R near the limit where one seed flips with the
+ * arithmetic.  The power test lost 12 to 20 of 24 in these cases. */
+void test_mfsk_modem_keeps_a_burst_behind_an_agc(void)
+{
+    static const struct { int mode; double snr, r_db; int agc; const char *name; } c[] = {
+        { MERCURY_MODE_MFSK_W2,  5.0, 0.0, AGC_HL2,  "MFSK2K host +5, R +5, HL2" },
+        { MERCURY_MODE_MFSK_W2,  0.0, 0.0, AGC_HL2,  "MFSK2K host 0, R 0, HL2" },
+        { MERCURY_MODE_MFSK_W2, -4.0, 0.0, AGC_HL2,  "MFSK2K host -4, R -4, HL2" },
+        { MERCURY_MODE_MFSK_W2, 10.0, 5.0, AGC_SLOW, "MFSK2K host +10, R +5, slow radio" },
+        { MERCURY_MODE_MFSK,    -4.0, 3.0, AGC_HL2,  "MFSK host -4, R -7, HL2" },
+    };
+    static const int bad[1] = { 1 };
+    static const double frac[3] = { 0.25, 0.5, 0.75 };
+    char msg[200], acc[1024] = "";
+    for (size_t i = 0; i < sizeof c / sizeof c[0]; i++) {
+        int lost = 0, runs = 0;
+        for (int f = 0; f < 3; f++)
+            for (int seed = 0; seed < HELD_SEEDS; seed++) {
+                be->close(ctx); ctx = be->open(c[i].mode);
+                double at = frac[f] * burst_len_s();
+                train_t r = burst_train_ex(c[i].snr, bad, 1, seed, 8.0,
+                                           (train_opt_t){ 1.0, at, c[i].r_db, 0, 0, c[i].agc });
+                runs++;
+                if (r.r_held < 0.9) lost++;
+            }
+        if (getenv("MERCURY_REPRO_PRINT"))
+            fprintf(stderr, "  %-36s R lost in %d of %d\n", c[i].name, lost, runs);
+        if (lost > 1) {
+            snprintf(msg, sizeof msg, "%s: R lost in %d of %d; ", c[i].name, lost, runs);
+            strncat(acc, msg, sizeof acc - strlen(acc) - 1);
+        }
+    }
     be->close(ctx); ctx = be->open(MERCURY_MODE_MFSK);
     TEST_ASSERT_TRUE_MESSAGE(acc[0] == 0, acc);
 }
@@ -1994,6 +2159,33 @@ void test_mfsk_modem_carrier_on_a_burst_inside_a_lost_one(void)
     }
 }
 
+/* The continuation test must not release a real burst: R inside a lost burst, both at the
+ * channel's fringe, still holds sync over R's tail once the host has ended.  The lost burst is
+ * at -4 dB; R is 3 dB weaker on the floor mode (-7 dB: the weakest it is detected at all there,
+ * R at -10 dB reads 0 % on trunk too) and 6 dB weaker on MFSK500 (-10 dB).  K = 32 symbols at a tone share of 1.30
+ * keeps R to there; K = 16 at 1.12 released real bursts from -10 dB on the floor (#691). */
+void test_mfsk_modem_holds_a_weak_burst_inside_a_lost_one(void)
+{
+    static const struct { int mode; double snr; double r_db; } c[] = {
+        { MERCURY_MODE_MFSK,     -4.0, 3.0 },
+        { MERCURY_MODE_MFSK_N32, -4.0, 6.0 },
+    };
+    static const int bad[1] = {1};
+    static const double at[] = { 2.0, 5.0, 8.0 };
+    char msg[160], acc[640] = "";
+    for (size_t i = 0; i < sizeof c / sizeof c[0]; i++)
+        for (size_t j = 0; j < sizeof at / sizeof at[0]; j++) {
+            be->close(ctx); ctx = be->open(c[i].mode);
+            train_t r = burst_train_ex(c[i].snr, bad, 1, (int)j, 3.0, (train_opt_t){ 0.996, at[j], c[i].r_db });
+            if (r.r_held < 0.9) {
+                snprintf(msg, sizeof msg, "mode %d, R %.0f s in: held %.0f %%; ", c[i].mode, at[j], 100.0 * r.r_held);
+                strncat(acc, msg, sizeof acc - strlen(acc) - 1);
+            }
+        }
+    be->close(ctx); ctx = be->open(MERCURY_MODE_MFSK);
+    TEST_ASSERT_TRUE_MESSAGE(acc[0] == 0, acc);
+}
+
 /* ...and the burst right behind a lost one at a sample clock off by a few
  * tenths of a percent: its preamble starts P - 320 c symbols past the lost
  * one's postamble.  With the window's late edge at P - 1/2 symbols, none of
@@ -2059,6 +2251,35 @@ void test_mfsk_modem_decodes_the_burst_behind_a_postamble_decode(void)
     be->close(ctx); ctx = be->open(MERCURY_MODE_MFSK);
 }
 
+/* Without a head there is no dial estimate from the preamble.
+ * Recover from the shifted tail, reject a bad CRC and leave the
+ * next burst intact in all cases. */
+void test_mfsk_modem_shifted_tail_without_preamble(void)
+{
+    static const int modes[] = { MERCURY_MODE_MFSK, MERCURY_MODE_MFSK_N32,
+                                 MERCURY_MODE_MFSK_SC, MERCURY_MODE_MFSK_N32_SC };
+    for (size_t i = 0; i < sizeof modes / sizeof modes[0]; i++) {
+        for (int sign = -1; sign <= 1; sign += 2) {
+            for (int corrupt = 0; corrupt <= 1; corrupt++) {
+                be->close(ctx);
+                ctx = be->open(modes[i]);
+                TEST_ASSERT_NOT_NULL(ctx);
+                be->set_harq(ctx, corrupt);
+                int bad[2] = { corrupt, 0 };
+                train_opt_t opt = { .clock = 1.0 + sign * 0.0004,
+                                    .r_at_s = -1.0, .no_pre0 = 1,
+                                    .dial_hz = sign * 25.0 };
+                train_t r = burst_train_ex(20.0, bad, 2, 0, 3.0, opt);
+                char name[64];
+                snprintf(name, sizeof name, "mode %d, shift %+.0f Hz, bad CRC %d",
+                         modes[i], opt.dial_hz, corrupt);
+                TEST_ASSERT_EQUAL_INT_MESSAGE(corrupt ? 2 : 3, r.decoded, name);
+                TEST_ASSERT_EQUAL_INT_MESSAGE(corrupt ? 1 : 2, r.receipts, name);
+            }
+        }
+    }
+}
+
 int main(void)
 {
     UNITY_BEGIN();
@@ -2094,9 +2315,13 @@ int main(void)
     RUN_TEST(test_mfsk_modem_senses_a_burst_just_after_a_released_phantom);
     RUN_TEST(test_mfsk_modem_carrier_on_a_burst_behind_a_lost_one);
     RUN_TEST(test_mfsk_modem_carrier_on_a_burst_inside_a_lost_one);
+    RUN_TEST(test_mfsk_modem_holds_a_weak_burst_inside_a_lost_one);
     RUN_TEST(test_mfsk_modem_carrier_on_a_burst_behind_a_lost_one_off_clock);
+    RUN_TEST(test_mfsk_modem_keeps_a_burst_inside_the_last_of_three);
+    RUN_TEST(test_mfsk_modem_keeps_a_burst_behind_an_agc);
     RUN_TEST(test_mfsk_modem_decodes_the_burst_behind_another);
     RUN_TEST(test_mfsk_modem_decodes_the_burst_behind_a_postamble_decode);
+    RUN_TEST(test_mfsk_modem_shifted_tail_without_preamble);
     RUN_TEST(test_mfsk_pattern_heard_at_the_offset_its_frames_measured);
     RUN_TEST(test_mfsk_pattern_heard_at_the_offset_every_geometry_measured);
     RUN_TEST(test_mfsk_modem_snr_reads_the_channel_at_every_geometry);

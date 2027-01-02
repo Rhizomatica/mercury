@@ -1700,6 +1700,7 @@ static void process_control_bytes(char *line_buf, int *line_len, const uint8_t *
     {
         if (data[i] == '\r' || data[i] == '\n')
         {
+            /* -1: the line overflowed, and what is left of it is not a command. */
             if (*line_len > 0)
             {
                 line_buf[*line_len] = 0;
@@ -1709,9 +1710,12 @@ static void process_control_bytes(char *line_buf, int *line_len, const uint8_t *
             continue;
         }
 
+        if (*line_len < 0)
+            continue;           /* dropping the rest of an overlong line up to its end */
+
         if (*line_len >= TCP_BLOCK_SIZE)
         {
-            *line_len = 0;
+            *line_len = -1;     /* the tail of this line must not run as a command of its own */
             HLOGW("tcp-ctl", "ERROR in command parsing: line too long");
             continue;
         }
