@@ -1,0 +1,444 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Ep 03 · The 7-Rung Speed Ladder: From −14 dB Whispers to 3.9 kbps</title>
+<link rel="stylesheet" href="../assets/theme.css">
+</head>
+<body>
+<div class="app-shell">
+  <header class="top-bar">
+    <div class="top-left">
+      <a class="nav-btn" href="../index.html">← Hub</a>
+      <a class="nav-btn" href="../mindmap/diataxis-mindmap.html">Mindmap</a>
+      <span class="ep-badge explanation">💡 Explanation · Ep 03</span>
+      <span class="top-title">The 7-Rung Speed Ladder: From −14 dB Whispers to 3.9 kbps</span>
+    </div>
+    <div class="top-right">
+      <a class="nav-btn" href="ep02-first-station.html">← Ep 02</a>
+      <button class="nav-btn" id="dlSrtBtn">⬇ .SRT</button>
+      <button class="nav-btn" id="dlVttBtn">⬇ .VTT</button>
+      <button class="nav-btn" id="recBtn">🎬 Record (R)</button>
+      <a class="nav-btn primary" href="ep04-carousel-arq.html">Ep 04 →</a>
+    </div>
+  </header>
+
+  <div class="stage-viewport">
+    <div class="stage" id="stage">
+      <div class="stage-hud">
+        <div class="stage-brand"><span class="dot"></span> MERCURY v1.9.27 · EP 03</div>
+        <div class="stage-scene-tag" id="stageSceneTag">Why HF Is Brutal</div>
+      </div>
+
+      <!-- SCENE 1: Why HF Breaks Normal Internet -->
+      <div class="scene active" data-scene="s1">
+        <svg viewBox="0 0 1280 720" xmlns="http://www.w3.org/2000/svg">
+          <text x="640" y="96" fill="#eef4fc" font-size="34" font-weight="900" text-anchor="middle">Why HF Radio Breaks Normal Internet Protocols</text>
+
+          <!-- Multipath sky bounce -->
+          <g data-reveal="multipath" transform="translate(80,136)">
+            <rect width="730" height="410" rx="16" fill="#0d1626" stroke="#38bdf8" stroke-width="2"/>
+            <text x="365" y="34" fill="#7dd3fc" font-size="16" font-weight="800" text-anchor="middle">IONOSPHERE MULTIPATH &amp; NVIS ECHOES</text>
+
+            <!-- E-layer & F-layer -->
+            <path d="M40 105 Q365 75 690 105" fill="none" stroke="#38bdf8" stroke-width="4" stroke-opacity="0.45"/>
+            <text x="365" y="84" fill="#7dd3fc" font-size="12" font-weight="700" text-anchor="middle">F-Layer (~250 km) · Delayed Echo (+2 to +7 ms)</text>
+            <path d="M60 175 Q365 152 670 175" fill="none" stroke="#c084fc" stroke-width="3" stroke-opacity="0.45"/>
+            <text x="365" y="156" fill="#d8b4fe" font-size="12" font-weight="700" text-anchor="middle">E-Layer (~110 km) · Faster Path</text>
+
+            <!-- Two multipath rays -->
+            <path d="M110 340 Q365 95 620 340" fill="none" stroke="#ff7a1a" stroke-width="3.5" class="anim-flow"/>
+            <path d="M110 340 Q365 170 620 340" fill="none" stroke="#c084fc" stroke-width="3" class="anim-flow-slow"/>
+
+            <!-- TX & RX stations -->
+            <rect x="45" y="330" width="130" height="54" rx="10" fill="#17253a" stroke="#ff7a1a" stroke-width="2"/>
+            <text x="110" y="362" fill="#fff" font-size="14" font-weight="800" text-anchor="middle">TX Station</text>
+            <rect x="555" y="330" width="130" height="54" rx="10" fill="#17253a" stroke="#4ade80" stroke-width="2"/>
+            <text x="620" y="362" fill="#fff" font-size="14" font-weight="800" text-anchor="middle">RX Station</text>
+
+            <!-- Interference / Rayleigh Fade wave -->
+            <g data-reveal="fading" transform="translate(215,255)">
+              <rect width="300" height="92" rx="10" fill="#231217" stroke="#f87171" stroke-width="1.8"/>
+              <text x="150" y="24" fill="#fca5a5" font-size="13" font-weight="800" text-anchor="middle">RAYLEIGH FADING + STATIC (QRN)</text>
+              <path d="M18 60 Q48 25 78 60 T138 60 T198 60 T258 60 L282 60" fill="none" stroke="#f87171" stroke-width="2.5" class="anim-fade-rf"/>
+              <text x="150" y="80" fill="#fecaca" font-size="11.5" text-anchor="middle">Signal can vanish 20+ dB in under a second!</text>
+            </g>
+          </g>
+
+          <!-- Right column: Half-duplex + why TCP/stop-and-wait fails -->
+          <g data-reveal="halfdup" transform="translate(842,136)">
+            <rect width="358" height="410" rx="16" fill="#121c2c" stroke="#ff7a1a" stroke-width="2"/>
+            <text x="179" y="38" fill="#ff7a1a" font-size="18" font-weight="900" text-anchor="middle">3 Brutal HF Constraints</text>
+
+            <rect x="22" y="64" width="314" height="96" rx="10" fill="#192538" stroke="#38bdf8"/>
+            <text x="38" y="92" fill="#38bdf8" font-size="14.5" font-weight="800">1. Half-Duplex (Walkie-Talkie)</text>
+            <text x="38" y="116" fill="#cbd5e1" font-size="13">While transmitting, your receiver is deaf.</text>
+            <text x="38" y="138" fill="#cbd5e1" font-size="13">Every TX→RX turnaround costs ~0.7–0.9 s.</text>
+
+            <rect x="22" y="178" width="314" height="96" rx="10" fill="#192538" stroke="#c084fc"/>
+            <text x="38" y="206" fill="#c084fc" font-size="14.5" font-weight="800">2. Wildly Asymmetric Links</text>
+            <text x="38" y="230" fill="#cbd5e1" font-size="13">Station A may hear B at +10 dB,</text>
+            <text x="38" y="252" fill="#cbd5e1" font-size="13">while B hears A buried at −8 dB!</text>
+
+            <rect x="22" y="292" width="314" height="96" rx="10" fill="#291418" stroke="#f87171"/>
+            <text x="38" y="320" fill="#fca5a5" font-size="14.5" font-weight="800">3. Classic Stop-and-Wait Stalls</text>
+            <text x="38" y="344" fill="#cbd5e1" font-size="13">1 frame → wait for ACK → lost ACK = stall.</text>
+            <text x="38" y="366" fill="#fecaca" font-size="12.5" font-weight="700">In sim NVIS: old ARQ completed 0 of 20 runs!</text>
+          </g>
+        </svg>
+      </div>
+
+      <!-- SCENE 2: The 7-Rung Ladder -->
+      <div class="scene" data-scene="s2">
+        <svg viewBox="0 0 1280 720" xmlns="http://www.w3.org/2000/svg">
+          <text x="640" y="92" fill="#eef4fc" font-size="33" font-weight="900" text-anchor="middle">Mercury's 7-Rung Adaptive Speed Ladder</text>
+          <text x="640" y="120" fill="#93a7c4" font-size="15" text-anchor="middle">Each direction climbs or drops independently based on measured delivery &amp; SNR</text>
+
+          <!-- Baseline Axis -->
+          <line x1="90" y1="505" x2="1195" y2="505" stroke="#3b4d68" stroke-width="2"/>
+          <text x="1195" y="534" fill="#ff7a1a" font-size="14" font-weight="800" text-anchor="end">Cleaner Signal (Higher SNR) →</text>
+          <text x="90" y="534" fill="#c084fc" font-size="14" font-weight="800">← Deep Static (−14 dB SNR)</text>
+
+          <!-- Rung 0: MFSK Floor -->
+          <g data-reveal="floor">
+            <rect x="100" y="405" width="136" height="100" rx="10" fill="#2a163d" stroke="#c084fc" stroke-width="2.5"/>
+            <text x="168" y="394" fill="#e9d5ff" font-size="14" font-weight="900" text-anchor="middle">60 / 31 bps</text>
+            <text x="168" y="434" fill="#fff" font-size="16" font-weight="900" text-anchor="middle">Rung 0</text>
+            <text x="168" y="456" fill="#c084fc" font-size="15" font-weight="800" text-anchor="middle">MFSK Floor</text>
+            <text x="168" y="476" fill="#cbd5e1" font-size="11.5" text-anchor="middle">32-tone · 98 B</text>
+            <text x="168" y="494" fill="#e9d5ff" font-size="11" font-weight="700" text-anchor="middle">1000 / 500 Hz</text>
+            <text x="168" y="556" fill="#c084fc" font-size="12" font-weight="700" text-anchor="middle">−14 dB floor</text>
+          </g>
+
+          <!-- Rungs 1, 2, 3 (BW2300/2750) -->
+          <g data-reveal="mid">
+            <!-- Rung 1: MFSK2K -->
+            <rect x="256" y="365" width="136" height="140" rx="10" fill="#122c23" stroke="#4ade80" stroke-width="2.2"/>
+            <text x="324" y="354" fill="#86efac" font-size="14" font-weight="900" text-anchor="middle">123 bps</text>
+            <text x="324" y="396" fill="#fff" font-size="15" font-weight="900" text-anchor="middle">Rung 1 ★</text>
+            <text x="324" y="420" fill="#4ade80" font-size="15" font-weight="800" text-anchor="middle">MFSK2K</text>
+            <text x="324" y="444" fill="#cbd5e1" font-size="11.5" text-anchor="middle">2000 Hz · 98 B</text>
+            <text x="324" y="464" fill="#cbd5e1" font-size="11.5" text-anchor="middle">BW500: DATAC15</text>
+            <text x="324" y="488" fill="#86efac" font-size="11" font-weight="700" text-anchor="middle">3.5% Pi4 CPU</text>
+            <text x="324" y="556" fill="#86efac" font-size="12" font-weight="700" text-anchor="middle">fringe floor+</text>
+
+            <!-- Rung 2: PSK3 -->
+            <rect x="412" y="325" width="136" height="180" rx="10" fill="#152638" stroke="#38bdf8" stroke-width="2.2"/>
+            <text x="480" y="314" fill="#7dd3fc" font-size="14" font-weight="900" text-anchor="middle">277 bps</text>
+            <text x="480" y="362" fill="#fff" font-size="15" font-weight="900" text-anchor="middle">Rung 2 ★</text>
+            <text x="480" y="388" fill="#38bdf8" font-size="15" font-weight="800" text-anchor="middle">PSK3</text>
+            <text x="480" y="414" fill="#cbd5e1" font-size="11.5" text-anchor="middle">1300 Hz · 133 B</text>
+            <text x="480" y="436" fill="#cbd5e1" font-size="11.5" text-anchor="middle">3-carrier DQPSK</text>
+            <text x="480" y="460" fill="#93a7c4" font-size="11" text-anchor="middle">BW500: DATAC4</text>
+            <text x="480" y="556" fill="#7dd3fc" font-size="12" font-weight="700" text-anchor="middle">v1.9.27 new!</text>
+
+            <!-- Rung 3: DATAC3 -->
+            <rect x="568" y="275" width="136" height="230" rx="10" fill="#152638" stroke="#38bdf8" stroke-width="2.5"/>
+            <text x="636" y="264" fill="#7dd3fc" font-size="14.5" font-weight="900" text-anchor="middle">321 bps</text>
+            <text x="636" y="314" fill="#fff" font-size="15" font-weight="900" text-anchor="middle">Rung 3</text>
+            <text x="636" y="340" fill="#38bdf8" font-size="16" font-weight="800" text-anchor="middle">DATAC3</text>
+            <text x="636" y="366" fill="#cbd5e1" font-size="12" text-anchor="middle">562 Hz · 126 B</text>
+            <text x="636" y="388" fill="#cbd5e1" font-size="11.5" text-anchor="middle">9-carrier QPSK</text>
+            <rect x="580" y="418" width="112" height="24" rx="12" fill="#0d2538" stroke="#38bdf8"/>
+            <text x="636" y="434" fill="#7dd3fc" font-size="11" font-weight="800" text-anchor="middle">Shared Rung</text>
+            <text x="636" y="556" fill="#7dd3fc" font-size="12" font-weight="700" text-anchor="middle">all 3 BWs</text>
+          </g>
+
+          <!-- Rungs 4, 5, 6: Wideband High-Speed -->
+          <g data-reveal="top">
+            <!-- Rung 4: DATAC1 -->
+            <rect x="724" y="225" width="136" height="280" rx="10" fill="#291c10" stroke="#fbbf24" stroke-width="2.2"/>
+            <text x="792" y="214" fill="#fde68a" font-size="15" font-weight="900" text-anchor="middle">980 bps</text>
+            <text x="792" y="266" fill="#fff" font-size="15" font-weight="900" text-anchor="middle">Rung 4</text>
+            <text x="792" y="294" fill="#fbbf24" font-size="16" font-weight="800" text-anchor="middle">DATAC1</text>
+            <text x="792" y="320" fill="#cbd5e1" font-size="12" text-anchor="middle">1687 Hz · 510 B</text>
+            <text x="792" y="344" fill="#cbd5e1" font-size="11.5" text-anchor="middle">BW500: DATAN1</text>
+            <text x="792" y="370" fill="#fde68a" font-size="11" font-weight="700" text-anchor="middle">Also Reticulum!</text>
+            <text x="792" y="556" fill="#fde68a" font-size="12" font-weight="700" text-anchor="middle">min +3 dB</text>
+
+            <!-- Rung 5: DATAC17 / 17W -->
+            <rect x="880" y="185" width="136" height="320" rx="10" fill="#122c23" stroke="#4ade80" stroke-width="2.5"/>
+            <text x="948" y="174" fill="#86efac" font-size="14.5" font-weight="900" text-anchor="middle">1.7 / 2.1 kbps</text>
+            <text x="948" y="228" fill="#fff" font-size="15" font-weight="900" text-anchor="middle">Rung 5 ★</text>
+            <text x="948" y="256" fill="#4ade80" font-size="15" font-weight="800" text-anchor="middle">DATAC17(W)</text>
+            <text x="948" y="282" fill="#cbd5e1" font-size="12" text-anchor="middle">2.25 / 2.75 kHz</text>
+            <text x="948" y="306" fill="#cbd5e1" font-size="11.5" text-anchor="middle">36/44c QPSK</text>
+            <text x="948" y="330" fill="#86efac" font-size="11" font-weight="700" text-anchor="middle">BW500: QAM16N1</text>
+            <text x="948" y="352" fill="#86efac" font-size="11" font-weight="700" text-anchor="middle">Mercury custom</text>
+            <text x="948" y="556" fill="#86efac" font-size="12" font-weight="700" text-anchor="middle">1184 / 1170 B</text>
+
+            <!-- Rung 6: QAM16C2 / C2W -->
+            <rect x="1036" y="145" width="144" height="360" rx="10" fill="#301809" stroke="#ff7a1a" stroke-width="2.8"/>
+            <text x="1108" y="134" fill="#ffb178" font-size="15" font-weight="900" text-anchor="middle">3.3 / 3.9 kbps</text>
+            <text x="1108" y="188" fill="#fff" font-size="16" font-weight="900" text-anchor="middle">Rung 6</text>
+            <text x="1108" y="218" fill="#ff7a1a" font-size="15.5" font-weight="900" text-anchor="middle">QAM16C2(W)</text>
+            <text x="1108" y="246" fill="#cbd5e1" font-size="12" text-anchor="middle">2.25 / 2.75 kHz</text>
+            <text x="1108" y="270" fill="#cbd5e1" font-size="11.5" text-anchor="middle">36/44c 16-QAM</text>
+            <text x="1108" y="294" fill="#ffd2ad" font-size="11" font-weight="700" text-anchor="middle">BW500: QAM16N2</text>
+            <text x="1108" y="324" fill="#4ade80" font-size="11" text-anchor="middle">Clipped default</text>
+            <text x="1108" y="340" fill="#fbbf24" font-size="11" text-anchor="middle">(+4 dB louder TX!)</text>
+            <text x="1108" y="556" fill="#ff7a1a" font-size="12" font-weight="700" text-anchor="middle">1183 / 1169 B</text>
+          </g>
+        </svg>
+      </div>
+
+      <!-- SCENE 3: BW500 vs BW2300/2750 Centered at 1500 Hz -->
+      <div class="scene" data-scene="s3">
+        <svg viewBox="0 0 1280 720" xmlns="http://www.w3.org/2000/svg">
+          <text x="640" y="96" fill="#eef4fc" font-size="34" font-weight="900" text-anchor="middle">One Audio Center (1500 Hz) · Three Custom Ladders</text>
+
+          <!-- Spectrum scale background -->
+          <rect x="90" y="136" width="1100" height="414" rx="16" fill="#0d1524" stroke="#283a56" stroke-width="2"/>
+          <line x1="640" y1="146" x2="640" y2="540" stroke="#ff7a1a" stroke-width="2.5" stroke-dasharray="7 5"/>
+          <text x="640" y="168" fill="#ff7a1a" font-size="15" font-weight="900" text-anchor="middle">1500 Hz CENTER</text>
+
+          <!-- Frequency ticks -->
+          <g fill="#93a7c4" font-family="monospace" font-size="12.5" text-anchor="middle">
+            <text x="190" y="534">400 Hz</text>
+            <text x="415" y="534">950 Hz</text>
+            <text x="640" y="534" fill="#ff7a1a" font-weight="800">1500 Hz</text>
+            <text x="865" y="534">2050 Hz</text>
+            <text x="1090" y="534">2600 Hz</text>
+          </g>
+
+          <!-- Wideband BW2300 / BW2750 -->
+          <g data-reveal="bw2300" transform="translate(0,196)">
+            <text x="120" y="20" fill="#fbbf24" font-size="16" font-weight="900">BW2750 &amp; BW2300 (Wide Ladders)</text>
+            <rect x="170" y="34" width="940" height="44" rx="8" fill="#301809" stroke="#ff7a1a" stroke-width="2"/>
+            <text x="640" y="61" fill="#ffd2ad" font-size="14.5" font-weight="800" text-anchor="middle">BW2750 Top: DATAC17W &amp; QAM16C2W — 2750 Hz wide (up to 3.9 kbps!)</text>
+
+            <rect x="242" y="88" width="796" height="36" rx="8" fill="#291c10" stroke="#fbbf24" stroke-width="1.8"/>
+            <text x="640" y="111" fill="#fde68a" font-size="13.5" font-weight="800" text-anchor="middle">BW2300 Top: DATAC17 &amp; QAM16C2 — 2250 Hz wide (up to 3.3 kbps)</text>
+
+            <rect x="435" y="134" width="410" height="34" rx="8" fill="#2a163d" stroke="#c084fc" stroke-width="1.8"/>
+            <text x="640" y="156" fill="#e9d5ff" font-size="13" font-weight="800" text-anchor="middle">Floors: MFSK 1 kHz + deep MFSK500 (−14.1 dB!)</text>
+          </g>
+
+          <!-- Narrow BW500 -->
+          <g data-reveal="bw500" transform="translate(0,390)">
+            <text x="120" y="14" fill="#38bdf8" font-size="16" font-weight="900">BW500 (Own 7-Rung Narrow Ladder!)</text>
+            <rect x="526" y="26" width="228" height="38" rx="8" fill="#0d2538" stroke="#38bdf8" stroke-width="2.2"/>
+            <text x="640" y="50" fill="#7dd3fc" font-size="13" font-weight="800" text-anchor="middle">DATAN1 → QAM16N2 (868 bps!)</text>
+
+            <rect x="538" y="72" width="204" height="38" rx="8" fill="#1f1535" stroke="#c084fc" stroke-width="2.2"/>
+            <text x="640" y="96" fill="#e9d5ff" font-size="13" font-weight="800" text-anchor="middle">MFSK500 (500 Hz · −14.1 dB!)</text>
+
+            <text x="776" y="50" fill="#93a7c4" font-size="13">← v1.9.25+ gave BW500 its own fast rungs:</text>
+            <text x="776" y="70" fill="#93a7c4" font-size="13">DATAN1 (467), QAM16N1 (639), QAM16N2 (868 bps).</text>
+            <text x="776" y="96" fill="#4ade80" font-size="13" font-weight="700">✓ All 7 rungs pass behind a 500 Hz filter!</text>
+          </g>
+        </svg>
+      </div>
+
+      <!-- SCENE 4: Control Plane & Tuning Tolerance -->
+      <div class="scene" data-scene="s4">
+        <svg viewBox="0 0 1280 720" xmlns="http://www.w3.org/2000/svg">
+          <text x="640" y="96" fill="#eef4fc" font-size="34" font-weight="900" text-anchor="middle">The Dedicated Control Ear &amp; Tuning Window</text>
+
+          <!-- Left: Dual Decoder Architecture -->
+          <g data-reveal="ctl" transform="translate(80,148)">
+            <rect width="545" height="395" rx="16" fill="#111d2e" stroke="#4ade80" stroke-width="2.2"/>
+            <text x="272" y="40" fill="#4ade80" font-size="20" font-weight="900" text-anchor="middle">Dual Parallel RX Decoders</text>
+
+            <!-- Incoming audio splits into 2 decoders -->
+            <rect x="34" y="168" width="120" height="60" rx="10" fill="#18273d" stroke="#38bdf8" stroke-width="2"/>
+            <text x="94" y="195" fill="#fff" font-size="13.5" font-weight="800" text-anchor="middle">RX Audio</text>
+            <text x="94" y="214" fill="#7dd3fc" font-size="11.5" text-anchor="middle">8 kHz PCM</text>
+
+            <path d="M154 198 C200 198, 200 124, 246 124" fill="none" stroke="#4ade80" stroke-width="3.5" class="anim-flow"/>
+            <path d="M154 198 C200 198, 200 280, 246 280" fill="none" stroke="#ff7a1a" stroke-width="3.5" class="anim-flow"/>
+
+            <!-- Control decoder -->
+            <rect x="248" y="76" width="265" height="104" rx="12" fill="#0d241b" stroke="#4ade80" stroke-width="2"/>
+            <text x="380" y="104" fill="#4ade80" font-size="15.5" font-weight="900" text-anchor="middle">Control Ear: DATAC16 + PSKC</text>
+            <text x="380" y="128" fill="#fff" font-size="13.5" font-weight="700" text-anchor="middle">DATAC16 (3.3 s) · PSKC (1.42 s)</text>
+            <text x="380" y="150" fill="#cbd5e1" font-size="12" text-anchor="middle">DATAC16 for CALLs &amp; weak links;</text>
+            <text x="380" y="168" fill="#86efac" font-size="11.5" text-anchor="middle">PSKC speeds polls when SNR ≥ +3 dB!</text>
+
+            <!-- Payload decoder -->
+            <rect x="248" y="224" width="265" height="104" rx="12" fill="#26160b" stroke="#ff7a1a" stroke-width="2"/>
+            <text x="380" y="252" fill="#ff7a1a" font-size="15.5" font-weight="900" text-anchor="middle">Payload Decoder (Bound Rung)</text>
+            <text x="380" y="276" fill="#fff" font-size="13.5" font-weight="700" text-anchor="middle">MFSK / DATAC15 .. QAM16C2</text>
+            <text x="380" y="298" fill="#cbd5e1" font-size="12" text-anchor="middle">Switches in 300 ms to the exact</text>
+            <text x="380" y="316" fill="#ffd2ad" font-size="12" text-anchor="middle">rung the receiver requested!</text>
+
+            <text x="272" y="370" fill="#93a7c4" font-size="13" text-anchor="middle">Plus MFSK 1 kHz &amp; 500 Hz listeners while idle.</text>
+          </g>
+
+          <!-- Right: Measured Frequency Offset Window -->
+          <g data-reveal="offset" transform="translate(655,148)">
+            <rect width="545" height="395" rx="16" fill="#111d2e" stroke="#ff7a1a" stroke-width="2.2"/>
+            <text x="272" y="40" fill="#ff7a1a" font-size="20" font-weight="900" text-anchor="middle">How Accurate Must Your Dial Be?</text>
+            <text x="272" y="64" fill="#93a7c4" font-size="13" text-anchor="middle">Measured acquisition windows (v1.9.23 ACQUISITION-WINDOWS.md)</text>
+
+            <!-- Gauge Bar -->
+            <g transform="translate(42,102)">
+              <rect width="460" height="32" rx="6" fill="#2b1419" stroke="#f87171"/>
+              <!-- MFSK +-100 Hz green/purple zone -->
+              <rect x="70" width="320" height="32" fill="#2a163d" stroke="#c084fc" stroke-width="1.5"/>
+              <!-- OFDM +-50 Hz green zone -->
+              <rect x="150" width="160" height="32" fill="#133824" stroke="#4ade80" stroke-width="2"/>
+              <line x1="230" y1="-8" x2="230" y2="42" stroke="#fff" stroke-width="2"/>
+
+              <g fill="#cbd5e1" font-family="monospace" font-size="11.5" text-anchor="middle">
+                <text x="18" y="52">-140 Hz</text>
+                <text x="70" y="52" fill="#c084fc">-100</text>
+                <text x="150" y="52" fill="#4ade80">-50</text>
+                <text x="230" y="52" fill="#fff" font-weight="900">0 Hz</text>
+                <text x="310" y="52" fill="#4ade80">+50</text>
+                <text x="390" y="52" fill="#c084fc">+100</text>
+                <text x="444" y="52">+140</text>
+              </g>
+            </g>
+
+            <g transform="translate(36,190)" font-size="14" fill="#dce6f5">
+              <rect width="473" height="54" rx="10" fill="#0f291c" stroke="#4ade80"/>
+              <text x="18" y="24" fill="#4ade80" font-weight="800">Within ±50 Hz — All OFDM &amp; MFSK modes work!</text>
+              <text x="18" y="44" fill="#cbd5e1" font-size="12.5">OFDM cliff sits sharply at ±55 Hz across every DATAC mode.</text>
+
+              <rect y="68" width="473" height="54" rx="10" fill="#221433" stroke="#c084fc"/>
+              <text x="18" y="92" fill="#e9d5ff" font-weight="800">±55 to ±100 Hz — Only MFSK floor connects!</text>
+              <text x="18" y="112" fill="#cbd5e1" font-size="12.5">MFSK searches ±3 subcarriers; OFDM modes miss completely.</text>
+
+              <rect y="136" width="473" height="46" rx="10" fill="#2a1318" stroke="#f87171"/>
+              <text x="18" y="164" fill="#fca5a5" font-weight="800">Past ±100 Hz — Zero decode. Check your rig's RIT / USB dial!</text>
+            </g>
+          </g>
+        </svg>
+      </div>
+
+      <div class="subtitle-wrap" id="subtitleWrap"><div class="subtitle-box" id="subtitleBox"></div></div>
+      <div class="stage-progress"><div class="stage-progress-fill" id="stageProgressFill"></div></div>
+    </div>
+  </div>
+
+  <footer class="controls-bar">
+    <button class="nav-btn primary" id="playBtn">▶ Play</button>
+    <div class="scrubber-wrap">
+      <input type="range" class="scrubber" id="scrubber" min="0" max="1000" value="0">
+      <div class="scene-pips" id="scenePips"></div>
+    </div>
+    <span class="time-readout" id="timeReadout">00:00 / 00:00</span>
+    <button class="nav-btn" id="speedBtn">1×</button>
+    <button class="nav-btn" id="subBtn">CC: ON</button>
+    <button class="nav-btn" id="fsBtn">⛶</button>
+  </footer>
+</div>
+<div class="rec-toast" id="recToast"></div>
+
+<script>
+window.EPISODE_DATA = {
+  "slug": "ep03-speed-ladder",
+  "episodeNum": 3,
+  "diataxis": "explanation",
+  "title": "The 7-Rung Speed Ladder: From −14 dB Whispers to 3.9 kbps",
+  "scenes": [
+    {
+      "id": "s1",
+      "label": "Why HF Is Brutal"
+    },
+    {
+      "id": "s2",
+      "label": "The 7-Rung Ladder"
+    },
+    {
+      "id": "s3",
+      "label": "BW500 vs Wideband"
+    },
+    {
+      "id": "s4",
+      "label": "Control Plane & Tuning"
+    }
+  ],
+  "cues": [
+    {
+      "scene": "s1",
+      "dur": 8.69,
+      "reveal": "multipath",
+      "text": "Why can't you just run normal Wi-Fi or TCP over shortwave radio? Because the ionosphere is alive and chaotic.",
+      "audioDur": 8.34,
+      "padAfter": 0.35
+    },
+    {
+      "scene": "s1",
+      "dur": 8.0,
+      "reveal": "fading",
+      "text": "Your signal splits into multiple sky bounces that arrive milliseconds apart — cancelling each other in deep <span class='sub-hi'>fades</span>.",
+      "audioDur": 7.65,
+      "padAfter": 0.35
+    },
+    {
+      "scene": "s1",
+      "dur": 7.76,
+      "reveal": "halfdup",
+      "text": "Worse, HF radios are <span class='sub-hi'>half-duplex</span> (like walkie-talkies): you can't talk and listen at the same time.",
+      "audioDur": 7.11,
+      "padAfter": 0.65
+    },
+    {
+      "scene": "s2",
+      "dur": 9.52,
+      "reveal": "floor",
+      "text": "Mercury solves this with a <span class='sub-hi'>7-rung adaptive speed ladder</span>. At the bottom (Rung 0) is non-coherent 32-tone <span class='sub-hi'>MFSK</span>.",
+      "audioDur": 9.17,
+      "padAfter": 0.35
+    },
+    {
+      "scene": "s2",
+      "dur": 10.11,
+      "reveal": "mid",
+      "text": "As the signal rises on BW2300, Mercury climbs through <span class='sub-hi'>MFSK2K</span>, 3-carrier <span class='sub-hi'>PSK3</span>, and <span class='sub-hi'>DATAC3</span>.",
+      "audioDur": 9.76,
+      "padAfter": 0.35
+    },
+    {
+      "scene": "s2",
+      "dur": 16.19,
+      "reveal": "top",
+      "text": "On strong signals, it opens wide: <span class='sub-hi'>DATAC1</span> (980 bps), <span class='sub-hi'>DATAC17</span> (1.7 kbps), and clipped <span class='sub-hi'>QAM16C2</span> (3.3 kbps)!",
+      "audioDur": 15.54,
+      "padAfter": 0.65
+    },
+    {
+      "scene": "s3",
+      "dur": 15.27,
+      "reveal": "bw2300",
+      "text": "Every mode is centered on <span class='sub-hi'>1500 Hz</span>. <span class='sub-hi'>BW2300</span> reaches 2.25 kHz, while <span class='sub-hi'>BW2750</span> unlocks wide <span class='sub-hi'>QAM16C2W</span> up to 3.9 kbps!",
+      "audioDur": 14.92,
+      "padAfter": 0.35
+    },
+    {
+      "scene": "s3",
+      "dur": 17.81,
+      "reveal": "bw500",
+      "text": "Under <span class='sub-hi'>BW500</span>, Mercury runs its own 7-rung narrow ladder — from <span class='sub-hi'>MFSK500</span> (−14.1 dB) all the way up to <span class='sub-hi'>QAM16N2</span> (868 bps)!",
+      "audioDur": 17.16,
+      "padAfter": 0.65
+    },
+    {
+      "scene": "s4",
+      "dur": 13.28,
+      "reveal": "ctl",
+      "text": "Separately, Mercury listens on <span class='sub-hi'>DATAC16</span> for connects and weak links, plus fast <span class='sub-hi'>PSKC</span> (1.42 s) for polls above +3 dB!",
+      "audioDur": 12.93,
+      "padAfter": 0.35
+    },
+    {
+      "scene": "s4",
+      "dur": 11.857,
+      "reveal": "offset",
+      "text": "Pro tip: OFDM modes tolerate <span class='sub-hi'>±50 Hz</span> of dial mistuning, while MFSK tolerates <span class='sub-hi'>±100 Hz</span>. Keep your radio on frequency!",
+      "audioDur": 11.05,
+      "padAfter": 0.8
+    }
+  ],
+  "audio": "../audio/ep03-speed-ladder.opus",
+  "ttsModel": "google/gemini-3.8-flash-tts",
+  "ttsVoice": "Sulafat",
+  "totalAudioDur": 118.487
+};
+</script>
+<script src="../assets/player.js"></script>
+</body>
+</html>

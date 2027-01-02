@@ -1,0 +1,120 @@
+{
+  "slug": "ep03-speed-ladder",
+  "episodeNum": 3,
+  "diataxis": "explanation",
+  "title": "The 7-Rung Speed Ladder: From −14 dB Whispers to 3.9 kbps",
+  "scenes": [
+    {
+      "id": "s1",
+      "label": "Why HF Is Brutal"
+    },
+    {
+      "id": "s2",
+      "label": "The 7-Rung Ladder"
+    },
+    {
+      "id": "s3",
+      "label": "BW500 vs Wideband"
+    },
+    {
+      "id": "s4",
+      "label": "Control Plane & Tuning"
+    }
+  ],
+  "cues": [
+    {
+      "scene": "s1",
+      "dur": 8.69,
+      "reveal": "multipath",
+      "text": "Why can't you just run normal Wi-Fi or TCP over shortwave radio? Because the ionosphere is alive and chaotic.",
+      "audioDur": 8.34,
+      "padAfter": 0.35,
+      "spokenText": "Why can't you just run normal Wi-Fi or T C P over shortwave radio? Because the ionosphere is alive and chaotic."
+    },
+    {
+      "scene": "s1",
+      "dur": 8.0,
+      "reveal": "fading",
+      "text": "Your signal splits into multiple sky bounces that arrive milliseconds apart — cancelling each other in deep <span class='sub-hi'>fades</span>.",
+      "audioDur": 7.65,
+      "padAfter": 0.35,
+      "spokenText": "Your signal splits into multiple sky bounces that arrive milliseconds apart — cancelling each other in deep fades."
+    },
+    {
+      "scene": "s1",
+      "dur": 7.76,
+      "reveal": "halfdup",
+      "text": "Worse, HF radios are <span class='sub-hi'>half-duplex</span> (like walkie-talkies): you can't talk and listen at the same time.",
+      "audioDur": 7.11,
+      "padAfter": 0.65,
+      "spokenText": "Worse, HF radios are half-duplex (like walkie-talkies): you can't talk and listen at the same time."
+    },
+    {
+      "scene": "s2",
+      "dur": 9.52,
+      "reveal": "floor",
+      "text": "Mercury solves this with a <span class='sub-hi'>7-rung adaptive speed ladder</span>. At the bottom (Rung 0) is non-coherent 32-tone <span class='sub-hi'>MFSK</span>.",
+      "audioDur": 9.17,
+      "padAfter": 0.35,
+      "spokenText": "Mercury solves this with a 7-rung adaptive speed ladder. At the bottom (Rung 0) is non-coherent 32-tone M F S K."
+    },
+    {
+      "scene": "s2",
+      "dur": 10.11,
+      "reveal": "mid",
+      "text": "As the signal rises on BW2300, Mercury climbs through <span class='sub-hi'>MFSK2K</span>, 3-carrier <span class='sub-hi'>PSK3</span>, and <span class='sub-hi'>DATAC3</span>.",
+      "audioDur": 9.76,
+      "padAfter": 0.35,
+      "spokenText": "As the signal rises on B W 2300, Mercury climbs through M F S K 2 K, 3-carrier P S K 3, and DATAC3."
+    },
+    {
+      "scene": "s2",
+      "dur": 16.19,
+      "reveal": "top",
+      "text": "On strong signals, it opens wide: <span class='sub-hi'>DATAC1</span> (980 bps), <span class='sub-hi'>DATAC17</span> (1.7 kbps), and clipped <span class='sub-hi'>QAM16C2</span> (3.3 kbps)!",
+      "audioDur": 15.54,
+      "padAfter": 0.65,
+      "spokenText": "On strong signals, it opens wide: DATAC1 (980 bits per second), DATAC17 (1.7 kilobits per second), and clipped QAM 16 C 2 (3.3 kilobits per second)!"
+    },
+    {
+      "scene": "s3",
+      "dur": 15.27,
+      "reveal": "bw2300",
+      "text": "Every mode is centered on <span class='sub-hi'>1500 Hz</span>. <span class='sub-hi'>BW2300</span> reaches 2.25 kHz, while <span class='sub-hi'>BW2750</span> unlocks wide <span class='sub-hi'>QAM16C2W</span> up to 3.9 kbps!",
+      "audioDur": 14.92,
+      "padAfter": 0.35,
+      "spokenText": "Every mode is centered on 1500 hertz. B W 2300 reaches 2.25 kilohertz, while B W 2750 unlocks wide QAM 16 C 2 W up to 3.9 kilobits per second!"
+    },
+    {
+      "scene": "s3",
+      "dur": 17.81,
+      "reveal": "bw500",
+      "text": "Under <span class='sub-hi'>BW500</span>, Mercury runs its own 7-rung narrow ladder — from <span class='sub-hi'>MFSK500</span> (−14.1 dB) all the way up to <span class='sub-hi'>QAM16N2</span> (868 bps)!",
+      "audioDur": 17.16,
+      "padAfter": 0.65,
+      "spokenText": "Under B W 500, Mercury runs its own 7-rung narrow ladder — from M F S K 500 (minus 14.1 decibels) all the way up to QAM 16 N 2 (868 bits per second)!"
+    },
+    {
+      "scene": "s4",
+      "dur": 13.28,
+      "reveal": "ctl",
+      "text": "Separately, Mercury listens on <span class='sub-hi'>DATAC16</span> for connects and weak links, plus fast <span class='sub-hi'>PSKC</span> (1.42 s) for polls above +3 dB!",
+      "audioDur": 12.93,
+      "padAfter": 0.35,
+      "spokenText": "Separately, Mercury listens on DATAC16 for connects and weak links, plus fast P S K C (1.42 seconds) for polls above +3 decibels!"
+    },
+    {
+      "scene": "s4",
+      "dur": 11.857,
+      "reveal": "offset",
+      "text": "Pro tip: OFDM modes tolerate <span class='sub-hi'>±50 Hz</span> of dial mistuning, while MFSK tolerates <span class='sub-hi'>±100 Hz</span>. Keep your radio on frequency!",
+      "audioDur": 11.05,
+      "padAfter": 0.8,
+      "spokenText": "Pro tip: O F D M modes tolerate plus or minus 50 hertz of dial mistuning, while M F S K tolerates plus or minus 100 hertz. Keep your radio on frequency!"
+    }
+  ],
+  "audio": "../audio/ep03-speed-ladder.opus",
+  "ttsModel": "google/gemini-3.8-flash-tts",
+  "ttsVoice": "Sulafat",
+  "totalAudioDur": 118.487
+}

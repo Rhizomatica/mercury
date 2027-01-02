@@ -1,0 +1,120 @@
+{
+  "slug": "ep04-carousel-arq",
+  "episodeNum": 4,
+  "diataxis": "explanation",
+  "title": "Inside the Carousel: Erasure Coding That Never Stalls",
+  "scenes": [
+    {
+      "id": "s1",
+      "label": "Old vs Carousel"
+    },
+    {
+      "id": "s2",
+      "label": "Magic Puzzle Pieces"
+    },
+    {
+      "id": "s3",
+      "label": "Receiver Drives POLL"
+    },
+    {
+      "id": "s4",
+      "label": "Integrity & Speed Gains"
+    }
+  ],
+  "cues": [
+    {
+      "scene": "s1",
+      "dur": 9.23,
+      "reveal": "old",
+      "text": "Old HF modems used <span class='sub-hi'>Stop-and-Wait</span>: send frame #1, stop, wait for an ACK, then repeat if anything disappeared.",
+      "audioDur": 8.88,
+      "padAfter": 0.35,
+      "spokenText": "Old HF modems used Stop-and-Wait: send frame #1, stop, wait for an ACK, then repeat if anything disappeared."
+    },
+    {
+      "scene": "s1",
+      "dur": 7.5,
+      "reveal": "new",
+      "text": "Mercury 2.0 threw stop-and-wait out completely and replaced it with a <span class='sub-hi'>Receiver-Driven Erasure Carousel</span>.",
+      "audioDur": 6.85,
+      "padAfter": 0.65,
+      "spokenText": "Mercury 2.0 threw stop-and-wait out completely and replaced it with a Receiver-Driven Erasure Carousel."
+    },
+    {
+      "scene": "s2",
+      "dur": 9.99,
+      "reveal": "cut",
+      "text": "Here's the secret: your file is sliced into blocks of up to <span class='sub-hi'>96 tiny pieces</span> (24 bytes each, or 23 bytes on the MFSK floor).",
+      "audioDur": 9.64,
+      "padAfter": 0.35,
+      "spokenText": "Here's the secret: your file is sliced into blocks of up to 96 tiny pieces (24 bytes each, or 23 bytes on the M F S K floor)."
+    },
+    {
+      "scene": "s2",
+      "dur": 10.56,
+      "reveal": "rs",
+      "text": "Using <span class='sub-hi'>Reed-Solomon GF(256)</span> math, Mercury can generate extra repair pieces — like a magic puzzle where ANY K pieces rebuild the picture!",
+      "audioDur": 10.21,
+      "padAfter": 0.35,
+      "spokenText": "Using Reed-Solomon G F 256 math, Mercury can generate extra repair pieces — like a magic puzzle where ANY K pieces rebuild the picture!"
+    },
+    {
+      "scene": "s2",
+      "dur": 8.5,
+      "reveal": "modefree",
+      "text": "Even if speed shifts mid-transfer, the 23/24-byte pieces fit every mode — so blocks are never re-encoded!",
+      "audioDur": 7.85,
+      "padAfter": 0.65,
+      "spokenText": "Even if speed shifts mid-transfer, the 23/24-byte pieces fit every mode — so blocks are never re-encoded!"
+    },
+    {
+      "scene": "s3",
+      "dur": 10.27,
+      "reveal": "poll",
+      "text": "Instead of per-frame ACKs, the <span class='sub-hi'>receiver drives</span>. It sends one 14-byte <span class='sub-hi'>POLL</span> saying how many pieces each block still needs and which rung to use.",
+      "audioDur": 9.92,
+      "padAfter": 0.35,
+      "spokenText": "Instead of per-frame ACKs, the receiver drives. It sends one 14-byte POLL saying how many pieces each block still needs and which rung to use."
+    },
+    {
+      "scene": "s3",
+      "dur": 9.47,
+      "reveal": "round",
+      "text": "The sender replies with a <span class='sub-hi'>round</span> of back-to-back bursts (up to 30 seconds). Every lost frame is simply replaced by the next fresh piece!",
+      "audioDur": 9.12,
+      "padAfter": 0.35,
+      "spokenText": "The sender replies with a round of back-to-back bursts (up to 30 seconds). Every lost frame is simply replaced by the next fresh piece!"
+    },
+    {
+      "scene": "s3",
+      "dur": 9.49,
+      "reveal": "adapt",
+      "text": "The receiver picks whichever rung gives the best <span class='sub-hi'>measured goodput</span> — dropping fast after 4 misses (or 2 dark rounds).",
+      "audioDur": 8.84,
+      "padAfter": 0.65,
+      "spokenText": "The receiver picks whichever rung gives the best measured goodput — dropping fast after 4 misses (or 2 dark rounds)."
+    },
+    {
+      "scene": "s4",
+      "dur": 10.95,
+      "reveal": "crc",
+      "text": "Every frame carries a <span class='sub-hi'>session-seeded CRC-16</span> so neighbors' signals are ignored, plus a <span class='sub-hi'>keyed CRC-32</span> on every block (fail-closed!).",
+      "audioDur": 10.6,
+      "padAfter": 0.35,
+      "spokenText": "Every frame carries a session-seeded C R C 16 so neighbors' signals are ignored, plus a keyed C R C 32 on every block (fail-closed!)."
+    },
+    {
+      "scene": "s4",
+      "dur": 11.586,
+      "reveal": "bench",
+      "text": "On the bench and on air, the Carousel is <span class='sub-hi'>35–45% faster</span> — and completes deep-fading NVIS links where stop-and-wait hit 0 of 20!",
+      "audioDur": 10.78,
+      "padAfter": 0.8,
+      "spokenText": "On the bench and on air, the Carousel is 35 to 45 percent faster — and completes deep-fading NVIS links where stop-and-wait hit 0 of 20!"
+    }
+  ],
+  "audio": "../audio/ep04-carousel-arq.opus",
+  "ttsModel": "google/gemini-3.8-flash-tts",
+  "ttsVoice": "Sulafat",
+  "totalAudioDur": 97.546
+}

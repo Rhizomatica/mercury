@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" style="display:none">
+  <!-- Reusable Master SVG Icon Library for Mercury Visual Tutorials
+       Copy individual symbol contents inline into HTML episodes so file:// opening works everywhere. -->
+
+  <!-- HF SSB Transceiver -->
+  <symbol id="icon-radio" viewBox="0 0 120 76">
+    <rect x="4" y="8" width="112" height="60" rx="8" fill="#182436" stroke="#38bdf8" stroke-width="2.5"/>
+    <rect x="14" y="18" width="56" height="24" rx="4" fill="#081320" stroke="#2c4466" stroke-width="1.5"/>
+    <text x="42" y="34" fill="#4ade80" font-family="monospace" font-size="11" font-weight="700" text-anchor="middle">7.074 USB</text>
+    <circle cx="94" cy="34" r="14" fill="#0f1726" stroke="#ff7a1a" stroke-width="2.5"/>
+    <circle cx="98" cy="29" r="3" fill="#ff7a1a"/>
+    <rect x="14" y="49" width="14" height="8" rx="2" fill="#2b3d59"/>
+    <rect x="33" y="49" width="14" height="8" rx="2" fill="#2b3d59"/>
+    <rect x="52" y="49" width="18" height="8" rx="2" fill="#ff7a1a"/>
+  </symbol>
+
+  <!-- Antenna Tower -->
+  <symbol id="icon-antenna" viewBox="0 0 80 100">
+    <path d="M40 16 L24 92 M40 16 L56 92 M28 72 L52 72 M32 52 L48 52 M36 34 L44 34" stroke="#93a7c4" stroke-width="2.5" fill="none" stroke-linecap="round"/>
+    <circle cx="40" cy="14" r="4.5" fill="#ff7a1a"/>
+    <path d="M26 22 A18 18 0 0 1 26 6 M54 22 A18 18 0 0 0 54 6" stroke="#38bdf8" stroke-width="2.2" fill="none" stroke-linecap="round"/>
+    <path d="M18 28 A28 28 0 0 1 18 0 M62 28 A28 28 0 0 0 62 0" stroke="#38bdf8" stroke-width="1.6" stroke-opacity="0.6" fill="none" stroke-linecap="round"/>
+  </symbol>
+
+  <!-- Computer / Laptop running Mercury -->
+  <symbol id="icon-laptop" viewBox="0 0 120 84">
+    <rect x="16" y="8" width="88" height="56" rx="6" fill="#152033" stroke="#4ade80" stroke-width="2.5"/>
+    <rect x="22" y="14" width="76" height="44" rx="2" fill="#09101c"/>
+    <path d="M6 68 L114 68 L108 76 L12 76 Z" fill="#253650" stroke="#4ade80" stroke-width="1.5"/>
+  </symbol>
+
+  <!-- Hermes-Lite 2 Network SDR -->
+  <symbol id="icon-hl2" viewBox="0 0 120 72">
+    <rect x="8" y="12" width="104" height="48" rx="7" fill="#1d1833" stroke="#c084fc" stroke-width="2.5"/>
+    <text x="60" y="34" fill="#eef4fc" font-family="sans-serif" font-size="11" font-weight="800" text-anchor="middle">HERMES-LITE 2</text>
+    <text x="60" y="49" fill="#c084fc" font-family="monospace" font-size="9.5" text-anchor="middle">UDP 1024 · 48k I/Q</text>
+    <circle cx="22" cy="24" r="3" fill="#4ade80"/>
+    <circle cx="32" cy="24" r="3" fill="#ff7a1a"/>
+  </symbol>
+
+  <!-- Reed-Solomon / RaptorQ Data Piece -->
+  <symbol id="icon-piece" viewBox="0 0 48 48">
+    <rect x="6" y="6" width="36" height="36" rx="7" fill="#1e2d44" stroke="#ff7a1a" stroke-width="2.5"/>
+    <circle cx="42" cy="24" r="5" fill="#ff7a1a"/>
+    <circle cx="24" cy="6" r="5" fill="#0b111c" stroke="#ff7a1a" stroke-width="2"/>
+  </symbol>
+</svg>

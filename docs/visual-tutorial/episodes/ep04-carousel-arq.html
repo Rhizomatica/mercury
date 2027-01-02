@@ -1,0 +1,462 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Ep 04 · Inside the Carousel: Erasure Coding That Never Stalls</title>
+<link rel="stylesheet" href="../assets/theme.css">
+</head>
+<body>
+<div class="app-shell">
+  <header class="top-bar">
+    <div class="top-left">
+      <a class="nav-btn" href="../index.html">← Hub</a>
+      <a class="nav-btn" href="../mindmap/diataxis-mindmap.html">Mindmap</a>
+      <span class="ep-badge explanation">💡 Explanation · Ep 04</span>
+      <span class="top-title">Inside the Carousel: Erasure Coding That Never Stalls</span>
+    </div>
+    <div class="top-right">
+      <a class="nav-btn" href="ep03-speed-ladder.html">← Ep 03</a>
+      <button class="nav-btn" id="dlSrtBtn">⬇ .SRT</button>
+      <button class="nav-btn" id="dlVttBtn">⬇ .VTT</button>
+      <button class="nav-btn" id="recBtn">🎬 Record (R)</button>
+      <a class="nav-btn primary" href="ep05-turns-and-tones.html">Ep 05 →</a>
+    </div>
+  </header>
+
+  <div class="stage-viewport">
+    <div class="stage" id="stage">
+      <div class="stage-hud">
+        <div class="stage-brand"><span class="dot"></span> MERCURY v1.9.27 · EP 04</div>
+        <div class="stage-scene-tag" id="stageSceneTag">Old vs Carousel</div>
+      </div>
+
+      <!-- SCENE 1: Stop-and-Wait vs Carousel -->
+      <div class="scene active" data-scene="s1">
+        <svg viewBox="0 0 1280 720" xmlns="http://www.w3.org/2000/svg">
+          <text x="640" y="96" fill="#eef4fc" font-size="34" font-weight="900" text-anchor="middle">Stop-and-Wait (Old) vs. Carousel ARQ (Mercury 2.0)</text>
+
+          <!-- Left: Old Stop-and-Wait -->
+          <g data-reveal="old" transform="translate(80,145)">
+            <rect width="535" height="405" rx="16" fill="#1b1116" stroke="#f87171" stroke-width="2.2"/>
+            <text x="267" y="42" fill="#fca5a5" font-size="20" font-weight="900" text-anchor="middle">✕ OLD: Stop-and-Wait (1.9.x)</text>
+            <g transform="translate(40,74)" font-size="13" font-weight="700">
+              <rect width="150" height="36" rx="8" fill="#2c1922" stroke="#f87171"/>
+              <text x="75" y="23" fill="#fff" text-anchor="middle">Send Frame #1</text>
+              <line x1="158" y1="18" x2="292" y2="18" stroke="#f87171" stroke-width="3" class="anim-flow"/>
+              <rect x="300" width="155" height="36" rx="8" fill="#2c1922" stroke="#f87171"/>
+              <text x="377" y="23" fill="#fca5a5" text-anchor="middle">Wait ~5.3 s ACK</text>
+
+              <rect y="64" width="150" height="36" rx="8" fill="#2c1922" stroke="#f87171"/>
+              <text x="75" y="87" fill="#fff" text-anchor="middle">Send Frame #2</text>
+              <line x1="158" y1="82" x2="240" y2="82" stroke="#f87171" stroke-width="3" stroke-dasharray="5 5"/>
+              <text x="270" y="87" fill="#f87171" font-size="18" font-weight="900" text-anchor="middle">💥 FADE!</text>
+
+              <rect y="128" width="455" height="44" rx="8" fill="#321319" stroke="#f87171"/>
+              <text x="227" y="155" fill="#fecaca" font-size="14" text-anchor="middle">Must resend EXACT Frame #2 before moving on!</text>
+
+              <text y="216" fill="#cbd5e1" font-size="13.5" font-weight="500">• Every single frame pays a ~5.3 s turnaround</text>
+              <text y="246" fill="#cbd5e1" font-size="13.5" font-weight="500">• Lost ACK on weak reverse path = stall</text>
+              <text y="276" fill="#fca5a5" font-size="13.5" font-weight="800">• Simulated NVIS: 0 of 20 transfers finished</text>
+            </g>
+          </g>
+
+          <!-- Right: New Carousel -->
+          <g data-reveal="new" transform="translate(665,145)">
+            <rect width="535" height="405" rx="16" fill="#101f1b" stroke="#4ade80" stroke-width="2.5"/>
+            <text x="267" y="42" fill="#4ade80" font-size="20" font-weight="900" text-anchor="middle">✓ NOW: Erasure Carousel (2.0)</text>
+            <g transform="translate(40,74)" font-size="13" font-weight="700">
+              <rect width="455" height="40" rx="8" fill="#0d2920" stroke="#38bdf8"/>
+              <text x="227" y="25" fill="#7dd3fc" text-anchor="middle">Receiver POLL: "Block 0 needs 5 pieces · Send on DATAC3"</text>
+
+              <g transform="translate(0,62)">
+                <rect x="0" width="98" height="40" rx="7" fill="#173828" stroke="#4ade80"/>
+                <text x="49" y="25" fill="#fff" text-anchor="middle">Burst 1 ✓</text>
+                <rect x="114" width="98" height="40" rx="7" fill="#2e171d" stroke="#f87171" stroke-dasharray="4 3"/>
+                <text x="163" y="25" fill="#fca5a5" text-anchor="middle">Burst 2 ✕</text>
+                <rect x="228" width="98" height="40" rx="7" fill="#173828" stroke="#4ade80"/>
+                <text x="277" y="25" fill="#fff" text-anchor="middle">Burst 3 ✓</text>
+                <rect x="342" width="113" height="40" rx="7" fill="#2b1b0c" stroke="#ff7a1a"/>
+                <text x="398" y="25" fill="#ffd2ad" text-anchor="middle">Parity ✓</text>
+              </g>
+
+              <rect y="128" width="455" height="44" rx="8" fill="#133322" stroke="#4ade80"/>
+              <text x="227" y="155" fill="#86efac" font-size="14" text-anchor="middle">Burst 2 vanished — Parity piece replaces it instantly!</text>
+
+              <text y="216" fill="#dce6f5" font-size="13.5" font-weight="500">• Up to N back-to-back bursts in ONE keydown</text>
+              <text y="246" fill="#dce6f5" font-size="13.5" font-weight="500">• No sequence numbers · No per-frame ACKs</text>
+              <text y="276" fill="#4ade80" font-size="13.5" font-weight="800">• 35–45% faster · Every sim NVIS run completes!</text>
+            </g>
+          </g>
+        </svg>
+      </div>
+
+      <!-- SCENE 2: Magic Puzzle Pieces (Reed-Solomon GF(256)) -->
+      <div class="scene" data-scene="s2">
+        <svg viewBox="0 0 1280 720" xmlns="http://www.w3.org/2000/svg">
+          <text x="640" y="94" fill="#eef4fc" font-size="34" font-weight="900" text-anchor="middle">The "Magic Puzzle" Secret: Reed-Solomon GF(256)</text>
+
+          <!-- Step 1: Slice file into K pieces -->
+          <g data-reveal="cut" transform="translate(80,145)">
+            <rect width="340" height="310" rx="16" fill="#111d2e" stroke="#38bdf8" stroke-width="2"/>
+            <text x="170" y="36" fill="#38bdf8" font-size="17" font-weight="900" text-anchor="middle">1. Slice Block into K Pieces</text>
+            <text x="170" y="60" fill="#93a7c4" font-size="13" text-anchor="middle">Up to K = 96 pieces per block (8 open blocks)</text>
+            <!-- 4 data pieces -->
+            <g transform="translate(32,86)" font-weight="900" font-size="14">
+              <rect x="0" y="0" width="60" height="60" rx="10" fill="#15324a" stroke="#38bdf8" stroke-width="2"/>
+              <text x="30" y="35" fill="#fff" text-anchor="middle">D0</text>
+              <rect x="72" y="0" width="60" height="60" rx="10" fill="#15324a" stroke="#38bdf8" stroke-width="2"/>
+              <text x="102" y="35" fill="#fff" text-anchor="middle">D1</text>
+              <rect x="144" y="0" width="60" height="60" rx="10" fill="#15324a" stroke="#38bdf8" stroke-width="2"/>
+              <text x="174" y="35" fill="#fff" text-anchor="middle">D2</text>
+              <rect x="216" y="0" width="60" height="60" rx="10" fill="#15324a" stroke="#38bdf8" stroke-width="2"/>
+              <text x="246" y="35" fill="#fff" text-anchor="middle">D3</text>
+            </g>
+            <rect x="32" y="176" width="276" height="106" rx="10" fill="#0b1523" stroke="#2c4466"/>
+            <text x="170" y="204" fill="#7dd3fc" font-size="14" font-weight="800" text-anchor="middle">Fixed Session Piece Size:</text>
+            <text x="170" y="232" fill="#fff" font-size="14" font-weight="700" text-anchor="middle">24 bytes (normal start)</text>
+            <text x="170" y="256" fill="#c084fc" font-size="14" font-weight="700" text-anchor="middle">23 bytes (MFSK floor start)</text>
+          </g>
+
+          <!-- Arrow -->
+          <line x1="426" y1="300" x2="464" y2="300" stroke="#ff7a1a" stroke-width="4" class="anim-flow"/>
+
+          <!-- Step 2: Generate Repair Pieces -->
+          <g data-reveal="rs" transform="translate(470,145)">
+            <rect width="340" height="310" rx="16" fill="#21150b" stroke="#ff7a1a" stroke-width="2.2"/>
+            <text x="170" y="36" fill="#ff7a1a" font-size="17" font-weight="900" text-anchor="middle">2. Generate Repair Pieces</text>
+            <text x="170" y="60" fill="#ffd2ad" font-size="13" text-anchor="middle">Systematic Cauchy RS over GF(256)</text>
+            <!-- Pieces flying through fade -->
+            <g transform="translate(32,86)" font-weight="900" font-size="14">
+              <rect x="0" y="0" width="52" height="52" rx="9" fill="#15324a" stroke="#38bdf8" stroke-width="2"/>
+              <text x="26" y="31" fill="#fff" text-anchor="middle">D0</text>
+              <rect x="64" y="0" width="52" height="52" rx="9" fill="#2e1318" stroke="#f87171" stroke-dasharray="4 3"/>
+              <text x="90" y="31" fill="#fca5a5" text-anchor="middle">D1✕</text>
+              <rect x="128" y="0" width="52" height="52" rx="9" fill="#15324a" stroke="#38bdf8" stroke-width="2"/>
+              <text x="154" y="31" fill="#fff" text-anchor="middle">D2</text>
+              <rect x="192" y="0" width="52" height="52" rx="9" fill="#2e1318" stroke="#f87171" stroke-dasharray="4 3"/>
+              <text x="218" y="31" fill="#fca5a5" text-anchor="middle">D3✕</text>
+
+              <!-- Repair pieces -->
+              <rect x="44" y="72" width="60" height="52" rx="9" fill="#351b09" stroke="#ff7a1a" stroke-width="2.2" class="anim-float"/>
+              <text x="74" y="103" fill="#ffd2ad" text-anchor="middle">P4 ★</text>
+              <rect x="122" y="72" width="60" height="52" rx="9" fill="#351b09" stroke="#ff7a1a" stroke-width="2.2" class="anim-float"/>
+              <text x="152" y="103" fill="#ffd2ad" text-anchor="middle">P5 ★</text>
+              <rect x="200" y="72" width="60" height="52" rx="9" fill="#351b09" stroke="#ff7a1a" stroke-width="2.2" class="anim-float"/>
+              <text x="230" y="103" fill="#ffd2ad" text-anchor="middle">P6 ★</text>
+            </g>
+            <text x="170" y="256" fill="#fff" font-size="14" font-weight="800" text-anchor="middle">Lost D1 &amp; D3 in a fade?</text>
+            <text x="170" y="280" fill="#ffd2ad" font-size="13.5" text-anchor="middle">Catch ANY 4 pieces (D0, D2, P4, P5)</text>
+          </g>
+
+          <!-- Arrow -->
+          <line x1="816" y1="300" x2="854" y2="300" stroke="#4ade80" stroke-width="4" class="anim-flow"/>
+
+          <!-- Step 3: Instant Rebuild -->
+          <g data-reveal="rs" transform="translate(860,145)">
+            <rect width="340" height="310" rx="16" fill="#0f241a" stroke="#4ade80" stroke-width="2.2"/>
+            <text x="170" y="36" fill="#4ade80" font-size="17" font-weight="900" text-anchor="middle">3. Original Block Rebuilt!</text>
+            <text x="170" y="60" fill="#86efac" font-size="13" text-anchor="middle">Exact math recovers missing bytes</text>
+            <g transform="translate(32,96)" font-weight="900" font-size="14">
+              <rect x="0" y="0" width="60" height="60" rx="10" fill="#173d28" stroke="#4ade80" stroke-width="2"/>
+              <text x="30" y="35" fill="#fff" text-anchor="middle">D0 ✓</text>
+              <rect x="72" y="0" width="60" height="60" rx="10" fill="#173d28" stroke="#4ade80" stroke-width="2"/>
+              <text x="102" y="35" fill="#86efac" text-anchor="middle">D1 ✓</text>
+              <rect x="144" y="0" width="60" height="60" rx="10" fill="#173d28" stroke="#4ade80" stroke-width="2"/>
+              <text x="174" y="35" fill="#fff" text-anchor="middle">D2 ✓</text>
+              <rect x="216" y="0" width="60" height="60" rx="10" fill="#173d28" stroke="#4ade80" stroke-width="2"/>
+              <text x="246" y="35" fill="#86efac" text-anchor="middle">D3 ✓</text>
+            </g>
+            <rect x="32" y="186" width="276" height="92" rx="10" fill="#0a1a13" stroke="#4ade80"/>
+            <text x="170" y="216" fill="#4ade80" font-size="14.5" font-weight="900" text-anchor="middle">Verified by Block CRC-32</text>
+            <text x="170" y="242" fill="#cbd5e1" font-size="12.5" text-anchor="middle">Up to 256 unique pieces per block!</text>
+            <text x="170" y="262" fill="#cbd5e1" font-size="12.5" text-anchor="middle">A fade costs airtime — NEVER a stall.</text>
+          </g>
+
+          <!-- Bottom Bar: Mode Independence -->
+          <g data-reveal="modefree" transform="translate(80,478)">
+            <rect width="1120" height="72" rx="14" fill="#131f33" stroke="#c084fc" stroke-width="2"/>
+            <text x="560" y="30" fill="#e9d5ff" font-size="16" font-weight="900" text-anchor="middle">Same Pieces Fit Every Mode — Zero Re-Encoding on Speed Shifts!</text>
+            <text x="560" y="54" fill="#cbd5e1" font-size="13.5" text-anchor="middle">MFSK packs 3–4 pieces/frame · DATAC3 packs 5 · DATAC1 packs 21 · DATAC17 packs 48 · QAM16C2 packs 50!</text>
+          </g>
+        </svg>
+      </div>
+
+      <!-- SCENE 3: Receiver-Driven POLL & Goodput Adaptation -->
+      <div class="scene" data-scene="s3">
+        <svg viewBox="0 0 1280 720" xmlns="http://www.w3.org/2000/svg">
+          <text x="640" y="94" fill="#eef4fc" font-size="34" font-weight="900" text-anchor="middle">How a Carousel Round Works (Receiver Drives)</text>
+
+          <!-- Sender / Receiver Vertical Lifelines -->
+          <rect x="115" y="136" width="170" height="46" rx="10" fill="#2c1709" stroke="#ff7a1a" stroke-width="2"/>
+          <text x="200" y="165" fill="#ffd2ad" font-size="16" font-weight="900" text-anchor="middle">SENDER</text>
+          <line x1="200" y1="184" x2="200" y2="545" stroke="#ff7a1a" stroke-width="3" stroke-opacity="0.5"/>
+
+          <rect x="615" y="136" width="170" height="46" rx="10" fill="#0d2538" stroke="#38bdf8" stroke-width="2"/>
+          <text x="700" y="165" fill="#7dd3fc" font-size="16" font-weight="900" text-anchor="middle">RECEIVER</text>
+          <line x1="700" y1="184" x2="700" y2="545" stroke="#38bdf8" stroke-width="3" stroke-opacity="0.5"/>
+
+          <!-- 1. POLL -->
+          <g data-reveal="poll">
+            <line x1="696" y1="220" x2="208" y2="246" stroke="#38bdf8" stroke-width="4" class="anim-flow"/>
+            <rect x="270" y="198" width="365" height="42" rx="10" fill="#0e2336" stroke="#38bdf8" stroke-width="1.8"/>
+            <text x="452" y="217" fill="#7dd3fc" font-size="13" font-weight="900" text-anchor="middle">14-Byte POLL (on DATAC16)</text>
+            <text x="452" y="233" fill="#cbd5e1" font-size="11.5" text-anchor="middle">"Block 2 needs 7 · Send 4 frames on DATAC3 · SNR +4 dB"</text>
+          </g>
+
+          <!-- 2. Burst Round -->
+          <g data-reveal="round">
+            <line x1="206" y1="286" x2="692" y2="306" stroke="#ff7a1a" stroke-width="3.5" class="anim-flow"/>
+            <line x1="206" y1="322" x2="692" y2="342" stroke="#ff7a1a" stroke-width="3.5" class="anim-flow"/>
+            <line x1="206" y1="358" x2="692" y2="378" stroke="#f87171" stroke-width="2.5" stroke-dasharray="6 6"/>
+            <line x1="206" y1="394" x2="692" y2="414" stroke="#ff7a1a" stroke-width="3.5" class="anim-flow"/>
+            <rect x="296" y="324" width="310" height="44" rx="10" fill="#291508" stroke="#ff7a1a"/>
+            <text x="451" y="344" fill="#ffd2ad" font-size="13" font-weight="800" text-anchor="middle">ONE Keydown: 4 Bursts (100 ms apart)</text>
+            <text x="451" y="361" fill="#93a7c4" font-size="11.5" text-anchor="middle">Each frame says how many follow (left = 3,2,1,0)</text>
+          </g>
+
+          <!-- 3. Next POLL climbing speed -->
+          <g data-reveal="adapt">
+            <line x1="696" y1="454" x2="208" y2="480" stroke="#4ade80" stroke-width="4" class="anim-flow"/>
+            <rect x="266" y="446" width="372" height="42" rx="10" fill="#0f291c" stroke="#4ade80" stroke-width="1.8"/>
+            <text x="452" y="465" fill="#86efac" font-size="13" font-weight="900" text-anchor="middle">Next POLL: "Block 2 DONE! Climb to DATAC1!"</text>
+            <text x="452" y="481" fill="#cbd5e1" font-size="11.5" text-anchor="middle">Receiver binds payload decoder before sender transmits</text>
+          </g>
+
+          <!-- Right Sidebar: Adaptation Rules -->
+          <g data-reveal="adapt" transform="translate(835,146)">
+            <rect width="370" height="395" rx="16" fill="#111d2e" stroke="#4ade80" stroke-width="2"/>
+            <text x="185" y="38" fill="#4ade80" font-size="18" font-weight="900" text-anchor="middle">Smart Link Adaptation</text>
+            <g transform="translate(22,68)" font-size="13.5" fill="#dce6f5">
+              <text y="16" font-weight="800" fill="#fff">• Starts high from CALL SNR</text>
+              <text y="38" fill="#93a7c4" font-size="12.5">Jumps right to the best rung — no slow climb.</text>
+
+              <text y="78" font-weight="800" fill="#fff">• Goodput beats raw speed</text>
+              <text y="100" fill="#93a7c4" font-size="12.5">Score = raw rate × measured delivery fraction.</text>
+
+              <text y="140" font-weight="800" fill="#fff">• Drops fast when fading hits</text>
+              <text y="162" fill="#93a7c4" font-size="12.5">4 lost frames in a row (or 2 dark rounds)</text>
+              <text y="180" fill="#93a7c4" font-size="12.5">marks a rung dead; re-probes in 60s → 8m.</text>
+
+              <text y="220" font-weight="800" fill="#fff">• Inline Polls &amp; Short-Rung</text>
+              <text y="242" fill="#93a7c4" font-size="12.5">Small messages pick the fastest short frame;</text>
+              <text y="260" fill="#93a7c4" font-size="12.5">polls can ride inside DATA on clean links!</text>
+
+              <rect y="280" width="326" height="34" rx="8" fill="#152b20" stroke="#4ade80"/>
+              <text x="163" y="302" fill="#86efac" font-size="12.5" font-weight="800" text-anchor="middle">Max keydown capped at 30 s</text>
+            </g>
+          </g>
+        </svg>
+      </div>
+
+      <!-- SCENE 4: Integrity & Real Measurements -->
+      <div class="scene" data-scene="s4">
+        <svg viewBox="0 0 1280 720" xmlns="http://www.w3.org/2000/svg">
+          <text x="640" y="94" fill="#eef4fc" font-size="34" font-weight="900" text-anchor="middle">Fail-Closed Integrity &amp; Measured Speed Gains</text>
+
+          <!-- Left: Two-Layer Integrity Shield -->
+          <g data-reveal="crc" transform="translate(80,145)">
+            <rect width="470" height="405" rx="16" fill="#111d2e" stroke="#c084fc" stroke-width="2.2"/>
+            <text x="235" y="42" fill="#c084fc" font-size="19" font-weight="900" text-anchor="middle">Two-Layer Data Protection</text>
+
+            <rect x="28" y="70" width="414" height="122" rx="12" fill="#1e1533" stroke="#c084fc"/>
+            <text x="48" y="100" fill="#e9d5ff" font-size="15.5" font-weight="800">Layer 1: Session-Seeded CRC-16</text>
+            <text x="48" y="124" fill="#cbd5e1" font-size="13">Seed = CRC16(session_id + nonce + both calls)</text>
+            <text x="48" y="146" fill="#cbd5e1" font-size="13">XOR'd into every frame's CRC. Another pair's</text>
+            <text x="48" y="166" fill="#e9d5ff" font-size="13" font-weight="700">frames on the same frequency are rejected!</text>
+
+            <rect x="28" y="212" width="414" height="148" rx="12" fill="#0f261c" stroke="#4ade80"/>
+            <text x="48" y="242" fill="#4ade80" font-size="15.5" font-weight="800">Layer 2: Keyed Block CRC-32</text>
+            <text x="48" y="266" fill="#cbd5e1" font-size="13">CRC-16 alone passes ~1 corrupt frame in 65,536.</text>
+            <text x="48" y="288" fill="#cbd5e1" font-size="13">So every RS block ends with a 4-byte CRC-32</text>
+            <text x="48" y="310" fill="#cbd5e1" font-size="13">keyed by seed + block ID + K.</text>
+            <text x="48" y="340" fill="#86efac" font-size="13.5" font-weight="800">Mismatch → Fail-closed! Never silent garbage.</text>
+          </g>
+
+          <!-- Right: Measured Bar Chart (8 KB Transfer, Seconds - lower is better) -->
+          <g data-reveal="bench" transform="translate(585,145)">
+            <rect width="615" height="405" rx="16" fill="#111d2e" stroke="#ff7a1a" stroke-width="2.2"/>
+            <text x="307" y="40" fill="#ff7a1a" font-size="19" font-weight="900" text-anchor="middle">Measured 8 KB Transfer Time (Lower = Faster)</text>
+            <text x="307" y="64" fill="#93a7c4" font-size="12.5" text-anchor="middle">Source: docs/CAROUSEL-ARQ.md · Real modems &amp; simulator</text>
+
+            <!-- Legend -->
+            <rect x="160" y="82" width="16" height="12" rx="3" fill="#c084fc"/>
+            <text x="184" y="93" fill="#e9d5ff" font-size="12.5" font-weight="700">Old Stop-and-Wait</text>
+            <rect x="340" y="82" width="16" height="12" rx="3" fill="#4ade80"/>
+            <text x="364" y="93" fill="#86efac" font-size="12.5" font-weight="700">Carousel ARQ (Now)</text>
+
+            <!-- Horizontal bars -->
+            <g transform="translate(150,122)" font-size="12.5" font-weight="700">
+              <!-- Clean (real modem) -->
+              <text x="-12" y="18" fill="#cbd5e1" text-anchor="end">Modem Clean</text>
+              <rect y="0" width="115" height="14" rx="4" fill="#c084fc"/>
+              <text x="123" y="12" fill="#e9d5ff">88 s</text>
+              <rect y="18" width="69" height="14" rx="4" fill="#4ade80"/>
+              <text x="77" y="30" fill="#4ade80">53 s (−40%)</text>
+
+              <!-- AWGN 4 dB (real modem) -->
+              <text x="-12" y="76" fill="#cbd5e1" text-anchor="end">AWGN +4 dB</text>
+              <rect y="58" width="286" height="14" rx="4" fill="#c084fc"/>
+              <text x="294" y="70" fill="#e9d5ff">220 s</text>
+              <rect y="76" width="176" height="14" rx="4" fill="#4ade80"/>
+              <text x="184" y="88" fill="#4ade80">135 s (−39%)</text>
+
+              <!-- 25% Loss (sim) -->
+              <text x="-12" y="134" fill="#cbd5e1" text-anchor="end">Sim 25% Loss</text>
+              <rect y="116" width="380" height="14" rx="4" fill="#c084fc"/>
+              <text x="388" y="128" fill="#e9d5ff">416 s</text>
+              <rect y="134" width="185" height="14" rx="4" fill="#4ade80"/>
+              <text x="193" y="146" fill="#4ade80">203 s (−51%)</text>
+
+              <!-- On-air UUCP -->
+              <text x="-12" y="192" fill="#cbd5e1" text-anchor="end">On-Air UUCP</text>
+              <rect y="174" width="390" height="14" rx="4" fill="#c084fc"/>
+              <text x="398" y="186" fill="#e9d5ff">543 s</text>
+              <rect y="192" width="248" height="14" rx="4" fill="#4ade80"/>
+              <text x="256" y="204" fill="#4ade80">345 s (−36%)</text>
+
+              <!-- Sim NVIS -->
+              <text x="-12" y="246" fill="#cbd5e1" text-anchor="end">Sim NVIS</text>
+              <rect y="228" width="150" height="14" rx="4" fill="#3a1720" stroke="#f87171"/>
+              <text x="158" y="240" fill="#fca5a5">0 / 20 failed!</text>
+              <rect y="246" width="210" height="14" rx="4" fill="#4ade80"/>
+              <text x="218" y="258" fill="#4ade80">20 / 20 COMPLETED ✓</text>
+            </g>
+          </g>
+        </svg>
+      </div>
+
+      <div class="subtitle-wrap" id="subtitleWrap"><div class="subtitle-box" id="subtitleBox"></div></div>
+      <div class="stage-progress"><div class="stage-progress-fill" id="stageProgressFill"></div></div>
+    </div>
+  </div>
+
+  <footer class="controls-bar">
+    <button class="nav-btn primary" id="playBtn">▶ Play</button>
+    <div class="scrubber-wrap">
+      <input type="range" class="scrubber" id="scrubber" min="0" max="1000" value="0">
+      <div class="scene-pips" id="scenePips"></div>
+    </div>
+    <span class="time-readout" id="timeReadout">00:00 / 00:00</span>
+    <button class="nav-btn" id="speedBtn">1×</button>
+    <button class="nav-btn" id="subBtn">CC: ON</button>
+    <button class="nav-btn" id="fsBtn">⛶</button>
+  </footer>
+</div>
+<div class="rec-toast" id="recToast"></div>
+
+<script>
+window.EPISODE_DATA = {
+  "slug": "ep04-carousel-arq",
+  "episodeNum": 4,
+  "diataxis": "explanation",
+  "title": "Inside the Carousel: Erasure Coding That Never Stalls",
+  "scenes": [
+    {
+      "id": "s1",
+      "label": "Old vs Carousel"
+    },
+    {
+      "id": "s2",
+      "label": "Magic Puzzle Pieces"
+    },
+    {
+      "id": "s3",
+      "label": "Receiver Drives POLL"
+    },
+    {
+      "id": "s4",
+      "label": "Integrity & Speed Gains"
+    }
+  ],
+  "cues": [
+    {
+      "scene": "s1",
+      "dur": 9.23,
+      "reveal": "old",
+      "text": "Old HF modems used <span class='sub-hi'>Stop-and-Wait</span>: send frame #1, stop, wait for an ACK, then repeat if anything disappeared.",
+      "audioDur": 8.88,
+      "padAfter": 0.35
+    },
+    {
+      "scene": "s1",
+      "dur": 7.5,
+      "reveal": "new",
+      "text": "Mercury 2.0 threw stop-and-wait out completely and replaced it with a <span class='sub-hi'>Receiver-Driven Erasure Carousel</span>.",
+      "audioDur": 6.85,
+      "padAfter": 0.65
+    },
+    {
+      "scene": "s2",
+      "dur": 9.99,
+      "reveal": "cut",
+      "text": "Here's the secret: your file is sliced into blocks of up to <span class='sub-hi'>96 tiny pieces</span> (24 bytes each, or 23 bytes on the MFSK floor).",
+      "audioDur": 9.64,
+      "padAfter": 0.35
+    },
+    {
+      "scene": "s2",
+      "dur": 10.56,
+      "reveal": "rs",
+      "text": "Using <span class='sub-hi'>Reed-Solomon GF(256)</span> math, Mercury can generate extra repair pieces — like a magic puzzle where ANY K pieces rebuild the picture!",
+      "audioDur": 10.21,
+      "padAfter": 0.35
+    },
+    {
+      "scene": "s2",
+      "dur": 8.5,
+      "reveal": "modefree",
+      "text": "Even if speed shifts mid-transfer, the 23/24-byte pieces fit every mode — so blocks are never re-encoded!",
+      "audioDur": 7.85,
+      "padAfter": 0.65
+    },
+    {
+      "scene": "s3",
+      "dur": 10.27,
+      "reveal": "poll",
+      "text": "Instead of per-frame ACKs, the <span class='sub-hi'>receiver drives</span>. It sends one 14-byte <span class='sub-hi'>POLL</span> saying how many pieces each block still needs and which rung to use.",
+      "audioDur": 9.92,
+      "padAfter": 0.35
+    },
+    {
+      "scene": "s3",
+      "dur": 9.47,
+      "reveal": "round",
+      "text": "The sender replies with a <span class='sub-hi'>round</span> of back-to-back bursts (up to 30 seconds). Every lost frame is simply replaced by the next fresh piece!",
+      "audioDur": 9.12,
+      "padAfter": 0.35
+    },
+    {
+      "scene": "s3",
+      "dur": 9.49,
+      "reveal": "adapt",
+      "text": "The receiver picks whichever rung gives the best <span class='sub-hi'>measured goodput</span> — dropping fast after 4 misses (or 2 dark rounds).",
+      "audioDur": 8.84,
+      "padAfter": 0.65
+    },
+    {
+      "scene": "s4",
+      "dur": 10.95,
+      "reveal": "crc",
+      "text": "Every frame carries a <span class='sub-hi'>session-seeded CRC-16</span> so neighbors' signals are ignored, plus a <span class='sub-hi'>keyed CRC-32</span> on every block (fail-closed!).",
+      "audioDur": 10.6,
+      "padAfter": 0.35
+    },
+    {
+      "scene": "s4",
+      "dur": 11.586,
+      "reveal": "bench",
+      "text": "On the bench and on air, the Carousel is <span class='sub-hi'>35–45% faster</span> — and completes deep-fading NVIS links where stop-and-wait hit 0 of 20!",
+      "audioDur": 10.78,
+      "padAfter": 0.8
+    }
+  ],
+  "audio": "../audio/ep04-carousel-arq.opus",
+  "ttsModel": "google/gemini-3.8-flash-tts",
+  "ttsVoice": "Sulafat",
+  "totalAudioDur": 97.546
+};
+</script>
+<script src="../assets/player.js"></script>
+</body>
+</html>

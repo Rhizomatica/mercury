@@ -1,0 +1,41 @@
+WEBVTT
+
+1
+00:00:00.000 --> 00:00:09.230
+Old HF modems used Stop-and-Wait: send frame #1, stop, wait for an ACK, then repeat if anything disappeared.
+
+2
+00:00:09.230 --> 00:00:16.730
+Mercury 2.0 threw stop-and-wait out completely and replaced it with a Receiver-Driven Erasure Carousel.
+
+3
+00:00:16.730 --> 00:00:26.720
+Here's the secret: your file is sliced into blocks of up to 96 tiny pieces (24 bytes each, or 23 bytes on the MFSK floor).
+
+4
+00:00:26.720 --> 00:00:37.280
+Using Reed-Solomon GF(256) math, Mercury can generate extra repair pieces — like a magic puzzle where ANY K pieces rebuild the picture!
+
+5
+00:00:37.280 --> 00:00:45.780
+Even if speed shifts mid-transfer, the 23/24-byte pieces fit every mode — so blocks are never re-encoded!
+
+6
+00:00:45.780 --> 00:00:56.050
+Instead of per-frame ACKs, the receiver drives. It sends one 14-byte POLL saying how many pieces each block still needs and which rung to use.
+
+7
+00:00:56.050 --> 00:01:05.520
+The sender replies with a round of back-to-back bursts (up to 30 seconds). Every lost frame is simply replaced by the next fresh piece!
+
+8
+00:01:05.520 --> 00:01:15.010
+The receiver picks whichever rung gives the best measured goodput — dropping fast after 4 misses (or 2 dark rounds).
+
+9
+00:01:15.010 --> 00:01:25.960
+Every frame carries a session-seeded CRC-16 so neighbors' signals are ignored, plus a keyed CRC-32 on every block (fail-closed!).
+
+10
+00:01:25.960 --> 00:01:37.546
+On the bench and on air, the Carousel is 35–45% faster — and completes deep-fading NVIS links where stop-and-wait hit 0 of 20!

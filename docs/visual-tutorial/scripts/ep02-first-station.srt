@@ -1,0 +1,43 @@
+1
+00:00:00,000 --> 00:00:05,450
+Ready to get on the air? The easiest starting point is mercury-ui — the all-in-one app.
+
+2
+00:00:05,450 --> 00:00:13,480
+The modem engine runs right inside the window. You see live telemetry, the waterfall, and a built-in chat client.
+
+3
+00:00:13,480 --> 00:00:24,930
+Best part: its In app mode leaves TCP ports 8300, 8301, and 8100 free for Pat, VarAC, or UUCP!
+
+4
+00:00:24,930 --> 00:00:35,280
+Step 1: Open Settings → Soundcards and pick your radio's USB audio device (ALSA on Linux, WASAPI on Windows, CoreAudio on Mac).
+
+5
+00:00:35,280 --> 00:00:46,790
+Step 2: Pick how Mercury keys your radio (PTT) — Hamlib CAT, Serial RTS, CM108 GPIO, or None if another app keys it.
+
+6
+00:00:46,790 --> 00:00:57,000
+Test safely first! Run mercury -Q for a 1-second key check, or use TUNE (1 kHz tone with a hard 60-second safety stop).
+
+7
+00:00:57,000 --> 00:01:05,630
+Now watch the live Waterfall: frequency runs left-to-right, time scrolls down, and bright colors mean radio signals.
+
+8
+00:01:05,630 --> 00:01:16,020
+Every Mercury mode sits right on 1500 Hz! Keep your radio in USB (Upper Sideband) with a wide filter (≥ 2.4 kHz).
+
+9
+00:01:16,020 --> 00:01:25,740
+Watch two numbers: SNR (signal above noise) and Freq Offset (keep within ±50 Hz for OFDM modes).
+
+10
+00:01:25,740 --> 00:01:34,650
+Time for your first link! Open Mercury Client, type your callsign (MYCALL), and turn LISTEN ON.
+
+11
+00:01:34,650 --> 00:01:42,617
+Click CONNECT to call a peer. Mercury sends CALL2 frames, locks in a session, and delivers your messages cleanly!

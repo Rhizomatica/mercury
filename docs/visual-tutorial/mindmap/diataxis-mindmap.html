@@ -1,0 +1,519 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Mercury HF Modem — Diátaxis Interactive Mindmap</title>
+<style>
+  :root {
+    --bg: #0b1018;
+    --panel: #121a26;
+    --border: #253349;
+    --text: #e8eff8;
+    --muted: #93a6c2;
+    --tut: #4ade80;
+    --exp: #ff7a1a;
+    --how: #38bdf8;
+    --ref: #c084fc;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+  }
+  header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 14px 22px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+  }
+  .brand { display: flex; align-items: center; gap: 12px; }
+  .badge {
+    background: rgba(255,122,26,0.18);
+    border: 1px solid var(--exp);
+    color: #ffb178;
+    font-size: 12px;
+    font-weight: 700;
+    padding: 3px 9px;
+    border-radius: 999px;
+  }
+  h1 { font-size: 18px; letter-spacing: 0.2px; }
+  .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .pill {
+    background: #172233;
+    border: 1px solid var(--border);
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 600;
+    padding: 6px 12px;
+    border-radius: 999px;
+    cursor: pointer;
+    transition: all 0.2s;
+    text-decoration: none;
+  }
+  .pill:hover { border-color: #647c9e; transform: translateY(-1px); }
+  .pill.active { background: #24344d; border-color: #fff; }
+  .pill.tut.active { border-color: var(--tut); color: var(--tut); }
+  .pill.exp.active { border-color: var(--exp); color: var(--exp); }
+  .pill.how.active { border-color: var(--how); color: var(--how); }
+  .pill.ref.active { border-color: var(--ref); color: var(--ref); }
+
+  main {
+    flex: 1;
+    display: grid;
+    grid-template-columns: 1fr 340px;
+    min-height: 0;
+  }
+  @media (max-width: 1020px) {
+    main { grid-template-columns: 1fr; }
+    aside { border-left: none; border-top: 1px solid var(--border); }
+  }
+  .canvas-wrap {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    overflow: hidden;
+    background: radial-gradient(circle at 50% 50%, #152133 0%, #0b1018 72%);
+  }
+  svg#mindmap {
+    width: 100%;
+    height: auto;
+    max-height: calc(100vh - 96px);
+    filter: drop-shadow(0 12px 32px rgba(0,0,0,0.45));
+  }
+  .node-group { cursor: pointer; transition: opacity 0.25s, transform 0.2s; }
+  .node-group:hover .node-box { stroke-width: 2.6; filter: brightness(1.15); }
+  .dimmed { opacity: 0.16; }
+
+  aside {
+    background: var(--panel);
+    border-left: 1px solid var(--border);
+    padding: 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    overflow-y: auto;
+  }
+  .q-tag {
+    display: inline-block;
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: 0.8px;
+    text-transform: uppercase;
+    padding: 4px 10px;
+    border-radius: 999px;
+  }
+  aside h2 { font-size: 20px; line-height: 1.25; }
+  aside p { color: var(--muted); font-size: 14px; line-height: 1.5; }
+  .topic-list { list-style: none; display: flex; flex-direction: column; gap: 9px; }
+  .topic-list li {
+    background: #172130;
+    border: 1px solid #24344c;
+    border-left: 3px solid var(--exp);
+    padding: 10px 12px;
+    border-radius: 8px;
+    font-size: 13.5px;
+    line-height: 1.45;
+  }
+  .cta {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    background: var(--exp);
+    color: #0b1018;
+    font-weight: 800;
+    font-size: 14px;
+    padding: 11px 16px;
+    border-radius: 10px;
+    text-decoration: none;
+    margin-top: 6px;
+    transition: transform 0.15s, filter 0.15s;
+  }
+  .cta:hover { transform: translateY(-1px); filter: brightness(1.08); }
+  .axis-note {
+    margin-top: auto;
+    padding-top: 14px;
+    border-top: 1px solid var(--border);
+    font-size: 12px;
+    color: var(--muted);
+    line-height: 1.5;
+  }
+  @keyframes pulseRing {
+    0%, 100% { r: 74; opacity: 0.55; }
+    50% { r: 84; opacity: 0.15; }
+  }
+  .pulse-ring { animation: pulseRing 3s ease-in-out infinite; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <a class="pill" href="../index.html">← Hub</a>
+    <h1>Mercury HF Modem — Diátaxis Mindmap</h1>
+    <span class="badge">v1.9.27 · Carousel 2.0</span>
+  </div>
+  <div class="controls">
+    <button class="pill active" data-filter="all">All Quadrants</button>
+    <button class="pill tut" data-filter="tutorials">🎓 Tutorials</button>
+    <button class="pill exp" data-filter="explanation">💡 Explanation</button>
+    <button class="pill how" data-filter="howto">🛠️ How-To Guides</button>
+    <button class="pill ref" data-filter="reference">📚 Reference</button>
+  </div>
+</header>
+
+<main>
+  <div class="canvas-wrap">
+    <svg id="mindmap" viewBox="0 0 1280 760" xmlns="http://www.w3.org/2000/svg" aria-label="Mercury Diátaxis Mindmap">
+      <defs>
+        <radialGradient id="hubGrad" cx="50%" cy="40%" r="60%">
+          <stop offset="0%" stop-color="#ff9442"/>
+          <stop offset="100%" stop-color="#d95300"/>
+        </radialGradient>
+        <filter id="glow" x="-30%" y="-30%" width="160%" height="160%">
+          <feGaussianBlur stdDeviation="5" result="b"/>
+          <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+        </filter>
+      </defs>
+
+      <!-- Diátaxis Axes (Practical vs Theoretical, Learning vs Working) -->
+      <line x1="640" y1="36" x2="640" y2="724" stroke="#22324a" stroke-width="1.5" stroke-dasharray="6 6"/>
+      <line x1="40" y1="380" x2="1240" y2="380" stroke="#22324a" stroke-width="1.5" stroke-dasharray="6 6"/>
+
+      <text x="640" y="24" fill="#6f85a6" font-size="12" font-weight="700" text-anchor="middle" letter-spacing="1.4">▲ PRACTICAL · HANDS-ON ACTION</text>
+      <text x="640" y="746" fill="#6f85a6" font-size="12" font-weight="700" text-anchor="middle" letter-spacing="1.4">▼ THEORETICAL · KNOWLEDGE &amp; SPECS</text>
+      <text x="24" y="372" fill="#6f85a6" font-size="11.5" font-weight="700" letter-spacing="1">◄ LEARNING &amp; STUDYING</text>
+      <text x="1256" y="372" fill="#6f85a6" font-size="11.5" font-weight="700" text-anchor="end" letter-spacing="1">OPERATING &amp; WORKING ►</text>
+
+      <!-- Quadrant Corner Labels -->
+      <text x="58" y="64" fill="#4ade80" font-size="15" font-weight="800" letter-spacing="0.8">🎓 TUTORIALS</text>
+      <text x="58" y="82" fill="#77b892" font-size="11.5">Guided first steps for beginners</text>
+
+      <text x="1222" y="64" fill="#38bdf8" font-size="15" font-weight="800" text-anchor="end" letter-spacing="0.8">🛠️ HOW-TO GUIDES</text>
+      <text x="1222" y="82" fill="#75adc7" font-size="11.5" text-anchor="end">Real-world station &amp; app recipes</text>
+
+      <text x="58" y="694" fill="#ff7a1a" font-size="15" font-weight="800" letter-spacing="0.8">💡 EXPLANATION</text>
+      <text x="58" y="712" fill="#c78d66" font-size="11.5">How &amp; why Mercury beats HF fading</text>
+
+      <text x="1222" y="694" fill="#c084fc" font-size="15" font-weight="800" text-anchor="end" letter-spacing="0.8">📚 REFERENCE</text>
+      <text x="1222" y="712" fill="#a888c7" font-size="11.5" text-anchor="end">Exact modes, ports, TNC &amp; INI specs</text>
+
+      <!-- Dynamic Branches Layer -->
+      <g id="edges"></g>
+      <g id="nodes"></g>
+
+      <!-- Center Hub -->
+      <g transform="translate(640,380)">
+        <circle class="pulse-ring" r="74" fill="none" stroke="#ff7a1a" stroke-width="2"/>
+        <circle r="68" fill="url(#hubGrad)" stroke="#ffd6b5" stroke-width="2.5" filter="url(#glow)"/>
+        <text y="-14" fill="#0b1018" font-size="18" font-weight="900" text-anchor="middle">MERCURY</text>
+        <text y="6" fill="#0b1018" font-size="11.5" font-weight="800" text-anchor="middle">HF DATA MODEM</text>
+        <text y="24" fill="#2b1200" font-size="10.5" font-weight="700" text-anchor="middle">v1.9.27 · Carousel 2.0</text>
+        <text y="40" fill="#2b1200" font-size="9.5" font-weight="700" text-anchor="middle">8 Visual Episodes</text>
+      </g>
+    </svg>
+  </div>
+
+  <aside id="inspector">
+    <span class="q-tag" id="ins-tag" style="background:#331a0a;color:#ff7a1a;">Diátaxis Map</span>
+    <h2 id="ins-title">Click any topic node to inspect</h2>
+    <p id="ins-desc">Every node on this map is verified against Mercury's C &amp; Go source code (v1.9.27) and linked directly to its animated YouTube-ready visual episode.</p>
+    <ul class="topic-list" id="ins-list">
+      <li style="border-left-color:#4ade80"><strong>Top-Left (Tutorials):</strong> Start here if you're brand new to Mercury or HF digital radio (Ep 01–02).</li>
+      <li style="border-left-color:#ff7a1a"><strong>Bottom-Left (Explanation):</strong> Visual analogies for the 7-rung ladder, Reed-Solomon Carousel, Zero-Collision Turns, and RaptorQ (Ep 03–05, 07).</li>
+      <li style="border-left-color:#38bdf8"><strong>Top-Right (How-To):</strong> Step-by-step wiring for DigiRig, AIOC, Hamlib, Hermes-Lite 2, Winlink/Pat, BPQ32, JNOS, Reticulum &amp; Broadcast Files (Ep 06–07).</li>
+      <li style="border-left-color:#c084fc"><strong>Bottom-Right (Reference):</strong> Exact 21-mode table, TNC cheat sheet, ports, troubleshooting &amp; opt-in RX lab (Ep 08).</li>
+    </ul>
+    <a class="cta" id="ins-cta" href="../episodes/ep01-meet-mercury.html">▶ Start Episode 01: Meet Mercury</a>
+    <div class="axis-note">
+      <strong>Reusable Artifacts:</strong> Canonical source data is stored in <code>mindmap/mindmap.json</code>, <code>mindmap.mmd</code> (Mermaid), and <code>mindmap.md</code>.
+    </div>
+  </aside>
+</main>
+
+<script>
+const BRANCHES = [
+  // TUTORIALS (Top-Left)
+  {
+    id: "t1", q: "tutorials", qLabel: "🎓 TUTORIAL", color: "#4ade80", bg: "#0f2e1e",
+    x: 245, y: 150, w: 280, h: 64,
+    title: "Ep 01 · Meet Mercury",
+    sub: "SSB radio → TCP link · Platforms · 3 UIs",
+    epFile: "../episodes/ep01-meet-mercury.html",
+    epLabel: "▶ Watch Episode 01",
+    desc: "Understand what Mercury does in plain English: turning any single-sideband HF radio into a resilient off-grid connection for email, chat, and files.",
+    topics: [
+      "What Mercury is: waveform + error correction + PTT + TCP sockets",
+      "Built by Rhizomatica for HERMES off-grid & emergency HF links",
+      "Runs on Linux/Raspberry Pi, Windows, macOS, iOS, Android & Sailfish OS",
+      "3 first-class UIs: Fyne single-binary GUI, Browser PWA, CLI + Qt"
+    ]
+  },
+  {
+    id: "t2", q: "tutorials", qLabel: "🎓 TUTORIAL", color: "#4ade80", bg: "#0f2e1e",
+    x: 215, y: 265, w: 280, h: 64,
+    title: "Ep 02 · Your First Station",
+    sub: "Soundcard · PTT -Q · Waterfall · First Link",
+    epFile: "../episodes/ep02-first-station.html",
+    epLabel: "▶ Watch Episode 02",
+    desc: "Hands-on walkthrough from launching mercury-ui to testing PTT, reading the 1500 Hz waterfall, and making your first ARQ connection.",
+    topics: [
+      "In-app Fyne GUI leaves ports 8300/8301/8100 free for external apps",
+      "Audio defaults (ALSA Linux, WASAPI Windows, CoreAudio macOS, AAudio Android)",
+      "1-second PTT safety test (-Q) & 1 kHz TUNE carrier (60 s auto-unkey)",
+      "Live 1500 Hz waterfall, SNR, carrier offset & MYCALL → LISTEN → CONNECT"
+    ]
+  },
+
+  // HOW-TO GUIDES (Top-Right)
+  {
+    id: "h1", q: "howto", qLabel: "🛠️ HOW-TO GUIDE", color: "#38bdf8", bg: "#0c2438",
+    x: 1030, y: 130, w: 290, h: 62,
+    title: "Ep 06 · Radios & Hermes-Lite 2",
+    sub: "DigiRig · AIOC · Hamlib · Direct HL2 SDR",
+    epFile: "../episodes/ep06-radios-and-apps.html",
+    epLabel: "▶ Watch Episode 06",
+    desc: "Exact recipes to key any HF transceiver or go completely cable-free with a network-attached Hermes-Lite 2 SDR.",
+    topics: [
+      "DigiRig Mobile (serial RTS) & AIOC (serial both+invert or CM108 GPIO 3)",
+      "Hamlib CAT PTT (serial, rigctld, and driverless Direct USB on Android)",
+      "sBitx shared memory (-S / hermes_shm) or host-controlled PTT (none)",
+      "Hermes-Lite 2 (-x hl2): Ethernet I/Q, USB DSP, -F frequency safety lock"
+    ]
+  },
+  {
+    id: "h2", q: "howto", qLabel: "🛠️ HOW-TO GUIDE", color: "#38bdf8", bg: "#0c2438",
+    x: 1055, y: 222, w: 290, h: 62,
+    title: "Ep 06 · Ham Apps & Reticulum",
+    sub: "Winlink/Pat · BPQ32 · JNOS · Reticulum Mesh",
+    epFile: "../episodes/ep06-radios-and-apps.html",
+    epLabel: "▶ Watch Episode 06",
+    desc: "Plug existing VARA-aware ham apps and Reticulum off-grid mesh networking directly into Mercury.",
+    topics: [
+      "Winlink/Pat, VarAC, vARIM & UUCP over VARA-compatible ports 8300/8301",
+      "BPQ32/LinBPQ scanning gateways: PENDING renewal, hop flush & call_max_s",
+      "JNOS 2.0 BBS-to-BBS & Linux telnet over HF via jnostun (no IP on air)",
+      "Reticulum (RNS) mesh on KISS port 8100 — must use -m 0 (DATAC1, 507 B)"
+    ]
+  },
+  {
+    id: "h3", q: "howto", qLabel: "🛠️ HOW-TO GUIDE", color: "#38bdf8", bg: "#0c2438",
+    x: 1030, y: 312, w: 290, h: 62,
+    title: "Ep 07 · Broadcast & Remote Pi",
+    sub: "RaptorQ Files · Beacons 0x07 · WebSocket -G",
+    epFile: "../episodes/ep07-broadcast-fountain.html",
+    epLabel: "▶ Watch Episode 07",
+    desc: "Broadcast files one-way to unlimited listeners, send HERMES beacons, and run Mercury headless on a Raspberry Pi at the antenna.",
+    topics: [
+      "GUI Broadcast File panel & CLI bcast_file_tool (DATAC4..QAM16C2)",
+      "Both ends must match mode; sizing cycles for fading paths (-c 0 repeats)",
+      "HERMES position beacons (packet type 0x07, BEACONMODE DATAC16/MFSK)",
+      "Remote Raspberry Pi with -G (WS/WSS port 10000) + Browser PWA"
+    ]
+  },
+
+  // EXPLANATION (Bottom-Left)
+  {
+    id: "e1", q: "explanation", qLabel: "💡 EXPLANATION", color: "#ff7a1a", bg: "#331a0a",
+    x: 245, y: 452, w: 290, h: 62,
+    title: "Ep 03 · 7-Rung Speed Ladder",
+    sub: "MFSK −14 dB → QAM16C2W 3.9 kbps @ 1500 Hz",
+    epFile: "../episodes/ep03-speed-ladder.html",
+    epLabel: "▶ Watch Episode 03",
+    desc: "Why the ionosphere breaks normal TCP, and how Mercury's per-bandwidth 7-rung ladders centered on 1500 Hz span −14 dB to 3.9 kbps.",
+    topics: [
+      "Ionosphere multipath, NVIS 7 ms echoes, Rayleigh fading & half-duplex",
+      "BW2300/2750: MFSK → MFSK2K → PSK3 → DATAC3 → DATAC1 → DATAC17(W) → QAM16C2(W)",
+      "BW500 own ladder: MFSK500 → DATAC15 → DATAC4 → DATAC3 → DATAN1 → QAM16N1 → QAM16N2",
+      "DATAC16 (connects/weak) + fast PSKC (1.42 s ≥ +3 dB); ±50 Hz OFDM vs ±100 Hz MFSK"
+    ]
+  },
+  {
+    id: "e2", q: "explanation", qLabel: "💡 EXPLANATION", color: "#ff7a1a", bg: "#331a0a",
+    x: 215, y: 538, w: 290, h: 62,
+    title: "Ep 04 · Erasure Carousel ARQ",
+    sub: "Reed-Solomon GF(256) · Receiver-Driven POLLs",
+    epFile: "../episodes/ep04-carousel-arq.html",
+    epLabel: "▶ Watch Episode 04",
+    desc: "The 'Magic Puzzle Pieces' engine inside Mercury 2.0: lost frames are never resent as such — any new piece rebuilds the block.",
+    topics: [
+      "Systematic Cauchy Reed-Solomon GF(256): any K of 96 pieces rebuilds block",
+      "23 or 24-byte session pieces survive speed changes with zero re-encoding",
+      "Receiver drives with 14-byte POLLs; no sequence numbers or per-frame ACKs",
+      "Session-seeded CRC-16 + fail-closed keyed CRC-32 prevent silent corruption"
+    ]
+  },
+  {
+    id: "e3", q: "explanation", qLabel: "💡 EXPLANATION", color: "#ff7a1a", bg: "#331a0a",
+    x: 260, y: 624, w: 290, h: 62,
+    title: "Ep 05 · Zero-Collision Turns",
+    sub: "Master M / Slots S · 0.64 s Tones · TLA+ Proofs",
+    epFile: "../episodes/ep05-turns-and-tones.html",
+    epLabel: "▶ Watch Episode 05",
+    desc: "The 'Single-Lane Mountain Bridge' model: how Mercury eliminates hidden-node collisions in deep fades and proves it mathematically.",
+    topics: [
+      "Caller is sole Timing Master (M); Callee (S) keys only in anchored slots",
+      "0 collisions in 960 deep-fade sim runs (NAV headers no longer needed)",
+      "0.64 s session-keyed Welch-Costas ACK/BREAK tone patterns down to −14 dB",
+      "Formally verified with TLA+ / TLAPS (823 obligations) & car_explore"
+    ]
+  },
+
+  // REFERENCE & LAB (Bottom-Right)
+  {
+    id: "r1", q: "reference", qLabel: "📚 REFERENCE", color: "#c084fc", bg: "#241438",
+    x: 1030, y: 452, w: 290, h: 62,
+    title: "Ep 08 · 21 Modes & Wire Map",
+    sub: "Modes 0..20 · Ports 8300/8301/8100/10000",
+    epFile: "../episodes/ep08-reference-and-lab.html",
+    epLabel: "▶ Watch Episode 08",
+    desc: "Code-verified lookup tables of all 21 modem modes, TCP/UDP ports, framer packet types (0x0..0x7), and Protocol 2.0 minor 3 compatibility.",
+    topics: [
+      "Indices 0..20 including DATAC17W/QAM16C2W, DATAN1/QAM16N1/N2, MFSK2K, PSK3, PSKC",
+      "Per-BW ARQ ladders vs Broadcast File modes (≥53 B) vs Reticulum (≥500 B)",
+      "On-air compatibility: 1.9.27 (minor 3) connects only to 1.9.27 — upgrade both ends!",
+      "Ports: 8300 ctrl, 8301 data, 8100 KISS, 10000 WS/HTTP, UDP 1024 HL2"
+    ]
+  },
+  {
+    id: "r2", q: "reference", qLabel: "📚 REFERENCE", color: "#c084fc", bg: "#241438",
+    x: 1055, y: 538, w: 290, h: 62,
+    title: "Ep 08 · TNC & Troubleshooting",
+    sub: "VARA Commands · QDX · vARIM · MONITOR",
+    epFile: "../episodes/ep08-reference-and-lab.html",
+    epLabel: "▶ Watch Episode 08",
+    desc: "Essential TNC commands, INI defaults, and field-tested fixes for real-world stations.",
+    topics: [
+      "TNC commands: MYCALL, LISTEN, CONNECT, BW*, MODE, MONITOR, TUNE, ABORT",
+      "FSK-only radios (QDX): mfsk_tx_only = true; older vARIM: max_keydown_s = 16",
+      "Why BUSYDETECT is OFF by default & needs ≥1.8 kHz RX filter when enabled",
+      "Rotating logs (log_max_mb = 20), UTC timestamps & JSONL (-v -d -L -J)"
+    ]
+  },
+  {
+    id: "r3", q: "reference", qLabel: "📚 REFERENCE & LAB", color: "#c084fc", bg: "#241438",
+    x: 1015, y: 624, w: 290, h: 62,
+    title: "Ep 08 · Crypto, Notch & RX Lab",
+    sub: "Noise_KK · rx_notch · Opt-In RX Decoders",
+    epFile: "../episodes/ep08-reference-and-lab.html",
+    epLabel: "▶ Watch Episode 08",
+    desc: "Optional encryption (v1.9.27), carrier notch, Watterson bench, and opt-in experimental receiver decoders (all OFF by default).",
+    topics: [
+      "Optional Noise_KK ARQ & XChaCha20 broadcast encryption ([crypto] mode = off)",
+      "Upstream [audio] rx_notch (removes up to 4 steady carriers) & rx_early_stop",
+      "ITU-R F.1487 / CCIR 520-2 Watterson simulator (26/26 MATLAB checks)",
+      "Experimental RX lab (all OFF): rx_chanest, rx_cp_recycle, rx_profile_track, blanker, DD, known_bits"
+    ]
+  }
+];
+
+const edgesG = document.getElementById("edges");
+const nodesG = document.getElementById("nodes");
+
+function renderMap() {
+  edgesG.innerHTML = "";
+  nodesG.innerHTML = "";
+
+  BRANCHES.forEach(b => {
+    const isLeft = b.x < 640;
+    const x1 = 640 + (isLeft ? -66 : 66);
+    const y1 = 380;
+    const x2 = b.x + (isLeft ? b.w / 2 : -b.w / 2);
+    const y2 = b.y;
+    const cx1 = 640 + (isLeft ? -185 : 185);
+    const cx2 = x2 + (isLeft ? 80 : -80);
+
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("d", `M ${x1} ${y1} C ${cx1} ${y1}, ${cx2} ${y2}, ${x2} ${y2}`);
+    path.setAttribute("fill", "none");
+    path.setAttribute("stroke", b.color);
+    path.setAttribute("stroke-width", "2.5");
+    path.setAttribute("stroke-opacity", "0.7");
+    path.dataset.q = b.q;
+    edgesG.appendChild(path);
+
+    const g = document.createElementNS("http://www.w3.org/2000/svg", "g");
+    g.setAttribute("class", "node-group");
+    g.dataset.q = b.q;
+    g.dataset.id = b.id;
+
+    const rect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+    rect.setAttribute("class", "node-box");
+    rect.setAttribute("x", b.x - b.w / 2);
+    rect.setAttribute("y", b.y - b.h / 2);
+    rect.setAttribute("width", b.w);
+    rect.setAttribute("height", b.h);
+    rect.setAttribute("rx", "12");
+    rect.setAttribute("fill", b.bg);
+    rect.setAttribute("stroke", b.color);
+    rect.setAttribute("stroke-width", "1.8");
+
+    const t1 = document.createElementNS("http://www.w3.org/2000/svg", "text");
+    t1.setAttribute("x", b.x - b.w / 2 + 14);
+    t1.setAttribute("y", b.y - 6);
+    t1.setAttribute("fill", "#f3f7fc");
+    t1.setAttribute("font-size", "14");
+    t1.setAttribute("font-weight", "800");
+    t1.textContent = b.title;
+
+    const t2 = document.createElementNS("http://www.w3.org/2000/svg", "text");
+    t2.setAttribute("x", b.x - b.w / 2 + 14);
+    t2.setAttribute("y", b.y + 15);
+    t2.setAttribute("fill", b.color);
+    t2.setAttribute("font-size", "11.5");
+    t2.setAttribute("font-weight", "600");
+    t2.textContent = b.sub;
+
+    g.appendChild(rect);
+    g.appendChild(t1);
+    g.appendChild(t2);
+    g.addEventListener("click", () => selectBranch(b));
+    nodesG.appendChild(g);
+  });
+}
+
+function selectBranch(b) {
+  const tag = document.getElementById("ins-tag");
+  tag.textContent = b.qLabel;
+  tag.style.background = b.bg;
+  tag.style.color = b.color;
+  tag.style.border = `1px solid ${b.color}`;
+
+  document.getElementById("ins-title").textContent = b.title;
+  document.getElementById("ins-desc").textContent = b.desc;
+
+  const ul = document.getElementById("ins-list");
+  ul.innerHTML = b.topics.map(t => `<li style="border-left-color:${b.color}">${t}</li>`).join("");
+
+  const cta = document.getElementById("ins-cta");
+  cta.href = b.epFile;
+  cta.textContent = b.epLabel;
+  cta.style.background = b.color;
+}
+
+document.querySelectorAll("[data-filter]").forEach(btn => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll("[data-filter]").forEach(x => x.classList.remove("active"));
+    btn.classList.add("active");
+    const f = btn.dataset.filter;
+    document.querySelectorAll("[data-q]").forEach(el => {
+      if (f === "all" || el.dataset.q === f) el.classList.remove("dimmed");
+      else el.classList.add("dimmed");
+    });
+  });
+});
+
+renderMap();
+</script>
+</body>
+</html>

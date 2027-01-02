@@ -1,0 +1,129 @@
+{
+  "slug": "ep01-meet-mercury",
+  "episodeNum": 1,
+  "diataxis": "tutorials",
+  "title": "Meet Mercury: Internet-Free Messaging Over HF Radio",
+  "scenes": [
+    {
+      "id": "s1",
+      "label": "Off-Grid Problem"
+    },
+    {
+      "id": "s2",
+      "label": "Radio-to-TCP Bridge"
+    },
+    {
+      "id": "s3",
+      "label": "Two Data Lanes"
+    },
+    {
+      "id": "s4",
+      "label": "Platforms & 3 UIs"
+    }
+  ],
+  "cues": [
+    {
+      "scene": "s1",
+      "dur": 6.02,
+      "reveal": "hook",
+      "text": "What happens when the internet, cell towers, and power grid all go dark?",
+      "audioDur": 5.67,
+      "padAfter": 0.35,
+      "spokenText": "What happens when the internet, cell towers, and power grid all go dark?"
+    },
+    {
+      "scene": "s1",
+      "dur": 8.11,
+      "reveal": "iono",
+      "text": "Shortwave <span class='sub-hi'>HF radio</span> bounces off the sky — reaching hundreds or thousands of kilometers with zero infrastructure.",
+      "audioDur": 7.76,
+      "padAfter": 0.35,
+      "spokenText": "Shortwave HF radio bounces off the sky — reaching hundreds or thousands of kilometers with zero infrastructure."
+    },
+    {
+      "scene": "s1",
+      "dur": 6.81,
+      "reveal": "hermes",
+      "text": "<span class='sub-hi'>Mercury</span> is a free, open-source software modem built by Rhizomatica for the HERMES project.",
+      "audioDur": 6.16,
+      "padAfter": 0.65,
+      "spokenText": "Mercury is a free, open-source software modem built by Rhizomatica for the HERMES project."
+    },
+    {
+      "scene": "s2",
+      "dur": 8.88,
+      "reveal": "bridge",
+      "text": "Think of Mercury as a smart bridge: it turns an ordinary <span class='sub-hi'>SSB</span> (voice) HF radio into a reliable computer data link.",
+      "audioDur": 8.53,
+      "padAfter": 0.35,
+      "spokenText": "Think of Mercury as a smart bridge: it turns an ordinary S S B (voice) HF radio into a reliable computer data link."
+    },
+    {
+      "scene": "s2",
+      "dur": 7.03,
+      "reveal": "handles",
+      "text": "Mercury handles the radio tones, error correction, retries, and <span class='sub-hi'>PTT</span> (Push-To-Talk) keying automatically.",
+      "audioDur": 6.68,
+      "padAfter": 0.35,
+      "spokenText": "Mercury handles the radio tones, error correction, retries, and P T T (Push-To-Talk) keying automatically."
+    },
+    {
+      "scene": "s2",
+      "dur": 8.16,
+      "reveal": "apps",
+      "text": "To your apps — like email, chat, Winlink, or BBS — Mercury looks like an ordinary <span class='sub-hi'>TCP network port</span>.",
+      "audioDur": 7.51,
+      "padAfter": 0.65,
+      "spokenText": "To your apps — like email, chat, Winlink, or BBS — Mercury looks like an ordinary T C P network port."
+    },
+    {
+      "scene": "s3",
+      "dur": 8.7,
+      "reveal": "arq",
+      "text": "Mercury gives you two lanes. First: <span class='sub-hi'>Carousel ARQ</span> on ports 8300/8301 — a reliable one-to-one link.",
+      "audioDur": 8.35,
+      "padAfter": 0.35,
+      "spokenText": "Mercury gives you two lanes. First: Carousel A R Q on ports 8300 and 8301 — a reliable one-to-one link."
+    },
+    {
+      "scene": "s3",
+      "dur": 9.31,
+      "reveal": "arq2",
+      "text": "It adapts speed from deep static whispers up to 3.9 kbps, guaranteeing files arrive byte-for-byte intact.",
+      "audioDur": 8.96,
+      "padAfter": 0.35,
+      "spokenText": "It adapts speed from deep static whispers up to 3.9 kilobits per second, guaranteeing files arrive byte-for-byte intact."
+    },
+    {
+      "scene": "s3",
+      "dur": 9.01,
+      "reveal": "bcast",
+      "text": "Second: <span class='sub-hi'>Broadcast mode</span> on port 8100 — one-way group chat, RaptorQ files, beacons, and Reticulum mesh.",
+      "audioDur": 8.36,
+      "padAfter": 0.65,
+      "spokenText": "Second: Broadcast mode on port 8100 — one-way group chat, RaptorQ files, beacons, and Reticulum mesh."
+    },
+    {
+      "scene": "s4",
+      "dur": 12.51,
+      "reveal": "platforms",
+      "text": "Mercury v1.9.27 runs on Linux, Raspberry Pi, Windows, macOS — plus iOS, Android on Google Play, and Sailfish OS.",
+      "audioDur": 12.16,
+      "padAfter": 0.35,
+      "spokenText": "Mercury version 1.9.27 runs on Linux, Raspberry Pi, Windows, macOS — plus iOS, Android on Google Play, and Sailfish OS."
+    },
+    {
+      "scene": "s4",
+      "dur": 8.567,
+      "reveal": "uis",
+      "text": "Choose the single-binary <span class='sub-hi'>Fyne GUI</span>, the zero-install <span class='sub-hi'>Web App</span>, or headless CLI — ready for Episode 2!",
+      "audioDur": 7.76,
+      "padAfter": 0.8,
+      "spokenText": "Choose the single-binary Fyne GUI, the zero-install Web App, or headless CLI — ready for Episode 2!"
+    }
+  ],
+  "audio": "../audio/ep01-meet-mercury.opus",
+  "ttsModel": "google/gemini-3.8-flash-tts",
+  "ttsVoice": "Sulafat",
+  "totalAudioDur": 93.106
+}

@@ -1,0 +1,39 @@
+1
+00:00:00,000 --> 00:00:09,710
+Imagine a single-lane mountain bridge in thick fog. On HF radio, 'I hear silence' does NOT mean the other station is quiet!
+
+2
+00:00:09,710 --> 00:00:18,400
+When both radios keep their own retry timers, they key up at the exact same second during fades — crashing head-on.
+
+3
+00:00:18,400 --> 00:00:25,770
+Mercury's solution is brilliantly simple: the Caller is the ONLY Timing Master (M) for the entire session.
+
+4
+00:00:25,770 --> 00:00:34,320
+The Callee (S) has NO blind timers. It only transmits inside reserved time slots anchored to an M frame it decoded.
+
+5
+00:00:34,320 --> 00:00:44,690
+M knows every slot it opened and stays clear of them — achieving 0 collisions in 960 deep-fade runs (no NAV headers needed!).
+
+6
+00:00:44,690 --> 00:00:54,360
+What if static drops below −10 dB, where even DATAC16 control frames fail? Mercury switches to Welch-Costas tone patterns.
+
+7
+00:00:54,360 --> 00:01:06,310
+Just 16 MFSK tones lasting 0.64 seconds — detected down to −14 dB SNR! Each session derives its own unique tone sequence.
+
+8
+00:01:06,310 --> 00:01:17,000
+Patterns send ultra-fast floor ACKs, BREAK hints, and instant DISCONNECT replies — 4.8× shorter than a DATAC16 frame.
+
+9
+00:01:17,000 --> 00:01:31,030
+Even connecting is smart: callers try 2–4 fast DATAC16 CALLs first, then alternate with MFSK; listeners hear BOTH 1 kHz &amp; 500 Hz floors.
+
+10
+00:01:31,030 --> 00:01:44,876
+Best of all: Mercury's blocks, turns, rungs, connects, and teardowns are formally verified in TLA+ &amp; TLAPS (823 mathematical proofs)!

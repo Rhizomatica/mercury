@@ -1,0 +1,129 @@
+{
+  "slug": "ep02-first-station",
+  "episodeNum": 2,
+  "diataxis": "tutorials",
+  "title": "Your First Mercury Station: Audio, Waterfall & First Link",
+  "scenes": [
+    {
+      "id": "s1",
+      "label": "Launch mercury-ui"
+    },
+    {
+      "id": "s2",
+      "label": "Audio & PTT Check"
+    },
+    {
+      "id": "s3",
+      "label": "Reading the Waterfall"
+    },
+    {
+      "id": "s4",
+      "label": "Your First ARQ Link"
+    }
+  ],
+  "cues": [
+    {
+      "scene": "s1",
+      "dur": 5.45,
+      "reveal": "launch",
+      "text": "Ready to get on the air? The easiest starting point is <span class='sub-hi'>mercury-ui</span> — the all-in-one app.",
+      "audioDur": 5.1,
+      "padAfter": 0.35,
+      "spokenText": "Ready to get on the air? The easiest starting point is Mercury U I — the all-in-one app."
+    },
+    {
+      "scene": "s1",
+      "dur": 8.03,
+      "reveal": "inapp",
+      "text": "The modem engine runs right inside the window. You see live telemetry, the waterfall, and a built-in chat client.",
+      "audioDur": 7.68,
+      "padAfter": 0.35,
+      "spokenText": "The modem engine runs right inside the window. You see live telemetry, the waterfall, and a built-in chat client."
+    },
+    {
+      "scene": "s1",
+      "dur": 11.45,
+      "reveal": "ports",
+      "text": "Best part: its <span class='sub-hi'>In app</span> mode leaves TCP ports 8300, 8301, and 8100 free for Pat, VarAC, or UUCP!",
+      "audioDur": 10.8,
+      "padAfter": 0.65,
+      "spokenText": "Best part: its In app mode leaves T C P ports 8300, 8301, and 8100 free for Pat, VarAC, or UUCP!"
+    },
+    {
+      "scene": "s2",
+      "dur": 10.35,
+      "reveal": "audio",
+      "text": "Step 1: Open Settings → Soundcards and pick your radio's USB audio device (ALSA on Linux, WASAPI on Windows, CoreAudio on Mac).",
+      "audioDur": 10.0,
+      "padAfter": 0.35,
+      "spokenText": "Step 1: Open Settings , then Soundcards and pick your radio's USB audio device (ALSA on Linux, WASA P I on Windows, CoreAudio on Mac)."
+    },
+    {
+      "scene": "s2",
+      "dur": 11.51,
+      "reveal": "ptt",
+      "text": "Step 2: Pick how Mercury keys your radio (PTT) — Hamlib CAT, Serial RTS, CM108 GPIO, or None if another app keys it.",
+      "audioDur": 11.16,
+      "padAfter": 0.35,
+      "spokenText": "Step 2: Pick how Mercury keys your radio (P T T) — Hamlib CAT, Serial RTS, C M 108 GPIO, or None if another app keys it."
+    },
+    {
+      "scene": "s2",
+      "dur": 10.21,
+      "reveal": "safety",
+      "text": "Test safely first! Run <span class='sub-hi'>mercury -Q</span> for a 1-second key check, or use <span class='sub-hi'>TUNE</span> (1 kHz tone with a hard 60-second safety stop).",
+      "audioDur": 9.56,
+      "padAfter": 0.65,
+      "spokenText": "Test safely first! Run mercury dash Q for a 1-second key check, or use TUNE (1 kilohertz tone with a hard 60-second safety stop)."
+    },
+    {
+      "scene": "s3",
+      "dur": 8.63,
+      "reveal": "wf",
+      "text": "Now watch the live <span class='sub-hi'>Waterfall</span>: frequency runs left-to-right, time scrolls down, and bright colors mean radio signals.",
+      "audioDur": 8.28,
+      "padAfter": 0.35,
+      "spokenText": "Now watch the live Waterfall: frequency runs left-to-right, time scrolls down, and bright colors mean radio signals."
+    },
+    {
+      "scene": "s3",
+      "dur": 10.39,
+      "reveal": "center",
+      "text": "Every Mercury mode sits right on <span class='sub-hi'>1500 Hz</span>! Keep your radio in USB (Upper Sideband) with a wide filter (≥ 2.4 kHz).",
+      "audioDur": 10.04,
+      "padAfter": 0.35,
+      "spokenText": "Every Mercury mode sits right on 1500 hertz! Keep your radio in USB (Upper Sideband) with a wide filter (at least 2.4 kilohertz)."
+    },
+    {
+      "scene": "s3",
+      "dur": 9.72,
+      "reveal": "meters",
+      "text": "Watch two numbers: <span class='sub-hi'>SNR</span> (signal above noise) and <span class='sub-hi'>Freq Offset</span> (keep within ±50 Hz for OFDM modes).",
+      "audioDur": 9.07,
+      "padAfter": 0.65,
+      "spokenText": "Watch two numbers: S N R (signal above noise) and Freq Offset (keep within plus or minus 50 hertz for O F D M modes)."
+    },
+    {
+      "scene": "s4",
+      "dur": 8.91,
+      "reveal": "steps",
+      "text": "Time for your first link! Open <span class='sub-hi'>Mercury Client</span>, type your callsign (<span class='sub-hi'>MYCALL</span>), and turn <span class='sub-hi'>LISTEN ON</span>.",
+      "audioDur": 8.56,
+      "padAfter": 0.35,
+      "spokenText": "Time for your first link! Open Mercury Client, type your callsign (MYCALL), and turn LISTEN ON."
+    },
+    {
+      "scene": "s4",
+      "dur": 7.967,
+      "reveal": "qso",
+      "text": "Click <span class='sub-hi'>CONNECT</span> to call a peer. Mercury sends CALL2 frames, locks in a session, and delivers your messages cleanly!",
+      "audioDur": 7.16,
+      "padAfter": 0.8,
+      "spokenText": "Click CONNECT to call a peer. Mercury sends CALL2 frames, locks in a session, and delivers your messages cleanly!"
+    }
+  ],
+  "audio": "../audio/ep02-first-station.opus",
+  "ttsModel": "google/gemini-3.8-flash-tts",
+  "ttsVoice": "Sulafat",
+  "totalAudioDur": 102.617
+}

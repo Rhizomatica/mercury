@@ -1,0 +1,409 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Ep 06 · Wiring Any Radio, Hermes-Lite 2 &amp; Your Favorite Apps</title>
+<link rel="stylesheet" href="../assets/theme.css">
+</head>
+<body>
+<div class="app-shell">
+  <header class="top-bar">
+    <div class="top-left">
+      <a class="nav-btn" href="../index.html">← Hub</a>
+      <a class="nav-btn" href="../mindmap/diataxis-mindmap.html">Mindmap</a>
+      <span class="ep-badge howto">🛠️ How-To · Ep 06</span>
+      <span class="top-title">Wiring Any Radio, Hermes-Lite 2 &amp; Your Favorite Apps</span>
+    </div>
+    <div class="top-right">
+      <a class="nav-btn" href="ep05-turns-and-tones.html">← Ep 05</a>
+      <button class="nav-btn" id="dlSrtBtn">⬇ .SRT</button>
+      <button class="nav-btn" id="dlVttBtn">⬇ .VTT</button>
+      <button class="nav-btn" id="recBtn">🎬 Record (R)</button>
+      <a class="nav-btn primary" href="ep07-broadcast-fountain.html">Ep 07 →</a>
+    </div>
+  </header>
+
+  <div class="stage-viewport">
+    <div class="stage" id="stage">
+      <div class="stage-hud">
+        <div class="stage-brand"><span class="dot"></span> MERCURY v1.9.27 · EP 06</div>
+        <div class="stage-scene-tag" id="stageSceneTag">PTT Wiring Recipes</div>
+      </div>
+
+      <!-- SCENE 1: PTT Wiring Recipes -->
+      <div class="scene active" data-scene="s1">
+        <svg viewBox="0 0 1280 720" xmlns="http://www.w3.org/2000/svg">
+          <text x="640" y="94" fill="#eef4fc" font-size="34" font-weight="900" text-anchor="middle">Copy-Paste PTT Recipes in mercury.ini</text>
+
+          <!-- Card 1: Serial (DigiRig / AIOC) -->
+          <g data-reveal="serial" transform="translate(75,142)">
+            <rect width="356" height="404" rx="16" fill="#111d2e" stroke="#38bdf8" stroke-width="2.2"/>
+            <text x="178" y="38" fill="#38bdf8" font-size="18.5" font-weight="900" text-anchor="middle">DigiRig &amp; Serial Cables</text>
+            <rect x="20" y="60" width="316" height="122" rx="10" fill="#09111d" stroke="#2c4466"/>
+            <g font-family="monospace" font-size="13" fill="#7dd3fc">
+              <text x="34" y="88" fill="#93a7c4">[ptt]</text>
+              <text x="34" y="110">method = serial</text>
+              <text x="34" y="132">device = /dev/ttyUSB0  # or COM7</text>
+              <text x="34" y="154">line   = rts           # default</text>
+              <text x="34" y="172">invert = none</text>
+            </g>
+            <rect x="20" y="200" width="316" height="114" rx="10" fill="#122134" stroke="#38bdf8"/>
+            <text x="34" y="226" fill="#fff" font-size="14" font-weight="800">All-In-One Cable (AIOC) Serial:</text>
+            <text x="34" y="252" fill="#7dd3fc" font-family="monospace" font-size="13">line   = both</text>
+            <text x="34" y="274" fill="#7dd3fc" font-family="monospace" font-size="13">invert = rts</text>
+            <text x="34" y="300" fill="#93a7c4" font-size="12">No baud rate needed — pure modem pins!</text>
+            <text x="178" y="376" fill="#4ade80" font-size="13" font-weight="700" text-anchor="middle">CLI: mercury -P serial -A COM7</text>
+          </g>
+
+          <!-- Card 2: CM108 GPIO -->
+          <g data-reveal="cm108" transform="translate(462,142)">
+            <rect width="356" height="404" rx="16" fill="#111d2e" stroke="#4ade80" stroke-width="2.2"/>
+            <text x="178" y="38" fill="#4ade80" font-size="18.5" font-weight="900" text-anchor="middle">CM108 / CM119 / AIOC HID</text>
+            <rect x="20" y="60" width="316" height="98" rx="10" fill="#09111d" stroke="#2c4466"/>
+            <g font-family="monospace" font-size="13" fill="#86efac">
+              <text x="34" y="88" fill="#93a7c4">[ptt]</text>
+              <text x="34" y="112">method     = cm108</text>
+              <text x="34" y="136">cm108_gpio = 3    # pin 1..4</text>
+            </g>
+            <g transform="translate(24,184)" font-size="13.5" fill="#dce6f5">
+              <text y="16">✓ <tspan font-weight="700" fill="#fff">Auto-detected!</tspan> No COM/tty path needed.</text>
+              <text y="48">✓ Works on Linux, Windows &amp; macOS.</text>
+              <text y="80">✓ Linux talks to /dev/hidraw directly</text>
+              <text y="100" fill="#93a7c4" font-size="12.5">   (add udev rule for non-root access).</text>
+              <text y="134">✓ Windows bundles hidapi in-tree.</text>
+            </g>
+            <text x="178" y="376" fill="#4ade80" font-size="13" font-weight="700" text-anchor="middle">CLI: mercury -P cm108</text>
+          </g>
+
+          <!-- Card 3: Hamlib & sBitx -->
+          <g data-reveal="hamlib" transform="translate(849,142)">
+            <rect width="356" height="404" rx="16" fill="#111d2e" stroke="#ff7a1a" stroke-width="2.2"/>
+            <text x="178" y="38" fill="#ff7a1a" font-size="18.5" font-weight="900" text-anchor="middle">Hamlib CAT &amp; sBitx</text>
+            <rect x="20" y="60" width="316" height="132" rx="10" fill="#09111d" stroke="#2c4466"/>
+            <g font-family="monospace" font-size="12.5" fill="#ffd2ad">
+              <text x="34" y="86" fill="#93a7c4">[ptt]  # e.g. Icom IC-7300</text>
+              <text x="34" y="108">method       = hamlib</text>
+              <text x="34" y="130">hamlib_model = 3073  # mercury -K</text>
+              <text x="34" y="152">device       = /dev/ttyUSB0</text>
+              <text x="34" y="174">hamlib_serial_speed = 19200</text>
+            </g>
+            <g transform="translate(24,212)" font-size="13" fill="#dce6f5">
+              <text y="14">• Also supports <tspan fill="#7dd3fc" font-weight="700">rigctld</tspan> (127.0.0.1:4532)</text>
+              <text y="42">• Android/Sailfish: <tspan fill="#fbbf24" font-weight="700">Direct USB</tspan> CP210x!</text>
+              <text y="70">• Holds RTS/DTR low so IC-7300 won't</text>
+              <text y="88" fill="#93a7c4" font-size="12">  stick in TX (override via hamlib_conf).</text>
+              <text y="118">• sBitx: <tspan fill="#c084fc" font-weight="700">method = hermes_shm</tspan> (-S)</text>
+            </g>
+            <text x="178" y="376" fill="#ffd2ad" font-size="13" font-weight="700" text-anchor="middle">Default: method = none (host/VOX)</text>
+          </g>
+        </svg>
+      </div>
+
+      <!-- SCENE 2: Hermes-Lite 2 Cable-Free SDR -->
+      <div class="scene" data-scene="s2">
+        <svg viewBox="0 0 1280 720" xmlns="http://www.w3.org/2000/svg">
+          <text x="640" y="94" fill="#eef4fc" font-size="34" font-weight="900" text-anchor="middle">Cable-Free HF: Direct Hermes-Lite 2 SDR (-x hl2)</text>
+
+          <!-- Left: Mercury Computer -->
+          <g data-reveal="hl2" transform="translate(88,170)">
+            <rect width="340" height="295" rx="16" fill="#121e30" stroke="#4ade80" stroke-width="2.2"/>
+            <text x="170" y="38" fill="#4ade80" font-size="18" font-weight="900" text-anchor="middle">Mercury IS the SDR Host</text>
+            <g transform="translate(24,66)" font-size="13.5" fill="#dce6f5">
+              <text y="18">✓ Full built-in USB SSB DSP</text>
+              <text y="46">✓ 200–2950 Hz flat passband</text>
+              <text y="74">✓ &gt;60 dB image &amp; LSB rejection</text>
+              <text y="102">✓ Locked to HL2 48 kHz clock</text>
+              <text y="130">✓ Controls N2ADR band filters</text>
+              <text y="158">✓ Drops LNA to −12 dB on TX</text>
+              <text y="186">✓ Logs fwd/ref power &amp; ADC clip</text>
+            </g>
+          </g>
+
+          <!-- Center Ethernet Wire -->
+          <g data-reveal="hl2">
+            <line x1="432" y1="292" x2="774" y2="292" stroke="#c084fc" stroke-width="5" class="anim-flow"/>
+            <line x1="774" y1="338" x2="432" y2="338" stroke="#38bdf8" stroke-width="5" class="anim-flow-rev"/>
+            <rect x="466" y="218" width="274" height="58" rx="12" fill="#1f1535" stroke="#c084fc" stroke-width="1.8"/>
+            <text x="603" y="244" fill="#e9d5ff" font-size="14" font-weight="900" text-anchor="middle">Single Ethernet Cable!</text>
+            <text x="603" y="264" fill="#cbd5e1" font-size="12" text-anchor="middle">OpenHPSDR Proto 1 · UDP 1024 · ~3 Mbps</text>
+            <text x="603" y="372" fill="#7dd3fc" font-size="12.5" font-weight="700" text-anchor="middle">No soundcard · No rigctld · No PTT cable!</text>
+          </g>
+
+          <!-- Right: HL2 Box -->
+          <g data-reveal="hl2" transform="translate(780,170)">
+            <rect width="412" height="295" rx="16" fill="#1b142d" stroke="#c084fc" stroke-width="2.5"/>
+            <text x="206" y="42" fill="#e9d5ff" font-size="21" font-weight="900" text-anchor="middle">HERMES-LITE 2 (5 W SDR)</text>
+            <rect x="26" y="66" width="360" height="122" rx="10" fill="#0a0f1c" stroke="#c084fc"/>
+            <g font-family="monospace" font-size="13" fill="#e9d5ff">
+              <text x="42" y="94" fill="#4ade80">$ mercury -x hl2 -i auto -F 7074000</text>
+              <text x="42" y="122" fill="#93a7c4">[hl2]</text>
+              <text x="42" y="144">frequency_hz = 7074000  # USB dial</text>
+              <text x="42" y="166">rx_gain_db=20  tx_drive=128  pa=true</text>
+            </g>
+            <text x="206" y="222" fill="#cbd5e1" font-size="13" text-anchor="middle">Works on Linux, Windows, macOS, Android &amp; iOS!</text>
+            <text x="206" y="248" fill="#fbbf24" font-size="12.5" font-weight="700" text-anchor="middle">Tip: Use wired Ethernet (Wi-Fi power save can stutter TX).</text>
+            <text x="206" y="272" fill="#93a7c4" font-size="12" text-anchor="middle">One SDR host at a time (close Thetis/Quisk/SparkSDR first).</text>
+          </g>
+
+          <!-- Safety Lock Banner -->
+          <g data-reveal="hl2safe" transform="translate(88,486)">
+            <rect width="1104" height="68" rx="14" fill="#29170b" stroke="#ff7a1a" stroke-width="2"/>
+            <text x="552" y="30" fill="#ff7a1a" font-size="16" font-weight="900" text-anchor="middle">🛡 Built-In Transmit Safety Lock</text>
+            <text x="552" y="53" fill="#e2e8f0" font-size="13.5" text-anchor="middle">If frequency_hz = 0 (unset), Mercury receives safely and NEVER keys RF — preventing accidental out-of-band TX!</text>
+          </g>
+        </svg>
+      </div>
+
+      <!-- SCENE 3: VARA-Compatible Ham Apps -->
+      <div class="scene" data-scene="s3">
+        <svg viewBox="0 0 1280 720" xmlns="http://www.w3.org/2000/svg">
+          <text x="640" y="94" fill="#eef4fc" font-size="34" font-weight="900" text-anchor="middle">Plug-and-Play Ham Ecosystem (Ports 8300 / 8301)</text>
+
+          <!-- Center TNC Hub -->
+          <g data-reveal="vara" transform="translate(465,134)">
+            <rect width="350" height="72" rx="14" fill="#2c1709" stroke="#ff7a1a" stroke-width="2.4"/>
+            <text x="175" y="30" fill="#ff7a1a" font-size="17" font-weight="900" text-anchor="middle">Mercury VARA-Compatible TNC</text>
+            <text x="175" y="54" fill="#ffd2ad" font-family="monospace" font-size="13.5" text-anchor="middle">TCP 8300 (Control) · TCP 8301 (Data)</text>
+          </g>
+
+          <!-- 3 App Cards -->
+          <g data-reveal="vara" transform="translate(75,244)">
+            <rect width="356" height="304" rx="16" fill="#111d2e" stroke="#4ade80" stroke-width="2.2"/>
+            <text x="178" y="38" fill="#4ade80" font-size="18.5" font-weight="900" text-anchor="middle">Winlink (Pat), VarAC &amp; vARIM</text>
+            <g transform="translate(24,68)" font-size="13.5" fill="#dce6f5">
+              <text y="18">• Point VARA HF host to <tspan fill="#4ade80" font-family="monospace">127.0.0.1:8300</tspan></text>
+              <text y="50">• <tspan font-weight="700" fill="#fff">Pat / Winlink:</tspan> Periodic BUFFER keeps</text>
+              <text y="70" fill="#93a7c4" font-size="12.5">  transfers alive even during long fades.</text>
+              <text y="106">• <tspan font-weight="700" fill="#fff">vARIM 1.13+:</tspan> Needs zero tweaks (35 s).</text>
+              <text y="128" fill="#fbbf24" font-size="12.5">  Older vARIM: set max_keydown_s = 16.</text>
+              <text y="164">• <tspan font-weight="700" fill="#fff">UUCP / HERMES:</tspan> Store-and-forward mail</text>
+              <text y="184" fill="#93a7c4" font-size="12.5">  for rural &amp; emergency stations.</text>
+            </g>
+          </g>
+
+          <g data-reveal="bpq" transform="translate(462,244)">
+            <rect width="356" height="304" rx="16" fill="#111d2e" stroke="#38bdf8" stroke-width="2.2"/>
+            <text x="178" y="38" fill="#38bdf8" font-size="18.5" font-weight="900" text-anchor="middle">BPQ32 / LinBPQ Scanning</text>
+            <g transform="translate(24,68)" font-size="13.5" fill="#dce6f5">
+              <text y="18">Built from real K7EK &amp; KG9NI logs (v1.9.27):</text>
+              <text y="52">✓ <tspan font-weight="700" fill="#fff">Early PENDING</tspan> on CALL arrival + every 20 s</text>
+              <text y="84">✓ <tspan font-weight="700" fill="#fff">DISCONNECTED</tspan> sent at true session end</text>
+              <text y="116">✓ <tspan font-weight="700" fill="#fff">call_mfsk500 = false</tspan> skips 27 s CALLs</text>
+              <text y="136" fill="#93a7c4" font-size="12.5">   when calling scanning gateways!</text>
+              <text y="170">✓ <tspan font-weight="700" fill="#fff">LISTEN OFF</tspan> flushes partial CALLs</text>
+              <text y="190" fill="#93a7c4" font-size="12.5">   (one host at a time on TNC ports 8300/8301)</text>
+            </g>
+          </g>
+
+          <g data-reveal="jnos" transform="translate(849,244)">
+            <rect width="356" height="304" rx="16" fill="#111d2e" stroke="#c084fc" stroke-width="2.2"/>
+            <text x="178" y="38" fill="#c084fc" font-size="18.5" font-weight="900" text-anchor="middle">JNOS 2.0 BBS &amp; Telnet</text>
+            <g transform="translate(24,68)" font-size="13.5" fill="#dce6f5">
+              <text y="18">• Uses JNOS's built-in VARA driver</text>
+              <text y="50">• <tspan font-weight="700" fill="#fff">BBS-to-BBS mail</tspan> &amp; direct <tspan font-weight="700" fill="#fff">Linux telnet</tspan></text>
+              <text y="70" fill="#93a7c4" font-size="12.5">  over a pure byte stream (no IP overhead!)</text>
+              <text y="106">• Register primary + secondary calls</text>
+              <text y="126" fill="#93a7c4" font-size="12.5">  (mycall, bbscall, tncall) in one MYCALL.</text>
+              <text y="164">• Tip: Raise JNOS <tspan fill="#fbbf24" font-weight="700">vara timeout</tspan> ≥ 180 s;</text>
+              <text y="186" fill="#e9d5ff" font-size="12.5">  BW500 now climbs to QAM16N2 (868 bps)!</text>
+            </g>
+          </g>
+        </svg>
+      </div>
+
+      <!-- SCENE 4: Reticulum Off-Grid Mesh over KISS 8100 -->
+      <div class="scene" data-scene="s4">
+        <svg viewBox="0 0 1280 720" xmlns="http://www.w3.org/2000/svg">
+          <text x="640" y="94" fill="#eef4fc" font-size="34" font-weight="900" text-anchor="middle">Reticulum (RNS) Off-Grid Mesh Over HF</text>
+
+          <!-- Flow Diagram -->
+          <g data-reveal="rns" transform="translate(80,145)">
+            <rect width="1120" height="175" rx="16" fill="#101a2a" stroke="#38bdf8" stroke-width="2.2"/>
+            <g transform="translate(40,42)">
+              <rect width="230" height="92" rx="12" fill="#17273b" stroke="#4ade80" stroke-width="2"/>
+              <text x="115" y="34" fill="#4ade80" font-size="16" font-weight="900" text-anchor="middle">Reticulum (rnsd)</text>
+              <text x="115" y="58" fill="#cbd5e1" font-size="12" text-anchor="middle">TCPClientInterface</text>
+              <text x="115" y="76" fill="#86efac" font-family="monospace" font-size="12" text-anchor="middle">kiss_framing = True</text>
+
+              <line x1="234" y1="46" x2="364" y2="46" stroke="#38bdf8" stroke-width="4" class="anim-flow"/>
+              <text x="299" y="34" fill="#7dd3fc" font-family="monospace" font-size="12.5" font-weight="800" text-anchor="middle">KISS :8100</text>
+
+              <rect x="370" width="250" height="92" rx="12" fill="#2b160a" stroke="#ff7a1a" stroke-width="2.2"/>
+              <text x="495" y="34" fill="#ff7a1a" font-size="16" font-weight="900" text-anchor="middle">Mercury Broadcast</text>
+              <text x="495" y="58" fill="#ffd2ad" font-family="monospace" font-size="13" font-weight="800" text-anchor="middle">mercury -m 0 -b 8100</text>
+              <text x="495" y="76" fill="#cbd5e1" font-size="11.5" text-anchor="middle">Preserves KISS 0x00 natively!</text>
+
+              <line x1="624" y1="46" x2="754" y2="46" stroke="#ff7a1a" stroke-width="4" class="anim-flow"/>
+              <text x="689" y="34" fill="#ffd2ad" font-size="12.5" font-weight="800" text-anchor="middle">HF Radio</text>
+
+              <rect x="760" width="280" height="92" rx="12" fill="#17273b" stroke="#c084fc" stroke-width="2"/>
+              <text x="900" y="34" fill="#c084fc" font-size="16" font-weight="900" text-anchor="middle">Multipoint HF Mesh</text>
+              <text x="900" y="58" fill="#cbd5e1" font-size="12" text-anchor="middle">Any station decoding DATAC1</text>
+              <text x="900" y="76" fill="#e9d5ff" font-size="12" text-anchor="middle">receives &amp; routes RNS packets!</text>
+            </g>
+          </g>
+
+          <!-- Bottom Left: Config snippet -->
+          <g data-reveal="rns" transform="translate(80,342)">
+            <rect width="540" height="206" rx="14" fill="#09111d" stroke="#4ade80" stroke-width="1.8"/>
+            <text x="24" y="32" fill="#4ade80" font-size="14.5" font-weight="900">~/.reticulum/config (Verified with RNS 1.3.5)</text>
+            <g font-family="monospace" font-size="13" fill="#dce6f5">
+              <text x="24" y="64">[[Mercury HF]]</text>
+              <text x="36" y="88">type = TCPClientInterface</text>
+              <text x="36" y="112">interface_enabled = True</text>
+              <text x="36" y="136" fill="#4ade80">kiss_framing = True</text>
+              <text x="36" y="160">target_host = 127.0.0.1   target_port = 8100</text>
+              <text x="36" y="184" fill="#ffd2ad">bitrate = 980  # match DATAC1 (-m 0)</text>
+            </g>
+          </g>
+
+          <!-- Bottom Right: Critical MTU Rule -->
+          <g data-reveal="rnsmtu" transform="translate(650,342)">
+            <rect width="550" height="206" rx="14" fill="#23140b" stroke="#ff7a1a" stroke-width="2.2"/>
+            <text x="24" y="34" fill="#ff7a1a" font-size="16" font-weight="900">⚠ The 500-Byte MTU Rule (Must Pick Right Mode!)</text>
+            <g transform="translate(24,58)" font-size="13.5" fill="#dce6f5">
+              <text y="16" fill="#4ade80" font-weight="800">✓ -m 0  (DATAC1)  → 507 B usable  (Best SNR range!)</text>
+              <text y="44" fill="#4ade80" font-weight="800">✓ -m 9  (DATAC17) → 1177 B usable (Strong paths)</text>
+              <text y="72" fill="#4ade80" font-weight="800">✓ -m 10 (QAM16C2) → 1210 B usable (High SNR only)</text>
+              <text y="106" fill="#fca5a5" font-weight="800">✕ -m 1  (DATAC3)  → 123 B usable  (TOO SMALL!)</text>
+              <text y="134" fill="#93a7c4" font-size="12.5">Note: Mercury must key PTT itself (-P hamlib/serial/cm108).</text>
+            </g>
+          </g>
+        </svg>
+      </div>
+
+      <div class="subtitle-wrap" id="subtitleWrap"><div class="subtitle-box" id="subtitleBox"></div></div>
+      <div class="stage-progress"><div class="stage-progress-fill" id="stageProgressFill"></div></div>
+    </div>
+  </div>
+
+  <footer class="controls-bar">
+    <button class="nav-btn primary" id="playBtn">▶ Play</button>
+    <div class="scrubber-wrap">
+      <input type="range" class="scrubber" id="scrubber" min="0" max="1000" value="0">
+      <div class="scene-pips" id="scenePips"></div>
+    </div>
+    <span class="time-readout" id="timeReadout">00:00 / 00:00</span>
+    <button class="nav-btn" id="speedBtn">1×</button>
+    <button class="nav-btn" id="subBtn">CC: ON</button>
+    <button class="nav-btn" id="fsBtn">⛶</button>
+  </footer>
+</div>
+<div class="rec-toast" id="recToast"></div>
+
+<script>
+window.EPISODE_DATA = {
+  "slug": "ep06-radios-and-apps",
+  "episodeNum": 6,
+  "diataxis": "howto",
+  "title": "Wiring Any Radio, Hermes-Lite 2 & Your Favorite Apps",
+  "scenes": [
+    {
+      "id": "s1",
+      "label": "PTT Wiring Recipes"
+    },
+    {
+      "id": "s2",
+      "label": "Hermes-Lite 2 SDR"
+    },
+    {
+      "id": "s3",
+      "label": "Winlink, BPQ32 & JNOS"
+    },
+    {
+      "id": "s4",
+      "label": "Reticulum Mesh (RNS)"
+    }
+  ],
+  "cues": [
+    {
+      "scene": "s1",
+      "dur": 11.05,
+      "reveal": "serial",
+      "text": "Using a <span class='sub-hi'>DigiRig Mobile</span> or <span class='sub-hi'>AIOC</span> cable? Set <span class='sub-hi'>method = serial</span> (RTS for DigiRig, or both + invert=rts for AIOC).",
+      "audioDur": 10.7,
+      "padAfter": 0.35
+    },
+    {
+      "scene": "s1",
+      "dur": 12.75,
+      "reveal": "cm108",
+      "text": "For USB audio dongles or AIOC without serial ports, set <span class='sub-hi'>method = cm108</span> — Mercury auto-detects the HID chip and keys GPIO 3!",
+      "audioDur": 12.4,
+      "padAfter": 0.35
+    },
+    {
+      "scene": "s1",
+      "dur": 13.89,
+      "reveal": "hamlib",
+      "text": "Got a CAT radio like an IC-7300 or FT-710? Use <span class='sub-hi'>method = hamlib</span> (serial, rigctld, or driverless Direct USB on Android &amp; Sailfish).",
+      "audioDur": 13.24,
+      "padAfter": 0.65
+    },
+    {
+      "scene": "s2",
+      "dur": 15.15,
+      "reveal": "hl2",
+      "text": "Own a <span class='sub-hi'>Hermes-Lite 2</span> network SDR? Run <span class='sub-hi'>mercury -x hl2 -i auto -F 7074000</span> — zero soundcard, zero CAT cable, zero PTT wire!",
+      "audioDur": 14.8,
+      "padAfter": 0.35
+    },
+    {
+      "scene": "s2",
+      "dur": 13.0,
+      "reveal": "hl2safe",
+      "text": "Mercury does the USB modulation/demodulation itself over UDP port 1024. Safety rule: if <span class='sub-hi'>-F</span> is 0, it receives only and never transmits!",
+      "audioDur": 12.35,
+      "padAfter": 0.65
+    },
+    {
+      "scene": "s3",
+      "dur": 9.59,
+      "reveal": "vara",
+      "text": "Because Mercury speaks VARA-compatible TNC on <span class='sub-hi'>ports 8300 &amp; 8301</span>, existing ham software works out of the box.",
+      "audioDur": 9.24,
+      "padAfter": 0.35
+    },
+    {
+      "scene": "s3",
+      "dur": 16.35,
+      "reveal": "bpq",
+      "text": "Winlink via Pat, VarAC, vARIM, and scanning <span class='sub-hi'>BPQ32 / LinBPQ</span> gateways work cleanly — v1.9.27 sends early PENDING and supports call_mfsk500 = false!",
+      "audioDur": 16.0,
+      "padAfter": 0.35
+    },
+    {
+      "scene": "s3",
+      "dur": 10.97,
+      "reveal": "jnos",
+      "text": "Even <span class='sub-hi'>JNOS 2.0</span> runs BBS-to-BBS mail and Linux telnet over HF through Mercury (remember to request BW2300 for full speed).",
+      "audioDur": 10.32,
+      "padAfter": 0.65
+    },
+    {
+      "scene": "s4",
+      "dur": 9.27,
+      "reveal": "rns",
+      "text": "Want an encrypted off-grid mesh? Connect <span class='sub-hi'>Reticulum (rnsd)</span> directly to Mercury's KISS broadcast port <span class='sub-hi'>8100</span>!",
+      "audioDur": 8.92,
+      "padAfter": 0.35
+    },
+    {
+      "scene": "s4",
+      "dur": 15.927,
+      "reveal": "rnsmtu",
+      "text": "Crucial tip: Reticulum needs a <span class='sub-hi'>500-byte MTU</span>, so start Mercury with <span class='sub-hi'>-m 0 (DATAC1)</span>, DATAC17, or QAM16C2 — NOT default DATAC3!",
+      "audioDur": 15.12,
+      "padAfter": 0.8
+    }
+  ],
+  "audio": "../audio/ep06-radios-and-apps.opus",
+  "ttsModel": "google/gemini-3.8-flash-tts",
+  "ttsVoice": "Sulafat",
+  "totalAudioDur": 127.947
+};
+</script>
+<script src="../assets/player.js"></script>
+</body>
+</html>

@@ -1,0 +1,385 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Ep 05 · Zero Collisions in the Fog: Turns, Slots &amp; Tone Patterns</title>
+<link rel="stylesheet" href="../assets/theme.css">
+</head>
+<body>
+<div class="app-shell">
+  <header class="top-bar">
+    <div class="top-left">
+      <a class="nav-btn" href="../index.html">← Hub</a>
+      <a class="nav-btn" href="../mindmap/diataxis-mindmap.html">Mindmap</a>
+      <span class="ep-badge explanation">💡 Explanation · Ep 05</span>
+      <span class="top-title">Zero Collisions in the Fog: Turns, Slots &amp; Tone Patterns</span>
+    </div>
+    <div class="top-right">
+      <a class="nav-btn" href="ep04-carousel-arq.html">← Ep 04</a>
+      <button class="nav-btn" id="dlSrtBtn">⬇ .SRT</button>
+      <button class="nav-btn" id="dlVttBtn">⬇ .VTT</button>
+      <button class="nav-btn" id="recBtn">🎬 Record (R)</button>
+      <a class="nav-btn primary" href="ep06-radios-and-apps.html">Ep 06 →</a>
+    </div>
+  </header>
+
+  <div class="stage-viewport">
+    <div class="stage" id="stage">
+      <div class="stage-hud">
+        <div class="stage-brand"><span class="dot"></span> MERCURY v1.9.27 · EP 05</div>
+        <div class="stage-scene-tag" id="stageSceneTag">Foggy Bridge Problem</div>
+      </div>
+
+      <!-- SCENE 1: Foggy Single-Lane Bridge -->
+      <div class="scene active" data-scene="s1">
+        <svg viewBox="0 0 1280 720" xmlns="http://www.w3.org/2000/svg">
+          <text x="640" y="96" fill="#eef4fc" font-size="34" font-weight="900" text-anchor="middle">The Single-Lane Mountain Bridge in the Fog</text>
+
+          <g data-reveal="fog" transform="translate(90,150)">
+            <rect width="1100" height="390" rx="18" fill="#0d1626" stroke="#38bdf8" stroke-width="2"/>
+            <!-- Bridge deck -->
+            <rect x="190" y="185" width="720" height="64" rx="10" fill="#182538" stroke="#465e82" stroke-width="2"/>
+            <line x1="210" y1="217" x2="890" y2="217" stroke="#93a7c4" stroke-dasharray="14 10" stroke-width="2"/>
+            <!-- Fog cloud over center -->
+            <ellipse cx="550" cy="212" rx="205" ry="96" fill="#93a7c4" fill-opacity="0.14" stroke="#93a7c4" stroke-dasharray="6 6" class="anim-pulse"/>
+            <text x="550" y="138" fill="#cbd5e1" font-size="16" font-weight="800" text-anchor="middle">DEEP HF FADE ("RADIO FOG")</text>
+            <text x="550" y="160" fill="#93a7c4" font-size="13" text-anchor="middle">Neither radio can hear whether the other is already keyed!</text>
+
+            <!-- Station A -->
+            <rect x="34" y="164" width="142" height="106" rx="12" fill="#2c1709" stroke="#ff7a1a" stroke-width="2.2"/>
+            <text x="105" y="205" fill="#ffd2ad" font-size="16" font-weight="900" text-anchor="middle">Station A</text>
+            <text x="105" y="232" fill="#cbd5e1" font-size="12" text-anchor="middle">"It's quiet..."</text>
+            <text x="105" y="252" fill="#ff7a1a" font-size="12" font-weight="800" text-anchor="middle">Timer fires → TX!</text>
+
+            <!-- Station B -->
+            <rect x="924" y="164" width="142" height="106" rx="12" fill="#0d2538" stroke="#38bdf8" stroke-width="2.2"/>
+            <text x="995" y="205" fill="#7dd3fc" font-size="16" font-weight="900" text-anchor="middle">Station B</text>
+            <text x="995" y="232" fill="#cbd5e1" font-size="12" text-anchor="middle">"It's quiet..."</text>
+            <text x="995" y="252" fill="#38bdf8" font-size="12" font-weight="800" text-anchor="middle">Timer fires → TX!</text>
+          </g>
+
+          <!-- Crash visual -->
+          <g data-reveal="crash" transform="translate(90,150)">
+            <line x1="184" y1="217" x2="510" y2="217" stroke="#ff7a1a" stroke-width="6" class="anim-flow"/>
+            <line x1="916" y1="217" x2="590" y2="217" stroke="#38bdf8" stroke-width="6" class="anim-flow-rev"/>
+            <circle cx="550" cy="217" r="44" fill="#3b1218" stroke="#f87171" stroke-width="3" class="anim-pulse"/>
+            <text x="550" y="213" fill="#fca5a5" font-size="15" font-weight="900" text-anchor="middle">💥 CRASH</text>
+            <text x="550" y="232" fill="#fecaca" font-size="11.5" font-weight="700" text-anchor="middle">Both Lost!</text>
+
+            <rect x="260" y="302" width="580" height="58" rx="12" fill="#241317" stroke="#f87171"/>
+            <text x="550" y="328" fill="#fca5a5" font-size="15" font-weight="800" text-anchor="middle">Root Cause: Two independent timers running blind in half-duplex!</text>
+            <text x="550" y="349" fill="#cbd5e1" font-size="13" text-anchor="middle">Old stop-and-wait had 35–164 collisions per 20 simulated runs.</text>
+          </g>
+        </svg>
+      </div>
+
+      <!-- SCENE 2: Single Timing Master M & Anchored Slots S -->
+      <div class="scene" data-scene="s2">
+        <svg viewBox="0 0 1280 720" xmlns="http://www.w3.org/2000/svg">
+          <text x="640" y="92" fill="#eef4fc" font-size="33" font-weight="900" text-anchor="middle">Single Timing Master (M) + Anchored Slots (S)</text>
+
+          <!-- Master Track -->
+          <g data-reveal="master" transform="translate(80,145)">
+            <rect width="1120" height="122" rx="14" fill="#21140b" stroke="#ff7a1a" stroke-width="2.2"/>
+            <text x="26" y="34" fill="#ff7a1a" font-size="16" font-weight="900">CALLER = TIMING MASTER (M) · Owns EVERY timer for the whole session</text>
+            <!-- M keydowns -->
+            <rect x="44" y="54" width="180" height="48" rx="8" fill="#ff7a1a"/>
+            <text x="134" y="83" fill="#0b111c" font-size="14" font-weight="900" text-anchor="middle">M Keydown #1 (POLL)</text>
+
+            <rect x="242" y="54" width="465" height="48" rx="8" fill="#181210" stroke="#ff7a1a" stroke-dasharray="6 5"/>
+            <text x="474" y="83" fill="#ffb178" font-size="13.5" font-weight="700" text-anchor="middle">M keeps clear of S's reserved slot window [E + Tg .. E + Tg + D + r]</text>
+
+            <rect x="726" y="54" width="185" height="48" rx="8" fill="#ff7a1a"/>
+            <text x="818" y="83" fill="#0b111c" font-size="14" font-weight="900" text-anchor="middle">M Keydown #2 (NEXT)</text>
+          </g>
+
+          <!-- Responder Track -->
+          <g data-reveal="slots" transform="translate(80,295)">
+            <rect width="1120" height="136" rx="14" fill="#0e1e2e" stroke="#38bdf8" stroke-width="2.2"/>
+            <text x="26" y="34" fill="#38bdf8" font-size="16" font-weight="900">CALLEE = RESPONDER (S) · Zero blind timers — keys ONLY in green slots!</text>
+
+            <!-- Anchor arrow -->
+            <line x1="224" y1="-28" x2="258" y2="54" stroke="#4ade80" stroke-width="3" class="anim-flow"/>
+            <text x="155" y="82" fill="#86efac" font-size="12.5" font-weight="700" text-anchor="middle">Decoded within</text>
+            <text x="155" y="99" fill="#86efac" font-size="12.5" font-weight="700" text-anchor="middle">lateness bound D</text>
+
+            <!-- Response Slot 0 -->
+            <rect x="260" y="54" width="205" height="58" rx="8" fill="#133824" stroke="#4ade80" stroke-width="2.2"/>
+            <text x="362" y="79" fill="#4ade80" font-size="14" font-weight="900" text-anchor="middle">Slot 0 (Response)</text>
+            <text x="362" y="100" fill="#cbd5e1" font-size="12" text-anchor="middle">Starts Tg after M ends</text>
+
+            <!-- Continuation Slot 1 (multi-frame floor) -->
+            <rect x="488" y="54" width="215" height="58" rx="8" fill="#17273b" stroke="#38bdf8" stroke-width="1.8" stroke-dasharray="5 4"/>
+            <text x="595" y="79" fill="#7dd3fc" font-size="13.5" font-weight="800" text-anchor="middle">Slot 1..K (Floor Only)</text>
+            <text x="595" y="100" fill="#93a7c4" font-size="11.5" text-anchor="middle">"Silence means keep going"</text>
+
+            <!-- Slot 0 for M #2 -->
+            <line x1="911" y1="-28" x2="940" y2="54" stroke="#4ade80" stroke-width="3" class="anim-flow"/>
+            <rect x="942" y="54" width="150" height="58" rx="8" fill="#133824" stroke="#4ade80" stroke-width="2.2"/>
+            <text x="1017" y="88" fill="#4ade80" font-size="14" font-weight="900" text-anchor="middle">Next Slot 0 ✓</text>
+          </g>
+
+          <!-- Result Banner -->
+          <g data-reveal="zero" transform="translate(80,458)">
+            <rect width="1120" height="92" rx="14" fill="#10251c" stroke="#4ade80" stroke-width="2.4"/>
+            <text x="560" y="38" fill="#4ade80" font-size="22" font-weight="900" text-anchor="middle">RESULT: 0 COLLISIONS in 960 Two-Way Deep-Fade Runs!</text>
+            <text x="560" y="68" fill="#dce6f5" font-size="14.5" text-anchor="middle">Even if a fade hides S completely, M stays clear — so NAV headers aren't even needed in carousel sessions!</text>
+          </g>
+        </svg>
+      </div>
+
+      <!-- SCENE 3: 0.64 s Welch-Costas Tone Patterns -->
+      <div class="scene" data-scene="s3">
+        <svg viewBox="0 0 1280 720" xmlns="http://www.w3.org/2000/svg">
+          <text x="640" y="94" fill="#eef4fc" font-size="34" font-weight="900" text-anchor="middle">0.64-Second Tone Patterns: Heard Down to −14 dB!</text>
+
+          <!-- Left: Spectrogram of 16-symbol Welch-Costas hop across 32 tones -->
+          <g data-reveal="tones" transform="translate(80,142)">
+            <rect width="635" height="404" rx="16" fill="#0b1322" stroke="#c084fc" stroke-width="2.2"/>
+            <text x="317" y="36" fill="#e9d5ff" font-size="17" font-weight="900" text-anchor="middle">16 MFSK Symbols × 40 ms = 0.64 Seconds</text>
+            <text x="317" y="58" fill="#93a7c4" font-size="12.5" text-anchor="middle">32 tones (1015.6 – 1984.4 Hz) · Hopped by session-unique Welch-Costas pattern</text>
+
+            <!-- Grid -->
+            <rect x="64" y="80" width="530" height="256" rx="6" fill="#070c16" stroke="#253650"/>
+            <!-- 16 animated tone tiles -->
+            <g fill="#ff7a1a">
+              <rect x="74"  y="296" width="26" height="10" rx="2" class="anim-pulse"/>
+              <rect x="106" y="242" width="26" height="10" rx="2" class="anim-pulse"/>
+              <rect x="138" y="182" width="26" height="10" rx="2" class="anim-pulse"/>
+              <rect x="170" y="106" width="26" height="10" rx="2" class="anim-pulse"/>
+              <rect x="202" y="138" width="26" height="10" rx="2" class="anim-pulse"/>
+              <rect x="234" y="206" width="26" height="10" rx="2" class="anim-pulse"/>
+              <rect x="266" y="274" width="26" height="10" rx="2" class="anim-pulse"/>
+              <rect x="298" y="164" width="26" height="10" rx="2" class="anim-pulse"/>
+              <rect x="330" y="288" width="26" height="10" rx="2" class="anim-pulse"/>
+              <rect x="362" y="232" width="26" height="10" rx="2" class="anim-pulse"/>
+              <rect x="394" y="152" width="26" height="10" rx="2" class="anim-pulse"/>
+              <rect x="426" y="218" width="26" height="10" rx="2" class="anim-pulse"/>
+              <rect x="458" y="114" width="26" height="10" rx="2" class="anim-pulse"/>
+              <rect x="490" y="146" width="26" height="10" rx="2" class="anim-pulse"/>
+              <rect x="522" y="198" width="26" height="10" rx="2" class="anim-pulse"/>
+              <rect x="554" y="310" width="26" height="10" rx="2" class="anim-pulse"/>
+            </g>
+            <text x="329" y="358" fill="#cbd5e1" font-size="13" font-weight="700" text-anchor="middle">Time → (16 symbols · detected when ≥ 8 of 16 bins match!)</text>
+            <text x="329" y="384" fill="#4ade80" font-size="13" font-weight="800" text-anchor="middle">4.8× faster than a 3.08 s DATAC16 frame!</text>
+          </g>
+
+          <!-- Right: Session-Keyed + Roles -->
+          <g transform="translate(745,142)">
+            <g data-reveal="keyed">
+              <rect width="455" height="186" rx="16" fill="#1a132c" stroke="#c084fc" stroke-width="2"/>
+              <text x="227" y="38" fill="#c084fc" font-size="18" font-weight="900" text-anchor="middle">Session-Bound Tone Lists</text>
+              <text x="26" y="72" fill="#e2e8f0" font-size="14">• Derived directly from the session's CRC seed</text>
+              <text x="26" y="102" fill="#e2e8f0" font-size="14">• Another station's ACK on the same channel</text>
+              <text x="26" y="122" fill="#e9d5ff" font-size="14" font-weight="700">  has a different tone pattern → ignored!</text>
+              <text x="26" y="156" fill="#86efac" font-size="13.5" font-weight="700">✓ Half-subcarrier frequency search (±78 Hz)</text>
+            </g>
+
+            <g data-reveal="ackbrk" transform="translate(0,208)">
+              <rect width="455" height="196" rx="16" fill="#111d2e" stroke="#ff7a1a" stroke-width="2"/>
+              <text x="227" y="38" fill="#ff7a1a" font-size="18" font-weight="900" text-anchor="middle">Where Patterns Shine</text>
+              <text x="26" y="74" fill="#4ade80" font-size="14.5" font-weight="800">1. Floor ACK:</text>
+              <text x="135" y="74" fill="#cbd5e1" font-size="14">Confirms floor rounds down to −14 dB</text>
+              <text x="26" y="110" fill="#fbbf24" font-size="14.5" font-weight="800">2. BREAK:</text>
+              <text x="115" y="110" fill="#cbd5e1" font-size="14">Advisory hint to move to next block</text>
+              <text x="26" y="146" fill="#38bdf8" font-size="14.5" font-weight="800">3. Hang-Up:</text>
+              <text x="128" y="146" fill="#cbd5e1" font-size="14">Replies to DISCONNECT in 0.64 s!</text>
+              <text x="26" y="178" fill="#93a7c4" font-size="12.5">(Only a real POLL retires a block — safe against false alarms.)</text>
+            </g>
+          </g>
+        </svg>
+      </div>
+
+      <!-- SCENE 4: Smart CALL Escalation & TLA+ Formal Proofs -->
+      <div class="scene" data-scene="s4">
+        <svg viewBox="0 0 1280 720" xmlns="http://www.w3.org/2000/svg">
+          <text x="640" y="94" fill="#eef4fc" font-size="34" font-weight="900" text-anchor="middle">Smart Connects &amp; Mathematically Proven Safety</text>
+
+          <!-- Left: CALL Escalation -->
+          <g data-reveal="call" transform="translate(80,146)">
+            <rect width="540" height="402" rx="16" fill="#111d2e" stroke="#38bdf8" stroke-width="2.2"/>
+            <text x="270" y="40" fill="#38bdf8" font-size="19" font-weight="900" text-anchor="middle">Cross-Bandwidth CALL Escalation</text>
+
+            <g transform="translate(28,70)" font-size="13.5" fill="#dce6f5">
+              <rect width="484" height="58" rx="10" fill="#10291e" stroke="#4ade80"/>
+              <text x="18" y="25" fill="#4ade80" font-weight="800">1. Fast DATAC16 CALLs First (2 to 4 tries)</text>
+              <text x="18" y="46" fill="#cbd5e1" font-size="12.5">Only 3.74 s! Fits easily inside a scanning BPQ32's 10 s dwell.</text>
+
+              <rect y="74" width="484" height="58" rx="10" fill="#231636" stroke="#c084fc"/>
+              <text x="18" y="99" fill="#e9d5ff" font-weight="800">2. Then Alternates MFSK Floor &amp; DATAC16</text>
+              <text x="18" y="120" fill="#cbd5e1" font-size="12.5">Reaches weak stations down to −11 / −14 dB SNR.</text>
+
+              <rect y="148" width="484" height="58" rx="10" fill="#13253a" stroke="#38bdf8"/>
+              <text x="18" y="173" fill="#7dd3fc" font-weight="800">3. Listeners Decode BOTH Floors Simultaneously</text>
+              <text x="18" y="194" fill="#cbd5e1" font-size="12.5">A BW2750 caller &amp; BW500 listener connect and negotiate BW500!</text>
+
+              <rect y="222" width="484" height="62" rx="10" fill="#29170b" stroke="#ff7a1a"/>
+              <text x="18" y="247" fill="#ffd2ad" font-weight="800">4. Asymmetric Shortcut + 300 s Call Cap</text>
+              <text x="18" y="268" fill="#cbd5e1" font-size="12.5">Repeated DATAC16 CALL → callee answers on MFSK floor!</text>
+            </g>
+          </g>
+
+          <!-- Right: TLA+ & TLAPS Formal Verification -->
+          <g data-reveal="tla" transform="translate(660,146)">
+            <rect width="540" height="402" rx="16" fill="#131b2b" stroke="#4ade80" stroke-width="2.2"/>
+            <text x="270" y="40" fill="#4ade80" font-size="19" font-weight="900" text-anchor="middle">Verified by Formal Math (TLA+ &amp; TLAPS)</text>
+            <text x="270" y="64" fill="#93a7c4" font-size="13" text-anchor="middle">Not just "seems to work" — every protocol layer is model-checked!</text>
+
+            <g transform="translate(28,84)" font-size="13">
+              <rect width="484" height="46" rx="8" fill="#0f251b" stroke="#4ade80"/>
+              <text x="16" y="21" fill="#4ade80" font-weight="800">CarouselBlocks + TLAPS Proofs</text>
+              <text x="16" y="38" fill="#cbd5e1" font-size="12">63.4M states + 823 proof obligations: In-order, zero corruption</text>
+
+              <rect y="56" width="484" height="46" rx="8" fill="#142336" stroke="#38bdf8"/>
+              <text x="16" y="77" fill="#7dd3fc" font-weight="800">CarouselTurns (Timed Model)</text>
+              <text x="16" y="94" fill="#cbd5e1" font-size="12">27.1M states checked: Proves NoOverlap (zero TX collisions)</text>
+
+              <rect y="112" width="484" height="46" rx="8" fill="#211633" stroke="#c084fc"/>
+              <text x="16" y="133" fill="#e9d5ff" font-weight="800">RungAgreement · Connect · Teardown</text>
+              <text x="16" y="150" fill="#cbd5e1" font-size="12">15.6M teardown states + deliberate bug mutants that MUST fail</text>
+
+              <rect y="168" width="484" height="46" rx="8" fill="#2b170a" stroke="#ff7a1a"/>
+              <text x="16" y="189" fill="#ffd2ad" font-weight="800">car_explore (Real C Code Conformance)</text>
+              <text x="16" y="206" fill="#cbd5e1" font-size="12">58,179 exhaustive loss/corrupt/spurious-BREAK runs on every CI PR!</text>
+
+              <text x="242" y="256" fill="#86efac" font-size="13.5" font-weight="800" text-anchor="middle">Plus 46 unit suites (~570 tests), ASan/UBSan, TSan &amp; Fuzzers!</text>
+            </g>
+          </g>
+        </svg>
+      </div>
+
+      <div class="subtitle-wrap" id="subtitleWrap"><div class="subtitle-box" id="subtitleBox"></div></div>
+      <div class="stage-progress"><div class="stage-progress-fill" id="stageProgressFill"></div></div>
+    </div>
+  </div>
+
+  <footer class="controls-bar">
+    <button class="nav-btn primary" id="playBtn">▶ Play</button>
+    <div class="scrubber-wrap">
+      <input type="range" class="scrubber" id="scrubber" min="0" max="1000" value="0">
+      <div class="scene-pips" id="scenePips"></div>
+    </div>
+    <span class="time-readout" id="timeReadout">00:00 / 00:00</span>
+    <button class="nav-btn" id="speedBtn">1×</button>
+    <button class="nav-btn" id="subBtn">CC: ON</button>
+    <button class="nav-btn" id="fsBtn">⛶</button>
+  </footer>
+</div>
+<div class="rec-toast" id="recToast"></div>
+
+<script>
+window.EPISODE_DATA = {
+  "slug": "ep05-turns-and-tones",
+  "episodeNum": 5,
+  "diataxis": "explanation",
+  "title": "Zero Collisions in the Fog: Turns, Slots & Tone Patterns",
+  "scenes": [
+    {
+      "id": "s1",
+      "label": "Foggy Bridge Problem"
+    },
+    {
+      "id": "s2",
+      "label": "Master M & Slots S"
+    },
+    {
+      "id": "s3",
+      "label": "0.64 s Tone Patterns"
+    },
+    {
+      "id": "s4",
+      "label": "Cross-BW & TLA+ Proofs"
+    }
+  ],
+  "cues": [
+    {
+      "scene": "s1",
+      "dur": 9.71,
+      "reveal": "fog",
+      "text": "Imagine a single-lane mountain bridge in thick fog. On HF radio, 'I hear silence' does NOT mean the other station is quiet!",
+      "audioDur": 9.36,
+      "padAfter": 0.35
+    },
+    {
+      "scene": "s1",
+      "dur": 8.69,
+      "reveal": "crash",
+      "text": "When both radios keep their own retry timers, they key up at the exact same second during fades — crashing head-on.",
+      "audioDur": 8.04,
+      "padAfter": 0.65
+    },
+    {
+      "scene": "s2",
+      "dur": 7.37,
+      "reveal": "master",
+      "text": "Mercury's solution is brilliantly simple: the <span class='sub-hi'>Caller is the ONLY Timing Master (M)</span> for the entire session.",
+      "audioDur": 7.02,
+      "padAfter": 0.35
+    },
+    {
+      "scene": "s2",
+      "dur": 8.55,
+      "reveal": "slots",
+      "text": "The <span class='sub-hi'>Callee (S)</span> has NO blind timers. It only transmits inside reserved time slots anchored to an M frame it decoded.",
+      "audioDur": 8.2,
+      "padAfter": 0.35
+    },
+    {
+      "scene": "s2",
+      "dur": 10.37,
+      "reveal": "zero",
+      "text": "M knows every slot it opened and stays clear of them — achieving <span class='sub-hi'>0 collisions in 960 deep-fade runs</span> (no NAV headers needed!).",
+      "audioDur": 9.72,
+      "padAfter": 0.65
+    },
+    {
+      "scene": "s3",
+      "dur": 9.67,
+      "reveal": "tones",
+      "text": "What if static drops below −10 dB, where even DATAC16 control frames fail? Mercury switches to <span class='sub-hi'>Welch-Costas tone patterns</span>.",
+      "audioDur": 9.32,
+      "padAfter": 0.35
+    },
+    {
+      "scene": "s3",
+      "dur": 11.95,
+      "reveal": "keyed",
+      "text": "Just 16 MFSK tones lasting <span class='sub-hi'>0.64 seconds</span> — detected down to <span class='sub-hi'>−14 dB SNR</span>! Each session derives its own unique tone sequence.",
+      "audioDur": 11.6,
+      "padAfter": 0.35
+    },
+    {
+      "scene": "s3",
+      "dur": 10.69,
+      "reveal": "ackbrk",
+      "text": "Patterns send ultra-fast floor ACKs, BREAK hints, and instant DISCONNECT replies — 4.8× shorter than a DATAC16 frame.",
+      "audioDur": 10.04,
+      "padAfter": 0.65
+    },
+    {
+      "scene": "s4",
+      "dur": 14.03,
+      "reveal": "call",
+      "text": "Even connecting is smart: callers try 2–4 fast DATAC16 CALLs first, then alternate with MFSK; listeners hear BOTH 1 kHz &amp; 500 Hz floors.",
+      "audioDur": 13.68,
+      "padAfter": 0.35
+    },
+    {
+      "scene": "s4",
+      "dur": 13.846,
+      "reveal": "tla",
+      "text": "Best of all: Mercury's blocks, turns, rungs, connects, and teardowns are <span class='sub-hi'>formally verified in TLA+ &amp; TLAPS</span> (823 mathematical proofs)!",
+      "audioDur": 13.04,
+      "padAfter": 0.8
+    }
+  ],
+  "audio": "../audio/ep05-turns-and-tones.opus",
+  "ttsModel": "google/gemini-3.8-flash-tts",
+  "ttsVoice": "Sulafat",
+  "totalAudioDur": 104.876
+};
+</script>
+<script src="../assets/player.js"></script>
+</body>
+</html>

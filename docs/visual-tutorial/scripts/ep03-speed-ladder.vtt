@@ -1,0 +1,41 @@
+WEBVTT
+
+1
+00:00:00.000 --> 00:00:08.690
+Why can't you just run normal Wi-Fi or TCP over shortwave radio? Because the ionosphere is alive and chaotic.
+
+2
+00:00:08.690 --> 00:00:16.690
+Your signal splits into multiple sky bounces that arrive milliseconds apart — cancelling each other in deep fades.
+
+3
+00:00:16.690 --> 00:00:24.450
+Worse, HF radios are half-duplex (like walkie-talkies): you can't talk and listen at the same time.
+
+4
+00:00:24.450 --> 00:00:33.970
+Mercury solves this with a 7-rung adaptive speed ladder. At the bottom (Rung 0) is non-coherent 32-tone MFSK.
+
+5
+00:00:33.970 --> 00:00:44.080
+As the signal rises on BW2300, Mercury climbs through MFSK2K, 3-carrier PSK3, and DATAC3.
+
+6
+00:00:44.080 --> 00:01:00.270
+On strong signals, it opens wide: DATAC1 (980 bps), DATAC17 (1.7 kbps), and clipped QAM16C2 (3.3 kbps)!
+
+7
+00:01:00.270 --> 00:01:15.540
+Every mode is centered on 1500 Hz. BW2300 reaches 2.25 kHz, while BW2750 unlocks wide QAM16C2W up to 3.9 kbps!
+
+8
+00:01:15.540 --> 00:01:33.350
+Under BW500, Mercury runs its own 7-rung narrow ladder — from MFSK500 (−14.1 dB) all the way up to QAM16N2 (868 bps)!
+
+9
+00:01:33.350 --> 00:01:46.630
+Separately, Mercury listens on DATAC16 for connects and weak links, plus fast PSKC (1.42 s) for polls above +3 dB!
+
+10
+00:01:46.630 --> 00:01:58.487
+Pro tip: OFDM modes tolerate ±50 Hz of dial mistuning, while MFSK tolerates ±100 Hz. Keep your radio on frequency!

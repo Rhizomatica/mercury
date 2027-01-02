@@ -1,0 +1,120 @@
+{
+  "slug": "ep06-radios-and-apps",
+  "episodeNum": 6,
+  "diataxis": "howto",
+  "title": "Wiring Any Radio, Hermes-Lite 2 & Your Favorite Apps",
+  "scenes": [
+    {
+      "id": "s1",
+      "label": "PTT Wiring Recipes"
+    },
+    {
+      "id": "s2",
+      "label": "Hermes-Lite 2 SDR"
+    },
+    {
+      "id": "s3",
+      "label": "Winlink, BPQ32 & JNOS"
+    },
+    {
+      "id": "s4",
+      "label": "Reticulum Mesh (RNS)"
+    }
+  ],
+  "cues": [
+    {
+      "scene": "s1",
+      "dur": 11.05,
+      "reveal": "serial",
+      "text": "Using a <span class='sub-hi'>DigiRig Mobile</span> or <span class='sub-hi'>AIOC</span> cable? Set <span class='sub-hi'>method = serial</span> (RTS for DigiRig, or both + invert=rts for AIOC).",
+      "audioDur": 10.7,
+      "padAfter": 0.35,
+      "spokenText": "Using a DigiRig Mobile or A I O C cable? Set method = serial (RTS for DigiRig, or both plus invert=rts for A I O C)."
+    },
+    {
+      "scene": "s1",
+      "dur": 12.75,
+      "reveal": "cm108",
+      "text": "For USB audio dongles or AIOC without serial ports, set <span class='sub-hi'>method = cm108</span> — Mercury auto-detects the HID chip and keys GPIO 3!",
+      "audioDur": 12.4,
+      "padAfter": 0.35,
+      "spokenText": "For USB audio dongles or A I O C without serial ports, set method = cm108 — Mercury auto-detects the HID chip and keys G P I O 3!"
+    },
+    {
+      "scene": "s1",
+      "dur": 13.89,
+      "reveal": "hamlib",
+      "text": "Got a CAT radio like an IC-7300 or FT-710? Use <span class='sub-hi'>method = hamlib</span> (serial, rigctld, or driverless Direct USB on Android &amp; Sailfish).",
+      "audioDur": 13.24,
+      "padAfter": 0.65,
+      "spokenText": "Got a CAT radio like an I C 7300 or F T 710? Use method = hamlib (serial, rigctld, or driverless Direct USB on Android and Sailfish)."
+    },
+    {
+      "scene": "s2",
+      "dur": 15.15,
+      "reveal": "hl2",
+      "text": "Own a <span class='sub-hi'>Hermes-Lite 2</span> network SDR? Run <span class='sub-hi'>mercury -x hl2 -i auto -F 7074000</span> — zero soundcard, zero CAT cable, zero PTT wire!",
+      "audioDur": 14.8,
+      "padAfter": 0.35,
+      "spokenText": "Own a Hermes-Lite 2 network SDR? Run mercury dash x H L 2, dash i auto, dash F 7074000 — zero soundcard, zero CAT cable, zero P T T wire!"
+    },
+    {
+      "scene": "s2",
+      "dur": 13.0,
+      "reveal": "hl2safe",
+      "text": "Mercury does the USB modulation/demodulation itself over UDP port 1024. Safety rule: if <span class='sub-hi'>-F</span> is 0, it receives only and never transmits!",
+      "audioDur": 12.35,
+      "padAfter": 0.65,
+      "spokenText": "Mercury does the USB modulation/demodulation itself over U D P port 1024. Safety rule: if dash F is 0, it receives only and never transmits!"
+    },
+    {
+      "scene": "s3",
+      "dur": 9.59,
+      "reveal": "vara",
+      "text": "Because Mercury speaks VARA-compatible TNC on <span class='sub-hi'>ports 8300 &amp; 8301</span>, existing ham software works out of the box.",
+      "audioDur": 9.24,
+      "padAfter": 0.35,
+      "spokenText": "Because Mercury speaks VARA-compatible TNC on ports 8300 and 8301, existing ham software works out of the box."
+    },
+    {
+      "scene": "s3",
+      "dur": 16.35,
+      "reveal": "bpq",
+      "text": "Winlink via Pat, VarAC, vARIM, and scanning <span class='sub-hi'>BPQ32 / LinBPQ</span> gateways work cleanly — v1.9.27 sends early PENDING and supports call_mfsk500 = false!",
+      "audioDur": 16.0,
+      "padAfter": 0.35,
+      "spokenText": "Winlink via Pat, VarAC, V-ARIM, and scanning B P Q 32 and Lin B P Q gateways work cleanly — version 1.9.27 sends early PENDING and supports call M F S K 500 equals false!"
+    },
+    {
+      "scene": "s3",
+      "dur": 10.97,
+      "reveal": "jnos",
+      "text": "Even <span class='sub-hi'>JNOS 2.0</span> runs BBS-to-BBS mail and Linux telnet over HF through Mercury (remember to request BW2300 for full speed).",
+      "audioDur": 10.32,
+      "padAfter": 0.65,
+      "spokenText": "Even J-NOS 2.0 runs BBS-to-BBS mail and Linux telnet over HF through Mercury (remember to request B W 2300 for full speed)."
+    },
+    {
+      "scene": "s4",
+      "dur": 9.27,
+      "reveal": "rns",
+      "text": "Want an encrypted off-grid mesh? Connect <span class='sub-hi'>Reticulum (rnsd)</span> directly to Mercury's KISS broadcast port <span class='sub-hi'>8100</span>!",
+      "audioDur": 8.92,
+      "padAfter": 0.35,
+      "spokenText": "Want an encrypted off-grid mesh? Connect Reticulum (R N S D) directly to Mercury's KISS broadcast port 8100!"
+    },
+    {
+      "scene": "s4",
+      "dur": 15.927,
+      "reveal": "rnsmtu",
+      "text": "Crucial tip: Reticulum needs a <span class='sub-hi'>500-byte MTU</span>, so start Mercury with <span class='sub-hi'>-m 0 (DATAC1)</span>, DATAC17, or QAM16C2 — NOT default DATAC3!",
+      "audioDur": 15.12,
+      "padAfter": 0.8,
+      "spokenText": "Crucial tip: Reticulum needs a 500-byte M T U, so start Mercury with dash m zero (DATAC1), DATAC17, or QAM 16 C 2 — NOT default DATAC3!"
+    }
+  ],
+  "audio": "../audio/ep06-radios-and-apps.opus",
+  "ttsModel": "google/gemini-3.8-flash-tts",
+  "ttsVoice": "Sulafat",
+  "totalAudioDur": 127.947
+}

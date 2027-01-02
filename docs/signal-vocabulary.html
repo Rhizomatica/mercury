@@ -1,0 +1,483 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Illustrated glossary of the Mercury HF modem: time structure, data wrapping, CRC, LDPC and Reed-Solomon, and the mode families. English, Spanish and Portuguese.">
+<title>Mercury signal vocabulary</title>
+<style>
+html{-webkit-text-size-adjust:100%}body{margin:0}img{max-width:100%}[hidden]{display:none!important}
+/* Layout: one reading column of numbered-free sections; each section is a short text, one diagram, one table. */
+:root{
+  --bg:#f6f8fb; --panel:#ffffff; --fg:#16202e; --muted:#5a6a80; --line:#d5dde8;
+  --data:#1f7a8c; --data-soft:#cfe8ec; --guard:#c9790a; --guard-soft:#f6e2c0;
+  --repair:#7a4fb3; --repair-soft:#e4d9f3; --sync:#5b6b80; --sync-soft:#dfe5ee; --ok:#2e7d4f;
+  --display:"Space Grotesk","Segoe UI",system-ui,sans-serif;
+  --body:"Inter","Segoe UI",system-ui,sans-serif;
+  --mono:"JetBrains Mono",ui-monospace,Menlo,Consolas,monospace;
+}
+@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){
+  --bg:#0f1620; --panel:#17212e; --fg:#e6edf5; --muted:#9aabbf; --line:#2c3a4c;
+  --data:#5cc3d4; --data-soft:#1d4650; --guard:#f0b050; --guard-soft:#55401a;
+  --repair:#b99aeb; --repair-soft:#3b2d59; --sync:#a9b8cb; --sync-soft:#2a3646; --ok:#6fcf97; color-scheme:dark } }
+:root[data-theme="dark"]{
+  --bg:#0f1620; --panel:#17212e; --fg:#e6edf5; --muted:#9aabbf; --line:#2c3a4c;
+  --data:#5cc3d4; --data-soft:#1d4650; --guard:#f0b050; --guard-soft:#55401a;
+  --repair:#b99aeb; --repair-soft:#3b2d59; --sync:#a9b8cb; --sync-soft:#2a3646; --ok:#6fcf97; color-scheme:dark }
+body{background:var(--bg);color:var(--fg);font:16px/1.6 var(--body);padding-block:24px 64px;
+  padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+main{max-width:860px;margin:0 auto;display:flex;flex-direction:column;gap:40px}
+header{display:flex;flex-direction:column;gap:12px}
+h1{font:600 clamp(1.7rem,5vw,2.4rem)/1.15 var(--display);margin:0;text-wrap:balance}
+h2{font:600 1.35rem/1.25 var(--display);margin:0 0 8px;text-wrap:balance}
+h3{font:600 1rem/1.3 var(--display);margin:0 0 4px}
+p{margin:0 0 10px;max-width:68ch} .lead{color:var(--muted);font-size:1.05rem}
+section{display:flex;flex-direction:column;gap:14px}
+.lang{display:flex;gap:6px;flex-wrap:wrap}
+.lang button{font:500 .85rem var(--mono);padding:6px 12px;border:1px solid var(--line);background:var(--panel);color:var(--fg);border-radius:6px;cursor:pointer}
+.lang button[aria-pressed="true"]{background:var(--fg);color:var(--bg);border-color:var(--fg)}
+.lang button:focus-visible, a:focus-visible{outline:2px solid var(--data);outline-offset:2px}
+.fig{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px;overflow-x:auto}
+.fig svg{display:block;min-width:640px;width:100%;height:auto}
+.fig.small svg{min-width:0}
+.tbl{overflow-x:auto;border:1px solid var(--line);border-radius:8px;background:var(--panel)}
+table{border-collapse:collapse;width:100%;font-size:.9rem;font-variant-numeric:tabular-nums}
+th,td{padding:8px 10px;text-align:left;border-bottom:1px solid var(--line);vertical-align:top}
+th{font:500 .72rem var(--mono);text-transform:uppercase;letter-spacing:.06em;color:var(--muted);white-space:nowrap}
+tr:last-child td{border-bottom:0} td.n{font-family:var(--mono);white-space:nowrap}
+td.term{font-weight:600;white-space:nowrap}
+.note{border-left:3px solid var(--guard);padding:4px 0 4px 12px;color:var(--fg);max-width:68ch}
+.grid4{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px;min-width:0}
+.card p{font-size:.9rem;color:var(--muted);margin:6px 0 0}
+.bar{display:flex;height:12px;border-radius:3px;overflow:hidden;min-width:120px;border:1px solid var(--line)}
+.bar i{display:block;background:var(--data)} .bar b{display:block;background:var(--repair);flex:1}
+.key{display:flex;gap:16px;flex-wrap:wrap;font:400 .8rem var(--mono);color:var(--muted)}
+.key span::before{content:"";display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px;background:var(--c)}
+/* SVG tokens */
+svg text{font-family:var(--mono);font-size:12px;fill:var(--fg)} svg .m{fill:var(--muted)} svg .h{font-family:var(--display);font-weight:600;font-size:13px}
+.s-line{stroke:var(--line);fill:none} .s-fg{stroke:var(--fg);fill:none} .s-mu{stroke:var(--muted);fill:none}
+.f-panel{fill:var(--panel)} .f-data{fill:var(--data)} .f-datas{fill:var(--data-soft)} .f-guard{fill:var(--guard)} .f-guards{fill:var(--guard-soft)}
+.f-rep{fill:var(--repair)} .f-reps{fill:var(--repair-soft)} .f-sync{fill:var(--sync)} .f-syncs{fill:var(--sync-soft)} .f-fg{fill:var(--fg)} .f-bg{fill:var(--bg)} .f-ok{fill:var(--ok)}
+.on-dark{fill:var(--bg)}
+.k1{stroke:var(--data);fill:none}.k2{stroke:var(--guard);fill:none}.k3{stroke:var(--repair);fill:none}
+</style>
+
+</head>
+<body>
+<main>
+<header>
+  <div class="lang" role="group" aria-label="Language">
+    <button id="lang-en" data-lang="0" aria-pressed="true">English</button>
+    <button id="lang-es" data-lang="1" aria-pressed="false">Español</button>
+    <button id="lang-pt" data-lang="2" aria-pressed="false">Português</button>
+  </div>
+  <h1 data-t="title"></h1>
+  <p class="lead" data-t="lead"></p>
+</header>
+
+<section>
+  <h2 data-t="s1"></h2>
+  <p data-t="s1p"></p>
+  <div class="fig"><svg viewBox="0 0 720 250" role="img" aria-labelledby="s1t"><title id="s1t" data-t="s1"></title>
+    <rect x="4" y="6" width="712" height="238" rx="6" class="f-syncs"/><text x="14" y="24" class="h" data-t="w_session"></text><text x="14" y="40" class="m" data-t="d_session"></text>
+    <rect x="24" y="50" width="672" height="184" rx="6" class="f-panel s-line"/><text x="34" y="68" class="h" data-t="w_turn"></text><text x="34" y="84" class="m" data-t="d_turn"></text>
+    <rect x="44" y="94" width="632" height="130" rx="6" class="f-guards"/><text x="54" y="112" class="h" data-t="w_tx"></text><text x="54" y="128" class="m" data-t="d_tx"></text>
+    <rect x="64" y="138" width="592" height="76" rx="6" class="f-datas"/><text x="74" y="156" class="h" data-t="w_frame"></text><text x="74" y="172" class="m" data-t="d_frame"></text>
+    <rect x="84" y="180" width="552" height="26" rx="4" class="f-data"/><text x="94" y="197" class="h on-dark" data-t="w_symbol"></text><text x="250" y="197" class="on-dark" data-t="d_symbol"></text>
+  </svg></div>
+</section>
+
+<section>
+  <h2 data-t="s2"></h2>
+  <p data-t="s2p"></p>
+  <div class="fig"><svg viewBox="0 0 720 400" role="img" aria-labelledby="s2t"><title id="s2t" data-t="s2"></title>
+    <!-- row 1: turns -->
+    <text x="4" y="16" class="h" data-t="t_row1"></text>
+    <text x="4" y="46" class="m">A</text><text x="4" y="78" class="m">B</text>
+    <line x1="24" y1="58" x2="716" y2="58" class="s-line"/>
+    <rect x="30" y="30" width="300" height="24" rx="3" class="f-guards"/><text x="38" y="46" data-t="w_tx"></text>
+    <rect x="352" y="62" width="34" height="24" rx="3" class="f-sync"/><text x="392" y="78" data-t="w_poll"></text>
+    <rect x="408" y="30" width="300" height="24" rx="3" class="f-guards"/><text x="416" y="46" data-t="w_tx"></text>
+    <text x="318" y="104" class="m" text-anchor="middle" data-t="w_gap"></text>
+    <path d="M331 92v-34M351 92v-34" class="s-mu"/><path d="M30 110L30 128M330 110L330 128M30 119H330" class="s-mu"/><text x="180" y="114" text-anchor="middle" class="m" data-t="t_upto30"></text>
+    <!-- row 2: one transmission -->
+    <text x="4" y="150" class="h" data-t="t_row2"></text>
+    <g><rect x="30" y="160" width="74" height="30" rx="3" class="f-datas s-line"/><rect x="108" y="160" width="74" height="30" rx="3" class="f-datas s-line"/><rect x="186" y="160" width="74" height="30" rx="3" class="f-datas s-line"/><rect x="264" y="160" width="74" height="30" rx="3" class="f-datas s-line"/>
+    <text x="67" y="180" text-anchor="middle" data-t="w_frame"></text><text x="145" y="180" text-anchor="middle" data-t="w_frame"></text><text x="223" y="180" text-anchor="middle" data-t="w_frame"></text><text x="301" y="180" text-anchor="middle" data-t="w_frame"></text><text x="352" y="180" class="m">…</text>
+    <text x="380" y="180" class="m" data-t="t_upto16"></text></g>
+    <path d="M30 194L30 238M104 194L716 238" class="s-line" stroke-dasharray="3 3"/>
+    <!-- row 3: one frame -->
+    <text x="4" y="232" class="h" data-t="t_row3"></text>
+    <rect x="30" y="242" width="96" height="34" rx="3" class="f-sync"/><text x="78" y="263" text-anchor="middle" class="on-dark" data-t="w_pre"></text>
+    <g id="syms"></g>
+    <rect x="652" y="242" width="64" height="34" rx="3" class="f-sync"/><text x="684" y="263" text-anchor="middle" class="on-dark" data-t="w_post"></text>
+    <text x="78" y="292" text-anchor="middle" class="m">~0.66 s</text>
+    <path d="M139 278v6M299 278v6M459 278v6M619 278v6" class="s-fg"/><text x="139" y="296" text-anchor="middle" data-t="w_pilot"></text><text x="299" y="296" text-anchor="middle" data-t="w_pilot"></text><text x="459" y="296" text-anchor="middle" data-t="w_pilot"></text><text x="619" y="296" text-anchor="middle" data-t="w_pilot"></text><text x="219" y="296" text-anchor="middle" class="m" data-t="w_dsym"></text><text x="539" y="296" text-anchor="middle" class="m" data-t="w_dsym"></text>
+    <!-- row 4: one symbol -->
+    <path d="M200 280L250 330M216 280L470 330" class="s-line" stroke-dasharray="3 3"/>
+    <text x="4" y="322" class="h" data-t="t_row4"></text>
+    <rect x="250" y="334" width="44" height="30" rx="3" class="f-guard"/><rect x="294" y="334" width="176" height="30" rx="3" class="f-data"/>
+    <text x="272" y="380" text-anchor="middle" class="m">4 ms</text><text x="382" y="380" text-anchor="middle" class="m">16 ms</text>
+    <text x="272" y="396" text-anchor="middle" data-t="w_guard"></text><text x="382" y="396" text-anchor="middle" data-t="w_useful"></text>
+    <text x="490" y="354" class="m" data-t="t_sym_note"></text>
+  </svg></div>
+  <div class="key"><span style="--c:var(--sync)" data-t="k_sync"></span><span style="--c:var(--guard)" data-t="k_pilot"></span><span style="--c:var(--data)" data-t="k_data"></span></div>
+  <p class="note" data-t="s2note"></p>
+</section>
+
+<section>
+  <h2 data-t="s3"></h2>
+  <p data-t="s3p"></p>
+  <div class="fig small"><svg viewBox="0 0 360 600" role="img" aria-labelledby="s3t"><title id="s3t" data-t="s3"></title>
+    <text x="4" y="14" class="h">1 · <tspan data-t="w_message"></tspan></text>
+    <rect x="4" y="22" width="352" height="18" rx="3" class="f-datas s-line"/>
+    <path d="M4 42V70M356 42V70" class="s-line" stroke-dasharray="3 3"/>
+    <text x="4" y="64" class="h">2 · <tspan data-t="w_piece"></tspan></text><text x="356" y="64" text-anchor="end" class="m" data-t="l_24"></text>
+    <g id="pieces"></g>
+    <path d="M4 94L4 132M356 94L268 112V132" class="s-line" stroke-dasharray="3 3"/>
+    <text x="4" y="126" class="h">3 · <tspan data-t="w_block"></tspan></text><text x="356" y="126" text-anchor="end" class="h" style="fill:var(--repair)" data-t="l_rs"></text>
+    <g id="block"></g>
+    <text x="136" y="170" text-anchor="middle" class="m" data-t="l_datap"></text><text x="318" y="170" text-anchor="middle" class="m" data-t="l_repair"></text>
+    <text x="356" y="268" text-anchor="end" class="m" data-t="l_detect"></text>
+    <text x="180" y="196" text-anchor="middle" class="m" data-t="l_dealt"></text>
+    <text x="4" y="222" class="h">4 · <tspan data-t="w_payload"></tspan></text><text x="356" y="222" text-anchor="end" class="m">1183 B + 2 B</text>
+    <rect x="4" y="230" width="26" height="22" rx="3" class="f-sync"/><g id="pay"></g>
+    <rect x="318" y="230" width="38" height="22" rx="3" class="f-guard"/><text x="337" y="245" text-anchor="middle" class="on-dark">CRC</text>
+    <text x="4" y="268" class="m" data-t="w_hdr"></text><text x="174" y="268" text-anchor="middle" class="m" data-t="l_pieces"></text>
+    <path d="M4 276H356L215 318H4Z" class="f-datas" opacity=".55"/>
+    <text x="110" y="302" text-anchor="middle" class="m" data-t="l_all4"></text>
+    <text x="4" y="312" class="h" style="display:none"></text>
+    <text x="4" y="338" class="h">5 · <tspan data-t="w_codeword"></tspan></text><text x="356" y="338" text-anchor="end" class="h" style="fill:var(--repair)" data-t="l_ldpc"></text>
+    <rect x="4" y="318" width="0" height="0"/>
+    <rect x="4" y="346" width="211" height="24" rx="3" class="f-data"/><rect x="215" y="346" width="141" height="24" rx="3" class="f-rep"/>
+    <text x="110" y="362" text-anchor="middle" class="on-dark" data-t="w_databits"></text><text x="285" y="362" text-anchor="middle" class="on-dark" data-t="l_check"></text>
+    <text x="110" y="386" text-anchor="middle" class="m">k = 9720</text><text x="285" y="386" text-anchor="middle" class="m">n − k = 6480</text>
+    <path d="M4 394H356V436H4Z" class="f-datas" opacity=".55"/>
+    <text x="180" y="418" text-anchor="middle" class="m" data-t="l_all5"></text>
+    <text x="4" y="458" class="h">6 · <tspan data-t="w_symbols"></tspan></text><text x="356" y="458" text-anchor="end" class="m" data-t="l_oneframe"></text>
+    <g id="cells"></g>
+    <text x="4" y="556" class="m" data-t="l_time"></text><text x="4" y="574" class="m" data-t="l_freq"></text><text x="4" y="592" class="m" data-t="l_amber"></text>
+  </svg></div>
+  <ol style="margin:0;padding-left:1.3em;max-width:68ch;box-sizing:border-box;width:100%;display:flex;flex-direction:column;gap:6px">
+    <li data-t="jl1"></li><li data-t="jl2"></li><li data-t="jl3"></li><li data-t="jl4"></li><li data-t="jl5"></li><li data-t="jl6"></li></ol>
+</section>
+
+<section>
+  <h2 data-t="s4"></h2>
+  <p data-t="s4p"></p>
+  <div class="tbl"><table>
+    <thead><tr><th data-t="c_what"></th><th data-t="c_where"></th><th data-t="c_does"></th><th data-t="c_cost"></th></tr></thead>
+    <tbody>
+      <tr><td class="term">CRC</td><td data-t="p_crc1"></td><td data-t="p_crc2"></td><td data-t="p_crc3"></td></tr>
+      <tr><td class="term">LDPC</td><td data-t="p_ld1"></td><td data-t="p_ld2"></td><td data-t="p_ld3"></td></tr>
+      <tr><td class="term">Reed-Solomon</td><td data-t="p_rs1"></td><td data-t="p_rs2"></td><td data-t="p_rs3"></td></tr>
+    </tbody></table></div>
+  <p class="note" data-t="s4note"></p>
+
+  <h3 data-t="s4b"></h3>
+  <p data-t="s4bp"></p>
+  <div class="fig"><svg viewBox="0 0 720 250" role="img" aria-labelledby="s4t"><title id="s4t" data-t="s4b"></title>
+    <text x="150" y="16" class="m" data-t="m_cols"></text>
+    <g id="hbits"></g><g id="hmat"></g>
+    <text x="4" y="62" class="m" data-t="m_rows"></text>
+    <text x="430" y="70" class="h" data-t="m_n"></text><text x="430" y="92" class="h" data-t="m_k"></text><text x="430" y="114" class="h" data-t="m_m"></text><text x="430" y="144" class="h" data-t="m_rate"></text>
+    <text x="430" y="176" class="m" data-t="m_ex1"></text><text x="430" y="194" class="m" data-t="m_ex2"></text><text x="430" y="212" class="m" data-t="m_ex3"></text>
+  </svg></div>
+  <div class="tbl"><table>
+    <thead><tr><th data-t="c_mode"></th><th>n</th><th>k</th><th data-t="c_rate"></th><th data-t="c_share"></th></tr></thead>
+    <tbody id="codes"></tbody></table></div>
+  <div class="key"><span style="--c:var(--data)" data-t="w_databits"></span><span style="--c:var(--repair)" data-t="w_parity"></span></div>
+</section>
+
+<section>
+  <h2 data-t="s5"></h2>
+  <p data-t="s5p"></p>
+  <figure class="fig small" style="margin:0"><svg viewBox="0 0 360 250" id="m0" role="img" aria-labelledby="m0t"><title id="m0t" data-t="m0t"></title></svg><figcaption style="color:var(--muted);font-size:.92rem;margin-top:8px;max-width:64ch" data-t="c0"></figcaption></figure>
+  <figure class="fig small" style="margin:0"><svg viewBox="0 0 360 310" id="m1" role="img" aria-labelledby="m1t"><title id="m1t" data-t="m1t"></title></svg><figcaption style="color:var(--muted);font-size:.92rem;margin-top:8px;max-width:64ch" data-t="c1"></figcaption></figure>
+  <figure class="fig small" style="margin:0"><svg viewBox="0 0 360 200" id="m2" role="img" aria-labelledby="m2t"><title id="m2t" data-t="m2t"></title></svg><figcaption style="color:var(--muted);font-size:.92rem;margin-top:8px;max-width:64ch" data-t="cM"></figcaption></figure>
+  <figure class="fig small" style="margin:0"><svg viewBox="0 0 360 250" id="m3" role="img" aria-labelledby="m3t"><title id="m3t" data-t="m3t"></title></svg><figcaption style="color:var(--muted);font-size:.92rem;margin-top:8px;max-width:64ch" data-t="cP"></figcaption></figure>
+  <figure class="fig small" style="margin:0"><svg viewBox="0 0 360 250" id="m4" role="img" aria-labelledby="m4t"><title id="m4t" data-t="m4t"></title></svg><figcaption style="color:var(--muted);font-size:.92rem;margin-top:8px;max-width:64ch" data-t="cO"></figcaption></figure>
+  <figure class="fig small" style="margin:0"><svg viewBox="0 0 360 262" id="m5" role="img" aria-labelledby="m5t"><title id="m5t" data-t="m5t"></title></svg><figcaption style="color:var(--muted);font-size:.92rem;margin-top:8px;max-width:64ch" data-t="cQ"></figcaption></figure>
+  <figure class="fig small" style="margin:0"><svg viewBox="0 0 360 170" id="m6" role="img" aria-labelledby="m6t"><title id="m6t" data-t="m6t"></title></svg><figcaption style="color:var(--muted);font-size:.92rem;margin-top:8px;max-width:64ch" data-t="cW"></figcaption></figure>
+  <div class="tbl"><table><thead><tr><th data-t="c_family"></th><th data-t="c_onair"></th><th data-t="c_choice"></th><th>bit/s</th><th data-t="b_need2"></th></tr></thead><tbody id="famtab"></tbody></table></div>
+
+  <h3 data-t="s5b"></h3>
+  <p data-t="s5bp"></p>
+  <div class="tbl"><table>
+    <thead><tr><th data-t="c_rung"></th><th data-t="c_mode"></th><th data-t="c_family"></th><th data-t="c_carr"></th><th data-t="c_bps"></th><th data-t="c_bw"></th><th data-t="c_pay"></th><th>bit/s</th><th data-t="c_dur"></th></tr></thead>
+    <tbody id="ladder"></tbody></table></div>
+  <p class="m" style="color:var(--muted);font-size:.85rem" data-t="s5foot"></p>
+</section>
+
+<section>
+  <h2 data-t="s6"></h2>
+  <p data-t="s6p"></p>
+  <div class="tbl"><table><thead><tr><th>English</th><th>Español</th><th>Português</th><th data-t="c_means"></th></tr></thead><tbody id="gloss"></tbody></table></div>
+</section>
+</main>
+
+<script>
+/* Every visible string, as [English, Spanish, Portuguese]. */
+const T={
+title:["Mercury signal vocabulary","Vocabulario de la señal de Mercury","Vocabulário do sinal do Mercury"],
+lead:["One word for each thing, shown three ways: in time, as data being wrapped for the air, and as the shape of the signal. Figures are those of Mercury's fastest 2300 Hz mode unless a table says otherwise.",
+ "Una palabra para cada cosa, vista de tres maneras: en el tiempo, como datos que se envuelven para salir al aire, y como forma de la señal. Las cifras son las del modo más rápido de Mercury en 2300 Hz, salvo que una tabla diga otra cosa.",
+ "Uma palavra para cada coisa, vista de três maneiras: no tempo, como dados sendo embalados para ir ao ar, e como forma do sinal. Os números são os do modo mais rápido do Mercury em 2300 Hz, salvo quando uma tabela disser outra coisa."],
+s1:["The words, from largest to smallest","Las palabras, de mayor a menor","As palavras, da maior para a menor"],
+s1p:["Each box contains the next. A session is made of turns, a turn of one transmission, a transmission of frames, and a frame of symbols.",
+ "Cada caja contiene a la siguiente. Una sesión se compone de turnos, un turno de una transmisión, una transmisión de tramas y una trama de símbolos.",
+ "Cada caixa contém a seguinte. Uma sessão é feita de turnos, um turno de uma transmissão, uma transmissão de quadros e um quadro de símbolos."],
+w_session:["Session","Sesión","Sessão"], d_session:["two stations connected, from the call to the hang-up","dos estaciones conectadas, desde la llamada hasta colgar","duas estações conectadas, da chamada ao desligamento"],
+w_turn:["Turn","Turno","Turno"], d_turn:["one station talks, the other listens","una estación habla, la otra escucha","uma estação fala, a outra escuta"],
+w_tx:["Transmission","Transmisión","Transmissão"], d_tx:["one press of the transmit key (PTT), up to about 30 s; also called a keydown or a round","una pulsación del PTT, hasta unos 30 s; también «keydown» o ronda","um acionamento do PTT, até uns 30 s; também «keydown» ou rodada"],
+w_frame:["Frame","Trama","Quadro"], d_frame:["one protected packet of data: 2.85 s and 1183 bytes in the fastest mode","un paquete de datos protegido: 2,85 s y 1183 bytes en el modo más rápido","um pacote de dados protegido: 2,85 s e 1183 bytes no modo mais rápido"],
+w_symbol:["Symbol","Símbolo","Símbolo"], d_symbol:["20 ms of sound, all carriers at once","20 ms de sonido, todas las portadoras","20 ms de som, todas as portadoras"],
+s2:["In time: what one transmission is made of","En el tiempo: de qué se compone una transmisión","No tempo: do que é feita uma transmissão"],
+s2p:["Read the figure from top to bottom; each row zooms into a part of the row above.","Lee la figura de arriba abajo; cada fila amplía una parte de la fila anterior.","Leia a figura de cima para baixo; cada linha amplia uma parte da linha anterior."],
+t_row1:["Turns between stations A and B","Turnos entre las estaciones A y B","Turnos entre as estações A e B"],
+t_row2:["One transmission","Una transmisión","Uma transmissão"], w_pilot:["pilot","piloto","piloto"], w_dsym:["7 data symbols","7 símbolos de datos","7 símbolos de dados"], t_row3:["One frame · 2.85 s after the preamble","Una trama · 2,85 s tras el preámbulo","Um quadro · 2,85 s após o preâmbulo"], t_row4:["One symbol","Un símbolo","Um símbolo"],
+w_poll:["poll (control frame)","sondeo (trama de control)","sondagem (quadro de controle)"], w_gap:["turnaround","cambio de turno","troca de turno"],
+t_upto30:["up to about 30 s","hasta unos 30 s","até uns 30 s"], t_upto16:["up to 16 frames, all in the same mode","hasta 16 tramas, todas en el mismo modo","até 16 quadros, todos no mesmo modo"],
+w_pre:["preamble","preámbulo","preâmbulo"], w_post:["postamble","postámbulo","pós-âmbulo"],
+t_frame_len:["2.85 s: rows of data symbols, with a pilot row every 8 symbols","2,85 s: filas de símbolos de datos, con una fila piloto cada 8 símbolos","2,85 s: linhas de símbolos de dados, com uma linha piloto a cada 8 símbolos"],
+w_guard:["guard","guarda","guarda"], w_useful:["useful part","parte útil","parte útil"],
+t_sym_note:["36 carriers sound together","36 portadoras suenan a la vez","36 portadoras soam juntas"],
+k_sync:["lets the receiver find the frame","permite al receptor encontrar la trama","permite ao receptor achar o quadro"], k_pilot:["pilot symbol (pilot row): known reference, no data","símbolo piloto (fila piloto): referencia conocida, sin datos","símbolo piloto (linha piloto): referência conhecida, sem dados"], k_data:["carries data","lleva datos","leva dados"],
+s2note:["Today every frame has its own preamble. The guard is a short repeat that absorbs echoes from the ionosphere. The amber symbols are the pilots: one in every eight symbols is a pilot, which the receiver already knows and uses to measure how the channel bent the signal. It is called a pilot row because in that symbol every carrier is a pilot.",
+ "Hoy cada trama lleva su propio preámbulo. La guarda es una repetición corta que absorbe los ecos de la ionosfera. Los símbolos ámbar son los pilotos: uno de cada ocho símbolos es un piloto, que el receptor ya conoce y usa para medir cómo el canal deformó la señal. Se le llama fila piloto porque en ese símbolo todas las portadoras son piloto.",
+ "Hoje cada quadro tem seu próprio preâmbulo. A guarda é uma repetição curta que absorve os ecos da ionosfera. Os símbolos âmbar são os pilotos: um em cada oito símbolos é um piloto, que o receptor já conhece e usa para medir como o canal deformou o sinal. Chama-se linha piloto porque nesse símbolo todas as portadoras são piloto."],
+s3:["As data: how bytes are wrapped for the air","Como datos: cómo se envuelven los bytes para el aire","Como dados: como os bytes são embalados para o ar"],
+s3p:["Six steps take the application's bytes to sound. The receiver undoes them in reverse order.","Seis pasos llevan los bytes de la aplicación hasta el sonido. El receptor los deshace en orden inverso.","Seis passos levam os bytes da aplicação até o som. O receptor os desfaz na ordem inversa."],
+w_message:["Message","Mensaje","Mensagem"], j1:["the bytes the application wants delivered","los bytes que la aplicación quiere entregar","os bytes que a aplicação quer entregar"],
+w_piece:["Pieces","Piezas","Peças"], j2:["the message cut into pieces of 24 bytes","el mensaje cortado en piezas de 24 bytes","a mensagem cortada em peças de 24 bytes"],
+w_block:["Block","Bloque","Bloco"], j3:["up to 96 pieces, plus repair pieces made by Reed-Solomon","hasta 96 piezas, más piezas de reparación hechas por Reed-Solomon","até 96 peças, mais peças de reparo feitas por Reed-Solomon"],
+w_payload:["Frame payload","Carga de la trama","Carga do quadro"], j4:["as many pieces as fit, a small header, and a 2-byte CRC","las piezas que quepan, una cabecera pequeña y un CRC de 2 bytes","as peças que couberem, um cabeçalho pequeno e um CRC de 2 bytes"],
+w_hdr:["header","cabecera","cabeçalho"],
+w_codeword:["Codeword","Palabra de código","Palavra-código"], j5:["LDPC adds check bits; the result is n = 16200 bits","LDPC añade bits de comprobación; el resultado son n = 16200 bits","LDPC acrescenta bits de verificação: n = 16200 bits"],
+w_databits:["data bits","bits de datos","bits de dados"], w_parity:["check bits (redundancy)","bits de comprobación (redundancia)","bits de verificação (redundância)"],
+w_symbols:["Symbols","Símbolos","Símbolos"], j6:["4 bits per carrier in each symbol (16-QAM)","4 bits por portadora en cada símbolo (16-QAM)","4 bits por portadora em cada símbolo (16-QAM)"],
+j_foot:["columns: symbols in time · rows: carriers in frequency · amber: pilot rows","columnas: símbolos en el tiempo · filas: portadoras en frecuencia · ámbar: filas piloto","colunas: símbolos no tempo · linhas: portadoras em frequência · âmbar: linhas piloto"],
+l_rs:["Reed-Solomon adds ▼","Reed-Solomon añade ▼","Reed-Solomon acrescenta ▼"], l_ldpc:["LDPC adds ▼","LDPC añade ▼","LDPC acrescenta ▼"],
+l_24:["24 bytes each","24 bytes cada una","24 bytes cada"], l_datap:["data pieces (up to 96)","piezas de datos (hasta 96)","peças de dados (até 96)"], l_repair:["repair","reparación","reparo"],
+l_detect:["detects","detecta","detecta"], l_dealt:["↓ pieces are dealt into frames ↓","↓ las piezas se reparten en tramas ↓","↓ as peças são distribuídas em quadros ↓"], l_pieces:["pieces, data or repair","piezas, de datos o de reparación","peças, de dados ou de reparo"],
+l_all4:["all of step 4 goes here","todo el paso 4 va aquí","todo o passo 4 vai aqui"], l_check:["check bits","comprobación","verificação"],
+l_all5:["↓ every bit of step 5 fills a teal cell ↓","↓ cada bit del paso 5 llena una casilla azul ↓","↓ cada bit do passo 5 preenche uma casa azul ↓"],
+l_oneframe:["= one frame on the air","= una trama en el aire","= um quadro no ar"],
+l_time:["→ time: one column per symbol","→ tiempo: una columna por símbolo","→ tempo: uma coluna por símbolo"],
+l_freq:["↓ frequency: one row per carrier","↓ frecuencia: una fila por portadora","↓ frequência: uma linha por portadora"],
+l_amber:["amber: pilot symbols, no data bits","ámbar: símbolos piloto, sin bits de datos","âmbar: símbolos piloto, sem bits de dados"],
+jl1:["Message: the bytes the application wants delivered, for example an e-mail.","Mensaje: los bytes que la aplicación quiere entregar, por ejemplo un correo.","Mensagem: os bytes que a aplicação quer entregar, por exemplo um e-mail."],
+jl2:["Pieces: the message is cut into pieces of 24 bytes.","Piezas: el mensaje se corta en piezas de 24 bytes.","Peças: a mensagem é cortada em peças de 24 bytes."],
+jl3:["Block: up to 96 pieces are grouped, and Reed-Solomon computes repair pieces from them. Any piece of the block can replace a lost one.","Bloque: se agrupan hasta 96 piezas y Reed-Solomon calcula piezas de reparación a partir de ellas. Cualquier pieza del bloque puede sustituir a una perdida.","Bloco: até 96 peças são agrupadas e o Reed-Solomon calcula peças de reparo a partir delas. Qualquer peça do bloco pode substituir uma perdida."],
+jl4:["Frame payload: one frame takes as many pieces as fit (1183 bytes in the fastest mode), with a small header saying which pieces they are, and a 2-byte CRC at the end.","Carga de la trama: una trama toma las piezas que quepan (1183 bytes en el modo más rápido), con una cabecera pequeña que dice qué piezas son, y un CRC de 2 bytes al final.","Carga do quadro: um quadro leva as peças que couberem (1183 bytes no modo mais rápido), com um cabeçalho pequeno dizendo quais peças são, e um CRC de 2 bytes no fim."],
+jl5:["Codeword: step 4 complete (header, pieces and CRC) is the “data bits” part. LDPC computes the check bits from it and puts them after it. Nothing of step 4 is changed; the frame just grows from 9720 to 16200 bits.","Palabra de código: el paso 4 completo (cabecera, piezas y CRC) es la parte de «bits de datos». LDPC calcula a partir de él los bits de comprobación y los pone a continuación. Nada del paso 4 cambia; la trama solo crece de 9720 a 16200 bits.","Palavra-código: o passo 4 completo (cabeçalho, peças e CRC) é a parte de «bits de dados». O LDPC calcula a partir dele os bits de verificação e os coloca em seguida. Nada do passo 4 muda; o quadro apenas cresce de 9720 para 16200 bits."],
+jl6:["Symbols: the 16200 bits of step 5 are written into the teal cells, 4 bits in each cell (16-QAM). This grid is the same frame as in the time figure above: there you saw it from the side, as a row of symbols; here you see each symbol split into its carriers.","Símbolos: los 16200 bits del paso 5 se escriben en las casillas azules, 4 bits en cada casilla (16-QAM). Esta cuadrícula es la misma trama de la figura del tiempo de arriba: allí se veía de lado, como una fila de símbolos; aquí se ve cada símbolo dividido en sus portadoras.","Símbolos: os 16200 bits do passo 5 são escritos nas casas azuis, 4 bits em cada casa (16-QAM). Esta grade é o mesmo quadro da figura do tempo acima: lá ele era visto de lado, como uma fila de símbolos; aqui cada símbolo aparece dividido em suas portadoras."],
+s4:["Three protections, three different jobs","Tres protecciones, tres trabajos distintos","Três proteções, três trabalhos diferentes"],
+s4p:["They are often confused because all three add extra bits. They act at different levels.","Se confunden a menudo porque las tres añaden bits extra. Actúan en niveles distintos.","São confundidas com frequência porque as três acrescentam bits extras. Atuam em níveis diferentes."],
+c_what:["Name","Nombre","Nome"], c_where:["Where it sits","Dónde está","Onde fica"], c_does:["What it does","Qué hace","O que faz"], c_cost:["What it costs","Qué cuesta","Quanto custa"],
+p_crc1:["Inside each frame","Dentro de cada trama","Dentro de cada quadro"], p_crc2:["Detects: says whether the frame came out right. It repairs nothing.","Detecta: dice si la trama salió bien. No repara nada.","Detecta: diz se o quadro saiu certo. Não conserta nada."], p_crc3:["2 bytes per frame","2 bytes por trama","2 bytes por quadro"],
+p_ld1:["Inside each frame","Dentro de cada trama","Dentro de cada quadro"], p_ld2:["Repairs wrong bits inside one frame, using the check bits.","Repara bits erróneos dentro de una trama, usando los bits de comprobación.","Conserta bits errados dentro de um quadro, usando os bits de verificação."], p_ld3:["Fixed by the mode: 40 % to 80 % of the bits sent","Fijo según el modo: del 40 % al 80 % de los bits enviados","Fixo conforme o modo: de 40 % a 80 % dos bits enviados"],
+p_rs1:["Across frames, on a block","Entre tramas, sobre un bloque","Entre quadros, sobre um bloco"], p_rs2:["Replaces whole frames that were lost: any piece of the block can stand in for a missing one.","Sustituye tramas enteras perdidas: cualquier pieza del bloque sirve en lugar de una que falte.","Substitui quadros inteiros perdidos: qualquer peça do bloco serve no lugar de uma que falte."], p_rs3:["Only what is needed: the receiver asks for more pieces after a loss","Solo lo necesario: el receptor pide más piezas tras una pérdida","Só o necessário: o receptor pede mais peças depois de uma perda"],
+s4note:["The 40 % and 80 % figures are LDPC, not Reed-Solomon. A mode with code rate 0.6 sends 60 % data and 40 % check bits; the control mode, at rate 0.2, sends 80 % check bits so that it survives very weak signals.",
+ "Las cifras del 40 % y el 80 % son de LDPC, no de Reed-Solomon. Un modo con tasa de código 0,6 envía un 60 % de datos y un 40 % de bits de comprobación; el modo de control, con tasa 0,2, envía un 80 % de bits de comprobación para sobrevivir a señales muy débiles.",
+ "Os números de 40 % e 80 % são do LDPC, não do Reed-Solomon. Um modo com taxa de código 0,6 envia 60 % de dados e 40 % de bits de verificação; o modo de controle, com taxa 0,2, envia 80 % de bits de verificação para sobreviver a sinais muito fracos."],
+s4b:["The LDPC matrix","La matriz LDPC","A matriz LDPC"],
+s4bp:["An LDPC code is a list of rules, like the rules of a sudoku. Each column is one bit of the codeword. Each row is one rule: the bits it marks must add up to an even number. The decoder adjusts doubtful bits until every rule holds. The toy matrix below has 8 bits and 4 rules; the real ones are thousands wide.",
+ "Un código LDPC es una lista de reglas, como las de un sudoku. Cada columna es un bit de la palabra de código. Cada fila es una regla: los bits que marca deben sumar un número par. El decodificador ajusta los bits dudosos hasta que todas las reglas se cumplen. La matriz de juguete de abajo tiene 8 bits y 4 reglas; las reales tienen miles de columnas.",
+ "Um código LDPC é uma lista de regras, como as de um sudoku. Cada coluna é um bit da palavra-código. Cada linha é uma regra: os bits que ela marca devem somar um número par. O decodificador ajusta os bits duvidosos até que todas as regras valham. A matriz de brinquedo abaixo tem 8 bits e 4 regras; as reais têm milhares de colunas."],
+m_cols:["columns = bits of the codeword","columnas = bits de la palabra de código","colunas = bits da palavra-código"], m_rows:["rows = rules","filas = reglas","linhas = regras"],
+m_n:["n = columns = bits sent","n = columnas = bits enviados","n = colunas = bits enviados"], m_k:["k = data bits","k = bits de datos","k = bits de dados"], m_m:["m = n − k = rules = check bits","m = n − k = reglas = bits de comprobación","m = n − k = regras = bits de verificação"], m_rate:["code rate = k / n","tasa de código = k / n","taxa de código = k / n"],
+m_ex1:["here: n = 8, k = 4, m = 4, rate 0.5","aquí: n = 8, k = 4, m = 4, tasa 0,5","aqui: n = 8, k = 4, m = 4, taxa 0,5"], m_ex2:["top mode: n = 16200, k = 9720 (0.6)","modo tope: n = 16200, k = 9720 (0,6)","modo topo: n = 16200, k = 9720 (0,6)"], m_ex3:["low rate: more protection, less data","una tasa baja protege más y lleva menos","uma taxa baixa protege mais e leva menos"],
+c_mode:["Mode","Modo","Modo"], c_rate:["Rate k/n","Tasa k/n","Taxa k/n"], c_share:["Share of the bits sent","Reparto de los bits enviados","Divisão dos bits enviados"],
+s5:["As a signal: the four families of modes","Como señal: las cuatro familias de modos","Como sinal: as quatro famílias de modos"],
+s5p:["A mode is a recipe for turning bits into sound. Mercury's modes differ in how many carriers sound at once and in how many states each one can take.",
+ "Un modo es una receta para convertir bits en sonido. Los modos de Mercury se distinguen por cuántas portadoras suenan a la vez y por cuántos estados puede tomar cada una.",
+ "Um modo é uma receita para transformar bits em som. Os modos do Mercury diferem em quantas portadoras soam ao mesmo tempo e em quantos estados cada uma pode assumir."],
+f_mfsk:["One tone at a time, chosen out of 32. Which tone sounds is the information: 5 bits per tone. Slow and very hard to break.","Un solo tono a la vez, elegido entre 32. Cuál suena es la información: 5 bits por tono. Lento y muy difícil de romper.","Um só tom por vez, escolhido entre 32. Qual soa é a informação: 5 bits por tom. Lento e muito difícil de quebrar."],
+f_psk:["Three carriers, always on. The information is the change of phase from one symbol to the next: 2 bits per change.","Tres portadoras, siempre encendidas. La información es el cambio de fase de un símbolo al siguiente: 2 bits por cambio.","Três portadoras, sempre ligadas. A informação é a mudança de fase de um símbolo para o seguinte: 2 bits por mudança."],
+f_ofdm:["Many carriers side by side (3 to 36), each with 4 possible phases: 2 bits per carrier per symbol. Pilot rows give the phase reference.","Muchas portadoras juntas (de 3 a 36), cada una con 4 fases posibles: 2 bits por portadora y por símbolo. Las filas piloto dan la referencia de fase.","Muitas portadoras lado a lado (de 3 a 36), cada uma com 4 fases possíveis: 2 bits por portadora e por símbolo. As linhas piloto dão a referência de fase."],
+f_qam:["The same 36 carriers, but each takes one of 16 states (phase and strength): 4 bits. Twice the speed, and it needs a much cleaner signal.","Las mismas 36 portadoras, pero cada una toma uno de 16 estados (fase y fuerza): 4 bits. El doble de velocidad, y necesita una señal mucho más limpia.","As mesmas 36 portadoras, mas cada uma assume um de 16 estados (fase e força): 4 bits. O dobro da velocidade, e precisa de um sinal muito mais limpo."],
+s5c:["A constellation is the map of the states one carrier can take in one symbol. Each dot is a state; noise moves the received dot away from its place, so the closer the dots, the cleaner the signal must be. Mercury uses 4 and 16 states today; 64 is shown for comparison.",
+ "Una constelación es el mapa de los estados que una portadora puede tomar en un símbolo. Cada punto es un estado; el ruido desplaza el punto recibido de su sitio, así que cuanto más juntos están los puntos, más limpia debe ser la señal. Mercury usa hoy 4 y 16 estados; el de 64 se muestra para comparar.",
+ "Uma constelação é o mapa dos estados que uma portadora pode assumir em um símbolo. Cada ponto é um estado; o ruído desloca o ponto recebido do seu lugar, então quanto mais próximos os pontos, mais limpo o sinal precisa ser. O Mercury usa hoje 4 e 16 estados; o de 64 aparece para comparação."],
+w_const:["Constellation","Constelación","Constelação"],
+cn4:["4 states · 2 bits","4 estados · 2 bits","4 estados · 2 bits"], cn16:["16 states · 4 bits","16 estados · 4 bits","16 estados · 4 bits"], cn64:["64 states · 6 bits","64 estados · 6 bits","64 estados · 6 bits"], cnn:["16 states with noise","16 estados con ruido","16 estados com ruído"],
+m0t:["Building blocks","Las piezas básicas","As peças básicas"],
+m_car:["CARRIER = one tone of fixed pitch","PORTADORA = un tono de frecuencia fija","PORTADORA = um tom de frequência fixa"],
+m_low:["low pitch","tono grave","tom grave"], m_high:["high pitch","tono agudo","tom agudo"],
+m_sym:["SYMBOL = one slice of time","SÍMBOLO = una rebanada de tiempo","SÍMBOLO = uma fatia de tempo"],
+m_symn:["symbol","símbolo","símbolo"], m_steady:["steady inside","estable por dentro","estável por dentro"],
+m_ph:["PHASE = when the crest arrives","FASE = cuándo llega la cresta","FASE = quando chega a crista"],
+c0:["A carrier is one steady tone. A symbol is one slice of time in which the tone does not change. Phase is how early or late the crest of the wave arrives; the small dial beside each wave shows the same thing as an angle.","Una portadora es un tono estable. Un símbolo es una rebanada de tiempo en la que el tono no cambia. La fase es cuán pronto o tarde llega la cresta de la onda; el pequeño dial junto a cada onda muestra lo mismo como un ángulo.","Uma portadora é um tom estável. Um símbolo é uma fatia de tempo em que o tom não muda. A fase é quão cedo ou tarde chega a crista da onda; o pequeno mostrador ao lado de cada onda mostra o mesmo como um ângulo."],
+m1t:["The polar map: one arrow, one state","El mapa polar: una flecha, un estado","O mapa polar: uma seta, um estado"],
+m_ang:["angle = phase","ángulo = fase","ângulo = fase"], m_len:["length = strength","longitud = fuerza","comprimento = força"],
+m_a:["short: soft","corta: suave","curta: suave"],
+m_b:["long: loud","larga: fuerte","longa: forte"],
+m_c:["other angle","otro ángulo","outro ângulo"],
+c1:["This is a polar map. Every dot is the tip of an arrow drawn from the centre: the arrow's angle is the phase of the tone, and its length is how strong the tone is. Below, the three coloured arrows as waves: a longer arrow is a taller wave, and a different angle moves the crest. The receiver measures the arrow it hears and picks the nearest dot.","Este es un mapa polar. Cada punto es la punta de una flecha trazada desde el centro: el ángulo de la flecha es la fase del tono, y su longitud es la fuerza del tono. Debajo, las tres flechas de colores como ondas: una flecha más larga es una onda más alta, y otro ángulo mueve la cresta. El receptor mide la flecha que oye y elige el punto más cercano.","Este é um mapa polar. Cada ponto é a ponta de uma seta traçada a partir do centro: o ângulo da seta é a fase do tom, e seu comprimento é a força do tom. Abaixo, as três setas coloridas como ondas: uma seta mais longa é uma onda mais alta, e outro ângulo move a crista. O receptor mede a seta que ouve e escolhe o ponto mais próximo."],
+b_air:["ON THE AIR in one symbol","EN EL AIRE en un símbolo","NO AR em um símbolo"], b_bits:["WHERE THE BITS HIDE","DÓNDE SE ESCONDEN LOS BITS","ONDE OS BITS SE ESCONDEM"],
+b_need:["signal needed:","señal necesaria:","sinal necessário:"], b_need2:["Signal needed","Señal necesaria","Sinal necessário"],
+n1:["very weak is enough","basta muy débil","basta muito fraco"], n2:["weak","débil","fraco"], n3:["clean","limpia","limpo"], n4:["the cleanest","la más limpia","o mais limpo"],
+m2t:["MFSK","MFSK","MFSK"], f_m1:["1 of 32 tones sounds, 31 are silent","suena 1 de 32 tonos, 31 callan","soa 1 de 32 tons, 31 calam"], f_m2:["which tone = 5 bits (32 = 2⁵)","cuál tono = 5 bits (32 = 2⁵)","qual tom = 5 bits (32 = 2⁵)"],
+cM:["MFSK plays one tone at a time out of 32. Only which tone sounds matters, so noise finds little to confuse. Each symbol carries 5 bits. It is the slowest family, about 60 bit/s, and it still works with a very weak signal.","MFSK toca un solo tono a la vez de entre 32. Solo importa cuál suena, así que el ruido tiene poco que confundir. Cada símbolo lleva 5 bits. Es la familia más lenta, unos 60 bit/s, y sigue funcionando con una señal muy débil.","O MFSK toca um só tom por vez entre 32. Só importa qual soa, então o ruído tem pouco o que confundir. Cada símbolo leva 5 bits. É a família mais lenta, uns 60 bit/s, e continua funcionando com um sinal muito fraco."],
+m3t:["PSK (PSK3, PSKC)","PSK (PSK3, PSKC)","PSK (PSK3, PSKC)"], f_p1:["3 tones, always on","3 tonos, siempre encendidos","3 tons, sempre ligados"],
+f_p2:["one tone over three symbols: the arrow turns","un tono en tres símbolos: la flecha gira","um tom em três símbolos: a seta gira"],
+f_p3:["the turn = 2 bits (0°, 90°, 180° or 270°)","el giro = 2 bits (0°, 90°, 180° o 270°)","o giro = 2 bits (0°, 90°, 180° ou 270°)"],
+cP:["PSK3 keeps three tones on all the time. In each tone the bits are in how far the arrow turned since the previous symbol, not in where it points. Each turn carries 2 bits, and no reference is needed. About 280 bit/s.","PSK3 mantiene tres tonos encendidos todo el tiempo. En cada tono los bits están en cuánto giró la flecha desde el símbolo anterior, no en hacia dónde apunta. Cada giro lleva 2 bits, y no hace falta referencia. Unos 280 bit/s.","O PSK3 mantém três tons ligados o tempo todo. Em cada tom os bits estão em quanto a seta girou desde o símbolo anterior, não em para onde ela aponta. Cada giro leva 2 bits, e não é preciso referência. Uns 280 bit/s."],
+m4t:["OFDM QPSK (DATAC)","OFDM QPSK (DATAC)","OFDM QPSK (DATAC)"], f_o1:["9, 27 or 36 tones, all on at once","9, 27 o 36 tonos, todos a la vez","9, 27 ou 36 tons, todos ao mesmo tempo"],
+f_o2:["each tone, each symbol: 1 of 4 angles","cada tono, cada símbolo: 1 de 4 ángulos","cada tom, cada símbolo: 1 de 4 ângulos"], f_o4:["4 states = 2 bits","4 estados = 2 bits","4 estados = 2 bits"], f_tone:["tone","tono","tom"],
+cO:["OFDM plays many tones side by side. In each symbol every tone's arrow points to one of four angles, which is 2 bits per tone. A pilot symbol, with arrows the receiver already knows, comes every few symbols to give the angle reference. 321 to 1741 bit/s.","OFDM toca muchos tonos a la vez, uno junto a otro. En cada símbolo la flecha de cada tono apunta a uno de cuatro ángulos, que son 2 bits por tono. Un símbolo piloto, con flechas que el receptor ya conoce, llega cada pocos símbolos para dar la referencia de ángulo. De 321 a 1741 bit/s.","O OFDM toca muitos tons lado a lado. Em cada símbolo a seta de cada tom aponta para um de quatro ângulos, o que dá 2 bits por tom. Um símbolo piloto, com setas que o receptor já conhece, vem a cada poucos símbolos para dar a referência de ângulo. De 321 a 1741 bit/s."],
+m5t:["16-QAM (QAM16C2)","16-QAM (QAM16C2)","16-QAM (QAM16C2)"], f_q1:["the same 36 tones, now also loud or soft","los mismos 36 tonos, también fuertes o suaves","os mesmos 36 tons, também fortes ou suaves"],
+f_q2:["1 of 16 arrows: angle + length = 4 bits","1 de 16 flechas: ángulo + longitud = 4 bits","1 de 16 setas: ângulo + comprimento = 4 bits"],
+f_q3:["same angle,","mismo ángulo,","mesmo ângulo,"], f_q3b:["two lengths","dos longitudes","dois comprimentos"], f_q4:["another angle","otro ángulo","outro ângulo"],
+cQ:["16-QAM uses the same 36 tones as the fastest QPSK mode, but each arrow can now take one of 16 tips: 12 angles and 3 lengths in all. That is 4 bits per tone, twice the speed (3286 bit/s), and it needs a signal about 6 dB cleaner.","16-QAM usa los mismos 36 tonos que el modo QPSK más rápido, pero cada flecha puede tomar ahora una de 16 puntas: 12 ángulos y 3 longitudes en total. Son 4 bits por tono, el doble de velocidad (3286 bit/s), y necesita una señal unos 6 dB más limpia.","O 16-QAM usa os mesmos 36 tons do modo QPSK mais rápido, mas cada seta pode assumir agora uma de 16 pontas: 12 ângulos e 3 comprimentos ao todo. São 4 bits por tom, o dobro da velocidade (3286 bit/s), e precisa de um sinal uns 6 dB mais limpo."],
+m6t:["Why faster needs a cleaner signal","Por qué lo rápido pide una señal más limpia","Por que o rápido pede um sinal mais limpo"],
+f_w1:["4 states: clouds apart","4 estados: nubes separadas","4 estados: nuvens separadas"], f_w2:["16 states: clouds touch","16 estados: se tocan","16 estados: se tocam"],
+cW:["Noise pushes the tip of the received arrow away from its dot, into a cloud. With 4 states the clouds stay apart and the receiver still knows which dot was meant. With 16 states the same noise makes neighbouring clouds touch, and the receiver starts to guess wrong.","El ruido empuja la punta de la flecha recibida lejos de su punto, formando una nube. Con 4 estados las nubes quedan separadas y el receptor aún sabe qué punto era. Con 16 estados el mismo ruido hace que las nubes vecinas se toquen, y el receptor empieza a equivocarse.","O ruído empurra a ponta da seta recebida para longe do seu ponto, formando uma nuvem. Com 4 estados as nuvens ficam separadas e o receptor ainda sabe qual ponto era. Com 16 estados o mesmo ruído faz as nuvens vizinhas se tocarem, e o receptor começa a errar."],
+c_onair:["On the air","En el aire","No ar"], c_choice:["Bits per choice","Bits por elección","Bits por escolha"],
+t_1of32:["1 of 32 tones","1 de 32 tonos","1 de 32 tons"], t_tones:["tones","tonos","tons"], t_per:["per tone","por tono","por tom"],
+s5b:["The ladder and its rungs","La escalera y sus escalones","A escada e seus degraus"],
+s5bp:["A rung is one position on the speed ladder: one mode, chosen for the signal the receiver is getting. The ladder for a 2300 Hz session has seven rungs. Two more modes carry only control frames.",
+ "Un escalón es una posición en la escalera de velocidad: un modo, elegido según la señal que recibe el receptor. La escalera de una sesión de 2300 Hz tiene siete escalones. Otros dos modos llevan solo tramas de control.",
+ "Um degrau é uma posição na escada de velocidade: um modo, escolhido conforme o sinal que o receptor está recebendo. A escada de uma sessão de 2300 Hz tem sete degraus. Outros dois modos levam só quadros de controle."],
+c_rung:["Rung","Escalón","Degrau"], c_family:["Family","Familia","Família"], c_carr:["Carriers","Portadoras","Portadoras"], c_bps:["Bits per state","Bits por estado","Bits por estado"], c_bw:["Width (Hz)","Ancho (Hz)","Largura (Hz)"], c_pay:["Bytes per frame","Bytes por trama","Bytes por quadro"], c_dur:["Frame (s)","Trama (s)","Quadro (s)"],
+ctl:["control","control","controle"], onetone:["1 tone at a time","1 tono a la vez","1 tom por vez"],
+s5foot:["Frame times do not include the preamble. Source: docs/MODES.md and modem/freedv/ofdm_mode.c in the Mercury repository.","Las duraciones de trama no incluyen el preámbulo. Fuente: docs/MODES.md y modem/freedv/ofdm_mode.c en el repositorio de Mercury.","As durações de quadro não incluem o preâmbulo. Fonte: docs/MODES.md e modem/freedv/ofdm_mode.c no repositório do Mercury."],
+s6:["Glossary","Glosario","Glossário"],
+s6p:["The same thing keeps the same name in all three languages.","La misma cosa conserva el mismo nombre en los tres idiomas.","A mesma coisa mantém o mesmo nome nos três idiomas."],
+c_means:["Meaning","Significado","Significado"]
+};
+/* Glossary rows: [en, es, pt, [meaning en, es, pt]] */
+const G=[
+["session","sesión","sessão",["Two stations connected, from the call to the hang-up.","Dos estaciones conectadas, desde la llamada hasta colgar.","Duas estações conectadas, da chamada ao desligamento."]],
+["turn","turno","turno",["The time one station holds the channel while the other listens.","El tiempo en que una estación ocupa el canal mientras la otra escucha.","O tempo em que uma estação ocupa o canal enquanto a outra escuta."]],
+["transmission (keydown, round)","transmisión (ronda)","transmissão (rodada)",["One press of the transmit key: one or more frames sent without releasing it.","Una pulsación del PTT: una o más tramas enviadas sin soltarlo.","Um acionamento do PTT: um ou mais quadros enviados sem soltá-lo."]],
+["frame","trama","quadro",["One packet on the air: preamble, data symbols with pilot rows, postamble. It carries exactly one codeword.","Un paquete en el aire: preámbulo, símbolos de datos con filas piloto, postámbulo. Lleva exactamente una palabra de código.","Um pacote no ar: preâmbulo, símbolos de dados com linhas piloto, pós-âmbulo. Leva exatamente uma palavra-código."]],
+["control frame","trama de control","quadro de controle",["A short frame of 14 bytes with instructions, not user data: call, accept, poll.","Una trama corta de 14 bytes con instrucciones, no datos del usuario: llamada, aceptación, sondeo.","Um quadro curto de 14 bytes com instruções, não dados do usuário: chamada, aceite, sondagem."]],
+["poll","sondeo","sondagem",["The receiver's control frame: what it still needs, and in which mode to send it.","La trama de control del receptor: qué le falta todavía y en qué modo enviarlo.","O quadro de controle do receptor: o que ainda falta e em que modo enviar."]],
+["preamble","preámbulo","preâmbulo",["A known sound at the start of a frame that lets the receiver find it and line up with it.","Un sonido conocido al inicio de la trama que permite al receptor encontrarla y alinearse con ella.","Um som conhecido no início do quadro que permite ao receptor achá-lo e alinhar-se com ele."]],
+["acquisition (sync)","adquisición (sincronía)","aquisição (sincronia)",["The receiver's search for a preamble in what it hears. A frame that is not acquired cannot be decoded.","La búsqueda de un preámbulo en lo que el receptor oye. Una trama no adquirida no se puede decodificar.","A busca do receptor por um preâmbulo no que ele ouve. Um quadro não adquirido não pode ser decodificado."]],
+["symbol","símbolo","símbolo",["One time slice of the signal (20 ms in the fast modes) during which nothing changes.","Una rebanada de tiempo de la señal (20 ms en los modos rápidos) durante la cual nada cambia.","Uma fatia de tempo do sinal (20 ms nos modos rápidos) durante a qual nada muda."]],
+["carrier","portadora","portadora",["One tone of fixed pitch. OFDM modes send many at once, side by side.","Un tono de frecuencia fija. Los modos OFDM envían muchas a la vez, una junto a otra.","Um tom de frequência fixa. Os modos OFDM enviam muitas ao mesmo tempo, lado a lado."]],
+["pilot","piloto","piloto",["A symbol the receiver already knows, sent as a reference to measure the channel.","Un símbolo que el receptor ya conoce, enviado como referencia para medir el canal.","Um símbolo que o receptor já conhece, enviado como referência para medir o canal."]],
+["guard (cyclic prefix)","guarda (prefijo cíclico)","guarda (prefixo cíclico)",["A short repeat at the start of each symbol that absorbs echoes.","Una repetición corta al inicio de cada símbolo que absorbe los ecos.","Uma repetição curta no início de cada símbolo que absorve os ecos."]],
+["constellation","constelación","constelação",["The map of states one carrier can take in one symbol: 4, 16, 64 points.","El mapa de estados que una portadora puede tomar en un símbolo: 4, 16, 64 puntos.","O mapa de estados que uma portadora pode assumir em um símbolo: 4, 16, 64 pontos."]],
+["mode","modo","modo",["A complete recipe: carriers, constellation, code and frame size. DATAC1, QAM16C2 and MFSK are modes.","Una receta completa: portadoras, constelación, código y tamaño de trama. DATAC1, QAM16C2 y MFSK son modos.","Uma receita completa: portadoras, constelação, código e tamanho de quadro. DATAC1, QAM16C2 e MFSK são modos."]],
+["rung","escalón","degrau",["One position on the speed ladder; each rung is one mode.","Una posición en la escalera de velocidad; cada escalón es un modo.","Uma posição na escada de velocidade; cada degrau é um modo."]],
+["ladder","escalera","escada",["The ordered list of rungs for a bandwidth, slowest and toughest first.","La lista ordenada de escalones para un ancho de banda, del más lento y resistente al más rápido.","A lista ordenada de degraus para uma largura de banda, do mais lento e resistente ao mais rápido."]],
+["piece","pieza","peça",["24 bytes of the message: the unit Reed-Solomon works with.","24 bytes del mensaje: la unidad con la que trabaja Reed-Solomon.","24 bytes da mensagem: a unidade com que o Reed-Solomon trabalha."]],
+["block","bloque","bloco",["Up to 96 pieces protected together by Reed-Solomon. Not a frame.","Hasta 96 piezas protegidas juntas por Reed-Solomon. No es una trama.","Até 96 peças protegidas juntas pelo Reed-Solomon. Não é um quadro."]],
+["payload","carga útil","carga útil",["The bytes a frame carries for the layer above: 1183 in the fastest mode.","Los bytes que una trama lleva para la capa superior: 1183 en el modo más rápido.","Os bytes que um quadro leva para a camada superior: 1183 no modo mais rápido."]],
+["codeword","palabra de código","palavra-código",["The payload and CRC after LDPC added its check bits: the n bits actually sent.","La carga y el CRC después de que LDPC añadió sus bits de comprobación: los n bits que de verdad se envían.","A carga e o CRC depois que o LDPC acrescentou seus bits de verificação: os n bits realmente enviados."]],
+["code rate","tasa de código","taxa de código",["k / n: the fraction of the bits sent that are data. Rate 0.6 means 40 % redundancy.","k / n: la fracción de los bits enviados que son datos. Tasa 0,6 significa un 40 % de redundancia.","k / n: a fração dos bits enviados que são dados. Taxa 0,6 significa 40 % de redundância."]],
+["CRC","CRC","CRC",["A 2-byte fingerprint of the payload. If it does not match after decoding, the frame is thrown away.","Una huella de 2 bytes de la carga. Si no coincide tras decodificar, la trama se descarta.","Uma impressão digital de 2 bytes da carga. Se não bater após decodificar, o quadro é descartado."]],
+["SNR","SNR (relación señal/ruido)","SNR (relação sinal/ruído)",["How much stronger the signal is than the noise, in dB. Mercury states it for a 3 kHz width.","Cuánto más fuerte es la señal que el ruido, en dB. Mercury la expresa para un ancho de 3 kHz.","Quanto o sinal é mais forte que o ruído, em dB. O Mercury a expressa para uma largura de 3 kHz."]],
+["seed (of a simulation)","semilla (de una simulación)","semente (de uma simulação)",["The starting number of a random-number generator. The same seed repeats the same noise, so a test can be rerun exactly.","El número de partida de un generador de números aleatorios. La misma semilla repite el mismo ruido, así que una prueba se puede repetir igual.","O número inicial de um gerador de números aleatórios. A mesma semente repete o mesmo ruído, então um teste pode ser repetido igual."]],
+["session seed","semilla de sesión","semente de sessão",["A different thing: a number made from the session and both callsigns, mixed into every CRC so that another pair's frames fail the check.","Otra cosa distinta: un número hecho con la sesión y los dos indicativos, mezclado en cada CRC para que las tramas de otra pareja no pasen la comprobación.","Outra coisa: um número feito com a sessão e os dois indicativos, misturado em cada CRC para que os quadros de outro par não passem na verificação."]]
+];
+const CODES=[["DATAC16 (control)",640,128],["DATAC15",768,256],["DATAC4",1472,448],["MFSK",1600,800],["DATAC3",2048,1024],["DATAC1",8192,4096],["DATAC17, QAM16C2",16200,9720]];
+const LADDER=[["0","MFSK","MFSK","@onetone","5","1000","98","~60","~13.5"],["1","MFSK2K","MFSK","@onetone","5","2000","98","~122","~6.56"],["2","PSK3","PSK","3","2","1300","133","280","3.86"],["3","DATAC3","OFDM QPSK","9","2","500","126","321","3.19"],["4","DATAC1","OFDM QPSK","27","2","1700","510","980","4.18"],["5","DATAC17","OFDM QPSK","36","2","2250","1184","1741","5.45"],["6","QAM16C2","OFDM 16-QAM","36","4","2250","1183","3286","2.85"],["@ctl","DATAC16","OFDM QPSK","3","2","200","14","42","3.08"],["@ctl","PSKC","PSK","3","2","1300","14","90","1.42"]];
+
+const NS="http://www.w3.org/2000/svg";
+function el(p,n,a,txt){const e=document.createElementNS(NS,n);for(const k in a)e.setAttribute(k,a[k]);if(txt!=null)e.textContent=txt;p.appendChild(e);return e}
+const $=id=>document.getElementById(id);
+function rnd(seed){let s=seed;return()=>{s=(s*1103515245+12345)&0x7fffffff;return s/0x7fffffff}}
+
+/* Static drawings that need no words */
+(function draw(){
+  // frame: 26 symbol columns between preamble and postamble, pilot every 8th
+  const g=$("syms");for(let i=0;i<26;i++){el(g,"rect",{x:130+i*20,y:242,width:18,height:34,rx:2,class:i%8==0?"f-guard":"f-data"})}
+  // pieces: 12 of 24 bytes
+  const p=$("pieces");for(let i=0;i<12;i++)el(p,"rect",{x:4+i*29.4,y:72,width:27,height:20,rx:3,class:"f-datas s-line"});
+  // block: 12 data pieces + 4 repair pieces
+  const b=$("block");for(let i=0;i<12;i++)el(b,"rect",{x:4+i*22,y:134,width:20,height:20,rx:3,class:"f-datas s-line"});
+  for(let i=0;i<4;i++)el(b,"rect",{x:280+i*19.4,y:134,width:17,height:20,rx:3,class:"f-reps s-line"});
+  // payload: pieces of the block, data and repair alike
+  const y=$("pay");for(let i=0;i<10;i++)el(y,"rect",{x:33+i*28.4,y:230,width:26,height:22,rx:3,class:i==4||i==8?"f-reps s-line":"f-datas s-line"});
+  // cell grid: 6 carriers x 20 symbols, a pilot symbol every 8
+  const c=$("cells");for(let s=0;s<20;s++)for(let k=0;k<6;k++)el(c,"rect",{x:4+s*17.6,y:466+k*12,width:16,height:10,rx:1,class:s%8==0?"f-guard":"f-data"});
+  // H matrix 4x8
+  const H=[[1,1,0,1,1,0,0,0],[0,1,1,0,0,1,0,1],[1,0,1,1,0,0,1,0],[0,0,0,1,1,1,0,1]],hm=$("hmat"),hb=$("hbits");
+  for(let j=0;j<8;j++){el(hb,"rect",{x:150+j*32,y:24,width:28,height:20,rx:3,class:j<4?"f-data":"f-rep"});el(hb,"text",{x:164+j*32,y:39,"text-anchor":"middle",class:"on-dark"},"b"+(j+1))}
+  for(let i=0;i<4;i++){el(hm,"text",{x:112,y:80+i*38,class:"m"},"r"+(i+1));for(let j=0;j<8;j++){el(hm,"rect",{x:150+j*32,y:60+i*38,width:28,height:32,rx:3,class:"f-bg s-line"});if(H[i][j])el(hm,"circle",{cx:164+j*32,cy:76+i*38,r:7,class:"f-fg"})}}
+})();
+
+
+/* Mode-family figures */
+(function modes(){
+  const R=Math.PI/180;
+  const TT=(p,x,y,key,a)=>el(p,"text",Object.assign({x,y,"data-t":key},a||{}));
+  function wave(p,x,y,w,a,cyc,ph,cls,sw){let d="";for(let i=0;i<=80;i++){const t=i/80;d+=(i?"L":"M")+(x+w*t).toFixed(1)+" "+(y-a*Math.cos(2*Math.PI*cyc*t-ph*R)).toFixed(1)}return el(p,"path",{d,class:cls,"stroke-width":sw||1.6})}
+  function crest(p,x,y,w,a,cyc,ph,fc){el(p,"circle",{cx:x+w*ph/(360*cyc),cy:y-a,r:2.6,class:fc})}
+  function vec(p,cx,cy,r,ang,kc,fc,sw){const x=cx+r*Math.cos(ang*R),y=cy-r*Math.sin(ang*R);el(p,"line",{x1:cx,y1:cy,x2:x,y2:y,class:kc,"stroke-width":sw||2});el(p,"circle",{cx:x,cy:y,r:3.2,class:fc})}
+  function axes(p,cx,cy,r){el(p,"path",{d:`M${cx-r} ${cy}H${cx+r}M${cx} ${cy-r}V${cy+r}`,class:"s-line"})}
+  function dial(p,cx,cy,r,ang,kc,fc){el(p,"circle",{cx,cy,r,class:"f-bg s-line"});axes(p,cx,cy,r);vec(p,cx,cy,r*.78,ang,kc,fc,1.8)}
+  function arc(p,cx,cy,r,a0,a1,kc){const x0=cx+r*Math.cos(a0*R),y0=cy-r*Math.sin(a0*R),x1=cx+r*Math.cos(a1*R),y1=cy-r*Math.sin(a1*R);el(p,"path",{d:`M${x0} ${y0}A${r} ${r} 0 ${a1-a0>180?1:0} 0 ${x1} ${y1}`,class:kc,"stroke-width":1.4})}
+  function band(p,y,h,key){el(p,"rect",{x:4,y,width:352,height:h,rx:4,class:"f-bg s-line"});TT(p,12,y+15,key,{class:"h"})}
+  function need(p,y,n,key,fc){el(p,"rect",{x:4,y,width:352,height:26,rx:4,class:"f-bg s-line"});TT(p,12,y+17,"b_need",{class:"m"});
+    for(let i=0;i<4;i++)el(p,"rect",{x:128+i*16,y:y+7,width:12,height:12,rx:2,class:i<n?fc:"f-syncs"});TT(p,198,y+17,key)}
+  function pipes(p,y,n,on,hfn){const w=340/n;for(let i=0;i<n;i++){const h=hfn?hfn(i):22;el(p,"rect",{x:10+i*w,y:y+24-h,width:Math.max(w-2,2),height:h,rx:1,class:on(i)?"f-data":"f-syncs"})}}
+  const QAM=[];for(const i of[-3,-1,1,3])for(const q of[-3,-1,1,3])QAM.push([i,q]);
+  function cmap(p,cx,cy,r,pts,scale,rings){axes(p,cx,cy,r);(rings||[]).forEach(k=>el(p,"circle",{cx,cy,r:k*scale,class:"s-line","stroke-dasharray":"3 3"}));pts.forEach(([i,q])=>el(p,"circle",{cx:cx+i*scale,cy:cy-q*scale,r:2.6,class:"f-sync"}))}
+  // m0: building blocks
+  let g=$("m0");
+  band(g,4,66,"m_car");wave(g,12,38,150,7,2,0,"k1");TT(g,170,42,"m_low",{class:"m"});wave(g,12,58,150,5,6,0,"k2");TT(g,170,62,"m_high",{class:"m"});
+  band(g,76,70,"m_sym");for(let i=0;i<3;i++){el(g,"rect",{x:12+i*70,y:98,width:66,height:26,rx:3,class:i==0?"f-datas s-line":"f-bg s-line"});wave(g,16+i*70,111,58,7,2,i*120,"k1");el(g,"text",{x:45+i*70,y:138,"text-anchor":"middle",class:"m"},String(i+1))}
+  TT(g,228,108,"m_steady",{class:"m","font-size":10});
+  band(g,152,94,"m_ph");[0,90,180,270].forEach((a,i)=>{const x=12+(i%2)*174,y=186+Math.floor(i/2)*34;el(g,"line",{x1:x,y1:y-12,x2:x,y2:y+12,class:"s-line","stroke-dasharray":"2 2"});wave(g,x,y,78,9,1,a,"k1");crest(g,x,y,78,9,1,a,"f-guard");dial(g,x+100,y,11,a,"k2","f-guard");el(g,"text",{x:x+118,y:y+4},a+"°")});
+  // m1: polar map
+  g=$("m1");const cx=116,cy=118,sc=21;TT(g,6,16,"m1t",{class:"h"});
+  [1.414,3.162,4.243].forEach(k=>el(g,"circle",{cx,cy,r:k*sc,class:"s-line","stroke-dasharray":"3 3"}));axes(g,cx,cy,96);
+  QAM.forEach(([i,q])=>el(g,"circle",{cx:cx+i*sc,cy:cy-q*sc,r:3,class:"f-sync"}));
+  vec(g,cx,cy,4.243*sc,45,"k2","f-guard",2.6);vec(g,cx,cy,1.414*sc,45,"k1","f-data",2.6);vec(g,cx,cy,3.162*sc,161.6,"k3","f-rep",2.6);
+  arc(g,cx,cy,44,0,45,"s-fg");el(g,"path",{d:`M${cx+46} ${cy-18}L${cx+104} ${cy-18}`,class:"s-mu"});TT(g,cx+108,cy-14,"m_ang",{"font-size":11});
+  el(g,"path",{d:`M${cx+66} ${cy-60}L${cx+104} ${cy-78}`,class:"s-mu"});TT(g,cx+108,cy-76,"m_len",{"font-size":11});
+  [["m_a",6,45,"k1","f-data"],["m_b",15,45,"k2","f-guard"],["m_c",11,161.6,"k3","f-rep"]].forEach(([k,a,ph,kc,fc],i)=>{const x=8+i*118,y=262;el(g,"line",{x1:x,y1:y-18,x2:x,y2:y+18,class:"s-line","stroke-dasharray":"2 2"});wave(g,x,y,106,a,2,ph,kc,2);crest(g,x,y,106,a,2,ph,"f-fg");el(g,"circle",{cx:x+5,cy:y+32,r:4,class:fc});TT(g,x+14,y+36,k,{"font-size":10})});
+  // m2: MFSK
+  g=$("m2");band(g,4,62,"b_air");pipes(g,28,32,i=>i==20);TT(g,12,62,"f_m1",{class:"m","font-size":11});
+  band(g,72,92,"b_bits");[[5,"00101"],[24,"11000"],[11,"01011"]].forEach(([t,b],i)=>{const x=12+i*116;el(g,"rect",{x,y:94,width:108,height:40,rx:3,class:"f-panel s-line"});const yy=128-t*1.1;el(g,"rect",{x:x+4,y:yy-4,width:100,height:8,rx:2,class:"f-datas"});wave(g,x+8,yy,92,3,2+t/5,0,"k1",1.3);el(g,"text",{x:x+54,y:148,"text-anchor":"middle"},"#"+t+" → "+b)});
+  TT(g,12,160,"f_m2",{class:"m","font-size":11});need(g,170,1,"n1","f-data");
+  // m3: PSK
+  g=$("m3");band(g,4,62,"b_air");pipes(g,28,3,()=>true);TT(g,12,62,"f_p1",{class:"m","font-size":11});
+  band(g,72,142,"b_bits");TT(g,12,104,"f_p2",{class:"m","font-size":11});
+  [[45,""],[135,"+90°"],[315,"+180°"]].forEach(([a,l],i)=>{const x=22+i*112;dial(g,x+40,140,22,a,"k1","f-data");wave(g,x,186,80,8,1,a,"k1");crest(g,x,186,80,8,1,a,"f-guard");el(g,"text",{x:x+40,y:208,"text-anchor":"middle",class:"m"},String(i+1));
+    if(l){el(g,"path",{d:`M${x-46} 140H${x+6}M${x} 136l6 4l-6 4`,class:"k2","stroke-width":1.6});el(g,"text",{x:x-20,y:132,"text-anchor":"middle"},l)}});
+  need(g,220,2,"n2","f-data");
+  // m4: OFDM QPSK
+  g=$("m4");band(g,4,62,"b_air");pipes(g,28,36,()=>true);TT(g,12,62,"f_o1",{class:"m","font-size":11});
+  band(g,72,142,"b_bits");TT(g,12,104,"f_o2",{class:"m","font-size":11});
+  const rn=rnd(5);for(let r=0;r<3;r++){TT(g,12,134+r*28,"f_tone",{class:"m","font-size":10});for(let c=0;c<5;c++){const pil=c==0,x=64+c*32,y=130+r*28;dial(g,x,y,11,pil?45:45+90*Math.floor(rn()*4),pil?"k2":"k1",pil?"f-guard":"f-data")}}
+  TT(g,64,206,"w_pilot",{"text-anchor":"middle","font-size":10});cmap(g,288,150,34,[[1,1],[-1,1],[-1,-1],[1,-1]],20);vec(g,288,150,28.3,135,"k1","f-data");TT(g,288,206,"f_o4",{"text-anchor":"middle","font-size":11});
+  need(g,220,3,"n3","f-data");
+  // m5: 16-QAM
+  g=$("m5");band(g,4,62,"b_air");const rq=rnd(9);pipes(g,28,36,()=>true,()=>[8,16,24][Math.floor(rq()*3)]);TT(g,12,62,"f_q1",{class:"m","font-size":11});
+  band(g,72,154,"b_bits");TT(g,12,104,"f_q2",{class:"m","font-size":11});
+  const qx=100,qy=166,qs=13;[1.414,3.162,4.243].forEach(k=>el(g,"circle",{cx:qx,cy:qy,r:k*qs,class:"s-line","stroke-dasharray":"3 3"}));axes(g,qx,qy,60);QAM.forEach(([i,q])=>el(g,"circle",{cx:qx+i*qs,cy:qy-q*qs,r:2.4,class:"f-sync"}));
+  vec(g,qx,qy,4.243*qs,45,"k2","f-guard",2.2);vec(g,qx,qy,1.414*qs,45,"k1","f-data",2.2);vec(g,qx,qy,3.162*qs,198.4,"k3","f-rep",2.2);
+  el(g,"circle",{cx:200,cy:132,r:4,class:"f-data"});el(g,"circle",{cx:212,cy:132,r:4,class:"f-guard"});TT(g,222,136,"f_q3",{"font-size":11});TT(g,222,150,"f_q3b",{"font-size":11});
+  el(g,"circle",{cx:206,cy:178,r:4,class:"f-rep"});TT(g,222,182,"f_q4",{"font-size":11});
+  need(g,232,4,"n4","f-rep");
+  // m6: noise clouds
+  g=$("m6");const rw=rnd(21);function cloud(cx,cy,pts,scale,spread,title){axes(g,cx,cy,62);pts.forEach(([i,q])=>{for(let k=0;k<9;k++)el(g,"circle",{cx:cx+i*scale+(rw()-.5)*spread,cy:cy-q*scale+(rw()-.5)*spread,r:1.7,class:"f-guard"});el(g,"circle",{cx:cx+i*scale,cy:cy-q*scale,r:2.2,class:"f-fg"})});TT(g,cx,cy+80,title,{"text-anchor":"middle","font-size":10})}
+  cloud(90,74,[[1,1],[-1,1],[-1,-1],[1,-1]],34,22,"f_w1");cloud(270,74,QAM,15,22,"f_w2");
+})();
+function setLang(L){
+  document.querySelectorAll("[data-t]").forEach(e=>{const v=T[e.getAttribute("data-t")];if(v)e.textContent=v[L]});
+  const tx=s=>s[0]=="@"?T[s.slice(1)][L]:s;
+  $("ladder").innerHTML=LADDER.map(r=>"<tr>"+r.map((c,i)=>`<td class="${i==1?"term":i>2?"n":""}">${tx(c)}</td>`).join("")+"</tr>").join("");
+  $("codes").innerHTML=CODES.map(([m,n,k])=>{const rate=k/n;return `<tr><td class="term">${m}</td><td class="n">${n}</td><td class="n">${k}</td><td class="n">${rate.toFixed(2)}</td><td><div class="bar" role="img" aria-label="${Math.round(rate*100)} % / ${Math.round((1-rate)*100)} %"><i style="width:${rate*100}%"></i><b></b></div><span class="n" style="font:400 .75rem var(--mono);color:var(--muted)">${Math.round(rate*100)} % · ${Math.round((1-rate)*100)} %</span></td></tr>`}).join("");
+  const tl=k=>T[k][L];
+  $("famtab").innerHTML=[["MFSK",tl("t_1of32"),"5","~60","n1"],["PSK3","3 "+tl("t_tones"),"2 "+tl("t_per"),"280","n2"],["OFDM QPSK","9–36 "+tl("t_tones"),"2 "+tl("t_per"),"321–1741","n3"],["16-QAM","36 "+tl("t_tones"),"4 "+tl("t_per"),"3286","n4"]].map(r=>`<tr><td class="term">${r[0]}</td><td>${r[1]}</td><td class="n">${r[2]}</td><td class="n">${r[3]}</td><td>${tl(r[4])}</td></tr>`).join("");
+  $("gloss").innerHTML=G.map(g=>`<tr><td class="term" style="white-space:normal">${g[0]}</td><td class="term" style="white-space:normal">${g[1]}</td><td class="term" style="white-space:normal">${g[2]}</td><td style="min-width:16rem">${g[3][L]}</td></tr>`).join("");
+  document.documentElement.lang=["en","es","pt"][L];
+  document.querySelectorAll(".lang button").forEach(b=>b.setAttribute("aria-pressed",String(+b.dataset.lang===L)));
+  try{localStorage.setItem("mercury-vocab-lang",String(L))}catch(e){}
+}
+document.querySelectorAll(".lang button").forEach(b=>b.addEventListener("click",()=>setLang(+b.dataset.lang)));
+let L0=0;try{const s=localStorage.getItem("mercury-vocab-lang");if(s==="1"||s==="2")L0=+s}catch(e){}
+setLang(L0);
+</script>
+
+</body>
+</html>
