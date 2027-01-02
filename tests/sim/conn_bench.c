@@ -12,7 +12,8 @@
  * it with 16 bytes (a file's acknowledgement), and once A has those A hangs
  * up -- or, with "callee", A answers with 8 bytes and B hangs up once it has
  * them: an application hangs up after its peer's last word, by when its own
- * are acknowledged.  Prints, in seconds of virtual time:
+ * are acknowledged. Idle below means the FSM no longer owes the host
+ * its DISCONNECTED notice. Prints, in seconds of virtual time:
  *   connect=   A's CONNECT to A connected (-1: not in 10 min)
  *   connect_b= ...to B connected
  *   banner=    ...to B's banner delivered to A: what a user waits for
@@ -24,6 +25,7 @@
  *   coll=      keydowns destroyed by overlap (SIM_HD)
  *
  * CALL_MFSK500=0: the caller's arq:call_mfsk500 off (no 500 Hz MFSK CALLs).
+ * SHORT_CONNECT=1: arq:short_connect on at both ends.
  * CALL_SCANNING=1: the caller's arq:call_scanning on (quick control-mode CALLs).
  */
 #include "sim_clock.h"
@@ -52,8 +54,9 @@ static const sim_mode_per_t NVIS[] = {
 static arq_conn_state_t st(sim_endpoint_t *ep) { return sim_endpoint_session(ep)->conn_state; }
 static bool idle(sim_endpoint_t *ep)
 {
-    /* DISCONNECTED may still owe a reply. Include its guard and
-     * TX_COMPLETE, as a host waiting for DISCONNECTED would. */
+    /* A peer's DISCONNECT enters DISCONNECTED before its reply
+     * has even keyed. The host still waits for the end of that
+     * reply. A later linger, on the other hand, is not host time. */
     return !arq_fsm_notice_owed(sim_endpoint_session(ep));
 }
 
@@ -96,6 +99,7 @@ int main(int argc, char **argv)
     /* CALL_MFSK500=0: the caller's arq:call_mfsk500 off */
     if (getenv("CALL_MFSK500")) arq_protocol_set_call_mfsk500(atoi(getenv("CALL_MFSK500")) != 0);
     if (getenv("CALL_SCANNING")) arq_protocol_set_call_scanning(atoi(getenv("CALL_SCANNING")) != 0);
+    if (getenv("SHORT_CONNECT")) arq_protocol_set_short_connect(atoi(getenv("SHORT_CONNECT")) != 0);
     /* SIM_MFSK_TX=A, B or AB: that station transmits only MFSK */
     const char *mt = getenv("SIM_MFSK_TX");
     sim_endpoint_set_mfsk_tx(sim_a(s), mt && strchr(mt, 'A'));

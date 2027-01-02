@@ -66,6 +66,7 @@ static const char *USAGE_HEAD =
     "                         before the channel (default 0 Hz)\n"
     "  --No dBHz              AWGN noise density in dB/Hz (default -100)\n"
     "  --clip int16           Hilbert clipper magnitude (default 32767)\n"
+    "  --fail-on-clip         Exit nonzero after writing if the Hilbert or output clipper fired\n"
     "  --ssbfilt 0|1          SSB bandwidth filter (default 1 on)\n"
     "  --complexout           Output complex int16 IQ (default real int16)\n"
     "\n"
@@ -191,7 +192,7 @@ int main(int argc, char *argv[])
     int                       legacy      = 0;
     path_spec_t               pspec[WATTERSON_MAX_PATHS];
     int                       npspec      = 0;
-    int                       list_presets = 0, want_help = 0;
+    int                       list_presets = 0, want_help = 0, fail_on_clip = 0;
 
     /* ---- Defaults ---- */
 
@@ -210,6 +211,7 @@ int main(int argc, char *argv[])
         {
             {"complexout",   no_argument,       0, 'o'},
             {"clip",         required_argument, 0, 'c'},
+            {"fail-on-clip", no_argument,       0, 'C'},
             {"freq",         required_argument, 0, 'f'},
             {"Fs",           required_argument, 0, 'r'},
             {"gain",         required_argument, 0, 'g'},
@@ -322,6 +324,9 @@ int main(int argc, char *argv[])
                     preset_word = pr->name;
                 }
                 break;
+            case 'C':
+                fail_on_clip = 1;
+                break;
             case 'L':
                 legacy = 1;
                 break;
@@ -417,7 +422,8 @@ int main(int argc, char *argv[])
             else
                 fprintf(stderr,
                         "%s: --path %g,%g,%g,%g rejected: delay_ms must be 0..10000, doppler_hz 0 or\n"
-                        "above about Fs/2^36, gain 0..1, all values finite (see common/watterson.h)\n",
+                        "above about Fs/2^36 (and below Fs/2 with --legacy), gain 0..1, all values finite\n"
+                        "(see common/watterson.h)\n",
                         argv[0], pspec[i].delay_ms, pspec[i].doppler_hz, pspec[i].freq_hz, pspec[i].gain);
             watterson_dispose(&watterson);
             return 1;
@@ -439,6 +445,16 @@ int main(int argc, char *argv[])
             watterson_dispose(&watterson);
             return 1;
         }
+    }
+
+    /* The AWGN level, like everything else, is applied after all options are
+     * parsed, so --No takes effect regardless of its position. */
+    if (watterson_set_noise(&watterson, No) < 0)
+    {
+        fprintf(stderr, "%s: invalid --No %g: must be finite (or <= -160 to disable AWGN) and within float range\n",
+                argv[0], No);
+        watterson_dispose(&watterson);
+        return 1;
     }
 
     /* ---- Open I/O files ---- */
@@ -470,10 +486,6 @@ int main(int argc, char *argv[])
     fprintf(stderr, "watterson: fading seed %u%s\n",
             watterson_get_seed(&watterson),
             getenv("MERCURY_WATTERSON_SEED") ? " (pinned)" : "");
-
-    /* The AWGN level, like everything else, is applied after all options are
-     * parsed, so --No takes effect regardless of its position. */
-    watterson_set_noise(&watterson, No);
 
     /* The carrier offset --freq asks for: the transmitter's frequency error
      * as the receiver sees it.  The model rotates the signal by it, so the
@@ -687,5 +699,11 @@ int main(int argc, char *argv[])
     fclose(fout);
     watterson_dispose(&watterson);
 
+    if (fail_on_clip && (nclipped || noutclipped))
+    {
+        fprintf(stderr, "watterson_test: clipped samples (Hilbert %d, output %d)\n",
+                nclipped, noutclipped);
+        return 1;
+    }
     return 0;
 }

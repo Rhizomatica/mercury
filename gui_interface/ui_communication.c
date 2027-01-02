@@ -132,6 +132,8 @@ static const char *ui_arq_mode_name(int mode)
     case MERCURY_MODE_MFSK: return "MFSK";
     case MERCURY_MODE_MFSK_N32: return "MFSK500";
     case MERCURY_MODE_MFSK_W2:  return "MFSK2K";
+    case MERCURY_MODE_MFSK_SC:     return "MFSK-SC";
+    case MERCURY_MODE_MFSK_N32_SC: return "MFSK500-SC";
     case MERCURY_MODE_PSK3:     return "PSK3";
     case MERCURY_MODE_PSKC:     return "PSKC";
     default: return "";
@@ -1398,7 +1400,7 @@ int ui_comm_init(ui_ctx_t *ctx, uint16_t ws_port, bool tls_enabled,
     // connect callback is registered before the server thread starts to avoid
     // a race on aarch64 where the callback ptr and data could be seen
     // out-of-order by the server thread.
-    if (ui_transport_init(ws_port, tls_enabled,
+    if (ui_transport_init(ws_port, initial_cfg ? initial_cfg->bind_address : NULL, tls_enabled,
                           initial_cfg ? initial_cfg->tls_cert : CFG_SSL_CERT,
                           initial_cfg ? initial_cfg->tls_key  : CFG_SSL_KEY,
                           ws_command_handler, ws_connect_handler, ctx) != 0) {

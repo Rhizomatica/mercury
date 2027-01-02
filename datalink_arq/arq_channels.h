@@ -66,9 +66,11 @@ int arq_channel_bus_try_send_cmd(arq_channel_bus_t *bus, const arq_cmd_msg_t *ms
  * @param bus Bus instance.
  * @param data Payload bytes.
  * @param len Payload length in bytes.
+ * @param connect_id Most recent accepted CONNECT when submitted.
  * @return 0 on success, negative if full/error.
  */
-int arq_channel_bus_try_send_payload(arq_channel_bus_t *bus, const uint8_t *data, size_t len);
+int arq_channel_bus_try_send_payload(arq_channel_bus_t *bus, const uint8_t *data, size_t len,
+                                     uint64_t connect_id);
 
 /**
  * @brief Receive next TCP command from ARQ bus.

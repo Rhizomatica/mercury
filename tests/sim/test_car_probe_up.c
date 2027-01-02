@@ -39,6 +39,251 @@ void test_a_lost_first_round_does_not_probe_up(void)
     TEST_ASSERT_TRUE(choose_level(&car, 10000) <= 3);
 }
 
+/* Try the return path alone on a link where DATAC16 would be
+ * used. Two asks at this reading, or only control heard, are not
+ * enough to infer one-way loss. */
+void test_return_probe_needs_prior_data_and_three_asks(void)
+{
+    car.master = true;
+    car.m_kind = KD_REQ;
+    car.snr_ema = 2.0f;
+    car.reqs = 3;
+    car.m_heard_ever = true;
+    ctl_deaf_on_asks(&car, 30000);
+    TEST_ASSERT_EQUAL_INT(0, car.ctl_deaf);
+    car.peer_data_ms = 1;
+    car.rx_data_lv = 3;
+    car.reqs = 2;
+    ctl_deaf_on_asks(&car, 30000);
+    TEST_ASSERT_EQUAL_INT(0, car.ctl_deaf);
+    car.reqs = 3;
+    car.snr_ema = ARQ_SNR_MIN_CTL_FAST_DB;
+    ctl_deaf_on_asks(&car, 30000);
+    TEST_ASSERT_EQUAL_INT(0, car.ctl_deaf);
+    car.snr_ema = 2.0f;
+    car.m_kind = KD_ROUND;
+    ctl_deaf_on_asks(&car, 30000);
+    TEST_ASSERT_EQUAL_INT(0, car.ctl_deaf);
+    car.m_kind = KD_REQ;
+    car.rx_data_lv = 0;
+    car.peer_unopened = true;
+    ctl_deaf_on_asks(&car, 30000);
+    TEST_ASSERT_EQUAL_INT(0, car.ctl_deaf);
+    car.peer_unopened = false;
+    car.peer_hi_known = true;
+    car.peer_hi = (uint8_t)(car.rbase - 1);
+    ctl_deaf_on_asks(&car, 30000);
+    TEST_ASSERT_EQUAL_INT(CAR_DEAF_LOSS, car.ctl_deaf);
+    TEST_ASSERT_EQUAL_INT(0, car.peer_ctl_deaf);
+    ctl_loss_expired(&car);
+    TEST_ASSERT_EQUAL_INT(0, car.ctl_deaf);
+}
+
+/* ACCEPT seeded the SNR, but M has decoded no reply since. Give a
+ * complete short opening the same third-ask probe as a data exchange. */
+void test_opening_return_probe_needs_one_complete_frame(void)
+{
+    car.master = true;
+    car.snr_ms = 0;
+    car.snr_ema = 1.0f;
+    car.m_kind = KD_REQ;
+    car.last_lv = 1; car.last_nf = 1;
+    car.nsb = 1;
+    car.sb[0].K = car.sb[0].sent = 2;
+    car.reqs = 2;
+    ctl_deaf_on_asks(&car, 30000);
+    TEST_ASSERT_EQUAL_INT(0, car.ctl_deaf);
+    car.reqs = 3;
+    car.last_lv = CAR_NLEVELS;
+    TEST_ASSERT_FALSE(short_opening(&car));
+    car.last_lv = 1;
+    car.sb[0].K = 0;
+    TEST_ASSERT_FALSE(short_opening(&car));
+    car.sb[0].K = 2;
+    car.sb[0].sent = 1;
+    ctl_deaf_on_asks(&car, 30000);
+    TEST_ASSERT_EQUAL_INT(0, car.ctl_deaf);
+    car.sb[0].K = car.sb[0].sent = block_k_for(&car, car.last_lv);
+    ctl_deaf_on_asks(&car, 30000);
+    TEST_ASSERT_EQUAL_INT(0, car.ctl_deaf);
+    car.sb[0].K = car.sb[0].sent = 2;
+    car.last_nf = 2;
+    ctl_deaf_on_asks(&car, 30000);
+    TEST_ASSERT_EQUAL_INT(0, car.ctl_deaf);
+    car.last_nf = 1;
+    car.snr_ms = 1;
+    ctl_deaf_on_asks(&car, 30000);
+    TEST_ASSERT_EQUAL_INT(0, car.ctl_deaf);
+    car.snr_ms = 0;
+    car.peer_ctl_deaf = CAR_DEAF_SNR;
+    ctl_deaf_on_asks(&car, 30000);
+    TEST_ASSERT_EQUAL_INT(0, car.ctl_deaf);
+    car.peer_ctl_deaf = 0;
+    ctl_deaf_on_asks(&car, 30000);
+    TEST_ASSERT_EQUAL_INT(CAR_DEAF_LOSS, car.ctl_deaf);
+    TEST_ASSERT_EQUAL_INT(0, car.peer_ctl_deaf);
+}
+
+static void no_key(void *ctx, const car_frame_t *fr, int n) { (void)ctx; (void)fr; (void)n; }
+
+static size_t opening_left;
+static size_t opening_pending(void *ctx) { (void)ctx; return opening_left; }
+static size_t opening_read(void *ctx, uint8_t *p, size_t max)
+{
+    (void)ctx;
+    size_t n = opening_left < max ? opening_left : max;
+    memset(p, 'A', n);
+    opening_left -= n;
+    return n;
+}
+
+/* A later application write waits for the opening round to be
+ * answered. It cannot change whether that round finished a block. */
+static void opening_asked_again(size_t bytes)
+{
+    car.master = true;
+    car.snr_ms = 0;
+    car.snr_ema = 1.0f;
+    car.io.keydown = no_key;
+    car.io.tx_pending = opening_pending;
+    car.io.tx_read = opening_read;
+    car.tx_level = 2; car.tx_n = 1;
+    opening_left = bytes;
+    TEST_ASSERT_TRUE(send_round(&car, 1));
+    TEST_ASSERT_EQUAL_INT(1, car.last_nf);
+    TEST_ASSERT_EQUAL_INT(1, car.nsb);
+    car.m_kind = KD_REQ;
+    car.reqs = 3;
+}
+
+void test_opening_probe_skips_an_upload_already_in_progress(void)
+{
+    opening_asked_again(8192);
+    TEST_ASSERT_TRUE(opening_left > 0);
+    TEST_ASSERT_FALSE(short_opening(&car));
+    ctl_deaf_on_asks(&car, 45000);
+    TEST_ASSERT_EQUAL_INT(0, car.ctl_deaf);
+}
+
+void test_opening_probe_skips_buffered_compression_input(void)
+{
+    opening_asked_again(8);
+    car.comp = true;
+    car.comp_len = 2; car.comp_pos = 1;
+    ctl_deaf_on_asks(&car, 45000);
+    TEST_ASSERT_EQUAL_INT(0, car.ctl_deaf);
+}
+
+void test_a_later_write_does_not_cancel_the_opening_probe(void)
+{
+    opening_asked_again(8);
+    TEST_ASSERT_EQUAL_INT(0, opening_left);
+    opening_left = 5;
+    ctl_deaf_on_asks(&car, 45000);
+    TEST_ASSERT_EQUAL_INT(CAR_DEAF_LOSS, car.ctl_deaf);
+    TEST_ASSERT_EQUAL_INT(0, car.peer_ctl_deaf);
+    TEST_ASSERT_EQUAL_INT(5, opening_left);
+    car.reqs++;
+    ctl_deaf_on_asks(&car, 67000);
+    TEST_ASSERT_EQUAL_INT(0, car.ctl_deaf);
+    TEST_ASSERT_EQUAL_INT(5, opening_left);
+}
+
+void test_one_unanswered_opening_probe_costs_one_slow_slot(void)
+{
+    opening_asked_again(8);
+    ctl_deaf_on_asks(&car, 45000);
+    TEST_ASSERT_EQUAL_INT(CAR_DEAF_LOSS, car.ctl_deaf);
+    TEST_ASSERT_TRUE(car.deadline[CAR_T_F] > 45000);
+    car.reqs++;
+    ctl_deaf_on_asks(&car, 67000);
+    TEST_ASSERT_EQUAL_INT(0, car.ctl_deaf);
+    TEST_ASSERT_TRUE(car.deadline[CAR_T_F] == 0);
+    car.reqs++;
+    ctl_deaf_on_asks(&car, 78000);
+    TEST_ASSERT_EQUAL_INT(0, car.ctl_deaf);
+}
+
+void test_a_new_reading_keeps_the_loss_timer(void)
+{
+    opening_asked_again(8);
+    ctl_deaf_on_asks(&car, 45000);
+    TEST_ASSERT_EQUAL_INT(CAR_DEAF_LOSS, car.ctl_deaf);
+    car.reqs++;
+    car.m_heard_ever = true;
+    car.snr_ms = 48000;
+    ctl_deaf_on_asks(&car, 67000);
+    TEST_ASSERT_EQUAL_INT(CAR_DEAF_LOSS, car.ctl_deaf);
+    TEST_ASSERT_TRUE(car.deadline[CAR_T_F] > 67000);
+}
+
+void test_opening_probe_keeps_a_silence_fallback(void)
+{
+    opening_asked_again(8);
+    ctl_deaf_on_asks(&car, 45000);
+    TEST_ASSERT_EQUAL_INT(CAR_DEAF_LOSS, car.ctl_deaf);
+    car_on_tx_done(&car, S_FALLBACK_MS + 1);
+    TEST_ASSERT_EQUAL_INT(CAR_DEAF_SNR, car.ctl_deaf);
+    car.reqs++;
+    ctl_deaf_on_asks(&car, 77000);
+    TEST_ASSERT_EQUAL_INT(CAR_DEAF_SNR, car.ctl_deaf);
+    TEST_ASSERT_EQUAL_INT(CAR_DEAF_SNR, car.peer_ctl_deaf);
+}
+
+void test_opening_probe_keeps_a_hard_fallback(void)
+{
+    opening_asked_again(8);
+    ctl_deaf_on_asks(&car, 45000);
+    TEST_ASSERT_EQUAL_INT(CAR_DEAF_LOSS, car.ctl_deaf);
+    car.ctl_deaf = CAR_DEAF_HARD;
+    car.reqs++;
+    ctl_deaf_on_asks(&car, 67000);
+    TEST_ASSERT_EQUAL_INT(CAR_DEAF_HARD, car.ctl_deaf);
+}
+
+static void missed_round(int lv, bool both)
+{
+    car.io.keydown = no_key;
+    car.peer_data_ms = car.peer_snr_ms = 1;
+    car.last_nf = both ? 1 : 0;
+    car.peer_snr_db = 2.0f;
+    car.snr_last = car.snr_ema = 2.0f;
+    car.rx_level = car.poll_level = car.s_prev_lv = 3;
+    car.rx_mk = 9; car.req_mk = 10; car.req_lv = lv; car.req_n = 1;
+    s_answer(&car, 10000, true);
+}
+
+void test_repeated_req_scores_the_missing_round_once(void)
+{
+    missed_round(3, true);
+    TEST_ASSERT_EQUAL_INT(1, car.rung[3].rounds);
+    car.tx_busy = false;
+    s_answer(&car, 21000, true);
+    TEST_ASSERT_EQUAL_INT(1, car.rung[3].rounds);
+}
+
+void test_req_on_an_unheard_rung_updates_fallback_not_score(void)
+{
+    missed_round(2, true);
+    TEST_ASSERT_EQUAL_INT(0, car.rung[2].rounds);
+    TEST_ASSERT_EQUAL_INT(2, car.s_prev_lv);
+}
+
+/* A good SNR can suggest DATAC16 while the peer is actually waiting
+ * for a floor reply (Doppler). Keep the existing scoring in that case. */
+void test_req_with_floor_return_keeps_the_loss_score(void)
+{
+    car.peer_ctl_deaf = CAR_DEAF_SNR;
+    missed_round(2, true);
+    TEST_ASSERT_EQUAL_INT(1, car.rung[2].rounds);
+}
+
+void test_req_on_a_one_way_stream_keeps_the_loss_score(void)
+{
+    missed_round(2, false);
+    TEST_ASSERT_EQUAL_INT(1, car.rung[2].rounds);
+}
+
 /* A round that came whole still opens the way up, as before. */
 void test_a_delivered_round_still_probes_up(void)
 {
@@ -79,6 +324,101 @@ void test_an_unmeasured_start_follows_a_higher_reading(void)
     car.snr_level = 4;
     car.snr_ema = car.snr_last = -5.0f;
     TEST_ASSERT_EQUAL_INT(4, choose_level(&car, 10000));
+}
+
+/* S asked for an unmeasured rung and CAR_T_W expired. The fallback
+ * itself is immediate, even when S waits to score the missing round. */
+static void probe_timeout(int bw, int from, int lv, int n, float db)
+{
+    car_set_bandwidth(&car, bw, arq_floor_mode(bw));
+    car.io.keydown = no_key;
+    car.snr_last = car.snr_ema = db;
+    car.s_prev_lv = from;
+    car.rx_level = car.poll_level = lv;
+    car.poll_n = n;
+    car.rx_mk = 9;
+    car.deadline[CAR_T_W] = 10000;
+    car_on_time(&car, 10000);
+    TEST_ASSERT_EQUAL_INT(from, car.rx_level);
+}
+
+void test_a_lost_poll_does_not_cost_psk3_its_first_try(void)
+{
+    probe_timeout(2300, 1, 2, 1, ARQ_SNR_MIN_PSK3_DB);
+    TEST_ASSERT_EQUAL_INT(0, car.rung[2].rounds);
+    TEST_ASSERT_TRUE(car.rung[2].probe_at == 10000);
+    car.req_mk = 9; car.req_lv = 1; car.req_n = 1;
+    s_answer(&car, 13000, true);
+    TEST_ASSERT_EQUAL_INT(0, car.rung[2].rounds);
+    TEST_ASSERT_TRUE(car.rung[2].probe_at == 0);
+}
+
+void test_a_req_for_the_psk3_frame_itself_scores_it_once(void)
+{
+    probe_timeout(2750, 1, 2, 1, -2.0f);
+    car.req_mk = 10; car.req_lv = 2; car.req_n = 1;
+    s_answer(&car, 13000, true);
+    TEST_ASSERT_EQUAL_INT(1, car.rung[2].rounds);
+    TEST_ASSERT_TRUE(car.rung[2].lost == 1.0);
+}
+
+void test_psk3_req_names_an_extra_frame_at_the_tail(void)
+{
+    probe_timeout(2300, 1, 2, 1, -2.0f);
+    car.req_mk = 10; car.req_lv = 2; car.req_n = 2;
+    s_answer(&car, 13000, true);
+    TEST_ASSERT_EQUAL_INT(1, car.rung[2].rounds);
+    TEST_ASSERT_TRUE(car.rung[2].lost == 2.0);
+}
+
+void test_an_empty_req_does_not_cancel_a_psk3_loss(void)
+{
+    probe_timeout(2300, 1, 2, 1, -2.0f);
+    car.req_mk = 9; car.req_lv = 1; car.req_n = 0;
+    s_answer(&car, 13000, true);
+    TEST_ASSERT_EQUAL_INT(1, car.rung[2].rounds);
+    TEST_ASSERT_TRUE(car.rung[2].lost == 1.0);
+}
+
+void test_an_already_measured_psk3_rung_does_not_wait(void)
+{
+    measure_level(&car, 2, 1, 0.0, 9000);
+    probe_timeout(2300, 1, 2, 1, -2.0f);
+    TEST_ASSERT_EQUAL_INT(2, car.rung[2].rounds);
+}
+
+void test_psk3_stays_charged_without_a_matching_req(void)
+{
+    probe_timeout(2300, 1, 2, 1, -2.0f);
+    s_settle_probe(&car, 13000, false);
+    TEST_ASSERT_EQUAL_INT(1, car.rung[2].rounds);
+    TEST_ASSERT_TRUE(car.rung[2].lost == 1.0);
+}
+
+void test_psk3_below_threshold_does_not_wait(void)
+{
+    probe_timeout(2300, 1, 2, 1, ARQ_SNR_MIN_PSK3_DB - 0.1f);
+    TEST_ASSERT_EQUAL_INT(1, car.rung[2].rounds);
+}
+
+void test_bw500_level_two_is_not_psk3(void)
+{
+    car_set_bandwidth(&car, 500, arq_floor_mode(500));
+    TEST_ASSERT_NOT_EQUAL(MERCURY_MODE_PSK3, lmode(&car, 2));
+    probe_timeout(500, 1, 2, 1, level_min_db(&car, 2));
+    TEST_ASSERT_EQUAL_INT(1, car.rung[2].rounds);
+}
+
+void test_psk3_after_another_rung_keeps_the_old_score(void)
+{
+    probe_timeout(2300, 3, 2, 1, -2.0f);
+    TEST_ASSERT_EQUAL_INT(1, car.rung[2].rounds);
+}
+
+void test_a_longer_psk3_round_keeps_the_old_score(void)
+{
+    probe_timeout(2300, 1, 2, 2, -2.0f);
+    TEST_ASSERT_EQUAL_INT(1, car.rung[2].rounds);
 }
 
 /* A REQ naming the held rung's round itself: settle leaves it held, and
@@ -128,25 +468,25 @@ static int psk3_try_after_one_mfsk2k_frame(bool on, float db, float fade_db)
     car_set_steady_climb(false);
     return lv;
 }
-/* Off, as before: half the gate under PSK3's -3.0, whatever the frame says. */
-void test_steady_climb_off_keeps_the_half_gate(void)
+/* Off: from -3.5 dB, whatever the frame says (PSK3_CLIMB_DB). */
+void test_steady_climb_off_tries_psk3_from_its_line(void)
 {
-    TEST_ASSERT_EQUAL_INT(1, psk3_try_after_one_mfsk2k_frame(false, -5.0f, 0.3f));
-    TEST_ASSERT_EQUAL_INT(2, psk3_try_after_one_mfsk2k_frame(false, -4.0f, 0.3f));
+    TEST_ASSERT_EQUAL_INT(1, psk3_try_after_one_mfsk2k_frame(false, -4.0f, 0.3f));
+    TEST_ASSERT_EQUAL_INT(1, psk3_try_after_one_mfsk2k_frame(false, -3.7f, 0.3f));
+    TEST_ASSERT_EQUAL_INT(2, psk3_try_after_one_mfsk2k_frame(false, -3.3f, 0.3f));
 }
-/* On air (IONOS WGN -1 dB) MFSK2K's first reading was -4.6 to -5.1 dB and
- * PSK3 then decoded every frame: on a frame that held steady, the whole gate. */
-void test_steady_climb_on_tries_psk3_within_the_whole_gate(void)
+/* On a frame that held steady, from -4.0 dB (PSK3_CLIMB_STEADY_DB). */
+void test_steady_climb_on_tries_psk3_sooner(void)
 {
-    TEST_ASSERT_EQUAL_INT(2, psk3_try_after_one_mfsk2k_frame(true, -5.0f, 0.3f));
+    TEST_ASSERT_EQUAL_INT(2, psk3_try_after_one_mfsk2k_frame(true, -3.8f, 0.3f));
 }
-void test_steady_climb_on_not_past_the_whole_gate(void)
+void test_steady_climb_on_not_past_the_steady_line(void)
 {
-    TEST_ASSERT_EQUAL_INT(1, psk3_try_after_one_mfsk2k_frame(true, -6.5f, 0.3f));
+    TEST_ASSERT_EQUAL_INT(1, psk3_try_after_one_mfsk2k_frame(true, -4.2f, 0.3f));
 }
 void test_steady_climb_on_not_on_a_frame_that_faded(void)
 {
-    TEST_ASSERT_EQUAL_INT(1, psk3_try_after_one_mfsk2k_frame(true, -5.0f, 1.6f));
+    TEST_ASSERT_EQUAL_INT(1, psk3_try_after_one_mfsk2k_frame(true, -3.8f, 1.6f));
 }
 
 /* Leaving the floor for MFSK2K: DATAC15's -7 dB as before; on a steady link
@@ -218,6 +558,25 @@ void test_steady_climb_on_not_under_the_floor_line(void)
     TEST_ASSERT_EQUAL_INT(0, after_one_steady_floor_frame(true, -9.3f));
 }
 
+/* Two single-frame losses followed by one delivery. The same 0.8
+ * decay can leave sent one ulp lower on i386 (BW500, seed 153). */
+void test_one_delivery_after_losses_earns_a_whole_frame(void)
+{
+    car.rung[1].lost = 1.4400000000000002;
+    car.rung[1].sent = 2.44;
+    TEST_ASSERT_EQUAL_INT(3, level_earned(&car, 1));
+    car.rung[1].sent = 2.4400000000000004;
+    TEST_ASSERT_EQUAL_INT(3, level_earned(&car, 1));
+    car.rung[1].sent = 2.44 - 1e-10;
+    TEST_ASSERT_EQUAL_INT(2, level_earned(&car, 1));
+
+    car.snr_valid = false;  /* one credit per frame rather than two */
+    car.rung[1].sent = 2.44;
+    TEST_ASSERT_EQUAL_INT(2, level_earned(&car, 1));
+    car.rung[1].sent = 2.44 - 1e-10;
+    TEST_ASSERT_EQUAL_INT(1, level_earned(&car, 1));
+}
+
 /* [arq] steady_climb: an MFSK2K probe that came whole on a steady link
  * earns full rounds at once; off, it earns them as before (1 + 2 x got). */
 static int earned_after_a_whole_mfsk2k_probe(bool on)
@@ -258,7 +617,7 @@ void test_steady_climb_floor_line_on_one_steady_frame(void)
 
 /* ...and only on the 1 kHz floor's ladders, where it was measured: on a
  * deep ladder's MFSK_N32 floor nothing of steady_climb applies -- the floor
- * line, full rounds for a whole MFSK probe, PSK3 within the whole gate. */
+ * line, full rounds for a whole MFSK probe, PSK3 from the steady line. */
 void test_steady_climb_not_on_the_deep_floor(void)
 {
     car_set_bandwidth(&car, 2300, MERCURY_MODE_MFSK_N32);
@@ -280,7 +639,7 @@ void test_steady_climb_not_on_the_deep_floor(void)
     TEST_ASSERT_FALSE(fade_says_steady(&car));
     TEST_ASSERT_EQUAL_FLOAT(ARQ_SNR_MIN_DATAC15_DB, floor_leave_db(&car, lv));
     TEST_ASSERT_EQUAL_INT(off, level_earned(&car, lv));
-    TEST_ASSERT_EQUAL_FLOAT(SNR_GATE_DB / 2, climb_allowance(&car, lv, psk3));
+    TEST_ASSERT_EQUAL_FLOAT(PSK3_CLIMB_DB, climb_allowance(&car, lv, psk3));
     car_set_steady_climb(false);
 }
 
@@ -303,19 +662,128 @@ void test_steady_climb_full_rounds_not_for_a_marginal_ofdm_rung(void)
     car_set_steady_climb(false);
 }
 
+static void ignore_keydown(void *ctx, const car_frame_t *fr, int n)
+{
+    (void)ctx; (void)fr; (void)n;
+}
+
+static void ask_about_round(uint64_t now, uint32_t poll_id, uint32_t h_id, int n)
+{
+    msg_t req = { .type = M_REQ, .poll_id = poll_id, .h_id = h_id,
+                  .level = 3, .n = n, .has_data = true };
+    car.io.keydown = ignore_keydown;
+    s_on_ctl(&car, now, &req, ARQ_CONTROL_MODE);
+    s_answer(&car, car.anc.eh + TG_MS, true);
+}
+
+static void ask_about_first_round(int n) { ask_about_round(20000, 1, 0, n); }
+
+/* M sent data on its first keydown (id zero). Only the REQ got through. */
+void test_missed_round_zero_counts_the_frames_in_the_req(void)
+{
+    car_start_receiver(&car, 1000, false);
+    ask_about_first_round(2);
+    TEST_ASSERT_EQUAL_INT(1, car.rung[3].rounds);
+    TEST_ASSERT_EQUAL_INT(2, car.rung[3].dead_run);
+    TEST_ASSERT_EQUAL_INT(3, car.round_lv);
+}
+
+/* The same REQ after S heard round zero means the answer was lost. */
+void test_heard_round_zero_is_not_charged_again(void)
+{
+    car_start_receiver(&car, 1000, false);
+    msg_t data = { .poll_id = 0 };
+    s_on_data(&car, 10000, &data, 3);
+    TEST_ASSERT_EQUAL_INT(1, car.round_seen);
+    rx_measure(&car, 3, 11000);
+    ask_about_first_round(1);
+    TEST_ASSERT_EQUAL_INT(1, car.rung[3].rounds);
+    TEST_ASSERT_EQUAL_INT(0, car.rung[3].dead_run);
+}
+
+/* A separate poll can identify the round even if every data frame is lost.
+ * It was already charged when S answered the poll. */
+void test_declared_round_zero_is_not_charged_again(void)
+{
+    car_start_receiver(&car, 1000, false);
+    msg_t poll = { .type = M_POLL, .poll_id = 0, .h_level = 3, .h_n = 1 };
+    s_on_ctl(&car, 5000, &poll, ARQ_CONTROL_MODE);
+    rx_measure(&car, 3, car.anc.eh + TG_MS);
+    ask_about_first_round(1);
+    TEST_ASSERT_EQUAL_INT(1, car.rung[3].rounds);
+    TEST_ASSERT_EQUAL_INT(1, car.rung[3].dead_run);
+}
+
+/* S's answers are lost and M keeps asking about the one round it sent: the
+ * loss is that round's, once, and the starting rung is not dead for it. */
+void test_repeated_reqs_charge_the_opening_round_once(void)
+{
+    car_start_receiver(&car, 1000, false);
+    for (uint32_t k = 1; k <= DEAD_RUN; k++) ask_about_round(20000 * k, k, 0, 1);
+    TEST_ASSERT_EQUAL_INT(1, car.rung[3].rounds);
+    TEST_ASSERT_EQUAL_INT(1, car.rung[3].dead_run);
+    TEST_ASSERT_FALSE(level_dead(&car, 3));
+}
+
+/* Another round lost after it is another loss. */
+void test_a_second_missed_round_is_charged_too(void)
+{
+    car_start_receiver(&car, 1000, false);
+    ask_about_round(20000, 1, 0, 1);
+    ask_about_round(60000, 3, 2, 1);
+    TEST_ASSERT_EQUAL_INT(2, car.rung[3].rounds);
+    TEST_ASSERT_EQUAL_INT(2, car.rung[3].dead_run);
+}
+
+void test_empty_req_does_not_invent_an_opening_round(void)
+{
+    car_start_receiver(&car, 1000, false);
+    ask_about_first_round(0);
+    TEST_ASSERT_EQUAL_INT(0, car.rung[3].rounds);
+}
+
 int main(void)
 {
     UNITY_BEGIN();
+    RUN_TEST(test_missed_round_zero_counts_the_frames_in_the_req);
+    RUN_TEST(test_heard_round_zero_is_not_charged_again);
+    RUN_TEST(test_declared_round_zero_is_not_charged_again);
+    RUN_TEST(test_repeated_reqs_charge_the_opening_round_once);
+    RUN_TEST(test_a_second_missed_round_is_charged_too);
+    RUN_TEST(test_empty_req_does_not_invent_an_opening_round);
     RUN_TEST(test_a_lost_first_round_does_not_probe_up);
     RUN_TEST(test_a_delivered_round_still_probes_up);
+    RUN_TEST(test_return_probe_needs_prior_data_and_three_asks);
+    RUN_TEST(test_opening_return_probe_needs_one_complete_frame);
+    RUN_TEST(test_a_later_write_does_not_cancel_the_opening_probe);
+    RUN_TEST(test_one_unanswered_opening_probe_costs_one_slow_slot);
+    RUN_TEST(test_opening_probe_skips_an_upload_already_in_progress);
+    RUN_TEST(test_opening_probe_skips_buffered_compression_input);
+    RUN_TEST(test_a_new_reading_keeps_the_loss_timer);
+    RUN_TEST(test_opening_probe_keeps_a_silence_fallback);
+    RUN_TEST(test_opening_probe_keeps_a_hard_fallback);
+    RUN_TEST(test_repeated_req_scores_the_missing_round_once);
+    RUN_TEST(test_req_on_an_unheard_rung_updates_fallback_not_score);
+    RUN_TEST(test_req_with_floor_return_keeps_the_loss_score);
+    RUN_TEST(test_req_on_a_one_way_stream_keeps_the_loss_score);
     RUN_TEST(test_a_lost_poll_leaves_the_rung_untried);
     RUN_TEST(test_a_lost_probe_is_scored_when_the_next_round_comes);
+    RUN_TEST(test_a_lost_poll_does_not_cost_psk3_its_first_try);
+    RUN_TEST(test_a_req_for_the_psk3_frame_itself_scores_it_once);
+    RUN_TEST(test_psk3_req_names_an_extra_frame_at_the_tail);
+    RUN_TEST(test_an_empty_req_does_not_cancel_a_psk3_loss);
+    RUN_TEST(test_an_already_measured_psk3_rung_does_not_wait);
+    RUN_TEST(test_psk3_stays_charged_without_a_matching_req);
+    RUN_TEST(test_psk3_below_threshold_does_not_wait);
+    RUN_TEST(test_bw500_level_two_is_not_psk3);
+    RUN_TEST(test_psk3_after_another_rung_keeps_the_old_score);
+    RUN_TEST(test_a_longer_psk3_round_keeps_the_old_score);
     RUN_TEST(test_a_req_for_the_held_round_is_scored_by_the_req_alone);
     RUN_TEST(test_an_unmeasured_start_follows_a_higher_reading);
     RUN_TEST(test_a_level_7_control_frame_is_dropped_on_bw500);
-    RUN_TEST(test_steady_climb_off_keeps_the_half_gate);
-    RUN_TEST(test_steady_climb_on_tries_psk3_within_the_whole_gate);
-    RUN_TEST(test_steady_climb_on_not_past_the_whole_gate);
+    RUN_TEST(test_steady_climb_off_tries_psk3_from_its_line);
+    RUN_TEST(test_steady_climb_on_tries_psk3_sooner);
+    RUN_TEST(test_steady_climb_on_not_past_the_steady_line);
     RUN_TEST(test_steady_climb_on_not_on_a_frame_that_faded);
     RUN_TEST(test_steady_climb_floor_leave_line);
     RUN_TEST(test_steady_climb_reads_the_moves_between_frames);
@@ -323,6 +791,7 @@ int main(void)
     RUN_TEST(test_steady_climb_off_keeps_the_floor_at_minus_8);
     RUN_TEST(test_steady_climb_on_tries_mfsk2k_from_the_floor_at_minus_8);
     RUN_TEST(test_steady_climb_on_not_under_the_floor_line);
+    RUN_TEST(test_one_delivery_after_losses_earns_a_whole_frame);
     RUN_TEST(test_steady_climb_off_a_whole_probe_earns_as_before);
     RUN_TEST(test_steady_climb_on_a_whole_probe_earns_full_rounds);
     RUN_TEST(test_steady_climb_floor_line_on_one_steady_frame);

@@ -58,6 +58,7 @@ bool sim_translate_frame(const uint8_t *frame, size_t frame_size, float rx_snr,
 
         out_ev->id         = is_accept ? ARQ_EV_RX_ACCEPT : ARQ_EV_RX_CALL;
         out_ev->session_id = session_id;
+        out_ev->bw_hz      = is_accept ? acc.bw_hz : bw_hz;
         out_ev->rx_snr     = rx_snr;
         out_ev->tx_mfsk    = tx_mfsk;
         if (is_accept) {
@@ -85,7 +86,7 @@ bool sim_translate_frame(const uint8_t *frame, size_t frame_size, float rx_snr,
         return false;
     out_ev->id              = ARQ_EV_RX_DISCONNECT;
     out_ev->session_id      = hdr.session_id;
-    out_ev->payload_len     = frame_size;
+    out_ev->disconnect_bytes = frame_size;
     out_ev->disconnect_more = (hdr.flags & ARQ_DISCONNECT_MORE) != 0;
     out_ev->rx_snr          = rx_snr;
     return true;

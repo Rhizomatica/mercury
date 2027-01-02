@@ -1,7 +1,7 @@
 # specs/rungs
 
 Rung agreement: the caller's rounds go on the rung the callee's payload
-decoder listens on, under any loss.  The rung count is a parameter of every model here
+decoder listens on, under any loss.  The agreement models take a rung count
 (`Rungs`), and none of the rules depends on which rung is the top: 2.0's
 rung 7 (64-QAM, BW2300 and BW2750 only, `CAR_NLEVELS` 8) adds no rule.  Both
 ends take the session's top from the bandwidth the connect agreed, as
@@ -38,9 +38,17 @@ Properties:
 Results (`KD_BOTH` on any rung, and its round lost alone, are modelled):
 
 - `RungAgreement.cfg`: the code's rules (`OkOnReq`).  `Agree`, `WastedF`
-  with `W = 1`, and `Delivered` hold: no error, 3234 distinct states.  4
-  rungs, 4 messages and `L = 3`: 17168 states, no error.  `WastedF_Zero.cfg`
-  (`W = 0`) fails: the round sent blind after a loss, the fall-back to
+  with `W = 1`, and `Delivered` hold: no error, 4116 distinct states.
+  4 rungs, 4 messages and `L = 3`: 20756 states, no error.
+  Before any payload reaches the callee, a REQ for a dead rung can
+  initialize its fallback. After a delivery, a REQ about a round on
+  neither the current nor the requested rung can also update the
+  fallback when the return polls use DATAC16. The model allows keeping
+  or updating the fallback; it does not predict which mode decodes.
+  The simulator covers persistent OFDM loss with short control still
+  working (`test_doppler_lost_first_round`) and loss of the return
+  polls after delivery (`test_lost_return_polls_after_data`).
+  `WastedF_Zero.cfg` (`W = 0`) fails: the round sent blind after a loss, the fall-back to
   `ok_lv`, can still miss.
 - `FallbacksAgree.cfg`: with `OkOnReq = FALSE` (`ok_lv` only from answers to
   rounds) the two fallbacks agree (1566 states, with `Agree`, `Delivered`).
@@ -52,7 +60,7 @@ Results (`KD_BOTH` on any rung, and its round lost alone, are modelled):
   on `nvis`, chat was 5 % faster and a UUCP-like mix 9 % slower over 60
   seeds.  The code keeps `OkOnReq`.
 - `Alt_reqonly.cfg`: not a fault: after a silence only a REQ, never a blind
-  round.  `WastedF` holds with `W = 0` (2370 states), at the cost of a
+  round.  `WastedF` holds with `W = 0` (3048 states), at the cost of a
   control round trip (13.5 s on the floor): a latency trade-off for the sim,
   not a correctness fix.
 - `Mut_*.cfg`: one rule broken each.
@@ -66,7 +74,7 @@ Results (`KD_BOTH` on any rung, and its round lost alone, are modelled):
     takes the waste after a loss from at most 2 rounds to at most 1, under
     the code's own `OkOnReq`.  This is the 2026-10-27 K7EK-VE4KLM log: a
     DATAC4 round keyed at a peer back on MFSK.
-    `Mut_norecvfb_Delivered.cfg` (`Agree`, `Delivered`): no error, 3714
+    `Mut_norecvfb_Delivered.cfg` (`Agree`, `Delivered`): no error, 4692
     states -- the silence's fall-back recovers one round later, as on air
     (the data arrived, 30-40 s late).
   - The two rules as #386 was merged, both since fixed:
@@ -115,8 +123,8 @@ unconfirmed, since the last loss, at most `B`.
 - `FloorFallback.cfg`: the code's rules (`FB = 1`, `FMax = 6`, `FL = 2`,
   `FS = 3`: S_FALLBACK_MS, 90 s, over a 24-31 s floor exchange).  `Agree`,
   `WastedF` (`W = 2`), `WastedFB` (`B = 2`) and `Delivered` hold: no error,
-  3665 distinct states.  `FloorFallback_FS8.cfg` (`FS = 8`): `Agree`,
-  `WastedFB` (`B = 2`) and `Delivered` hold, 5609 states.
+  3637 distinct states.  `FloorFallback_FS8.cfg` (`FS = 8`): the same hold
+  with the same bounds, 3709 states.
 - `Mut_fb_six.cfg`: the old cap (`FB = 6`, `FLOOR_SILENT_MAX`).  Violates
   `WastedFB` with `B = 2` (3 rounds at `FS = 3`); `Mut_fb_six_FS8.cfg`
   violates it with `B = 6` (7 rounds at `FS = 8`).  `Delivered` still holds
@@ -135,15 +143,19 @@ unconfirmed, since the last loss, at most `B`.
   does not depend on `FS`.  At the default timers (`FS` 3-4) the cap
   saves 1-2 floor rounds per such loss, 24-62 s, about what the
   field log shows (#529).
-- Found by the model, not fixed here: `WastedF` with `FB = 1` grows with
-  `FS` (2, 2, 3, 6 at `FS` = 2, 3, 4, 8) through another path.  S's sized
-  poll moves the session down onto the floor and arms `CAR_T_W`; M's first
-  floor round is lost, so S goes back up (`s_prev_lv`).  M came to the
-  floor on S's word, not by a fall-back, so `fell_back` is clear and it
-  keeps going for up to `FLOOR_SILENT_MAX` rounds before it falls back up
-  to `ok_lv`.  S staying at a floor it asked for while it reads M below the
-  control mode (`CAR_T_W`, #548) avoids this; the model lets the timer take
-  S up either way.  Not seen in the sim yet.
+- S stays at a floor it asked for (`car_on_time`, `CAR_T_W`).  It used to go
+  back up (`s_prev_lv`) unless it read M below the control mode (#548), and
+  the model found what that costs: S's sized poll moves the session down onto
+  the floor, M's first floor round is lost, and S leaves.  M came to the
+  floor on S's word, not by a fall-back, so `fell_back` is clear and it keeps
+  going for up to `FLOOR_SILENT_MAX` rounds before it falls back up to
+  `ok_lv`.  Seen on air on 24 Dec 2026 (N3JXB-1 -> K7EK, M read at -5.9 dB).
+  The smallest `W` that holds, with `FB = 1`, by `FS`:
+
+  | `FS`                          | 2 | 3 | 4 | 8 |
+  |-------------------------------|---|---|---|---|
+  | S's round timer takes it up   | 2 | 2 | 3 | 7 |
+  | S stays (the code)            | 2 | 2 | 2 | 2 |
 - Not modelled: the channel going down (`FloorSilence` covers it), time,
   KD_BOTH on the floor, and patterns as a separate signal.
 
@@ -172,7 +184,7 @@ until S keys again, at most `A`.
   sends its next round on its old rung, and falls back to the floor after it.
 - `Mut_deafack.cfg` (`"old"`): violates `WastedAck`; `Mut_deafack_WastedF.cfg`
   violates `WastedF` (`W = 2`); `Mut_deafack_Delivered.cfg`: `Delivered`
-  holds (8535 states), S's silence fallback brings it to the floor: the old
+  holds (8025 states), S's silence fallback brings it to the floor: the old
   rule costs time, not delivery.  On air, 2026-12-04: VE4KLM missed four of
   K7EK's MFSK polls in 85 s, KG9NI two in 90 s.
 - `Mut_deafack_s.cfg` (`"s"`): violates `Agree` (M heard S's ack, on a rung
@@ -243,10 +255,10 @@ fallback) does not take a fallen-back S off the floor.
     its own ini, S's `S_FALLBACK_MS` from its own.
   - The round timer firing is a choice in `SDeaf` (`w`): it may take S
     back to `sPrev`, or leave it where it is.  So S staying at the floor it
-    asked for while it reads M below the control mode (`car_on_time`,
-    `CAR_T_W`, #548) is among the behaviours checked, and the result is
-    unchanged: no error, 1360 distinct states.  Only taking a fallen-back S
-    off the floor is excluded (`Mut_fs_nostay`).
+    asked for (`car_on_time`, `CAR_T_W`: first only while it reads M below
+    the control mode, #548, now always) is among the behaviours checked, and
+    the result is unchanged: no error, 1360 distinct states.  Only taking a
+    fallen-back S off the floor is excluded (`Mut_fs_nostay`).
   - Not modelled: M's shortcut after two unanswered REQs
     (`car_on_tx_done`: `reqs >= 2 ? S_FALLBACK_MS : SILENT_MS`), which takes
     M to the floor after its own `S_FALLBACK_MS`.  It only moves M there
@@ -432,7 +444,9 @@ Which model covers the other 2.0 changes:
 - a small message drops the loss margin on a rung delivering under 60 %
   (`short_rung`): it changes only which rung and how many frames a short
   poll asks for, which `RungAgreement` leaves free.
-- a silence on an untried rung with room to spare in the SNR is scored
+- a silence on an untried rung with room to spare in the SNR, or on
+  a single-frame probe up from MFSK2K to PSK3 at or above the PSK3
+  threshold (`hold_probe_score`, not the BW500 ladder), is scored
   when M's next keydown comes, not at S's fallback (`s_settle_probe`); a REQ
   about the round S had already answered says M never had the poll, and the
   rung stays untried.  The fallback itself (back to `s_prev_lv`) is as
@@ -441,6 +455,11 @@ Which model covers the other 2.0 changes:
   which `RungAgreement` leaves free -- naming the same rung again after a
   lost poll included (`\E l \in Rungs`).  Rerun 2026-11-25:
   `RungAgreement.cfg` and `PollRung.cfg`, no error.
+  `ProbeScore` checks the next answer on the PSK3 branch, before a
+  keydown id is reused: a REQ for the old round clears the hold;
+  one naming the missing probe charges it exactly once (one or two
+  frames); an empty REQ does not cancel a loss. The four
+  `Mut_probe_*` configurations break these cases.
 - the fallback's deadline allows one frame more than S asked for, as M's
   `round_n` may send: it changes only when S gives a round up, and the
   model's fallback is untimed; S keys nothing at it, so the turn models'
@@ -632,3 +651,23 @@ Results:
   time, which the model does not show (the sim does).
 - `Mut_noguard.cfg`: the blocks left out with nothing new beside them too.
   Violates `NeverNone`.
+
+## FirstReq
+
+The first REQ about M's opening round can reach S when none of the
+round did. `FirstReq.tla` checks the extra losses `s_answer` scores for
+that REQ, and for the same one again when S's answer was lost, before any
+id is reused. S remembers a round from its data or a two-way poll declaring
+it, as in `s_on_data` and `s_on_ctl`, and the opening round once it has
+charged it. The model does not choose a rung, model REQs about later rounds
+or bound the cost of retries.
+
+- `FirstReq.cfg`: 2,464 distinct states. `CountMissing` charges the frame
+  count in the REQ for an unseen round (zero if there was no round), once
+  over the two REQs.
+  `NoDoubleCharge` adds nothing for a round already identified.
+- `Mut_fr_zero` initializes S's remembered id to zero, as before;
+  `Mut_fr_one` counts only one lost frame; `Mut_fr_repeat` charges the round
+  again on the second REQ. All three violate `CountMissing`.
+- `Mut_fr_always` always charges round zero; `Mut_fr_header` forgets a
+  round declared in a poll. Both violate `NoDoubleCharge`.

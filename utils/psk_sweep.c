@@ -6,6 +6,8 @@
  * level: psk3, psk6, psk8.  Each trial puts one frame between random
  * stretches of silence (so the receiver must find it, not just decode it)
  * and through AWGN or a chanutil preset (ccir-moderate, ccir-poor, ...).
+ * PSKSNR=1: on stderr, for each delivered frame: carrier S/N, trial,
+ * measured burst S/N in 3 kHz and the two raw symbol estimates (dB).
  *
  * Copyright (C) 2026 Rhizomatica
  * SPDX-License-Identifier: GPL-3.0-or-later
@@ -77,6 +79,7 @@ int main(int argc, char **argv)
     printf("%s: %d B payload, frame %.2f s, %.0f bit/s, %.1f dB under the carrier, channel %s, %d trials\n",
            argv[1], nb - 2, secs, rate, under, chan == CHAN_AWGN ? "awgn" : chanutil_preset_name(chan), trials);
     printf("  carrier S/N   delivered   acquired   raw est.   goodput\n");
+    int show_snr = getenv("PSKSNR") != NULL;
 
     for (double s = lo; s <= hi + 0.001; s += step) {
         bench_rng_seed(&rng, seed + 1);
@@ -91,15 +94,18 @@ int main(int argc, char **argv)
             if (getenv("OFFSTEP")) off -= off % atoi(getenv("OFFSTEP"));
             memset(buf, 0, sizeof(int16_t) * (size_t)nbuf);
             memcpy(buf + off, burst, sizeof(int16_t) * (size_t)n);
-            double sigma;
+            double sigma, measured = 0.0;
             if (chan == CHAN_AWGN) {
+                if (show_snr) {
+                    double p = 0.0;
+                    for (int j = 0; j < n; j++) p += (double)burst[j] * burst[j];
+                    measured = s + 10.0 * log10(p / n / TONE_POWER);
+                }
                 sigma = sqrt(TONE_POWER / (pow(10.0, s / 10.0) * (3000.0 / (FS / 2.0))));
             } else {
                 float mm = 0.0f;
                 chanutil_run(ch, buf + off, n, &mm);
-                double p = 0.0;
-                for (int j = 0; j < n; j++) p += 0;      /* the channel added the noise inside the frame */
-                (void)p;
+                measured = mm;
                 sigma = sqrt(TONE_POWER / (pow(10.0, s / 10.0) * (3000.0 / (FS / 2.0))));
                 /* noise outside the frame too, so the search sees noise there */
                 for (int j = 0; j < nbuf; j++)
@@ -118,6 +124,9 @@ int main(int argc, char **argv)
             float snr = 0.0f;
             int ok = mpsk_demod(rx, buf, nbuf, got, &found, &snr);
             ok = ok && !memcmp(got, pay, (size_t)nb);
+            if (show_snr && ok)
+                fprintf(stderr, "carrier %.2f trial %d burst %.5f marker %.5f decoded %.5f\n",
+                        s, t, measured, snr, mpsk_rx_decoded_snr(rx));
             if (getenv("PSKDBG") && found) {
                 static uint8_t cw[8192];
                 int N = mpsk_debug_codeword(tx, pay, cw);

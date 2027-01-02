@@ -94,7 +94,7 @@ struct OFDM_CONFIG {
   char *codename;      /* name of LDPC code used with this mode */
   uint8_t tx_uw[MAX_UW_BITS]; /* user defined unique word */
   int amp_est_mode;
-  int cell_est; /* channel estimate per data cell: 0 off, 1 or 2 (ofdm.c, cell_pilot_rows) */
+  int cell_est; /* per-cell estimate: 0 off, 1/2 smooth, 3 fit paths (cell_pilot_rows) */
   bool tx_bpf_en;      /* default tx (mod) hilbert clipper BPF enable */
   bool rx_bpf_en;      /* default rx (demod) input BPF enable */
   float *tx_bpf_proto; /* low pass prototype for complex BPF */
@@ -170,6 +170,7 @@ struct OFDM {
                           state machine */
   int amp_est_mode;    /* amplitude estimtor algorithm */
   int cell_est;        /* channel estimate per data cell, not per carrier */
+  void *cell_ifft;     /* kiss_fft_cfg for the delay search in cell_est 3 */
   int tx_bpf_proto_n;  /* number of taps in low pass prototype */
   float amp_scale;
   float clip_gain1;
@@ -201,6 +202,7 @@ struct OFDM {
   complex float *pilot_samples;
   complex float *rxbuf;
   complex float *pilots;
+  const complex float *cell_pilots; /* RX reference in the pilots allocation */
   complex float **rx_sym;
   complex float *rx_np;
   complex float *tx_uw_syms;
@@ -301,6 +303,7 @@ struct OFDM {
   float acq_fold_coarse_f[2];
   float acq_fold_coarse_mx[2];
   void *acq_fold_inv;         /* kiss_fft_cfg, inverse of length nfft/tstep */
+  void *acq_fold_inv_fftw;    /* fftwf_plan on (C_fold, c_dec), FFTW builds; NULL: use acq_fold_inv */
   void *acq_fold_buf;         /* B_pre, B_post, C_fold, c_dec               */
   int   acq_fold_nfft;
   int   acq_fold_tstep;

@@ -19,8 +19,18 @@ name: Build
 on:
   pull_request:
     branches: [mercuryv2]
+    # Documentation only: nothing here is built or tested.
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'Doxyfile'
   push:
     branches: [mercuryv2]
+    # Documentation only: nothing here is built or tested.
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'Doxyfile'
   workflow_dispatch:
     inputs:
       branch:
@@ -68,6 +78,12 @@ on:
         description: 'Build the iOS sideload .ipa (arm64, signed ad hoc)'
         type: boolean
         default: true
+
+# A new push to a pull request cancels the run of the previous one.  Any other
+# run gets a group of its own and is never cancelled.
+concurrency:
+  group: build-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build-linux-amd64:
@@ -436,6 +452,13 @@ jobs:
           [ -f mercury-ui ] || { echo "::error::no mercury-ui binary produced"; exit 1; }
           file mercury-ui
           echo "OK: native Fyne UI build"
+
+      # The package holds the UI's unit tests: configuration hints, device
+      # mapping, TCP ports, the broadcast receive directory. Until this step
+      # existed no workflow ran them, because `make test` only covers tests/.
+      # The target supplies the CGO_LDFLAGS the package needs to link.
+      - name: Test the Fyne UI package
+        run: make fyne-ui-test
 
       # osk_hybris.go and tls_hybris.go build only with Sailfish OS's tags
       # (sailfish/build-mercury-ui.sh), which no other job passes.

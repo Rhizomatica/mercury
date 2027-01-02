@@ -288,6 +288,7 @@ int mercury_engine_init(const mercury_config *cfg,
     arq_protocol_set_call_max_s(cfg->call_max_s);
     arq_protocol_set_call_mfsk500(cfg->call_mfsk500);
     arq_protocol_set_call_scanning(cfg->call_scanning);
+    arq_protocol_set_short_connect(cfg->short_connect);
     arq_protocol_set_answer_bw500(cfg->answer_bw500);
     car_set_rung7(cfg->rung7);
     car_set_steady_climb(cfg->steady_climb);
@@ -585,7 +586,9 @@ int mercury_engine_init(const mercury_config *cfg,
     broadcast_run(&g_modem);
 
     /* ---- TCP interfaces ---- */
-    HLOGI("engine", "Initialising TCP interfaces (arq=%d, bc=%d)", base_tcp_port, broadcast_port);
+    tnc_set_bind_address(cfg->bind_address);
+    HLOGI("engine", "Initialising TCP interfaces (arq=%d, bc=%d, bind=%s)", base_tcp_port, broadcast_port,
+          cfg->bind_address[0] ? cfg->bind_address : "every interface");
     if (interfaces_init(base_tcp_port, broadcast_port,
                         g_modem.payload_bytes_per_modem_frame) != EXIT_SUCCESS)
     {
@@ -603,6 +606,7 @@ int mercury_engine_init(const mercury_config *cfg,
     /* ---- sync g_mcfg with final runtime values ---- */
     g_mcfg.ui_enabled        = ui_enabled;
     g_mcfg.ui_port           = ui_port;
+    snprintf(g_mcfg.bind_address, sizeof(g_mcfg.bind_address), "%s", cfg->bind_address);
     g_mcfg.tls_enabled       = tls_enabled;
     g_mcfg.waterfall_enabled = waterfall_enabled;
     g_mcfg.ptt               = ptt_config;
