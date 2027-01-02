@@ -139,8 +139,8 @@ typedef struct
     arq_event_id_t id;
     uint64_t connect_id;              /* APP_CONNECT: TCP ordering only, never on air */
 
-    /* RX events: the session id, the carrier the frame came on, and the
-     * frame itself (RX_CAROUSEL). */
+    /* RX events: session id and carrier. The payload is the frame for
+     * RX_CAROUSEL, just an optional receipt for RX_DISCONNECT. */
     uint8_t  session_id;
     uint16_t rx_frame_seed;           /* RX_CAROUSEL: seed matched at decode */
     int      mode;
@@ -206,6 +206,10 @@ typedef struct
     bool     crypto;
     bool     compress;
 } arq_event_t;
+
+/* The modem and simulator both pass an already decoded DISCONNECT. */
+void arq_disconnect_event(arq_event_t *ev, const arq_frame_hdr_t *hdr,
+                          const uint8_t *frame, size_t bytes);
 
 /* The steps of a connect's encryption and compression negotiations
  * (crypto_negotiate, compression_negotiate). */
@@ -343,6 +347,7 @@ typedef struct
     car_t   *car;                     /* allocated by arq_fsm_init             */
     bool     car_active;
     bool     car_session;           /* this session ran the carousel (until idle) */
+    uint8_t  disc_receipt[CAR_RECEIPT_BYTES]; /* frozen when the host hangs up */
     uint16_t crc_seed;
     uint16_t car_nonce;             /* the callee's, in the ACCEPT: part of crc_seed */
     int      car_rx_level;            /* start rung for the peer's direction:
@@ -486,6 +491,9 @@ typedef struct
     /** Stop what the modem is keying: a session that ends with no peer left
      *  to hear it does not play its keydown out.  Optional. */
     void (*cut_tx)(const char *why);
+
+    /** Plain session with no receive drops. Absent disables receipts. */
+    bool (*allow_disc_receipt)(void);
 } arq_fsm_callbacks_t;
 
 /**

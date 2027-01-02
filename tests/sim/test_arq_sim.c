@@ -137,6 +137,28 @@ void test_translate_disconnect_only(void)
     TEST_ASSERT_TRUE(sim_translate_frame(frame, (size_t)fs, 3.0f, "B0BBB", &ev));
     TEST_ASSERT_EQUAL_INT(ARQ_EV_RX_DISCONNECT, ev.id);
     TEST_ASSERT_EQUAL_UINT8(0x42, ev.session_id);
+    TEST_ASSERT_EQUAL_size_t(0, ev.payload_len);
+    const uint8_t receipt[] = { 0xD0, 1, 2, 3, 4, 5 };
+    memcpy(frame + fs, receipt, sizeof(receipt));
+    TEST_ASSERT_TRUE(sim_translate_frame(frame, ARQ_CONTROL_FRAME_SIZE - 1, 3.0f, "B0BBB", &ev));
+    TEST_ASSERT_EQUAL_size_t(0, ev.payload_len);
+    TEST_ASSERT_TRUE(sim_translate_frame(frame, ARQ_CONTROL_FRAME_SIZE, 3.0f, "B0BBB", &ev));
+    TEST_ASSERT_EQUAL_size_t(sizeof(receipt), ev.payload_len);
+    TEST_ASSERT_EQUAL_MEMORY(receipt, ev.payload, sizeof(receipt));
+
+    /* Only the two role tags with a nonzero ordinal can be receipts. */
+    for (unsigned i = 0; i < 256; ++i) {
+        frame[fs] = (uint8_t)i;
+        for (unsigned low = 0; low < 2; ++low) {
+            frame[fs+1] = (uint8_t)low;
+            bool tag = i / 16 == 12 || i / 16 == 13;
+            bool candidate = tag && ((i % 16) * 256 + low > 0);
+            TEST_ASSERT_TRUE(sim_translate_frame(frame, ARQ_CONTROL_FRAME_SIZE, 3.0f, "B0BBB", &ev));
+            TEST_ASSERT_EQUAL_size_t(candidate ? sizeof(receipt) : 0, ev.payload_len);
+            if (candidate)
+                TEST_ASSERT_EQUAL_MEMORY(frame + fs, ev.payload, sizeof(receipt));
+        }
+    }
 
     /* 1.9.x's DATA, and its ACK (control subtype 3). */
     arq_frame_hdr_t hdr = { .session_id = 0x42 };
