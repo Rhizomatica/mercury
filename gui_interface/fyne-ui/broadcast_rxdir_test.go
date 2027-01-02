@@ -110,7 +110,7 @@ func TestDefaultBroadcastRxDirPrefersEnv(t *testing.T) {
 }
 
 // Without a configured download folder the old behaviour holds: ~/Downloads
-// when it exists, else the home directory.
+// when it exists, else a dedicated folder, never the home directory itself.
 func TestDefaultBroadcastRxDirFallbacks(t *testing.T) {
 	withFlatpakInfo(t, false)
 	home := t.TempDir()
@@ -118,9 +118,19 @@ func TestDefaultBroadcastRxDirFallbacks(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("XDG_DOWNLOAD_DIR", "")
 
-	if got, want := defaultBroadcastRxDir(), home; got != want {
-		t.Fatalf("with no Downloads: defaultBroadcastRxDir = %q, want %q", got, want)
+	dedicated := filepath.Join(home, "MercuryReceived")
+	if got := defaultBroadcastRxDir(); got != dedicated {
+		t.Fatalf("with no Downloads: defaultBroadcastRxDir = %q, want %q", got, dedicated)
 	}
+	if !isDir(dedicated) {
+		t.Fatalf("expected %q to be created", dedicated)
+	}
+	// xdg-user-dirs points a disabled folder at $HOME: not a receive folder.
+	t.Setenv("XDG_DOWNLOAD_DIR", home)
+	if got := defaultBroadcastRxDir(); got != dedicated {
+		t.Fatalf("with XDG_DOWNLOAD_DIR=$HOME: defaultBroadcastRxDir = %q, want %q", got, dedicated)
+	}
+	t.Setenv("XDG_DOWNLOAD_DIR", "")
 
 	dl := filepath.Join(home, "Downloads")
 	if err := os.MkdirAll(dl, 0o755); err != nil {
