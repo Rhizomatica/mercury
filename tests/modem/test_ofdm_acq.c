@@ -463,6 +463,25 @@ static void check_qam16_bursts(int mode, float target)
     TEST_ASSERT_FLOAT_WITHIN(0.6f, target, sum / received);
 }
 
+/* At the white-noise threshold, losing the repeated samples of a
+ * short prefix costs frames even when the timing peak is correct.
+ * Use many payloads: no single noisy decision has to be portable. */
+void test_qam16_prefix_at_threshold(void)
+{
+    const int modes[] = { FREEDV_MODE_QAM16C2, FREEDV_MODE_QAM16C2W };
+    const float snr[] = { 7.25f, 8.0f };
+    for (int i = 0; i < 2; i++) {
+        int hits = 0;
+        for (unsigned trial = 0; trial < 16; trial++) {
+            int acquired, delivered;
+            run_one(modes[i], true, snr[i], 0xDADA + 701u * trial,
+                    &acquired, &delivered, NULL);
+            hits += delivered;
+        }
+        TEST_ASSERT_GREATER_OR_EQUAL_INT(12, hits);
+    }
+}
+
 void test_qam16c2_pilot_paths(void)
 {
     check_qam16_bursts(FREEDV_MODE_QAM16C2, 8.5f);
@@ -566,6 +585,7 @@ int main(void)
     RUN_TEST(test_datac1_burst_meter);
     RUN_TEST(test_datac1_at_zero_db);
     RUN_TEST(test_qam16c2_pilot_paths);
+    RUN_TEST(test_qam16_prefix_at_threshold);
     RUN_TEST(test_qam16c2w_pilot_paths);
     RUN_TEST(test_qam16_close_paths);
     RUN_TEST(test_qam16_two_ms_echo);
