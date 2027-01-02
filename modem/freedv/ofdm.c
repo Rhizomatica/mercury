@@ -305,10 +305,10 @@ struct OFDM *ofdm_create(const struct OFDM_CONFIG *config) {
   }
 
   ofdm->cell_ifft = NULL;
-  if (ofdm->cell_est == 3) {
+  if (ofdm->cell_est == 3 || ofdm->cell_est == 4) {
     ofdm->cell_ifft = kiss_fft_alloc(2 * ofdm->nc, 1, NULL, NULL);
     if (!ofdm->cell_ifft) {
-      ofdm->cell_est = ofdm->bps == 4 ? 1 : 0;
+      ofdm->cell_est = ofdm->cell_est == 4 ? 2 : (ofdm->bps == 4 ? 1 : 0);
       /* Keep the fallback estimator and its original LLR scale together. */
       if (!strcmp(ofdm->mode, "datac1")) ofdm->EsNodB = 3.0f;
       if (!strcmp(ofdm->mode, "qam16c2") || !strcmp(ofdm->mode, "qam16c2w"))
@@ -2614,10 +2614,13 @@ static bool pilot_pair(int nc, complex float first, complex float second,
  * common to both pilot rows, but fit their complex gains independently:
  * the paths can fade and turn between rows. Subtract each fitted ramp
  * before looking for the next one (matching pursuit). */
-static void fit_pilot_paths(kiss_fft_cfg ifft, int nc, bool qam16,
-                            complex float *a,
+static void fit_pilot_paths(const struct OFDM *ofdm, complex float *a,
                             complex float *b, complex float *ha,
                             complex float *hb) {
+  const bool qam16 = ofdm->bps == 4;
+  const bool refine = qam16 || ofdm->cell_est == 4;
+  kiss_fft_cfg ifft = ofdm->cell_ifft;
+  const int nc = ofdm->nc;
   const int bins = 2 * nc;
   float total = 0.0f;
   complex float first = 1;
@@ -2639,11 +2642,11 @@ static void fit_pilot_paths(kiss_fft_cfg ifft, int nc, bool qam16,
     float bin = peak + (d > 0 ? 0.5f * (right - left) / d : 0);
     complex float step = cmplx(TAU * bin / bins);
     /* A parabola through the FFT bins leaves a small error between
-     * bins. On 16-QAM even a one-sample timing change then moves
+     * bins. On 16-QAM and DATAC17 even a one-sample timing change moves
      * the decision-directed SNR by a dB. Take one bounded Newton
      * step on the two rows' summed power for the dominant path.
      * The centred first and second moments give its derivatives. */
-    if (path == 0 && qam16) {
+    if (path == 0 && refine) {
       complex float sa[3] = {0}, sb[3] = {0}, phase = 1;
       for (int i = 1; i <= nc; i++) {
         float x = i - 0.5f * (nc + 1);
@@ -2675,15 +2678,15 @@ static void fit_pilot_paths(kiss_fft_cfg ifft, int nc, bool qam16,
      * for at least a quarter of the remaining power across both rows. */
     float fitted = crealf(sa * conjf(sa) + sb * conjf(sb)) / nc;
     if (path && fitted <= 0.25f * energy) break;
-    if (qam16) {
+    if (refine) {
       if (path == 0) {
         total = energy;
         first = step;
       } else {
         /* The compensated pilot resolves a weak second path. Keep
          * the higher floor for later peaks in the residual. */
-        if (fitted < (path == 1 ? 0.004f : 0.02f) * total) break;
-        if (path == 1 && pilot_pair(nc, first, step, a, b, ha, hb)) continue;
+        if (fitted < (qam16 && path == 1 ? 0.004f : 0.02f) * total) break;
+        if (qam16 && path == 1 && pilot_pair(nc, first, step, a, b, ha, hb)) continue;
       }
     }
     sa /= nc;
@@ -2711,7 +2714,10 @@ static void fit_pilot_paths(kiss_fft_cfg ifft, int nc, bool qam16,
  *    the wider window takes out more noise and follows a channel that
  *    changes fast across the band (a long delay spread) less well, which
  *    costs a 16-QAM rung more than a QPSK one. Mode 3 fits the paths
- *    directly instead: a long echo need not be smooth across carriers;
+ *    directly instead: a long echo need not be smooth across carriers.
+ *    Mode 4 fits the paths and adds half the smoothed residual. Close
+ *    paths can look like one broad peak; some of the remaining signal
+ *    is then real, but adding it all would bring back more pilot noise;
  *  - in time, the estimate for data row rr is the straight line from this
  *    frame's pilot to the next one's, so a channel that turns between the
  *    two pilots is followed rather than averaged.
@@ -2722,7 +2728,8 @@ static void cell_pilot_rows(struct OFDM *ofdm, complex float *h_this,
                             complex float *h_next) {
   static const float w5[5] = {1.0f, 2.0f, 3.0f, 2.0f, 1.0f};
   static const float w3[5] = {0.0f, 1.0f, 2.0f, 1.0f, 0.0f};
-  const float *w = ofdm->cell_est == 2 ? w5 : w3;
+  const bool mixed = ofdm->cell_est == 4;
+  const float *w = ofdm->cell_est == 2 || mixed ? w5 : w3;
   int nc = ofdm->nc;
   complex float a[nc + 2], b[nc + 2];
   complex float step = 0.0f;
@@ -2732,12 +2739,16 @@ static void cell_pilot_rows(struct OFDM *ofdm, complex float *h_this,
     b[i] = ofdm->rx_sym[ofdm->ns + 1][i] * conjf(ofdm->cell_pilots[i]);
   }
   if (ofdm->cell_est == 3) {
-    fit_pilot_paths(ofdm->cell_ifft, nc, ofdm->bps == 4, a, b, h_this, h_next);
+    fit_pilot_paths(ofdm, a, b, h_this, h_next);
     return;
   }
   for (int i = 1; i < nc; i++)
     step += a[i + 1] * conjf(a[i]) + b[i + 1] * conjf(b[i]);
   step /= cabsf(step) + 1E-12f;
+  /* Use the phase step of the original pilots. The fitter leaves
+   * residuals in a and b and the fitted part in h_this and h_next. */
+  if (mixed)
+    fit_pilot_paths(ofdm, a, b, h_this, h_next);
 
   complex float r = 1.0f;
   for (int i = 1; i <= nc; i++) {
@@ -2757,8 +2768,13 @@ static void cell_pilot_rows(struct OFDM *ofdm, complex float *h_this,
       sw += w[k + 2];
     }
     r *= step;
-    h_this[i] = r * sa / sw;
-    h_next[i] = r * sb / sw;
+    if (mixed) {
+      h_this[i] += 0.5f * r * sa / sw;
+      h_next[i] += 0.5f * r * sb / sw;
+    } else {
+      h_this[i] = r * sa / sw;
+      h_next[i] = r * sb / sw;
+    }
   }
 }
 
@@ -3243,6 +3259,35 @@ float ofdm_esno_est_calc(complex float *rx_sym, int nsym) {
   return EsNodB;
 }
 
+/* On DATAC17 a short echo can leave a phase error on a particular
+ * carrier even when the data decode cleanly. Rotate each QPSK decision
+ * onto +I. Remove the mean Q displacement separately on each carrier
+ * between consecutive pilot rows; measure the remaining scatter over
+ * all symbols, including carriers below the packet RMS. */
+static float datac17_esno(const struct OFDM *ofdm, const complex float *syms,
+                          int n) {
+  const int nc = ofdm->nc, rows = ofdm->ns - 1;
+  assert(nc > 0 && rows > 1 && n % (rows * nc) == 0);
+  double power = 0, variance = 0;
+  for (int base = 0; base < n; base += rows * nc) {
+    for (int k = 0; k < nc; k++) {
+      double sum = 0, sum2 = 0;
+      for (int j = 0; j < rows; j++) {
+        complex float z = syms[base + j * nc + k];
+        float x = crealf(z), y = cimagf(z);
+        float q = fabsf(x) >= fabsf(y) ? (x < 0 ? -y : y) : (y < 0 ? x : -x);
+        power += x * x + y * y;
+        sum += q;
+        sum2 += q * q;
+      }
+      variance += sum2 - sum * sum / rows;
+    }
+  }
+  /* Two noise components and one degree of freedom spent on each mean. */
+  double noise = 2.0 * fmax(variance, 0) * rows / (rows - 1);
+  return 10.0f * log10f((power + 1E-12) / (noise + 1E-12));
+}
+
 float ofdm_snr_from_esno(struct OFDM *ofdm, float EsNodB) {
   float cyclic_power = 10.0f * log10f((float)(ofdm->ncp + ofdm->m) / ofdm->m);
   return EsNodB + 10.0f * log10f((float)(ofdm->nc * ofdm->rs) / 3000.0f) +
@@ -3614,7 +3659,9 @@ void ofdm_get_demod_stats(struct OFDM *ofdm, struct MODEM_STATS *stats,
   stats->Nc = ofdm->nc;
   assert(stats->Nc <= MODEM_STATS_NC_MAX);
 
-  float EsNodB = ofdm_esno_est_calc(rx_syms, Nsymsperpacket);
+  float EsNodB = ofdm->cell_est == 4
+                     ? datac17_esno(ofdm, rx_syms, Nsymsperpacket)
+                     : ofdm_esno_est_calc(rx_syms, Nsymsperpacket);
   float SNR3kdB = ofdm_snr_from_esno(ofdm, EsNodB);
 
   if (strlen(ofdm->data_mode))

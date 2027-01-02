@@ -280,6 +280,24 @@ carrier S/N, about -0.7 dB from burst RMS power, 0 to 94 of 100 decode;
 at 5 dB, 65 to 100.  On CCIR Poor at 8 dB, 60 to 92, but at 12 dB,
 100 to 98.  These are single-frame results, not session throughput.
 
+**DATAC17 and DATAC17W: paths and residuals.**  A fit of discrete
+paths can miss two nearby echoes that resemble a single broad peak.
+`cell_est` 4 refines the dominant delay, retaining sequential fits
+and a 2% floor for secondary paths in both widths. Run the five-carrier
+smoother on what is left in each pilot row, using the phase step of
+the original pilots. Add half the smoothed residual to the fit before
+interpolating in time. This keeps some of the signal between peaks
+without putting back all the noise.
+
+A short echo can still leave a phase offset on one carrier that
+looks like extra noise in a packet-wide estimate. Rotate each QPSK
+decision onto the positive real axis. On each carrier between two
+pilot rows, subtract the mean quadrature component before measuring
+noise. Include the weaker carriers as well. This changes the S/N
+reading, not the symbols sent to the decoder. If the delay FFT is
+unavailable, use the original five-carrier smoother, noise estimate
+and S/N map. No extra LDPC decode or transmit change is needed.
+
 The history below describes the 1.9.x modes.
 
 Goodput, not raw bps, picks the ladder order.  Under the old stop-and-wait ARQ,

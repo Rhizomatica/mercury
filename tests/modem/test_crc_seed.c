@@ -85,29 +85,37 @@ static void test_seeded_receiver_drops_plain_unless_admitted(void)
     TEST_ASSERT_EQUAL_INT(2, roundtrip(FREEDV_MODE_DATAC16, 0xBEEF, 0xBEEF, 1));
 }
 
-/* A failed DATAC1 decode on a 7 ms echo passed CRC after 100 iterations
- * with only 2112/4096 checks satisfied. Exercise the decision directly:
- * the exact noise realization is not portable across FP implementations. */
-static void test_data_requires_parity_as_well_as_crc(void)
+static void check_data_parity(int mode, int bytes, int parity, int observed)
 {
-    struct freedv *rx = freedv_open(FREEDV_MODE_DATAC1);
+    struct freedv *rx = freedv_open(mode);
     TEST_ASSERT_NOT_NULL(rx);
-    uint8_t packed[512] = { 1, 2, 3 };
-    uint8_t bits[4096];
-    TEST_ASSERT_EQUAL_INT(sizeof bits, freedv_get_bits_per_modem_frame(rx));
-    uint16_t crc = freedv_gen_crc16(packed, sizeof packed - 2);
+    uint8_t packed[1172] = { 1, 2, 3 };
+    uint8_t bits[sizeof packed * 8];
+    const int nbits = 8 * bytes;
+    TEST_ASSERT_LESS_OR_EQUAL_INT(sizeof packed, bytes);
+    TEST_ASSERT_EQUAL_INT(nbits, freedv_get_bits_per_modem_frame(rx));
+    uint16_t crc = freedv_gen_crc16(packed, bytes - 2);
     for (int seeded = 0; seeded <= 1; seeded++) {
         uint16_t seed = seeded ? 0xBEEF : 0;
         freedv_set_crc_seed(rx, seed, 0);
-        packed[510] = (uint8_t)((crc ^ seed) >> 8);
-        packed[511] = (uint8_t)(crc ^ seed);
-        freedv_unpack(bits, packed, sizeof bits);
-        TEST_ASSERT_EQUAL_INT(1 + seeded, freedv_ofdm_data_class(rx, bits, sizeof bits, 4094));
-        TEST_ASSERT_EQUAL_INT(0, freedv_ofdm_data_class(rx, bits, sizeof bits, 2112));
+        packed[bytes - 2] = (uint8_t)((crc ^ seed) >> 8);
+        packed[bytes - 1] = (uint8_t)(crc ^ seed);
+        freedv_unpack(bits, packed, nbits);
+        TEST_ASSERT_EQUAL_INT(1 + seeded, freedv_ofdm_data_class(rx, bits, nbits, parity - 2));
+        TEST_ASSERT_EQUAL_INT(0, freedv_ofdm_data_class(rx, bits, nbits, observed));
         bits[0] ^= 1;
-        TEST_ASSERT_EQUAL_INT(0, freedv_ofdm_data_class(rx, bits, sizeof bits, 4096));
+        TEST_ASSERT_EQUAL_INT(0, freedv_ofdm_data_class(rx, bits, nbits, parity));
     }
     freedv_close(rx);
+}
+
+/* Both a DATAC1 burst with a 7 ms echo and a DATAC17W burst on CCIR
+ * Good passed CRC after 100 iterations with about half the parity checks
+ * satisfied. Test the decision, not a platform-specific noise realization. */
+static void test_data_requires_parity_as_well_as_crc(void)
+{
+    check_data_parity(FREEDV_MODE_DATAC1, 512, 4096, 2112);
+    check_data_parity(FREEDV_MODE_DATAC17W, 1172, 6480, 3372);
 }
 
 int main(void)

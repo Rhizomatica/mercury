@@ -603,6 +603,18 @@ static const snr_knot_t SNR_PATH_QAM16C2W[] = {
     {14.44f, 16.55f}, {15.04f, 18.55f}, {15.52f, 20.55f}, {15.86f, 22.55f},
     {16.11f, 24.55f}, {16.28f, 26.55f}};
 
+/* DATAC17 cell_est 4, quadrature scatter per carrier and pilot interval.
+ * Median raw SNR3k of 24 independent AWGN bursts per level. Leave the
+ * five-carrier smoother on its original maps if the path FFT is absent. */
+static const snr_knot_t SNR_PATH_DATAC17[] = {
+    {5.767f, 3.50f}, {6.464f, 5.00f}, {7.502f, 7.00f}, {8.627f, 9.00f},
+    {9.661f, 11.00f}, {10.551f, 13.00f}, {11.520f, 16.00f}, {11.956f, 18.00f},
+    {12.256f, 20.00f}, {12.459f, 22.00f}, {12.592f, 24.00f}};
+static const snr_knot_t SNR_PATH_DATAC17W[] = {
+    {6.268f, 3.50f}, {6.809f, 5.00f}, {7.724f, 7.00f}, {8.732f, 9.00f},
+    {9.724f, 11.00f}, {10.571f, 13.00f}, {11.538f, 16.00f}, {11.967f, 18.00f},
+    {12.263f, 20.00f}, {12.468f, 22.00f}, {12.601f, 24.00f}};
+
 /* Flat-channel calibration under-reads when the pilot envelope varies
  * over the burst. Use normalized amplitude variance (independent of RX
  * gain) to fade in a bounded correction. On the CCIR sweep the shortfall
@@ -626,6 +638,10 @@ static float datac1_snr(const struct freedv *f, float raw, int n) {
 }
 
 static float freedv_snr_calib(const struct freedv *f, float snr_raw, int nsyms) {
+  if (f->ofdm->cell_est == 4) {
+    if (f->mode == FREEDV_MODE_DATAC17) return SNR_MAP(SNR_PATH_DATAC17, snr_raw);
+    if (f->mode == FREEDV_MODE_DATAC17W) return SNR_MAP(SNR_PATH_DATAC17W, snr_raw);
+  }
   if (f->ofdm->cell_est == 3) {
     if (f->mode == FREEDV_MODE_QAM16C2) return SNR_MAP(SNR_PATH_QAM16C2, snr_raw);
     if (f->mode == FREEDV_MODE_QAM16C2W) return SNR_MAP(SNR_PATH_QAM16C2W, snr_raw);

@@ -445,7 +445,7 @@ void test_datac1_at_zero_db(void)
     TEST_ASSERT_FLOAT_WITHIN(0.5f, 0.0f, sum / received);
 }
 
-static void check_qam16_bursts(int mode, float target)
+static void check_pilot_snr(int mode, float target)
 {
     int received = 0;
     float sum = 0.0f;
@@ -465,20 +465,45 @@ static void check_qam16_bursts(int mode, float target)
 
 void test_qam16c2_pilot_paths(void)
 {
-    check_qam16_bursts(FREEDV_MODE_QAM16C2, 8.5f);
-    check_qam16_bursts(FREEDV_MODE_QAM16C2, 19.0f);
+    check_pilot_snr(FREEDV_MODE_QAM16C2, 8.5f);
+    check_pilot_snr(FREEDV_MODE_QAM16C2, 19.0f);
 }
 
 void test_qam16c2w_pilot_paths(void)
 {
-    check_qam16_bursts(FREEDV_MODE_QAM16C2W, 9.5f);
-    check_qam16_bursts(FREEDV_MODE_QAM16C2W, 19.0f);
+    check_pilot_snr(FREEDV_MODE_QAM16C2W, 9.5f);
+    check_pilot_snr(FREEDV_MODE_QAM16C2W, 19.0f);
 }
 
-/* Two strong, close paths can pull the first delay away from its
- * true value. A weak path on a good link should not look like noise
- * and keep the peer below the 18 dB threshold for trying 64-QAM. */
-static void check_qam16_echo(int mode, int delay, double relative_db,
+/* A 3.5 ms echo inside the 4 ms cyclic prefix. The five-carrier
+ * smoother alone finds each preamble but loses every payload. */
+static void check_datac17_echo(int mode)
+{
+    int received = 0;
+    for (unsigned trial = 0; trial < 6; trial++) {
+        int acquired, delivered;
+        run_path(mode, true, 8.0, 0x7654u + 577u * trial,
+                 &acquired, &delivered, NULL, 28, 0.8);
+        received += delivered;
+    }
+    TEST_ASSERT_GREATER_OR_EQUAL_INT(5, received);
+}
+
+void test_datac17_pilot_residual(void)
+{
+    check_datac17_echo(FREEDV_MODE_DATAC17);
+    check_pilot_snr(FREEDV_MODE_DATAC17, 3.0f);
+    check_pilot_snr(FREEDV_MODE_DATAC17, 17.0f);
+}
+
+void test_datac17w_pilot_residual(void)
+{
+    check_datac17_echo(FREEDV_MODE_DATAC17W);
+    check_pilot_snr(FREEDV_MODE_DATAC17W, 3.5f);
+    check_pilot_snr(FREEDV_MODE_DATAC17W, 17.0f);
+}
+
+static void check_echo_meter(int mode, int delay, double relative_db,
                              double target, float min_reading)
 {
     float sum = 0;
@@ -498,10 +523,34 @@ static void check_qam16_echo(int mode, int delay, double relative_db,
     TEST_ASSERT_GREATER_THAN_FLOAT(min_reading, sum / hits);
 }
 
+/* With a 0.75 ms echo the old meter read below the 11.5 dB
+ * threshold for trying QAM16, despite a 16 dB verified burst. */
+void test_datac17_short_echo_meter(void)
+{
+    const int modes[] = { FREEDV_MODE_DATAC17, FREEDV_MODE_DATAC17W };
+    for (int i = 0; i < 2; i++) {
+        check_echo_meter(modes[i], 6, -2, 16, 13);
+        check_echo_meter(modes[i], 6, -2, 24, 18);
+        check_echo_meter(modes[i], 1, -2, 24, 19);
+    }
+}
+
+/* A 3 ms echo 18 dB down has less than 2% of the direct path's
+ * power. Check the meter near the fit cutoff: an otherwise strong
+ * burst should still clear each bandwidth's line for trying 16-QAM. */
+void test_datac17_weak_echo_meter(void)
+{
+    check_echo_meter(FREEDV_MODE_DATAC17, 24, -18, 19, 11.5f);
+    check_echo_meter(FREEDV_MODE_DATAC17W, 24, -18, 19, 13.5f);
+}
+
+/* Two strong, close paths can pull the first delay away from its
+ * true value. A weak path on a good link should not look like noise
+ * and keep the peer below the 18 dB threshold for trying 64-QAM. */
 void test_qam16_close_paths(void)
 {
-    check_qam16_echo(FREEDV_MODE_QAM16C2, 8, -0.5, 13, 8);
-    check_qam16_echo(FREEDV_MODE_QAM16C2W, 8, -0.5, 13, 8);
+    check_echo_meter(FREEDV_MODE_QAM16C2, 8, -0.5, 13, 8);
+    check_echo_meter(FREEDV_MODE_QAM16C2W, 8, -0.5, 13, 8);
 }
 
 /* A strong delayed path leaves deep notches in 16-QAM. Overconfident
@@ -552,10 +601,10 @@ void test_qam16_weak_echo_meter(void)
 {
     const int modes[] = { FREEDV_MODE_QAM16C2, FREEDV_MODE_QAM16C2W };
     for (int i = 0; i < 2; i++) {
-        check_qam16_echo(modes[i], 8, -15, 16, 13);
-        check_qam16_echo(modes[i], 8, -15, 24, 18);
-        check_qam16_echo(modes[i], 24, -18, 24, 18);
-        check_qam16_echo(modes[i], 0, 0, 27, 21);
+        check_echo_meter(modes[i], 8, -15, 16, 13);
+        check_echo_meter(modes[i], 8, -15, 24, 18);
+        check_echo_meter(modes[i], 24, -18, 24, 18);
+        check_echo_meter(modes[i], 0, 0, 27, 21);
     }
 }
 
@@ -567,6 +616,10 @@ int main(void)
     RUN_TEST(test_datac1_at_zero_db);
     RUN_TEST(test_qam16c2_pilot_paths);
     RUN_TEST(test_qam16c2w_pilot_paths);
+    RUN_TEST(test_datac17_pilot_residual);
+    RUN_TEST(test_datac17w_pilot_residual);
+    RUN_TEST(test_datac17_short_echo_meter);
+    RUN_TEST(test_datac17_weak_echo_meter);
     RUN_TEST(test_qam16_close_paths);
     RUN_TEST(test_qam16_two_ms_echo);
     RUN_TEST(test_qam16_three_ms_echo);
