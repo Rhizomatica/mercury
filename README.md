@@ -705,8 +705,9 @@ Setting `bind_address` to this computer's LAN address (`192.168.1.10`, say)
 has two effects to expect:
 
 - Programs on the same computer can no longer connect through `127.0.0.1`,
-  which the GUI's chat window (in Local mode) and the command-line tools use by
-  default.  Give them the LAN address instead.
+  which the web interface and the command-line tools use by default.  Give them
+  the LAN address instead.  The GUI's own chat window in Local mode is not
+  affected at its default settings: it drives the engine directly.
 - Mercury exits if that address isn't up yet when it starts, for example at
   boot before DHCP has finished.
 
